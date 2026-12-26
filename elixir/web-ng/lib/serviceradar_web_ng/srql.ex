@@ -32,6 +32,8 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadarSRQL.Redaction
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.GraphQuery
@@ -78,7 +80,7 @@ defmodule ServiceRadarWebNG.SRQL do
            ),
          {:ok, result, translation} <- raw_result(Map.put(translation, "_scope", scope), mode),
          {:ok, pagination} <- build_pagination(translation, result),
-         {:ok, payload} <- encode_result_arrow(result, warehouse_shape(query, mode)) do
+         {:ok, payload} <- encode_result_arrow(result, query, warehouse_shape(query, mode)) do
       {:ok,
        %{
          payload: payload,
@@ -491,7 +493,8 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
-    with {:ok, pagination} <- build_pagination(translation, result) do
+    with {:ok, pagination} <- build_pagination(translation, result),
+         {:ok, results} <- redact(results, translation) do
       {:ok,
        %{
          "results" => results,
@@ -513,12 +516,18 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp warehouse_shape(_query, _mode), do: & &1
 
-  defp encode_result_arrow(%Postgrex.Result{columns: columns, rows: rows}, shape) do
+  defp encode_result_arrow(%Postgrex.Result{columns: columns, rows: rows}, query, shape) do
     row_maps = columns |> build_arrow_rows(rows) |> shape.()
 
-    with {:ok, rows_json} <- Jason.encode(row_maps) do
+    with {:ok, row_maps} <- redact(row_maps, %{"_query" => query}),
+         {:ok, rows_json} <- Jason.encode(row_maps) do
       Native.encode_arrow_json(columns, rows_json)
     end
+  end
+
+  defp redact(rows, translation) do
+    policy = Map.get(translation, "_redaction_policy", &Settings.redaction_policy/0)
+    Redaction.redact_rows(rows, Map.get(translation, "_query"), policy)
   end
 
   defp build_arrow_rows(columns, rows) do

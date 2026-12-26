@@ -1,0 +1,24 @@
+[package]
+name = "serviceradar-rule-index"
+version = "0.1.0"
+edition = "2024"
+description = "Compiled stateful alert and log promotion rule index shared by ServiceRadar writers and core"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+hex = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "rule_index_bench"
+harness = false

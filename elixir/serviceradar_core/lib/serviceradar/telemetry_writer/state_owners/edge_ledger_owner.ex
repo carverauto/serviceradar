@@ -1,0 +1,427 @@
+defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
+  @moduledoc """
+  Core state owner for `STATE_FAMILY_EDGE_RECORD_LEDGER` (Task 6.4).
+
+  Commits **many** `serviceradar.writer.v1.EdgeRecordLedgerInput` delivery slot
+  and `platform.event_ledger` rows in **one** batched CNPG transaction,
+  replacing the legacy 1-record-per-transaction bottleneck while preserving the
+  exact edge-record owner protocol:
+
+    * **Bulk telemetry contracts** (`metrics.batch`, `telemetry.batch` telemetry
+      parts, `otlp.relay`, `netprobe.flow_attribution`, `mtr.scheduled_trace`,
+      `addon.record`) already had their rows stored in one pass by
+      `rust/telemetry-writer`, so this owner commits only their delivery slot
+      and `event_ledger` rows.
+    * **State-bearing contracts** (`edge.recovery_control`, `sweep.observation`,
+      `sweep.unleased_results`, `plugin_results.batch`, `mapper.*`,
+      `netprobe.discovery.batch`, `sync.page.batch`,
+      `workload_identity.snapshot`, `k8s.public_endpoints.snapshot`,
+      `endpoint_inventory.scan`, `bumblebee.scan`) run their projector inside
+      the same transaction alongside slot + ledger.
+    * **Never `+TERM` an edge record**: refusals on DLQ-eligible contracts are
+      routed to the edge dead-letter stream (copying original payload/headers
+      plus `Sr-Edge-Dlq-*` metadata). Recovery control
+      (`serviceradar.edge.recovery_control`) has no DLQ route; its refusals are
+      retained rather than dead-lettered.
+  """
+
+  alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger
+
+  @bulk_only_contracts MapSet.new([
+                         "serviceradar.metrics.batch",
+                         "serviceradar.telemetry.batch",
+                         "serviceradar.otlp.relay",
+                         "serviceradar.netprobe.flow_attribution",
+                         "serviceradar.mtr.scheduled_trace",
+                         "serviceradar.addon.record"
+                       ])
+
+  @state_bearing_contracts MapSet.new([
+                             "serviceradar.edge.recovery_control",
+                             "serviceradar.sweep.observation",
+                             "serviceradar.sweep.unleased_results",
+                             "serviceradar.plugin_results.batch",
+                             "serviceradar.mapper.devices.batch",
+                             "serviceradar.mapper.interfaces.batch",
+                             "serviceradar.mapper.topology.batch",
+                             "serviceradar.netprobe.discovery.batch",
+                             "serviceradar.sync.page.batch",
+                             "serviceradar.workload_identity.snapshot",
+                             "serviceradar.k8s.public_endpoints.snapshot",
+                             "serviceradar.endpoint_inventory.scan",
+                             "serviceradar.bumblebee.scan"
+                           ])
+
+  @recovery_contract "serviceradar.edge.recovery_control"
+
+  @dlq_prefix "Sr-Edge-Dlq-"
+  @dlq_version "1"
+
+  @type classification :: :bulk_only | :state_bearing | :unknown
+
+  @doc "Returns the set of bulk telemetry contracts that commit slot + ledger only."
+  @spec bulk_only_contracts() :: MapSet.t(String.t())
+  def bulk_only_contracts, do: @bulk_only_contracts
+
+  @doc "Returns the set of state-bearing contracts whose projector runs inside the transaction."
+  @spec state_bearing_contracts() :: MapSet.t(String.t())
+  def state_bearing_contracts, do: @state_bearing_contracts
+
+  @doc """
+  Normalizes a contract identifier (`"id"`, `"id/v1"`, or `{"id", 1}`) and
+  classifies it as `:bulk_only`, `:state_bearing`, or `:unknown`.
+  """
+  @spec classify_contract(String.t() | {String.t(), pos_integer()} | nil) ::
+          {classification(), String.t() | nil}
+  def classify_contract(contract) do
+    normalized = normalize_contract(contract)
+
+    cond do
+      is_nil(normalized) ->
+        {:unknown, nil}
+
+      MapSet.member?(@bulk_only_contracts, normalized) ->
+        {:bulk_only, normalized}
+
+      MapSet.member?(@state_bearing_contracts, normalized) ->
+        {:state_bearing, normalized}
+
+      true ->
+        {:unknown, normalized}
+    end
+  end
+
+  @doc "Returns `false` for recovery control deliveries, `true` for all other contracts."
+  @spec dlq_eligible?(String.t() | {String.t(), pos_integer()} | nil) :: boolean()
+  def dlq_eligible?(contract), do: normalize_contract(contract) != @recovery_contract
+
+  @doc """
+  Applies a single `EdgeRecordLedgerInput` through `apply_batch/2`.
+
+  A record that is refused and retained (recovery control, or a DLQ delivery
+  that failed) returns `{:error, {:edge_record_retained, reason}}` so the
+  delivery is redelivered rather than acknowledged; nothing was committed for it.
+  """
+  @spec apply(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def apply(input, opts \\ []) when is_map(input) do
+    case apply_batch([input], opts) do
+      {:ok, %{retained: [{_input, reason} | _]}} -> {:error, {:edge_record_retained, reason}}
+      other -> other
+    end
+  end
+
+  @doc """
+  Commits a batch of `EdgeRecordLedgerInput` maps in ONE CNPG transaction.
+
+  A refusal inside the transaction (slot/ledger digest conflict or projector
+  refusal) rolls the whole transaction back; the batch is then re-committed
+  without the refused records, so a refused record never leaves slot or ledger
+  rows behind and its redelivery is projected again rather than treated as a
+  replay.
+
+  ## Options
+
+    * `:repo` - repo module (default `ServiceRadar.Repo`).
+    * `:slot_ledger_batch_fn` - `fn entries -> {:ok, outcomes} | {:error, reason} end`
+      where `outcomes` maps `{scope, event_id}` to `:inserted | :replay | {:conflict, term()}`
+      (default `EdgeLedgerOwner.SlotLedger.claim/2`).
+    * `:project_fn` - `fn entry, ledger_outcome -> :ok | {:settled, term()} | {:refused, term()} | {:error, term()} end`
+      invoked inside the transaction for `:state_bearing` contracts when
+      `ledger_outcome == :inserted`. **Required** for state-bearing records:
+      without it the batch fails closed with `:edge_projector_not_configured`.
+    * `:dlq_fn` - `fn dlq_envelope -> :ok | {:error, term()} end` invoked for
+      refused DLQ-eligible records. Without it refusals are retained
+      (`:dlq_not_configured`), never dropped.
+  """
+  @spec apply_batch([map()], keyword()) :: {:ok, map()} | {:error, term()}
+  def apply_batch(inputs, opts \\ [])
+
+  def apply_batch(inputs, opts) when is_list(inputs) do
+    repo = Keyword.get(opts, :repo, ServiceRadar.Repo)
+
+    slot_ledger_batch_fn =
+      Keyword.get(opts, :slot_ledger_batch_fn, fn entries -> SlotLedger.claim(repo, entries) end)
+
+    project_fn = Keyword.get(opts, :project_fn, &default_project/2)
+    dlq_fn = Keyword.get(opts, :dlq_fn)
+
+    {accepted, rejected} = partition_inputs(inputs)
+
+    case commit_until_clean(repo, accepted, slot_ledger_batch_fn, project_fn, []) do
+      {:ok, summary, tx_refused} ->
+        refused = rejected ++ tx_refused
+        {dlq_routed, retained} = route_refusals(refused, dlq_fn)
+
+        {:ok,
+         Map.merge(summary, %{
+           refused: refused,
+           retained: retained,
+           dlq_routed: dlq_routed,
+           disposition: :no_term
+         })}
+
+      {:error, reason} ->
+        {:error, {:edge_ledger_batch_failed, reason}}
+    end
+  end
+
+  defp commit_until_clean(_repo, [], _slot_fn, _project_fn, refused) do
+    {:ok, empty_summary(0), refused}
+  end
+
+  defp commit_until_clean(repo, entries, slot_fn, project_fn, refused) do
+    result =
+      repo.transaction(fn ->
+        case run_batched_commit(entries, slot_fn, project_fn) do
+          {:ok, %{refused: []} = summary} -> summary
+          {:ok, %{refused: new_refused}} -> repo.rollback({:refused, new_refused})
+          {:error, reason} -> repo.rollback(reason)
+        end
+      end)
+
+    case result do
+      {:ok, summary} ->
+        {:ok, summary |> Map.delete(:refused) |> Map.put(:transaction_count, 1), refused}
+
+      {:error, {:refused, new_refused}} ->
+        refused_raw = MapSet.new(new_refused, fn {raw, _reason} -> raw end)
+        remaining = Enum.reject(entries, &MapSet.member?(refused_raw, &1.raw))
+        commit_until_clean(repo, remaining, slot_fn, project_fn, refused ++ new_refused)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp empty_summary(tx_count) do
+    %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, transaction_count: tx_count}
+  end
+
+  @doc """
+  Builds a DLQ envelope preserving original headers and adding `Sr-Edge-Dlq-*` metadata.
+  Never signals `+TERM`.
+  """
+  @spec build_dlq_envelope(map(), term()) :: map()
+  def build_dlq_envelope(input, reason) do
+    raw_headers = get_field(input, :headers) || []
+    contract = get_field(input, :contract) || "unknown"
+    event_id = get_field(input, :event_id)
+    agent_id = get_field(input, :agent_id)
+
+    dlq_headers =
+      [
+        {@dlq_prefix <> "Version", @dlq_version},
+        {@dlq_prefix <> "Contract", to_string(contract)},
+        {@dlq_prefix <> "Reason", reason_class(reason)},
+        {@dlq_prefix <> "Reason-Detail", reason_detail(reason)}
+      ]
+      |> maybe_add_header(@dlq_prefix <> "Event-Id", event_id)
+      |> maybe_add_header(@dlq_prefix <> "Agent-Id", agent_id)
+
+    %{
+      contract: normalize_contract(contract),
+      event_id: event_id,
+      reason: reason,
+      payload: get_field(input, :decoded_payload),
+      headers: List.wrap(raw_headers) ++ dlq_headers,
+      disposition: :dlq
+    }
+  end
+
+  defp partition_inputs(inputs) do
+    inputs
+    |> Enum.reduce({[], []}, fn input, {accepted, rejected} ->
+      case normalize_input(input) do
+        {:ok, normalized} ->
+          {[normalized | accepted], rejected}
+
+        {:error, reason} ->
+          {accepted, [{input, reason} | rejected]}
+      end
+    end)
+    |> then(fn {a, r} -> {Enum.reverse(a), Enum.reverse(r)} end)
+  end
+
+  defp normalize_input(input) when is_map(input) do
+    with {:ok, scope} <- required_uuid(input, :scope),
+         {:ok, agent_id} <- required_string(input, :agent_id),
+         {:ok, spool_id} <- required_uuid(input, :spool_id),
+         {:ok, sequence} <- required_sequence(input),
+         {:ok, event_id} <- required_uuid(input, :event_id),
+         {:ok, digest} <- required_digest(input),
+         {class, contract} when class in [:bulk_only, :state_bearing] <-
+           classify_contract(get_field(input, :contract)) do
+      {:ok,
+       %{
+         scope: scope,
+         agent_id: agent_id,
+         spool_id: spool_id,
+         sequence: sequence,
+         event_id: event_id,
+         digest: digest,
+         contract: contract,
+         classification: class,
+         decoded_payload: get_field(input, :decoded_payload),
+         decoded_contract_type: get_field(input, :decoded_contract_type),
+         headers: List.wrap(get_field(input, :headers)),
+         raw: input
+       }}
+    else
+      {:unknown, contract} -> {:error, {:unknown_contract, contract}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp normalize_input(_), do: {:error, :invalid_edge_ledger_input}
+
+  defp run_batched_commit(entries, slot_ledger_batch_fn, project_fn) do
+    case slot_ledger_batch_fn.(entries) do
+      {:ok, outcomes} ->
+        Enum.reduce_while(
+          entries,
+          {:ok, %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, refused: []}},
+          fn entry, {:ok, acc} ->
+            outcome =
+              Map.get(
+                outcomes,
+                SlotLedger.ledger_key(entry),
+                {:conflict, {:delivery_slot_conflict, :in_batch}}
+              )
+
+            case apply_entry_outcome(entry, outcome, project_fn, acc) do
+              {:ok, acc} -> {:cont, {:ok, acc}}
+              {:error, _} = error -> {:halt, error}
+            end
+          end
+        )
+
+      {:error, reason} ->
+        {:error, {:slot_ledger_batch_error, reason}}
+    end
+  end
+
+  defp apply_entry_outcome(entry, {:conflict, reason}, _project_fn, acc) do
+    {:ok, %{acc | refused: [{entry.raw, {:slot_or_ledger_conflict, reason}} | acc.refused]}}
+  end
+
+  defp apply_entry_outcome(_entry, :replay, _project_fn, acc) do
+    {:ok, %{acc | committed: acc.committed + 1, replayed: acc.replayed + 1}}
+  end
+
+  defp apply_entry_outcome(%{classification: :bulk_only}, :inserted, _project_fn, acc) do
+    {:ok, %{acc | committed: acc.committed + 1, bulk_only: acc.bulk_only + 1}}
+  end
+
+  defp apply_entry_outcome(%{classification: :state_bearing} = entry, :inserted, project_fn, acc) do
+    case project_fn.(entry, :inserted) do
+      :ok ->
+        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}
+
+      {:settled, _reason} ->
+        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}
+
+      {:refused, reason} ->
+        {:ok, %{acc | refused: [{entry.raw, reason} | acc.refused]}}
+
+      {:error, reason} ->
+        {:error, {:projector_error, entry.event_id, reason}}
+    end
+  end
+
+  defp route_refusals(refusals, dlq_fn) do
+    refusals
+    |> Enum.reduce({[], []}, fn {input, reason}, {dlq_acc, retained_acc} ->
+      if dlq_eligible?(get_field(input, :contract)) do
+        envelope = build_dlq_envelope(input, reason)
+
+        case deliver_dlq(dlq_fn, envelope) do
+          :ok -> {[envelope | dlq_acc], retained_acc}
+          {:error, _dlq_err} -> {dlq_acc, [{input, {:dlq_failed, reason}} | retained_acc]}
+        end
+      else
+        {dlq_acc, [{input, {:recovery_retained, reason}} | retained_acc]}
+      end
+    end)
+    |> then(fn {d, r} -> {Enum.reverse(d), Enum.reverse(r)} end)
+  end
+
+  defp deliver_dlq(dlq_fn, envelope) when is_function(dlq_fn, 1), do: dlq_fn.(envelope)
+  defp deliver_dlq(_dlq_fn, _envelope), do: {:error, :dlq_not_configured}
+
+  defp default_project(_entry, _ledger_outcome), do: {:error, :edge_projector_not_configured}
+
+  defp normalize_contract({id, _version}) when is_binary(id), do: normalize_contract(id)
+
+  defp normalize_contract(contract) when is_binary(contract) do
+    contract
+    |> String.trim()
+    |> String.split("/", parts: 2)
+    |> List.first()
+    |> case do
+      "" -> nil
+      value -> value
+    end
+  end
+
+  defp normalize_contract(_), do: nil
+
+  defp required_string(map, key) do
+    case get_field(map, key) do
+      value when is_binary(value) ->
+        case String.trim(value) do
+          "" -> {:error, {:missing_required_field, key}}
+          trimmed -> {:ok, trimmed}
+        end
+
+      _ ->
+        {:error, {:missing_required_field, key}}
+    end
+  end
+
+  defp required_uuid(map, key) do
+    with {:ok, value} <- required_string(map, key) do
+      case Ecto.UUID.cast(value) do
+        {:ok, uuid} -> {:ok, uuid}
+        :error -> {:error, {:invalid_uuid, key}}
+      end
+    end
+  end
+
+  defp required_digest(map) do
+    with {:ok, value} <- required_string(map, :digest) do
+      case Base.decode16(value, case: :mixed) do
+        {:ok, <<_::binary-size(32)>> = raw} -> {:ok, raw}
+        _ -> {:error, {:invalid_digest, :digest}}
+      end
+    end
+  end
+
+  defp required_sequence(map) do
+    case get_field(map, :sequence) do
+      seq when is_integer(seq) and seq >= 1 -> {:ok, seq}
+      _ -> {:error, {:missing_required_field, :sequence}}
+    end
+  end
+
+  defp get_field(map, key) when is_map(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
+
+  defp get_field(_, _), do: nil
+
+  defp reason_class({tag, _}) when is_atom(tag), do: Atom.to_string(tag)
+  defp reason_class(tag) when is_atom(tag), do: Atom.to_string(tag)
+  defp reason_class(_), do: "refused"
+
+  defp reason_detail(reason) do
+    text = inspect(reason, limit: 8, printable_limit: 256)
+    binary_part(text, 0, min(256, byte_size(text)))
+  end
+
+  defp maybe_add_header(headers, _key, nil), do: headers
+  defp maybe_add_header(headers, _key, ""), do: headers
+  defp maybe_add_header(headers, key, value), do: headers ++ [{key, to_string(value)}]
+end

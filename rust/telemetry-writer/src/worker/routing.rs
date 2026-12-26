@@ -1,0 +1,320 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Durable bindings and subject-to-dataset routing.
+//!
+//! The binding table mirrors the streams core's `ConsumerReconciler` creates
+//! (`event_writer/config.ex`); durable names keep EventWriter's
+//! `<base>-<sanitized consumer name>` form so cursors carry over (design D1).
+//! Subject routing mirrors `EventWriter.Pipeline.batcher_rules/0`.
+
+use crate::tables::DatasetId;
+
+/// Durable consumer base name shared with the Elixir EventWriter.
+pub const DEFAULT_CONSUMER_BASE: &str = "serviceradar-event-writer";
+
+/// One externally managed stream/durable pair the writer binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    pub stream: &'static str,
+    pub consumer: &'static str,
+    /// Dataset that decides whether this binding is enabled and cutover-gated.
+    pub dataset: DatasetId,
+    /// Transient retries hand the message back without delay (exposure pages, #7833).
+    pub immediate_retry: bool,
+}
+
+const fn b(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> Binding {
+    Binding {
+        stream,
+        consumer,
+        dataset,
+        immediate_retry: false,
+    }
+}
+
+/// Every durable EventWriter consumes today.
+pub const BINDINGS: &[Binding] = &[
+    b("events", "EVENTS", DatasetId::Events),
+    b("events", "PDNS_OCSF", DatasetId::PowerDns),
+    b("events", "FALCO", DatasetId::Falco),
+    b("events", "OTEL_METRICS", DatasetId::OtelMetrics),
+    b("events", "OTEL_TRACES", DatasetId::OtelTraces),
+    b("events", "LOGS", DatasetId::Logs),
+    b(
+        "events",
+        "AVAILABILITY_TRANSITIONS",
+        DatasetId::AvailabilityTransitions,
+    ),
+    b("events", "RUM_BEACONS", DatasetId::RumBeacons),
+    b("events", "BMP_CAUSAL", DatasetId::AnalyticsSignals),
+    b("events", "SIEM_CAUSAL", DatasetId::AnalyticsSignals),
+    b("metrics", "METRICS", DatasetId::Metrics),
+    b("trivy_reports", "TRIVY", DatasetId::Trivy),
+    b(
+        "k8s_inventory",
+        "K8S_INVENTORY",
+        DatasetId::K8sPublicEndpoints,
+    ),
+    b("k8s_inventory", "K8S_NODES", DatasetId::K8sNodes),
+    b(
+        "ARANCINI_CAUSAL",
+        "ARANCINI_CAUSAL",
+        DatasetId::AnalyticsSignals,
+    ),
+    b(
+        "ARANCINI_CAUSAL",
+        "ARANCINI_PEERS",
+        DatasetId::AnalyticsSignals,
+    ),
+    b(
+        "ARANCINI_CAUSAL",
+        "ARANCINI_ROUTERS",
+        DatasetId::BmpRouterState,
+    ),
+    b(
+        "analytics_predictions",
+        "ANALYTICS_PREDICTIONS",
+        DatasetId::AnalyticsSignals,
+    ),
+    b(
+        "analytics_predictions",
+        "ANALYTICS_INVENTORY",
+        DatasetId::AnalyticsSignals,
+    ),
+    b(
+        "TELEMETRY_EDGE_RECORD_V1_BULK",
+        "EDGE_RECORD",
+        DatasetId::EdgeRecord,
+    ),
+    b(
+        "TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK",
+        "EDGE_RECORD_AUDIT",
+        DatasetId::EdgeRecordAudit,
+    ),
+    b(
+        "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
+        "EDGE_RECORD_RECOVERY",
+        DatasetId::EdgeRecordRecovery,
+    ),
+    b(
+        "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK",
+        "EDGE_RECORD_SECURITY_QUARANTINE",
+        DatasetId::EdgeRecordQuarantine,
+    ),
+    b("scan_results", "SCAN_RESULTS", DatasetId::AdhocScan),
+    b("mtr_results", "MTR_RESULTS", DatasetId::Mtr),
+    b("MQTT_EVENTS", "MQTT_EVENTS", DatasetId::AxisMqtt),
+    b("flows", "SFLOW_RAW", DatasetId::Flows),
+    b("flows", "NETFLOW_RAW", DatasetId::Flows),
+    b(
+        "flows",
+        "FLOW_ATTRIBUTION_OBSERVATIONS",
+        DatasetId::FlowAttributionObservations,
+    ),
+    b(
+        "EXPOSURE_TRANSITIONS",
+        "EXPOSURE_TRANSITIONS",
+        DatasetId::ExposureTransitions,
+    ),
+    b(
+        "EXPOSURE_DIMENSIONS",
+        "EXPOSURE_DIMENSIONS",
+        DatasetId::ExposureDimensions,
+    ),
+    Binding {
+        stream: "EXPOSURE_RECOVERY",
+        consumer: "EXPOSURE_RECOVERY",
+        dataset: DatasetId::ExposureSnapshots,
+        immediate_retry: true,
+    },
+];
+
+/// Bindings whose gating dataset is in `active` (already filtered for the store mode).
+pub fn active_bindings(active: &[DatasetId]) -> Vec<Binding> {
+    BINDINGS
+        .iter()
+        .copied()
+        .filter(|binding| active.contains(&binding.dataset))
+        .collect()
+}
+
+/// EventWriter's durable name: `<base>-<lowercase name, non-alphanumerics as '-'>`.
+pub fn durable_name(base: &str, consumer: &str) -> String {
+    let mut suffix = String::with_capacity(consumer.len());
+    let mut pending_dash = false;
+    for ch in consumer.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            if pending_dash && !suffix.is_empty() {
+                suffix.push('-');
+            }
+            pending_dash = false;
+            suffix.push(lower);
+        } else {
+            pending_dash = true;
+        }
+    }
+    if suffix.is_empty() {
+        suffix.push_str("stream");
+    }
+    format!("{base}-{suffix}")
+}
+
+/// Routes a delivered subject to its dataset, in `batcher_rules/0` order.
+pub fn dataset_for_subject(subject: &str) -> DatasetId {
+    let is = |token: &str| subject == token || has_child(subject, token);
+    let starts = |prefix: &str| subject.starts_with(prefix);
+
+    if starts("events.syslog") || starts("events.snmp") || starts("snmp.traps") {
+        DatasetId::Default
+    } else if starts("traps.snmp.v1.") {
+        DatasetId::SnmpTraps
+    } else if is("signals.analytics")
+        || is("bmp.events")
+        || is("siem.events")
+        || is("arancini.updates")
+        || is("arancini.peers")
+    {
+        DatasetId::AnalyticsSignals
+    } else if is("arancini.routers") {
+        DatasetId::BmpRouterState
+    } else if is("pdns.ocsf") {
+        DatasetId::PowerDns
+    } else if is("falco") {
+        DatasetId::Falco
+    } else if is("trivy.report") {
+        DatasetId::Trivy
+    } else if starts("exposure.dimensions.") {
+        DatasetId::ExposureDimensions
+    } else if starts("exposure.") {
+        DatasetId::ExposureSnapshots
+    } else if starts("vulnerability.assessment.transitions.") {
+        DatasetId::ExposureTransitions
+    } else if subject == "inventory.k8s.nodes" {
+        DatasetId::K8sNodes
+    } else if is("inventory.k8s.public_endpoints") {
+        DatasetId::K8sPublicEndpoints
+    } else if is("scans.results") {
+        DatasetId::AdhocScan
+    } else if is("mtr.results") {
+        DatasetId::Mtr
+    } else if starts("availability.transitions.") {
+        DatasetId::AvailabilityTransitions
+    } else if starts("rum.beacons.") {
+        DatasetId::RumBeacons
+    } else if starts("otel.metrics") {
+        DatasetId::OtelMetrics
+    } else if starts("otel.traces") {
+        DatasetId::OtelTraces
+    } else if starts("metrics.") {
+        DatasetId::Metrics
+    } else if starts("logs.") {
+        DatasetId::Logs
+    } else if starts("events.flow.attribution") {
+        DatasetId::FlowAttributionUpdates
+    } else if starts("events.") {
+        DatasetId::Events
+    } else if is("mqtt.events") {
+        DatasetId::AxisMqtt
+    } else if starts("telemetry.") {
+        telemetry_dataset(subject)
+    } else if starts("flows.raw.") {
+        DatasetId::Flows
+    } else if starts("flows.attribution.observations") {
+        DatasetId::FlowAttributionObservations
+    } else {
+        DatasetId::Default
+    }
+}
+
+fn telemetry_dataset(subject: &str) -> DatasetId {
+    if subject == "telemetry.edge-record-recovery.v1" {
+        DatasetId::EdgeRecordRecovery
+    } else if subject.starts_with("telemetry.edge-record.") {
+        DatasetId::EdgeRecord
+    } else if subject.starts_with("telemetry.edge-record-audit.") {
+        DatasetId::EdgeRecordAudit
+    } else if subject.starts_with("telemetry.edge-record-security-quarantine.") {
+        DatasetId::EdgeRecordQuarantine
+    } else if subject.starts_with("telemetry.edge-record-dlq.") {
+        DatasetId::EdgeRecordDlq
+    } else {
+        DatasetId::Telemetry
+    }
+}
+
+#[inline]
+fn has_child(subject: &str, token: &str) -> bool {
+    subject.len() > token.len()
+        && subject.starts_with(token)
+        && subject.as_bytes()[token.len()] == b'.'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::config::{default_enabled_datasets, is_exposure};
+
+    #[test]
+    fn durable_names_match_event_writer_form() {
+        assert_eq!(
+            durable_name(DEFAULT_CONSUMER_BASE, "EVENTS"),
+            "serviceradar-event-writer-events"
+        );
+        assert_eq!(
+            durable_name(DEFAULT_CONSUMER_BASE, "NETFLOW_RAW"),
+            "serviceradar-event-writer-netflow-raw"
+        );
+        assert_eq!(durable_name("base", "__"), "base-stream");
+    }
+
+    #[test]
+    fn exposure_bindings_are_dropped_without_starrocks() {
+        let bindings = active_bindings(&default_enabled_datasets(false));
+        assert!(!bindings.iter().any(|b| is_exposure(b.dataset)));
+        assert!(bindings.iter().any(|b| b.consumer == "LOGS"));
+        let with_sr = active_bindings(&default_enabled_datasets(true));
+        assert_eq!(with_sr.len(), BINDINGS.len());
+    }
+
+    #[test]
+    fn subjects_route_like_the_event_writer_pipeline() {
+        let cases = [
+            ("events.syslog.processed", DatasetId::Default),
+            ("events.flow.attribution", DatasetId::FlowAttributionUpdates),
+            ("events.ocsf.processed", DatasetId::Events),
+            ("logs.otel.processed", DatasetId::Logs),
+            ("exposure.dimensions.cve", DatasetId::ExposureDimensions),
+            ("exposure.snapshot.page", DatasetId::ExposureSnapshots),
+            (
+                "telemetry.edge-record-recovery.v1",
+                DatasetId::EdgeRecordRecovery,
+            ),
+            (
+                "telemetry.edge-record.v1.bulk.p01.metrics.v1",
+                DatasetId::EdgeRecord,
+            ),
+            ("telemetry.sysmon", DatasetId::Telemetry),
+            ("arancini.routers.r1", DatasetId::BmpRouterState),
+            ("falcon.logs", DatasetId::Default),
+            ("falco.logs", DatasetId::Falco),
+            ("flows.raw.netflow", DatasetId::Flows),
+            ("inventory.k8s.nodes", DatasetId::K8sNodes),
+        ];
+        for (subject, expected) in cases {
+            assert_eq!(dataset_for_subject(subject), expected, "{subject}");
+        }
+    }
+}

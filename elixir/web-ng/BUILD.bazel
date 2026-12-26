@@ -504,6 +504,7 @@ elixir_release(
     # release and was compiled with them.
     extra_config = WEB_NG_EXTRA_CONFIG + [
         "config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true",
+        "config :serviceradar_core, ServiceRadar.Observability.RuleIndexNif, skip_compilation?: true",
         "config :serviceradar_core, ServiceRadar.Observability.DispositionKernels, skip_compilation?: true",
     ],
     overlays = {

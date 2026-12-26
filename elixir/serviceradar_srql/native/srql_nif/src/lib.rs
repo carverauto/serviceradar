@@ -200,6 +200,17 @@ fn translate_interface_rates<'a>(
     }
 }
 
+/// Apply the read-time redaction policy to JSON result rows of `srql_query`.
+/// Returns `{:ok, nil}` when the rows stand unchanged: a non-telemetry entity
+/// or a disabled policy.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn redact_rows(env: Env, srql_query: String, rows_json: String, policy_json: String) -> Term {
+    match srql::redact_query_rows_json(&srql_query, &rows_json, &policy_json) {
+        Ok(json) => (atoms::ok(), json).encode(env),
+        Err(err) => (atoms::error(), err).encode(env),
+    }
+}
+
 /// `float64_columns` are always written as Float64; the type of every other
 /// column follows from its values.
 #[rustler::nif(schedule = "DirtyCpu")]

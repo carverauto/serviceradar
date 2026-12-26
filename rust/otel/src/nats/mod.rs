@@ -11,6 +11,7 @@
 
 pub mod chunker;
 mod connection;
+mod msg_id;
 mod publish;
 mod stream;
 

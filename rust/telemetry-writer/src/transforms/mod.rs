@@ -1,0 +1,217 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Sans-I/O transform interface shared across all datasets.
+//!
+//! Each dataset module under `transforms/` is implemented as a pure function
+//! taking a [`MessageView`], worker-local [`ScratchArena`], table sinks,
+//! snapshot references, and reusable [`TransformOutputs`].
+
+pub mod control_signals;
+pub mod edge_record;
+pub mod events;
+pub mod exposure;
+pub mod flows;
+pub mod ids;
+pub mod logs;
+pub mod metrics;
+pub mod misc;
+pub mod otel;
+
+pub use ids::{
+    LeafSourceInfo, deterministic_uuid_v7, deterministic_uuid_v7_bytes, extract_leaf_source_header,
+    format_uuid_bytes_lower, length_prefixed_key_id, md5_digest, otel_span_id_hex,
+    otel_trace_id_hex, otlp_attributes_hash_v2, timestamp_ms_from_micros,
+};
+
+use bytes::Bytes;
+use serviceradar_telemetry_proto::{Candidate, FlushNotification, StateInput};
+use snapshot_client::SnapshotRegistry;
+use thiserror::Error;
+
+use crate::arena::{ArenaError, ScratchArena, TableRowSink};
+use crate::tables::DatasetId;
+
+/// Borrowed zero-copy view of one incoming JetStream message.
+#[derive(Debug, Clone, Copy)]
+pub struct MessageView<'a> {
+    pub subject: &'a str,
+    pub payload: &'a [u8],
+    pub nats_msg_id: Option<&'a str>,
+    pub stream: &'a str,
+    pub stream_seq: u64,
+    pub ingest_identity: &'a str,
+    pub ingest_agent_id: &'a str,
+    pub ingest_partition: &'a str,
+    pub log_schema: Option<&'a str>,
+    pub leaf_source: Option<LeafSourceInfo<'a>>,
+    pub late_admission_grant: Option<&'a str>,
+    /// Borrowed `Sr-Edge-Transport-Provenance` header (edge records only).
+    pub edge_transport_provenance: Option<&'a str>,
+    pub received_at_us: i64,
+}
+
+impl<'a> MessageView<'a> {
+    /// Returns `"msg:<Nats-Msg-Id>"` if present, matching `StableId.message_identity/1`.
+    #[inline]
+    pub fn nats_msg_id_nonempty(&self) -> Option<&'a str> {
+        self.nats_msg_id.filter(|s| !s.is_empty())
+    }
+}
+
+/// Disposition returned by a pure transform for a single message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransformOutcome {
+    /// One or more rows were written to table sinks (and/or outputs queued).
+    Stored,
+    /// Valid message requiring no storage (e.g. flows without StarRocks, unmatched default).
+    AckUnstored,
+    /// Permanent decode/validation failure; copy to `TELEMETRY_DLQ_V1` before acking.
+    DeadLetter { reason: String, detail: String },
+    /// Permanent edge-record failure; copy original bytes/headers to edge DLQ before acking.
+    EdgeDeadLetter { reason: String, detail: String },
+    /// Transient retry requested (never `+TERM`).
+    DeferRetry,
+}
+
+/// Outbound NATS publish emitted by a transform (e.g. `addons.records.<addon>.v1`,
+/// `serviceradar.horizon.*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepublishRequest {
+    pub subject: String,
+    pub payload: Bytes,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Reusable worker-owned output vectors cleared between messages.
+#[derive(Default)]
+pub struct TransformOutputs {
+    pub candidates: Vec<Candidate>,
+    pub state_inputs: Vec<StateInput>,
+    pub republishes: Vec<RepublishRequest>,
+    pub notifications: Vec<FlushNotification>,
+}
+
+impl TransformOutputs {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            candidates: Vec::with_capacity(cap),
+            state_inputs: Vec::with_capacity(cap),
+            republishes: Vec::with_capacity(cap / 4),
+            notifications: Vec::with_capacity(4),
+        }
+    }
+
+    /// Clears all output vectors while preserving heap capacity.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.candidates.clear();
+        self.state_inputs.clear();
+        self.republishes.clear();
+        self.notifications.clear();
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty()
+            && self.state_inputs.is_empty()
+            && self.republishes.is_empty()
+            && self.notifications.is_empty()
+    }
+}
+
+/// Error returned by a transform when decoding or encoding fails unexpectedly.
+#[derive(Debug, Error)]
+pub enum TransformError {
+    #[error("arena error: {0}")]
+    Arena(#[from] ArenaError),
+
+    #[error("invalid payload for {dataset}: {detail}")]
+    InvalidPayload {
+        dataset: &'static str,
+        detail: String,
+    },
+}
+
+/// Context passed into dataset transforms (read-only snapshots + backend mode).
+pub struct TransformContext<'a> {
+    pub snapshots: &'a SnapshotRegistry,
+    pub starrocks_enabled: bool,
+    pub msg_idx: u32,
+}
+
+/// Routes a single message to the dataset's pure transform entrypoint.
+pub fn dispatch_dataset(
+    dataset: DatasetId,
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+) -> Result<TransformOutcome, TransformError> {
+    match dataset {
+        DatasetId::Logs | DatasetId::SnmpTraps => logs::transform(msg, ctx, arena, sinks, outputs),
+        DatasetId::Metrics | DatasetId::Telemetry => {
+            metrics::transform(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::OtelMetrics => otel::transform_metrics(msg, ctx, arena, sinks, outputs),
+        DatasetId::OtelTraces => otel::transform_traces(msg, ctx, arena, sinks, outputs),
+        DatasetId::Flows => flows::transform_flows(msg, ctx, arena, sinks, outputs),
+        DatasetId::FlowAttributionObservations => {
+            flows::transform_attribution_observations(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::FlowAttributionUpdates => {
+            flows::transform_attribution_updates(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::Events | DatasetId::PowerDns => {
+            events::transform_events(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::AxisMqtt => events::transform_axis_mqtt(msg, ctx, arena, sinks, outputs),
+        DatasetId::Falco => events::transform_falco(msg, ctx, arena, sinks, outputs),
+        DatasetId::RumBeacons => misc::transform_rum_beacons(msg, ctx, arena, sinks, outputs),
+        DatasetId::AvailabilityTransitions => {
+            misc::transform_availability_transitions(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::Mtr => misc::transform_mtr(msg, ctx, arena, sinks, outputs),
+        DatasetId::AdhocScan => misc::transform_adhoc_scan(msg, ctx, arena, sinks, outputs),
+        DatasetId::ExposureTransitions => {
+            exposure::transform_transitions(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::ExposureDimensions => {
+            exposure::transform_dimensions(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::ExposureSnapshots => {
+            exposure::transform_snapshots(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::Trivy => control_signals::transform_trivy(msg, ctx, arena, sinks, outputs),
+        DatasetId::K8sNodes => {
+            control_signals::transform_k8s_nodes(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::K8sPublicEndpoints => {
+            control_signals::transform_k8s_public_endpoints(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::BmpRouterState => {
+            control_signals::transform_bmp_router_state(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::AnalyticsSignals => {
+            control_signals::transform_analytics_signals(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::EdgeRecord | DatasetId::EdgeRecordAudit | DatasetId::EdgeRecordRecovery => {
+            edge_record::transform(msg, ctx, arena, sinks, outputs)
+        }
+        DatasetId::EdgeRecordQuarantine | DatasetId::EdgeRecordDlq | DatasetId::Default => {
+            Ok(TransformOutcome::AckUnstored)
+        }
+    }
+}

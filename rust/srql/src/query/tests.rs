@@ -129,5 +129,6 @@ fn test_config() -> AppConfig {
         db_statement_timeout: StdDuration::from_secs(30),
         trace_summary_read: None,
         camera_scope: None,
+        redaction_policy: crate::redaction::RedactionPolicy::disabled(),
     }
 }

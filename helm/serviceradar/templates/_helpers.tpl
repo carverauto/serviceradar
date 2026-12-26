@@ -362,7 +362,8 @@ core's inventory projection, the subject list core reads, and the generator's
 required-files check, so the three cannot drift. The files that are copies of
 another identity's certificate (flowgger, otel, netflow-collector) are not
 identities and are not listed. Disabling vantage removes the addon media worker
-from this inventory even if the Secret still holds its certificate.
+from this inventory even if the Secret still holds its certificate, and the
+telemetry writer identity is listed only while telemetryWriter.enabled is true.
 */}}
 {{- define "serviceradar.natsChartIdentities" -}}
 - {file: "tools.pem", cn: "serviceradar-tools"}
@@ -378,6 +379,9 @@ from this inventory even if the Secret still holds its certificate.
 - {file: "falcosidekick.pem", cn: "serviceradar-falcosidekick"}
 - {file: "trivy-sidecar.pem", cn: "serviceradar-trivy-sidecar"}
 - {file: "k8s-inventory.pem", cn: "serviceradar-k8s-inventory"}
+{{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+- {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
+{{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
 - {file: "media-worker.pem", cn: "serviceradar-media-worker"}
 - {file: "vantage.pem", cn: "serviceradar-vantage"}
@@ -2411,7 +2415,7 @@ tls://{{ . }}
 {{- define "serviceradar.componentServiceAccount" -}}
 {{- $component := .component -}}
 {{- $values := .values -}}
-{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
+{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
 {{- $neutral := get (default (dict) $values.serviceAccounts) $component -}}
 {{- $fallback := get $defaults $component -}}
 {{- if eq $component "agent" -}}

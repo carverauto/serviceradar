@@ -1,0 +1,185 @@
+use crate::manifest::SnapshotError;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+// ---------------------------------------------------------------------------
+// 1. TelemetryWriterSettingsSnapshot
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryWriterSettingsSnapshot {
+    #[serde(default)]
+    pub flush_rows: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub flush_bytes: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub flush_age_ms: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub load_concurrency_min: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub load_concurrency_max: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub max_ack_pending: Option<usize>,
+    #[serde(default)]
+    pub candidate_inline_max_bytes: Option<usize>,
+    #[serde(default)]
+    pub bucket_counts: BTreeMap<String, u32>,
+}
+
+impl TelemetryWriterSettingsSnapshot {
+    pub fn flush_rows_for(&self, dataset: &str, default: usize) -> usize {
+        self.flush_rows.get(dataset).copied().unwrap_or(default)
+    }
+
+    pub fn flush_bytes_for(&self, dataset: &str, default: usize) -> usize {
+        self.flush_bytes.get(dataset).copied().unwrap_or(default)
+    }
+
+    pub fn flush_age_ms_for(&self, dataset: &str, default: u64) -> u64 {
+        self.flush_age_ms.get(dataset).copied().unwrap_or(default)
+    }
+
+    pub fn load_concurrency_bounds_for(
+        &self,
+        dataset: &str,
+        default_min: usize,
+        default_max: usize,
+    ) -> (usize, usize) {
+        let min = self
+            .load_concurrency_min
+            .get(dataset)
+            .copied()
+            .unwrap_or(default_min)
+            .max(1);
+        let max = self
+            .load_concurrency_max
+            .get(dataset)
+            .copied()
+            .unwrap_or(default_max)
+            .max(min);
+        (min, max)
+    }
+
+    pub fn bucket_count_for(&self, dataset: &str, default: u32) -> u32 {
+        self.bucket_counts.get(dataset).copied().unwrap_or(default)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. RuleSetSnapshot
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RawRuleSetSnapshot {
+    #[serde(default)]
+    revision: Option<String>,
+    #[serde(default)]
+    stateful_rules: Vec<serde_json::Value>,
+    #[serde(default)]
+    promotion_rules: Vec<serde_json::Value>,
+    #[serde(default)]
+    event_rules: Vec<serde_json::Value>,
+    #[serde(default)]
+    metric_rules: Vec<serde_json::Value>,
+    #[serde(default)]
+    log_rules: Vec<serde_json::Value>,
+}
+
+/// Raw and structured rule set snapshot fed into `rust/rule-index`.
+#[derive(Debug, Clone)]
+pub struct RuleSetSnapshot {
+    pub revision: Option<String>,
+    pub stateful_rules: Vec<serde_json::Value>,
+    pub promotion_rules: Vec<serde_json::Value>,
+    pub event_rules: Vec<serde_json::Value>,
+    pub metric_rules: Vec<serde_json::Value>,
+    pub log_rules: Vec<serde_json::Value>,
+    pub raw_payload: Arc<[u8]>,
+}
+
+impl RuleSetSnapshot {
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, SnapshotError> {
+        let raw: RawRuleSetSnapshot =
+            serde_json::from_slice(payload).map_err(|err| SnapshotError::Decode {
+                name: "rule_set".to_string(),
+                version: 0,
+                reason: err.to_string(),
+            })?;
+        Ok(Self {
+            revision: raw.revision,
+            stateful_rules: raw.stateful_rules,
+            promotion_rules: raw.promotion_rules,
+            event_rules: raw.event_rules,
+            metric_rules: raw.metric_rules,
+            log_rules: raw.log_rules,
+            raw_payload: Arc::from(payload),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. ZenBundleSnapshot
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZenRuleBundleEntry {
+    pub stream_name: String,
+    pub subject: String,
+    #[serde(default)]
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RawZenBundleSnapshot {
+    #[serde(default)]
+    schema: Option<String>,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    bundles: Vec<ZenRuleBundleEntry>,
+}
+
+/// Compiled-index wrapper around a published Zen rule bundle snapshot.
+#[derive(Debug, Clone)]
+pub struct ZenBundleSnapshot {
+    pub schema: Option<String>,
+    pub digest: Option<String>,
+    bundles: Vec<ZenRuleBundleEntry>,
+    by_stream_subject: HashMap<(String, String), usize>,
+    pub raw_payload: Arc<[u8]>,
+}
+
+impl ZenBundleSnapshot {
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, SnapshotError> {
+        let raw: RawZenBundleSnapshot =
+            serde_json::from_slice(payload).map_err(|err| SnapshotError::Decode {
+                name: "zen_bundle".to_string(),
+                version: 0,
+                reason: err.to_string(),
+            })?;
+        let mut by_stream_subject = HashMap::with_capacity(raw.bundles.len());
+        for (idx, entry) in raw.bundles.iter().enumerate() {
+            by_stream_subject.insert((entry.stream_name.clone(), entry.subject.clone()), idx);
+        }
+        Ok(Self {
+            schema: raw.schema,
+            digest: raw.digest,
+            bundles: raw.bundles,
+            by_stream_subject,
+            raw_payload: Arc::from(payload),
+        })
+    }
+
+    pub fn bundles(&self) -> &[ZenRuleBundleEntry] {
+        &self.bundles
+    }
+
+    pub fn bundle_for(&self, stream_name: &str, subject: &str) -> Option<&ZenRuleBundleEntry> {
+        self.by_stream_subject
+            .get(&(stream_name.to_string(), subject.to_string()))
+            .map(|&idx| &self.bundles[idx])
+    }
+}

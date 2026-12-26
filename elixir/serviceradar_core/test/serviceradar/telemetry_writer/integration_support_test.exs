@@ -1,0 +1,400 @@
+defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadar.TelemetryWriter.HealthRegistry
+  alias ServiceRadar.TelemetryWriter.NotifyRelay
+  alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.StarRocksTuning
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
+  alias ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler
+
+  describe "Settings" do
+    test "defaults match TelemetryWriterSettings and keep read-time redaction disabled" do
+      defaults = Settings.defaults()
+
+      assert defaults.default_flush_max_rows == 10_000
+      assert defaults.default_flush_max_bytes == 8_388_608
+      assert defaults.default_flush_max_age_ms == 5_000
+      assert defaults.load_concurrency_min == 1
+      assert defaults.load_concurrency_max == 4
+      assert defaults.candidate_inline_max_bytes == 524_288
+      assert defaults.read_time_redaction_enabled == false
+      assert defaults.read_time_redaction_use_builtin == true
+      assert defaults.read_time_redaction_extra_keys == []
+      assert is_nil(defaults.state_stream_max_bytes)
+
+      assert Settings.redaction_policy(defaults) == %{
+               "enabled" => false,
+               "use_builtin_patterns" => true,
+               "extra_attribute_keys" => [],
+               "replacement" => "[REDACTED]"
+             }
+    end
+
+    test "changeset validates concurrency bounds, bucket counts, and normalizes redaction keys" do
+      invalid =
+        Settings.changeset(Settings.defaults(), %{
+          load_concurrency_min: 4,
+          load_concurrency_max: 2,
+          bucket_counts: %{"logs" => 0}
+        })
+
+      refute invalid.valid?
+      assert %{load_concurrency_max: [_], bucket_counts: [_]} = errors_on(invalid)
+
+      valid =
+        Settings.changeset(Settings.defaults(), %{
+          load_concurrency_min: 2,
+          load_concurrency_max: 8,
+          bucket_counts: %{"logs" => 16},
+          read_time_redaction_enabled: true,
+          read_time_redaction_extra_keys: ["  account_pin ", "", "account_pin", "tenant_key"]
+        })
+
+      assert valid.valid?
+
+      applied = Ecto.Changeset.apply_changes(valid)
+
+      assert Settings.redaction_policy(applied) == %{
+               "enabled" => true,
+               "use_builtin_patterns" => true,
+               "extra_attribute_keys" => ["account_pin", "tenant_key"],
+               "replacement" => "[REDACTED]"
+             }
+    end
+
+    test "effective_settings falls back to code defaults when Repo is unavailable" do
+      effective = Settings.effective_settings()
+      assert effective == Settings.defaults()
+    end
+  end
+
+  describe "SnapshotPublisher" do
+    test "builds manifest with matching SHA-256 and routes KV vs Object Store at 512 KiB" do
+      small = ~s({"entries":{}})
+      expected_digest = :sha256 |> :crypto.hash(small) |> Base.encode16(case: :lower)
+
+      {:ok, kv_manifest} =
+        SnapshotPublisher.build_manifest("oui_table", 7, small, published_at_ns: 1_234_567_890)
+
+      assert kv_manifest["name"] == "oui_table"
+      assert kv_manifest["version"] == 7
+      assert kv_manifest["sha256"] == expected_digest
+      assert kv_manifest["published_at_ns"] == 1_234_567_890
+      assert kv_manifest["storage"]["kind"] == "kv"
+      assert kv_manifest["storage"]["bucket"] == "SERVICERADAR_WRITER_SNAPSHOTS"
+
+      exact_boundary = :binary.copy("a", SnapshotPublisher.inline_threshold_bytes())
+      {:ok, boundary_manifest} = SnapshotPublisher.build_manifest("rule_set", 1, exact_boundary)
+      assert boundary_manifest["storage"]["kind"] == "kv"
+
+      large = :binary.copy("a", SnapshotPublisher.inline_threshold_bytes() + 1)
+      {:ok, obj_manifest} = SnapshotPublisher.build_manifest("rule_set", 2, large)
+      assert obj_manifest["storage"]["kind"] == "object_store"
+      assert obj_manifest["storage"]["bucket"] == "SERVICERADAR_WRITER_PAYLOADS"
+      assert String.starts_with?(obj_manifest["storage"]["object"], "rule_set/v2/")
+
+      assert {:error, {:unknown_snapshot, "bogus"}} =
+               SnapshotPublisher.build_manifest("bogus", 1, small)
+    end
+
+    test "publish writes payload bytes before writing manifest" do
+      parent = self()
+      payload = SnapshotPublisher.encode_oui_snapshot(%{"00:1A:2B" => "Example Vendor"})
+
+      {:ok, manifest} =
+        SnapshotPublisher.publish("oui_table", 3, payload,
+          published_at_ns: 42,
+          kv_put: fn bucket, key, value ->
+            send(parent, {:kv_put, bucket, key, value})
+            :ok
+          end,
+          object_put: fn bucket, object, value ->
+            send(parent, {:object_put, bucket, object, value})
+            :ok
+          end
+        )
+
+      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", "oui_table.v3.payload", ^payload}
+      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", "oui_table", manifest_json}
+      assert Jason.decode!(manifest_json) == manifest
+    end
+
+    test "encode_device_attribution_snapshot includes only confirmed addresses" do
+      encoded =
+        SnapshotPublisher.encode_device_attribution_snapshot(%{
+          addresses: [
+            %{partition: "default", ip: "192.0.2.10", device_uid: "dev-1", confirmed: true},
+            %{partition: "default", ip: "192.0.2.11", device_uid: "dev-2", confirmed: false},
+            %{partition: "default", ip: "192.0.2.12", device_uid: "dev-3"}
+          ],
+          agents: [%{agent_id: "agent-1", device_uid: "dev-1"}]
+        })
+
+      decoded = Jason.decode!(encoded)
+
+      assert decoded["addresses"] == [
+               %{
+                 "partition" => "default",
+                 "ip" => "192.0.2.10",
+                 "device_uid" => "dev-1",
+                 "confirmed" => true
+               }
+             ]
+
+      assert decoded["agents"] == [%{"agent_id" => "agent-1", "device_uid" => "dev-1"}]
+    end
+
+    test "encode_settings_snapshot and encode_edge_grants_snapshot emit Rust-compatible JSON" do
+      settings_json =
+        Settings.defaults()
+        |> Map.put(:bucket_counts, %{"logs" => 8})
+        |> SnapshotPublisher.encode_settings_snapshot()
+        |> Jason.decode!()
+
+      assert settings_json["bucket_counts"] == %{"logs" => 8}
+      assert settings_json["candidate_inline_max_bytes"] == 524_288
+
+      grants_json =
+        [
+          %{
+            grant_id: "g-1",
+            agent_id: "agent-1",
+            partition: "default",
+            spool_id: "spool-1",
+            seq_start: 1,
+            seq_end: 10,
+            not_before_ns: 100,
+            expires_at_ns: 200,
+            signature: "sig"
+          }
+        ]
+        |> SnapshotPublisher.encode_edge_grants_snapshot([
+          %{
+            revocation_id: "r-1",
+            agent_id: "agent-1",
+            partition: "default",
+            start_ns: 150,
+            end_ns: 160
+          }
+        ])
+        |> Jason.decode!()
+
+      assert [%{"grant_id" => "g-1", "seq_end" => 10}] = grants_json["grants"]
+      assert [%{"revocation_id" => "r-1", "spool_id" => nil}] = grants_json["revoked_intervals"]
+    end
+  end
+
+  describe "StateStreamSpec" do
+    test "declares STATE_V1 and TELEMETRY_DLQ_V1 configs with CNPG override" do
+      compact = StateStreamSpec.state_stream_config(profile: :compact)
+      assert compact.name == "STATE_V1"
+      assert compact.subjects == ["state.v1.>"]
+      assert compact.retention == "workqueue"
+      assert compact.discard == "new"
+      assert compact.num_replicas == 1
+      assert compact.max_bytes == StateStreamSpec.profile_default_max_bytes(:compact)
+
+      override = StateStreamSpec.state_stream_config(profile: :standard, max_bytes: 99_999_999)
+      assert override.num_replicas == 3
+      assert override.max_bytes == 99_999_999
+
+      dlq = StateStreamSpec.dlq_stream_config(profile: :standard)
+      assert dlq.name == "TELEMETRY_DLQ_V1"
+      assert dlq.subjects == ["telemetry.dlq.v1.>"]
+      assert dlq.retention == "limits"
+    end
+
+    test "distinguishes leased block durables from shared durables with unlimited redelivery" do
+      assert length(StateStreamSpec.leased_families()) == 6
+      assert length(StateStreamSpec.shared_families()) == 12
+
+      {:ok, leased} = StateStreamSpec.durable_spec("trivy_report", block: 42)
+      assert leased.mode == :leased_block
+      assert leased.durable_name == "state-v1-trivy_report-b042"
+      assert leased.filter_subject == "state.v1.trivy_report.b042"
+      assert leased.max_deliver == -1
+
+      assert {:error, {:invalid_block, "trivy_report", nil}} =
+               StateStreamSpec.durable_spec("trivy_report")
+
+      {:ok, shared} = StateStreamSpec.durable_spec("bgp_routing_observation")
+      assert shared.mode == :shared
+      assert shared.durable_name == "state-v1-bgp_routing_observation"
+      assert shared.filter_subject == "state.v1.bgp_routing_observation.>"
+      assert shared.max_deliver == -1
+
+      assert {:error, {:unknown_family, "nope"}} = StateStreamSpec.durable_spec("nope")
+    end
+  end
+
+  describe "NotifyRelay" do
+    test "decodes both JSON and protobuf FlushNotification payloads and dispatches" do
+      json =
+        Jason.encode!(%{
+          "dataset" => "logs",
+          "row_count" => 25,
+          "flushed_at_ns" => 1_700_000_000_000_000_000,
+          "replica_id" => "writer-0",
+          "summary_json" => "{}"
+        })
+
+      assert {:ok, from_json} = NotifyRelay.decode_notification(json)
+      assert from_json.dataset == "logs"
+      assert from_json.row_count == 25
+
+      # Protobuf wire bytes for FlushNotification{dataset: "otel_traces", row_count: 150}
+      # Field 1 (string, len 11): <<0x0A, 11, "otel_traces">>
+      # Field 2 (varint, 150):    <<0x10, 0x96, 0x01>>
+      proto = <<0x0A, 11, "otel_traces", 0x10, 0x96, 0x01>>
+      assert {:ok, from_proto} = NotifyRelay.decode_notification(proto)
+      assert from_proto.dataset == "otel_traces"
+      assert from_proto.row_count == 150
+
+      parent = self()
+
+      assert {:ok, "otel_traces"} =
+               NotifyRelay.dispatch(from_proto, fn dataset, payload ->
+                 send(parent, {:broadcast, dataset, payload.row_count})
+               end)
+
+      assert_receive {:broadcast, "otel_traces", 150}
+
+      assert {:ignored, :empty_flush} =
+               NotifyRelay.dispatch(%{dataset: "logs", row_count: 0}, fn _, _ -> :ok end)
+
+      assert {:ignored, "custom_unknown"} =
+               NotifyRelay.dispatch(%{dataset: "custom_unknown", row_count: 5}, fn _, _ -> :ok end)
+    end
+  end
+
+  describe "TraceSummaryRefreshHandler" do
+    test "coalesces requests, clamps to 1-hour bound, and enqueues once" do
+      assert TraceSummaryRefreshHandler.max_catchup_span_seconds() == 3_600
+
+      base_ns = 1_700_000_000 * 1_000_000_000
+      three_hours_ns = 3 * 3_600 * 1_000_000_000
+
+      parent = self()
+
+      {:ok, result} =
+        TraceSummaryRefreshHandler.handle_batch(
+          [
+            %{
+              window_start_ns: base_ns,
+              window_end_ns: base_ns + 60_000_000_000,
+              trace_ids: ["t1", "t2"],
+              reason: "flush"
+            },
+            %{
+              window_start_ns: base_ns + 10_000_000_000,
+              window_end_ns: base_ns + three_hours_ns,
+              trace_ids: ["t2", "t3"],
+              reason: "catchup"
+            }
+          ],
+          enqueue_fun: fn ->
+            send(parent, :enqueued)
+            {:ok, :fake_job}
+          end
+        )
+
+      assert_receive :enqueued
+      refute_receive :enqueued
+
+      assert result.status == :enqueued
+      assert result.coalesced_count == 2
+      assert result.request.trace_ids == ["t1", "t2", "t3"]
+
+      assert DateTime.diff(result.request.window_end, result.request.window_start, :second) ==
+               3_600
+    end
+  end
+
+  describe "StarRocksTuning" do
+    test "generates CREATE/ALTER DDL for rg_telemetry_writer and future-partition DEFAULT BUCKETS only" do
+      create_sql = StarRocksTuning.resource_group_ddl(8)
+      assert create_sql =~ "CREATE RESOURCE GROUP rg_telemetry_writer"
+      assert create_sql =~ ~s("cpu_weight" = "2")
+
+      alter_sql = StarRocksTuning.resource_group_ddl(8, exists?: true)
+      assert alter_sql =~ "ALTER RESOURCE GROUP rg_telemetry_writer"
+
+      {:ok, ddls} =
+        StarRocksTuning.future_partition_bucket_ddl("serviceradar", %{
+          "logs" => 16,
+          "flows" => 32
+        })
+
+      assert ddls == [
+               "ALTER TABLE serviceradar.ocsf_network_activity DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 32",
+               "ALTER TABLE serviceradar.logs DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 16"
+             ]
+
+      assert {:error, {:invalid_bucket_count, "logs", 0}} =
+               StarRocksTuning.future_partition_bucket_ddl("serviceradar", %{"logs" => 0})
+
+      assert {:error, {:unknown_dataset, "missing"}} =
+               StarRocksTuning.future_partition_bucket_ddl("serviceradar", %{"missing" => 4})
+
+      assert {:error, {:invalid_database, "bad;db"}} =
+               StarRocksTuning.future_partition_bucket_ddl("bad;db", %{"logs" => 4})
+    end
+  end
+
+  describe "HealthRegistry" do
+    test "reports unhealthy when zero replicas ready or a required stream lacks consumers" do
+      empty = HealthRegistry.new(required_streams: ["logs", "flows"], stale_after_ms: 10_000)
+      report = HealthRegistry.cluster_health(empty, now_ms: 50_000)
+      refute report.healthy
+      assert report.status == :unhealthy
+      assert report.streams_without_consumers == ["logs", "flows"]
+
+      partial =
+        HealthRegistry.record_heartbeat(
+          empty,
+          "writer-0",
+          %{
+            ready: true,
+            snapshots: %{"settings" => 2},
+            rejected_snapshots: %{},
+            consumer_lag: %{"logs" => 12},
+            leaf_source_lag: %{"events" => 0}
+          },
+          49_000
+        )
+
+      partial_report = HealthRegistry.cluster_health(partial, now_ms: 50_000)
+      refute partial_report.healthy
+      assert partial_report.ready_replicas == 1
+      assert partial_report.streams_without_consumers == ["flows"]
+
+      healthy =
+        HealthRegistry.record_heartbeat(
+          partial,
+          "writer-1",
+          %{ready: true, consumer_lag: %{"flows" => 0}},
+          49_500
+        )
+
+      healthy_report = HealthRegistry.cluster_health(healthy, now_ms: 50_000)
+      assert healthy_report.healthy
+      assert healthy_report.status == :healthy
+      assert healthy_report.ready_replicas == 2
+      assert healthy_report.streams_without_consumers == []
+
+      expired_report = HealthRegistry.cluster_health(healthy, now_ms: 70_000)
+      refute expired_report.healthy
+      assert expired_report.ready_replicas == 0
+    end
+  end
+
+  defp errors_on(changeset) do
+    Ecto.Changeset.traverse_errors(changeset, fn {message, opts} ->
+      Regex.replace(~r"%{(\w+)}", message, fn _, key ->
+        opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
+      end)
+    end)
+  end
+end

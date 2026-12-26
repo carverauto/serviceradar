@@ -56,7 +56,7 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       assert %DateTime{} = result.created_at
     end
 
-    test "redacts sensitive NATS credentials before storing log rows" do
+    test "stores credential-shaped NATS log content as received without write-path redaction" do
       json_data =
         Jason.encode!(%{
           "timestamp" => "2024-01-15T10:30:00Z",
@@ -73,16 +73,14 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
 
       result = Logs.parse_message(%{data: json_data, metadata: %{subject: "logs.otel"}})
 
-      assert result.body =~ ~s|nkey_seed => <<"[REDACTED]">>|
-      assert result.body =~ ~s|jwt => <<"[REDACTED]">>|
-      refute result.body =~ "SENSITIVE_NKEY"
-      refute result.body =~ "SENSITIVE_JWT"
-      assert result.attributes["jwt"] == "[REDACTED]"
-      assert result.attributes["nested"]["nkey_seed"] == "[REDACTED]"
+      assert result.body =~ ~s|nkey_seed => <<"SENSITIVE_NKEY">>|
+      assert result.body =~ ~s|jwt => <<"SENSITIVE_JWT">>|
+      assert result.attributes["jwt"] == "SENSITIVE_ATTR_JWT"
+      assert result.attributes["nested"]["nkey_seed"] == "SENSITIVE_NESTED_SEED"
       assert result.attributes["safe"] == "kept"
     end
 
-    test "redacts a crash report's TURN and ICE credentials in every rendering" do
+    test "stores crash report fields as received without rewriting them" do
       # Invented values in the shape of a crashed TURN client: its password,
       # the HMAC key derived from it, and an ICE agent's passwords.
       key = :crypto.hash(:md5, "1700000000:synthetic-user:realm.example.com:synthetic-pass")
@@ -112,22 +110,13 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
         })
 
       result = Logs.parse_message(%{data: json_data, metadata: %{subject: "logs.otel"}})
-      stored = Jason.encode!([result.body, result.attributes])
 
-      for secret <- [
-            "synthetic-turn-password",
-            "synthetic-local-pwd",
-            "synthetic-remote-pwd",
-            "#{k1}, #{k2}, #{k3}",
-            "#{k1},#{k2},#{k3}"
-          ] do
-        refute stored =~ secret
-      end
-
-      refute stored =~ "[REDACTED]]"
-      assert result.attributes["crash_reason"] =~ ~s(password => <<"[REDACTED]">>)
-      assert result.body =~ ~s(password: "[REDACTED]")
-      assert result.attributes["crash_reason"] =~ "1700000000:synthetic-user"
+      assert result.body == "GenServer terminating\n" <> elixir
+      assert result.attributes["crash_reason"] == erlang
+      assert result.attributes["reason"] == erlang
+      assert result.attributes["elixir_translation"] == elixir
+      assert result.attributes["crash_reason"] =~ "#{k1},#{k2},#{k3}"
+      assert result.body =~ "synthetic-turn-password"
     end
 
     test "parses camelCase fields" do

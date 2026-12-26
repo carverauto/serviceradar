@@ -1,0 +1,222 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Telemetry store adapters behind the [`TableStore`] trait: StarRocks Stream
+//! Load (CSV/NDJSON) and CNPG binary `COPY`.
+
+mod cnpg;
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use serviceradar_starrocks_load::{
+    LoadBody, LoadError, LoadErrorClass, LoadFormat, LoadOptions, LoadOutcome, StreamLoadClient,
+    StreamLoadConfig, deterministic_label,
+};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpStream;
+
+pub use cnpg::CnpgStore;
+
+use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM, SinkFormat};
+use crate::tables::TableId;
+
+/// Why a load did not commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreFailure {
+    /// The store is saturated; back off and lower load concurrency.
+    Overload(String),
+    /// The store is unreachable or restarting; retry the same body.
+    Transient(String),
+    /// The store rejected the body's data; bisect to isolate the messages.
+    Data(String),
+}
+
+impl StoreFailure {
+    pub fn class(&self) -> LoadErrorClass {
+        match self {
+            Self::Overload(_) => LoadErrorClass::Overload,
+            Self::Transient(_) => LoadErrorClass::Transient,
+            Self::Data(_) => LoadErrorClass::DataError,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Overload(m) | Self::Transient(m) | Self::Data(m) => m,
+        }
+    }
+}
+
+/// A per-worker telemetry store. Implementations are used from one thread only.
+#[allow(async_fn_in_trait)]
+pub trait TableStore {
+    /// Durably stores a complete body of `rows` rows for `table`; returns rows written.
+    async fn store(
+        &mut self,
+        table: TableId,
+        body: Bytes,
+        rows: usize,
+    ) -> Result<u64, StoreFailure>;
+
+    /// Returns `true` when the store accepts connections.
+    async fn probe(&mut self) -> bool;
+}
+
+/// The worker's active store, selected by configuration.
+#[allow(clippy::large_enum_variant)]
+pub enum WorkerStore {
+    StarRocks(StarRocksStore),
+    Cnpg(CnpgStore),
+}
+
+impl TableStore for WorkerStore {
+    async fn store(
+        &mut self,
+        table: TableId,
+        body: Bytes,
+        rows: usize,
+    ) -> Result<u64, StoreFailure> {
+        match self {
+            Self::StarRocks(s) => s.store(table, body, rows).await,
+            Self::Cnpg(s) => s.store(table, body, rows).await,
+        }
+    }
+
+    async fn probe(&mut self) -> bool {
+        match self {
+            Self::StarRocks(s) => s.probe().await,
+            Self::Cnpg(s) => s.probe().await,
+        }
+    }
+}
+
+/// StarRocks Stream Load adapter.
+pub struct StarRocksStore {
+    client: StreamLoadClient,
+    format: SinkFormat,
+    fe_authority: String,
+    columns: Vec<Option<LoadOptions>>,
+}
+
+impl StarRocksStore {
+    pub fn new(config: StreamLoadConfig, format: SinkFormat) -> Result<Self, LoadError> {
+        let fe_authority = authority_of(&config.fe_url);
+        let client = StreamLoadClient::new(config)?;
+        let columns = TableId::ALL.iter().map(|_| None).collect();
+        Ok(Self {
+            client,
+            format,
+            fe_authority,
+            columns,
+        })
+    }
+
+    fn options(&mut self, table: TableId) -> &LoadOptions {
+        self.columns[table.index()].get_or_insert_with(|| LoadOptions {
+            columns: Some(
+                table
+                    .starrocks_columns()
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect(),
+            ),
+            ..LoadOptions::default()
+        })
+    }
+
+    fn load_format(&self) -> LoadFormat {
+        match self.format {
+            SinkFormat::StarRocksNdJson => LoadFormat::NdJson,
+            _ => LoadFormat::Csv {
+                column_separator: char::from(CSV_COLUMN_SEP).to_string(),
+                row_delimiter: char::from(CSV_ROW_DELIM).to_string(),
+            },
+        }
+    }
+}
+
+impl TableStore for StarRocksStore {
+    async fn store(
+        &mut self,
+        table: TableId,
+        body: Bytes,
+        rows: usize,
+    ) -> Result<u64, StoreFailure> {
+        let name = table.starrocks_table_name();
+        let digest = hex::encode(Sha256::digest(&body));
+        let load = LoadBody {
+            raw_len: body.len(),
+            bytes: body,
+            label: deterministic_label(name, name, &digest),
+            row_count: rows,
+            format: self.load_format(),
+            gzip: false,
+        };
+        let opts = self.options(table).clone();
+        match self.client.load(name, &load, &opts).await {
+            Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),
+            Ok(LoadOutcome::DataRejected { message, .. }) => Err(StoreFailure::Data(message)),
+            Err(err) => Err(match err.class() {
+                LoadErrorClass::Overload => StoreFailure::Overload(err.to_string()),
+                LoadErrorClass::Transient => StoreFailure::Transient(err.to_string()),
+                LoadErrorClass::DataError => StoreFailure::Data(err.to_string()),
+            }),
+        }
+    }
+
+    async fn probe(&mut self) -> bool {
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                TcpStream::connect(&self.fe_authority)
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    }
+}
+
+fn authority_of(url: &str) -> String {
+    let trimmed = url.trim();
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (443, r)
+    } else {
+        (80, trimmed.strip_prefix("http://").unwrap_or(trimmed))
+    };
+    let host_port = rest.split('/').next().unwrap_or(rest);
+    let has_port = host_port
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if has_port {
+        host_port.to_owned()
+    } else {
+        format!("{host_port}:{default_port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authority_of;
+
+    #[test]
+    fn fe_authority_defaults_the_port_by_scheme() {
+        assert_eq!(
+            authority_of("http://starrocks-fe.example.com:8030/"),
+            "starrocks-fe.example.com:8030"
+        );
+        assert_eq!(authority_of("https://fe.example.com"), "fe.example.com:443");
+        assert_eq!(authority_of("http://192.0.2.10"), "192.0.2.10:80");
+    }
+}

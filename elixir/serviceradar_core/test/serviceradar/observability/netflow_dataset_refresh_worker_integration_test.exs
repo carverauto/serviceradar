@@ -16,6 +16,9 @@ defmodule ServiceRadar.Observability.NetflowDatasetRefreshWorkerIntegrationTest 
 
   setup do
     clear_dataset_tables()
+    FlowEnrichment.clear_oui_cache()
+
+    on_exit(fn -> FlowEnrichment.clear_oui_cache() end)
     :ok
   end
 
@@ -122,6 +125,8 @@ defmodule ServiceRadar.Observability.NetflowDatasetRefreshWorkerIntegrationTest 
     %{id: active_id, record_count: 2} = active_oui_snapshot!()
     assert oui_prefix_count(active_id) == 2
     assert oui_snapshot_count() == 1
+    assert FlowEnrichment.oui_vendor_for_mac("001122334455") == "Example Vendor A"
+    assert FlowEnrichment.oui_vendor_for_mac("AABBCCDDEEFF") == "Example Vendor B"
 
     assert :ok = NetflowOuiDatasetRefreshWorker.perform(%Oban.Job{args: %{}})
 

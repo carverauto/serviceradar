@@ -1,0 +1,108 @@
+//! Pull transport helpers: delivery acceptance, buffered-delivery draining,
+//! and `409 Message Size Exceeds MaxBytes` handling.
+
+use std::time::Instant;
+
+use async_nats::jetstream::Message;
+use async_nats::{StatusCode, Subscriber};
+use futures::{FutureExt, StreamExt};
+use tracing::{trace, warn};
+
+use super::PullSession;
+use crate::ack::AckHandle;
+use crate::capacity::{PullSettlement, PullSettlementReason};
+use crate::consumer::PulledMessage;
+use crate::{PullError, Result};
+
+impl PullSession {
+    pub(super) fn accept_message(
+        &mut self,
+        raw: async_nats::Message,
+        received_at: Instant,
+    ) -> Result<(PulledMessage, Option<PullSettlement>)> {
+        let byte_len = raw.length;
+        let js_msg = Message {
+            message: raw,
+            context: self.js.clone(),
+        };
+        let handle = AckHandle::from_message(&js_msg, self.ack_policy)?;
+        self.in_flight.insert(&handle, received_at);
+        let settlement = self.capacity.record_message(byte_len, received_at);
+        Ok((
+            PulledMessage {
+                message: js_msg,
+                handle,
+                byte_len,
+            },
+            settlement,
+        ))
+    }
+
+    fn drain_subscriber(&mut self, subscriber: &mut Subscriber) {
+        while let Some(Some(raw)) = subscriber.next().now_or_never() {
+            if raw.status.unwrap_or(StatusCode::OK) != StatusCode::OK {
+                continue;
+            }
+            match self.accept_message(raw, Instant::now()) {
+                Ok((pulled, _)) => self.buffered.push_back(pulled),
+                Err(err) => warn!(
+                    stream = %self.stream_name(),
+                    consumer = %self.consumer_name(),
+                    error = %err,
+                    "dropping buffered pull delivery without a usable ack subject"
+                ),
+            }
+        }
+    }
+
+    pub(super) fn handle_oversize(&mut self) -> Result<Option<PulledMessage>> {
+        let settlement = self
+            .capacity
+            .settle_active_pull(PullSettlementReason::MessageSizeExceedsMaxBytes);
+        let Some(settlement) = settlement else {
+            return Ok(None);
+        };
+        let requested = settlement.requested_bytes;
+        self.finish_pull_transport(settlement);
+        self.capacity.record_oversize(requested);
+        let achievable = self.achievable_max_bytes();
+        if achievable <= requested && self.buffered.is_empty() {
+            return Err(self.oversize_error(achievable));
+        }
+        Ok(self.buffered.pop_front())
+    }
+
+    pub(super) fn achievable_max_bytes(&self) -> usize {
+        let limit = self.consumer.cached_info().config.max_bytes;
+        match usize::try_from(limit) {
+            Ok(limit) if limit > 0 => self.config.max_bytes.min(limit),
+            _ => self.config.max_bytes,
+        }
+    }
+
+    pub(super) fn oversize_error(&self, max_bytes: usize) -> PullError {
+        PullError::MessageExceedsMaxBytes {
+            stream: self.stream_name().to_string(),
+            consumer: self.consumer_name().to_string(),
+            max_bytes,
+        }
+    }
+
+    pub(super) fn finish_pull_transport(&mut self, settlement: PullSettlement) {
+        trace!(
+            stream = %self.stream_name(),
+            consumer = %self.consumer_name(),
+            reason = ?settlement.reason,
+            requested = settlement.requested_messages,
+            received = settlement.received_messages,
+            released = settlement.released_messages,
+            released_bytes = settlement.released_bytes,
+            "settled pull request"
+        );
+        if let Some(mut subscriber) = self.subscriber.take() {
+            self.drain_subscriber(&mut subscriber);
+        }
+        self.inbox = None;
+        self.last_settlement = Some(settlement);
+    }
+}

@@ -1,0 +1,28 @@
+[package]
+name = "serviceradar-starrocks-load"
+version = "0.1.0"
+description = "StarRocks Stream Load client with keep-alive HTTP/1.1, Expect: 100-continue redirect handling, deterministic content-digest labels, load-state reconciliation, error classification, and AIMD admission."
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+name = "serviceradar_starrocks_load"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+rustls = { workspace = true, features = ["ring"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "net", "sync", "time"] }

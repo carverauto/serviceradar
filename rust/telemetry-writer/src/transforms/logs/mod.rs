@@ -1,0 +1,102 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pure transform for `logs.>` and `traps.snmp.v1.<partition>.b<block>`, plus
+//! shared zero-copy protobuf wire scanning and formatting helpers reused by
+//! `metrics`, `otel`, and `flows`.
+
+mod helpers;
+mod json_zen;
+mod otlp;
+mod otlp_record;
+mod rules_promo;
+#[cfg(test)]
+pub(crate) mod tests;
+pub(crate) mod wire;
+
+pub(crate) use rules_promo::{
+    block_for_key_u8, candidate_kind, should_emit_state_input, with_compiled_rule_index,
+};
+
+use crate::arena::{ScratchArena, TableRowSink};
+use crate::transforms::{
+    MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
+};
+use json_zen::transform_json_log;
+use otlp::{transform_otlp_logs, transform_snmp_traps};
+
+pub(super) const NORMALIZED_SUBJECT_PREFIX: &str = "logs.normalized.";
+pub(super) const SNMP_TRAPS_SUBJECT_PREFIX: &str = "traps.snmp.v1.";
+pub(super) const OTEL_LOGS_SUBJECT: &str = "logs.otel";
+pub(super) const OTEL_LOGS_SUBJECT_PREFIX: &str = "logs.otel.";
+pub(super) const NORMALIZED_LOG_SCHEMA: &str = "otlp-normalized-v1";
+pub(super) const COLLECTOR_COLUMN_PREFIX: &str = "serviceradar.column.";
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+pub fn transform(
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+) -> Result<TransformOutcome, TransformError> {
+    let subject = msg.subject;
+    if subject.starts_with(SNMP_TRAPS_SUBJECT_PREFIX) {
+        return transform_snmp_traps(msg, ctx, arena, sinks, outputs);
+    }
+    if subject.starts_with(NORMALIZED_SUBJECT_PREFIX) {
+        if msg.log_schema != Some(NORMALIZED_LOG_SCHEMA) {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "unsupported_log_schema".to_owned(),
+                detail: format!("expected {NORMALIZED_LOG_SCHEMA}, got {:?}", msg.log_schema),
+            });
+        }
+        return transform_otlp_logs(
+            msg.payload,
+            msg,
+            ctx,
+            &mut arena.scratch_str,
+            sinks,
+            outputs,
+            true,
+            None,
+        );
+    }
+    if subject == OTEL_LOGS_SUBJECT || subject.starts_with(OTEL_LOGS_SUBJECT_PREFIX) {
+        if wire::looks_like_json(msg.payload) {
+            return transform_json_log(msg, ctx, arena, sinks, outputs);
+        }
+        return transform_otlp_logs(
+            msg.payload,
+            msg,
+            ctx,
+            &mut arena.scratch_str,
+            sinks,
+            outputs,
+            false,
+            None,
+        );
+    }
+    // All other `logs.*` subjects are JSON only (Zen rules run on JSON logs only).
+    if !wire::looks_like_json(msg.payload) {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "non_json_log_payload".to_owned(),
+            detail: format!("subject {subject} requires JSON payload"),
+        });
+    }
+    transform_json_log(msg, ctx, arena, sinks, outputs)
+}

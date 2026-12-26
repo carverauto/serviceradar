@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
 
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.EdgeSite
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
   alias ServiceRadarWebNG.Shell
   alias ServiceRadarWebNG.TempArchive
@@ -125,12 +126,16 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     base_url = Keyword.get_lazy(opts, :base_url, &default_base_url/0)
     bundle_url = "#{base_url}/api/collectors/#{package.id}/bundle"
 
-    String.trim("""
-    SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
-    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
-    cd collector-package-#{short_id(package.id)} && \\
-    ./deploy.sh
-    """)
+    String.trim(
+      """
+      SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
+      curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
+      cd collector-package-#{short_id(package.id)} && \\
+      ./deploy.sh
+      """
+
+      # Private functions
+    )
   end
 
   def update_command(package, _download_token, opts) do
@@ -144,8 +149,6 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     sudo ./update.sh
     """)
   end
-
-  # Private functions
 
   defp short_id(id) when is_binary(id), do: String.slice(id, 0, 8)
 
@@ -176,7 +179,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
 
     domain =
       if Map.get(component, :edge_site_id),
-        do: ServiceRadar.Edge.ManagedComponentNatsPermissions.jetstream_domain(component.edge_site_id)
+        do: ManagedComponentNatsPermissions.jetstream_domain(component.edge_site_id)
 
     opts = [
       managed_tls: tls,
@@ -215,7 +218,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
         %{"flow-collector.json" => Jason.encode!(optional(config, :nats_domain, domain), pretty: true)}
 
       "trapd" ->
-        config = package |> generate_trapd_config([]) |> Jason.decode!() |> Map.delete("nats_creds_file")
+        config = package |> generate_trapd_config(opts) |> Jason.decode!() |> Map.delete("nats_creds_file")
 
         security =
           tls
@@ -425,32 +428,53 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     # Apply any config overrides
     listen_addr = get_in(package.config_overrides, ["listen_addr"]) || "0.0.0.0:162"
     grpc_port = get_in(package.config_overrides, ["grpc_port"]) || 50_043
+    domain = trapd_jetstream_domain(package, opts)
 
-    config = %{
-      "listen_addr" => listen_addr,
-      "nats_url" => nats_url,
-      "nats_domain" => "edge",
-      "stream_name" => "events",
-      "subject" => "logs.snmp",
-      "partition" => site,
-      "nats_creds_file" => "/etc/serviceradar/creds/nats.creds",
-      "nats_security" => %{
-        "mode" => "mtls",
-        "cert_file" => "/etc/serviceradar/certs/collector.pem",
-        "key_file" => "/etc/serviceradar/certs/collector-key.pem",
-        "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
-      },
-      "grpc_listen_addr" => "0.0.0.0:#{grpc_port}",
-      "grpc_security" => %{
-        "mode" => "mtls",
-        "cert_dir" => "/etc/serviceradar/certs",
-        "cert_file" => "/etc/serviceradar/certs/collector.pem",
-        "key_file" => "/etc/serviceradar/certs/collector-key.pem",
-        "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
-      }
-    }
+    config =
+      optional(
+        %{
+          "listen_addr" => listen_addr,
+          "nats_url" => nats_url,
+          "stream_name" => "events",
+          "subject" => "logs.snmp",
+          "partition" => site,
+          "nats_creds_file" => "/etc/serviceradar/creds/nats.creds",
+          "nats_security" => %{
+            "mode" => "mtls",
+            "cert_file" => "/etc/serviceradar/certs/collector.pem",
+            "key_file" => "/etc/serviceradar/certs/collector-key.pem",
+            "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
+          },
+          "grpc_listen_addr" => "0.0.0.0:#{grpc_port}",
+          "grpc_security" => %{
+            "mode" => "mtls",
+            "cert_dir" => "/etc/serviceradar/certs",
+            "cert_file" => "/etc/serviceradar/certs/collector.pem",
+            "key_file" => "/etc/serviceradar/certs/collector-key.pem",
+            "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
+          }
+        },
+        "nats_domain",
+        domain
+      )
 
     Jason.encode!(config, pretty: true)
+  end
+
+  defp trapd_jetstream_domain(package, opts) do
+    cond do
+      is_binary(opts[:jetstream_domain]) and opts[:jetstream_domain] != "" ->
+        opts[:jetstream_domain]
+
+      is_binary(Map.get(package, :edge_site_id)) and Map.get(package, :edge_site_id) != "" ->
+        ManagedComponentNatsPermissions.jetstream_domain(package.edge_site_id)
+
+      match?(%{id: id} when is_binary(id) and id != "", Map.get(package, :edge_site)) ->
+        ManagedComponentNatsPermissions.jetstream_domain(package.edge_site.id)
+
+      true ->
+        nil
+    end
   end
 
   defp generate_netflow_config(package, opts) do

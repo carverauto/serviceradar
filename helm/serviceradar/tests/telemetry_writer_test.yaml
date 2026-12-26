@@ -1,0 +1,363 @@
+suite: telemetry writer
+templates:
+  - templates/telemetry-writer.yaml
+  - templates/core.yaml
+  - templates/nats.yaml
+  - templates/cert-generator-job.yaml
+release:
+  namespace: serviceradar-test
+tests:
+  - it: renders nothing when disabled by default
+    template: templates/telemetry-writer.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders interchangeable Deployment with probes, termination grace, topology spread, PDB, and NetworkPolicy
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      telemetryWriter.replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 30
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /livez
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EVENT_WRITER_WORKERS
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_REPLICAS
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - exists:
+          path: spec.template.spec.topologySpreadConstraints
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.minAvailable
+          value: 1
+        documentSelector:
+          path: kind
+          value: PodDisruptionBudget
+      - equal:
+          path: spec.policyTypes
+          value:
+            - Ingress
+            - Egress
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: omits optional HPA by default and renders it when autoscaling is enabled
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 5
+
+  - it: renders HorizontalPodAutoscaler on JetStream consumer lag when enabled
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      telemetryWriter.autoscaling.enabled: true
+      telemetryWriter.autoscaling.minReplicas: 2
+      telemetryWriter.autoscaling.maxReplicas: 12
+    asserts:
+      - equal:
+          path: spec.minReplicas
+          value: 2
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+      - equal:
+          path: spec.maxReplicas
+          value: 12
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+      - equal:
+          path: spec.metrics[0].external.metric.name
+          value: serviceradar_jetstream_consumer_lag
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+
+  - it: mounts optional NATS creds and StarRocks secret refs when configured
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      telemetryWriter.nats.credsSecretName: tw-nats-creds
+      telemetryWriter.nats.credsKey: writer.creds
+      analytics.starrocks.enabled: true
+      analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_CREDS_FILE
+            value: /etc/serviceradar/creds/writer.creds
+          count: 1
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STARROCKS_USER
+            value: root
+          count: 1
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STARROCKS_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: sr-fe-password
+                key: password
+          count: 1
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: drops EVENT_WRITER_WORKERS from core when telemetryWriter is enabled
+    template: templates/core.yaml
+    set:
+      telemetryWriter.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EVENT_WRITER_WORKERS
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: passes the canonical NATS, CNPG and StarRocks environment contract
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      analytics.starrocks.enabled: true
+      analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_CA_FILE, value: /etc/serviceradar/certs/root.pem}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_CERT_FILE, value: /etc/serviceradar/certs/telemetry-writer.pem}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_KEY_FILE, value: /etc/serviceradar/certs/telemetry-writer-key.pem}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_PASSWORD_FILE, value: /etc/serviceradar/cnpg-credentials/password}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_SSLMODE, value: verify-full}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STARROCKS_DATABASE
+            valueFrom:
+              configMapKeyRef:
+                name: serviceradar-starrocks-analytics
+                key: database
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "STARROCKS_FE_URL")].value
+          pattern: '^http://[^:]+:8030$'
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cnpg-credentials
+            secret:
+              secretName: serviceradar-db-credentials
+              items:
+                - {key: password, path: password}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_PASSWORD}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_TLS_CLIENT_CERT}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_STARROCKS_ENABLED}
+          any: true
+
+  - it: omits StarRocks variables when StarRocks is disabled
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: STARROCKS_FE_URL}
+          any: true
+
+  - it: projects the CNPG client certificate when client certificates are required
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      cnpg.requireClientCert: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_CERT_FILE, value: /etc/serviceradar/certs/cnpg-client.pem}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_KEY_FILE, value: /etc/serviceradar/certs/cnpg-client-key.pem}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - {key: root.pem, path: root.pem}
+                - {key: ca.crt, path: ca.crt}
+                - {key: telemetry-writer.pem, path: telemetry-writer.pem}
+                - {key: telemetry-writer-key.pem, path: telemetry-writer-key.pem}
+                - {key: cnpg-client.pem, path: cnpg-client.pem}
+                - {key: cnpg-client-key.pem, path: cnpg-client-key.pem}
+
+  - it: allows egress to the PgBouncer pooler when the writer is routed through it
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      cnpg.pooler.enabled: true
+      cnpg.pooler.route.telemetryWriter: true
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    cnpg.io/cluster: cnpg
+              - podSelector:
+                  matchLabels:
+                    cnpg.io/poolerName: cnpg-pooler-rw
+            ports:
+              - protocol: TCP
+                port: 5432
+
+  - it: keeps CNPG egress to the cluster pods only when the writer is not pooler-routed
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      cnpg.pooler.enabled: true
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    cnpg.io/cluster: cnpg
+            ports:
+              - protocol: TCP
+                port: 5432
+
+  - it: grants NATS permissions without stream or durable consumer management
+    template: templates/nats.yaml
+    set:
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"\\\$JS\.API\.CONSUMER\.MSG\.NEXT\.>"[^\]]*\]\s+deny: \[[^\]]*"\\\$JS\.API\.CONSUMER\.DURABLE\.CREATE\.>"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*\]\s+deny: \[[^\]]*"\\\$JS\.API\.STREAM\.CREATE\.>"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"metrics\.ingestion_lanes"[^\]]*"\\\$KV\.telemetry_block_leases\.>"[^\]]*\]'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"\\\$KV\.>"[^\]]*\]'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*(?:STREAM\.(?:CREATE|UPDATE|DELETE|PURGE)|CONSUMER\.(?:UPDATE|DELETE|DURABLE)|CONSUMER\.CREATE\.(?:>|KV_telemetry|KV_serviceradar_cutover))[^\]]*\]'
+
+  - it: lists the telemetry writer as a chart NATS identity only when enabled
+    template: templates/nats.yaml
+    set:
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-nats-static-users
+    asserts:
+      - matchRegex:
+          path: data["chart-identities.yaml"]
+          pattern: 'CN=serviceradar-telemetry-writer,'
+
+  - it: makes the generator issue the telemetry writer certificate and key when enabled
+    template: templates/cert-generator-job.yaml
+    set:
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: telemetry-writer.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: telemetry-writer-key.pem

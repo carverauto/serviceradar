@@ -14,6 +14,7 @@ pub mod server;
 pub mod setup;
 mod span_rpc;
 pub mod tls;
+pub(crate) mod uuid_v7;
 
 pub mod rum_proto {
     #![allow(

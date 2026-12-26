@@ -1,0 +1,333 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::arena::{ScratchArena, SinkFormat, TableRowSink};
+use crate::tables::TableId;
+use crate::transforms::{MessageView, TransformContext, TransformOutcome, TransformOutputs};
+use serde_json::Value;
+use snapshot_client::SnapshotRegistry;
+
+fn make_sinks() -> Vec<TableRowSink> {
+    TableId::ALL
+        .iter()
+        .map(|&t| TableRowSink::new(t, SinkFormat::StarRocksNdJson, 4096, 16))
+        .collect()
+}
+
+fn base_msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
+    MessageView {
+        subject,
+        payload,
+        nats_msg_id: None,
+        stream: "EVENTS",
+        stream_seq: 1,
+        ingest_identity: "agent:a1",
+        ingest_agent_id: "a1",
+        ingest_partition: "default",
+        log_schema: None,
+        leaf_source: None,
+        late_admission_grant: None,
+        edge_transport_provenance: None,
+        received_at_us: 1_750_000_000_000_000,
+    }
+}
+
+#[test]
+fn events_rejects_metric_payload_and_writes_34_columns() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+
+    let metric_msg = base_msg(
+        "events.ocsf",
+        br#"{"schema":"serviceradar.metric.v1","id":"1"}"#,
+    );
+    let res = transform_events(&metric_msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+
+    let valid = br#"{"id":"evt-1","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"severity_id":3,"message":"hello"}"#;
+    let msg = base_msg("events.ocsf", valid);
+    let res = transform_events(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+
+    let sink = sink_for(&mut sinks, TableId::Events).unwrap();
+    assert_eq!(sink.row_count(), 1);
+    let row: Value = serde_json::from_slice(sink.bytes()).unwrap();
+    assert_eq!(
+        row.as_object().unwrap().len(),
+        TableId::Events.starrocks_columns().len()
+    );
+}
+
+#[test]
+fn pdns_requires_class_4003() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+
+    let wrong =
+        br#"{"id":"1","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}"#;
+    let res = transform_events(
+        &base_msg("pdns.ocsf", wrong),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+
+    let ok = br#"{"id":"1","class_uid":4003,"category_uid":4,"type_uid":400301,"activity_id":1}"#;
+    let res = transform_events(
+        &base_msg("pdns.ocsf", ok),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+}
+
+#[test]
+fn horizon_projects_outage_and_republishes_fresh() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+
+    let payload = br#"{
+        "id":"h1","time":"2025-06-15T10:00:00Z","class_uid":1008,"category_uid":1,
+        "type_uid":100801,"activity_id":1,"log_name":"horizon.outage",
+        "unmapped":{"outage_id":"out-1","entity_type":"prefix","entity_key":"203.0.113.0/24","covering_prefix":"203.0.113.0/24","status":"active"}
+    }"#;
+    let mut msg = base_msg("events.horizon", payload);
+    msg.received_at_us = parse_timestamp_micros("2025-06-15T10:00:10Z").unwrap();
+
+    let res = transform_events(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(
+        sink_for(&mut sinks, TableId::HorizonOutages)
+            .unwrap()
+            .row_count(),
+        1
+    );
+    assert_eq!(out.republishes.len(), 1);
+    assert_eq!(
+        out.republishes[0].subject,
+        "serviceradar.horizon.outages.prefix"
+    );
+}
+
+#[test]
+fn falco_writes_logs_events_and_service_catalog() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+
+    let payload = br#"{"rule":"Terminal shell in container","priority":"Critical","output":"shell spawned","hostname":"node-01","time":"2026-01-02T03:04:05Z","output_fields":{"proc.name":"bash"}}"#;
+    let res = transform_falco(
+        &base_msg("falco.logs", payload),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(sink_for(&mut sinks, TableId::Logs).unwrap().row_count(), 1);
+    assert_eq!(
+        sink_for(&mut sinks, TableId::Events).unwrap().row_count(),
+        1
+    );
+    assert_eq!(out.state_inputs.len(), 1);
+    let log_row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Logs).unwrap().bytes()).unwrap();
+    let evt_row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+    assert_eq!(
+        log_row.as_object().unwrap().len(),
+        TableId::Logs.starrocks_columns().len()
+    );
+    assert_eq!(
+        evt_row.as_object().unwrap().len(),
+        TableId::Events.starrocks_columns().len()
+    );
+}
+
+fn ctx_for(reg: &SnapshotRegistry) -> TransformContext<'_> {
+    TransformContext {
+        snapshots: reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    }
+}
+
+type TransformFn = fn(
+    &MessageView<'_>,
+    &TransformContext<'_>,
+    &mut ScratchArena,
+    &mut [TableRowSink],
+    &mut TransformOutputs,
+) -> Result<TransformOutcome, crate::transforms::TransformError>;
+
+fn run(f: TransformFn, subject: &str, payload: &[u8]) -> (TransformOutcome, Option<Value>) {
+    let reg = SnapshotRegistry::new();
+    let ctx = ctx_for(&reg);
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+    let res = f(
+        &base_msg(subject, payload),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    let sink = sink_for(&mut sinks, TableId::Events).unwrap();
+    let row = (sink.row_count() == 1).then(|| serde_json::from_slice(sink.bytes()).unwrap());
+    (res, row)
+}
+
+fn json_col(row: &Value, key: &str) -> Value {
+    match &row[key] {
+        Value::String(s) => serde_json::from_str(s).unwrap(),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn ocsf_normalizes_non_container_fields_and_out_of_range_ints() {
+    let payload = br#"{"id":"evt-2","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"severity_id":99999999999,"metadata":"plain","observables":"[{\"name\":\"ip\",\"value\":\"192.0.2.7\"}]","raw_data":42}"#;
+    let (res, row) = run(transform_events, "events.ocsf", payload);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = row.unwrap();
+    assert_eq!(json_col(&row, "metadata"), serde_json::json!({}));
+    assert_eq!(
+        json_col(&row, "observables"),
+        serde_json::json!([{"name":"ip","value":"192.0.2.7"}])
+    );
+    assert_eq!(row["severity_id"], 1);
+    assert!(row["raw_data"].is_null());
+}
+
+#[test]
+fn ocsf_out_of_range_class_uid_is_missing_required() {
+    let payload = br#"{"id":"evt-3","class_uid":4294967296,"category_uid":1,"type_uid":100801,"activity_id":1}"#;
+    let (res, row) = run(transform_events, "events.ocsf", payload);
+    assert!(row.is_none());
+    match res {
+        TransformOutcome::DeadLetter { reason, .. } => {
+            assert_eq!(reason, "missing_required_ocsf_fields")
+        }
+        other => panic!("expected dead letter, got {other:?}"),
+    }
+}
+
+#[test]
+fn ocsf_rejects_non_object_payload() {
+    let (res, row) = run(transform_events, "events.ocsf", b"[1,2]");
+    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+    assert!(row.is_none());
+}
+
+#[test]
+fn axis_normalizes_mac_and_records_payload_in_unmapped() {
+    let payload = br#"{"topic":"tns1:Device/IO/Port","timestamp":"2026-01-02T03:04:05Z","mac":"00-00-5e-00-53-01","ip":"192.0.2.10","message":{"source":{"port":"1"},"data":{"state":"1"}}}"#;
+    let (res, row) = run(
+        transform_axis_mqtt,
+        "mqtt.events.axis.site01.cam01.io",
+        payload,
+    );
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = row.unwrap();
+    assert_eq!(json_col(&row, "device")["mac"], "00005E005301");
+    let unmapped = json_col(&row, "unmapped");
+    assert_eq!(unmapped["axis_mqtt_payload"]["mac"], "00-00-5e-00-53-01");
+    assert_eq!(unmapped["notification"]["topic"], "tns1:Device/IO/Port");
+    assert_eq!(
+        unmapped["notification"]["timestamp"],
+        "2026-01-02T03:04:05Z"
+    );
+    assert!(unmapped["notification"]["serial"].is_null());
+    assert_eq!(
+        unmapped["notification"]["source"],
+        serde_json::json!({"port":"1"})
+    );
+}
+
+#[test]
+fn axis_mac_falls_back_to_serial() {
+    let payload = br#"{"topic":"tns1:Device/IO/Port","serial":"accc8e0000a1","message":{"data":{"state":"0"}}}"#;
+    let (res, row) = run(
+        transform_axis_mqtt,
+        "mqtt.events.axis.site01.cam02.io",
+        payload,
+    );
+    assert_eq!(res, TransformOutcome::Stored);
+    let device = json_col(&row.unwrap(), "device");
+    assert_eq!(device["mac"], "ACCC8E0000A1");
+    assert_eq!(device["serial"], "accc8e0000a1");
+}
+
+#[test]
+fn axis_rejects_non_object_source() {
+    let payload = br#"{"topic":"tns1:Device/IO/Port","message":{"source":"cam","data":{}}}"#;
+    let (res, row) = run(
+        transform_axis_mqtt,
+        "mqtt.events.axis.site01.cam03.io",
+        payload,
+    );
+    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+    assert!(row.is_none());
+}
+
+#[test]
+fn falco_rejects_array_payload_and_keeps_payload_as_unmapped() {
+    let (res, row) = run(transform_falco, "falco.logs", br#"[{"rule":"x"}]"#);
+    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+    assert!(row.is_none());
+
+    let payload = br#"{"rule":"Read sensitive file","priority":"Warning","output":"file opened","hostname":"host01.example.com","time":"2026-01-02T03:04:05Z"}"#;
+    let (res, row) = run(transform_falco, "falco.logs", payload);
+    assert_eq!(res, TransformOutcome::Stored);
+    let unmapped = json_col(&row.unwrap(), "unmapped");
+    assert_eq!(unmapped["rule"], "Read sensitive file");
+    assert_eq!(unmapped["hostname"], "host01.example.com");
+}

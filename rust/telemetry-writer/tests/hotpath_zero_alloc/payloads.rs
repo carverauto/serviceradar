@@ -1,0 +1,357 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Synthetic protobuf payload and snapshot builders for zero-allocation hot-path tests.
+
+use std::collections::BTreeMap;
+
+use serviceradar_telemetry_writer::arena::{SinkFormat, TableRowSink};
+use serviceradar_telemetry_writer::tables::TableId;
+use snapshot_client::{
+    AgentAttributionEntry, ConfirmedAddressEntry, DeviceAttributionSnapshot, FlowAppRulesSnapshot,
+    GeoEntry, GeoPrefixEntry, NetworkTriesSnapshot, OuiTableSnapshot, PrefixTagEntry,
+    ProviderPrefixEntry, RawDeviceAttributionSnapshot, RawFlowAppRule, RawFlowAppRulesSnapshot,
+    RawNetworkTriesSnapshot, RawOuiTableSnapshot, SnapshotManifest, SnapshotName, SnapshotRegistry,
+    SnapshotStorage, sha256_hex,
+};
+
+pub const SYNTHETIC_TS_MICROS: i64 = 1_768_478_400_123_456; // 2026-01-15 12:00:00.123456 UTC
+const SYNTHETIC_TS_NANOS: u64 = 1_768_478_400_123_456_000;
+pub const SYNTHETIC_TRACE_ID: [u8; 16] = [
+    0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01,
+];
+pub const SYNTHETIC_SPAN_ID: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+pub const SYNTHETIC_UUID: [u8; 16] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+];
+
+// ---------------------------------------------------------------------------
+// Minimal dependency-free protobuf wire encoder for synthetic fixtures
+// ---------------------------------------------------------------------------
+
+fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn encode_tag(field: u32, wire_type: u8, out: &mut Vec<u8>) {
+    encode_varint((u64::from(field) << 3) | u64::from(wire_type), out);
+}
+
+fn encode_bytes_field(field: u32, data: &[u8], out: &mut Vec<u8>) {
+    encode_tag(field, 2, out);
+    encode_varint(data.len() as u64, out);
+    out.extend_from_slice(data);
+}
+
+fn encode_str_field(field: u32, s: &str, out: &mut Vec<u8>) {
+    encode_bytes_field(field, s.as_bytes(), out);
+}
+
+fn encode_varint_field(field: u32, v: u64, out: &mut Vec<u8>) {
+    encode_tag(field, 0, out);
+    encode_varint(v, out);
+}
+
+fn encode_fixed64_field(field: u32, v: u64, out: &mut Vec<u8>) {
+    encode_tag(field, 1, out);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn encode_f64_field(field: u32, v: f64, out: &mut Vec<u8>) {
+    encode_tag(field, 1, out);
+    out.extend_from_slice(&v.to_bits().to_le_bytes());
+}
+
+fn encode_kv_string(key: &str, value: &str) -> Vec<u8> {
+    let mut any_val = Vec::new();
+    encode_str_field(1, value, &mut any_val); // AnyValue.string_value
+    let mut kv = Vec::new();
+    encode_str_field(1, key, &mut kv); // KeyValue.key
+    encode_bytes_field(2, &any_val, &mut kv); // KeyValue.value
+    kv
+}
+
+fn encode_string_map_entry(key: &str, value: &str) -> Vec<u8> {
+    let mut entry = Vec::new();
+    encode_str_field(1, key, &mut entry);
+    encode_str_field(2, value, &mut entry);
+    entry
+}
+
+/// Synthetic `ExportLogsServiceRequest` carrying `otlp-normalized-v1` schema.
+pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Vec<u8> {
+    let mut log_rec = Vec::new();
+    encode_fixed64_field(1, SYNTHETIC_TS_NANOS, &mut log_rec); // time_unix_nano
+    encode_varint_field(2, 9, &mut log_rec); // severity_number = INFO
+    encode_str_field(3, "INFO", &mut log_rec); // severity_text
+    let mut body_val = Vec::new();
+    encode_str_field(1, body, &mut body_val);
+    encode_bytes_field(5, &body_val, &mut log_rec); // body
+    encode_bytes_field(6, &encode_kv_string("source_ip", source_ip), &mut log_rec);
+    encode_bytes_field(
+        6,
+        &encode_kv_string("serviceradar.column.source_ip", source_ip),
+        &mut log_rec,
+    );
+    encode_bytes_field(
+        6,
+        &encode_kv_string("serviceradar.column.service_name", service),
+        &mut log_rec,
+    );
+    encode_bytes_field(
+        6,
+        &encode_kv_string("host.name", "host01.example.invalid"),
+        &mut log_rec,
+    );
+    encode_bytes_field(9, &SYNTHETIC_TRACE_ID, &mut log_rec); // trace_id
+    encode_bytes_field(10, &SYNTHETIC_SPAN_ID, &mut log_rec); // span_id
+    encode_fixed64_field(11, SYNTHETIC_TS_NANOS, &mut log_rec); // observed_time_unix_nano
+
+    let mut scope_logs = Vec::new();
+    encode_bytes_field(2, &log_rec, &mut scope_logs);
+    encode_str_field(3, "otlp-normalized-v1", &mut scope_logs);
+
+    let mut resource = Vec::new();
+    encode_bytes_field(1, &encode_kv_string("service.name", service), &mut resource);
+
+    let mut resource_logs = Vec::new();
+    encode_bytes_field(1, &resource, &mut resource_logs);
+    encode_bytes_field(2, &scope_logs, &mut resource_logs);
+    encode_str_field(3, "otlp-normalized-v1", &mut resource_logs);
+
+    let mut req = Vec::new();
+    encode_bytes_field(1, &resource_logs, &mut req);
+    req
+}
+
+/// Synthetic `serviceradar.metric.v1.MetricBatch` containing `point_count` numeric samples.
+pub fn build_metric_batch_payload(point_count: usize) -> Vec<u8> {
+    let mut resource = Vec::new();
+    encode_str_field(1, "agent-example-01", &mut resource); // agent_id
+    encode_str_field(2, "gateway-example-01", &mut resource); // gateway_id
+    encode_str_field(3, "default", &mut resource); // partition
+    encode_str_field(4, "sysmon", &mut resource); // service_name
+    encode_str_field(7, "192.0.2.10", &mut resource); // host_ip
+    encode_str_field(8, "192.0.2.10", &mut resource); // target_device_ip
+    encode_str_field(9, "00000000-0000-4000-8000-000000000001", &mut resource); // device_id
+
+    let mut metric = Vec::new();
+    encode_str_field(1, "system.cpu.utilization", &mut metric); // name
+    encode_str_field(2, "gauge", &mut metric); // metric_type
+    encode_varint_field(3, 1, &mut metric); // kind = METRIC_KIND_GAUGE
+    encode_str_field(6, "1", &mut metric); // unit
+    encode_bytes_field(
+        30,
+        &encode_string_map_entry("host", "host01.example.invalid"),
+        &mut metric,
+    ); // tags
+    for i in 0..point_count {
+        let mut pt = Vec::new();
+        encode_f64_field(1, 0.125 + (i as f64) * 0.001, &mut pt); // value
+        encode_varint_field(4, SYNTHETIC_TS_NANOS + (i as u64) * 1_000_000, &mut pt); // observed_at_unix_nano
+        encode_bytes_field(
+            20,
+            &encode_string_map_entry("core", &i.to_string()),
+            &mut pt,
+        ); // attributes
+        encode_bytes_field(20, &pt, &mut metric); // Metric.points
+    }
+
+    let mut batch = Vec::new();
+    encode_str_field(1, "serviceradar.metric.v1", &mut batch); // schema_version
+    encode_bytes_field(2, &resource, &mut batch); // resource
+    encode_varint_field(6, SYNTHETIC_TS_NANOS, &mut batch); // emitted_at_unix_nano
+    encode_bytes_field(20, &metric, &mut batch); // metrics
+    batch
+}
+
+/// Synthetic `ExportTraceServiceRequest` with one valid span.
+pub fn build_otel_trace_payload() -> Vec<u8> {
+    let mut span = Vec::new();
+    encode_bytes_field(1, &SYNTHETIC_TRACE_ID, &mut span);
+    encode_bytes_field(2, &SYNTHETIC_SPAN_ID, &mut span);
+    encode_str_field(5, "GET /api/v1/health", &mut span);
+    encode_varint_field(6, 2, &mut span); // SPAN_KIND_SERVER
+    encode_fixed64_field(7, SYNTHETIC_TS_NANOS, &mut span);
+    encode_fixed64_field(8, SYNTHETIC_TS_NANOS + 12_500_000, &mut span);
+    encode_bytes_field(9, &encode_kv_string("http.method", "GET"), &mut span);
+    encode_bytes_field(
+        9,
+        &encode_kv_string("http.route", "/api/v1/health"),
+        &mut span,
+    );
+
+    let mut scope_spans = Vec::new();
+    encode_bytes_field(2, &span, &mut scope_spans);
+
+    let mut resource = Vec::new();
+    encode_bytes_field(
+        1,
+        &encode_kv_string("service.name", "edge-api.example.com"),
+        &mut resource,
+    );
+
+    let mut resource_spans = Vec::new();
+    encode_bytes_field(1, &resource, &mut resource_spans);
+    encode_bytes_field(2, &scope_spans, &mut resource_spans);
+
+    let mut req = Vec::new();
+    encode_bytes_field(1, &resource_spans, &mut req);
+    req
+}
+
+/// Synthetic NetFlow `FlowMessage` protobuf payload (RFC 5737 + RFC 7042).
+pub fn build_flow_message_payload() -> Vec<u8> {
+    let mut flow = Vec::new();
+    encode_varint_field(1, 3, &mut flow); // type = NETFLOW_V9
+    encode_varint_field(3, 1, &mut flow); // sampling_rate
+    encode_bytes_field(6, &[192, 0, 2, 10], &mut flow); // src_addr
+    encode_bytes_field(7, &[198, 51, 100, 20], &mut flow); // dst_addr
+    encode_varint_field(9, 1280, &mut flow); // bytes
+    encode_varint_field(10, 10, &mut flow); // packets
+    encode_bytes_field(11, &[203, 0, 113, 30], &mut flow); // sampler_address
+    encode_varint_field(14, 64496, &mut flow); // src_as
+    encode_varint_field(15, 64497, &mut flow); // dst_as
+    encode_varint_field(18, 1, &mut flow); // in_if
+    encode_varint_field(19, 2, &mut flow); // out_if
+    encode_varint_field(20, 6, &mut flow); // proto = TCP
+    encode_varint_field(21, 51420, &mut flow); // src_port
+    encode_varint_field(22, 443, &mut flow); // dst_port
+    encode_varint_field(27, 0x00_00_5e_00_53_01, &mut flow); // src_mac
+    encode_varint_field(28, 0x00_00_5e_00_53_02, &mut flow); // dst_mac
+    encode_varint_field(110, SYNTHETIC_TS_NANOS, &mut flow); // time_received_ns
+    flow
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic SnapshotRegistry builder
+// ---------------------------------------------------------------------------
+
+fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
+    SnapshotManifest {
+        name: name.as_str().to_owned(),
+        version: 1,
+        sha256: sha256_hex(payload),
+        published_at_ns: SYNTHETIC_TS_NANOS as i64,
+        storage: SnapshotStorage::Kv {
+            bucket: "SERVICERADAR_WRITER_SNAPSHOTS".to_owned(),
+            key: name.as_str().to_owned(),
+        },
+    }
+}
+
+pub fn build_synthetic_snapshots() -> SnapshotRegistry {
+    let reg = SnapshotRegistry::new();
+
+    let mut oui_entries = BTreeMap::new();
+    oui_entries.insert("00:00:5E".to_owned(), "IANA-Example-Vendor".to_owned());
+    let oui_raw = serde_json::to_vec(&RawOuiTableSnapshot {
+        entries: oui_entries,
+    })
+    .unwrap();
+    reg.oui_table
+        .apply_json(
+            &manifest_for(SnapshotName::OuiTable, &oui_raw),
+            &oui_raw,
+            OuiTableSnapshot::from_raw,
+        )
+        .unwrap();
+
+    let attr_raw = serde_json::to_vec(&RawDeviceAttributionSnapshot {
+        addresses: vec![ConfirmedAddressEntry {
+            partition: "default".to_owned(),
+            ip: "192.0.2.10".to_owned(),
+            device_uid: "00000000-0000-4000-8000-000000000001".to_owned(),
+            confirmed: true,
+        }],
+        agents: vec![AgentAttributionEntry {
+            agent_id: "agent-example-01".to_owned(),
+            device_uid: "00000000-0000-4000-8000-000000000001".to_owned(),
+        }],
+        interfaces: vec![],
+        plugin_assignments: vec![],
+    })
+    .unwrap();
+    reg.device_attribution
+        .apply_json(
+            &manifest_for(SnapshotName::DeviceAttribution, &attr_raw),
+            &attr_raw,
+            DeviceAttributionSnapshot::from_raw,
+        )
+        .unwrap();
+
+    let rules_raw = serde_json::to_vec(&RawFlowAppRulesSnapshot {
+        rules: vec![RawFlowAppRule {
+            name: "https-example".to_owned(),
+            app_name: "https".to_owned(),
+            priority: 100,
+            protocol: Some(6),
+            port_start: Some(443),
+            port_end: Some(443),
+            src_cidr: Some("192.0.2.0/24".to_owned()),
+            dst_cidr: Some("198.51.100.0/24".to_owned()),
+        }],
+    })
+    .unwrap();
+    reg.flow_app_rules
+        .apply_json(
+            &manifest_for(SnapshotName::FlowAppRules, &rules_raw),
+            &rules_raw,
+            FlowAppRulesSnapshot::from_raw,
+        )
+        .unwrap();
+
+    let tries_raw = serde_json::to_vec(&RawNetworkTriesSnapshot {
+        providers: vec![ProviderPrefixEntry {
+            cidr: "198.51.100.0/24".to_owned(),
+            provider: "example-transit".to_owned(),
+        }],
+        prefix_tags: vec![PrefixTagEntry {
+            cidr: "192.0.2.0/24".to_owned(),
+            tags: vec!["lab".to_owned(), "synthetic".to_owned()],
+        }],
+        geo: vec![GeoPrefixEntry {
+            cidr: "203.0.113.0/24".to_owned(),
+            geo: GeoEntry {
+                country_code: Some("ZZ".to_owned()),
+                region: Some("TEST".to_owned()),
+                city: Some("Exampleville".to_owned()),
+                asn: Some(64496),
+                lat: Some(0.0),
+                lon: Some(0.0),
+            },
+        }],
+    })
+    .unwrap();
+    reg.network_tries
+        .apply_json(
+            &manifest_for(SnapshotName::NetworkTries, &tries_raw),
+            &tries_raw,
+            NetworkTriesSnapshot::from_raw,
+        )
+        .unwrap();
+
+    reg
+}
+
+pub fn prealloc_sinks(format: SinkFormat) -> Vec<TableRowSink> {
+    TableId::ALL
+        .iter()
+        .map(|&t| TableRowSink::new(t, format, 256 * 1024, 2048))
+        .collect()
+}

@@ -35,7 +35,9 @@ use tonic_health::server::health_reporter;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 mod config;
+mod msg_id;
 use config::{Config, SecurityMode};
+use msg_id::{build_trap_headers, next_msg_id};
 
 pub mod serviceradar {
     pub mod edge {
@@ -184,7 +186,12 @@ async fn main() -> Result<()> {
                 }
                 let msg = build_message(&pdu, addr);
                 let payload = serde_json::to_vec(&msg)?;
-                if let Err(e) = js.publish(cfg.subject.clone(), payload.into()).await?.await {
+                let headers = build_trap_headers(&next_msg_id());
+                if let Err(e) = js
+                    .publish_with_headers(cfg.subject.clone(), headers, payload.into())
+                    .await?
+                    .await
+                {
                     warn!("Failed to publish trap: {e}");
                 }
             }

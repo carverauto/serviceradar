@@ -69,6 +69,21 @@ defmodule ServiceRadar.Edge.Workers.ProvisionLeafWorkerTest do
     assert provisioned.server_cert_pem =~ "BEGIN CERTIFICATE"
     assert provisioned.ca_chain_pem =~ "BEGIN CERTIFICATE"
     assert is_binary(provisioned.config_checksum)
+    expected_domain = ServiceRadar.Edge.ManagedComponentNatsPermissions.jetstream_domain(site.id)
+
+    expected_checksum =
+      :sha256
+      |> :crypto.hash(
+        :erlang.term_to_binary(%{
+          upstream_url: leaf_server.upstream_url,
+          local_listen: leaf_server.local_listen,
+          edge_site_slug: site.slug,
+          jetstream_domain: expected_domain
+        })
+      )
+      |> Base.encode16(case: :lower)
+
+    assert provisioned.config_checksum == expected_checksum
     assert %DateTime{} = provisioned.cert_expires_at
 
     decrypted =

@@ -1,3 +1,4 @@
+use crate::redaction::RedactionPolicy;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{env, time::Duration};
@@ -35,6 +36,10 @@ pub struct AppConfig {
     /// sets it per translate call, never from the query string; `None` makes
     /// `in:camera_sources` fail closed.
     pub camera_scope: Option<CameraScope>,
+    /// Optional read-time redaction policy applied to telemetry entities returned
+    /// by SRQL. Disabled by default (see `openspec/changes/add-rust-telemetry-writer`
+    /// design D10 and task 7.2).
+    pub redaction_policy: RedactionPolicy,
 }
 
 /// Which cameras a caller may see, as `ServiceRadar.Camera.Access` decides it.
@@ -97,6 +102,8 @@ struct RawConfig {
     srql_request_timeout_secs: u64,
     #[serde(default = "default_db_statement_timeout_secs")]
     srql_db_statement_timeout_secs: u64,
+    #[serde(default)]
+    srql_redaction_policy: Option<String>,
 }
 
 const fn default_pool_size() -> u32 {
@@ -151,6 +158,10 @@ impl AppConfig {
             .and_then(non_empty_string)
             .context("SRQL_CURSOR_SECRET must be set")?;
 
+        let redaction_policy =
+            RedactionPolicy::from_setting_json(raw.srql_redaction_policy.as_deref())
+                .context("failed to parse SRQL_REDACTION_POLICY")?;
+
         Ok(Self {
             database_url,
             starrocks_database: starrocks_database_from_env(),
@@ -172,6 +183,7 @@ impl AppConfig {
             db_statement_timeout: Duration::from_secs(raw.srql_db_statement_timeout_secs.max(1)),
             trace_summary_read: None,
             camera_scope: None,
+            redaction_policy,
         })
     }
 
@@ -193,6 +205,7 @@ impl AppConfig {
             db_statement_timeout: Duration::from_secs(default_db_statement_timeout_secs()),
             trace_summary_read: None,
             camera_scope: None,
+            redaction_policy: RedactionPolicy::disabled(),
         }
     }
 }

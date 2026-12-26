@@ -99,6 +99,65 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
     end
   end
 
+  describe "create_tarball/4 for trapd" do
+    test "uses the edge site JetStream domain instead of hardcoded edge and omits it when unbound" do
+      site_id = "00000000-0000-4000-8000-000000000321"
+
+      bound_package = %CollectorPackage{
+        id: "3a000000-0000-4000-8000-000000000010",
+        collector_type: :trapd,
+        site: "SITE01",
+        edge_site_id: site_id,
+        config_overrides: %{}
+      }
+
+      {:ok, bound_tarball} =
+        CollectorBundleGenerator.create_tarball(
+          bound_package,
+          sample_nats_creds(),
+          sample_tls_key(),
+          nats_url: "tls://127.0.0.1:4222"
+        )
+
+      bound_json = bound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
+      assert bound_json["nats_domain"] == "edge_00000000000040008000000000000321"
+
+      unbound_package = %{bound_package | edge_site_id: nil}
+
+      {:ok, unbound_tarball} =
+        CollectorBundleGenerator.create_tarball(
+          unbound_package,
+          sample_nats_creds(),
+          sample_tls_key(),
+          nats_url: "tls://nats.example:4222"
+        )
+
+      unbound_json = unbound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
+      refute Map.has_key?(unbound_json, "nats_domain")
+    end
+
+    test "prefers explicit jetstream_domain option when provided" do
+      package = %CollectorPackage{
+        id: "3a000000-0000-4000-8000-000000000011",
+        collector_type: :trapd,
+        site: "SITE01",
+        config_overrides: %{}
+      }
+
+      {:ok, tarball} =
+        CollectorBundleGenerator.create_tarball(
+          package,
+          sample_nats_creds(),
+          sample_tls_key(),
+          nats_url: "tls://127.0.0.1:4222",
+          jetstream_domain: "edge_custom_site"
+        )
+
+      trapd_json = tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
+      assert trapd_json["nats_domain"] == "edge_custom_site"
+    end
+  end
+
   describe "create_tarball/4 for falcosidekick" do
     test "does not bundle a second certificate set" do
       {:ok, tarball} =

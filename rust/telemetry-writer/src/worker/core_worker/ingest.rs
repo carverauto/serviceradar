@@ -1,0 +1,232 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Per-message path: decode/transform into the table sinks, publish derived
+//! outputs, then hand the encoded rows to the per-table coalescers.
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use async_nats::HeaderMap;
+use bytes::Bytes;
+use jetstream_pull::{AckBatcher, PulledMessage};
+use tracing::warn;
+
+use super::dlq::DlqTarget;
+use super::{CoreWorker, HeldSource, Io};
+use crate::tables::DatasetId;
+use crate::transforms::{
+    MessageView, TransformContext, TransformOutcome, dispatch_dataset, extract_leaf_source_header,
+};
+use crate::worker::health::unix_now_ns;
+use crate::worker::routing::dataset_for_subject;
+
+/// What the transform asked for, after sinks were inspected.
+enum Disposition {
+    Store,
+    DeadLetter(DlqTarget, String, String),
+    Retry,
+}
+
+impl CoreWorker {
+    pub(super) async fn ingest(&mut self, io: &mut Io, bi: usize, pulled: PulledMessage) {
+        let PulledMessage {
+            message, handle, ..
+        } = pulled;
+        let message = message.message;
+        let routed = dataset_for_subject(message.subject.as_str());
+        let dataset = if self.active.contains(&routed) {
+            routed
+        } else {
+            DatasetId::Default
+        };
+
+        self.arena.reset_scratch();
+        self.outputs.clear();
+        let disposition = {
+            let headers = message.headers.as_ref();
+            let view = MessageView {
+                subject: message.subject.as_str(),
+                payload: &message.payload,
+                nats_msg_id: header(headers, "Nats-Msg-Id"),
+                stream: self.bindings[bi].binding.stream,
+                stream_seq: handle.stream_sequence,
+                ingest_identity: header(headers, "Sr-Ingest-Identity").unwrap_or(""),
+                ingest_agent_id: header(headers, "Sr-Agent-Id").unwrap_or(""),
+                ingest_partition: header(headers, "Sr-Partition").unwrap_or(""),
+                log_schema: header(headers, "Sr-Log-Schema"),
+                leaf_source: headers.and_then(|h| {
+                    extract_leaf_source_header(h.iter().flat_map(|(k, vs)| {
+                        vs.iter()
+                            .map(move |v| (AsRef::<str>::as_ref(k), v.as_str()))
+                    }))
+                }),
+                late_admission_grant: header(headers, "Sr-Edge-Late-Admission-Grant"),
+                edge_transport_provenance: header(headers, "Sr-Edge-Transport-Provenance"),
+                received_at_us: unix_now_ns() / 1_000,
+            };
+            if view.leaf_source.is_some() {
+                self.metrics
+                    .leaf_source_messages
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            let ctx = TransformContext {
+                snapshots: &self.snapshots,
+                starrocks_enabled: self.starrocks,
+                msg_idx: 0,
+            };
+            let result = dispatch_dataset(
+                dataset,
+                &view,
+                &ctx,
+                &mut self.arena,
+                &mut self.sinks,
+                &mut self.outputs,
+            );
+            classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()))
+        };
+
+        match disposition {
+            Disposition::Retry => {
+                self.clear_sinks();
+                self.retry_later(io, bi, handle).await;
+            }
+            Disposition::DeadLetter(target, reason, detail) => {
+                self.clear_sinks();
+                let key = (bi, handle.consumer_sequence);
+                let msg_idx = self.tracker.register(handle);
+                self.held.insert(key, HeldSource { message, dataset });
+                self.dead_letter(io, msg_idx, target, &reason, &detail)
+                    .await;
+            }
+            Disposition::Store => {
+                let contributions = self.take_sink_rows();
+                if !self.publish_outputs(io).await {
+                    self.retry_later(io, bi, handle).await;
+                    return;
+                }
+                let key = (bi, handle.consumer_sequence);
+                let msg_idx = self.tracker.register(handle);
+                self.held.insert(key, HeldSource { message, dataset });
+                let now = Instant::now();
+                self.tracker
+                    .add_table_loads(msg_idx, contributions.len() as u32);
+                for (table_idx, rows, bytes) in contributions {
+                    self.coalescers[table_idx].push(msg_idx, rows, bytes, now);
+                }
+                self.tracker.seal(msg_idx);
+            }
+        }
+    }
+
+    fn clear_sinks(&mut self) {
+        for sink in &mut self.sinks {
+            sink.clear_reuse();
+        }
+    }
+
+    /// Moves each non-empty sink's rows out as one contribution and resets the sinks.
+    fn take_sink_rows(&mut self) -> Vec<(usize, usize, Bytes)> {
+        let mut out = Vec::new();
+        for (idx, sink) in self.sinks.iter_mut().enumerate() {
+            if !sink.is_empty() && !sink.discards_rows() {
+                out.push((idx, sink.row_count(), Bytes::copy_from_slice(sink.bytes())));
+            }
+            sink.clear_reuse();
+        }
+        out
+    }
+
+    /// Hands a delivery back with the transient back-off ladder; never `+TERM`.
+    async fn retry_later(&mut self, io: &mut Io, bi: usize, handle: jetstream_pull::AckHandle) {
+        let state = &mut self.bindings[bi];
+        let mut batcher = AckBatcher::new(
+            io.client.clone(),
+            async_nats::jetstream::consumer::AckPolicy::Explicit,
+            false,
+        );
+        let settle = clone_handle(&handle);
+        let result = match state.consumer.as_ref() {
+            Some(consumer) => {
+                let delay = consumer.config().retry_delay(handle.retry_attempt());
+                let delay = if consumer.config().immediate_retry {
+                    std::time::Duration::ZERO
+                } else {
+                    delay
+                };
+                batcher.send_backoff_nak(handle, delay).await
+            }
+            None => batcher.send_immediate_nak(handle).await,
+        };
+        match result {
+            Ok(()) => {
+                if let Some(session) = state.session.as_mut() {
+                    session.mark_settled(&settle);
+                }
+                self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(err) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
+        }
+    }
+}
+
+fn classify(
+    result: Result<TransformOutcome, crate::transforms::TransformError>,
+    rows_rejected: bool,
+) -> Disposition {
+    match result {
+        Err(err) => Disposition::DeadLetter(
+            DlqTarget::Telemetry,
+            "transform_error".to_owned(),
+            err.to_string(),
+        ),
+        Ok(TransformOutcome::DeadLetter { reason, detail }) => {
+            Disposition::DeadLetter(DlqTarget::Telemetry, reason, detail)
+        }
+        Ok(TransformOutcome::EdgeDeadLetter { reason, detail }) => {
+            Disposition::DeadLetter(DlqTarget::Edge, reason, detail)
+        }
+        Ok(TransformOutcome::DeferRetry) => Disposition::Retry,
+        Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) if rows_rejected => {
+            Disposition::DeadLetter(
+                DlqTarget::Telemetry,
+                "row_encode_error".to_owned(),
+                "a row could not be encoded for its table".to_owned(),
+            )
+        }
+        Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) => Disposition::Store,
+    }
+}
+
+/// Case-insensitive first value of header `name`, borrowed from the message.
+pub(super) fn header<'a>(headers: Option<&'a HeaderMap>, name: &str) -> Option<&'a str> {
+    headers?
+        .iter()
+        .find(|(k, _)| AsRef::<str>::as_ref(*k).eq_ignore_ascii_case(name))
+        .and_then(|(_, values)| values.first())
+        .map(|v| v.as_str())
+}
+
+pub(super) fn clone_handle(h: &jetstream_pull::AckHandle) -> jetstream_pull::AckHandle {
+    jetstream_pull::AckHandle::from_parts(
+        h.reply.clone(),
+        h.stream.clone(),
+        h.consumer.clone(),
+        h.stream_sequence,
+        h.consumer_sequence,
+        h.delivered,
+        h.byte_len,
+        h.ack_policy,
+    )
+}

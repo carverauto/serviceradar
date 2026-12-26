@@ -103,6 +103,7 @@ image:
     flowgger: *appTag
     flowCollector: *appTag
     bmpCollector: *appTag
+    telemetryWriter: *appTag
     faker: *appTag
     tools: *appTag
     trivySidecar: *appTag
@@ -2491,6 +2492,73 @@ bmpCollector:
     limits:
       memory: "512Mi"
       cpu: "500m"
+
+telemetryWriter:
+  # Standalone Rust telemetry writer (openspec add-rust-telemetry-writer).
+  # Runtime flush, batch, concurrency, and bucket settings live in CNPG
+  # (TelemetryWriterSettings), not in Helm values.
+  enabled: false
+  replicaCount: 1
+  terminationGracePeriodSeconds: 30
+  logLevel: "info"
+  image:
+    # Optional full repository override. When blank,
+    # image.registry/serviceradar-telemetry-writer is used.
+    repository: ""
+    pullPolicy: ""
+  serviceAccount:
+    create: true
+    name: ""
+  health:
+    port: 9095
+    readinessPath: "/readyz"
+    livenessPath: "/livez"
+  nats:
+    url: ""
+    credsSecretName: ""
+    credsKey: "telemetry-writer.creds"
+    tlsFirst: false
+  cnpg:
+    # Optional dedicated telemetry-writer PostgreSQL role. When empty, reads
+    # username from credentialsSecretName (default cnpg.credentialsSecret).
+    role: ""
+    credentialsSecretName: ""
+    sslMode: "verify-full"
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "2Gi"
+      cpu: "2"
+  topologySpread:
+    enabled: true
+    maxSkew: 1
+    topologyKey: "kubernetes.io/hostname"
+    whenUnsatisfiable: ScheduleAnyway
+    includeZoneSpread: true
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    lagMetricName: "serviceradar_jetstream_consumer_lag"
+    targetLag: 10000
+    lagMetricSelector: {}
+    metrics: []
+    behavior: {}
+  networkPolicy:
+    enabled: true
+    natsPort: 4222
+    cnpgPort: 5432
+    starrocksFeHttpPort: 8030
+    starrocksFeQueryPort: 9030
+    starrocksBeHttpPort: 8040
+    probeSourceCIDRs: []
+    extraEgress: []
+
 configSync:
   logCollector:
     enabled: true

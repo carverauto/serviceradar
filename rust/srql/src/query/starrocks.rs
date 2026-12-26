@@ -6,8 +6,8 @@ use crate::{
     parser::{Entity, Filter, OrderDirection},
 };
 use chrono::{SecondsFormat, Timelike, Utc};
-use std::borrow::Cow;
 use flow_spread::FlowSpread;
+use std::borrow::Cow;
 
 mod bmp_events;
 mod device_availability_history;
@@ -3618,6 +3618,7 @@ mod tests {
             db_statement_timeout: StdDuration::from_secs(30),
             trace_summary_read: None,
             camera_scope: None,
+            redaction_policy: crate::redaction::RedactionPolicy::disabled(),
         }
     }
 
@@ -7495,10 +7496,26 @@ AND milliseconds_diff({home}, start_time) > 0)"
             None,
         )
         .expect("ip_camera query");
-        assert!(compiled.sql.contains("event_type = 'ip_camera'"), "{}", compiled.sql);
-        assert!(compiled.sql.contains("log_provider LIKE '%-camera'"), "{}", compiled.sql);
-        assert!(compiled.sql.contains("source_type LIKE '%-camera'"), "{}", compiled.sql);
-        assert!(!compiled.sql.contains("get_json_string"), "{}", compiled.sql);
+        assert!(
+            compiled.sql.contains("event_type = 'ip_camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled.sql.contains("log_provider LIKE '%-camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled.sql.contains("source_type LIKE '%-camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            !compiled.sql.contains("get_json_string"),
+            "{}",
+            compiled.sql
+        );
 
         let negated = translate(
             &plan("in:events !event_type:ip_camera time:last_24h"),
@@ -7506,7 +7523,13 @@ AND milliseconds_diff({home}, start_time) > 0)"
             None,
         )
         .expect("negated ip_camera query");
-        assert!(negated.sql.contains("NOT ((COALESCE(event_type = 'ip_camera'"), "{}", negated.sql);
+        assert!(
+            negated
+                .sql
+                .contains("NOT ((COALESCE(event_type = 'ip_camera'"),
+            "{}",
+            negated.sql
+        );
     }
 
     fn refute_postgres(sql: &str) {

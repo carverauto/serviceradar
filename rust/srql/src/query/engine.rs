@@ -255,7 +255,18 @@ impl QueryEngine {
             }
         };
 
-        let pagination = self.build_pagination(&plan, &results)?;
+        self.finish_response(&plan, results)
+    }
+
+    fn finish_response(
+        &self,
+        plan: &QueryPlan,
+        mut results: Vec<serde_json::Value>,
+    ) -> Result<QueryResponse> {
+        let pagination = self.build_pagination(plan, &results)?;
+        self.config
+            .redaction_policy
+            .redact_results_for_entity(&plan.entity, &mut results);
         Ok(QueryResponse {
             results,
             pagination,
@@ -383,6 +394,44 @@ mod tests {
     #[test]
     fn ordinary_queries_remain_cursor_capped() {
         assert!(!is_exhaustive_profile_query(&plan("avg(value)")));
+    }
+
+    #[tokio::test]
+    async fn keyset_cursor_is_minted_from_unredacted_rows() {
+        let url = "postgres://unused@127.0.0.1:1/db".to_string();
+        let config = AppConfig {
+            redaction_policy: crate::redaction::RedactionPolicy::with_extra_keys(["uid"]),
+            ..AppConfig::embedded(url.clone())
+        };
+        let engine = QueryEngine::new(crate::db::lazy_test_pool(&url), Arc::new(config));
+        let request = QueryRequest {
+            query: "in:agents sort:uid:desc".to_string(),
+            limit: Some(2),
+            cursor: None,
+            direction: crate::query::QueryDirection::Next,
+            mode: None,
+            permitted_signals: None,
+        };
+        let ast = parser::parse(&request.query).unwrap();
+        let mut plan = build_query_plan(engine.config(), &request, ast).unwrap();
+        plan.entity = Entity::Logs;
+
+        let rows = vec![
+            serde_json::json!({ "uid": "agent-b" }),
+            serde_json::json!({ "uid": "agent-a" }),
+        ];
+        let response = engine.finish_response(&plan, rows).unwrap();
+
+        assert_eq!(response.results[1]["uid"], "[REDACTED]");
+        let cursor = response.pagination.next_cursor.expect("full page cursor");
+        let decoded =
+            crate::pagination::decode_position(&cursor, &engine.config().cursor_secret, 0).unwrap();
+        match decoded {
+            crate::pagination::CursorPosition::Keyset(position) => {
+                assert_eq!(position.key, "agent-a");
+            }
+            other => panic!("expected keyset position, got {other:?}"),
+        }
     }
 
     #[tokio::test]

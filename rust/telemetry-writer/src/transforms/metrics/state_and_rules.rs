@@ -1,0 +1,226 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Non-numeric SNMP/interface-host state inputs and stateful metric rule
+//! evaluation.
+
+use std::fmt::Write as _;
+
+use serde_json::{Map, Value};
+use serviceradar_rule_index::RecordView;
+use serviceradar_telemetry_proto::{
+    Candidate, DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key,
+    block_for_pair, candidate_id_v1, state_input, virtual_partition_for_pair,
+};
+use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
+
+use crate::transforms::logs::{candidate_kind, wire, with_compiled_rule_index};
+use crate::transforms::{MessageView, TransformOutputs};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_non_numeric_state_inputs(
+    msg: &MessageView<'_>,
+    device_uid: &str,
+    partition: &str,
+    agent_id: &str,
+    metric_name: &str,
+    raw_value: &str,
+    if_index: i32,
+    interface_uid: &str,
+    host_ip: &str,
+    timestamp_us: i64,
+    point_bytes: &[u8],
+    outputs: &mut TransformOutputs,
+) -> Result<(), wire::WireError> {
+    let observed_at_ns = timestamp_us.saturating_mul(1_000);
+    let mut attrs = String::new();
+    if if_index > 0 || !interface_uid.is_empty() {
+        wire::write_string_map_entries_json(point_bytes, 20, &mut attrs)?;
+    }
+    if !device_uid.is_empty() {
+        let mut facts = String::with_capacity(64);
+        facts.push('{');
+        wire::push_json_str(&mut facts, metric_name);
+        facts.push(':');
+        wire::push_json_str(&mut facts, raw_value);
+        facts.push('}');
+        let mut key_buf = wire::StackStr::<256>::new();
+        let fits = key_buf.push_str("snmp_fact:")
+            && key_buf.push_str(device_uid)
+            && key_buf.push_byte(b':')
+            && key_buf.push_str(metric_name);
+        if !fits {
+            wire::write_digest_key(
+                &mut key_buf,
+                "snmp_fact:",
+                &[device_uid.as_bytes(), metric_name.as_bytes()],
+            );
+        }
+        let key_str = key_buf.as_str();
+        outputs.state_inputs.push(StateInput {
+            family: StateFamily::DeviceSnmpFact as i32,
+            contract_version: 1,
+            idempotency_key: key_str.to_owned(),
+            block: u32::from(block_for_key(key_str)),
+            source_stream: msg.stream.to_owned(),
+            source_sequence: msg.stream_seq,
+            source_subject: msg.subject.to_owned(),
+            received_at_ns: msg.received_at_us.saturating_mul(1_000),
+            payload: Some(state_input::Payload::DeviceSnmpFact(DeviceSnmpFact {
+                device_uid: device_uid.to_owned(),
+                partition: partition.to_owned(),
+                agent_id: agent_id.to_owned(),
+                observed_at_ns,
+                facts_json: facts,
+            })),
+        });
+    }
+
+    if if_index > 0 || !interface_uid.is_empty() {
+        let mut key_buf = wire::StackStr::<256>::new();
+        let fits = key_buf.push_str("ifhost:")
+            && key_buf.push_str(device_uid)
+            && key_buf.push_byte(b':')
+            && key_buf.push_i64(i64::from(if_index))
+            && key_buf.push_byte(b':')
+            && key_buf.push_str(host_ip);
+        if !fits {
+            wire::write_digest_key(
+                &mut key_buf,
+                "ifhost:",
+                &[
+                    device_uid.as_bytes(),
+                    &i64::from(if_index).to_be_bytes(),
+                    host_ip.as_bytes(),
+                ],
+            );
+        }
+        let key_str = key_buf.as_str();
+        outputs.state_inputs.push(StateInput {
+            family: StateFamily::InterfaceHostObservation as i32,
+            contract_version: 1,
+            idempotency_key: key_str.to_owned(),
+            block: u32::from(block_for_key(key_str)),
+            source_stream: msg.stream.to_owned(),
+            source_sequence: msg.stream_seq,
+            source_subject: msg.subject.to_owned(),
+            received_at_ns: msg.received_at_us.saturating_mul(1_000),
+            payload: Some(state_input::Payload::InterfaceHostObservation(
+                InterfaceHostObservation {
+                    device_uid: device_uid.to_owned(),
+                    interface_uid: interface_uid.to_owned(),
+                    if_index,
+                    host_ip: host_ip.to_owned(),
+                    host_id: String::new(),
+                    partition: partition.to_owned(),
+                    observed_at_ns,
+                    attributes_json: attrs,
+                },
+            )),
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_metric_rules(
+    snap: &ClientRuleSetSnapshot,
+    metric_name: &str,
+    metric_type: &str,
+    device_id: &str,
+    service_name: &str,
+    agent_id: &str,
+    partition: &str,
+    series_key: &str,
+    value: f64,
+    timestamp_us: i64,
+    tags_json: &str,
+    outputs: &mut TransformOutputs,
+) {
+    let mut rec = Map::new();
+    rec.insert(
+        "metric_name".to_owned(),
+        Value::String(metric_name.to_owned()),
+    );
+    rec.insert(
+        "metric_type".to_owned(),
+        Value::String(metric_type.to_owned()),
+    );
+    if !device_id.is_empty() {
+        rec.insert("device_id".to_owned(), Value::String(device_id.to_owned()));
+    }
+    if !service_name.is_empty() {
+        rec.insert(
+            "service_name".to_owned(),
+            Value::String(service_name.to_owned()),
+        );
+    }
+    if !agent_id.is_empty() {
+        rec.insert("agent_id".to_owned(), Value::String(agent_id.to_owned()));
+    }
+    if !partition.is_empty() {
+        rec.insert("partition".to_owned(), Value::String(partition.to_owned()));
+    }
+    rec.insert(
+        "series_key".to_owned(),
+        Value::String(series_key.to_owned()),
+    );
+    if let Some(n) = serde_json::Number::from_f64(value) {
+        rec.insert("value".to_owned(), Value::Number(n));
+    }
+    if let Ok(tags) = serde_json::from_str::<Value>(tags_json) {
+        rec.insert("tags".to_owned(), tags);
+    }
+    let rec_val = Value::Object(rec);
+    let view = RecordView::from_metric(&rec_val);
+
+    let Some(matches) = with_compiled_rule_index(snap, |idx| idx.match_metric(&view)) else {
+        return;
+    };
+
+    let mut rec_id_buf = wire::StackStr::<96>::new();
+    let _ = write!(&mut rec_id_buf, "{series_key}:{timestamp_us}");
+    let rec_id = rec_id_buf.as_str();
+
+    for cand in matches {
+        let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
+        let block = block_for_pair(&cand.rule_id, &cand.group_key);
+        let kind = candidate_kind(cand.recovery_match);
+        let cid = candidate_id_v1(&cand.rule_id, rec_id, kind);
+        outputs.candidates.push(Candidate {
+            candidate_id: cid.to_vec(),
+            rule_id: cand.rule_id,
+            rule_revision: cand.rule_revision,
+            kind: kind as i32,
+            group_key: cand.group_key,
+            group_values_json: serde_json::to_string(&cand.group_values)
+                .unwrap_or_else(|_| "{}".to_owned()),
+            block: u32::from(block),
+            virtual_partition: u32::from(vp),
+            signal_type: "metric".to_owned(),
+            metric_violation_increment: i64::from(cand.metric_violation_increment.unwrap_or(0)),
+            recovery_match: cand.recovery_match,
+            record_id: rec_id.to_owned(),
+            record_timestamp_ns: timestamp_us.saturating_mul(1_000),
+            inline_payload_json: serde_json::to_string(&rec_val)
+                .unwrap_or_else(|_| "{}".to_owned()),
+            truncated_to_reference: false,
+            stored_table: "timeseries_metrics".to_owned(),
+            stored_record_ref: rec_id.to_owned(),
+            rule_read_fields_json: serde_json::to_string(&cand.rule_read_fields)
+                .unwrap_or_else(|_| "[]".to_owned()),
+            seasonal_disposition: String::new(),
+        });
+    }
+}

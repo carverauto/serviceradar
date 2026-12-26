@@ -1,0 +1,292 @@
+defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
+  use ExUnit.Case, async: false
+
+  alias ServiceRadar.TelemetryWriter.HealthRegistry
+  alias ServiceRadar.TelemetryWriter.NotifyRelay
+  alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.StarRocksTuning
+  alias ServiceRadar.TelemetryWriter.Supervisor, as: WriterSupervisor
+
+  @moduletag :db_free
+
+  # Field names of `TelemetryWriterSettingsSnapshot`
+  # (rust/snapshot-client/src/snapshots/settings_rules.rs).
+  @snapshot_keys ~w(flush_rows flush_bytes flush_age_ms load_concurrency_min
+                    load_concurrency_max max_ack_pending candidate_inline_max_bytes bucket_counts)
+
+  # `TelemetryWriterSettings` (rust/telemetry-proto/src/writer/settings.rs)
+  # runtime fields the snapshot struct above has no slot for.
+  @runtime_keys ~w(version default_flush_max_rows default_flush_max_bytes
+                   default_flush_max_age_ms load_concurrency_increase_after_successes
+                   in_flight_budget_messages in_flight_budget_bytes starrocks_enabled
+                   ack_wait_ms progress_interval_ms pull_batch_size pull_max_bytes
+                   pull_expires_ms publish_retry_backoff_max_ms)
+
+  describe "Settings snapshot" do
+    test "publishes every key the writer reads, per dataset, with overrides applied" do
+      snapshot =
+        Settings.defaults()
+        |> Map.merge(%{
+          version: 7,
+          load_concurrency_min: 2,
+          load_concurrency_max: 6,
+          pull_batch_size: 512,
+          dataset_flush: %{
+            "logs" => %{"max_rows" => 50, "max_bytes" => 4096, "max_age_ms" => 250}
+          }
+        })
+        |> SnapshotPublisher.encode_settings_snapshot()
+        |> Jason.decode!()
+
+      for key <- @snapshot_keys ++ @runtime_keys, do: assert(Map.has_key?(snapshot, key), key)
+
+      refute Map.has_key?(snapshot["load_concurrency_min"], "unknown_dataset")
+      assert snapshot["load_concurrency_min"]["flows"] == 2
+      assert snapshot["load_concurrency_max"]["events"] == 6
+      assert snapshot["flush_rows"]["logs"] == 50
+      assert snapshot["flush_bytes"]["logs"] == 4096
+      assert snapshot["flush_age_ms"]["logs"] == 250
+      assert snapshot["flush_rows"]["flows"] == 10_000
+      assert snapshot["flush_age_ms"]["metrics"] == 5_000
+      assert snapshot["max_ack_pending"] == 4_096
+      assert snapshot["version"] == 7
+      assert snapshot["pull_batch_size"] == 512
+      assert snapshot["starrocks_enabled"] == false
+    end
+
+    test "rule set snapshot always carries every rule family" do
+      decoded =
+        %{revision: 3, event_rules: [%{"id" => "r1"}], log_rules: [%{"id" => "r2"}, "bogus"]}
+        |> SnapshotPublisher.encode_rule_set_snapshot()
+        |> Jason.decode!()
+
+      assert decoded == %{
+               "revision" => "3",
+               "stateful_rules" => [],
+               "promotion_rules" => [],
+               "event_rules" => [%{"id" => "r1"}],
+               "metric_rules" => [],
+               "log_rules" => [%{"id" => "r2"}]
+             }
+    end
+  end
+
+  describe "NotifyRelay" do
+    test "routes every table token the Rust writer flushes" do
+      routes = %{
+        "logs" => "logs",
+        "events" => "events",
+        "otel_traces" => "otel_traces",
+        "otel_metrics" => "otel_metrics",
+        "otel_metric_points" => "otel_metrics",
+        "ocsf_network_activity" => "flows",
+        "mtr_traces" => "mtr",
+        "device_availability_transitions" => "availability"
+      }
+
+      for {token, channel} <- routes do
+        parent = self()
+
+        assert {:ok, ^channel} =
+                 NotifyRelay.dispatch(%{dataset: token, row_count: 3}, fn ch, _ ->
+                   send(parent, {:broadcast, ch})
+                 end)
+
+        assert_received {:broadcast, ^channel}
+      end
+
+      for token <- ~w(mtr_hops timeseries_metrics rum_beacons exposure_facts horizon_path_hops) do
+        assert {:ignored, :no_subscribers} =
+                 NotifyRelay.dispatch(%{dataset: token, row_count: 3}, fn _, _ ->
+                   flunk("#{token} must not broadcast")
+                 end)
+      end
+    end
+
+    test "known tables are not counted as unknown datasets" do
+      pid = start_supervised!({NotifyRelay, name: :notify_relay_contract_test})
+
+      for token <- ["timeseries_metrics", "ocsf_network_activity", "not_a_table"] do
+        send(pid, {:flush_notification, Jason.encode!(%{"dataset" => token, "row_count" => 1})})
+      end
+
+      assert NotifyRelay.stats(pid) == %{relayed: 1, dropped: 0, unknown_dataset: 1}
+    end
+
+    test "event rows are converted to the atom keys the summary reads, nothing else" do
+      rows = [
+        %{"id" => "evt-1", "severity" => "High", "device" => %{"uid" => "d1"}, "zzz_extra" => 1},
+        "not a row"
+      ]
+
+      assert NotifyRelay.atomize_event_rows(rows) == [
+               %{id: "evt-1", severity: "High", device: %{"uid" => "d1"}}
+             ]
+    end
+  end
+
+  describe "StarRocksTuning" do
+    test "rejects injected resource group options" do
+      for {key, value} <- [
+            mem_limit: ~S|20%"); DROP DATABASE serviceradar; --|,
+            mem_limit: "150%",
+            concurrency_limit: "16 OR 1=1",
+            big_query_mem_limit: "-1",
+            cpu_weight: "2\""
+          ] do
+        assert {:error, {:invalid_option, ^key, ^value}} =
+                 StarRocksTuning.build_resource_group_ddl(8, [{key, value}])
+
+        assert_raise ArgumentError, fn ->
+          StarRocksTuning.resource_group_ddl(8, [{key, value}])
+        end
+      end
+
+      assert {:ok, sql} = StarRocksTuning.build_resource_group_ddl(8, mem_limit: "30%")
+      assert sql =~ ~s("mem_limit" = "30%")
+    end
+
+    test "rejects non-identifier databases and absurd bucket counts" do
+      assert {:error, {:invalid_database, "db-1"}} =
+               StarRocksTuning.future_partition_bucket_ddl("db-1", %{"logs" => 4})
+
+      assert {:error, {:invalid_bucket_count, "logs", 100_000}} =
+               StarRocksTuning.future_partition_bucket_ddl("serviceradar", %{"logs" => 100_000})
+    end
+
+    test "a failed SHOW RESOURCE GROUPS is an error, not a CREATE" do
+      parent = self()
+
+      query = fn sql ->
+        send(parent, {:sql, sql})
+        if sql == "SHOW RESOURCE GROUPS ALL", do: {:error, :timeout}, else: {:ok, %{}}
+      end
+
+      assert {:error, {:show_resource_groups, :timeout}} =
+               StarRocksTuning.apply_resource_group(query, 8)
+
+      assert_received {:sql, "SHOW RESOURCE GROUPS ALL"}
+      refute_received {:sql, _ddl}
+
+      existing = fn
+        "SHOW RESOURCE GROUPS ALL" ->
+          {:ok, %{columns: ["Name"], rows: [["rg_telemetry_writer"]]}}
+
+        sql ->
+          send(parent, {:sql, sql})
+          {:ok, %{}}
+      end
+
+      assert :ok = StarRocksTuning.apply_resource_group(existing, 8)
+      assert_received {:sql, "ALTER RESOURCE GROUP rg_telemetry_writer" <> _}
+    end
+  end
+
+  describe "HealthRegistry" do
+    test "reads the Rust ReplicaHealthReport published on metrics.event_writer.health" do
+      assert HealthRegistry.heartbeat_subject() == "metrics.event_writer.health"
+
+      pid =
+        start_supervised!(
+          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0}
+        )
+
+      send(pid, {:msg, %{topic: "metrics.event_writer.health", body: report("writer-a", true)}})
+      send(pid, {:msg, %{topic: "metrics.event_writer.health", body: Jason.encode!(%{})}})
+
+      summary = HealthRegistry.summary([], pid)
+      assert summary.healthy
+      assert summary.ready_replicas == 1
+      assert [replica] = summary.replicas
+      assert replica.replica_id == "writer-a"
+      assert replica.worker_count == 2
+      assert replica.ready_workers == 1
+      assert replica.leaf_source_messages == 12
+      assert replica.unready_snapshots == ["rule_set"]
+      assert replica.rejected_snapshots == %{"rule_set" => 9}
+      assert replica.snapshots["settings"].version == 4
+    end
+
+    test "a shutting-down replica is not ready and stale replicas are pruned" do
+      state = HealthRegistry.new(stale_after_ms: 1_000)
+
+      draining =
+        HealthRegistry.record_heartbeat(
+          state,
+          "writer-b",
+          Jason.decode!(report("writer-b", true, shutting_down: true)),
+          10_000
+        )
+
+      refute HealthRegistry.cluster_health(draining, now_ms: 10_100).healthy
+      assert HealthRegistry.prune_stale(draining, 10_500).replicas != %{}
+      assert HealthRegistry.prune_stale(draining, 12_000).replicas == %{}
+    end
+
+    test "the prune timer drops silent replicas" do
+      pid =
+        start_supervised!(
+          {HealthRegistry,
+           name: :health_registry_prune_test,
+           stale_after_ms: 1,
+           prune_interval_ms: 10,
+           clock_fun: fn -> System.system_time(:millisecond) end}
+        )
+
+      HealthRegistry.record("writer-c", %{"ready" => true}, pid)
+      Process.sleep(60)
+      assert HealthRegistry.summary([], pid).replica_count == 0
+    end
+  end
+
+  describe "Supervisor" do
+    test "is disabled unless configured and starts its children when it is" do
+      previous = Application.get_env(:serviceradar_core, :telemetry_writer)
+      on_exit(fn -> restore_env(previous) end)
+
+      Application.delete_env(:serviceradar_core, :telemetry_writer)
+      refute WriterSupervisor.enabled?()
+      assert WriterSupervisor.child() == nil
+
+      Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
+      assert WriterSupervisor.child() == WriterSupervisor
+
+      sup =
+        start_supervised!(
+          {WriterSupervisor,
+           name: :telemetry_writer_supervisor_test,
+           connect_fun: fn -> {:error, :not_connected} end,
+           health_registry: [name: :health_registry_supervised_test],
+           notify_relay: [name: :notify_relay_supervised_test]}
+        )
+
+      ids = sup |> Supervisor.which_children() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+      assert ids == [HealthRegistry, NotifyRelay]
+      assert %{relayed: 0} = NotifyRelay.stats(:notify_relay_supervised_test)
+      assert %{replica_count: 0} = HealthRegistry.summary([], :health_registry_supervised_test)
+    end
+  end
+
+  defp report(replica_id, ready, opts \\ []) do
+    Jason.encode!(%{
+      "replica_id" => replica_id,
+      "ready" => ready,
+      "cutover_open" => true,
+      "shutting_down" => Keyword.get(opts, :shutting_down, false),
+      "reported_at_unix_ms" => 1_700_000_000_000,
+      "leaf_source_messages" => 12,
+      "workers" => [
+        %{"worker_id" => 0, "ready" => true, "rows_stored" => 10},
+        %{"worker_id" => 1, "ready" => false, "rows_stored" => 0}
+      ],
+      "snapshots" => [
+        %{"name" => "settings", "ready" => true, "version" => 4, "age_ms" => 100},
+        %{"name" => "rule_set", "ready" => false, "rejected_version" => 9}
+      ]
+    })
+  end
+
+  defp restore_env(nil), do: Application.delete_env(:serviceradar_core, :telemetry_writer)
+  defp restore_env(value), do: Application.put_env(:serviceradar_core, :telemetry_writer, value)
+end

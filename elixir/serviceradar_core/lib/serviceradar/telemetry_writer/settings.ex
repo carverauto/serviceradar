@@ -1,0 +1,428 @@
+defmodule ServiceRadar.TelemetryWriter.Settings do
+  @moduledoc """
+  Singleton CNPG runtime settings for `serviceradar-telemetry-writer` and the
+  optional SRQL read-time redaction policy (tasks 4.7 and 7.1).
+
+  All defaults mirror `serviceradar.writer.v1.TelemetryWriterSettings` in
+  `rust/telemetry-proto/src/writer.rs`. Read-time redaction defaults to
+  disabled (`read_time_redaction_enabled: false`) with built-in patterns
+  enabled when turned on (`read_time_redaction_use_builtin: true`) and an
+  empty operator-supplied attribute key list.
+  """
+
+  use Ecto.Schema
+
+  import Ecto.Changeset
+  import Ecto.Query
+
+  alias ServiceRadar.Repo
+
+  @schema_prefix "platform"
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @default_redaction_replacement "[REDACTED]"
+
+  @default_values %{
+    singleton: true,
+    version: 1,
+    dataset_flush: %{},
+    default_flush_max_rows: 10_000,
+    default_flush_max_bytes: 8_388_608,
+    default_flush_max_age_ms: 5_000,
+    load_concurrency_min: 1,
+    load_concurrency_max: 4,
+    load_concurrency_increase_after_successes: 8,
+    in_flight_budget_messages: 4_096,
+    in_flight_budget_bytes: 33_554_432,
+    bucket_counts: %{},
+    candidate_inline_max_bytes: 524_288,
+    starrocks_enabled: false,
+    ack_wait_ms: 15_000,
+    progress_interval_ms: 5_000,
+    pull_batch_size: 256,
+    pull_max_bytes: 8_388_608,
+    pull_expires_ms: 5_000,
+    publish_retry_backoff_max_ms: 5_000,
+    state_stream_max_bytes: nil,
+    read_time_redaction_enabled: false,
+    read_time_redaction_use_builtin: true,
+    read_time_redaction_extra_keys: []
+  }
+
+  @editable_fields [
+    :dataset_flush,
+    :default_flush_max_rows,
+    :default_flush_max_bytes,
+    :default_flush_max_age_ms,
+    :load_concurrency_min,
+    :load_concurrency_max,
+    :load_concurrency_increase_after_successes,
+    :in_flight_budget_messages,
+    :in_flight_budget_bytes,
+    :bucket_counts,
+    :candidate_inline_max_bytes,
+    :starrocks_enabled,
+    :ack_wait_ms,
+    :progress_interval_ms,
+    :pull_batch_size,
+    :pull_max_bytes,
+    :pull_expires_ms,
+    :publish_retry_backoff_max_ms,
+    :state_stream_max_bytes,
+    :read_time_redaction_enabled,
+    :read_time_redaction_use_builtin,
+    :read_time_redaction_extra_keys
+  ]
+
+  @writer_datasets ~w(
+    logs snmp_traps metrics otel_metrics otel_traces flows flow_attribution_observations
+    flow_attribution_updates events powerdns axis_mqtt falco rum_beacons
+    availability_transitions mtr adhoc_scan telemetry exposure_transitions
+    exposure_dimensions exposure_snapshots trivy k8s_nodes k8s_public_endpoints
+    bmp_router_state analytics_signals edge_record edge_record_audit edge_record_recovery
+    edge_record_quarantine edge_record_dlq default
+  )
+
+  @snapshot_scalar_fields [
+    :version,
+    :default_flush_max_rows,
+    :default_flush_max_bytes,
+    :default_flush_max_age_ms,
+    :load_concurrency_increase_after_successes,
+    :in_flight_budget_messages,
+    :in_flight_budget_bytes,
+    :starrocks_enabled,
+    :ack_wait_ms,
+    :progress_interval_ms,
+    :pull_batch_size,
+    :pull_max_bytes,
+    :pull_expires_ms,
+    :publish_retry_backoff_max_ms
+  ]
+
+  @positive_integer_fields [
+    :default_flush_max_rows,
+    :default_flush_max_bytes,
+    :default_flush_max_age_ms,
+    :load_concurrency_min,
+    :load_concurrency_max,
+    :load_concurrency_increase_after_successes,
+    :in_flight_budget_messages,
+    :in_flight_budget_bytes,
+    :candidate_inline_max_bytes,
+    :ack_wait_ms,
+    :progress_interval_ms,
+    :pull_batch_size,
+    :pull_max_bytes,
+    :pull_expires_ms,
+    :publish_retry_backoff_max_ms
+  ]
+
+  schema "telemetry_writer_settings" do
+    field :singleton, :boolean, default: true
+    field :version, :integer, default: 1
+
+    field :dataset_flush, :map, default: %{}
+    field :default_flush_max_rows, :integer, default: @default_values.default_flush_max_rows
+    field :default_flush_max_bytes, :integer, default: @default_values.default_flush_max_bytes
+    field :default_flush_max_age_ms, :integer, default: @default_values.default_flush_max_age_ms
+
+    field :load_concurrency_min, :integer, default: @default_values.load_concurrency_min
+    field :load_concurrency_max, :integer, default: @default_values.load_concurrency_max
+
+    field :load_concurrency_increase_after_successes, :integer,
+      default: @default_values.load_concurrency_increase_after_successes
+
+    field :in_flight_budget_messages, :integer, default: @default_values.in_flight_budget_messages
+    field :in_flight_budget_bytes, :integer, default: @default_values.in_flight_budget_bytes
+
+    field :bucket_counts, :map, default: %{}
+
+    field :candidate_inline_max_bytes, :integer,
+      default: @default_values.candidate_inline_max_bytes
+
+    field :starrocks_enabled, :boolean, default: @default_values.starrocks_enabled
+
+    field :ack_wait_ms, :integer, default: @default_values.ack_wait_ms
+    field :progress_interval_ms, :integer, default: @default_values.progress_interval_ms
+    field :pull_batch_size, :integer, default: @default_values.pull_batch_size
+    field :pull_max_bytes, :integer, default: @default_values.pull_max_bytes
+    field :pull_expires_ms, :integer, default: @default_values.pull_expires_ms
+
+    field :publish_retry_backoff_max_ms, :integer,
+      default: @default_values.publish_retry_backoff_max_ms
+
+    field :state_stream_max_bytes, :integer
+
+    field :read_time_redaction_enabled, :boolean,
+      default: @default_values.read_time_redaction_enabled
+
+    field :read_time_redaction_use_builtin, :boolean,
+      default: @default_values.read_time_redaction_use_builtin
+
+    field :read_time_redaction_extra_keys, {:array, :string},
+      default: @default_values.read_time_redaction_extra_keys
+
+    timestamps(type: :utc_datetime_usec)
+  end
+
+  @doc "Returns the code-default settings struct."
+  @spec defaults() :: %__MODULE__{}
+  def defaults, do: struct!(__MODULE__, @default_values)
+
+  @doc "Returns the replacement token shared with `rust/srql/src/redaction.rs`."
+  @spec default_redaction_replacement() :: String.t()
+  def default_redaction_replacement, do: @default_redaction_replacement
+
+  @doc "Reads the persisted singleton settings row from CNPG."
+  @spec get_settings() :: {:ok, %__MODULE__{} | nil} | {:error, term()}
+  def get_settings do
+    {:ok, Repo.one(from(s in __MODULE__, where: s.singleton == true, limit: 1))}
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @doc """
+  Returns the persisted settings row when present, otherwise code defaults.
+  """
+  @spec effective_settings() :: %__MODULE__{}
+  def effective_settings do
+    case get_settings() do
+      {:ok, %__MODULE__{} = settings} -> settings
+      _ -> defaults()
+    end
+  end
+
+  @doc """
+  Creates or updates the singleton settings row.
+
+  The supplied attributes are validated against the current row, then written
+  in one statement: an insert of defaults plus the changes, or, on conflict
+  with the existing singleton, an update of only the changed fields with
+  `version = version + 1`. Concurrent updates therefore never lose a version
+  bump or overwrite each other's untouched fields; the cross-field concurrency
+  bound is also enforced by a database check constraint.
+  """
+  @spec update_settings(map()) :: {:ok, %__MODULE__{}} | {:error, Ecto.Changeset.t() | term()}
+  def update_settings(attrs) when is_map(attrs) do
+    with {:ok, current} <- get_settings() do
+      changeset = changeset(current || defaults(), attrs)
+
+      if changeset.valid? do
+        upsert_changes(changeset.changes)
+      else
+        {:error, changeset}
+      end
+    end
+  end
+
+  defp upsert_changes(changes) do
+    changes = Map.take(changes, @editable_fields)
+    now = DateTime.utc_now()
+    set = Map.to_list(changes) ++ [updated_at: now]
+
+    defaults()
+    |> change(changes)
+    |> put_change(:singleton, true)
+    |> put_change(:version, 1)
+    |> check_constraint(:load_concurrency_max,
+      name: :telemetry_writer_settings_valid_load_concurrency
+    )
+    |> Repo.insert(
+      on_conflict: from(s in __MODULE__, update: [set: ^set, inc: [version: 1]]),
+      conflict_target: [:singleton],
+      returning: true
+    )
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @doc "Builds a validated changeset for `settings`."
+  @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+  def changeset(%__MODULE__{} = settings, attrs) when is_map(attrs) do
+    settings
+    |> cast(attrs, @editable_fields)
+    |> validate_positive_integers(@positive_integer_fields)
+    |> validate_number(:state_stream_max_bytes, greater_than_or_equal_to: 1)
+    |> validate_concurrency_bounds()
+    |> validate_dataset_flush()
+    |> validate_bucket_counts()
+    |> normalize_redaction_extra_keys()
+  end
+
+  @doc """
+  Returns the exact JSON-compatible map expected by `rust/srql/src/redaction.rs`.
+  """
+  @spec redaction_policy() :: map()
+  def redaction_policy, do: redaction_policy(effective_settings())
+
+  @spec redaction_policy(%__MODULE__{} | map()) :: map()
+  def redaction_policy(%{} = settings) do
+    %{
+      "enabled" => Map.get(settings, :read_time_redaction_enabled, false) == true,
+      "use_builtin_patterns" => Map.get(settings, :read_time_redaction_use_builtin, true) == true,
+      "extra_attribute_keys" =>
+        settings
+        |> Map.get(:read_time_redaction_extra_keys, [])
+        |> clean_string_list(),
+      "replacement" => @default_redaction_replacement
+    }
+  end
+
+  @doc """
+  Writer dataset tokens (`DatasetId::as_str` in
+  `rust/telemetry-writer/src/tables/mod.rs`) that per-dataset snapshot maps
+  are materialized for.
+  """
+  @spec writer_datasets() :: [String.t()]
+  def writer_datasets, do: @writer_datasets
+
+  @doc """
+  Converts settings into the JSON-compatible map published as the `settings`
+  snapshot.
+
+  The keys of `TelemetryWriterSettingsSnapshot` in
+  `rust/snapshot-client/src/snapshots/settings_rules.rs` are per-dataset maps
+  with no fallback entry, so the defaults are materialized for every writer
+  dataset and overridden by `dataset_flush`. Every remaining
+  `TelemetryWriterSettings` runtime field is published under its own name.
+  """
+  @spec to_snapshot_map(%__MODULE__{} | map()) :: map()
+  def to_snapshot_map(%{} = settings) do
+    value = fn key -> settings |> Map.get(key) |> default_if_nil(key) end
+    dataset_flush = Map.get(settings, :dataset_flush) || %{}
+
+    datasets =
+      dataset_flush
+      |> Map.keys()
+      |> Enum.map(&to_string/1)
+      |> Kernel.++(@writer_datasets)
+      |> Enum.uniq()
+
+    flush = fn field, default ->
+      Map.new(datasets, fn dataset ->
+        entry = Map.get(dataset_flush, dataset) || find_atom_key(dataset_flush, dataset)
+        {dataset, fetch_entry(entry, field, default)}
+      end)
+    end
+
+    per_dataset = fn default -> Map.new(datasets, &{&1, default}) end
+
+    bucket_counts =
+      Map.new(Map.get(settings, :bucket_counts) || %{}, fn {dataset, count} ->
+        {to_string(dataset), count}
+      end)
+
+    scalars = Map.new(@snapshot_scalar_fields, &{Atom.to_string(&1), value.(&1)})
+
+    Map.merge(scalars, %{
+      "flush_rows" => flush.(:max_rows, value.(:default_flush_max_rows)),
+      "flush_bytes" => flush.(:max_bytes, value.(:default_flush_max_bytes)),
+      "flush_age_ms" => flush.(:max_age_ms, value.(:default_flush_max_age_ms)),
+      "load_concurrency_min" => per_dataset.(value.(:load_concurrency_min)),
+      "load_concurrency_max" => per_dataset.(value.(:load_concurrency_max)),
+      "max_ack_pending" => value.(:in_flight_budget_messages),
+      "candidate_inline_max_bytes" => value.(:candidate_inline_max_bytes),
+      "bucket_counts" => bucket_counts
+    })
+  end
+
+  defp default_if_nil(nil, key), do: Map.get(@default_values, key)
+  defp default_if_nil(value, _key), do: value
+
+  defp find_atom_key(map, dataset) do
+    Enum.find_value(map, fn
+      {key, entry} when is_atom(key) -> if Atom.to_string(key) == dataset, do: entry
+      _ -> nil
+    end)
+  end
+
+  defp fetch_entry(entry, key, default) when is_map(entry) do
+    Map.get(entry, key, Map.get(entry, Atom.to_string(key), default))
+  end
+
+  defp fetch_entry(_entry, _key, default), do: default
+
+  defp validate_positive_integers(changeset, fields) do
+    Enum.reduce(fields, changeset, fn field, cs ->
+      validate_number(cs, field, greater_than_or_equal_to: 1)
+    end)
+  end
+
+  defp validate_concurrency_bounds(changeset) do
+    min_conc = get_field(changeset, :load_concurrency_min)
+    max_conc = get_field(changeset, :load_concurrency_max)
+
+    if is_integer(min_conc) and is_integer(max_conc) and max_conc < min_conc do
+      add_error(
+        changeset,
+        :load_concurrency_max,
+        "must be greater than or equal to load_concurrency_min"
+      )
+    else
+      changeset
+    end
+  end
+
+  defp validate_dataset_flush(changeset) do
+    validate_change(changeset, :dataset_flush, fn :dataset_flush, value ->
+      if is_map(value) and Enum.all?(value, &valid_dataset_flush_entry?/1) do
+        []
+      else
+        [
+          dataset_flush:
+            "entries must map dataset names to positive max_rows/max_bytes/max_age_ms"
+        ]
+      end
+    end)
+  end
+
+  defp valid_dataset_flush_entry?({dataset, entry})
+       when (is_binary(dataset) or is_atom(dataset)) and is_map(entry) do
+    Enum.all?([:max_rows, :max_bytes, :max_age_ms], fn field ->
+      val = fetch_entry(entry, field, 1)
+      is_integer(val) and val >= 1
+    end)
+  end
+
+  defp valid_dataset_flush_entry?(_), do: false
+
+  defp validate_bucket_counts(changeset) do
+    validate_change(changeset, :bucket_counts, fn :bucket_counts, value ->
+      valid? =
+        is_map(value) and
+          Enum.all?(value, fn {k, v} ->
+            (is_binary(k) or is_atom(k)) and is_integer(v) and v >= 1
+          end)
+
+      if valid? do
+        []
+      else
+        [bucket_counts: "entries must map dataset names to positive integers"]
+      end
+    end)
+  end
+
+  defp normalize_redaction_extra_keys(changeset) do
+    case fetch_change(changeset, :read_time_redaction_extra_keys) do
+      {:ok, keys} ->
+        put_change(changeset, :read_time_redaction_extra_keys, clean_string_list(keys))
+
+      :error ->
+        changeset
+    end
+  end
+
+  defp clean_string_list(list) when is_list(list) do
+    list
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp clean_string_list(_), do: []
+end

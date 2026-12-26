@@ -1,0 +1,25 @@
+[package]
+name = "snapshot-client"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "snapshot_client"
+path = "src/lib.rs"
+
+[dependencies]
+async-nats = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+futures = { workspace = true }
+hex = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

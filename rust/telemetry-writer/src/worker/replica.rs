@@ -1,0 +1,217 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Replica-wide services on one thread: snapshot loading and watching, the
+//! snapshot epoch, the cutover marker probe, and the metrics/health publisher
+//! that sums every worker's counters.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use bytes::Bytes;
+use snapshot_client::{NatsSnapshotWatcher, SnapshotName, SnapshotRegistry};
+use tokio::sync::watch;
+use tracing::{debug, info, warn};
+
+use super::health::unix_now_ms;
+use super::health::{CutoverGate, HealthProbeState, SnapshotEpochs, WarehouseMetricsPayload};
+use super::nats::connect_nats;
+use super::{
+    METRICS_INGESTION_LANES_SUBJECT, METRICS_WAREHOUSE_SUBJECT, REPLICA_HEALTH_SUBJECT,
+    WriterConfig,
+};
+
+pub(super) struct ReplicaServices {
+    pub(super) config: WriterConfig,
+    pub(super) snapshots: Arc<SnapshotRegistry>,
+    pub(super) epochs: Arc<SnapshotEpochs>,
+    pub(super) cutover_gate: Arc<CutoverGate>,
+    pub(super) health: Arc<HealthProbeState>,
+    pub(super) shutdown_rx: watch::Receiver<bool>,
+}
+
+impl ReplicaServices {
+    pub(super) async fn run(mut self) -> Result<()> {
+        let Some(client) = self.connect().await else {
+            return Ok(());
+        };
+        let js = async_nats::jetstream::new(client.clone());
+        let watcher = Arc::new(
+            NatsSnapshotWatcher::new(
+                js.clone(),
+                self.config.snapshot_manifest_bucket.clone(),
+                Arc::clone(&self.snapshots),
+            )
+            .with_max_payload_bytes(self.config.snapshot_max_payload_bytes),
+        );
+        let watch_task = {
+            let watcher = Arc::clone(&watcher);
+            let shutdown = self.shutdown_rx.clone();
+            tokio::task::spawn_local(async move {
+                loop {
+                    if let Err(err) = watcher.watch_loop(shutdown.clone()).await {
+                        warn!(error = %err, "snapshot manifest watch failed; restarting");
+                    }
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            })
+        };
+
+        let active: Vec<&'static str> = self
+            .config
+            .active_datasets()
+            .iter()
+            .map(|d| d.snapshot_key())
+            .collect();
+        let mut snapshot_tick = tokio::time::interval(Duration::from_millis(500));
+        let mut publish_tick = tokio::time::interval(self.config.health_publish_interval);
+        publish_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_signature = u64::MAX;
+        let mut last_initial_attempt: Option<tokio::time::Instant> = None;
+
+        loop {
+            tokio::select! {
+                changed = self.shutdown_rx.changed() => {
+                    if changed.is_err() || *self.shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = snapshot_tick.tick() => {
+                    let missing = self.snapshots.missing_snapshots_for_datasets(&active);
+                    let due = last_initial_attempt
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                    if !missing.is_empty() && due {
+                        last_initial_attempt = Some(tokio::time::Instant::now());
+                        load_missing(&watcher, &missing).await;
+                    }
+                    let signature = snapshot_signature(&self.snapshots);
+                    if signature != last_signature {
+                        last_signature = signature;
+                        self.epochs.bump();
+                    }
+                    if !self.cutover_gate.is_open() {
+                        self.cutover_gate
+                            .probe_kv(
+                                &js,
+                                &self.config.cutover_marker_bucket,
+                                &self.config.cutover_marker_key,
+                            )
+                            .await;
+                    }
+                }
+                _ = publish_tick.tick() => {
+                    self.publish_metrics(&client).await;
+                }
+            }
+        }
+        watch_task.abort();
+        let _ = client.flush().await;
+        Ok(())
+    }
+
+    async fn connect(&mut self) -> Option<async_nats::Client> {
+        let mut backoff = Duration::from_millis(250);
+        loop {
+            match connect_nats(&self.config, "replica").await {
+                Ok(client) => return Some(client),
+                Err(err) => {
+                    warn!(error = %format!("{err:#}"), "replica NATS connect failed; retrying")
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(backoff) => {}
+                changed = self.shutdown_rx.changed() => {
+                    if changed.is_err() || *self.shutdown_rx.borrow() {
+                        return None;
+                    }
+                }
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(10));
+        }
+    }
+
+    async fn publish_metrics(&self, client: &async_nats::Client) {
+        let workers = self.health.worker_snapshots();
+        let totals = super::health::aggregate(&workers);
+        let now = unix_now_ms();
+        let warehouse = WarehouseMetricsPayload {
+            replica_id: self.config.replica_id.clone(),
+            backend: if self.config.starrocks_enabled() {
+                "starrocks"
+            } else {
+                "cnpg"
+            },
+            rows_stored: totals.rows_stored,
+            batches_flushed: totals.batches_flushed,
+            dead_letters: totals.dead_letters,
+            leaf_source_messages: totals.leaf_source_messages,
+            reported_at_unix_ms: now,
+            per_dataset_rows: BTreeMap::new(),
+        };
+        let lanes = serde_json::json!({
+            "replica_id": self.config.replica_id,
+            "ready": self.health.is_ready(),
+            "cutover_open": self.cutover_gate.is_open(),
+            "totals": totals,
+            "workers": workers,
+            "reported_at_unix_ms": now,
+        });
+        let report = self.health.report();
+        publish_json(client, METRICS_WAREHOUSE_SUBJECT, &warehouse).await;
+        publish_json(client, METRICS_INGESTION_LANES_SUBJECT, &lanes).await;
+        publish_json(client, REPLICA_HEALTH_SUBJECT, &report).await;
+    }
+}
+
+async fn load_missing(watcher: &NatsSnapshotWatcher, missing: &[SnapshotName]) {
+    for &name in missing {
+        match watcher.load_initial(&[name]).await {
+            Ok(()) => info!(snapshot = name.as_str(), "snapshot loaded"),
+            Err(err) => {
+                debug!(snapshot = name.as_str(), error = %err, "snapshot not yet available")
+            }
+        }
+    }
+}
+
+fn snapshot_signature(snapshots: &SnapshotRegistry) -> u64 {
+    snapshots
+        .health_report()
+        .iter()
+        .enumerate()
+        .fold(0u64, |acc, (i, h)| {
+            let v = h.version.map_or(0, |v| v.wrapping_add(1));
+            acc.rotate_left(7) ^ v.wrapping_mul(i as u64 * 2 + 1)
+        })
+}
+
+async fn publish_json<T: serde::Serialize>(
+    client: &async_nats::Client,
+    subject: &'static str,
+    v: &T,
+) {
+    match serde_json::to_vec(v) {
+        Ok(payload) => {
+            if let Err(err) = client.publish(subject, Bytes::from(payload)).await {
+                debug!(subject, error = %err, "metrics publish failed");
+            }
+        }
+        Err(err) => debug!(subject, error = %err, "metrics encode failed"),
+    }
+}

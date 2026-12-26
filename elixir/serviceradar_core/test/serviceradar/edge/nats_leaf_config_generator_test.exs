@@ -61,6 +61,48 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
     refute other =~ "domain: edge_00000000000040008000000000000123"
   end
 
+  test "unmanaged sites also derive unique domains and deny raw telemetry exports" do
+    site = %{
+      id: "00000000-0000-4000-8000-000000000234",
+      name: "Remote Office",
+      slug: "remote-office"
+    }
+
+    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    config = NatsLeafConfigGenerator.generate_config(site, leaf)
+
+    assert config =~ "domain: edge_00000000000040008000000000000234"
+    refute config =~ "domain: edge\n"
+
+    for subject <- [
+          "logs.>",
+          "otel.>",
+          "flows.raw.>",
+          "traps.snmp.>",
+          "arancini.>",
+          "events.>",
+          "metrics.>"
+        ] do
+      assert config =~ ~s("#{subject}")
+    end
+
+    assert config =~ "deny_exports:"
+    refute config =~ ~s(deny_exports: ["$JS.)
+    refute config =~ ~s("$JS.edge_00000000000040008000000000000234.API.>")
+    refute config =~ ~s("_INBOX.>")
+  end
+
+  test "sites without id derive a slug-based domain and missing identity raises" do
+    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    config = NatsLeafConfigGenerator.generate_config(%{name: "Lab", slug: "lab-west"}, leaf)
+    assert config =~ "domain: edge_lab_west"
+    refute config =~ "domain: edge\n"
+
+    assert_raise ArgumentError, ~r/unique JetStream domain/, fn ->
+      NatsLeafConfigGenerator.generate_config(%{name: "Unnamed", slug: nil}, leaf)
+    end
+  end
+
   @tag :tmp_dir
   test "the packaged broker loads managed authorization relative to its config file", %{
     tmp_dir: root

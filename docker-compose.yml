@@ -1151,6 +1151,60 @@ services:
       - serviceradar-net
     restart: unless-stopped
 
+  telemetry-writer:
+    image: ghcr.io/carverauto/serviceradar-telemetry-writer:${APP_TAG:-latest}
+    container_name: serviceradar-telemetry-writer-mtls
+    # Covers SIGTERM flush, lease handoff, and immediate -NAK of held messages.
+    stop_grace_period: 30s
+    env_file:
+      # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
+      - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env
+    profiles:
+      - telemetry-writer
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - HEALTH_LISTEN_ADDR=0.0.0.0:9095
+      - NATS_URL=nats://nats:4222
+      - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
+      - NATS_CERT_FILE=/etc/serviceradar/certs/telemetry-writer.pem
+      - NATS_KEY_FILE=/etc/serviceradar/certs/telemetry-writer-key.pem
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/telemetry-writer.creds
+      - CNPG_HOST=${CNPG_DOCKER_HOST:-cnpg}
+      - CNPG_PORT=${CNPG_DOCKER_PORT:-5432}
+      - CNPG_DATABASE=${CNPG_DATABASE:-serviceradar}
+      - CNPG_USERNAME=${CNPG_USERNAME:-serviceradar}
+      - CNPG_PASSWORD_FILE=/etc/serviceradar/cnpg/serviceradar-password
+      - CNPG_SSLMODE=${CNPG_SSL_MODE:-verify-full}
+      - CNPG_TLS_SERVER_NAME=${CNPG_TLS_SERVER_NAME:-cnpg}
+      - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
+      - CNPG_CERT_FILE=/etc/serviceradar/certs/db-client.pem
+      - CNPG_KEY_FILE=/etc/serviceradar/certs/db-client-key.pem
+      # Empty STARROCKS_FE_URL means StarRocks is disabled and telemetry is written to CNPG.
+      - STARROCKS_FE_URL=${STARROCKS_FE_URL:-}
+      - STARROCKS_DATABASE=${STARROCKS_DATABASE:-serviceradar}
+      - STARROCKS_USER=${STARROCKS_USER:-root}
+      - STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
+    volumes:
+      - cert-data:/etc/serviceradar/certs:ro
+      - cnpg-credentials:/etc/serviceradar/cnpg:ro
+      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - telemetry-writer-data:/var/lib/serviceradar
+      - ./logs:/var/log/serviceradar
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/serviceradar-telemetry-writer", "--check-ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      cnpg:
+        condition: service_healthy
+      nats:
+        condition: service_started
+    networks:
+      - serviceradar-net
+    restart: unless-stopped
+
   web-ng:
     image: ghcr.io/carverauto/serviceradar-web-ng:${APP_TAG:-latest}
     container_name: serviceradar-web-ng-mtls
@@ -1165,7 +1219,7 @@ services:
       - PHX_SERVER=true
       - PHX_HOST=${SERVICERADAR_HOST:-localhost}
       - PHX_CHECK_ORIGIN=${PHX_CHECK_ORIGIN:-false}
-      - SERVICERADAR_DEV_ROUTES=${SERVICERADAR_DEV_ROUTES:-false}
+      - SERVICERADAR_DEV_ROUTES=${SERVICERADAR_DEV_ROUTES:-true}
       - SERVICERADAR_LOCAL_MAILER=${SERVICERADAR_LOCAL_MAILER:-true}
       # web-ng runs Oban workers, but not Cron scheduling/peer leadership. Queue widths
       # are explicitly budgeted so Compose does not rely on hidden high-concurrency defaults.
@@ -1399,6 +1453,7 @@ volumes:
   starrocks-data:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_starrocks-data"
   bmp-data:
+  telemetry-writer-data:
 
 networks:
   serviceradar-net:

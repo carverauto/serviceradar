@@ -30,11 +30,20 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
     :stream_max_bytes,
     :stream_max_age,
     :stream_duplicate_window,
-    :stream_owner_claim
+    :stream_owner_claim,
+    :stream_sources
   ]
 
   # Stream config fields a shape reconcile can change, in log order.
-  @shape_fields ["max_bytes", "num_replicas", "max_age", "retention", "storage", "discard"]
+  @shape_fields [
+    "max_bytes",
+    "num_replicas",
+    "max_age",
+    "retention",
+    "storage",
+    "discard",
+    "sources"
+  ]
 
   # Per-protocol flow streams an older release created, mapped to the dedicated
   # stream that replaced them.
@@ -455,6 +464,7 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
         max_bytes: Keyword.get(opts, :stream_max_bytes),
         max_age: Keyword.get(opts, :stream_max_age),
         duplicate_window: Keyword.get(opts, :stream_duplicate_window),
+        sources: normalize_stream_sources(Keyword.get(opts, :stream_sources)),
         # A claim-aware caller records its claim on the stream it creates.
         metadata: owner_metadata(Keyword.get(opts, :stream_owner_claim))
       }
@@ -576,9 +586,26 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
         ) :: {:ok, map(), non_neg_integer()} | :absent | {:error, term()}
   def stream_info(request, stream_name, domain \\ nil)
       when is_function(request, 2) and is_binary(stream_name) do
+    case stream_info_with_sources(request, stream_name, domain) do
+      {:ok, config, bytes, _sources} -> {:ok, config, bytes}
+      other -> other
+    end
+  end
+
+  @doc """
+  Reads `STREAM.INFO` for `stream_name` and returns its config, stored bytes,
+  and extracted per-source statuses (`name`, `lag`, `active`, `error`, `external`).
+  """
+  @spec stream_info_with_sources(
+          (String.t(), binary() -> {:ok, map()} | {:error, term()}),
+          String.t(),
+          String.t() | nil
+        ) :: {:ok, map(), non_neg_integer(), [map()]} | :absent | {:error, term()}
+  def stream_info_with_sources(request, stream_name, domain \\ nil)
+      when is_function(request, 2) and is_binary(stream_name) do
     case request.("#{js_api(domain)}.STREAM.INFO.#{stream_name}", "") do
       {:ok, %{"config" => config} = info} when is_map(config) ->
-        {:ok, config, stored_bytes(info)}
+        {:ok, config, stored_bytes(info), extract_source_statuses(info)}
 
       {:ok, %{"error" => %{"code" => 404}}} ->
         :absent
@@ -596,6 +623,121 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
         {:error, reason}
     end
   end
+
+  @doc """
+  Extracts per-source replication status entries (`name`, `lag`, `active`,
+  `error`, `external`) from a JetStream `STREAM.INFO` response map.
+  """
+  @spec extract_source_statuses(map()) :: [map()]
+  def extract_source_statuses(%{"sources" => sources}) when is_list(sources) do
+    sources
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(fn source ->
+      external =
+        case Map.get(source, "external") do
+          %{} = ext ->
+            %{}
+            |> maybe_put_string("api", Map.get(ext, "api"))
+            |> maybe_put_string("deliver", Map.get(ext, "deliver"))
+            |> case do
+              empty when empty == %{} -> nil
+              map -> map
+            end
+
+          _ ->
+            nil
+        end
+
+      %{
+        name: Map.get(source, "name"),
+        lag: Map.get(source, "lag", 0),
+        active: Map.get(source, "active", 0),
+        error: Map.get(source, "error"),
+        external: external
+      }
+    end)
+  end
+
+  def extract_source_statuses(_info), do: []
+
+  @doc """
+  Reads `STREAM.INFO` for `stream_name` and returns only its per-source statuses.
+  """
+  @spec stream_source_statuses(
+          (String.t(), binary() -> {:ok, map()} | {:error, term()}),
+          String.t(),
+          String.t() | nil
+        ) :: {:ok, [map()]} | :absent | {:error, term()}
+  def stream_source_statuses(request, stream_name, domain \\ nil)
+      when is_function(request, 2) and is_binary(stream_name) do
+    case stream_info_with_sources(request, stream_name, domain) do
+      {:ok, _config, _bytes, sources} -> {:ok, sources}
+      other -> other
+    end
+  end
+
+  @doc """
+  Normalizes JetStream stream `sources` definitions into sorted, JSON-ready
+  string-keyed maps so diffs and `STREAM.UPDATE` payloads stay deterministic.
+  """
+  @spec normalize_stream_sources([map()] | nil) :: [map()] | nil
+  def normalize_stream_sources(nil), do: nil
+
+  def normalize_stream_sources(sources) when is_list(sources) do
+    sources
+    |> Enum.map(&normalize_stream_source/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.sort_by(&{&1["name"], get_in(&1, ["external", "api"]) || ""})
+  end
+
+  def normalize_stream_sources(_sources), do: nil
+
+  defp normalize_stream_source(source) when is_map(source) do
+    name = Map.get(source, "name") || Map.get(source, :name)
+
+    if is_binary(name) and name != "" do
+      base = %{"name" => name}
+
+      base =
+        case Map.get(source, "external") || Map.get(source, :external) do
+          %{} = external ->
+            ext =
+              %{}
+              |> maybe_put_string("api", Map.get(external, "api") || Map.get(external, :api))
+              |> maybe_put_string(
+                "deliver",
+                Map.get(external, "deliver") || Map.get(external, :deliver)
+              )
+
+            if ext == %{}, do: base, else: Map.put(base, "external", ext)
+
+          _ ->
+            base
+        end
+
+      base
+      |> maybe_put_string(
+        "filter_subject",
+        Map.get(source, "filter_subject") || Map.get(source, :filter_subject)
+      )
+      |> maybe_put_integer(
+        "opt_start_seq",
+        Map.get(source, "opt_start_seq") || Map.get(source, :opt_start_seq)
+      )
+    end
+  end
+
+  defp normalize_stream_source(_source), do: nil
+
+  defp maybe_put_string(map, key, value) when is_binary(value) and value != "",
+    do: Map.put(map, key, value)
+
+  defp maybe_put_string(map, _key, _value), do: map
+
+  defp maybe_put_integer(map, key, value) when is_integer(value) and value >= 0,
+    do: Map.put(map, key, value)
+
+  defp maybe_put_integer(map, _key, _value), do: map
 
   defp stored_bytes(%{"state" => %{"bytes" => bytes}}) when is_integer(bytes) and bytes >= 0,
     do: bytes
@@ -620,37 +762,57 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
   def update_stream_if_changed(_request, _stream_name, config, config, _stored, _domain), do: :ok
 
   def update_stream_if_changed(request, stream_name, config, payload, stored, domain) do
-    topic = "#{js_api(domain)}.STREAM.UPDATE.#{stream_name}"
-    change = describe_shape_change(stream_name, config, payload, stored)
+    if stream_config_equal?(config, payload) do
+      :ok
+    else
+      topic = "#{js_api(domain)}.STREAM.UPDATE.#{stream_name}"
+      change = describe_shape_change(stream_name, config, payload, stored)
 
-    case request.(topic, Jason.encode!(payload)) do
-      {:ok, %{"error" => error}} ->
-        maybe_retry_update_single_replica(
-          request,
-          stream_name,
-          config,
-          payload,
-          stored,
-          domain,
-          change,
-          error
-        )
+      case request.(topic, Jason.encode!(payload)) do
+        {:ok, %{"error" => error}} ->
+          maybe_retry_update_single_replica(
+            request,
+            stream_name,
+            config,
+            payload,
+            stored,
+            domain,
+            change,
+            error
+          )
 
-      {:ok, _} ->
-        if change, do: Logger.info(change)
-        :ok
+        {:ok, _} ->
+          if change, do: Logger.info(change)
+          :ok
 
-      {:error, reason} ->
-        maybe_retry_update_single_replica(
-          request,
-          stream_name,
-          config,
-          payload,
-          stored,
-          domain,
-          change,
-          reason
-        )
+        {:error, reason} ->
+          maybe_retry_update_single_replica(
+            request,
+            stream_name,
+            config,
+            payload,
+            stored,
+            domain,
+            change,
+            reason
+          )
+      end
+    end
+  end
+
+  defp stream_config_equal?(config, payload) when config == payload, do: true
+
+  defp stream_config_equal?(config, payload) when is_map(config) and is_map(payload) do
+    normalize_config_sources(config) == normalize_config_sources(payload)
+  end
+
+  defp stream_config_equal?(_config, _payload), do: false
+
+  defp normalize_config_sources(config) do
+    case normalize_stream_sources(Map.get(config, "sources")) do
+      nil -> Map.delete(config, "sources")
+      [] -> Map.delete(config, "sources")
+      sources -> Map.put(config, "sources", sources)
     end
   end
 
@@ -694,8 +856,8 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
   def describe_shape_change(stream_name, config, payload, stored) do
     shape =
       for field <- @shape_fields,
-          Map.get(config, field) != Map.get(payload, field),
-          do: {field, Map.get(config, field), Map.get(payload, field)}
+          shape_field_value(config, field) != shape_field_value(payload, field),
+          do: {field, shape_field_value(config, field), shape_field_value(payload, field)}
 
     owner = {@owner_metadata_key, stream_owner(config), stream_owner(payload)}
 
@@ -724,8 +886,18 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
     end
   end
 
+  defp shape_field_value(map, "sources") do
+    case normalize_stream_sources(Map.get(map, "sources")) do
+      [] -> nil
+      value -> value
+    end
+  end
+
+  defp shape_field_value(map, field), do: Map.get(map, field)
+
   defp describe_value(nil), do: "unset"
   defp describe_value(value) when is_binary(value), do: inspect(value)
+  defp describe_value(value) when is_list(value) or is_map(value), do: Jason.encode!(value)
   defp describe_value(value), do: to_string(value)
 
   @doc """
@@ -816,6 +988,7 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
         |> put_configured(opts, :stream_max_bytes, "max_bytes")
         |> put_configured(opts, :stream_max_age, "max_age")
         |> put_configured(opts, :stream_duplicate_window, "duplicate_window")
+        |> put_configured_sources(opts)
       else
         config
         |> Map.put("name", Map.get(config, "name", stream_name))
@@ -1247,6 +1420,14 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
     case Keyword.fetch(opts, opt_key) do
       {:ok, nil} -> payload
       {:ok, value} -> Map.put(payload, config_key, value)
+      :error -> payload
+    end
+  end
+
+  defp put_configured_sources(payload, opts) do
+    case Keyword.fetch(opts, :stream_sources) do
+      {:ok, nil} -> payload
+      {:ok, sources} -> Map.put(payload, "sources", normalize_stream_sources(sources) || [])
       :error -> payload
     end
   end

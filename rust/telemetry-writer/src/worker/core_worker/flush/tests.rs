@@ -1,0 +1,199 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use async_nats::Subject;
+use async_nats::jetstream::consumer::AckPolicy;
+use bytes::Bytes;
+use jetstream_pull::AckHandle;
+use serviceradar_starrocks_load::{AdaptiveAdmission, AdmissionConfig};
+
+use super::*;
+use crate::coalescer::TableCoalescer;
+use crate::tables::TableId;
+
+/// Fails with scripted transient/overload errors first, then rejects any body
+/// containing `POISON`, then stores. Records every stored body.
+struct FakeStore {
+    scripted: VecDeque<StoreFailure>,
+    stored: Vec<Bytes>,
+}
+
+impl FakeStore {
+    fn new(scripted: Vec<StoreFailure>) -> Self {
+        Self {
+            scripted: scripted.into(),
+            stored: Vec::new(),
+        }
+    }
+}
+
+impl TableStore for FakeStore {
+    async fn store(&mut self, _: TableId, body: Bytes, rows: usize) -> Result<u64, StoreFailure> {
+        if let Some(failure) = self.scripted.pop_front() {
+            return Err(failure);
+        }
+        if body.windows(6).any(|w| w == b"POISON") {
+            return Err(StoreFailure::Data("value out of range".to_owned()));
+        }
+        self.stored.push(body);
+        Ok(rows as u64)
+    }
+
+    async fn probe(&mut self) -> bool {
+        true
+    }
+}
+
+fn handle(seq: u64) -> AckHandle {
+    AckHandle::from_parts(
+        Subject::from(format!("$JS.ACK.events.c.1.{seq}.{seq}.0.0")),
+        "events",
+        "serviceradar-event-writer-logs",
+        seq,
+        seq,
+        1,
+        64,
+        AckPolicy::Explicit,
+    )
+}
+
+fn admission() -> AdaptiveAdmission {
+    AdaptiveAdmission::new(AdmissionConfig {
+        min_concurrency: 1,
+        max_concurrency: 8,
+        initial_concurrency: 8,
+        success_streak_to_increase: 4,
+    })
+}
+
+const NO_WAIT: Backoff = Backoff {
+    initial: Duration::ZERO,
+    max: Duration::ZERO,
+};
+
+/// Registers one sealed message per row body and coalesces them into one batch.
+fn batch_of(tracker: &mut MessageBatchTracker, rows: &[&str]) -> (TableBuffer, Vec<u32>) {
+    let mut coalescer = TableCoalescer::new(TableId::Logs);
+    let now = Instant::now();
+    let mut ids = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let msg_idx = tracker.register(handle(i as u64 + 1));
+        tracker.add_table_loads(msg_idx, 1);
+        coalescer.push(msg_idx, 1, Bytes::from(format!("{row}\x1e")), now);
+        tracker.seal(msg_idx);
+        ids.push(msg_idx);
+    }
+    (coalescer.take_batch().expect("batch"), ids)
+}
+
+#[tokio::test]
+async fn nothing_is_ack_ready_until_the_store_commits() {
+    let mut tracker = MessageBatchTracker::new();
+    let (batch, _) = batch_of(&mut tracker, &["row-a", "row-b"]);
+    let mut store = FakeStore::new(vec![
+        StoreFailure::Transient("connection refused".to_owned()),
+        StoreFailure::Overload("too many versions".to_owned()),
+    ]);
+    let mut adm = admission();
+    let mut load = PendingLoad::new(batch, Instant::now());
+
+    for _ in 0..2 {
+        let step = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await;
+        assert!(
+            matches!(step, Step::RetryAt(_)),
+            "a failed load must be retried"
+        );
+        assert_eq!(tracker.ready_count(), 0, "no ack before a committed store");
+        assert_eq!(
+            tracker.pending_count(),
+            2,
+            "messages stay held while retrying"
+        );
+        assert!(store.stored.is_empty());
+    }
+    assert!(
+        adm.current_limit() < 8,
+        "overload must lower load concurrency"
+    );
+
+    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
+        panic!("third attempt stores the batch");
+    };
+    assert_eq!(outcome.stored_rows, 2);
+    assert!(apply_outcome(&mut tracker, &load.batch, &outcome).is_empty());
+    assert_eq!(tracker.ready_count(), 2);
+    assert_eq!(store.stored.len(), 1);
+}
+
+#[tokio::test]
+async fn data_rejection_isolates_poison_and_stores_the_rest() {
+    let mut tracker = MessageBatchTracker::new();
+    let (batch, ids) = batch_of(&mut tracker, &["ok-1", "POISON", "ok-2", "ok-3"]);
+    let mut store = FakeStore::new(Vec::new());
+    let mut adm = admission();
+    let mut load = PendingLoad::new(batch, Instant::now());
+
+    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
+        panic!("data errors never wait");
+    };
+    assert_eq!(outcome.stored_rows, 3);
+    let poison = apply_outcome(&mut tracker, &load.batch, &outcome);
+    assert_eq!(poison.len(), 1);
+    assert_eq!(poison[0].0, ids[1]);
+    assert_eq!(
+        tracker.ready_count(),
+        3,
+        "healthy messages become ack-ready"
+    );
+    let poisoned = tracker
+        .get(ids[1])
+        .expect("poison message stays held for its dead letter");
+    assert_eq!(poisoned.pending_table_loads, 1);
+    assert!(
+        store
+            .stored
+            .iter()
+            .all(|b| !b.windows(6).any(|w| w == b"POISON")),
+        "the rejected row is never stored"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_after_partial_progress_does_not_reload_stored_halves() {
+    let mut tracker = MessageBatchTracker::new();
+    let (batch, _) = batch_of(&mut tracker, &["POISON", "ok-1"]);
+    let mut store = FakeStore::new(Vec::new());
+    let mut adm = admission();
+    let mut load = PendingLoad::new(batch, Instant::now());
+    store
+        .scripted
+        .extend([StoreFailure::Data("bad row".to_owned())]);
+    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
+        panic!("classified");
+    };
+    assert_eq!(outcome.healthy, vec![1]);
+    assert_eq!(outcome.poison.len(), 1);
+    assert_eq!(store.stored.len(), 1);
+}
+
+#[test]
+fn backoff_grows_and_caps() {
+    let b = Backoff::new(Duration::from_millis(100), Duration::from_secs(1));
+    assert_eq!(b.delay(0), Duration::from_millis(100));
+    assert_eq!(b.delay(2), Duration::from_millis(400));
+    assert_eq!(b.delay(30), Duration::from_secs(1));
+}

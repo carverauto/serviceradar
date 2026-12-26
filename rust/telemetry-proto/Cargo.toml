@@ -1,0 +1,19 @@
+[package]
+name = "serviceradar-telemetry-proto"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Wire-compatible prost types, frozen v1 partitioning helpers, and settings defaults for serviceradar-telemetry-writer and alert candidates."
+
+[lib]
+name = "serviceradar_telemetry_proto"
+path = "src/lib.rs"
+
+[dependencies]
+bytes = { workspace = true }
+prost = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

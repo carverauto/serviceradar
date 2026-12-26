@@ -122,9 +122,54 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
 
     assert "$JS.edge_00000000000040008000000000000123.API.STREAM.UPDATE.flows" in grants[@first].publish
 
+    refute Enum.any?(grants[@first].publish, &String.starts_with?(&1, "$JS.API."))
     refute ">" in grants[@first].publish
     refute "$JS.API.>" in grants[@first].publish
     refute "logs.syslog" in grants[@first].publish
+  end
+
+  test "nats-leaf grants scope JetStream API to its edge domain and deny raw telemetry" do
+    site_id = "00000000-0000-4000-8000-000000000555"
+    domain = ManagedComponentNatsPermissions.jetstream_domain(site_id)
+
+    perms =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_type: "nats-leaf",
+        edge_site_id: site_id
+      })
+
+    assert "$JS.#{domain}.API.>" in perms.publish
+    assert "$JS.ACK.>" in perms.publish
+    assert "_INBOX.>" in perms.publish
+    assert "serviceradar.control.>" in perms.publish
+    refute ">" in perms.publish
+    refute ">" in perms.subscribe
+    refute "$JS.API.>" in perms.publish
+
+    for subject <- ManagedComponentNatsPermissions.raw_telemetry_subjects() do
+      assert subject in perms.publish_deny
+      assert subject in perms.subscribe_deny
+    end
+  end
+
+  test "nats-leaf without an edge site gets no grant instead of a wildcard domain" do
+    for site <- [nil, "", "   "] do
+      component = %{component_type: "nats-leaf", edge_site_id: site}
+      assert ManagedComponentNatsPermissions.for_component(component) == nil
+    end
+
+    assert ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"}) == nil
+
+    leaf = String.duplicate("f", 64)
+
+    grants =
+      ManagedComponentNatsPermissions.snapshot(
+        [%{component_id: "example-leaf", component_type: "nats-leaf", edge_site_id: ""}],
+        [%{component_id: "example-leaf", fingerprint: leaf, role: "client"}],
+        [leaf]
+      )
+
+    assert grants == %{}
   end
 
   test "BMP collector can publish routing updates and session events" do

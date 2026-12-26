@@ -22,14 +22,13 @@ use super::chunker::{
     MAX_PROTO_PUBLISH_BYTES, metric_request_data_points, split_logs_request, split_metrics_request,
     split_traces_request,
 };
+use super::msg_id::ensure_msg_id_header;
 
-/// Builds the NATS headers for a published chunk. Returns `None` when both
-/// inputs are absent so callers never publish a needless empty-header message.
-/// Downstream consumers (zen, db-event-writer) ignore headers they do not know.
-fn build_headers(identity: Option<&str>, device_ids: &[String]) -> Option<async_nats::HeaderMap> {
-    if identity.is_none() && device_ids.is_empty() {
-        return None;
-    }
+/// Builds the attribution headers for a published chunk. The `Nats-Msg-Id`
+/// is stamped later by [`ensure_msg_id_header`] from the encoded chunk, so a
+/// retried chunk keeps its id. Downstream consumers ignore headers they do not
+/// know.
+fn build_headers(identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
     if let Some(id) = identity {
         headers.insert(INGEST_IDENTITY_HEADER, id);
@@ -37,7 +36,7 @@ fn build_headers(identity: Option<&str>, device_ids: &[String]) -> Option<async_
     for device_id in device_ids {
         headers.append(SR_DEVICE_ID_HEADER, device_id.as_str());
     }
-    Some(headers)
+    headers
 }
 
 /// Extracts the unique `serviceradar.device_id` string values from every log
@@ -96,13 +95,12 @@ impl NATSOutput {
                 .map_err(anyhow::Error::from_boxed)?;
         }
 
-        let publish_result = match headers {
-            Some(h) => {
-                js.publish_with_headers(subject.to_string(), h, payload.into())
-                    .await
-            }
-            None => js.publish(subject.to_string(), payload.into()).await,
-        };
+        let mut headers = headers.unwrap_or_default();
+        ensure_msg_id_header(&mut headers, signal, subject, &payload);
+
+        let publish_result = js
+            .publish_with_headers(subject.to_string(), headers, payload.into())
+            .await;
 
         let ack: PublishAckFuture = match publish_result {
             Ok(future) => future,
@@ -206,7 +204,7 @@ impl TelemetryOutput for NATSOutput {
                 &traces_subject,
                 payload,
                 "traces",
-                build_headers(ctx.identity.as_deref(), &[]),
+                Some(build_headers(ctx.identity.as_deref(), &[])),
             )
             .await?;
         }
@@ -285,7 +283,7 @@ impl TelemetryOutput for NATSOutput {
                 &logs_subject,
                 payload,
                 "logs",
-                build_headers(ctx.identity.as_deref(), &device_ids),
+                Some(build_headers(ctx.identity.as_deref(), &device_ids)),
             )
             .await?;
         }
@@ -333,8 +331,8 @@ impl TelemetryOutput for NATSOutput {
         self.publish_chunk(
             &otel_metrics_subject,
             payload,
-            "derived metrics",
-            build_headers(ctx.identity.as_deref(), &[]),
+            "derived_metrics",
+            Some(build_headers(ctx.identity.as_deref(), &[])),
         )
         .await?;
 
@@ -393,8 +391,8 @@ impl TelemetryOutput for NATSOutput {
             self.publish_chunk(
                 &raw_subject,
                 payload,
-                "raw metrics",
-                build_headers(ctx.identity.as_deref(), &[]),
+                "raw_metrics",
+                Some(build_headers(ctx.identity.as_deref(), &[])),
             )
             .await?;
         }
@@ -496,27 +494,29 @@ mod tests {
 
     #[test]
     fn build_headers_stamps_ingest_identity() {
-        let headers = build_headers(Some("tenant-a"), &[]).unwrap();
+        let headers = build_headers(Some("tenant-a"), &[]);
         assert_eq!(
             headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
             Some("tenant-a")
         );
+        assert!(headers.get(SR_DEVICE_ID_HEADER).is_none());
     }
 
     #[test]
     fn build_headers_stamps_device_id() {
         let ids = vec!["dev-abc".to_owned()];
-        let headers = build_headers(None, &ids).unwrap();
+        let headers = build_headers(None, &ids);
         assert_eq!(
             headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
             Some("dev-abc")
         );
+        assert!(headers.get(INGEST_IDENTITY_HEADER).is_none());
     }
 
     #[test]
     fn build_headers_stamps_both_when_present() {
         let ids = vec!["dev-xyz".to_owned()];
-        let headers = build_headers(Some("tenant-b"), &ids).unwrap();
+        let headers = build_headers(Some("tenant-b"), &ids);
         assert_eq!(
             headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
             Some("tenant-b")
@@ -528,8 +528,25 @@ mod tests {
     }
 
     #[test]
-    fn build_headers_returns_none_when_both_absent() {
-        assert!(build_headers(None, &[]).is_none());
+    fn resplit_chunks_of_a_retried_export_keep_their_msg_ids() {
+        let request = make_log_request_with_device("dev-abc");
+        let ids_for_attempt = || {
+            let (chunks, _) = split_logs_request(&request, MAX_PROTO_PUBLISH_BYTES);
+            chunks
+                .iter()
+                .map(|chunk| {
+                    let mut headers = build_headers(Some("tenant-a"), &log_chunk_device_ids(chunk));
+                    ensure_msg_id_header(&mut headers, "logs", "otel.logs", &chunk.encode_to_vec());
+                    headers
+                        .get(super::super::msg_id::NATS_MSG_ID_HEADER)
+                        .map(|v| v.as_str().to_owned())
+                        .expect("msg id")
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = ids_for_attempt();
+        assert!(!first.is_empty());
+        assert_eq!(first, ids_for_attempt());
     }
 
     #[test]
