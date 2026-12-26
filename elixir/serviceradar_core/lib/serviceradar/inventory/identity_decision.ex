@@ -20,8 +20,6 @@ defmodule ServiceRadar.Inventory.IdentityDecision do
       exactly one other live, non-retired device in its partition; `manual_device_hostname`, a
       manual device add or CSV import matching one live device (or, when none is live, one
       non-merged soft-deleted device) in the partition by hostname.
-      Also an agent whose MACs are on a device that is already another agent's
-      (`agent_host_held_by_other_agent`): its link stays where it was.
     * `:guard_block` - a `MergeEngine` guard refused an automatic merge (distinct agent
       identities, provisional topology, the per-pair cooldown).
     * `:source_block` - two records hold different identifiers from one source-authoritative
@@ -45,6 +43,10 @@ defmodule ServiceRadar.Inventory.IdentityDecision do
     * `:agent_supersession` - an agent uid on a device was superseded, kept because it was
       still live, or revived after reporting in again. One device, so it opens no
       de-duplication task.
+
+  A `:policy_block` with reason `agent_host_held_by_other_agent` is recorded when an agent
+  check-in finds its MACs on a device that already belongs to another agent. Its link stays
+  where it was.
 
   Every decision naming two or more devices, other than a retirement or a reactivation, also
   opens or updates the de-duplication task for that device set
