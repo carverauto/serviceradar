@@ -302,7 +302,7 @@ defmodule ServiceRadarWebNG.AlertActions do
   end
 
   @doc """
-  Applies `:acknowledge` or `:snooze` to a bounded selection of alerts.
+  Applies `:acknowledge`, `:snooze`, or `:unsnooze` to a bounded selection of alerts.
 
   Every id is re-authorized and re-loaded server-side; `visible_ids` is the set
   the server itself rendered for the caller's active filter, so a client-supplied
@@ -311,12 +311,12 @@ defmodule ServiceRadarWebNG.AlertActions do
   Returns `%{succeeded: [id], failed: [{id, reason}]}`. A partial failure is
   never reported as success.
   """
-  @spec bulk(map(), :acknowledge | :snooze, [String.t()], keyword()) ::
+  @spec bulk(map(), :acknowledge | :snooze | :unsnooze, [String.t()], keyword()) ::
           {:ok, %{succeeded: [String.t()], failed: [{String.t(), String.t()}]}}
           | {:error, term()}
   def bulk(scope, action, ids, opts \\ [])
 
-  def bulk(scope, action, ids, opts) when action in [:acknowledge, :snooze] and is_list(ids) do
+  def bulk(scope, action, ids, opts) when action in [:acknowledge, :snooze, :unsnooze] and is_list(ids) do
     ids = ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
     cond do

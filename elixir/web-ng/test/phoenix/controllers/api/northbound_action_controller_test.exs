@@ -1,0 +1,177 @@
+defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.ApiToken
+
+  @moduletag :web_ng_shared_fixture_db
+
+  defmodule CatalogStub do
+    @moduledoc false
+    def eligible_device_actions(_scope) do
+      [
+        %{
+          id: "northbound:00000000-0000-4000-8000-000000000101",
+          descriptor_id: "00000000-0000-4000-8000-000000000101",
+          label: "Sync Device",
+          description: "Sync device state",
+          provider_type: "webhook",
+          provider_name: "Example Provider",
+          scope: "device",
+          input_schema: %{
+            "type" => "object",
+            "required" => ["reason"],
+            "properties" => %{
+              "reason" => %{"type" => "string"}
+            }
+          },
+          safety_classification: "mutating",
+          requires_confirmation: false,
+          timeout_seconds: 30,
+          metadata: %{}
+        }
+      ]
+    end
+
+    def eligible_interface_actions(_scope), do: []
+  end
+
+  defmodule InvocationServiceStub do
+    @moduledoc false
+    def create_and_dispatch(attrs, opts) do
+      if pid = Application.get_env(:serviceradar_web_ng, :northbound_api_test_pid) do
+        send(pid, {:northbound_launch, attrs, opts})
+      end
+
+      {:ok,
+       %{
+         id: "00000000-0000-4000-8000-000000000999",
+         descriptor_id: attrs.descriptor_id,
+         action_id: "sync_device",
+         status: :queued
+       }}
+    end
+  end
+
+  setup do
+    prev_cat = Application.get_env(:serviceradar_web_ng, :northbound_catalog_module)
+    prev_inv = Application.get_env(:serviceradar_web_ng, :northbound_invocation_service_module)
+    Application.put_env(:serviceradar_web_ng, :northbound_catalog_module, CatalogStub)
+    Application.put_env(:serviceradar_web_ng, :northbound_invocation_service_module, InvocationServiceStub)
+    Application.put_env(:serviceradar_web_ng, :northbound_api_test_pid, self())
+
+    on_exit(fn ->
+      restore_env(:northbound_catalog_module, prev_cat)
+      restore_env(:northbound_invocation_service_module, prev_inv)
+      Application.delete_env(:serviceradar_web_ng, :northbound_api_test_pid)
+    end)
+
+    :ok
+  end
+
+  test "unauthenticated requests and static API keys are rejected" do
+    prev_api_auth = Application.get_env(:serviceradar_web_ng, :api_auth)
+    Application.put_env(:serviceradar_web_ng, :api_auth, api_keys: ["static-nb-key"])
+    on_exit(fn -> restore_env(:api_auth, prev_api_auth) end)
+
+    assert json_response(get(build_conn(), ~p"/api/v1/northbound-actions"), 401)
+
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-nb-key")
+           |> post(~p"/api/v1/northbound-actions/launch", %{})
+           |> json_response(401)
+  end
+
+  test "viewer can list northbound actions but cannot launch them" do
+    viewer = viewer_user_fixture()
+    conn = log_in_api_user(build_conn(), viewer)
+
+    list_resp = conn |> get(~p"/api/v1/northbound-actions?scope=device") |> json_response(200)
+    assert [%{"descriptor_id" => "00000000-0000-4000-8000-000000000101"}] = list_resp["data"]
+
+    denied =
+      conn
+      |> post(~p"/api/v1/northbound-actions/launch", %{
+        "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+        "device_uids" => ["sr:dev-1"],
+        "input" => %{"reason" => "maintenance"}
+      })
+      |> json_response(403)
+
+    assert denied["error"] == "forbidden"
+  end
+
+  test "read-only API key can list actions but cannot launch" do
+    operator = operator_user_fixture()
+    {_rec, read_key} = api_key(operator, "read")
+
+    assert build_conn()
+           |> put_req_header("x-api-key", read_key)
+           |> get(~p"/api/v1/northbound-actions")
+           |> json_response(200)
+
+    denied =
+      build_conn()
+      |> put_req_header("x-api-key", read_key)
+      |> post(~p"/api/v1/northbound-actions/launch", %{
+        "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+        "device_uids" => ["sr:dev-1"],
+        "input" => %{"reason" => "maintenance"}
+      })
+      |> json_response(403)
+
+    assert denied["error"] == "insufficient_scope"
+  end
+
+  test "operator validates schema inputs and launches northbound action" do
+    operator = operator_user_fixture()
+    conn = log_in_api_user(build_conn(), operator)
+
+    # Missing required field `reason`
+    invalid =
+      conn
+      |> post(~p"/api/v1/northbound-actions/launch", %{
+        "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+        "device_uids" => ["sr:dev-1"],
+        "input" => %{}
+      })
+      |> json_response(422)
+
+    assert invalid["error"] == "validation_error"
+
+    launched =
+      conn
+      |> post(~p"/api/v1/northbound-actions/launch", %{
+        "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+        "device_uids" => ["sr:dev-1", "sr:dev-2"],
+        "input" => %{"reason" => "maintenance"}
+      })
+      |> json_response(202)
+
+    assert launched["data"]["applied"] == 2
+    assert [%{"id" => "00000000-0000-4000-8000-000000000999"}] = launched["data"]["invocations"]
+
+    assert_received {:northbound_launch, attrs, opts}
+    assert attrs.descriptor_id == "00000000-0000-4000-8000-000000000101"
+    assert attrs.input_values == %{"reason" => "maintenance"}
+    assert opts[:actor].id == operator.id
+  end
+
+  defp api_key(user, scope) do
+    token =
+      "sr_nb_#{System.unique_integer([:positive])}_" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    record =
+      ApiToken
+      |> Ash.Changeset.for_create(:create, %{name: "NB Key", user_id: user.id, scope: scope, token: token},
+        actor: SystemActor.system(:northbound_api_test)
+      )
+      |> Ash.create!(actor: SystemActor.system(:northbound_api_test))
+
+    {record, token}
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, val), do: Application.put_env(:serviceradar_web_ng, key, val)
+end

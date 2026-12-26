@@ -25,6 +25,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       },
       "/api/mobile/v1/alerts/{id}/resolve" => %PathItem{
         post: operation(tag, "resolveMobileAlert", "Resolve an alert")
+      },
+      "/api/mobile/v1/alerts/bulk/acknowledge" => %PathItem{
+        post: bulk_operation(tag, "bulkAcknowledgeMobileAlerts", "Acknowledge alerts in bulk", "MobileAlertBulkRequest")
+      },
+      "/api/mobile/v1/alerts/bulk/snooze" => %PathItem{
+        post: bulk_operation(tag, "bulkSnoozeMobileAlerts", "Snooze alerts in bulk", "MobileAlertBulkSnoozeRequest")
+      },
+      "/api/mobile/v1/alerts/bulk/unsnooze" => %PathItem{
+        post:
+          bulk_operation(tag, "bulkUnsnoozeMobileAlerts", "End the snooze of alerts in bulk", "MobileAlertBulkRequest")
       }
     }
   end
@@ -33,6 +43,23 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
   def schemas do
     %{
       "MobileAlertSnoozeRequest" => object(%{duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value))}),
+      "MobileAlertBulkRequest" => %{
+        object(%{alert_ids: array(uuid()), note: string()})
+        | required: [:alert_ids]
+      },
+      "MobileAlertBulkSnoozeRequest" => %{
+        object(%{
+          alert_ids: array(uuid()),
+          duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value)),
+          note: string()
+        })
+        | required: [:alert_ids, :duration]
+      },
+      "MobileAlertBulkResult" =>
+        object(%{
+          succeeded: array(uuid()),
+          failed: array(object(%{id: string(), reason: string()}))
+        }),
       "MobileAlertChange" =>
         object(%{
           applied: %Schema{
@@ -86,6 +113,22 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       escalation_reason: nullable(string()),
       snooze_until: instant()
     })
+  end
+
+  defp bulk_operation(tag, id, summary, body_schema) do
+    %Operation{
+      operationId: id,
+      summary: summary,
+      tags: [tag],
+      requestBody: body(body_schema),
+      responses:
+        Map.merge(signed_in_errors(), %{
+          200 => json_response("Bulk alert action result", "MobileAlertBulkResult"),
+          400 => json_response("A parameter is not valid", "MobileError"),
+          403 =>
+            json_response("The user may not change alerts, or the token's scope does not allow this route", "MobileError")
+        })
+    }
   end
 
   defp instant, do: nullable(%Schema{type: :string, format: :"date-time"})

@@ -1,0 +1,78 @@
+defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
+  @moduledoc "OpenAPI 3.0 definitions of the mobile apps' diagnostics endpoints. See `MobileSpec`."
+
+  import ServiceRadarWebNGWeb.OpenAPI.MobileSchemas
+
+  alias OpenApiSpex.Operation
+  alias OpenApiSpex.PathItem
+  alias OpenApiSpex.Schema
+
+  @spec paths(String.t()) :: map()
+  def paths(tag) do
+    %{
+      "/api/mobile/v1/diagnostics/mtr" => %PathItem{
+        post: %Operation{
+          operationId: "runMobileMtr",
+          summary: "Dispatch an on-demand MTR trace",
+          tags: [tag],
+          requestBody: body("MobileMtrRunRequest"),
+          responses: responses()
+        }
+      },
+      "/api/mobile/v1/diagnostics/mtr/bulk" => %PathItem{
+        post: %Operation{
+          operationId: "runMobileBulkMtr",
+          summary: "Dispatch a bulk MTR job",
+          tags: [tag],
+          requestBody: body("MobileMtrBulkRunRequest"),
+          responses: responses()
+        }
+      }
+    }
+  end
+
+  @spec schemas() :: %{String.t() => Schema.t()}
+  def schemas do
+    %{
+      "MobileMtrRunRequest" => %{
+        object(%{
+          agent_id: string("Agent UID that executes the trace"),
+          target: string("Target hostname or IP address"),
+          protocol: one_of(["icmp", "udp", "tcp"])
+        })
+        | required: [:agent_id, :target]
+      },
+      "MobileMtrBulkRunRequest" => %{
+        object(%{
+          agent_id: string("Agent UID that executes the bulk job"),
+          targets: array(string()),
+          target_query: string("SRQL query selecting target devices"),
+          protocol: one_of(["icmp", "udp", "tcp"]),
+          execution_profile: one_of(["fast", "balanced", "deep"]),
+          concurrency: %Schema{type: :integer, minimum: 1, maximum: 256},
+          selector_limit: %Schema{type: :integer, minimum: 1, maximum: 500}
+        })
+        | required: [:agent_id]
+      },
+      "MobileMtrDispatchResponse" =>
+        object(%{
+          data: %Schema{type: :object, additionalProperties: true}
+        })
+    }
+  end
+
+  defp responses do
+    Map.merge(signed_in_errors(), %{
+      202 => json_response("MTR command queued", "MobileMtrDispatchResponse"),
+      400 => json_response("A parameter is not valid", "MobileError"),
+      403 =>
+        json_response(
+          "The user may not run MTR traces, or the token's scope does not allow this route",
+          "MobileError"
+        ),
+      409 => json_response("Agent is busy", "MobileError"),
+      422 => json_response("Unprocessable request or empty target selection", "MobileError"),
+      503 => json_response("Agent is offline", "MobileError")
+    })
+  end
+end

@@ -1,0 +1,248 @@
+defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.ApiToken
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Monitoring.NetperfPolicy
+  alias ServiceRadar.Monitoring.NetperfProfile
+  alias ServiceRadar.Monitoring.NetperfResponder
+
+  @moduletag :web_ng_shared_fixture_db
+
+  defmodule CommandBusStub do
+    @moduledoc false
+    def dispatch_netperf_run(sender_agent_id, params, opts) do
+      if pid = Application.get_env(:serviceradar_web_ng, :netperf_api_test_pid) do
+        send(pid, {:netperf_run_dispatched, sender_agent_id, params, opts})
+      end
+
+      {:ok, Application.get_env(:serviceradar_web_ng, :netperf_api_cmd_id, "cmd-netperf-1")}
+    end
+  end
+
+  setup do
+    prev_bus = Application.get_env(:serviceradar_web_ng, :netperf_command_bus)
+    Application.put_env(:serviceradar_web_ng, :netperf_command_bus, CommandBusStub)
+    Application.put_env(:serviceradar_web_ng, :netperf_api_test_pid, self())
+
+    on_exit(fn ->
+      restore_env(:netperf_command_bus, prev_bus)
+      Application.delete_env(:serviceradar_web_ng, :netperf_api_test_pid)
+    end)
+
+    :ok
+  end
+
+  test "unauthenticated, static API key, read-only key, and viewer are rejected" do
+    prev_api_auth = Application.get_env(:serviceradar_web_ng, :api_auth)
+    Application.put_env(:serviceradar_web_ng, :api_auth, api_keys: ["static-netperf-key"])
+    on_exit(fn -> restore_env(:api_auth, prev_api_auth) end)
+
+    assert json_response(get(build_conn(), ~p"/api/admin/netperf/policies"), 401)
+
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-netperf-key")
+           |> get(~p"/api/admin/netperf/policies")
+           |> json_response(401)
+
+    operator = operator_user_fixture()
+    {_rec, read_key} = api_key(operator, "read")
+
+    assert build_conn()
+           |> put_req_header("x-api-key", read_key)
+           |> get(~p"/api/admin/netperf/policies")
+           |> json_response(200)
+
+    assert build_conn()
+           |> put_req_header("x-api-key", read_key)
+           |> post(~p"/api/admin/netperf/profiles", %{"name" => "Denied"})
+           |> json_response(403)
+           |> Map.get("error") == "insufficient_scope"
+
+    viewer = viewer_user_fixture()
+
+    assert build_conn()
+           |> log_in_api_user(viewer)
+           |> get(~p"/api/admin/netperf/policies")
+           |> json_response(403)
+  end
+
+  test "full Netperf lifecycle: profiles, responders, authority_epoch, policies, and on-demand run" do
+    operator = operator_user_fixture()
+    conn = log_in_api_user(build_conn(), operator)
+
+    hub_uid = "netperf-hub-#{System.unique_integer([:positive])}"
+    spoke_uid = "netperf-spoke-#{System.unique_integer([:positive])}"
+    register_agent!(hub_uid, "198.51.100.41")
+    register_agent!(spoke_uid, "198.51.100.42")
+
+    # 1. Profile create / update / validation
+    profile_name = "API Profile #{System.unique_integer([:positive])}"
+
+    profile_resp =
+      conn
+      |> post(~p"/api/admin/netperf/profiles", %{
+        "name" => profile_name,
+        "protocol" => "udp",
+        "direction" => "bidirectional",
+        "bandwidth_bps" => 25_000_000,
+        "duration_sec" => 10,
+        "omit_sec" => 2,
+        "parallel" => 2,
+        "packet_length" => 1200,
+        "interval_seconds" => 300
+      })
+      |> json_response(201)
+
+    profile_id = profile_resp["data"]["id"]
+    assert profile_resp["data"]["protocol"] == "udp"
+
+    updated_profile =
+      conn
+      |> patch(~p"/api/admin/netperf/profiles/#{profile_id}", %{"duration_sec" => 12})
+      |> json_response(200)
+
+    assert updated_profile["data"]["duration_sec"] == 12
+
+    # 2. Responder create / update / bump_authority_epoch / disable / enable
+    resp_create =
+      conn
+      |> post(~p"/api/admin/netperf/responders", %{
+        "agent_uid" => hub_uid,
+        "name" => "API Hub Responder",
+        "advertise_address" => "198.51.100.41",
+        "listen_port" => 5199,
+        "udp_enabled" => true,
+        "enabled" => true
+      })
+      |> json_response(201)
+
+    responder_id = resp_create["data"]["id"]
+    assert resp_create["data"]["authority_epoch"] == 1
+
+    bumped =
+      conn
+      |> post(~p"/api/admin/netperf/responders/#{responder_id}/bump-authority-epoch", %{})
+      |> json_response(200)
+
+    assert bumped["data"]["authority_epoch"] == 2
+
+    disabled_resp =
+      conn
+      |> post(~p"/api/admin/netperf/responders/#{responder_id}/disable", %{})
+      |> json_response(200)
+
+    assert disabled_resp["data"]["enabled"] == false
+    assert disabled_resp["data"]["authority_epoch"] == 3
+
+    enabled_resp =
+      conn
+      |> post(~p"/api/admin/netperf/responders/#{responder_id}/enable", %{})
+      |> json_response(200)
+
+    assert enabled_resp["data"]["enabled"] == true
+
+    # 3. Policy create / update / disable / enable + responder link sync
+    policy_name = "API Policy #{System.unique_integer([:positive])}"
+
+    policy_create =
+      conn
+      |> post(~p"/api/admin/netperf/policies", %{
+        "name" => policy_name,
+        "mode" => "hub_and_spoke",
+        "enabled" => true,
+        "profile_id" => profile_id,
+        "responder_ids" => [responder_id],
+        "spoke_selector" => %{"partition_id" => "default"}
+      })
+      |> json_response(201)
+
+    policy_id = policy_create["data"]["id"]
+    assert policy_create["data"]["responder_ids"] == [responder_id]
+
+    policy_disable =
+      conn
+      |> post(~p"/api/admin/netperf/policies/#{policy_id}/disable", %{})
+      |> json_response(200)
+
+    assert policy_disable["data"]["enabled"] == false
+    assert policy_disable["data"]["authority_epoch"] == 2
+
+    policy_enable =
+      conn
+      |> post(~p"/api/admin/netperf/policies/#{policy_id}/enable", %{})
+      |> json_response(200)
+
+    assert policy_enable["data"]["enabled"] == true
+
+    # Profile in use cannot be deleted (409 conflict)
+    in_use =
+      conn
+      |> delete(~p"/api/admin/netperf/profiles/#{profile_id}")
+      |> json_response(409)
+
+    assert in_use["error"] == "profile_in_use"
+
+    # 4. On-demand run_netperf_test
+    run_resp =
+      conn
+      |> post(~p"/api/admin/netperf/runs", %{
+        "sender_agent_id" => spoke_uid,
+        "responder_agent_id" => hub_uid,
+        "target_address" => "198.51.100.41",
+        "target_port" => 5199,
+        "protocol" => "udp",
+        "direction" => "download",
+        "bandwidth_bps" => 50_000_000,
+        "duration_sec" => 5,
+        "omit_sec" => 1,
+        "parallel" => 2,
+        "packet_length" => 1200
+      })
+      |> json_response(202)
+
+    assert run_resp["data"]["command_id"] == "cmd-netperf-1"
+    assert_received {:netperf_run_dispatched, ^spoke_uid, dispatch_params, opts}
+    assert opts[:actor].id == operator.id
+    assert dispatch_params.responder_agent_id == hub_uid
+    assert dispatch_params.protocol == "udp"
+
+    assert %{"data" => runs} = conn |> get(~p"/api/admin/netperf/runs") |> json_response(200)
+    assert is_list(runs)
+
+    # 5. Deletes in dependency order
+    assert conn |> delete(~p"/api/admin/netperf/policies/#{policy_id}") |> response(204)
+    assert {:error, _} = NetperfPolicy.get_by_id(policy_id, actor: system_actor())
+
+    assert conn |> delete(~p"/api/admin/netperf/responders/#{responder_id}") |> response(204)
+    assert {:error, _} = NetperfResponder.get_by_id(responder_id, actor: system_actor())
+
+    assert conn |> delete(~p"/api/admin/netperf/profiles/#{profile_id}") |> response(204)
+    assert {:error, _} = NetperfProfile.get_by_id(profile_id, actor: system_actor())
+  end
+
+  defp register_agent!(uid, ip) do
+    Agent
+    |> Ash.Changeset.for_create(:register, %{uid: uid, ip: ip, host: "#{uid}.example.com"}, actor: system_actor())
+    |> Ash.create!()
+  end
+
+  defp api_key(user, scope) do
+    token =
+      "sr_np_#{System.unique_integer([:positive])}_" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    record =
+      ApiToken
+      |> Ash.Changeset.for_create(:create, %{name: "NP Key", user_id: user.id, scope: scope, token: token},
+        actor: SystemActor.system(:netperf_api_test)
+      )
+      |> Ash.create!(actor: SystemActor.system(:netperf_api_test))
+
+    {record, token}
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, val), do: Application.put_env(:serviceradar_web_ng, key, val)
+end

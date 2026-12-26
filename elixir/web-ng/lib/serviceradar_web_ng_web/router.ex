@@ -855,6 +855,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
+    post("/alerts/bulk/acknowledge", AlertBulkController, :mobile_acknowledge)
+    post("/alerts/bulk/snooze", AlertBulkController, :mobile_snooze)
+    post("/alerts/bulk/unsnooze", AlertBulkController, :mobile_unsnooze)
+    post("/diagnostics/mtr", MtrController, :create)
+    post("/diagnostics/mtr/bulk", MtrController, :bulk)
     post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
     get("/cameras/:camera_source_id/ptz", MobileCameraPtzController, :show)
     post("/cameras/:camera_source_id/ptz/move", MobileCameraPtzController, :move)
@@ -986,6 +991,24 @@ defmodule ServiceRadarWebNGWeb.Router do
     # had no way to ask for it.
     get("/identity/resolve", IdentityController, :resolve)
     post("/identity/resolve", IdentityController, :resolve_batch)
+
+    # Northbound action catalog read
+    get("/northbound-actions", NorthboundActionController, :index)
+  end
+
+  # User-bound operator actions (P0 Batch 1: reject static API keys and read-only scopes)
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api, :large_json_body])
+
+    post("/devices/:uid/endpoint-inventory/query", EndpointInventoryCommandController, :query)
+    post("/endpoint-inventory/cohort-query", EndpointInventoryCommandController, :cohort_query)
+    post("/devices/:uid/endpoint-inventory/scan", EndpointInventoryCommandController, :scan)
+    post("/northbound-actions/launch", NorthboundActionController, :launch)
+    post("/diagnostics/mtr", MtrController, :create)
+    post("/diagnostics/mtr/bulk", MtrController, :bulk)
+    post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
+    post("/alerts/bulk/snooze", AlertBulkController, :snooze)
+    post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
   end
 
   # Edge onboarding admin API (API key or bearer token auth)
@@ -1084,6 +1107,37 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-template-bindings/prepare", AnsibleAutomationController, :prepare_binding)
     post("/ansible-template-bindings", AnsibleAutomationController, :create_binding)
     post("/ansible-template-bindings/:id/revoke", AnsibleAutomationController, :revoke_binding)
+
+    # P0 Operator Actions: Oban job triggers, Edge dead-letter replay/purge, Netperf
+    post("/jobs/:id/trigger", AdminJobController, :trigger)
+    post("/edge/dead-letters/replay", DeadLetterController, :replay)
+    post("/edge/dead-letters/purge", DeadLetterController, :purge)
+
+    get("/netperf/policies", NetperfController, :list_policies)
+    post("/netperf/policies", NetperfController, :create_policy)
+    get("/netperf/policies/:id", NetperfController, :show_policy)
+    patch("/netperf/policies/:id", NetperfController, :update_policy)
+    delete("/netperf/policies/:id", NetperfController, :delete_policy)
+    post("/netperf/policies/:id/enable", NetperfController, :enable_policy)
+    post("/netperf/policies/:id/disable", NetperfController, :disable_policy)
+
+    get("/netperf/responders", NetperfController, :list_responders)
+    post("/netperf/responders", NetperfController, :create_responder)
+    get("/netperf/responders/:id", NetperfController, :show_responder)
+    patch("/netperf/responders/:id", NetperfController, :update_responder)
+    delete("/netperf/responders/:id", NetperfController, :delete_responder)
+    post("/netperf/responders/:id/enable", NetperfController, :enable_responder)
+    post("/netperf/responders/:id/disable", NetperfController, :disable_responder)
+    post("/netperf/responders/:id/bump-authority-epoch", NetperfController, :bump_authority_epoch)
+
+    get("/netperf/profiles", NetperfController, :list_profiles)
+    post("/netperf/profiles", NetperfController, :create_profile)
+    get("/netperf/profiles/:id", NetperfController, :show_profile)
+    patch("/netperf/profiles/:id", NetperfController, :update_profile)
+    delete("/netperf/profiles/:id", NetperfController, :delete_profile)
+
+    get("/netperf/runs", NetperfController, :list_runs)
+    post("/netperf/runs", NetperfController, :create_run)
   end
 
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
@@ -1121,6 +1175,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/agents", AdminAgentController, :index)
     get("/agents/edge-pipeline-readiness", AdminAgentController, :edge_pipeline_readiness)
     get("/version", ProductVersionController, :show)
+
+    # Operator job catalog and edge dead-letter inventory reads
+    get("/jobs", AdminJobController, :index)
+    get("/jobs/:id", AdminJobController, :show)
+    get("/edge/dead-letters", DeadLetterController, :index)
   end
 
   ## CLI plugin publish (stage + bundle upload token).

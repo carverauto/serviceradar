@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   `ControlStream` command status reducers for `Settings.NetperfLive.Index`.
   """
 
+  alias ServiceRadarWebNG.Monitoring.NetperfService
+
   @default_profile_params %{
     "name" => "",
     "description" => "",
@@ -41,21 +43,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
     "spoke_agent_uids_text" => ""
   }
 
-  @default_run_params %{
-    "sender_agent_id" => "",
-    "responder_agent_id" => "",
-    "target_address" => "",
-    "target_port" => "5199",
-    "profile_id" => "",
-    "protocol" => "tcp",
-    "direction" => "upload",
-    "bandwidth_bps" => "50000000",
-    "duration_sec" => "5",
-    "omit_sec" => "1",
-    "parallel" => "1",
-    "packet_length" => "1200"
-  }
-
   @spec default_profile_params() :: map()
   def default_profile_params, do: @default_profile_params
 
@@ -74,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   @spec default_run_params() :: map()
-  def default_run_params, do: @default_run_params
+  def default_run_params, do: NetperfService.default_run_params()
 
   @spec profile_to_form_params(map()) :: map()
   def profile_to_form_params(profile) do
@@ -197,37 +184,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   @spec build_spoke_selector(map()) :: map()
-  def build_spoke_selector(params) when is_map(params) do
-    %{}
-    |> maybe_put_nonempty("partition_id", blank_to_nil(Map.get(params, "spoke_partition_id")))
-    |> maybe_put_nonempty("tags", parse_spoke_tags(Map.get(params, "spoke_tags_text")))
-    |> maybe_put_nonempty("srql_query", blank_to_nil(Map.get(params, "spoke_srql_query")))
-    |> maybe_put_nonempty("agent_uids", parse_agent_uids(Map.get(params, "spoke_agent_uids_text")))
-  end
+  def build_spoke_selector(params) when is_map(params), do: NetperfService.build_spoke_selector(params)
 
   @spec parse_spoke_tags(String.t() | nil) :: map() | nil
-  def parse_spoke_tags(nil), do: nil
-
-  def parse_spoke_tags(text) when is_binary(text) do
-    tags =
-      text
-      |> String.split(~r/[,\n]+/, trim: true)
-      |> Enum.reduce(%{}, fn entry, acc ->
-        case String.split(entry, "=", parts: 2) do
-          [k, v] ->
-            key = String.trim(k)
-            val = String.trim(v)
-            if key != "" and val != "", do: Map.put(acc, key, val), else: acc
-
-          _ ->
-            acc
-        end
-      end)
-
-    if map_size(tags) == 0, do: nil, else: tags
-  end
-
-  def parse_spoke_tags(_), do: nil
+  def parse_spoke_tags(value), do: NetperfService.parse_spoke_tags(value)
 
   @spec format_spoke_tags(map() | nil) :: String.t()
   def format_spoke_tags(tags) when is_map(tags) do
@@ -239,25 +199,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   def format_spoke_tags(_), do: ""
 
   @spec parse_agent_uids(String.t() | [String.t()] | nil) :: [String.t()] | nil
-  def parse_agent_uids(nil), do: nil
-
-  def parse_agent_uids(uids) when is_list(uids) do
-    cleaned =
-      uids
-      |> Enum.map(&trim_string/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
-
-    if cleaned == [], do: nil, else: cleaned
-  end
-
-  def parse_agent_uids(text) when is_binary(text) do
-    text
-    |> String.split(~r/[,\s]+/, trim: true)
-    |> parse_agent_uids()
-  end
-
-  def parse_agent_uids(_), do: nil
+  def parse_agent_uids(value), do: NetperfService.parse_agent_uids(value)
 
   @spec format_agent_uids([String.t()] | nil) :: String.t()
   def format_agent_uids(uids) when is_list(uids) do
@@ -355,30 +297,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   @spec build_run_params(map()) :: {:ok, map()} | {:error, {:invalid_run_param, String.t(), String.t()}}
-  def build_run_params(params) when is_map(params) do
-    with {:ok, target_port} <- parse_run_int(params, "target_port", "Target Port", 1, 65_535),
-         {:ok, bandwidth_bps} <-
-           parse_run_int(params, "bandwidth_bps", "Bandwidth Ceiling (bps)", 100_000, 10_000_000_000),
-         {:ok, duration_sec} <- parse_run_int(params, "duration_sec", "Duration (s)", 1, 30),
-         {:ok, omit_sec} <- parse_run_int(params, "omit_sec", "Omit (s)", 0, 5),
-         :ok <- validate_run_omit_below_duration(omit_sec, duration_sec),
-         {:ok, parallel} <- parse_run_int(params, "parallel", "Parallel", 1, 8),
-         {:ok, packet_length} <- parse_run_int(params, "packet_length", "Packet Size (B)", 64, 65_507) do
-      {:ok,
-       %{
-         responder_agent_id: trim_string(Map.get(params, "responder_agent_id")),
-         target_address: trim_string(Map.get(params, "target_address")),
-         target_port: target_port,
-         protocol: trim_string(Map.get(params, "protocol", "tcp")),
-         direction: trim_string(Map.get(params, "direction", "upload")),
-         bandwidth_bps: bandwidth_bps,
-         duration_sec: duration_sec,
-         omit_sec: omit_sec,
-         parallel: parallel,
-         packet_length: packet_length
-       }}
-    end
-  end
+  def build_run_params(params) when is_map(params), do: NetperfService.build_run_params(params)
 
   @spec format_bps(integer() | float() | nil) :: String.t()
   def format_bps(nil), do: "—"
@@ -400,53 +319,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   @spec format_dispatch_error(term()) :: String.t()
-  def format_dispatch_error(:netperf_run_unauthorized),
-    do: "You do not have permission to dispatch on-demand network performance tests."
-
-  def format_dispatch_error(:invalid_sender_agent_id), do: "Select a valid Spoke Sender agent."
-
-  def format_dispatch_error(:responder_agent_id_required), do: "Select a Hub Responder agent."
-
-  def format_dispatch_error(:netperf_self_target_forbidden),
-    do: "Sender agent and Hub Responder agent cannot be the same agent."
-
-  def format_dispatch_error(:target_address_required),
-    do: "Target address is required (set an advertise address on the Hub Responder or enter one manually)."
-
-  def format_dispatch_error(:netperf_responder_disabled), do: "The selected Hub Responder is currently disabled."
-
-  def format_dispatch_error(:invalid_authority_epoch),
-    do: "Invalid authority epoch override (must be a positive 64-bit integer)."
-
-  def format_dispatch_error(:netperf_omit_not_less_than_duration), do: "Omit (s) must be less than Duration (s)."
-
-  def format_dispatch_error(:invalid_netperf_protocol), do: "Protocol must be tcp or udp."
-
-  def format_dispatch_error(:invalid_netperf_direction), do: "Direction must be upload, download, or bidirectional."
-
-  def format_dispatch_error({:agent_offline, agent_id}),
-    do: "Sender agent #{agent_id} is offline (no active ControlStream session)."
-
-  def format_dispatch_error({:agent_capability_missing, agent_id, capability}),
-    do: "Sender agent #{agent_id} does not advertise the '#{capability}' capability."
-
-  def format_dispatch_error({:agent_busy, :netperf_run_running}),
-    do: "Sender agent already has an active netperf.run execution in progress."
-
-  def format_dispatch_error(:registry_unavailable), do: "Agent registry is currently unavailable."
-
-  def format_dispatch_error(:control_session_unavailable),
-    do: "ControlStream session is unavailable for the selected sender agent."
-
-  def format_dispatch_error(:invalid_form_state), do: "Form is no longer active; please reopen it and try again."
-
-  def format_dispatch_error({:invalid_run_param, label, detail}) when is_binary(label) and is_binary(detail),
-    do: "#{label} #{detail}"
-
-  def format_dispatch_error(%Ash.Error.Invalid{} = err), do: Exception.message(err)
-  def format_dispatch_error(%Ash.Error.Forbidden{} = err), do: Exception.message(err)
-  def format_dispatch_error(reason) when is_atom(reason), do: reason |> to_string() |> String.replace("_", " ")
-  def format_dispatch_error(reason), do: inspect(reason)
+  def format_dispatch_error(reason), do: NetperfService.format_dispatch_error(reason)
 
   @doc """
   Reduces `{:command_ack, data}`, `{:command_progress, data}`, or
@@ -554,44 +427,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   defp parse_int_input(nil), do: nil
   defp parse_int_input(value), do: value
 
-  defp validate_run_omit_below_duration(omit_sec, duration_sec) when omit_sec < duration_sec, do: :ok
-
-  defp validate_run_omit_below_duration(_omit_sec, _duration_sec),
-    do: {:error, {:invalid_run_param, "Omit (s)", "must be less than Duration (s)."}}
-
-  defp parse_run_int(params, key, label, min_val, max_val) do
-    case Map.get(params, key) do
-      value when is_integer(value) ->
-        validate_run_int_range(value, label, min_val, max_val)
-
-      value when is_binary(value) ->
-        case String.trim(value) do
-          "" ->
-            {:error, {:invalid_run_param, label, "is required and must be an integer."}}
-
-          trimmed ->
-            case Integer.parse(trimmed) do
-              {parsed, ""} ->
-                validate_run_int_range(parsed, label, min_val, max_val)
-
-              _ ->
-                {:error, {:invalid_run_param, label, "must be a valid integer."}}
-            end
-        end
-
-      _ ->
-        {:error, {:invalid_run_param, label, "is required and must be a valid integer."}}
-    end
-  end
-
-  defp validate_run_int_range(value, label, min_val, max_val) do
-    if value >= min_val and value <= max_val do
-      {:ok, value}
-    else
-      {:error, {:invalid_run_param, label, "must be between #{min_val} and #{max_val}."}}
-    end
-  end
-
   defp trim_string(value) when is_binary(value), do: String.trim(value)
   defp trim_string(_), do: ""
 
@@ -603,10 +438,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   defp blank_to_nil(_), do: nil
-
-  defp maybe_put_nonempty(map, _key, nil), do: map
-  defp maybe_put_nonempty(map, _key, ""), do: map
-  defp maybe_put_nonempty(map, key, value), do: Map.put(map, key, value)
 
   defp maybe_fill_blank_if_untargeted(params, key, _value, ["run", key]), do: params
 

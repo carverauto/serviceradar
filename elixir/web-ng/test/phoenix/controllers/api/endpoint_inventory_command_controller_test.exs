@@ -1,0 +1,197 @@
+defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.ApiToken
+  alias ServiceRadarWebNG.Auth.Guardian
+
+  @moduletag :web_ng_shared_fixture_db
+
+  defmodule CommandBusStub do
+    @moduledoc false
+    def dispatch_endpoint_inventory_cache_query(agent_id, query, opts) do
+      notify({:ask, agent_id, query, opts})
+      {:ok, "cmd-query-1"}
+    end
+
+    def dispatch_endpoint_inventory_cohort_cache_query(query, opts) do
+      notify({:ask_hosts, opts[:agent_ids], query, opts})
+
+      {:ok,
+       %{
+         query_id: "cohort-1",
+         command_type: "endpoint_inventory.cohort_cache_query",
+         coverage: %{targeted: 2, answered: 2},
+         results: [%{agent_id: "agent-1", success: true, payload: %{"matched" => true}}],
+         dispatches: []
+       }}
+    end
+
+    def dispatch_endpoint_inventory_force_fresh_scan(agent_id, payload, opts) do
+      notify({:scan, agent_id, payload, opts})
+
+      result = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_scan_stub_result, {:ok, "cmd-scan-1"})
+      result
+    end
+
+    defp notify(msg) do
+      if pid = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_api_test_pid) do
+        send(pid, msg)
+      end
+    end
+  end
+
+  setup do
+    previous_bus = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_command_bus)
+    previous_scan_result = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_scan_stub_result)
+    Application.put_env(:serviceradar_web_ng, :endpoint_inventory_command_bus, CommandBusStub)
+    Application.put_env(:serviceradar_web_ng, :endpoint_inventory_api_test_pid, self())
+
+    on_exit(fn ->
+      restore_env(:endpoint_inventory_command_bus, previous_bus)
+      restore_env(:endpoint_inventory_scan_stub_result, previous_scan_result)
+      Application.delete_env(:serviceradar_web_ng, :endpoint_inventory_api_test_pid)
+    end)
+
+    uid = "sr:endpoint-inv-#{System.unique_integer([:positive])}"
+    agent_id = "agent-#{uid}"
+    device = device_fixture(%{uid: uid, agent_id: agent_id, partition: "default"})
+
+    %{device: device, agent_id: agent_id}
+  end
+
+  test "unauthenticated and legacy static API keys are rejected with 401", %{device: device} do
+    prev_api_auth = Application.get_env(:serviceradar_web_ng, :api_auth)
+    Application.put_env(:serviceradar_web_ng, :api_auth, api_keys: ["static-test-key"])
+
+    on_exit(fn -> restore_env(:api_auth, prev_api_auth) end)
+
+    assert json_response(
+             post(build_conn(), ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{"name" => "curl"}),
+             401
+           )
+
+    static_resp =
+      build_conn()
+      |> put_req_header("x-api-key", "static-test-key")
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
+      |> json_response(401)
+
+    assert static_resp["error"] == "unauthorized"
+  end
+
+  test "read-only API keys and viewers without permissions receive 403", %{device: device} do
+    admin = admin_user_fixture()
+    {_record, read_key} = api_key(admin, "read")
+
+    read_resp =
+      build_conn()
+      |> put_req_header("x-api-key", read_key)
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{"name" => "curl"})
+      |> json_response(403)
+
+    assert read_resp["error"] == "insufficient_scope"
+
+    viewer = viewer_user_fixture()
+
+    assert build_conn()
+           |> log_in_api_user(viewer)
+           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{"name" => "curl"})
+           |> json_response(403)
+
+    # Operators hold endpoint_inventory.query, NOT endpoint_inventory.force_fresh_scan
+    operator = operator_user_fixture()
+
+    assert build_conn()
+           |> log_in_api_user(operator)
+           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
+           |> json_response(403)
+  end
+
+  test "operator can query a device and a cohort", %{device: device, agent_id: agent_id} do
+    operator = operator_user_fixture()
+    conn = log_in_api_user(build_conn(), operator)
+
+    resp =
+      conn
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{
+        "name" => "curl",
+        "source" => "dpkg"
+      })
+      |> json_response(202)
+
+    assert resp["data"]["command_id"] == "cmd-query-1"
+    assert resp["data"]["agent_id"] == agent_id
+    assert_received {:ask, ^agent_id, %{mode: "detail", predicate: %{name: "curl", package_manager: "dpkg"}}, _opts}
+
+    cohort =
+      conn
+      |> post(~p"/api/v1/endpoint-inventory/cohort-query", %{
+        "name" => "curl",
+        "hosts" => "selected",
+        "agent_ids" => [agent_id, "agent-2"]
+      })
+      |> json_response(200)
+
+    assert cohort["data"]["query_id"] == "cohort-1"
+    assert_received {:ask_hosts, [^agent_id, "agent-2"], %{mode: "count", predicate: %{name: "curl"}}, _opts}
+  end
+
+  test "admin can force fresh scan and receives 429 with retry-after when rate limited", %{
+    device: device,
+    agent_id: agent_id
+  } do
+    admin = admin_user_fixture()
+    conn = log_in_api_user(build_conn(), admin)
+
+    resp =
+      conn
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["os_packages"]})
+      |> json_response(202)
+
+    assert resp["data"]["command_id"] == "cmd-scan-1"
+    assert_received {:scan, ^agent_id, %{sources: ["os_packages"]}, _opts}
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :endpoint_inventory_scan_stub_result,
+      {:error, {:rate_limited, :endpoint_inventory_force_fresh_scan, 42}}
+    )
+
+    limited = post(conn, ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
+    assert limited.status == 429
+    assert get_resp_header(limited, "retry-after") == ["42"]
+    assert json_response(limited, 429)["error"] == "rate_limited"
+  end
+
+  test "rejects narrow-scoped OAuth token outside allowlist", %{device: device} do
+    admin = admin_user_fixture()
+    {:ok, token, _claims} = Guardian.create_api_token(admin, scopes: ["plugin.publish"])
+
+    denied =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{"name" => "curl"})
+      |> json_response(403)
+
+    assert denied["error"] == "insufficient_scope"
+  end
+
+  defp api_key(user, scope) do
+    token =
+      "sr_ep_#{System.unique_integer([:positive])}_" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    record =
+      ApiToken
+      |> Ash.Changeset.for_create(:create, %{name: "Test Key", user_id: user.id, scope: scope, token: token},
+        actor: SystemActor.system(:endpoint_inventory_api_test)
+      )
+      |> Ash.create!(actor: SystemActor.system(:endpoint_inventory_api_test))
+
+    {record, token}
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, val), do: Application.put_env(:serviceradar_web_ng, key, val)
+end

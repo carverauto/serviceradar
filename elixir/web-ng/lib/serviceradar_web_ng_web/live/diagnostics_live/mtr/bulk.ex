@@ -1,20 +1,13 @@
 defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
   @moduledoc false
 
-  alias ServiceRadar.Observability.MtrAutomationDispatcher
-  alias ServiceRadarWebNG.SRQL.EntityAccess
+  alias ServiceRadarWebNG.Diagnostics.MtrRunner
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Params
 
-  def normalize_protocol(value) do
-    value = value |> to_string() |> String.trim() |> String.downcase()
-    if value in Config.protocols(), do: value, else: Config.protocol_icmp()
-  end
+  def normalize_protocol(value), do: MtrRunner.normalize_protocol(value)
 
-  def normalize_execution_profile(value) do
-    value = value |> to_string() |> String.trim() |> String.downcase()
-    if value in Config.execution_profiles(), do: value, else: Config.execution_profile_fast()
-  end
+  def normalize_execution_profile(value), do: MtrRunner.normalize_execution_profile(value)
 
   def normalize_form_params(params) when is_map(params) do
     %{
@@ -37,17 +30,10 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
   may read the entity it names; one that names none selects devices.
   """
   def targets_from_params(params, selector_limit, scope) when is_map(params) and is_integer(selector_limit) do
-    query = params |> Map.get(Config.payload_target_query_key(), "") |> to_string() |> String.trim()
-
-    case query do
-      "" -> params |> manual_targets() |> wrap_manual_targets()
-      _ -> query |> with_entity() |> srql_targets(selector_limit, scope)
-    end
+    MtrRunner.resolve_targets(params, selector_limit, scope)
   end
 
-  def target_query(params) when is_map(params) do
-    params |> Map.get(Config.payload_target_query_key(), "") |> Params.normalize_text()
-  end
+  def target_query(params) when is_map(params), do: MtrRunner.target_query(params)
 
   def validate_agent(""), do: {:error, :missing_agent}
   def validate_agent(nil), do: {:error, :missing_agent}
@@ -211,53 +197,6 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
   end
 
   def mix_segment_width(count, total), do: "#{Float.round(safe_ratio(count, total) * 100, 1)}%"
-
-  defp manual_targets(params) do
-    params
-    |> Map.get("targets", "")
-    |> to_string()
-    |> String.split(~r/[\r\n,]+/, trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-  end
-
-  defp with_entity("in:" <> _ = query), do: query
-  defp with_entity(query), do: "in:devices " <> query
-
-  defp srql_targets(query, selector_limit, scope) do
-    with :ok <- EntityAccess.authorize(query, scope) do
-      query |> MtrAutomationDispatcher.target_contexts_from_srql(selector_limit) |> wrap_srql_targets()
-    end
-  end
-
-  defp target_from_ctx(target_ctx) when is_map(target_ctx) do
-    target =
-      Map.get(target_ctx, :target) ||
-        Map.get(target_ctx, "target") ||
-        Map.get(target_ctx, :target_ip) ||
-        Map.get(target_ctx, "target_ip")
-
-    Params.normalize_text(target)
-  end
-
-  defp target_from_ctx(_), do: nil
-
-  defp wrap_manual_targets([]), do: {:error, :missing_targets}
-  defp wrap_manual_targets(targets), do: {:ok, targets}
-  defp wrap_srql_targets({:ok, []}), do: {:error, :empty_srql_targets}
-  defp wrap_srql_targets({:error, reason}), do: {:error, {:srql_query_failed, reason}}
-
-  defp wrap_srql_targets({:ok, target_contexts}),
-    do:
-      target_contexts
-      |> Enum.map(&target_from_ctx/1)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> wrap_srql_resolved_targets()
-
-  defp wrap_srql_resolved_targets([]), do: {:error, :empty_srql_targets}
-  defp wrap_srql_resolved_targets(targets), do: {:ok, targets}
 
   defp history_sample(%{} = sample) do
     %{
