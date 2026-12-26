@@ -1152,12 +1152,14 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        await _emitNativePipEvent(tester, {
-          'event': 'progress',
-          'inPipWindow': false,
-          'positionMs': 20000,
-          'isPlaying': true,
-        });
+        for (final positionMs in [20000, 21000]) {
+          await _emitNativePipEvent(tester, {
+            'event': 'progress',
+            'inPipWindow': false,
+            'positionMs': positionMs,
+            'isPlaying': true,
+          });
+        }
         final gate = Completer<void>();
         playbackGate = gate;
         final playersBeforeRenewal = hlsFactory.created.length;
@@ -1183,7 +1185,8 @@ void main() {
         expect(hlsFactory.created.last.isPlaying, isFalse);
 
         // Media that keeps refusing freshly issued tickets stops renewing
-        // after two attempts without playback and ends PiP.
+        // after two attempts without advancing playback and ends PiP, even
+        // when each replacement briefly reports that it is playing.
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
@@ -1192,17 +1195,25 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        await _emitNativePipEvent(tester, {
-          'event': 'progress',
-          'inPipWindow': false,
-          'positionMs': 1000,
-          'isPlaying': true,
-        });
+        for (final positionMs in [1000, 2000]) {
+          await _emitNativePipEvent(tester, {
+            'event': 'progress',
+            'inPipWindow': false,
+            'positionMs': positionMs,
+            'isPlaying': true,
+          });
+        }
         final requestsBeforeRefusals = playbackRequests;
         final exitsBeforeRefusals = calls
             .where((c) => c.method == 'exitPiP')
             .length;
         for (var attempt = 0; attempt < 3; attempt++) {
+          await _emitNativePipEvent(tester, {
+            'event': 'progress',
+            'inPipWindow': false,
+            'positionMs': 0,
+            'isPlaying': true,
+          });
           await _emitNativePipEvent(tester, {
             'event': 'failed',
             'inPipWindow': false,

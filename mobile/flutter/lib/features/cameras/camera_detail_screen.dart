@@ -83,6 +83,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _ptzProbed = false;
   bool _renewingTicket = false;
   int _ticketRenewalsWithoutPlayback = 0;
+  Duration? _playbackSinceRenewal;
   bool _pausedByLifecycle = false;
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
@@ -340,8 +341,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       case CameraPipEventType.progress:
         if (!followsNativeHls) return;
         final position = event.position;
-        if (event.isPlaying ?? false) _ticketRenewalsWithoutPlayback = 0;
         if (position != null) {
+          if (event.isPlaying ?? false) _notePlaybackProgress(position);
           _nativeHlsPosition = position;
           unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
         }
@@ -390,6 +391,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
     final player = _hlsPlayer;
     if (player == null) return;
+    if (player.hasError && player.isAuthError) {
+      unawaited(_renewExpiredTicket());
+      return;
+    }
     if (!_isHlsPlayerReady) {
       _pendingDartHlsPosition = event.position;
       return;
@@ -416,7 +421,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       }
       final player = _hlsPlayer;
       if (player == null) return null;
-      if (player.isInitialized) {
+      final failed =
+          player.hasError && !(player.isAuthError && _renewingTicket);
+      if (player.isInitialized && !failed) {
         return CameraPipPlaybackContext(
           mode: CameraPipMode.hls,
           playlistUri: uri,
@@ -425,8 +432,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         );
       }
       final replacingDuringPip =
-          _pipController.isPipActiveOrEntering &&
-          (!player.hasError || (player.isAuthError && _renewingTicket));
+          _pipController.isPipActiveOrEntering && !failed;
       return replacingDuringPip
           ? CameraPipPlaybackContext(mode: CameraPipMode.hls, playlistUri: uri)
           : null;
@@ -782,7 +788,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _notifyDetailChanged();
     } on Object {
       if (!mounted || _hlsPlayer != player) return;
-      if (player.isAuthError) {
+      if (player.isAuthError && !_isNativeExternalPipActive) {
         unawaited(_renewExpiredTicket());
       } else {
         _notifyDetailChanged();
@@ -792,12 +798,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   void _handleHlsStateChanged(CameraHlsPlayer player) {
     if (!mounted || _hlsPlayer != player) return;
+    if (_isNativeExternalPipActive) {
+      _notifyDetailChanged();
+      return;
+    }
     if (player.hasError && player.isAuthError) {
       unawaited(_renewExpiredTicket());
       return;
     }
-    if (player.isPlaying) _ticketRenewalsWithoutPlayback = 0;
-    if (player.isInitialized && !_isNativeExternalPipActive) {
+    if (player.isPlaying) _notePlaybackProgress(player.position);
+    if (player.isInitialized) {
       if (_hasReachedEnd(player)) {
         unawaited(_advanceAtWindowEnd(player.position));
       } else {
@@ -832,6 +842,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         player.position >= duration;
   }
 
+  void _notePlaybackProgress(Duration position) {
+    final since = _playbackSinceRenewal;
+    if (since == null) {
+      _playbackSinceRenewal = position;
+    } else if (position > since) {
+      _ticketRenewalsWithoutPlayback = 0;
+    }
+  }
+
   Future<void> _renewExpiredTicket() async {
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
@@ -840,9 +859,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (_pipController.isPipActiveOrEntering) {
         unawaited(_pipController.exitPiP());
       }
+      _notifyDetailChanged();
       return;
     }
     _ticketRenewalsWithoutPlayback++;
+    _playbackSinceRenewal = null;
     _renewingTicket = true;
     try {
       final position = _isNativeExternalPipActive

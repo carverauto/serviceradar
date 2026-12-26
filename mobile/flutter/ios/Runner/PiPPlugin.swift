@@ -86,6 +86,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var hlsEventBeforeStart: (event: String, extra: [String: Any])?
     private var hlsItemStatusObservation: NSKeyValueObservation?
     private var hlsResumeOnReplace = false
+    private var hlsPlayIntent = false
+    private var hlsRateObserver: NSObjectProtocol?
 
     private var pendingStartResult: FlutterResult?
     private var restoringFromPiP = false
@@ -229,6 +231,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
 
             currentHlsPlaylistUrl = rawUrl
             hlsPlayer = player
+            hlsPlayIntent = shouldPlay
             hlsPlayerLayer = playerLayer
             pipController = pip
             observeHlsPlayback(player)
@@ -276,14 +279,12 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         pip: AVPictureInPictureController,
         result: @escaping FlutterResult
     ) {
+        pendingStartResult = result
         if pip.isPictureInPicturePossible {
-            hasNotifiedStartSuccess = true
-            pip.startPictureInPicture()
-            result(true)
+            completePendingStart()
             return
         }
 
-        pendingStartResult = result
         pipPossibleObservation = pip.observe(
             \.isPictureInPicturePossible,
             options: [.new]
@@ -367,7 +368,12 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             hlsPlayer?.removeTimeObserver(token)
         }
         hlsTimeObserver = nil
+        if let observer = hlsRateObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        hlsRateObserver = nil
         hlsResumeOnReplace = false
+        hlsPlayIntent = false
         hlsPlayer?.pause()
         hlsPlayer?.replaceCurrentItem(with: nil)
         hlsPlayer = nil
@@ -400,6 +406,19 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.emitHlsPlaybackEvent("progress")
+            }
+        }
+        hlsRateObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification,
+            object: player,
+            queue: .main
+        ) { [weak self] notification in
+            let reason = notification.userInfo?[AVPlayer.rateDidChangeReasonKey]
+                as? AVPlayer.RateDidChangeReason
+            guard reason == .setRateCalled else { return }
+            let playing = ((notification.object as? AVPlayer)?.rate ?? 0) > 0
+            Task { @MainActor [weak self] in
+                self?.hlsPlayIntent = playing
             }
         }
         observeHlsItem(player.currentItem)
@@ -461,8 +480,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private func reportHlsFailure(_ itemId: ObjectIdentifier, authError: Bool) {
         guard isCurrentHlsItem(itemId), hlsFailureReportedItem != itemId else { return }
         hlsFailureReportedItem = itemId
-        hlsResumeOnReplace =
-            authError && (hlsPlayer.map { $0.rate > 0 || $0.timeControlStatus != .paused } ?? false)
+        hlsResumeOnReplace = authError && hlsPlayIntent
         emitHlsPlaybackEvent("failed", extra: ["authError": authError])
     }
 
