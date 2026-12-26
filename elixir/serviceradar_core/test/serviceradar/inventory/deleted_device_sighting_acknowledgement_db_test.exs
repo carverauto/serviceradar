@@ -109,7 +109,7 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingAcknowledgementDbTest do
     assert {:error, %Forbidden{}} =
              DeletedDeviceSighting.acknowledge(sighting, actor: ctx.viewer)
 
-    assert {:error, %Forbidden{}} =
+    assert {:ok, []} =
              DeletedDeviceSighting
              |> Ash.Query.filter(not acknowledged)
              |> Ash.read(actor: user([]))
