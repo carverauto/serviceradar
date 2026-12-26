@@ -109,7 +109,7 @@ SNMPv2c inform:
 - When a varbind cannot be decoded, the message keeps the preceding varbinds and
   adds these fields under `attributes.snmp`:
   `"partial": true`, `undecoded_varbind` (its position in the trap, counted from 1) and
-  `undecoded_bytes` (the size of the rest of the list). The bytes themselves are
+  `undecoded_bytes` (the size of the rest of the message). The bytes themselves are
   never published or logged.
 
 ## Counters

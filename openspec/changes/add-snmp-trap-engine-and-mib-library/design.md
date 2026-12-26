@@ -289,8 +289,9 @@ Rules for the backend:
   persistent volume to survive a pod replacement, and the status page says whether
   it has one. On shutdown, open batches are published or spooled before exit.
 - **Informs** are answered only when the batch is stored in the hub's stream or
-  synced to a persistent spool. A retransmitted inform is recognised by address, port
-  and request ID and stored once.
+  synced to a persistent spool. A retransmitted inform is recognised by address, port,
+  request ID and a hash of the message, and stored once. The hash is needed because a
+  device that restarts can use the same request IDs for other informs.
 - **Edge.** An edge trapd waits for the hub's acknowledgement, not the leaf's, because
   nothing copies a leaf's stream to the hub.
 - **No limit per source address.** Addresses can be forged or shared behind NAT.
