@@ -17,8 +17,10 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.Ansible.HardenedRunLauncher
   alias ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions
+  alias ServiceRadar.Automation.Ansible.Playbook
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
+  alias ServiceRadar.Automation.Ansible.SecureLaunchService
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -110,7 +112,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     def load_playbook(_playbook_id), do: {:ok, value!(:playbook)}
 
     @impl true
-    def load_memberships(_membership_ids), do: {:ok, [value!(:membership)]}
+    defdelegate load_memberships(ids), to: SecureChildLauncher.AshAdapter
 
     @impl true
     def load_binding(_controller_id, _job_template_id), do: {:ok, value!(:binding)}
@@ -169,7 +171,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     baseline = row_counts(fixture)
 
     assert {:error, :awx_preflight_static_drift} =
-             launch(fixture, {:error, :awx_preflight_static_drift})
+             launch_child(fixture, {:error, :awx_preflight_static_drift})
 
     assert row_counts(fixture) == baseline
     refute_received {:awx_launch_job_dispatched, _, _}
@@ -180,7 +182,24 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     seed_dependencies(fixture)
     baseline = row_counts(fixture)
 
-    assert {:ok, persisted} = launch(fixture, {:ok, fixture.attestation})
+    actor = Map.put(fixture.actor, :permissions, fixture.authorization.permissions)
+    devices = [fixture.device_uid]
+    playbook = fixture.playbook.id
+    assert {:ok, plan} = SecureLaunchService.prepare(actor, devices, playbook)
+
+    Process.put({IntegrationAdapter, :fixture}, fixture)
+    Process.put({DatabaseActions, :fixture}, fixture)
+    Process.put({__MODULE__, :preflight_result}, {:ok, fixture.attestation})
+
+    submit = fn ->
+      SecureLaunchService.launch(actor, devices, playbook, %{"version" => "1.2.3"},
+        launcher: __MODULE__,
+        now: fixture.now,
+        target_review: plan.target_review
+      )
+    end
+
+    assert {:ok, persisted} = submit.()
     assert persisted.dispatch_outcome == :dispatched
 
     assert_receive {:fresh_authorization_read, profile_id, profile_updated_at, permissions}
@@ -216,14 +235,47 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
              operation_snapshot: immutable_snapshot,
              execution_snapshot: immutable_snapshot
            }
+
+    Repo.query!(
+      "UPDATE platform.ansible_awx_host_memberships SET ansible_host=$1 WHERE id=$2",
+      ["192.0.2.45", Ecto.UUID.dump!(fixture.membership.id)]
+    )
+
+    assert {:error, :review_changed} = submit.()
+    refute_received {:awx_launch_job_dispatched, _, _}
   end
 
-  defp launch(fixture, preflight_result) do
+  test "authorized package preparation requires an address" do
+    fixture = fixture()
+    snapshot =
+      put_in(
+        fixture.binding.reviewed_launch_snapshot,
+        ["template", "playbook"],
+        "upgrade-linux-packages.yml"
+      )
+
+    {:ok, digest} = AwxLaunchContract.digest(snapshot)
+
+    binding = %{
+      fixture.binding
+      | reviewed_launch_snapshot: snapshot,
+        reviewed_launch_snapshot_digest: digest
+    }
+
+    member = %{fixture.membership | ansible_host: nil}
+    seed_dependencies(%{fixture | membership: member, binding: binding}, evidence?: false)
+    actor = Map.put(fixture.actor, :permissions, fixture.authorization.permissions)
+
+    assert {:error, :ansible_host_required} =
+             SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+  end
+
+  defp launch_child(fixture, preflight_result) do
     Process.put({IntegrationAdapter, :fixture}, fixture)
     Process.put({DatabaseActions, :fixture}, fixture)
     Process.put({__MODULE__, :preflight_result}, preflight_result)
 
-    SecureChildLauncher.launch(
+    launch(
       %{
         actor: fixture.actor,
         membership_ids: [fixture.membership.id],
@@ -233,11 +285,18 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
         inputs: %{"version" => "1.2.3"},
         request_source: :integration_test
       },
-      adapter: IntegrationAdapter,
-      now: fixture.now,
-      post_preflight_now: fixture.now,
-      live_preflight: &live_preflight/2,
-      edge_principal_resolver: &edge_principal/1
+      now: fixture.now
+    )
+  end
+
+  def launch(request, opts) do
+    SecureChildLauncher.launch(
+      request,
+      Keyword.merge(opts,
+        adapter: IntegrationAdapter,
+        live_preflight: &live_preflight/2,
+        edge_principal_resolver: &edge_principal/1
+      )
     )
   end
 
@@ -333,6 +392,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
   defp seed_dependencies(fixture, opts \\ []) do
     seed_controller(fixture.controller)
+    Ash.Seed.seed!(Playbook, Map.put(fixture.playbook, :name, "Example maintenance"))
     seed_device_and_membership(fixture)
     seed_binding(fixture.binding)
 
@@ -434,7 +494,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
         binding.content_sha256,
         binding.execution_environment_id,
         binding.reviewed_launch_snapshot_digest,
-        Jason.encode!(binding.reviewed_launch_snapshot)
+        binding.reviewed_launch_snapshot
       ]
     )
   end

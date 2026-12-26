@@ -35,6 +35,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxTemplateBinding do
     :approval_state,
     :approval_id,
     :approval_expires_at,
+    :reviewed_launch_snapshot,
     :allowed_inventory_ids,
     :run_mode_supported,
     :check_mode_supported,

@@ -34,6 +34,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxHostMembership do
     :controller_id,
     :inventory_id,
     :awx_host_id,
+    :host_name,
+    :ansible_host,
     :canonical_device_uid,
     :source_generation,
     :enabled,

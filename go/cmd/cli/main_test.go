@@ -9,7 +9,16 @@ import (
 )
 
 func TestAnsibleCompanion(t *testing.T) {
-	binary := filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), os.Getenv("SRCTL_BINARY"))
+	binary := os.Getenv("SRCTL_BINARY")
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), "srctl")
+		if output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+			t.Fatalf("building srctl: %v: %s", err, output)
+		}
+	} else {
+		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), binary)
+	}
+
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 

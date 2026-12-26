@@ -17,7 +17,9 @@ function uuid(id: string) {
   return id.toLowerCase()
 }
 
-function hasLimit(query: string): boolean {
+function srqlEntity(query: string): string {
+  const entity = /^in:(agents|devices)(?:\p{White_Space}|$)/iu.exec(query)?.[1].toLowerCase()
+  if (!entity) throw new Error("Use in:agents or in:devices")
   let quote = ""
   let depth = 0
   let start = 0
@@ -34,11 +36,13 @@ function hasLimit(query: string): boolean {
       depth = Math.max(0, depth - 1)
     } else if (!depth && /\p{White_Space}/u.test(ch)) {
       start = i + 1
-    } else if (!depth && ch === ":" && i - start === 5 && query.slice(start, i).toLowerCase() === "limit") {
-      return true
+    } else if (!depth && ch === ":" && i - start <= 5) {
+      const key = query.slice(start, i).toLowerCase()
+      if (key === "limit") throw new Error("Remove the SRQL limit and narrow the query")
+      if (key === "in" && start !== 0) throw new Error("Use exactly one SRQL entity")
     }
   }
-  return false
+  return entity
 }
 
 function targets(rows: unknown): string[] {
@@ -97,8 +101,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
   if (v.group !== undefined) {
     uids = targets((await request("GET", "/api/admin/ansible-groups/" + uuid(v.group))).device_uids)
   } else if (v.srql !== undefined) {
-    if (!/^in:(agents|devices)(\s|$)/i.test(v.srql)) throw new Error("Use in:agents or in:devices")
-    if (hasLimit(v.srql)) throw new Error("Remove the SRQL limit and narrow the query")
+    const entity = srqlEntity(v.srql)
     const rows = []
     const seen = new Set<string>()
     let cursor: string | undefined
@@ -113,7 +116,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
       if (cursor) seen.add(cursor)
     } while (cursor)
     uids = targets(rows)
-    if (/^in:agents(\s|$)/i.test(v.srql)) {
+    if (entity === "agents") {
       const mapped = await request("POST", "/api/admin/ansible-agent-targets", {agent_uids: uids})
       uids = targets(mapped.device_uids)
       if (uids.length !== rows.length) throw new Error("Incomplete agent mapping")

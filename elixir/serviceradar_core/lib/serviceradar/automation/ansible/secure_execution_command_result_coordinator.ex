@@ -20,6 +20,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.Ansible.ExecutionLifecycle
   alias ServiceRadar.Automation.Ansible.SafeFailureEvidence
+  alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureExecutionContinuationBoundary
@@ -162,8 +163,37 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
 
     with true <- not DateTime.before?(now, attempt.deadline_at) || {:error, :deadline_not_elapsed},
          {:ok, bundle} <- load_resources_for_attempt(attempt, opts),
-         :ok <- ensure_non_callback(bundle.operation),
-         :ok <- SecureExecutionContinuationBoundary.verify(bundle, bundle.attempt, now, opts),
+         :ok <- ensure_non_callback(bundle.operation) do
+      expire_loaded_attempt(attempt, bundle, now, opts)
+    else
+      false -> {:error, :deadline_not_elapsed}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  def expire_attempt(_attempt, _opts), do: {:error, :invalid_secure_execution_command_attempt}
+
+  defp expire_loaded_attempt(
+         %Attempt{stage: :launch_job, state: state} = attempt,
+         %{
+           operation: %{request_source: "weekly:" <> _, state: :dispatching},
+           execution: %{state: :dispatching}
+         } = bundle,
+         now,
+         opts
+       )
+       when state in [:planned, :waiting] do
+    SecureExecutionAuthorityContraction.deny(
+      attempt,
+      bundle,
+      :secure_execution_command_deadline_elapsed,
+      now,
+      opts
+    )
+  end
+
+  defp expire_loaded_attempt(attempt, bundle, now, opts) do
+    with :ok <- SecureExecutionContinuationBoundary.verify(bundle, bundle.attempt, now, opts),
          {:ok, claimed, token} <- claim_processing(attempt, now, opts) do
       bundle = Map.put(bundle, :attempt, claimed)
 
@@ -194,13 +224,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
             Keyword.put(opts, :cancel_job_ids, cancel_job_ids)
           )
       end
-    else
-      false -> {:error, :deadline_not_elapsed}
-      {:error, _reason} = error -> error
     end
   end
-
-  def expire_attempt(_attempt, _opts), do: {:error, :invalid_secure_execution_command_attempt}
 
   defp load_bundle(command_id, opts) do
     loader = Keyword.get(opts, :bundle_loader, &load_persisted_bundle/1)

@@ -72,12 +72,16 @@ test("weekly schedule is previewed before confirmation and revocation is explici
   assert.deepEqual(calls.map(c=>c[1]),["/api/admin/ansible-weekly/prepare","/api/admin/ansible-weekly","/api/admin/ansible-weekly/"+id])
 })
 
-test("explicit SRQL limits cannot expand into a full maintenance selection", async t => {
+test("SRQL selectors reject limits and repeated entities before querying", async t => {
   const {calls} = fixture(t, () => ({}))
   for (const entity of ["agents", "devices"]) {
     for (const flag of ["-srql", "--srql"]) {
       for (const command of ["prepare", "upgrade", "launch"]) {
-        await assert.rejects(dispatchAnsible([command,id,...instance,flag,`in:${entity} LiMiT:1`]), /SRQL limit/)
+        const args = [command,id,...instance,flag]
+        await assert.rejects(dispatchAnsible([...args,`in:${entity} LiMiT:1`]), /SRQL limit/)
+        for (const second of ["agents", "devices"]) {
+          await assert.rejects(dispatchAnsible([...args,`in:${entity} name:"label" IN:${second}`]), /one SRQL entity/)
+        }
       }
     }
   }
@@ -92,13 +96,14 @@ test("SRQL quoted and nested limit text remains filter data", async t => {
   })
   for (const entity of ["agents", "devices"]) {
     for (const flag of ["-srql", "--srql"]) {
-      for (const value of ['"label limit:1"', "'label limit:1'", '`label limit:1`',
+      for (const value of ['"label in:devices in:agents"', '"label limit:1"', "'label limit:1'", '`label limit:1`',
                            '"label \\" limit:1"', '(label, limit:1)', '[label, limit:1]']) {
         const query = `in:${entity} name:${value}`
         const args = ["prepare",id,...instance,flag]
         const index = calls.length
         await dispatchAnsible([...args,query])
         assert.equal(calls[index][2].query, query)
+        assert.equal(calls[index+1][1], entity === "agents" ? "/api/admin/ansible-agent-targets" : base+"/prepare")
         assert.equal(calls.at(-1)[1], base+"/prepare")
         await assert.rejects(dispatchAnsible([...args,query+" limit:1"]), /SRQL limit/)
       }

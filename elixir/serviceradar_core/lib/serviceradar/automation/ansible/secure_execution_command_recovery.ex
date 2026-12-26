@@ -143,7 +143,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery do
     fetcher.(command_id)
   end
 
-  defp fetch_persisted_command(command_id), do: AgentCommand.get_by_id(command_id, actor: @actor)
+  defp fetch_persisted_command(command_id),
+    do: AgentCommand.get_by_id(command_id, actor: @actor, not_found_error?: false)
 
   defp list_recoverable(now, opts) do
     case Keyword.get(opts, :attempt_lister) do

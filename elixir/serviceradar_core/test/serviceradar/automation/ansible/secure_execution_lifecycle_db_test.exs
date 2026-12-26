@@ -8,8 +8,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
-  alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction, as: Contraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
+  alias ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery, as: Recovery
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -119,7 +119,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert target.status == :pending
   end
 
-  test "ordinary prelaunch authority denial pauses the recorded weekly operation" do
+  test "weekly recovery pauses a launch missing its attestation" do
+    assert_paused_on_recovery(0)
+  end
+
+  test "weekly recovery pauses an expired planned launch without a command" do
+    assert_paused_on_recovery(61)
+  end
+
+  defp assert_paused_on_recovery(elapsed) do
     id = Ecto.UUID.generate()
     fixture = fixture(:dispatching, "weekly:" <> id)
     now = DateTime.utc_now()
@@ -135,9 +143,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
 
     uuid = Ecto.UUID.dump!(id)
     Repo.query!(sql, [uuid, Ecto.UUID.dump!(fixture.operation.id)])
-    resources = Map.put(fixture, :targets, [fixture.target])
 
-    assert {:ok, :launch_denied} = Contraction.deny(attempt, resources, :principal_disabled, now)
+    assert %{attempts: 1} =
+             Recovery.recover_once(
+               now: DateTime.shift(now, second: elapsed),
+               attempt_lister: fn _ -> {:ok, [attempt]} end
+             )
+
+    assert {:ok, stored} = Attempt.get_by_command_id(attempt.command_id, actor: @actor)
+    assert stored.state == :failed
+    assert stored.outcome_code == "current_authority_denied"
 
     assert %{rows: [["paused", "failed"]]} =
              Repo.query!(

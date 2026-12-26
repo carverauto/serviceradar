@@ -130,7 +130,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
          {:ok, targets} <-
            AutomationExecutionTarget.list_for_execution(attempt.execution_id, actor: @actor),
          true <-
-           controller.agent_id == attempt.dispatch_agent_id ||
+           (attempt.stage == :launch_job or controller.agent_id == attempt.dispatch_agent_id) ||
              {:error, :secure_execution_controller_agent_mismatch},
          true <-
            (execution.operation_id == operation.id and execution.controller_id == controller.id) ||
@@ -158,12 +158,23 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
              value(resources, :controller),
              now,
              preflight_verification_opts(opts)
+           ),
+         :ok <-
+           AwxLaunchPreflightAttestation.verify_dispatch_principal(
+             attestation,
+             attempt.dispatch_agent_id,
+             attempt.dispatch_partition_id
            ) do
-      AwxLaunchPreflightAttestation.verify_dispatch_principal(
-        attestation,
-        attempt.dispatch_agent_id,
-        attempt.dispatch_partition_id
-      )
+      :ok
+    else
+      {:error, :awx_preflight_evidence_unavailable} = error ->
+        error
+
+      {:error, reason} = error ->
+        case value(resources.operation, :request_source) do
+          "weekly:" <> _ -> {:error, {:secure_execution_current_authority_denied, reason}}
+          _ -> error
+        end
     end
   end
 
@@ -520,7 +531,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     fetcher.(command_id)
   end
 
-  defp fetch_persisted_command(command_id), do: AgentCommand.get_by_id(command_id, actor: @actor)
+  defp fetch_persisted_command(command_id),
+    do: AgentCommand.get_by_id(command_id, actor: @actor, not_found_error?: false)
 
   defp mark_dispatched_replay_safe(attempt, lease_token, now, opts) do
     marker = Keyword.get(opts, :mark_dispatched, &mark_dispatched_persisted/3)
