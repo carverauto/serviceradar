@@ -97,6 +97,27 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
     assert {:error, :unsupported_backend} = Storage.blob_path(key)
   end
 
+  test "fetch_verified_blob returns only bytes that match the recorded hash" do
+    store_name = :"sr_plugin_storage_test_#{System.unique_integer([:positive])}"
+    {:ok, _store} = ServiceRadarWebNG.PluginStorageTestClient.start_link(store_name)
+
+    put_storage_config(jetstream_client: ServiceRadarWebNG.PluginStorageTestClient, test_store: store_name)
+
+    key = "plugins/http-check/1.0.0/pkg-1.wasm"
+    recorded = Storage.sha256("wasm payload")
+    assert :ok = Storage.put_blob(key, "wasm payload")
+
+    assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, recorded)
+    # A dashboard manifest may declare its hash in upper case.
+    assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, String.upcase(recorded))
+
+    assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, nil)
+    assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, "")
+
+    assert :ok = Storage.put_blob(key, "other payload")
+    assert {:error, :hash_mismatch} = Storage.fetch_verified_blob(key, recorded)
+  end
+
   test "blob_path does not expose filesystem paths" do
     assert {:error, :unsupported_backend} = Storage.blob_path("../escape")
   end

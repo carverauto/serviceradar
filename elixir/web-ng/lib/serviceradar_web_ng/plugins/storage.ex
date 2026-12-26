@@ -162,6 +162,32 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
     end)
   end
 
+  @doc """
+  Fetches a blob and returns it only when its SHA-256 is `expected_sha256`, the
+  hash recorded on the package row (hex, any case).
+
+  Serve a stored blob to a client through this function, not `fetch_blob/1`. A
+  package without a recorded hash returns `{:error, :hash_missing}` and other
+  bytes return `{:error, :hash_mismatch}`.
+  """
+  @spec fetch_verified_blob(String.t(), String.t() | nil) ::
+          {:ok, {:file, String.t()} | {:binary, binary()}} | {:error, term()}
+  def fetch_verified_blob(object_key, expected_sha256) when is_binary(expected_sha256) and expected_sha256 != "" do
+    with {:ok, blob} <- fetch_blob(object_key),
+         {:ok, actual_sha256} <- blob_sha256(blob) do
+      if secure_compare(actual_sha256, String.downcase(expected_sha256)) do
+        {:ok, blob}
+      else
+        {:error, :hash_mismatch}
+      end
+    end
+  end
+
+  def fetch_verified_blob(_object_key, _expected_sha256), do: {:error, :hash_missing}
+
+  defp blob_sha256({:binary, payload}), do: {:ok, sha256(payload)}
+  defp blob_sha256({:file, path}), do: sha256_file(path)
+
   @spec delete_blob(String.t()) :: :ok | {:error, term()}
   def delete_blob(object_key) do
     :jetstream = backend()

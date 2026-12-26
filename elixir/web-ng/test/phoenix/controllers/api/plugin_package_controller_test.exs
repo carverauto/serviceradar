@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.PluginStorageTestClient
+  alias ServiceRadarWebNG.TestSupport.PublishedMessages
 
   require Ash.Query
 
@@ -126,7 +127,11 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
     package =
       package
-      |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
+      |> Ash.Changeset.for_update(
+        :update,
+        %{wasm_object_key: object_key, content_hash: Storage.sha256(payload)},
+        actor: system_actor()
+      )
       |> Ash.update!(actor: system_actor())
 
     conn =
@@ -138,6 +143,36 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     assert conn.status == 200
     assert conn.resp_body == payload
     assert ["application/wasm; charset=utf-8"] = Plug.Conn.get_resp_header(conn, "content-type")
+  end
+
+  test "POST /api/plugin-packages/:id/blob/download refuses and audits a blob that does not match the package hash" do
+    _plugin = create_plugin()
+    package = create_package()
+    object_key = Storage.object_key_for(package)
+    assert :ok = Storage.put_blob(object_key, "other-wasm-binary")
+    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+
+    package
+    |> Ash.Changeset.for_update(
+      :update,
+      %{wasm_object_key: object_key, content_hash: Storage.sha256("recorded-wasm-binary")},
+      actor: system_actor()
+    )
+    |> Ash.update!(actor: system_actor())
+
+    PublishedMessages.capture()
+
+    conn =
+      "POST"
+      |> Plug.Test.conn("/api/plugin-packages/#{package.id}/blob/download", "")
+      |> Plug.Conn.put_req_header("x-serviceradar-plugin-token", token)
+      |> ServiceRadarWebNGWeb.Endpoint.call([])
+
+    assert conn.status == 404
+    assert Jason.decode!(conn.resp_body) == %{"error" => "not_found"}
+
+    audit = PublishedMessages.receive_audit_record(package.id)
+    assert audit["unmapped"]["details"]["reason"] == "blob_hash_mismatch"
   end
 
   test "POST /api/plugin-packages/:id/blob/download rejects query-string token fallback", %{
