@@ -250,6 +250,45 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     assert RBAC.permissions_for_user(user, actor: actor) == MapSet.new(["devices.view"])
   end
 
+  test "a failed refresh of a role profile drops the cached permissions", %{
+    actor: actor,
+    marker: marker
+  } do
+    user = admin!(actor, marker)
+    profile = profile!(actor, marker, ["devices.view"])
+
+    {:ok, user} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
+
+    RBAC.invalidate_user_cache(user.id)
+    :sys.get_state(RBAC.Cache)
+
+    assert RBAC.permissions_for_user(user, actor: actor) == MapSet.new(["devices.view"])
+    assert {:ok, _cached} = RBAC.Cache.get(user.id)
+
+    restricted = actor_without_profile_access(user)
+    assert {:error, _reason} = RBAC.effective_authority(user, restricted)
+
+    assert RBAC.permissions_for_user(user, actor: restricted, fresh?: true) == MapSet.new()
+    assert RBAC.permissions_for_user(user, actor: restricted) == MapSet.new()
+    assert RBAC.Cache.get(user.id) == :miss
+
+    assert RBAC.permissions_for_user(user, actor: actor) == MapSet.new(["devices.view"])
+  end
+
+  test "a failed refresh for a user without a role profile keeps the base role", %{
+    actor: actor,
+    marker: marker
+  } do
+    user = admin!(actor, marker)
+    assert is_nil(user.role_profile_id)
+
+    assert RBAC.has_permission?(user, "settings.rbac.manage", actor: actor)
+
+    restricted = actor_without_profile_access(user)
+    assert RBAC.has_permission?(user, "settings.rbac.manage", actor: restricted, fresh?: true)
+    assert RBAC.has_permission?(user, "settings.rbac.manage", actor: restricted)
+  end
+
   test "a user without a role profile keeps the base role when authority cannot be read", %{
     actor: actor,
     marker: marker

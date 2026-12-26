@@ -64,8 +64,8 @@ defmodule ServiceRadar.Identity.RBAC do
   read, the answer comes from `user` as given, and is not cached.
 
   A user whose record carries a role profile holds no fleet-wide permissions
-  while their authority cannot be loaded. That answer is not cached either, so
-  the next call loads it again.
+  while their authority cannot be loaded. That answer is not cached either, and
+  an entry cached before it is dropped, so the next call loads it again.
   """
   @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
   def authorization_context(%User{} = user, opts \\ []) do
@@ -172,9 +172,9 @@ defmodule ServiceRadar.Identity.RBAC do
       {:error, _reason} when is_nil(user.role_profile_id) ->
         {:ok, Catalog.permissions_for_role(user.role)}
 
-      {:error, reason} ->
-        Logger.warning("Permissions could not be loaded for user #{user.id}: #{inspect(reason)}")
-
+      {:error, _reason} ->
+        Logger.warning("Permissions could not be loaded for user #{user.id}")
+        Cache.invalidate(user.id)
         {:error, MapSet.new()}
     end
   end
