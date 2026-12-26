@@ -1271,8 +1271,9 @@ gobgp:
     repository: docker.io/osrg/gobgp
     tag: latest
     pullPolicy: IfNotPresent
-  # gobgpd's gRPC management API has no authentication, so it listens on localhost
-  # only. Remote access also needs service.api.enabled; see the chart README.
+  # gobgpd's gRPC management API has no authentication. api.host takes effect only
+  # together with service.api.enabled=true; without it the API listens on localhost
+  # inside the pod whatever api.host says. See the chart README.
   api:
     host: "127.0.0.1"
     port: 50051

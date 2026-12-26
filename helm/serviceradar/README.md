@@ -177,8 +177,8 @@ all pods.
 | `networkPolicy.calicoLogDenied.enabled` | Render Calico policy to log denied egress | `false` |
 | `networkPolicy.calicoLogDenied.selector` | Calico selector for matching pods | `app.kubernetes.io/part-of == 'serviceradar'` |
 | `networkPolicy.calicoLogDenied.order` | Calico policy order (lower is higher priority) | `1000` |
-| `gobgp.api.host` | Address the unauthenticated GoBGP management API listens on. See [GoBGP management API](#gobgp-management-api) before changing it | `127.0.0.1` |
-| `gobgp.service.api.enabled` | Publish the GoBGP management API on the `serviceradar-gobgp` Service and admit its port through the shared network policy | `false` |
+| `gobgp.api.host` | Address the unauthenticated GoBGP management API listens on. Takes effect only together with `gobgp.service.api.enabled=true`; otherwise the API listens on localhost inside the pod. See [GoBGP management API](#gobgp-management-api) | `127.0.0.1` |
+| `gobgp.service.api.enabled` | Publish the GoBGP management API on the `serviceradar-gobgp` Service and honour `gobgp.api.host` | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.enabled` | Render an additive core-only ICE egress policy; requires chart-wide NetworkPolicy and RDP | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedCIDRs` | Explicit ICE destination IPv4/IPv6 CIDRs; DNS names and catch-all CIDRs are rejected | `[]` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedUDPPorts` | Explicit ICE UDP destination ports in `1..65535` | `[]` |
@@ -746,16 +746,15 @@ they are unavailable. This chart only provides the hooks the addon uses:
 
 ### GoBGP management API
 
-gobgpd's gRPC management API has no authentication, so by default it listens only on localhost inside
-the GoBGP pod, no Service publishes it, and with the default `networkPolicy.ingress.allowedPorts` the
-chart's network policies do not admit its port to that pod. Remote access needs both `gobgp.api.host`
-(for example `0.0.0.0`) and `gobgp.service.api.enabled=true`.
+gobgpd's gRPC management API has no authentication. `gobgp.api.host` takes effect only together with
+`gobgp.service.api.enabled=true`; without the opt-in the API listens on localhost inside the GoBGP pod
+whatever `gobgp.api.host` says, no Service publishes it, and so no network policy grant reaches it.
+Remote access needs both `gobgp.api.host` (for example `0.0.0.0`) and `gobgp.service.api.enabled=true`.
 
 `networkPolicy.enabled` is `false` by default. Without it, setting both values exposes the API to every
-pod that can reach the GoBGP pod, and `gobgp.api.host` alone is enough for a client that uses the pod's
-address. Enable the network policy first.
+pod that can reach the GoBGP pod. Enable the network policy first.
 
-With the network policy enabled, `gobgp.service.api.enabled=true` admits `gobgp.api.port`, when
+Once both values are set and the network policy is enabled, the shared policy admits `gobgp.api.port`, when
 `networkPolicy.ingress.allowedPorts` lists it (the default lists 50051), from every source in
 `networkPolicy.ingress`: `allowSameNamespace` (on by default), `allowedNamespaces` and `allowedCIDRs`.
 The chart has no source list for this API alone: those settings also govern the other ServiceRadar pods,

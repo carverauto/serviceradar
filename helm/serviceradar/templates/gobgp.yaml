@@ -2,10 +2,15 @@
 {{- $peers := .Values.gobgp.peers | default .Values.faker.simulation.bgp.peers | default (list) -}}
 {{- $bgp := .Values.gobgp.bgp | default (dict) -}}
 {{- $bgpListenPort := $bgp.listenPort | default 179 -}}
-{{- $apiHost := .Values.gobgp.api.host | default "127.0.0.1" -}}
 {{- $apiPort := .Values.gobgp.api.port | default 50051 -}}
 {{- $serviceApi := default (dict) .Values.gobgp.service.api -}}
 {{- $apiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $serviceApi.enabled "default" false) | eq "true" -}}
+{{- /* The API has no authentication, so gobgp.api.host is honoured only together with
+     gobgp.service.api.enabled; otherwise it listens on localhost inside the pod. */ -}}
+{{- $apiHost := "127.0.0.1" -}}
+{{- if $apiPublished -}}
+{{- $apiHost = .Values.gobgp.api.host | default "127.0.0.1" -}}
+{{- end -}}
 {{- /* Asked from inside the pod: the kubelet cannot reach an API bound to localhost, and a
      TCP check of the BGP port would open a session as the node's address, which can be a
      configured neighbor. A wildcard host dials localhost. */ -}}
