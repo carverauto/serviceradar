@@ -46,7 +46,7 @@ func (p *PushLoop) buildStatusRequest(statuses []*proto.GatewayServiceStatus) *p
 	partition := p.server.config.Partition
 	kvStoreID := p.server.config.KVAddress
 	p.server.mu.RUnlock()
-	gatewayID := p.gateway.GetGatewayID()
+	gatewayID := gatewayIDFromClient(p.gateway)
 	runtimeMetadata := currentRuntimeMetadata()
 
 	return &proto.GatewayStatusRequest{
@@ -262,7 +262,7 @@ func (p *PushLoop) pushPluginTelemetry(ctx context.Context) bool {
 	partition := p.server.config.Partition
 	kvStoreID := p.server.config.KVAddress
 	p.server.mu.RUnlock()
-	gatewayID := p.gateway.GetGatewayID()
+	gatewayID := gatewayIDFromClient(p.gateway)
 	runtimeMetadata := currentRuntimeMetadata()
 
 	if pluginManager == nil {

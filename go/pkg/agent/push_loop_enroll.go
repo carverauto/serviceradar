@@ -30,9 +30,50 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// triggerConnectionAndEnrollment starts at most one background connection and
+// enrollment attempt so the push loop never blocks on gateway backoff.
+func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context) {
+	if p.gateway == nil || ctx.Err() != nil {
+		return
+	}
+	if p.stopCh != nil {
+		select {
+		case <-p.stopCh:
+			return
+		default:
+		}
+	}
+	if p.gateway.IsConnected() {
+		p.enroll(ctx)
+		return
+	}
+
+	p.reconnectMu.Lock()
+	if p.reconnectInFlight {
+		p.reconnectMu.Unlock()
+		return
+	}
+	p.reconnectInFlight = true
+	p.reconnectWG.Add(1)
+	p.reconnectMu.Unlock()
+
+	go func() {
+		defer p.reconnectWG.Done()
+		defer func() {
+			p.reconnectMu.Lock()
+			p.reconnectInFlight = false
+			p.reconnectMu.Unlock()
+		}()
+		p.attemptConnectionAndEnrollment(ctx)
+	}()
+}
+
 // attemptConnectionAndEnrollment tries to establish gateway connection and enroll.
 // Called periodically when the agent is not yet enrolled.
 func (p *PushLoop) attemptConnectionAndEnrollment(ctx context.Context) {
+	if p.gateway == nil {
+		return
+	}
 	if p.gateway.IsConnected() {
 		// Already connected, just try to enroll
 		p.enroll(ctx)
@@ -42,7 +83,9 @@ func (p *PushLoop) attemptConnectionAndEnrollment(ctx context.Context) {
 	// Not connected, attempt reconnection with backoff
 	p.logger.Debug().Msg("Attempting gateway connection")
 	if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
-		p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+		if ctx.Err() == nil {
+			p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+		}
 		return
 	}
 
