@@ -29,6 +29,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   alias ServiceRadar.Edge.AgentCommandRecordPolicy
   alias ServiceRadar.Repo
 
+  require Ash.Query
+
   @actor SystemActor.system(:secure_execution_command_dispatcher)
   @lease_seconds 15
 
@@ -414,60 +416,67 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   end
 
   def with_launch_lease(phase, command_id, token, ttl, handoff) when phase in [:create, :send] do
-    sql = """
-    SELECT LEAST(a.lease_expires_at, a.deadline_at, c.expires_at), o.id::text, o.request_source,
-           o.initiator_principal_id
-    FROM platform.automation_secure_execution_command_attempts a
-    JOIN platform.ansible_automation_operations o ON o.id=a.operation_id
-    LEFT JOIN platform.agent_commands c ON c.command_id=a.command_id
-    WHERE (c.command_id IS NULL) = $3
-      AND (c.command_id IS NULL OR (c.status='queued' AND c.sent_at IS NULL))
-      AND a.command_id=$1::text::uuid AND a.lease_token=$2::text::uuid
-      AND a.stage='launch_job' AND a.state='dispatching' AND o.state='dispatching'
-      AND a.dispatched_at IS NULL
-    FOR UPDATE OF a, o
-    """
-
     Repo.transact(fn ->
-      case Repo.query(sql, [command_id, token, phase == :create]) do
-        {:ok, %{rows: [[expiry, id, source, owner]]}} ->
-          operation = %{id: id, request_source: source, initiator_principal_id: owner}
-          deadline = DateTime.from_naive!(expiry, "Etc/UTC")
+      with {:ok, attempt, operation, command} <- lock_launch(phase, command_id, token) do
+        deadline =
+          [attempt.lease_expires_at, attempt.deadline_at, command && command.expires_at]
+          |> Enum.reject(&is_nil/1)
+          |> Enum.min(DateTime)
 
-          with {:ok, limit} <- WeeklyDelegation.dispatch_deadline(operation, deadline),
-               true <- DateTime.before?(DateTime.utc_now(), limit),
-               {:ok, approval} <- reauthorize_launch(command_id),
-               limit = Enum.min([limit, approval], DateTime),
-               now = DateTime.utc_now(),
-               seconds when seconds > 0 <- min(ttl, DateTime.diff(limit, now, :second)) do
-            case handoff.(DateTime.truncate(now, :second), seconds) do
-              :session_missing when phase == :send ->
-                deny_unsent(phase, command_id, token, :control_session_unavailable)
+        with {:ok, limit} <- WeeklyDelegation.dispatch_deadline(operation, deadline),
+             true <- DateTime.before?(DateTime.utc_now(), limit),
+             {:ok, approval} <- reauthorize_launch(attempt),
+             limit = Enum.min([limit, approval], DateTime),
+             now = DateTime.utc_now(),
+             seconds when seconds > 0 <- min(ttl, DateTime.diff(limit, now, :second)) do
+          case handoff.(DateTime.truncate(now, :second), seconds) do
+            :session_missing when phase == :send ->
+              deny_unsent(attempt, command, :control_session_unavailable)
 
-              result ->
-                result
-            end
-          else
-            {:error, reason} ->
-              deny_unsent(phase, command_id, token, reason)
-
-            _ ->
-              deny_unsent(phase, command_id, token, :launch_lease_unavailable)
+            result ->
+              result
           end
+        else
+          {:error, reason} ->
+            deny_unsent(attempt, command, reason)
 
-        {:ok, _} ->
-          {:error, :launch_lease_unavailable}
-
-        {:error, _} = error ->
-          error
+          _ ->
+            deny_unsent(attempt, command, :launch_lease_unavailable)
+        end
       end
     end)
     |> handoff_result()
   end
 
-  defp reauthorize_launch(command_id) do
-    with {:ok, attempt} <- required(Attempt.get_by_command_id(command_id, actor: @actor)),
-         {:ok, resources} <- load_persisted_resources(attempt),
+  defp lock_launch(phase, command_id, token) do
+    query =
+      Ash.Query.filter(
+        Attempt,
+        command_id == ^command_id and lease_token == ^token and stage == :launch_job and
+          state == :dispatching and is_nil(dispatched_at)
+      )
+
+    with {:ok, %Attempt{} = attempt} <- lock_one(query),
+         {:ok, %AutomationOperation{} = operation} <-
+           lock_one(Ash.Query.filter(AutomationOperation, id == ^attempt.operation_id and state == :dispatching)),
+         {:ok, command} <- lock_one(Ash.Query.filter(AgentCommand, id == ^command_id)) do
+      case {phase, command} do
+        {:create, nil} -> {:ok, attempt, operation, nil}
+        {:send, %{status: :queued, sent_at: nil}} -> {:ok, attempt, operation, command}
+        _ -> {:error, :launch_lease_unavailable}
+      end
+    else
+      {:ok, nil} -> {:error, :launch_lease_unavailable}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp lock_one(query) do
+    query |> Ash.Query.lock(:for_update) |> Ash.read_one(actor: @actor)
+  end
+
+  defp reauthorize_launch(attempt) do
+    with {:ok, resources} <- load_persisted_resources(attempt),
          :ok <- SecureExecutionCurrentAuthority.authorize_attempt(attempt, resources, DateTime.utc_now()),
          :ok <- verify_controller_boundary(attempt, resources, DateTime.utc_now(), []) do
       SecureExecutionCurrentAuthority.approval_expiry(resources.operation.approval_snapshot, DateTime.utc_now())
@@ -475,21 +484,23 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   end
 
   def reject_before_send(command_id, token, reason) do
-    Repo.transact(fn -> deny_unsent(:send, command_id, token, reason) end)
+    Repo.transact(fn ->
+      with {:ok, attempt, _operation, command} <- lock_launch(:send, command_id, token) do
+        deny_unsent(attempt, command, reason)
+      end
+    end)
     |> handoff_result()
   end
 
   defp handoff_result({:ok, {:unsent, reason}}), do: {:error, {:launch_not_sent, reason}}
   defp handoff_result(result), do: result
 
-  defp deny_unsent(phase, command_id, token, reason) do
+  defp deny_unsent(attempt, command, reason) do
     now = DateTime.utc_now()
 
-    with {:ok, %Attempt{stage: :launch_job} = attempt} <-
-           Attempt.get_by_command_id(command_id, actor: @actor),
-         {:ok, ready} <-
-           release_dispatch_persisted(attempt, token, attempt.deadline_at, error_code(reason)),
-         :ok <- fail_queued_command(phase, command_id),
+    with {:ok, ready} <-
+           release_dispatch_persisted(attempt, attempt.lease_token, attempt.deadline_at, error_code(reason)),
+         :ok <- fail_queued_command(command),
          {:ok, resources} <- load_persisted_resources(ready),
          {:ok, :launch_denied} <-
            SecureExecutionAuthorityContraction.deny(ready, resources, reason, now) do
@@ -500,21 +511,10 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     end
   end
 
-  defp fail_queued_command(:create, _command_id), do: :ok
+  defp fail_queued_command(nil), do: :ok
 
-  defp fail_queued_command(:send, command_id) do
-    sql = """
-    UPDATE platform.agent_commands
-    SET status='failed', failure_reason='launch_not_sent',
-        completed_at=clock_timestamp() AT TIME ZONE 'utc', updated_at=clock_timestamp() AT TIME ZONE 'utc'
-    WHERE command_id=$1::text::uuid AND status='queued' AND sent_at IS NULL
-    """
-
-    case Repo.query(sql, [command_id]) do
-      {:ok, %{num_rows: 1}} -> :ok
-      {:ok, _} -> {:error, :command_already_accepted}
-      {:error, _} = error -> error
-    end
+  defp fail_queued_command(command) do
+    with {:ok, _} <- AgentCommand.fail_unsent_launch(command, %{}, actor: @actor), do: :ok
   end
 
   defp dispatch_claimed(attempt, lease_token, execution, controller, request, context, now, opts) do

@@ -341,6 +341,33 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     end
   end
 
+  test "a stale lease or queued snapshot cannot deny an accepted launch" do
+    {uuid, _fixture, attempt, now} = weekly_launch()
+    leased = claim_launch(attempt, now)
+    id = leased.command_id
+    token = leased.lease_token
+    {:ok, queued} = queue_command(leased)
+
+    assert {:error, :launch_lease_unavailable} =
+             Dispatcher.reject_before_send(id, Ash.UUID.generate(), :control_session_unavailable)
+
+    assert {:error, :launch_lease_unavailable} =
+             Dispatcher.with_launch_lease(:create, id, token, 60, fn _, _ ->
+               flunk("existing command was recreated")
+             end)
+
+    assert {:ok, sent} = AgentCommand.mark_sent(queued, %{}, actor: @actor)
+    assert {:error, _} = AgentCommand.fail_unsent_launch(queued, %{}, actor: @actor)
+
+    assert {:error, :launch_lease_unavailable} =
+             Dispatcher.reject_before_send(id, token, :control_session_unavailable)
+
+    assert {:ok, %{status: :sent, sent_at: sent_at}} = AgentCommand.get_by_id(id, actor: @actor)
+    assert sent_at == sent.sent_at
+    assert {:ok, %{state: :dispatching, lease_token: ^token}} = Attempt.get_by_command_id(id, actor: @actor)
+    assert weekly_state(uuid) == [["armed", "dispatching"]]
+  end
+
   test "a command accepted after the recovery scan prevents expired lease reuse" do
     {uuid, _fixture, attempt, now} = weekly_launch()
     leased = claim_launch(attempt, now)
