@@ -48,6 +48,8 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
     ["api", "mobile", "v1", "dashboards", "package", :any, "panels", :any, "layers", :any, "data"]
   ]
   @sudo_at_key "sudo_authenticated_at"
+  # The permission that guards role profiles, so only full administrators hold it.
+  @dev_tools_permission "settings.rbac.manage"
   @sensitive_identity_claim_keys ~w[
     access_token
     assertion
@@ -661,6 +663,10 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
       on the Guardian JWT token.
       Redirects to login page if there's no logged user.
 
+    * `:require_dev_tools_access` - Applies the rules of
+      `require_dev_tools_access/2` at mount. A websocket mount does not run
+      the router pipeline, so the developer LiveViews need both.
+
   ## Examples
 
   Use the `on_mount` lifecycle macro in LiveViews to mount or authenticate
@@ -705,6 +711,30 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
       check_sudo_mode(socket, session, user)
     else
       _ -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/users/log-in")}
+    end
+  end
+
+  def on_mount(:require_dev_tools_access, _params, session, socket) do
+    socket = mount_current_scope(socket, session)
+
+    case dev_tools_access(socket.assigns.current_scope) do
+      :ok ->
+        {:cont, socket}
+
+      :disabled ->
+        {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/dashboard")}
+
+      :unauthenticated ->
+        {:halt,
+         socket
+         |> Phoenix.LiveView.put_flash(:error, "You must log in to access this page.")
+         |> Phoenix.LiveView.redirect(to: ~p"/users/log-in")}
+
+      :forbidden ->
+        {:halt,
+         socket
+         |> Phoenix.LiveView.put_flash(:error, "You don't have permission to access this page.")
+         |> Phoenix.LiveView.redirect(to: ~p"/dashboard")}
     end
   end
 
@@ -959,6 +989,46 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
         |> put_flash(:error, "You don't have permission to access this page.")
         |> redirect(to: ~p"/dashboard")
         |> halt()
+    end
+  end
+
+  @doc """
+  Plug for the developer tools under `/dev`.
+
+  Responds 404 while the `:dev_routes` flag is off. When it is on, access needs
+  a signed-in user whose effective permissions include managing RBAC.
+  """
+  def require_dev_tools_access(conn, _opts) do
+    case dev_tools_access(conn.assigns[:current_scope]) do
+      :ok ->
+        conn
+
+      :disabled ->
+        conn
+        |> send_resp(:not_found, "Not Found")
+        |> halt()
+
+      :unauthenticated ->
+        conn
+        |> put_flash(:error, "You must log in to access this page.")
+        |> maybe_store_return_to()
+        |> redirect(to: ~p"/users/log-in")
+        |> halt()
+
+      :forbidden ->
+        conn
+        |> put_flash(:error, "You don't have permission to access this page.")
+        |> redirect(to: ~p"/dashboard")
+        |> halt()
+    end
+  end
+
+  defp dev_tools_access(scope) do
+    cond do
+      not Application.get_env(:serviceradar_web_ng, :dev_routes, false) -> :disabled
+      scope == nil or scope.user == nil -> :unauthenticated
+      ServiceRadarWebNG.RBAC.can?(scope, @dev_tools_permission) -> :ok
+      true -> :forbidden
     end
   end
 

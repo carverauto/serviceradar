@@ -1,0 +1,52 @@
+defmodule ServiceRadarWebNGWeb.Auth.DevToolsOnMountTest do
+  use ExUnit.Case, async: false
+
+  alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.UserAuth
+
+  @moduletag :db_free
+
+  setup do
+    previous = Application.get_env(:serviceradar_web_ng, :dev_routes)
+    Application.put_env(:serviceradar_web_ng, :dev_routes, true)
+    on_exit(fn -> Application.put_env(:serviceradar_web_ng, :dev_routes, previous) end)
+  end
+
+  test "continues for a user who can manage RBAC" do
+    assert {:cont, _socket} = mount_with(scope(["settings.rbac.manage"]))
+  end
+
+  test "sends an anonymous visitor to log-in" do
+    assert {:halt, socket} = mount_with(Scope.for_user(nil))
+    assert {:redirect, %{to: "/users/log-in"}} = socket.redirected
+  end
+
+  test "refuses an admin role whose effective permissions lack RBAC management" do
+    assert {:halt, socket} = mount_with(scope(["settings.jobs.manage"]))
+    assert {:redirect, %{to: "/dashboard"}} = socket.redirected
+  end
+
+  test "refuses an administrator while the flag is off" do
+    Application.put_env(:serviceradar_web_ng, :dev_routes, false)
+
+    assert {:halt, socket} = mount_with(scope(["settings.rbac.manage"]))
+    assert {:redirect, %{to: "/dashboard"}} = socket.redirected
+  end
+
+  defp mount_with(scope) do
+    socket = %Socket{
+      endpoint: ServiceRadarWebNGWeb.Endpoint,
+      assigns: %{__changed__: %{}, flash: %{}, current_scope: scope}
+    }
+
+    UserAuth.on_mount(:require_dev_tools_access, %{}, %{}, socket)
+  end
+
+  defp scope(permissions) do
+    Scope.for_user(
+      %{id: Ecto.UUID.generate(), email: "dev-tools@example.com", role: :admin},
+      permissions: MapSet.new(permissions)
+    )
+  end
+end

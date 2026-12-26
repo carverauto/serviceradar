@@ -320,6 +320,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/oauth_token_limits_db_test.exs",
     "test/phoenix/plugs/gateway_auth_policy_test.exs",
     "test/phoenix/settings/pending_approvals_test.exs",
+    "test/phoenix/router/dev_routes_access_db_test.exs",
     "test/phoenix/user_auth_test.exs",
     "test/property/api_device_controller_property_test.exs",
     "test/serviceradar/edge/onboarding_package_test.exs",
