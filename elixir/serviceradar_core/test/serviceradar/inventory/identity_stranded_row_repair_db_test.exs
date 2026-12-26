@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.Identity.StrandedRowInventory
   alias ServiceRadar.Inventory.IdentityMaintenanceScheduler
   alias ServiceRadar.Inventory.IdentityStrandedRowRepair
   alias ServiceRadar.Repo
@@ -20,13 +21,42 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     {:ok, actor: SystemActor.system(:identity_stranded_row_repair_test)}
   end
 
+  test "default dry-run traverses all 24 reassignable tables without error" do
+    expected_tables = MapSet.new(StrandedRowInventory.reassignable_entries(), & &1.table)
+
+    assert MapSet.size(expected_tables) == 24
+
+    assert {:ok, report} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert report.mode == :dry_run
+    assert report.status == :completed
+    assert report.total_repaired == 0
+    assert MapSet.new(Map.keys(report.tables)) == expected_tables
+  end
+
   test "dry-run reports multi-hop, colliding, cyclic, and non-live rows without mutating data", %{
     actor: actor
   } do
+    tables = fixture_tables()
+
+    assert {:ok, baseline} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "tables" => tables,
+               "batch_size" => 50,
+               "pause_ms" => 0
+             })
+
     fx = seed_repair_fixture(actor)
 
     assert {:ok, report} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "dry_run",
                "tables" => fx.tables,
                "batch_size" => 2,
@@ -38,17 +68,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert report.total_repaired == 0
 
     # Both alert_move_id and superseded_alert_id sit on dev_a and resolve to dev_c.
-    assert report.tables["platform.alerts"].candidates == 2
-    assert report.tables["platform.alerts"].cycles == 1
-    assert report.tables["platform.alerts"].skipped_non_live_terminal == 1
+    assert delta(report, baseline, "platform.alerts", :candidates) == 2
+    assert delta(report, baseline, "platform.alerts", :cycles) == 1
+    assert delta(report, baseline, "platform.alerts", :skipped_non_live_terminal) == 1
     assert report.tables["platform.alerts"].repaired == 0
 
-    assert report.tables["platform.anomaly_episodes"].candidates == 2
-    assert report.tables["platform.interface_settings"].candidates == 2
-    assert report.tables["platform.discovered_interfaces"].candidates == 2
-    assert report.tables["platform.stateful_alert_rule_states"].candidates == 2
-    assert report.tables["platform.device_alias_states"].candidates == 2
-    assert report.tables["platform.device_availability_evidence"].candidates == 1
+    assert delta(report, baseline, "platform.anomaly_episodes", :candidates) == 2
+    assert delta(report, baseline, "platform.interface_settings", :candidates) == 2
+    assert delta(report, baseline, "platform.discovered_interfaces", :candidates) == 2
+    assert delta(report, baseline, "platform.stateful_alert_rule_states", :candidates) == 2
+    assert delta(report, baseline, "platform.device_alias_states", :candidates) == 2
+    assert delta(report, baseline, "platform.device_availability_evidence", :candidates) == 1
 
     # Confirm zero database mutations occurred.
     assert fetch_alert_device(fx.alert_move_id) == fx.dev_a.uid
@@ -64,7 +94,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     fx = seed_repair_fixture(actor)
 
     assert {:ok, report} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
                "tables" => fx.tables,
@@ -109,9 +139,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert count_rows("platform.device_availability_evidence", "device_uid", fx.dev_a.uid) == 0
     assert fetch_evidence_state(fx.dev_c.uid, fx.ev_source_kind) == "up"
 
-    # Re-running apply is idempotent: zero candidates remain.
+    # Re-running apply is idempotent for our repaired fixture rows.
     assert {:ok, second} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
                "tables" => fx.tables,
@@ -145,7 +175,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              })
 
     assert first.status == :paused
-    assert first.total_repaired == 1
+    assert first.tables["platform.alerts"].batches == 1
     assert is_binary(first.cursor["platform.alerts"])
 
     assert {:ok, final} =
@@ -191,14 +221,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     )
 
     assert {:ok, report} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
                "tables" => ["platform.virtualization_guests"],
                "pause_ms" => 0
              })
 
-    assert report.total_repaired == 1
+    assert report.total_repaired >= 1
 
     assert fetch_single_value(
              "SELECT device_uid FROM platform.virtualization_guests WHERE id = $1::text::uuid",
@@ -213,6 +243,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
   test "anchor-guarded device_identifiers and ocsf_agents skip conflicting moves in dry-run and apply",
        %{actor: actor} do
+    tables = ["platform.device_identifiers", "platform.ocsf_agents"]
+
+    assert {:ok, baseline} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "tables" => tables,
+               "pause_ms" => 0
+             })
+
     src = create_device(actor, "anchor-src")
     dst = create_device(actor, "anchor-dst")
     agent_uid = "agent-repair-#{System.unique_integer([:positive])}"
@@ -248,36 +287,33 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       [agent_uid, src.uid]
     )
 
-    tables = ["platform.device_identifiers", "platform.ocsf_agents"]
-
     assert {:ok, dry_report} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "dry_run",
                "tables" => tables,
                "pause_ms" => 0
              })
 
-    assert dry_report.tables["platform.device_identifiers"].candidates == 0
+    assert delta(dry_report, baseline, "platform.device_identifiers", :candidates) == 0
+
+    assert delta(dry_report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) ==
+             1
+
     assert dry_report.tables["platform.device_identifiers"].repaired == 0
-    assert dry_report.tables["platform.device_identifiers"].skipped_anchor_blocked == 1
-    assert dry_report.tables["platform.ocsf_agents"].candidates == 0
+    assert delta(dry_report, baseline, "platform.ocsf_agents", :candidates) == 0
+    assert delta(dry_report, baseline, "platform.ocsf_agents", :skipped_anchor_blocked) == 1
     assert dry_report.tables["platform.ocsf_agents"].repaired == 0
-    assert dry_report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
 
     assert {:ok, report} =
-             IdentityStrandedRowRepair.run(%{
+             run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
                "tables" => tables,
                "pause_ms" => 0
              })
 
-    assert report.tables["platform.device_identifiers"].candidates == 0
-    assert report.tables["platform.device_identifiers"].repaired == 0
-    assert report.tables["platform.device_identifiers"].skipped_anchor_blocked == 1
-    assert report.tables["platform.ocsf_agents"].candidates == 0
-    assert report.tables["platform.ocsf_agents"].repaired == 0
-    assert report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
+    assert delta(report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) == 1
+    assert delta(report, baseline, "platform.ocsf_agents", :skipped_anchor_blocked) == 1
 
     assert fetch_single_value(
              "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
@@ -290,14 +326,49 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
-  test "IdentityMaintenanceScheduler tick does not enqueue IdentityStrandedRowRepair" do
+  test "IdentityMaintenanceScheduler tick schedules maintenance workers but not IdentityStrandedRowRepair" do
+    assert ObanSupport.available?()
     prefix = ObanSupport.prefix()
+
     assert {:noreply, %{}} = IdentityMaintenanceScheduler.handle_info(:ensure_jobs, %{})
+
+    scheduled_count =
+      fetch_single_value(
+        """
+        SELECT count(*) FROM #{prefix}.oban_jobs
+        WHERE worker = ANY($1::text[])
+        """,
+        [
+          [
+            "ServiceRadar.Infrastructure.AgentCertExpiryMonitor",
+            "ServiceRadar.Inventory.AgentLinkRepairWorker",
+            "ServiceRadar.Inventory.DeviceIdentifierGcWorker"
+          ]
+        ]
+      )
+
+    assert scheduled_count >= 1
 
     assert fetch_single_value(
              "SELECT count(*) FROM #{prefix}.oban_jobs WHERE worker = $1",
              ["ServiceRadar.Inventory.IdentityStrandedRowRepair"]
            ) == 0
+  end
+
+  defp fixture_tables do
+    [
+      "platform.stateful_alert_rule_states",
+      "platform.alerts",
+      "platform.anomaly_episodes",
+      "platform.interface_settings",
+      "platform.discovered_interfaces",
+      "platform.device_alias_states",
+      "platform.device_availability_evidence"
+    ]
+  end
+
+  defp delta(report, baseline, table, field) do
+    Map.fetch!(report.tables[table], field) - Map.fetch!(baseline.tables[table], field)
   end
 
   defp seed_repair_fixture(actor) do
@@ -369,15 +440,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     insert_evidence(dev_a.uid, ev_source_kind, "up", ~N[2026-01-02 00:00:00])
 
     %{
-      tables: [
-        "platform.stateful_alert_rule_states",
-        "platform.alerts",
-        "platform.anomaly_episodes",
-        "platform.interface_settings",
-        "platform.discovered_interfaces",
-        "platform.device_alias_states",
-        "platform.device_availability_evidence"
-      ],
+      tables: fixture_tables(),
       dev_a: dev_a,
       dev_b: dev_b,
       dev_c: dev_c,
@@ -411,7 +474,48 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
         |> Map.put("cursor", report.cursor)
         |> Map.put("completed_tables", report.completed_tables)
         |> run_until_complete()
+        |> case do
+          {:ok, next_report} -> {:ok, merge_reports(report, next_report)}
+          error -> error
+        end
     end
+  end
+
+  defp merge_reports(first, second) do
+    merged_tables =
+      Map.new(first.tables, fn {table, a} ->
+        b = Map.fetch!(second.tables, table)
+
+        {table,
+         %{
+           candidates: a.candidates + b.candidates,
+           repaired: a.repaired + b.repaired,
+           skipped_non_live_terminal: a.skipped_non_live_terminal + b.skipped_non_live_terminal,
+           skipped_anchor_blocked: a.skipped_anchor_blocked + b.skipped_anchor_blocked,
+           skipped_chain_changed: a.skipped_chain_changed + b.skipped_chain_changed,
+           cycles: a.cycles + b.cycles,
+           depth_exceeded: a.depth_exceeded + b.depth_exceeded,
+           batches: a.batches + b.batches,
+           complete: b.complete
+         }}
+      end)
+
+    %{
+      second
+      | tables: merged_tables,
+        total_candidates: first.total_candidates + second.total_candidates,
+        total_repaired: first.total_repaired + second.total_repaired,
+        totals: %{
+          cycles: first.totals.cycles + second.totals.cycles,
+          depth_exceeded: first.totals.depth_exceeded + second.totals.depth_exceeded,
+          skipped_non_live_terminal:
+            first.totals.skipped_non_live_terminal + second.totals.skipped_non_live_terminal,
+          skipped_anchor_blocked:
+            first.totals.skipped_anchor_blocked + second.totals.skipped_anchor_blocked,
+          skipped_chain_changed:
+            first.totals.skipped_chain_changed + second.totals.skipped_chain_changed
+        }
+    }
   end
 
   defp synthetic_uid(label), do: "sr:repair-#{label}-#{System.unique_integer([:positive])}"

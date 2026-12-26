@@ -20,6 +20,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
 
       assert Enum.map(config.tables, & &1.table) ==
                Enum.map(StrandedRowInventory.reassignable_entries(), & &1.table)
+
+      assert length(config.tables) == 24
+      assert "platform.declarative_check_instances" in Enum.map(config.tables, & &1.table)
+      assert "platform.declarative_check_edge_observations" in Enum.map(config.tables, & &1.table)
     end
 
     test "refuses apply unless confirm_apply is strict boolean true" do

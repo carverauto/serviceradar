@@ -676,6 +676,15 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
     end
   end
 
+  @active_alias_states [:detected, :confirmed, :updated, :stale]
+
+  @doc """
+  Returns the alias states considered active when folding or repairing
+  `platform.device_alias_states` rows during device merges.
+  """
+  @spec active_alias_states() :: [atom()]
+  def active_alias_states, do: @active_alias_states
+
   @doc """
   Repoint or fold a bounded set of active `platform.device_alias_states` row
   IDs from `from_id` onto `to_id`, matching `reassign_alias_states/3`.
@@ -712,7 +721,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
     |> Ash.Query.for_read(:read, %{}, actor: actor)
     |> Ash.Query.filter(
       device_id == ^from_id and id in ^ids and
-        state in [:detected, :confirmed, :updated, :stale]
+        state in ^@active_alias_states
     )
     |> Ash.read(actor: actor)
   end
@@ -728,7 +737,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   defp fold_alias_row(row, survivor, actor) do
     with :ok <- carry_confirmation(row, survivor, actor) do
-      if row.state in [:detected, :confirmed, :updated, :stale] do
+      if row.state in @active_alias_states do
         row |> DeviceAliasState.replace_alias(survivor.id, actor: actor) |> to_ok()
       else
         :ok

@@ -49,6 +49,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
+  alias ServiceRadar.Inventory.Availability
   alias ServiceRadar.Inventory.Identity.AgentAnchor
   alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Identity.MergeChainResolver
@@ -69,7 +70,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   # always flush its continuation cursor before the watchdog stops the job.
   @max_run_duration_ms to_timeout(minute: 45)
 
-  @active_alias_states "('detected', 'confirmed', 'updated', 'stale')"
   @uuid_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @pg_bigint_min -9_223_372_036_854_775_808
   @pg_bigint_max 9_223_372_036_854_775_807
@@ -119,8 +119,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       key_type: :uuid
     },
     "platform.device_alias_states" => %{
-      key_type: :uuid,
-      extra_where: "AND t.state IN #{@active_alias_states}"
+      key_type: :uuid
     },
     "platform.discovered_interfaces" => %{
       key_type: :composite_text,
@@ -591,7 +590,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {cursor_sql, cursor_params, limit_idx} =
       cursor_clause(entry.keyset_column, spec.key_type, cursor_value, 1)
 
-    extra_where = Map.get(spec, :extra_where, "")
+    {extra_where, extra_params, limit_idx} =
+      if entry.table == "platform.device_alias_states" do
+        states = Enum.map(Reassignments.active_alias_states(), &Atom.to_string/1)
+        {"AND t.state = ANY($#{limit_idx}::text[])", [states], limit_idx + 1}
+      else
+        {"", [], limit_idx}
+      end
+
     dcol = device_col(entry)
 
     extra_select =
@@ -617,7 +623,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     LIMIT $#{limit_idx}
     """
 
-    {sql, cursor_params ++ [batch_size]}
+    {sql, cursor_params ++ extra_params ++ [batch_size]}
   end
 
   defp keyset_select_and_order(col, :uuid) when is_binary(col),
@@ -658,6 +664,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp device_col(%StrandedRowInventory{device_columns: [col]}), do: col
+
+  defp device_col(%StrandedRowInventory{
+         table: table,
+         device_columns: ["device_uid", "target_key"]
+       })
+       when table in [
+              "platform.declarative_check_instances",
+              "platform.declarative_check_edge_observations"
+            ] do
+    "device_uid"
+  end
 
   defp decode_candidate_row(
          [key, uid, identifier_type, identifier_value],
@@ -1097,50 +1114,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          _actor
        ) do
-    source_kinds = Enum.map(keys, fn [_dev, kind, _inst, _rep] -> kind end)
-    source_instances = Enum.map(keys, fn [_dev, _kind, inst, _rep] -> inst end)
-    reporter_agent_ids = Enum.map(keys, fn [_dev, _kind, _inst, rep] -> rep end)
+    evidence_keys = Enum.map(keys, fn [_dev, kind, inst, rep] -> {kind, inst, rep} end)
 
-    sql = """
-    WITH target_keys(source_kind, source_instance, reporter_agent_id) AS (
-      SELECT *
-      FROM UNNEST($3::text[], $4::text[], $5::text[])
-    ),
-    moved AS (
-      DELETE FROM platform.device_availability_evidence AS e
-      USING target_keys AS tk
-      WHERE e.device_uid = $1
-        AND e.source_kind = tk.source_kind
-        AND e.source_instance = tk.source_instance
-        AND e.reporter_agent_id = tk.reporter_agent_id
-      RETURNING e.*
-    ),
-    inserted AS (
-      INSERT INTO platform.device_availability_evidence AS e
-        (device_uid, source_kind, source_instance, reporter_agent_id, authority_class, state,
-         observed_at, expires_at, state_since, confirmations, reporter_eligible, detail, updated_at)
-      SELECT $2, source_kind, source_instance, reporter_agent_id, authority_class, state,
-             observed_at, expires_at, state_since, confirmations, reporter_eligible, detail,
-             (now() AT TIME ZONE 'utc')
-      FROM moved
-      ON CONFLICT (device_uid, source_kind, source_instance, reporter_agent_id) DO UPDATE
-        SET authority_class = EXCLUDED.authority_class,
-            state = EXCLUDED.state,
-            observed_at = EXCLUDED.observed_at,
-            expires_at = EXCLUDED.expires_at,
-            state_since = EXCLUDED.state_since,
-            confirmations = EXCLUDED.confirmations,
-            reporter_eligible = EXCLUDED.reporter_eligible,
-            detail = EXCLUDED.detail,
-            updated_at = EXCLUDED.updated_at
-        WHERE EXCLUDED.observed_at > e.observed_at
-      RETURNING 1
-    )
-    SELECT count(*)::bigint FROM moved
-    """
-
-    case Repo.query(sql, [from_uid, to_uid, source_kinds, source_instances, reporter_agent_ids]) do
-      {:ok, %{rows: [[consumed_count]]}} ->
+    case Availability.move_evidence_for_keys(from_uid, to_uid, evidence_keys) do
+      {:ok, consumed_count} ->
         {:ok,
          %{
            repaired: consumed_count,
@@ -1384,13 +1361,31 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp validate_mode("apply", false), do: {:error, :apply_confirmation_required}
   defp validate_mode(other, _confirm_apply), do: {:error, {:invalid_mode, other}}
 
-  defp validate_tables(nil), do: {:ok, StrandedRowInventory.reassignable_entries()}
+  defp validate_tables(nil) do
+    entries = StrandedRowInventory.reassignable_entries()
+    with :ok <- validate_entry_specs(entries), do: {:ok, entries}
+  end
 
   defp validate_tables(tables) when is_list(tables) do
-    StrandedRowInventory.validate_table_selection(tables)
+    with {:ok, entries} <- StrandedRowInventory.validate_table_selection(tables),
+         :ok <- validate_entry_specs(entries) do
+      {:ok, entries}
+    end
   end
 
   defp validate_tables(other), do: {:error, {:invalid_tables, other}}
+
+  defp validate_entry_specs(entries) do
+    Enum.each(entries, fn entry ->
+      _spec = Map.fetch!(@table_specs, entry.table)
+
+      if entry.table != "platform.stateful_alert_rule_states" do
+        _col = device_col(entry)
+      end
+    end)
+
+    :ok
+  end
 
   defp validate_bounded_int(nil, default, _min, _max, _err), do: {:ok, default}
 
