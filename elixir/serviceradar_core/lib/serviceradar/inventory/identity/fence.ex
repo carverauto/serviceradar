@@ -55,11 +55,6 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   @telemetry_prefix [:serviceradar, :identity_fence]
 
-  # Page size for the streamed batch pin read. Bounded on purpose: the stream
-  # opts out of Ash's max_page_size clamp, so this is the only thing keeping a
-  # large ingestion batch from being requested as one page.
-  @pin_read_batch_size 250
-
   @typedoc "A device id paired with the identity revision observed when it was resolved."
   @type pinned :: {String.t(), integer()}
 
@@ -379,9 +374,23 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
         else: query
 
     query
-    |> Ash.stream!(actor: actor, batch_size: @pin_read_batch_size)
+    |> stream_devices(ids, actor)
     |> Map.new(&{&1.uid, &1})
   end
+
+  # Reads the devices of `ids` in one query. Every page's query carries the whole
+  # id list, so with a fixed page size the cost grows with the square of the
+  # batch, and a source snapshot pins tens of thousands of devices. One page
+  # cannot hold more rows than the caller holds ids, because `uid` is unique.
+  #
+  # It streams because a stream reads on when Ash returns a shorter page than
+  # asked for. A single `Ash.read!/2` clamps the page to the action's
+  # `max_page_size` without saying so, and every uid past the clamp would read as
+  # absent.
+  defp stream_devices(_query, [], _actor), do: []
+
+  defp stream_devices(query, ids, actor),
+    do: Ash.stream!(query, actor: actor, batch_size: length(ids))
 
   defp emit_batch(event, pipeline, device_id, pin, current) do
     current_revision =
@@ -435,28 +444,17 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   def observe_pins(device_ids) when is_list(device_ids) do
     ids = Enum.filter(device_ids, &(is_binary(&1) and &1 != ""))
 
-    # Two details here are load-bearing, both of which fail silently if dropped.
-    #
     # `for_read/3` supplies the :read action's `include_deleted` argument. The
     # action filters on `is_nil(deleted_at) or ^arg(:include_deleted)`, so
     # without it the argument is nil, the OR evaluates to NULL, and the query
     # matches nothing.
-    #
-    # This streams, and sizing a page to the batch does NOT work as a substitute.
-    # Ash clamps any requested page down to the action's `max_page_size` with a
-    # silent `Enum.min/1`, so `page: [limit: length(ids)]` was capped no matter how
-    # large the batch was -- and Ash computes `more?` against the *requested* limit
-    # rather than the clamped one, so the short page reported itself complete.
-    # Every uid past the cap was absent from this map and therefore read as
-    # unpinned: precisely the "clean batch" this function must never fabricate.
-    # Callers pass whole ingestion batches, so the cap was reached routinely.
     actor = actor()
 
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
     |> Ash.Query.filter(uid in ^ids)
     |> Ash.Query.select([:uid, :identity_revision])
-    |> Ash.stream!(actor: actor, batch_size: @pin_read_batch_size)
+    |> stream_devices(ids, actor)
     |> Map.new(&{&1.uid, &1.identity_revision})
   rescue
     # Observe-only must never break the caller. A failed read still must not be
