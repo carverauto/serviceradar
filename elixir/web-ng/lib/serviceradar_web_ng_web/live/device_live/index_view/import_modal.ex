@@ -33,8 +33,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       </:title>
       <p class="text-sm text-sr-muted">
         Upload a CSV file to bulk import cameras or network devices (supports 8,000+ rows in
-        bounded background chunks). Rows matching an existing inventory device in the same
-        partition merge tags and metadata, and matching SRQL credential rules reconcile
+        bounded background chunks). Rows matching an existing inventory device by UID,
+        IP, or IP identifier in the same partition merge tags and metadata; hostname
+        matches never merge or restore devices. Matching SRQL credential rules reconcile
         automatically after import.
       </p>
 
@@ -104,7 +105,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
                   <.ui_badge size="xs" variant="warning">Either</.ui_badge>
                 </td>
                 <td>
-                  Device hostname (resolved via DNS when ip is empty; bounded per chunk)
+                  Device hostname (resolved via DNS when ip is empty; bounded per chunk; never used to match or merge existing devices)
                 </td>
               </tr>
               <tr>
@@ -441,6 +442,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           </ul>
         </div>
 
+        <div :if={@import_result[:warnings] not in [nil, []]} id="import-warnings">
+          <h5 class="text-xs font-medium text-sr-muted mb-1">Warnings</h5>
+          <ul class="list-disc pl-5 text-sm space-y-0.5">
+            <li :for={warning <- @import_result.warnings}>{warning}</li>
+          </ul>
+        </div>
+
         <div :if={@import_result[:group_errors] not in [nil, []]} id="import-group-errors">
           <h5 class="text-xs font-medium text-sr-muted mb-1">
             {if @import_result[:dry_run],
@@ -612,6 +620,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
     do: "Completed with errors"
 
   defp import_outcome_label(%{group_errors: [_ | _]}), do: "Completed with errors"
+  defp import_outcome_label(%{warnings: [_ | _]}), do: "Completed with warnings"
   defp import_outcome_label(_result), do: "Success"
 
   defp outcome_variant(label) when label in ["Success", "Dry run passed"], do: "success"

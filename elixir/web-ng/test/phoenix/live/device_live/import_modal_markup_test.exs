@@ -106,7 +106,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
       assert outcome_badge(finished_result(%{group_errors: group_error})) ==
                {"Completed with errors", "sr-ui-badge-warning"}
 
+      assert outcome_badge(finished_result(%{warnings: ["Row 2: 2 other live devices share hostname 'dup.example.com'"]})) ==
+               {"Completed with warnings", "sr-ui-badge-warning"}
+
       assert outcome_badge(finished_result()) == {"Success", "sr-ui-badge-success"}
+    end
+
+    test "renders hostname collision warnings in the result summary" do
+      warning =
+        "Row 2: 2 other live devices in partition 'default' already share hostname 'dup.example.com'; no de-duplication task was opened"
+
+      html =
+        render_component(
+          &ImportModal.import_csv_modal/1,
+          base_assigns(import_result: finished_result(%{warnings: [warning]}))
+        )
+
+      doc = LazyHTML.from_fragment(html)
+      warning_text = doc |> LazyHTML.query("#import-warnings") |> LazyHTML.text()
+      badge_text = doc |> LazyHTML.query("#import-outcome-badge") |> LazyHTML.text() |> String.trim()
+      assert warning_text =~ warning
+      assert badge_text == "Completed with warnings"
     end
 
     test "result tiles render the created, updated, failed, and skipped counts" do

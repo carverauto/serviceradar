@@ -198,6 +198,29 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
       assert [first, "... and 2 more error(s)"] = summary.group_errors
       assert first =~ "not authorized to assign device groups"
     end
+
+    test "surfaces hostname collision notices as warnings without failing the row" do
+      row = synthetic_camera(1, %{hostname: "shared.example.com", partition: "lab"})
+
+      upsert_fn = fn _scope, _device ->
+        {:ok, :created, %{uid: "sr:cam-1"},
+         {:hostname_collision, %{hostname: "shared.example.com", partition: "lab", count: 3}}}
+      end
+
+      assert {:ok, summary} =
+               BulkDeviceImporter.import_chunks(:scope, [row],
+                 upsert_fn: upsert_fn,
+                 reconcile: false
+               )
+
+      assert summary.created == 1
+      assert summary.failed == 0
+      assert summary.errors == []
+      assert [warning] = summary.warnings
+      assert warning =~ "Row 2"
+      assert warning =~ "3 other live devices"
+      assert warning =~ "shared.example.com"
+    end
   end
 
   describe "BulkDeviceImportWorker" do
