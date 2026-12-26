@@ -98,6 +98,26 @@ fn an_oid_with_more_than_128_numbers_is_reported() {
     assert!(reason.contains("more than 128 numbers"), "{reason}");
 }
 
+/// The enterprise has 127 numbers, so the OID of its trap would have 129.
+#[test]
+fn a_trap_oid_with_more_than_128_numbers_is_reported() {
+    let numbers = vec!["1"; 121].join(" ");
+    let text = format!(
+        "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS enterprises FROM RFC1155-SMI TRAP-TYPE FROM RFC-1215;\n\
+         acme OBJECT IDENTIFIER ::= {{ enterprises {numbers} }}\n\
+         acmeRestart TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= 12\nEND\n"
+    );
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[1; 121])), "ACME-TRAP-MIB::acme");
+    let [(_, line, name, reason)] = compiled.findings("unresolved_object")[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!((line, name), (line_of(&text, "acmeRestart"), "acmeRestart"));
+    assert!(reason.contains("more than 128 numbers"), "{reason}");
+}
+
 /// Compiles two scalars, of which `damage` changes the first. Both have to be there.
 /// Returns the line of the first parse error and what is left of the first scalar.
 fn both_scalars_with(damage: impl Fn(&str) -> String) -> (u64, Kind) {
@@ -223,6 +243,50 @@ fn text_that_belongs_to_no_module_does_not_lose_the_modules_after_it() {
             .collect();
         assert_eq!(lines, [first.lines().count() as u64 + 1], "{between}");
     }
+}
+
+/// The missing END is reported in the first module. Also after a definition that cannot
+/// be read, and before a header with a module OID.
+#[test]
+fn a_missing_end_ends_the_module_at_the_next_header() {
+    let first = scalar_module("ACME-A-MIB", "alpha", 99999);
+    let first = first.strip_suffix("END\n").unwrap().to_string();
+    let broken = format!("{first}broken OBJECT-TYPE ::= ::=\n");
+    let plain = scalar_module("ACME-B-MIB", "beta", 99998);
+    let with_oid = plain.replacen("DEFINITIONS", "{ enterprises 99998 } DEFINITIONS", 1);
+    for head in [&first, &broken] {
+        for last in [&plain, &with_oid] {
+            let text = format!("{head}{last}");
+            let compiled = Collection::single(&text).compile();
+
+            let names = [99999, 99998].map(|number| compiled.name(&enterprise(&[number, 1])));
+            assert_eq!(names, ["ACME-A-MIB::alpha", "ACME-B-MIB::beta"], "{text}");
+            let header = line_of(&text, "ACME-B-MIB");
+            let errors = compiled.findings("parse_error");
+            assert!(
+                errors
+                    .iter()
+                    .any(|(_, line, _, reason)| *line < header && *reason == "expected END"),
+                "{errors:?}"
+            );
+        }
+    }
+}
+
+/// The first definition of `x` names itself, which would be a circle. Only the last one
+/// counts, so `x` and the definition below it resolve.
+#[test]
+fn a_repeated_name_resolves_by_its_last_definition() {
+    let body = "x OBJECT IDENTIFIER ::= { x 1 }\n\
+        x OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        y OBJECT IDENTIFIER ::= { x 2 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::x");
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::y");
+    let repeated = compiled.findings("duplicate_name");
+    assert_eq!(repeated.len(), 1, "{repeated:?}");
 }
 
 #[test]

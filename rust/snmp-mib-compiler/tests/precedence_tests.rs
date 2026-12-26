@@ -187,6 +187,39 @@ fn a_label_that_loses_is_reported_at_its_line() {
     );
 }
 
+/// `pumps(99998)` below a missing parent creates no node, so the label of 99999 is the
+/// one in the second definition.
+#[test]
+fn a_label_with_another_number_does_not_give_the_line() {
+    let vendor = module_text(
+        "ACME-MIB",
+        "acme OBJECT IDENTIFIER ::= { enterprises 99999 }",
+    );
+    let upload = module_text(
+        "UPLOAD-MIB",
+        &format!(
+            "{}{}",
+            scalar("lost", "missingParent pumps(99998) 1"),
+            scalar("mine", "enterprises pumps(99999) 7")
+        ),
+    );
+    let compiled = Collection::new()
+        .pack("upload", "operator", &[("a.mib", &upload)])
+        .pack("acme", "vendor", &[("a.mib", &vendor)])
+        .compile();
+
+    let conflicts = compiled.findings("name_conflict");
+    let lost: Vec<(u64, &str)> = conflicts
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(
+        lost,
+        [(line_of(&upload, "pumps(99999)"), "pumps")],
+        "{conflicts:?}"
+    );
+}
+
 /// The definition is then in the catalog of the shipped pack, which readers ask second.
 #[test]
 fn a_label_inside_an_oid_is_left_out_next_to_an_import_only_pack() {
