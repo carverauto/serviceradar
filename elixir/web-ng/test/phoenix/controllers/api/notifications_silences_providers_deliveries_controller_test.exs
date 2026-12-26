@@ -117,6 +117,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
         |> ApiHelpers.key_conn(operator_key)
         |> post(~p"/api/admin/notifications/silences", %{
           "name" => "Operator Window",
+          "comment" => "Operator maintenance window",
           "starts_at" => DateTime.to_iso8601(now),
           "ends_at" => DateTime.to_iso8601(ends_at)
         })
