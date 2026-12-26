@@ -2718,18 +2718,30 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       for {ip, partition, source} <- entries, seedable_candidate_address?(ip),
         do: {ip, normalize_partition(partition), source}
 
-    held =
+    chunks =
       entries
-      |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
-      |> Enum.flat_map(fn {partition, ips} ->
-        for chunk <- Enum.chunk_every(Enum.uniq(ips), @batch_lookup_chunk_size),
-            {ip, _uid} <- lookup_address_uids(chunk, partition),
-            do: {partition, ip}
-      end)
-      |> MapSet.new()
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+      |> Enum.chunk_every(@batch_lookup_chunk_size)
+
+    held =
+      for ips <- chunks,
+          ip <-
+            Repo.all(from(d in Device, where: is_nil(d.deleted_at) and d.ip in ^ips, select: d.ip)),
+          into: MapSet.new(),
+          do: ip
+
+    registered =
+      for ips <- chunks,
+          {_, ip, uid, partition} <- Repo.all(topology_identifiers([], ips)),
+          canonical_topology_uid?(normalize_string(uid)),
+          into: MapSet.new(),
+          do: {normalize_partition(partition), ip}
 
     entries =
-      Enum.reject(entries, fn {ip, partition, _} -> MapSet.member?(held, {partition, ip}) end)
+      Enum.reject(entries, fn {ip, partition, _} ->
+        MapSet.member?(held, ip) or MapSet.member?(registered, {partition, ip})
+      end)
 
     unheld_ips = entries |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
     alias_rows = alias_reader.(unheld_ips, actor)
