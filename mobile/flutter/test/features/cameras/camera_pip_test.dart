@@ -130,7 +130,7 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
   bool playing = false;
   bool disposed = false;
   Duration currentPosition = const Duration(seconds: 15);
-  final Duration totalDuration = const Duration(minutes: 5);
+  Duration totalDuration = const Duration(minutes: 5);
   final List<Duration> seeks = [];
   int pauseCount = 0;
   int playCount = 0;
@@ -660,20 +660,17 @@ void main() {
         peerFactory.created.first.onFirstFrame?.call();
         await tester.pump();
 
+        // Android offers no explicit PiP button; live playback arms
+        // automatic entry on user leave instead.
         expect(
           find.byKey(const ValueKey<String>('camera_pip_button')),
-          findsOneWidget,
+          findsNothing,
         );
-
-        // Tap PiP button and confirm native PiP entered.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_pip_button')),
-        );
-        await tester.pump();
-        expect(calls.where((c) => c.method == 'enterPiP'), hasLength(1));
+        final lastUpdate = calls.lastWhere((c) => c.method == 'updatePiPState');
+        expect((lastUpdate.arguments as Map)['autoEnterAllowed'], isTrue);
 
         // A quality sheet left open over the camera is dismissed when the
-        // activity shrinks into the PiP window.
+        // activity auto-enters and shrinks into the PiP window.
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_quality_button')),
         );
@@ -733,10 +730,6 @@ void main() {
         expect(peerFactory.created.first.disposed, isFalse);
 
         // Re-enter PiP, background app, and dismiss PiP without returning to foreground.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_pip_button')),
-        );
-        await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
@@ -798,6 +791,8 @@ void main() {
         final hlsFactory = _PipFakeHlsFactory();
         final calls = <MethodCall>[];
         var playbackRequests = 0;
+        final playbackBodies = <Map<String, Object?>>[];
+        var rejectPlayback = false;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               const MethodChannel(MethodChannelCameraPipBridge.channelName),
@@ -886,6 +881,10 @@ void main() {
             playbackRequests++;
             final body =
                 jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            playbackBodies.add(body);
+            if (rejectPlayback) {
+              return _json(403, {'error': 'forbidden'});
+            }
             return _json(200, {
               'data': {
                 'playlist_path':
@@ -1024,6 +1023,20 @@ void main() {
           'inPipWindow': false,
         });
         expect(nextPlayer.isPlaying, isFalse);
+
+        // While the native overlay drives the recording, the inline controls
+        // cannot start or seek the paused Dart player underneath it.
+        final seeksBeforeControls = nextPlayer.seeks.length;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_play_pause_button')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        expect(nextPlayer.isPlaying, isFalse);
+        expect(nextPlayer.seeks, hasLength(seeksBeforeControls));
+
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
@@ -1052,6 +1065,11 @@ void main() {
         });
         await tester.pump();
         expect(playbackRequests, requestsBeforeFailure + 1);
+        expect(
+          playbackBodies.last['from_us'],
+          (playbackBodies[1]['from_us']! as int) +
+              const Duration(seconds: 30).inMicroseconds,
+        );
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
 
         await _emitNativePipEvent(tester, {
@@ -1063,6 +1081,29 @@ void main() {
         await tester.pump();
         expect(playbackRequests, requestsBeforeFailure + 1);
         expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
+
+        // An expired ticket whose renewal is refused ends PiP instead of
+        // leaving a failed native player open with App Lock deferred.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        rejectPlayback = true;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 5000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(playbackRequests, requestsBeforeFailure + 2);
+        expect(calls.where((c) => c.method == 'exitPiP'), hasLength(2));
+        expect(pipController.isPipActiveOrEntering, isFalse);
       },
     );
 
@@ -1226,10 +1267,6 @@ void main() {
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_pip_button')),
-        );
-        await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
@@ -1238,17 +1275,18 @@ void main() {
         await tester.pump();
         expect(player.isPlaying, isTrue);
 
-        // Dart playback nears the end of the 10-minute window, prefetches the
-        // next one, then finishes; the replacement player initializes slowly.
+        // Dart playback reaches the end of the 10-minute window before the
+        // next window was prefetched: the single end-of-media callback fetches
+        // and then promotes it, and the replacement initializes slowly.
         hlsFactory.holdInitialization = true;
         player
-          ..currentPosition = const Duration(minutes: 9, seconds: 30)
+          ..totalDuration = const Duration(minutes: 10)
+          ..currentPosition = const Duration(minutes: 10)
           ..playing = false;
         player.onStateChanged!();
         await tester.pump();
-        expect(playbackRequests, 2);
-        player.onStateChanged!();
         await tester.pump();
+        expect(playbackRequests, 2);
         expect(hlsFactory.created, hasLength(2));
         final nextPlayer = hlsFactory.created.last;
         expect(nextPlayer.isInitialized, isFalse);
@@ -1451,7 +1489,7 @@ void main() {
 
         peerFactory.created.first.onConnectionState?.call('connected');
         peerFactory.created.first.onFirstFrame?.call();
-        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
 
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_pip_button')),
@@ -1495,6 +1533,7 @@ void main() {
           findsOneWidget,
         );
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
 
     testWidgets(

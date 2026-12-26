@@ -89,7 +89,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var isPiPActive = false
     private var hasNotifiedStartSuccess = false
     private var currentMode: String?
-    private var currentWebRtcTextureId: Int64?
     private var currentHlsPlaylistUrl: String?
 
     nonisolated init(channel: FlutterMethodChannel, messenger: FlutterBinaryMessenger) {
@@ -183,7 +182,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             pip.delegate = self
             pip.requiresLinearPlayback = true
 
-            currentWebRtcTextureId = textureNum.int64Value
             displayLayer = layer
             webrtcSink = sink
             pipController = pip
@@ -241,57 +239,33 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
 
     private func updatePiPState(arguments: [String: Any]?) {
         // iOS PiP is entered only explicitly via `enterPiP`; this keeps an
-        // existing native session on the current WebRTC track or HLS window.
-        guard pipController != nil, let args = arguments else { return }
-        switch currentMode {
-        case "webrtc":
-            guard
-                let textureNum = args["textureId"] as? NSNumber,
-                textureNum.int64Value != currentWebRtcTextureId,
-                let layer = displayLayer,
-                let track = resolveWebRtcTrack(textureId: textureNum)
-            else {
-                return
-            }
-            webrtcSink?.detach()
-            layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
-            let newSink = PipWebRtcSampleSink(
-                track: track,
-                sampleBufferRenderer: layer.sampleBufferRenderer
-            )
-            track.add(newSink)
-            webrtcSink = newSink
-            currentWebRtcTextureId = textureNum.int64Value
-
-        case "hls":
-            guard
-                let rawUrl = args["playlistUrl"] as? String,
-                rawUrl != currentHlsPlaylistUrl,
-                let url = URL(string: rawUrl),
-                url.scheme?.lowercased() == "https",
-                let player = hlsPlayer
-            else {
-                return
-            }
-            let shouldPlay = hlsResumeOnReplace || player.rate > 0
-            hlsResumeOnReplace = false
-            currentHlsPlaylistUrl = rawUrl
-            let item = AVPlayerItem(url: url)
-            player.replaceCurrentItem(with: item)
-            observeHlsItem(item)
-            let positionMs = (args["positionMs"] as? NSNumber)?.int64Value ?? 0
-            if positionMs > 0 {
-                let target = CMTime(value: positionMs, timescale: 1000)
-                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
-            if shouldPlay {
-                player.play()
-            } else {
-                player.pause()
-            }
-
-        default:
-            break
+        // existing native HLS session on the current recording window.
+        guard
+            pipController != nil,
+            currentMode == "hls",
+            let rawUrl = arguments?["playlistUrl"] as? String,
+            rawUrl != currentHlsPlaylistUrl,
+            let url = URL(string: rawUrl),
+            url.scheme?.lowercased() == "https",
+            let player = hlsPlayer
+        else {
+            return
+        }
+        let shouldPlay = hlsResumeOnReplace || player.rate > 0
+        hlsResumeOnReplace = false
+        currentHlsPlaylistUrl = rawUrl
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        observeHlsItem(item)
+        let positionMs = (arguments?["positionMs"] as? NSNumber)?.int64Value ?? 0
+        if positionMs > 0 {
+            let target = CMTime(value: positionMs, timescale: 1000)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        if shouldPlay {
+            player.play()
+        } else {
+            player.pause()
         }
     }
 
@@ -402,7 +376,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         hostView?.removeFromSuperview()
         hostView = nil
         currentMode = nil
-        currentWebRtcTextureId = nil
         currentHlsPlaylistUrl = nil
         isPiPActive = false
         hasNotifiedStartSuccess = false

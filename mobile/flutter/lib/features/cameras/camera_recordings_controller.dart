@@ -228,6 +228,7 @@ class CameraRecordingsController extends ChangeNotifier {
   CameraPlaybackWindow? get prefetchedWindow => _prefetchedWindow;
   CameraPlaybackWindow? _prefetchedAfter;
   int? _prefetchingFromUs;
+  Future<void>? _prefetchInFlight;
   bool _renewing = false;
   int _generation = 0;
   int _clipsGeneration = 0;
@@ -974,9 +975,12 @@ class CameraRecordingsController extends ChangeNotifier {
     final nextFromUs = active.toUs;
     final coverageEndUs = _state.coverage?.toUs;
     if (coverageEndUs != null && nextFromUs >= coverageEndUs) return;
-    if ((identical(_prefetchedAfter, active) &&
-            _prefetchedWindow?.fromUs == nextFromUs) ||
-        _prefetchingFromUs == nextFromUs) {
+    if (identical(_prefetchedAfter, active) &&
+        _prefetchedWindow?.fromUs == nextFromUs) {
+      return;
+    }
+    if (_prefetchingFromUs == nextFromUs) {
+      await _prefetchInFlight;
       return;
     }
 
@@ -985,6 +989,8 @@ class CameraRecordingsController extends ChangeNotifier {
 
     final gen = _playbackGeneration;
     _prefetchingFromUs = nextFromUs;
+    final done = Completer<void>();
+    _prefetchInFlight = done.future;
     try {
       final window = await api.createPlaybackWindow(
         cameraSourceId,
@@ -1005,6 +1011,7 @@ class CameraRecordingsController extends ChangeNotifier {
           _prefetchingFromUs == nextFromUs) {
         _prefetchingFromUs = null;
       }
+      done.complete();
     }
   }
 

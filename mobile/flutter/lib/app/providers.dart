@@ -512,7 +512,12 @@ class AppLockStateNotifier extends Notifier<AppLockSnapshot> {
       isAppInBackground: isAppInBackground,
       at: at,
     );
-    state = AppLockSnapshot.of(controller);
+    final next = AppLockSnapshot.of(controller);
+    if (next.isLocked != state.isLocked ||
+        next.isHydrating != state.isHydrating ||
+        next.timeoutSeconds != state.timeoutSeconds) {
+      state = next;
+    }
   }
 
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {

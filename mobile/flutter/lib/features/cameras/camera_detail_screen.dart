@@ -345,11 +345,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         return;
       case CameraPipEventType.ended:
         if (followsNativeHls) {
-          _recordingsController.activatePrefetchedWindow();
+          unawaited(_advanceAtWindowEnd(event.position ?? _nativeHlsPosition));
         }
         return;
       case CameraPipEventType.failed:
         if (followsNativeHls) {
+          final position = event.position;
+          if (position != null) _nativeHlsPosition = position;
           if (event.isAuthError) {
             unawaited(_renewExpiredTicket());
           } else {
@@ -360,6 +362,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     _notifyDetailChanged();
   }
+
+  bool _canEnterPip(BuildContext context) =>
+      Theme.of(context).platform == TargetPlatform.iOS &&
+      _pipController.isSupported &&
+      _currentPipContext() != null;
 
   bool get _canStartDartHls =>
       !_isNativeExternalPipActive &&
@@ -569,8 +576,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 _recordingsController.activeWindowMarkers,
             onSeek: (pos) => unawaited(_seekTo(pos)),
             initialPtzVisible: _ptzPanelOpen,
-            canEnterPip: () =>
-                _pipController.isSupported && _currentPipContext() != null,
+            canEnterPip: () => _canEnterPip(context),
             onEnterPip: () => unawaited(_enterPip()),
             isInPipWindow: () => _pipController.isInPipWindow,
           ),
@@ -760,15 +766,27 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       return;
     }
     if (player.isInitialized) {
-      if (_hasReachedEnd(player) &&
-          _recordingsController.activatePrefetchedWindow()) {
-        return;
+      if (_hasReachedEnd(player)) {
+        unawaited(_advanceAtWindowEnd(player.position));
+      } else {
+        unawaited(
+          _recordingsController.prefetchNextWindowIfNeeded(player.position),
+        );
       }
-      unawaited(
-        _recordingsController.prefetchNextWindowIfNeeded(player.position),
-      );
     }
     _notifyDetailChanged();
+  }
+
+  Future<void> _advanceAtWindowEnd(Duration position) async {
+    if (_recordingsController.activatePrefetchedWindow()) return;
+    final active = _recordingsController.state.activeWindow;
+    await _recordingsController.prefetchNextWindowIfNeeded(position);
+    if (!mounted ||
+        active == null ||
+        !identical(_recordingsController.state.activeWindow, active)) {
+      return;
+    }
+    _recordingsController.activatePrefetchedWindow();
   }
 
   bool _hasReachedEnd(CameraHlsPlayer player) {
@@ -792,9 +810,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         resumeUs,
         isUtc: true,
       );
-      await _recordingsController.renewExpiredTicket(resumeUtc);
+      final window = await _recordingsController.renewExpiredTicket(resumeUtc);
+      if (window == null &&
+          mounted &&
+          identical(_recordingsController.state.activeWindow, active) &&
+          _pipController.isPipActiveOrEntering) {
+        unawaited(_pipController.exitPiP());
+      }
     } finally {
       _renewingTicket = false;
+      if (mounted) _notifyDetailChanged();
     }
   }
 
@@ -810,10 +835,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _togglePlayPause() async {
     final player = _hlsPlayer;
-    if (player == null) return;
+    if (player == null || _isNativeExternalPipActive) return;
     if (player.isPlaying) {
       await player.pause();
-    } else {
+    } else if (_canStartDartHls) {
       await player.play();
     }
     _notifyDetailChanged();
@@ -821,7 +846,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
-    if (player == null) return;
+    if (player == null || _isNativeExternalPipActive) return;
     await player.seekTo(player.position + delta);
     if (!mounted || _hlsPlayer != player) return;
     if (player.isInitialized) {
@@ -932,8 +957,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final liveDisabled =
         _isLiveDisabledByBootstrap ||
         liveState.phase == CameraLivePhase.liveOff;
-    final canEnterPip =
-        _pipController.isSupported && _currentPipContext() != null;
+    final canEnterPip = _canEnterPip(context);
     final subtitle = [
       if (widget.camera.site?.trim().isNotEmpty == true)
         widget.camera.site!.trim(),

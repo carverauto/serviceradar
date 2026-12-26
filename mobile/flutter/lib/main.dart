@@ -88,9 +88,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     final notifier = ref.read(appLockStateProvider.notifier);
     switch (event.type) {
       case CameraPipEventType.active:
-        _wasPipActiveOrEntering = true;
         _restoringFromPip = false;
-        notifier.setPipActive(true);
       case CameraPipEventType.restored:
         _wasPipActiveOrEntering = false;
         _isInBackground = false;
@@ -99,9 +97,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
             _lastLifecycleState != AppLifecycleState.resumed;
         notifier.setPipActive(false, isAppInBackground: false);
       case CameraPipEventType.stopped:
-        _wasPipActiveOrEntering = false;
         _restoringFromPip = false;
-        notifier.setPipActive(false, isAppInBackground: _isInBackground);
       case CameraPipEventType.progress:
       case CameraPipEventType.ended:
       case CameraPipEventType.failed:

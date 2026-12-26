@@ -269,8 +269,9 @@ class CameraPipController extends ChangeNotifier {
 
   /// Keeps the native PiP controller informed of the active camera playback
   /// source so Android `onUserLeaveHint` / `setAutoEnterEnabled` stay current
-  /// and active iOS PiP sessions can follow WebRTC track swaps or HLS ticket
-  /// renewals. iOS PiP is entered only explicitly via [enterPiP].
+  /// and active iOS HLS PiP sessions follow recording window and ticket
+  /// changes. iOS PiP is entered only explicitly via [enterPiP]; Android only
+  /// enters automatically.
   Future<void> updatePlaybackContext(
     CameraPipPlaybackContext? context, {
     bool autoEnterAllowed = false,

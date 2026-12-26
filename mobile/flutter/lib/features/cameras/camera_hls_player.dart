@@ -84,7 +84,6 @@ class VideoPlayerHlsAdapter implements CameraHlsPlayer {
   @override
   Future<void> play() async {
     if (_disposed) return;
-    await _controller.setVolume(0.0);
     await _controller.play();
   }
 
