@@ -267,13 +267,13 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
   end
 
   defp script_src_sources(conn) do
-    [csp] =
+    policies =
       Plug.Conn.get_resp_header(conn, "content-security-policy") ++
         Plug.Conn.get_resp_header(conn, "content-security-policy-report-only")
 
     ["script-src" | sources] =
-      csp
-      |> String.split(";")
+      policies
+      |> Enum.flat_map(&String.split(&1, ";"))
       |> Enum.map(&String.split(String.trim(&1)))
       |> Enum.find(&match?(["script-src" | _], &1))
 

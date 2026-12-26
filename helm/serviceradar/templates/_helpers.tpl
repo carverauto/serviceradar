@@ -2576,3 +2576,128 @@ dnsConfig:
       - key: {{ printf "%s.conf" . | quote }}
         path: ssl_dist.conf
 {{- end -}}
+
+{{/*
+Name of the GoBGP management API container port. A NetworkPolicy can name it instead
+of giving its number.
+*/}}
+{{- define "serviceradar.gobgpApiPortName" -}}grpc{{- end -}}
+
+{{/*
+Splits a NetworkPolicy port list around the GoBGP management API port. Renders JSON
+{"kept": [...]}: the entries that still admit every port the list admitted except the API
+port, whether it was named by number, by a range or by the API container port's name. An
+empty list and a TCP entry without a port mean every port, so they are written out as
+full ranges first.
+Takes (dict "ports" <list> "apiPort" <int>).
+*/}}
+{{- define "serviceradar.gobgpApiPortSplit" -}}
+{{- $apiPort := int .apiPort -}}
+{{- $apiPortName := include "serviceradar.gobgpApiPortName" . -}}
+{{- $ports := .ports -}}
+{{- if not $ports -}}
+  {{- $ports = list (dict "protocol" "TCP" "port" 1 "endPort" 65535) (dict "protocol" "UDP" "port" 1 "endPort" 65535) (dict "protocol" "SCTP" "port" 1 "endPort" 65535) -}}
+{{- end -}}
+{{- $kept := list -}}
+{{- range $entry := $ports -}}
+  {{- $protocol := default "TCP" $entry.protocol -}}
+  {{- $portText := "" -}}
+  {{- if not (kindIs "invalid" $entry.port) -}}
+    {{- $portText = toString $entry.port -}}
+  {{- end -}}
+  {{- if ne $protocol "TCP" -}}
+    {{- $kept = append $kept $entry -}}
+  {{- else if and $portText (not (regexMatch "^[0-9]+$" $portText)) -}}
+    {{- if ne $portText $apiPortName -}}
+      {{- $kept = append $kept $entry -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $first := 1 -}}
+    {{- $last := 65535 -}}
+    {{- if $portText -}}
+      {{- $first = int $portText -}}
+      {{- $last = $first -}}
+      {{- if not (kindIs "invalid" $entry.endPort) -}}
+        {{- $last = int $entry.endPort -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if and (le $first $apiPort) (ge $last $apiPort) -}}
+      {{- if lt $first $apiPort -}}
+        {{- $below := dict "protocol" "TCP" "port" $first -}}
+        {{- if lt $first (sub $apiPort 1) -}}
+          {{- $_ := set $below "endPort" (sub $apiPort 1) -}}
+        {{- end -}}
+        {{- $kept = append $kept $below -}}
+      {{- end -}}
+      {{- if gt $last $apiPort -}}
+        {{- $above := dict "protocol" "TCP" "port" (add $apiPort 1) -}}
+        {{- if gt $last (add $apiPort 1) -}}
+          {{- $_ := set $above "endPort" $last -}}
+        {{- end -}}
+        {{- $kept = append $kept $above -}}
+      {{- end -}}
+    {{- else -}}
+      {{- $kept = append $kept $entry -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- toJson (dict "kept" $kept) -}}
+{{- end -}}
+
+{{/*
+The chart's shared NetworkPolicy ingress rules: one rule per source (the release
+namespace, each allowed namespace, each allowed CIDR) admitting ports, and the ERTS rule
+admitting ertsPorts from the ERTS pod selector. Renders "[]" when there is no rule.
+Takes (dict "namespace" <release namespace> "allowSameNamespace" <bool> "namespaces" <list>
+"cidrs" <list> "sharedRules" <bool> "hasPorts" <bool> "ports" <list> "ertsRule" <bool>
+"ertsSelector" <selector> "ertsPorts" <list>).
+*/}}
+{{- define "serviceradar.networkPolicySharedIngressRules" -}}
+{{- $ports := .ports -}}
+{{- $hasPorts := .hasPorts -}}
+{{- if or .sharedRules .ertsRule }}
+{{- if .sharedRules }}
+{{- if .allowSameNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- range $namespace := .namespaces }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $namespace | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- range $cidr := .cidrs }}
+    - from:
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- if .ertsRule }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+{{- toYaml .ertsSelector | nindent 12 }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" .ertsPorts | trim | nindent 8 }}
+{{- end }}
+{{- else }}
+    []
+{{- end }}
+{{- end -}}

@@ -86,7 +86,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
        queue: :maintenance},
       {"* * * * *", RecoveryWorker, queue: :alert_recovery},
       {"* * * * *", SweepHostGaugeSweeper, queue: :maintenance},
-      {"37 3 * * *", StatefulEvaluationLedgerPruneWorker, queue: :maintenance},
+      {"37 * * * *", StatefulEvaluationLedgerPruneWorker, queue: :maintenance},
       {env_or_default(fetch, "SERVICERADAR_CREDENTIAL_BROKER_RETENTION_CRON", "43 3 * * *"),
        BrokerRetentionWorker, queue: :maintenance},
       {"23 3 * * *", SecurityEventsRetentionWorker, queue: :maintenance},
