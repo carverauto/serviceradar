@@ -495,10 +495,7 @@ fn resolve_oid_component(
             // Fall back to creating a named child.
             let parent = current.unwrap_or_else(|| ctx.mib.tree().root());
             let child = ctx.mib.tree.get_or_create_child(parent, *number);
-            ctx.module_symbol_to_node
-                .entry(od.ir_mod)
-                .or_default()
-                .insert(name.clone(), child);
+            bind_label(ctx, od, name, child);
             if !is_last {
                 set_intermediate_node(ctx, od, child, name);
             } else if ctx.mib.tree().get(child).name.is_empty() {
@@ -534,18 +531,12 @@ fn resolve_oid_component(
             ..
         } => {
             if let Some(node) = ctx.lookup_node_in_module(module, name) {
-                ctx.module_symbol_to_node
-                    .entry(od.ir_mod)
-                    .or_default()
-                    .insert(name.clone(), node);
+                bind_label(ctx, od, name, node);
                 return Some(node);
             }
             let parent = current.unwrap_or_else(|| ctx.mib.tree().root());
             let child = ctx.mib.tree.get_or_create_child(parent, *number);
-            ctx.module_symbol_to_node
-                .entry(od.ir_mod)
-                .or_default()
-                .insert(name.clone(), child);
+            bind_label(ctx, od, name, child);
             if !is_last {
                 set_intermediate_node(ctx, od, child, name);
             } else if ctx.mib.tree().get(child).name.is_empty() {
@@ -553,6 +544,25 @@ fn resolve_oid_component(
             }
             Some(child)
         }
+    }
+}
+
+/// Whether the module has a definition of `name` with an OID, also one whose OID does
+/// not resolve.
+fn defines_with_oid(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) -> bool {
+    ctx.module_oid_def_names
+        .get(&ir_mod)
+        .is_some_and(|names| names.contains(name))
+}
+
+/// A label `name(number)` binds its name only when the module has no definition of it,
+/// so a definition whose OID does not resolve never takes the node of a label.
+fn bind_label(ctx: &mut ResolverContext, od: &OidDef, name: &str, node: NodeId) {
+    if !defines_with_oid(ctx, od.ir_mod, name) {
+        ctx.module_symbol_to_node
+            .entry(od.ir_mod)
+            .or_default()
+            .insert(name.to_string(), node);
     }
 }
 
@@ -879,11 +889,7 @@ fn finalize_trap_type_definition(ctx: &mut ResolverContext, od: &OidDef, node_id
     }
 
     ctx.trap_nodes.insert((od.ir_mod, od.def_idx), node_id);
-    let ordinary = ctx
-        .module_oid_def_names
-        .get(&od.ir_mod)
-        .is_some_and(|names| names.contains(od.name()));
-    if !ordinary {
+    if !defines_with_oid(ctx, od.ir_mod, od.name()) {
         ctx.module_symbol_to_node
             .entry(od.ir_mod)
             .or_default()

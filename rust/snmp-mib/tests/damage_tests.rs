@@ -1,6 +1,6 @@
 use crate::fixtures::definitions;
 use proptest::prelude::*;
-use snmp_mib::{Catalog, CatalogErrorKind, write_catalog};
+use snmp_mib::{Catalog, CatalogErrorKind, Definition, Kind, write_catalog};
 
 fn file() -> Vec<u8> {
     write_catalog(&definitions()).unwrap()
@@ -59,6 +59,31 @@ fn a_hash_table_without_an_empty_slot_is_refused() {
     assert_eq!(
         error.kind(),
         &CatalogErrorKind::Damaged("the hash table is wrong")
+    );
+}
+
+/// Only string 0 is empty, so an empty string where a name is expected means damage.
+#[test]
+fn an_empty_string_other_than_the_first_is_refused() {
+    let definition = Definition::new(vec![1, 3, 6, 1, 4, 1, 99999], "a", "b", "c", Kind::Node);
+    let mut file = write_catalog(&[definition]).unwrap();
+    // The strings are "", "a", "b" and "c", which end at 0, 1, 2 and 3.
+    let ends: Vec<u8> = [0_u32, 1, 2, 3]
+        .iter()
+        .flat_map(|end| end.to_le_bytes())
+        .collect();
+    let found: Vec<usize> = (0..file.len() - ends.len())
+        .filter(|&at| at % 4 == 0 && file[at..].starts_with(&ends))
+        .collect();
+    let [at] = found[..] else {
+        panic!("the string ends are not found once: {found:?}");
+    };
+    file[at + 4..at + 8].copy_from_slice(&0_u32.to_le_bytes());
+
+    let error = Catalog::from_bytes(&file).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        &CatalogErrorKind::Damaged("string positions are wrong")
     );
 }
 
