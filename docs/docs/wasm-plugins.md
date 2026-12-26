@@ -31,6 +31,8 @@ Each plugin package is made up of:
 - optional sidecars such as a config JSON Schema, result display contract, or
   log/event signal display contracts
 
+The importer rejects `plugin.yaml` over 256 KiB or YAML that exceeds the decoder's heap limit, 15-second timeout or 1 MiB decoded size limit.
+
 The control plane stores the manifest and config schema in the database and stores the Wasm binary in the configured package storage backend.
 
 The exact manifest fields, the supported config JSON Schema subset, and the `serviceradar.plugin_result.v1` result schema are documented in full on the [developer portal](https://developer.serviceradar.cloud).

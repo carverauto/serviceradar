@@ -130,7 +130,9 @@ ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `do
 | `AWX_CONTROLLER_HEALTH_INTERVAL_SECONDS` | `30` | `ControllerHealthWorker` cadence (one `awx.ping` per registered controller). |
 | `ANSIBLE_CATALOG_BASE_DIR` | `/var/lib/serviceradar/ansible_catalog` (Helm and Compose) | Base directory for `GitCatalogSyncWorker` repo clones. The Helm chart mounts a writable `emptyDir` here; clones are recreated after pod replacement, while catalog metadata remains in CNPG. |
 
-Core images include Git for catalog synchronization. The Helm chart also mounts
+Core images include Git for catalog synchronization. Catalog sync ignores
+system Git configuration. If you build a custom image, settings such as a proxy
+or CA configured only in `/etc/gitconfig` will not apply. The Helm chart also mounts
 a writable `/tmp` for Git and other temporary files.
 
 Set `ANSIBLE_CATALOG_BASE_DIR` to a non-empty path writable by core. It populates
@@ -258,15 +260,17 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 | Field | Notes |
 |---|---|
 | Name | Unique. |
-| Ref | Branch or tag. Default `main`. |
+| Ref | See the [Git source rules](./ansible-provisioning-api.md#configuration-lifecycle) for accepted names and defaults. |
 | Description | Optional. |
-| Git URL | HTTPS only. SSH is a v2 feature. |
-| Deploy token secret ID | Leave blank. See the supported repository constraints in the [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle). |
+| Git URL | Enter the public HTTPS clone URL. |
+| Deploy token secret ID | Leave blank. |
 | Sync interval (s) | `GitCatalogSyncWorker` cadence. Min 60s; default 600s. |
 
-Save. `GitCatalogSyncWorker` clones the repo to `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/`, walks `.yml` / `.yaml` files, parses each as an Ansible playbook (the first play's metadata becomes the row), and upserts one `Playbook` row per file with `source_type: :git`.
+At sync time, `GitCatalogSyncWorker` clones or refreshes the repository in `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/` and scans non-hidden directories for non-hidden `.yml` and `.yaml` files. The exact repository-relative path identifies each Git catalog row. The first play must be a mapping. Its fields supply the metadata, and the catalog ignores nulls, lists and mappings in the tag list.
 
-Per-file YAML parse failures are surfaced inline rather than dropped — the row shows up with `parse_status: :error` and a diagnostic on the catalog page, so operators can spot broken playbooks instead of wondering why they're missing.
+The worker reads only regular files inside the clone. It skips symbolic links without following them, so use the playbook's real path. It also skips files over 1 MiB and YAML that exceeds the decoder's heap limit, 15-second timeout or 4 MiB decoded size limit.
+
+A skipped file or parse error appears in the catalog with `parse_status: :error` and a diagnostic. The worker continues with the next file. The repository's last sync summary lists every skipped path and reason and flags any error rows it could not save.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
@@ -459,7 +463,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't flip to `ansible_managed: true`
 

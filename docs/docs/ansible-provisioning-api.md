@@ -59,10 +59,18 @@ readiness. Repository creation/updates may schedule catalog synchronization;
 registration and synchronization do not approve or execute playbooks.
 
 Repositories accept `name`, `description`, `git_url`, `git_ref`,
-`sync_interval_seconds`, and nullable `credential_secret_id`. Only public HTTPS
-Git URLs without embedded credentials, query parameters, or fragments are
-supported. Non-null repository credentials are currently rejected. The minimum
-sync interval is 60 seconds. List pagination returns `items` and `next_cursor`;
+`sync_interval_seconds`, and nullable `credential_secret_id`. Non-null repository
+credentials are currently rejected. The API and Settings validate every supplied
+Git field, even if unchanged. Both fields require UTF-8 without surrounding whitespace.
+
+- `git_url` (4096 bytes maximum) must be a public HTTPS URL with a host and
+  no embedded credentials, query or fragment. Redirects must stay on HTTPS.
+- `git_ref` (255 bytes maximum, default `main`) must be a Git branch or tag
+  name without whitespace or control characters. Use the short name, such as
+  `release/stable`. Each sync looks for an exact branch match first, then an
+  exact tag match. If neither exists, the sync reports a `git_ref` error.
+
+The minimum sync interval is 60 seconds. List pagination returns `items` and `next_cursor`;
 send that cursor as `after`, with an optional `limit` from 1 to 500.
 
 This controller registration example is entirely synthetic. Its agent and

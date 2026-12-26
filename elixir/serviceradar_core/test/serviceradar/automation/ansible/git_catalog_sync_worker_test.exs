@@ -4,6 +4,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
   alias ServiceRadar.Automation.Ansible.GitCatalogSyncWorker, as: Worker
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
 
+  @sha String.duplicate("0", 40)
+
   defp drain_upserts(acc) do
     receive do
       {:upsert, _} = msg -> drain_upserts([msg | acc])
@@ -184,7 +186,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, _args, _opts -> {"", 0} end
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts -> {"#{@sha}\trefs/heads/main\n", 0}
+        _bin, _args, _opts -> {"", 0}
+      end
 
       upsert_fn = fn args, _opts ->
         send(test_pid, {:upsert, args})
@@ -236,9 +241,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, args, _opts ->
-        send(test_pid, {:git_args, args})
-        {"fatal: stubbed", 128}
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts ->
+          {"#{@sha}\trefs/heads/main\n", 0}
+
+        _bin, args, _opts ->
+          send(test_pid, {:git_args, args})
+          {"fatal: stubbed", 128}
       end
 
       assert {:error, _} =
@@ -249,7 +258,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _r, _a, _o -> {:ok, %{}} end
                )
 
-      assert_received {:git_args, ["clone" | _] = args}
+      assert_received {:git_args, ["-c", "core.symlinks=false", "clone" | _] = args}
       assert String.starts_with?(List.last(args), Path.join(configured, "repo-cfg-1"))
     end
 
@@ -293,11 +302,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
               sync_interval_seconds: 600
             }
 
-            assert {:git_called, ["clone" | _] = args} =
+            assert {:git_called, ["-c", "core.symlinks=false", "clone" | _] = args} =
                      catch_throw(
                        Worker.sync_repo(repo,
                          actor: nil,
-                         git_runner: fn "git", args, _opts -> throw({:git_called, args}) end
+                         git_runner: fn
+                           "git", [_, _, "ls-remote" | _], _opts ->
+                             {"#{@sha}\trefs/heads/main\n", 0}
+
+                           "git", args, _opts ->
+                             throw({:git_called, args})
+                         end
                        )
                      )
 
@@ -333,9 +348,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, args, _opts ->
-        send(test_pid, {:git_args, args})
-        {"fatal: stubbed", 128}
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts ->
+          {"#{@sha}\trefs/heads/main\n", 0}
+
+        _bin, args, _opts ->
+          send(test_pid, {:git_args, args})
+          {"fatal: stubbed", 128}
       end
 
       assert {:error, _} =
@@ -346,7 +365,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _r, _a, _o -> {:ok, %{}} end
                )
 
-      assert_received {:git_args, ["clone" | _] = args}
+      assert_received {:git_args, ["-c", "core.symlinks=false", "clone" | _] = args}
 
       expected_prefix =
         Path.join(System.tmp_dir!(), "serviceradar_ansible_catalog/repo-fallback-1")
@@ -371,23 +390,34 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                Worker.sync_repo(repo,
                  actor: nil,
                  base_dir: base,
-                 git_runner: fn "git", args, opts ->
-                   send(test_pid, {:git, args, opts[:cd]})
-                   {"", 0}
+                 git_runner: fn
+                   "git", [_, _, "ls-remote" | _] = args, opts ->
+                     send(test_pid, {:git, args, opts[:cd]})
+
+                     {"#{@sha}\trefs/heads/other/release-example\n" <>
+                        "#{@sha}\trefs/tags/release-example\n", 0}
+
+                   "git", args, opts ->
+                     send(test_pid, {:git, args, opts[:cd]})
+                     {"", 0}
                  end,
                  upsert_fn: fn _, _ -> {:ok, %{}} end,
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git,
-                       ["remote", "set-url", "origin", "https://git.example.com/new-catalog.git"],
-                       ^repo_dir}
+      assert_received {:git, [_, _, "remote", "set-url" | set_url_args], ^repo_dir}
+      assert ["--end-of-options", "origin", remote_url] = set_url_args
+      assert remote_url == "https://git.example.com/new-catalog.git"
 
-      assert_received {:git, ["fetch", "--depth", "50", "--prune", "origin", "release-example"],
-                       ^repo_dir}
+      assert_received {:git, [_, _, "ls-remote", "--end-of-options", "origin" | names], ^repo_dir}
+      assert names == ["refs/heads/release-example", "refs/tags/release-example"]
 
-      assert_received {:git, ["reset", "--hard", "FETCH_HEAD"], ^repo_dir}
-      refute_received {:git, ["reset", "--hard", "origin/release-example"], _}
+      assert_received {:git, [_, _, "fetch", "--depth", "50", "--prune" | fetch_args], ^repo_dir}
+      assert ["--end-of-options", "origin", fetched_ref] = fetch_args
+      assert fetched_ref == "refs/tags/release-example"
+
+      assert_received {:git, [_, _, "reset", "--hard", "FETCH_HEAD"], ^repo_dir}
+      refute_received {:git, [_, _, "reset", "--hard", "origin/release-example"], _}
     end
 
     test "a failed remote change never fetches or ingests the previous catalog", %{base_dir: base} do
@@ -411,9 +441,88 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git, ["remote", "set-url", "origin", _]}
-      refute_received {:git, ["fetch" | _]}
+      assert_received {:git, [_, _, "remote", "set-url" | _]}
+      refute_received {:git, [_, _, "fetch" | _]}
       refute_received :unexpected_upsert
+    end
+
+    test "a stored address or ref the resource refuses records an error without running git", %{
+      base_dir: base
+    } do
+      valid = %{git_url: "https://git.example.com/playbooks.git", git_ref: "main"}
+      test_pid = self()
+
+      for id <- ["repo-uuid-1", "repo-not-cloned"],
+          {field, value} <- [
+            git_ref: "--upload-pack=x",
+            git_url: ".",
+            git_url: "file:///x",
+            git_url: "http://x.example"
+          ] do
+        repo = struct!(PlaybookRepository, valid |> Map.put(:id, id) |> Map.put(field, value))
+
+        assert {:error, {:invalid_git_source, ^field, _message}} =
+                 Worker.sync_repo(repo,
+                   actor: nil,
+                   base_dir: base,
+                   git_runner: fn _bin, args, _opts ->
+                     send(test_pid, {:unexpected_git, args})
+                     {"", 0}
+                   end,
+                   upsert_fn: fn args, _opts ->
+                     send(test_pid, {:unexpected_upsert, args})
+                     {:ok, args}
+                   end,
+                   record_sync_fn: fn _repo, args, _opts ->
+                     send(test_pid, {:recorded, args})
+                     {:ok, args}
+                   end
+                 )
+
+        assert_received {:recorded, %{last_sync_status: :error} = recorded}
+        assert recorded.last_sync_summary =~ "#{field} must be"
+        refute recorded.last_sync_summary =~ value
+        assert %{"git_error" => "" <> _} = recorded.parse_diagnostics
+        refute_received {:unexpected_git, _args}
+        refute_received {:unexpected_upsert, _args}
+      end
+    end
+
+    test "a sync whose outcome cannot be recorded returns that error on either branch", %{
+      base_dir: base
+    } do
+      repo = %PlaybookRepository{
+        id: "repo-uuid-1",
+        git_url: "https://github.com/example/playbooks.git",
+        git_ref: "main"
+      }
+
+      test_pid = self()
+
+      advertises_main = fn
+        _bin, [_, _, "ls-remote" | _], _opts -> {"#{@sha}\trefs/heads/main\n", 0}
+        _bin, _args, _opts -> {"", 0}
+      end
+
+      advertises_nothing = fn _bin, _args, _opts -> {"", 0} end
+
+      for {runner, status} <- [{advertises_main, :ok}, {advertises_nothing, :error}] do
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:sync_not_recorded, "write refused"}} =
+                   Worker.sync_repo(repo,
+                     actor: nil,
+                     base_dir: base,
+                     git_runner: runner,
+                     upsert_fn: fn args, _opts -> {:ok, args} end,
+                     record_sync_fn: fn _repo, args, _opts ->
+                       send(test_pid, {:recorded, args.last_sync_status})
+                       {:error, %RuntimeError{message: "write refused"}}
+                     end
+                   )
+        end)
+
+        assert_received {:recorded, ^status}
+      end
     end
 
     test "records error sync when git fails", %{base_dir: base} do

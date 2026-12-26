@@ -786,6 +786,9 @@ UI management:
 
 - Open **Settings → Network → Device Enrichment**.
 - Use the typed rule editor to create/update/delete rules.
+- The editor rejects rule files that exceed the YAML decoder's heap limit,
+  15-second timeout or 4 MiB decoded size limit. These limits do not apply
+  when core loads mounted rules directly at startup.
 - For writable UI-managed rules in Kubernetes, back the mount with a PVC (`existingClaim`) rather than ConfigMap/Secret.
 
 ## Outbound Mail

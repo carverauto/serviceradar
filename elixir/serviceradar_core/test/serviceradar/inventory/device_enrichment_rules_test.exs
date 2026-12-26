@@ -255,4 +255,27 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRulesTest do
 
     assert Enum.any?(errors, &String.contains?(&1, "match"))
   end
+
+  test "parse_and_validate_yaml refuses content that decodes past the size limit" do
+    text = String.duplicate("x", 60_000)
+    repeats = String.duplicate("  - *text\n", 80)
+
+    yaml = """
+    notes: &text #{text}
+    rules:
+      - id: ui-test-rule
+        match:
+          any:
+            sys_descr: ["udm"]
+        set:
+          vendor_name: "Ubiquiti"
+    more:
+    #{repeats}
+    """
+
+    assert {:error, ["YAML parse error: " <> reason]} =
+             DeviceEnrichmentRules.parse_and_validate_yaml(yaml, file: "large.yaml")
+
+    assert reason =~ "limits"
+  end
 end
