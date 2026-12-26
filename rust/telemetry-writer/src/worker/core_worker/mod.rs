@@ -97,6 +97,7 @@ pub(in crate::worker) struct CoreWorker {
     sinks: Vec<TableRowSink>,
     coalescers: Vec<TableCoalescer>,
     flush_settings: Vec<DatasetFlushSettings>,
+    buffered_sources: Vec<Vec<DatasetId>>,
     admission: Vec<AdaptiveAdmission>,
     admission_max: Vec<usize>,
     worker_max_in_flight_messages: usize,
@@ -178,6 +179,7 @@ impl CoreWorker {
                     )
                 })
                 .collect(),
+            buffered_sources: vec![Vec::new(); TableId::COUNT],
             flush_settings: TableId::ALL
                 .iter()
                 .map(|&t| settings.flush_for(flush_dataset(t)))
@@ -401,8 +403,10 @@ impl CoreWorker {
         if let Some(cfg) = self.config.stream_load_config() {
             let mut store = StarRocksStore::new(cfg, self.config.effective_sink_format())
                 .context("invalid StarRocks configuration")?;
-            store.trace_gate = self.config.cnpg.clone().map(CnpgStore::new)
-                .transpose()?.map(Box::new).map(tokio::sync::Mutex::new);
+            if self.active.contains(&DatasetId::OtelTraces) || self.active.contains(&DatasetId::EdgeRecord) {
+                let gate = self.config.cnpg.clone().context("StarRocks trace loads require CNPG_HOST")?;
+                store.trace_gate = Some(tokio::sync::Mutex::new(Box::new(CnpgStore::new(gate)?)));
+            }
             return Ok(StoreHandle::from_worker_store(WorkerStore::StarRocks(
                 store,
             )));

@@ -344,7 +344,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
        ack_wait: ack_wait,
        max_deliver: -1,
        backoff: backoff,
-       max_ack_pending: 1
+       max_ack_pending: positive_or(Keyword.get(opts, :max_ack_pending), 1_024)
      }}
   end
 
@@ -371,13 +371,14 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
-      partitioned = "#{prefix}.v1.#{token}.>"
+      tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
+      partitioned = "#{prefix}.v1.#{token}.#{tail}"
 
       filters =
-        cond do
-          spec.block != 0 -> partitioned
-          prefix == source.subject -> [source.subject, partitioned]
-          true -> source.subject
+        if spec.block == 0 do
+          [partitioned | legacy_filters(prefix, source.subject)]
+        else
+          partitioned
         end
 
       %{spec |
@@ -386,6 +387,26 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
         filter_subject: filters
       }
+    end
+  end
+
+  defp legacy_filters(prefix, prefix), do: [prefix]
+
+  defp legacy_filters(prefix, _) do
+    roots =
+      case prefix do
+        "logs" -> ~w(auth internal normalized otel snmp syslog)
+        "events" -> ~w(analytics edge flow horizon ocsf otlp snmp syslog trivy)
+        "metrics" -> ~w(edge event_writer snmp sysmon telemetry)
+        "mqtt.events" -> ~w(axis)
+        _ -> []
+      end
+
+    if roots == [] do
+      ["#{prefix}.*", "#{prefix}.*.*"] ++
+        if(prefix == "arancini.updates", do: ["#{prefix}.*.*.*"], else: [])
+    else
+      ["#{prefix}.*", "#{prefix}.*.*" | Enum.map(roots, &"#{prefix}.#{&1}.*.>")]
     end
   end
 

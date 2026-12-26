@@ -139,7 +139,7 @@ fn truncated_point_dead_letters() {
     );
 }
 
-fn snmp_non_numeric_batch(
+fn inventory_batch(
     device_id: &str,
     target_ip: &str,
     metric_name: &str,
@@ -149,17 +149,20 @@ fn snmp_non_numeric_batch(
     point_meta: &[(&str, &str)],
 ) -> Vec<u8> {
     let mut point = Vec::new();
+    if let Ok(number) = raw_value.parse::<f64>() {
+        pb::fixed64(1, number.to_bits(), &mut point);
+    }
     pb::str(2, raw_value, &mut point);
     pb::uint(4, 1_750_000_000_000_000_000, &mut point);
     if if_index > 0 {
         pb::uint(7, if_index, &mut point);
     }
     for (k, v) in point_meta {
-        pb::bytes(21, &pb::string_entry(k, v), &mut point);
+        pb::bytes(if *k == "interface" { 20 } else { 21 }, &pb::string_entry(k, v), &mut point);
     }
     let mut metric = Vec::new();
     pb::str(1, metric_name, &mut metric);
-    pb::str(2, "snmp", &mut metric);
+    pb::str(2, if metric_name == "network.bytes_recv" { "sysmon.network" } else { "snmp" }, &mut metric);
     for (k, v) in metric_meta {
         pb::bytes(31, &pb::string_entry(k, v), &mut metric);
     }
@@ -167,7 +170,7 @@ fn snmp_non_numeric_batch(
     let mut res = Vec::new();
     pb::str(1, "agent-1", &mut res);
     pb::str(3, "default", &mut res);
-    pb::str(8, target_ip, &mut res);
+    pb::bytes(31, &pb::string_entry("target_device_ip", target_ip), &mut metric);
     pb::str(9, device_id, &mut res);
     let mut out = Vec::new();
     pb::str(1, "serviceradar.metric.v1", &mut out);
@@ -189,8 +192,9 @@ fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = ndjson_sinks();
 
-    let payload = snmp_non_numeric_batch(
-        "sr:dev-1",
+    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
+    let payload = inventory_batch(
+        "",
         "192.0.2.10",
         "sysName",
         "edge-rtr-01.example.com",
@@ -213,12 +217,13 @@ fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
         transform(&m_a, &ctx, &mut arena, &mut sinks, &mut out_a).unwrap(),
         TransformOutcome::Stored
     );
-    assert_eq!(out_a.state_inputs.len(), 2);
+    assert_eq!(out_a.state_inputs.len(), 1);
 
     let fact_a = match out_a.state_inputs[0].payload.as_ref().unwrap() {
         Payload::DeviceSnmpFact(f) => f,
         other => panic!("expected DeviceSnmpFact, got {other:?}"),
     };
+    assert_eq!(fact_a.device_uid, "sr:dev-1");
     let json: serde_json::Value = serde_json::from_str(&fact_a.facts_json).unwrap();
     assert_eq!(json["oid"], "1.3.6.1.2.1.1.5.0");
     assert_eq!(json["oid_index"], "0");
@@ -235,7 +240,7 @@ fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
     );
 
     // Second delivery of same metric gets distinct idempotency key and same block.
-    let payload_b = snmp_non_numeric_batch(
+    let payload_b = inventory_batch(
         "sr:dev-1",
         "192.0.2.10",
         "sysName",
@@ -256,14 +261,7 @@ fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
         out_a.state_inputs[0].idempotency_key,
         out_b.state_inputs[0].idempotency_key
     );
-    assert_eq!(out_a.state_inputs[1].block, out_b.state_inputs[1].block);
-    assert_ne!(
-        out_a.state_inputs[1].idempotency_key,
-        out_b.state_inputs[1].idempotency_key
-    );
-
-    // Missing oid skips DeviceSnmpFact; empty host_ip or device_uid skips InterfaceHostObservation.
-    let no_oid_no_ip = snmp_non_numeric_batch(
+    let no_oid_no_ip = inventory_batch(
         "sr:dev-1",
         "",
         "sysName",
@@ -281,12 +279,12 @@ fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
     let m_gated = msg("metrics.snmp", &no_oid_no_ip);
     assert_eq!(
         transform(&m_gated, &ctx, &mut arena, &mut sinks, &mut out_gated).unwrap(),
-        TransformOutcome::Stored
+        TransformOutcome::AckUnstored
     );
     assert!(out_gated.state_inputs.is_empty());
 }
 
-fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
+pub(crate) fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
     let manifest = snapshot_client::SnapshotManifest {
         name: name.to_owned(),
         version: 1,
@@ -350,4 +348,43 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     assert_eq!(group, serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"}));
     assert!(out.deferred_candidates[0].truncated_to_reference);
     assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
+}
+
+#[test]
+fn invalid_schema_never_writes_a_point() {
+    let payload = batch(&[], &[]);
+    let mut sinks = ndjson_sinks();
+    let mut unsupported = payload.clone();
+    unsupported[2] = b'x';
+    for bytes in [&unsupported[..], &payload[2 + "serviceradar.metric.v1".len()..]] {
+        assert!(matches!(run(bytes, &mut sinks), TransformOutcome::DeadLetter { .. }));
+        assert!(sinks.iter().all(|s| s.row_count() == 0));
+    }
+}
+
+#[test]
+fn numeric_points_resolve_agent_and_polled_devices_separately() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}],"agents":[{"agent_id":"agent-1","device_uid":"sr:agent"}]}"#);
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut out = TransformOutputs::default();
+    let mut sinks = ndjson_sinks();
+    for payload in [
+        inventory_batch("", "192.0.2.10", "counter", "42", 7, &[("oid","old")], &[("oid","1.3.6")]),
+        inventory_batch("", "", "network.bytes_recv", "42", 7, &[],
+            &[("interface","eth0"), ("interface_kind","ethernet"), ("oper_state","up")]),
+    ] {
+        assert_eq!(transform(&msg("metrics.example", &payload), &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap(), TransformOutcome::Stored);
+    }
+    let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else { panic!() };
+    assert_eq!(f.device_uid, "sr:polled");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&f.facts_json).unwrap()["oid"], "1.3.6");
+    let Some(Payload::InterfaceHostObservation(i)) = &out.state_inputs[1].payload else { panic!() };
+    assert_eq!(i.device_uid, "sr:agent");
+    assert_eq!(i.if_index, 7);
+    let metrics = rows(&sinks, TableId::TimeseriesMetrics);
+    assert_eq!(metrics[0]["metadata"]["oid"], "1.3.6");
+    assert_eq!(metrics[1]["metadata"]["interface_kind"], "ethernet");
+    assert_eq!(metrics[1]["tags"]["interface"], "eth0");
 }

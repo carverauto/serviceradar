@@ -24,7 +24,6 @@ use snapshot_client::{DEFAULT_MANIFEST_BUCKET, DEFAULT_MAX_PAYLOAD_BYTES};
 
 use super::{CUTOVER_MARKER_BUCKET, CUTOVER_MARKER_KEY, DEFAULT_HEALTH_PORT};
 use crate::arena::{DEFAULT_MAX_DECOMPRESSED_BYTES, SinkFormat};
-use crate::coalescer::DEFAULT_SEEN_SET_CAPACITY;
 use crate::tables::DatasetId;
 
 const REDACTED: &str = "<redacted>";
@@ -107,7 +106,6 @@ pub struct WriterConfig {
     /// Datasets this replica consumes; see [`WriterConfig::active_datasets`].
     pub enabled_datasets: Vec<DatasetId>,
     pub max_decompressed_bytes: usize,
-    pub seen_set_capacity: usize,
     pub health_bind: SocketAddr,
     pub health_publish_interval: Duration,
     /// Time allowed on shutdown to store pending rows before the rest is handed back.
@@ -174,7 +172,6 @@ impl WriterConfig {
             ordered_block_ids: default_ordered_block_ids(),
             enabled_datasets: all_datasets(),
             max_decompressed_bytes: DEFAULT_MAX_DECOMPRESSED_BYTES,
-            seen_set_capacity: DEFAULT_SEEN_SET_CAPACITY,
             health_bind: ([0, 0, 0, 0], DEFAULT_HEALTH_PORT).into(),
             health_publish_interval: Duration::from_secs(10),
             shutdown_drain_timeout: Duration::from_secs(20),

@@ -32,7 +32,6 @@ pub(crate) use otlp_maps::{
 };
 pub(crate) use otlp_resource::{
     ResourceFields, read_string_map_entry, scan_resource_fields, scan_scope_header,
-    write_string_map_entries_json,
 };
 
 use std::fmt;
@@ -392,12 +391,14 @@ pub(crate) fn emit_service_catalog_observation(
     let fits = key_buf.push_str("svccat:")
         && key_buf.push_str(signal)
         && key_buf.push_byte(b':')
-        && key_buf.push_str(service_name);
+        && key_buf.push_str(service_name)
+        && key_buf.push_byte(b':')
+        && key_buf.push_i64(msg.received_at_us.div_euclid(60_000_000));
     if !fits
         && !write_digest_key(
             &mut key_buf,
             "svccat:",
-            &[signal.as_bytes(), service_name.as_bytes()],
+            &[signal.as_bytes(), service_name.as_bytes(), &msg.received_at_us.div_euclid(60_000_000).to_be_bytes()],
         )
     {
         return;

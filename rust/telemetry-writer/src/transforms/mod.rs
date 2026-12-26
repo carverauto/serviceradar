@@ -99,6 +99,8 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
+    promotion_device: String,
+    promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,
     pub candidates: Vec<Candidate>,
     pub deferred_candidates: Vec<Candidate>,
@@ -111,6 +113,8 @@ pub struct TransformOutputs {
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
+            promotion_device: String::new(),
+            promotion_metadata: String::new(),
             candidate_pool: Vec::with_capacity(cap),
             candidates: Vec::with_capacity(cap),
             deferred_candidates: Vec::with_capacity(cap / 4),

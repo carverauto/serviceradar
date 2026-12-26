@@ -59,6 +59,14 @@ impl<'a> TagSet<'a> {
     }
 
     #[inline]
+    pub(super) fn get(&self, name: &str) -> &'a str {
+        self.as_slice().iter().find(|(k, _)| *k == name).map_or("", |(_, v)| *v)
+    }
+
+    pub(super) fn add_default(&mut self, name: &'a str, value: &'a str) -> bool {
+        value.is_empty() || self.as_slice().iter().any(|(k, _)| *k == name) || self.insert(name, value)
+    }
+
     pub(super) fn clear(&mut self) {
         self.len = 0;
     }
@@ -104,6 +112,7 @@ pub(super) struct MetricResource<'a> {
     pub(super) gateway_id: &'a str,
     pub(super) partition: &'a str,
     pub(super) service_name: &'a str,
+    pub(super) host_id: &'a str,
     pub(super) host_ip: &'a str,
     pub(super) target_device_ip: &'a str,
     pub(super) device_id: &'a str,
@@ -118,6 +127,7 @@ pub(super) fn scan_resource<'a>(bytes: &'a [u8]) -> Result<MetricResource<'a>, w
             (2, wire::WIRE_LEN_DELIM) => out.gateway_id = r.read_str()?,
             (3, wire::WIRE_LEN_DELIM) => out.partition = r.read_str()?,
             (4, wire::WIRE_LEN_DELIM) => out.service_name = r.read_str()?,
+            (6, wire::WIRE_LEN_DELIM) => out.host_id = r.read_str()?,
             (7, wire::WIRE_LEN_DELIM) => out.host_ip = r.read_str()?,
             (8, wire::WIRE_LEN_DELIM) => out.target_device_ip = r.read_str()?,
             (9, wire::WIRE_LEN_DELIM) => out.device_id = r.read_str()?,

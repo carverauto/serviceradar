@@ -146,11 +146,14 @@ fn four_bindings_sharing_budget_of_ten_never_exceed_ten_permits() {
 #[test]
 fn four_idle_reservations_leave_room_for_a_fifth_binding() {
     let mut usage = PullBudgetUsage { reservation_shares: 5, ..Default::default() };
-    for _ in 0..4 {
+    let mut idle = std::array::from_fn::<_, 4, _>(|_| PullCapacity::new(1024, 8 << 20));
+    for cap in &mut idle {
         let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
         assert!(messages > 0 && bytes > 0);
-        usage.pending_pull_messages += messages;
-        usage.pending_pull_bytes += bytes;
+        cap.begin_pull(messages, bytes, Duration::from_secs(5), Duration::from_secs(1), Instant::now()).unwrap();
+        let active = cap.active_pull().unwrap();
+        usage.pending_pull_messages += active.remaining_messages;
+        usage.pending_pull_bytes += active.remaining_bytes;
     }
     usage.reservation_shares = 1;
     let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);

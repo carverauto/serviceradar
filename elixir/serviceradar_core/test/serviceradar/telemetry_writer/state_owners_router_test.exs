@@ -352,17 +352,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
                        [_, _, 1008, 1, 100_801, 1, "Causal Signal", _, "added", "pkg added", _, _]}
     end
 
-    test "upsert_episode is replay-safe and insert_transition handles duplicates and errors" do
-      parent = self()
-
-      Process.put(:fake_router_repo_query, fn sql, params ->
-        send(parent, {:pred_query, sql, params})
-
-        cond do
-          sql =~ "anomaly_episodes" ->
+    test "replay emits only committed transitions and duplicate inserts are idempotent" do
+      Process.put(:fake_router_repo_query, fn _sql, params ->
+        case params do
+          [_, _, "sr:dev-1:cpu", _, _, "open", _, 300, _, _, "pred:sr:dev-1:root_cause"] ->
             {:ok, %{rows: [["ep-1", "open", 0, true]]}}
 
-          sql =~ "anomaly_transitions" ->
+          ["ep-1", observed_at, "edge:ep-1", "open"] ->
+            send(self(), {:lookup, observed_at})
+            {:ok, %{rows: [[Process.get(:transition_committed, false)]]}}
+
+          ["ep-1", _, _, _, _, observed_at, "open", _, _, "edge:ep-1"] ->
+            send(self(), {:insert, observed_at})
             {:ok, %{rows: []}}
         end
       end)
@@ -377,19 +378,20 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
 
       ctx = %{series_key: "sr:dev-1:cpu", transition: "open", flap_window_seconds: 300}
 
-      assert {:ok, %{replayed?: true, emit_transition?: true, episode_uid: "ep-1"}} =
-               AnalyticsDefaults.upsert_episode(payload, ctx, FakeRepo)
+      expected_time = DateTime.from_unix!(payload.observed_at_ns, :nanosecond)
 
-      assert_received {:pred_query, ep_sql, params}
-      assert ep_sql =~ "last_payload ->> 'last_event_identity' = $11::text"
-      assert List.last(params) == "pred:sr:dev-1:root_cause"
+      for committed <- [false, true] do
+        Process.put(:transition_committed, committed)
+
+        assert {:ok, %{replayed?: true, emit_transition?: ^committed, episode_uid: "ep-1"}} =
+                 AnalyticsDefaults.upsert_episode(payload, ctx, FakeRepo)
+
+        assert_received {:lookup, ^expected_time}
+      end
 
       rec = AnalyticsDefaults.build_transition_record(payload, ctx, %{episode_uid: "ep-1"})
       assert {:ok, :duplicate} = AnalyticsDefaults.insert_transition(rec, %{}, FakeRepo)
-      assert_received {:pred_query, tx_sql, _}
-
-      assert tx_sql =~
-               "ON CONFLICT (episode_uid, observed_at, producer_uid, transition) DO NOTHING"
+      assert_received {:insert, ^expected_time}
     end
   end
 

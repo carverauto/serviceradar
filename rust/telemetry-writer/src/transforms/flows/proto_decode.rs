@@ -399,15 +399,16 @@ pub(super) fn emit_interfaces(
     msg: &MessageView<'_>, partition: &str, exporter_ip: &str,
     indexes: [i32; 2], time_us: i64, outputs: &mut TransformOutputs,
 ) {
+    let epoch = time_us.div_euclid(60_000_000);
     for if_idx in indexes {
         if if_idx > 0 {
             let mut key_buf = wire::StackStr::<128>::new();
-            let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}").is_ok();
+            let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}").is_ok();
             let full;
             let key_str = if fits {
                 key_buf.as_str()
             } else {
-                full = format!("nfif:{partition}:{exporter_ip}:{if_idx}");
+                full = format!("nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}");
                 &full
             };
             if !wire::mark_state_input_seen(key_str, outputs) {

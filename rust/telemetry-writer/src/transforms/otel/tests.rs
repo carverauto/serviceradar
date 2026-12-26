@@ -168,7 +168,7 @@ fn metric_points_catalog_only_resources_with_points_and_saturate_u64() {
         .iter()
         .map(|s| s.idempotency_key.as_str())
         .collect();
-    assert_eq!(catalog, ["svccat:metrics:svc-with-points"]);
+    assert_eq!(catalog, [format!("svccat:metrics:svc-with-points:{}", m.received_at_us.div_euclid(60_000_000))]);
 }
 
 fn trace_request(span: &[u8]) -> Vec<u8> {

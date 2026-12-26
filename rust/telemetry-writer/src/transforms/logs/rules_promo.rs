@@ -237,7 +237,7 @@ pub(super) fn evaluate_log_rules(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_promoted_event(
+pub(super) fn emit_promoted_event(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
     sinks: &mut [TableRowSink],
@@ -255,7 +255,10 @@ fn emit_promoted_event(
     log_val: &Value,
 ) -> Result<(), RowError> {
     let ts_ms = timestamp_ms_from_micros(timestamp_us);
-    let seed = format!("event:promo:{}:{log_id}", pm.rule_id);
+    use std::fmt::Write as _;
+    let seed = &mut outputs.promotion_metadata;
+    seed.clear();
+    write!(seed, "event:promo:{}:{log_id}", pm.rule_id).unwrap();
     let event_uuid = deterministic_uuid_v7_bytes(ts_ms, seed.as_bytes());
     let mut event_id_buf = [0u8; 36];
     crate::transforms::ids::format_uuid_bytes_lower(&event_uuid, &mut event_id_buf);
@@ -283,20 +286,19 @@ fn emit_promoted_event(
         .unwrap_or("");
     let event_type = ov.get("event_type").and_then(Value::as_str);
 
-    let device_json = device_uid
-        .map(|uid| {
-            let mut s = String::with_capacity(uid.len() + 12);
-            s.push_str("{\"uid\":");
-            wire::push_json_str(&mut s, uid);
-            s.push('}');
-            s
-        })
-        .unwrap_or_else(|| "{}".to_owned());
-    let meta_json = format!(
-        "{{\"promotion_rule_id\":{},\"log_id\":{}}}",
-        serde_json::to_string(&pm.rule_id).unwrap_or_else(|_| "\"\"".to_owned()),
-        serde_json::to_string(log_id).unwrap_or_else(|_| "\"\"".to_owned())
-    );
+    let device_json = &mut outputs.promotion_device;
+    device_json.clear();
+    device_json.push('{');
+    if let Some(uid) = device_uid {
+        super::super::candidates::string_field(device_json, "uid", uid);
+    }
+    device_json.push('}');
+    let meta_json = &mut outputs.promotion_metadata;
+    meta_json.clear();
+    meta_json.push('{');
+    super::super::candidates::string_field(meta_json, "promotion_rule_id", &pm.rule_id);
+    super::super::candidates::string_field(meta_json, "log_id", log_id);
+    meta_json.push('}');
 
     if let Some(sink) = wire::find_sink(sinks, TableId::Events) {
         sink.begin_row(ctx.msg_idx);

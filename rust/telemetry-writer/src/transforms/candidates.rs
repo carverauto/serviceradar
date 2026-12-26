@@ -22,6 +22,7 @@ pub(super) fn emit(
     rule: &str,
     revision: u64,
     fields: &[String],
+    violated: bool,
     signal: &str,
     group: Option<(&str, &str)>,
     id: &str,
@@ -54,7 +55,7 @@ pub(super) fn emit(
     c.virtual_partition = u32::from(virtual_partition_for_pair(rule, &c.group_key));
     c.block = u32::from(block_for_pair(rule, &c.group_key));
     c.signal_type.push_str(signal);
-    c.metric_violation_increment = i64::from(signal == "metric");
+    c.metric_violation_increment = i64::from(violated);
     c.record_id.push_str(id);
     c.stored_record_ref.push_str(id);
     c.record_timestamp_ns = timestamp_us.saturating_mul(1_000);

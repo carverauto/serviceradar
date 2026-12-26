@@ -384,6 +384,11 @@ fn uncommitted_seen_keys_do_not_suppress_retry_until_committed() {
     wire::emit_service_catalog_observation(&m, "logs", "svc-retry-test", &mut out3);
     assert!(out3.state_inputs.is_empty());
     assert!(out3.pending_seen_keys.is_empty());
+
+    let later = MessageView { received_at_us: m.received_at_us + 60_000_000, ..m };
+    wire::emit_service_catalog_observation(&later, "logs", "svc-retry-test", &mut out3);
+    assert_eq!(out3.state_inputs.len(), 1);
+    assert_ne!(out3.state_inputs[0].idempotency_key, out1.state_inputs[0].idempotency_key);
 }
 
 #[test]

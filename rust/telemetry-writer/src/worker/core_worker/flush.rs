@@ -228,6 +228,7 @@ impl CoreWorker {
             if (force || coalescer.should_flush(now, &self.flush_settings[idx]))
                 && let Some(batch) = coalescer.take_batch()
             {
+                self.buffered_sources[idx].clear();
                 self.pending_loads.push_back(PendingLoad::new(batch, now));
             }
         }

@@ -27,15 +27,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     "notpresent" => 6,
     "lowerlayerdown" => 7
   }
-  @snmp_replace_fields [
-    :oid_name,
-    :value,
-    :data_type,
-    :snmp_profile_id,
-    :plugin_package_id,
-    :collected_at,
-    :updated_at
-  ]
+  import Ecto.Query, only: [from: 2]
 
   @doc "Records service names for a signal in `platform.otel_service_catalog`."
   @spec service_catalog(String.t(), [String.t()], integer() | nil) ::
@@ -281,7 +273,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     else
       {count, _} =
         Repo.insert_all(DeviceSNMPFact, rows,
-          on_conflict: {:replace, @snmp_replace_fields},
+          on_conflict:
+            from(f in DeviceSNMPFact,
+              where: fragment("EXCLUDED.collected_at >= ?", f.collected_at),
+              update: [set: [
+                oid_name: fragment("EXCLUDED.oid_name"),
+                value: fragment("EXCLUDED.value"),
+                data_type: fragment("EXCLUDED.data_type"),
+                snmp_profile_id: fragment("EXCLUDED.snmp_profile_id"),
+                plugin_package_id: fragment("EXCLUDED.plugin_package_id"),
+                collected_at: fragment("EXCLUDED.collected_at"),
+                updated_at: fragment("EXCLUDED.updated_at")
+              ]]
+            ),
           conflict_target: [:device_uid, :oid, :oid_index],
           returning: false
         )

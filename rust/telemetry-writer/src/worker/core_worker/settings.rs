@@ -25,6 +25,40 @@ use super::flush::Backoff;
 use crate::tables::{DatasetId, TableId};
 
 impl CoreWorker {
+    pub(super) fn include_source(&mut self, idx: usize, dataset: DatasetId) {
+        if !self.buffered_sources[idx].contains(&dataset) {
+            self.buffered_sources[idx].push(dataset);
+            self.update_bounds(idx);
+        }
+    }
+
+    fn refresh_buffered_bounds(&mut self) {
+        for idx in 0..self.buffered_sources.len() {
+            self.update_bounds(idx);
+        }
+    }
+
+    fn update_bounds(&mut self, idx: usize) {
+        let snapshot = self.snapshots.settings.load();
+        for (n, source) in self.buffered_sources[idx].iter().enumerate() {
+            let key = source.as_str();
+            let mut limits = self.config.initial_settings.flush_for(key);
+            if let Some(s) = &snapshot {
+                limits.max_rows = s.value.flush_rows_for(key, limits.max_rows as usize) as u32;
+                limits.max_bytes = s.value.flush_bytes_for(key, limits.max_bytes as usize) as u64;
+                limits.max_age_ms = s.value.flush_age_ms_for(key, limits.max_age_ms);
+            }
+            let current = &mut self.flush_settings[idx];
+            if n == 0 {
+                *current = limits;
+            } else {
+                current.max_rows = current.max_rows.min(limits.max_rows);
+                current.max_bytes = current.max_bytes.min(limits.max_bytes);
+                current.max_age_ms = current.max_age_ms.min(limits.max_age_ms);
+            }
+        }
+    }
+
     /// Refreshes per-table flush thresholds, load-concurrency bounds, pull
     /// in-flight caps, and publish retry backoff once per snapshot epoch.
     pub(super) fn sync_settings_if_changed(&mut self) {
@@ -113,6 +147,7 @@ impl CoreWorker {
         self.publish_backoff_max = Duration::from_millis(pub_max_ms);
         self.pending_pubs.set_max_backoff(self.publish_backoff_max);
         self.backoff = Backoff::new(Duration::from_millis(250), self.publish_backoff_max);
+        self.refresh_buffered_bounds();
     }
 }
 

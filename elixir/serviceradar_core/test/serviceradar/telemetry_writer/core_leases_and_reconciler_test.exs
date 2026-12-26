@@ -169,8 +169,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
             {"ARANCINI_CAUSAL", "arancini-peers", "arancini.peers.>"}
           ] do
         key = "#{stream}.serviceradar-event-writer-#{family}-b000"
-        assert st.durables[key]["max_ack_pending"] == 1
-        assert st.durables[key]["filter_subject"] == subject
+        assert st.durables[key]["max_ack_pending"] == 1_024
+        filters = st.durables[key]["filter_subjects"]
+        prefix = String.trim_trailing(subject, ".>")
+        assert "#{prefix}.*" in filters
+        refute subject in filters
+        refute Enum.any?(filters, &String.starts_with?(&1, "#{prefix}.v1.b017."))
       end
 
       assert st.durables["events.serviceradar-event-writer-logs-b017"]["filter_subject"] ==

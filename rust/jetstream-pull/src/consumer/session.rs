@@ -29,6 +29,7 @@ pub struct PullSession {
     config: PullConfig,
     ack_policy: AckPolicy,
     ordered_single_worker: bool,
+    recover_after: Option<Instant>,
     capacity: PullCapacity,
     in_flight: InFlightTracker,
     inbox: Option<Subject>,
@@ -48,7 +49,11 @@ impl PullSession {
         config: PullConfig,
         ordered_single_worker: bool,
     ) -> Self {
-        let ack_policy = consumer.cached_info().config.ack_policy;
+        let info = consumer.cached_info();
+        let ack_policy = info.config.ack_policy;
+        let recover_after = (ordered_single_worker && info.num_ack_pending > 0).then(|| {
+            Instant::now() + info.config.backoff.iter().copied().max().unwrap_or(info.config.ack_wait)
+        });
         let capacity = PullCapacity::new(config.max_messages, config.max_bytes);
         Self {
             consumer,
@@ -57,6 +62,7 @@ impl PullSession {
             config,
             ack_policy,
             ordered_single_worker,
+            recover_after,
             capacity,
             in_flight: InFlightTracker::new(),
             inbox: None,
@@ -79,24 +85,26 @@ impl PullSession {
         caller_free_messages: usize,
         caller_free_bytes: usize,
     ) -> Result<Option<EffectivePull>> {
-        self.request_pull(caller_free_messages, caller_free_bytes, false).await
-    }
-
-    pub async fn request_pull(
-        &mut self,
-        caller_free_messages: usize,
-        caller_free_bytes: usize,
-        no_wait: bool,
-    ) -> Result<Option<EffectivePull>> {
         if self.capacity.has_active_pull() {
             return Ok(None);
         }
 
+        let mut free_messages = self.capacity.free_messages().min(caller_free_messages);
+        if let Some(after) = self.recover_after {
+            if Instant::now() < after || self.capacity.in_flight_messages() != 0 || !self.buffered.is_empty() {
+                return Ok(None);
+            }
+            let info = self.consumer.info().await.map_err(|e| PullError::PullRequest(e.to_string()))?;
+            if info.num_ack_pending == 0 {
+                self.recover_after = None;
+            } else {
+                free_messages = free_messages.min(info.num_ack_pending as usize);
+            }
+        }
         let info = self.consumer.cached_info();
-        let free_messages = self.capacity.free_messages().min(caller_free_messages);
         let free_bytes = self.capacity.free_bytes().min(caller_free_bytes);
 
-        let Some(mut effective) = self.config.effective_pull_params(
+        let Some(effective) = self.config.effective_pull_params(
             free_messages,
             free_bytes,
             info.config.max_batch,
@@ -122,13 +130,10 @@ impl PullSession {
             .await
             .map_err(|err| PullError::Subscribe(err.to_string()))?;
 
-        if no_wait {
-            effective.idle_heartbeat = Duration::ZERO;
-        }
         let batch_config = BatchConfig {
             batch: effective.batch,
             expires: Some(effective.expires),
-            no_wait,
+            no_wait: false,
             max_bytes: effective.max_bytes,
             idle_heartbeat: effective.idle_heartbeat,
             ..Default::default()

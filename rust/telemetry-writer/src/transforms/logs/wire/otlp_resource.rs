@@ -15,7 +15,7 @@
 //! Zero-copy scanners for OTLP `Resource`, `InstrumentationScope`, and
 //! `serviceradar.metric.v1.StringMapEntry`.
 
-use super::{WIRE_LEN_DELIM, WireError, WireReader, any_value_as_str, push_json_str, read_otlp_kv};
+use super::{WIRE_LEN_DELIM, WireError, WireReader, any_value_as_str, read_otlp_kv};
 
 /// Parses a `Resource` message (`repeated KeyValue attributes = 1`) for
 /// common OTel service/resource fields without allocating.
@@ -122,34 +122,4 @@ pub(crate) fn read_string_map_entry(bytes: &[u8]) -> Result<(&str, &str), WireEr
         }
     }
     Ok((key, val))
-}
-
-/// Parses a `StringMapEntry` slice list directly into a JSON object in `dst`.
-pub(crate) fn write_string_map_entries_json(
-    parent_bytes: &[u8],
-    field_num: u32,
-    dst: &mut String,
-) -> Result<(), WireError> {
-    let mut r = WireReader::new(parent_bytes);
-    let mut first = true;
-    dst.push('{');
-    while let Some((tag, wt)) = r.next_tag()? {
-        if tag == field_num && wt == WIRE_LEN_DELIM {
-            let (k, v) = read_string_map_entry(r.read_len_delimited()?)?;
-            if k.is_empty() {
-                continue;
-            }
-            if !first {
-                dst.push(',');
-            }
-            first = false;
-            push_json_str(dst, k);
-            dst.push(':');
-            push_json_str(dst, v);
-        } else {
-            r.skip(wt)?;
-        }
-    }
-    dst.push('}');
-    Ok(())
 }

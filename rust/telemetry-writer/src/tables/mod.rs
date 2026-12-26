@@ -345,6 +345,7 @@ pub const TIMESERIES_METRICS_COLUMNS: &[&str] = &[
     "counter_width",
     "target_device_ip",
     "tags",
+    "metadata",
 ];
 
 pub const OTEL_METRICS_COLUMNS: &[&str] = &[

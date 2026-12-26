@@ -104,7 +104,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       )
 
     wait = Keyword.get(opts, :ack_wait_ms, 15_000) * 1_000_000
-    pull_opts = [ack_wait_ns: wait, backoff_ns: [wait]]
+    pull_opts = [ack_wait_ns: wait, backoff_ns: [wait], max_ack_pending: opts[:max_ack_pending]]
 
     with :ok <- ensure_leases(request_fun, "telemetry_block_leases", replicas),
          :ok <- ensure_leases(request_fun, "SERVICERADAR_WRITER_LEASES", replicas),
@@ -173,15 +173,16 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp run_reconcile(state) do
     case resolve_request_fun(state) do
       {:ok, request_fun} ->
-        {max_bytes, ack_wait_ms} =
+        {max_bytes, ack_wait_ms, pending} =
           case Settings.get_settings() do
-            {:ok, %Settings{} = s} -> {s.state_stream_max_bytes, s.ack_wait_ms}
-            _ -> {nil, 15_000}
+            {:ok, %Settings{} = s} -> {s.state_stream_max_bytes, s.ack_wait_ms, s.in_flight_budget_messages}
+            _ -> {nil, 15_000, 1_024}
           end
 
         case reconcile_with(request_fun,
                profile: state.profile,
                ack_wait_ms: ack_wait_ms,
+               max_ack_pending: pending,
                replicas: state.replicas,
                max_bytes: max_bytes,
                snmp_traps_max_bytes: state.snmp_traps_max_bytes

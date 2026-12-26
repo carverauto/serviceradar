@@ -16,9 +16,10 @@
 //! `serviceradar.metric.v1.MetricBatch` protobuf envelopes.
 
 mod series_key;
+mod projection;
 mod state_and_rules;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
@@ -32,7 +33,7 @@ use series_key::{
     MetricResource, TagSet, feed_md5_component, finalize_series_key, scan_resource,
     write_merged_tags_json,
 };
-use state_and_rules::{SnmpFactMeta, emit_non_numeric_state_inputs, evaluate_metric_rules};
+use state_and_rules::{SnmpFactMeta, emit_metric_state_inputs, evaluate_metric_rules};
 
 const TEMPORALITY_DELTA: u64 = 1;
 
@@ -62,6 +63,9 @@ impl MetricFailure {
 struct BatchHeader<'a> {
     resource: MetricResource<'a>,
     emitted_at_ns: u64,
+    identity: [&'a str; 4],
+    ingress_id: &'a str,
+    ingress_ns: u64,
     has_schema: bool,
 }
 
@@ -70,7 +74,7 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
     let mut header = BatchHeader {
         resource: MetricResource::default(),
         emitted_at_ns: 0,
-        has_schema: false,
+        identity: [""; 4], ingress_id: "", ingress_ns: 0, has_schema: false,
     };
     while let Some((tag, wt)) = batch.next_tag()? {
         match (tag, wt) {
@@ -80,6 +84,16 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
             (2, wire::WIRE_LEN_DELIM) => {
                 header.resource = scan_resource(batch.read_len_delimited()?)?;
             }
+            (3, wire::WIRE_LEN_DELIM) => {
+                let mut identity = wire::WireReader::new(batch.read_len_delimited()?);
+                while let Some((field, typ)) = identity.next_tag()? {
+                    if (1..=4).contains(&field) && typ == wire::WIRE_LEN_DELIM {
+                        header.identity[field as usize - 1] = identity.read_str()?;
+                    } else { identity.skip(typ)?; }
+                }
+            }
+            (4, wire::WIRE_LEN_DELIM) => header.ingress_id = batch.read_str()?,
+            (5, wire::WIRE_VARINT) => header.ingress_ns = batch.read_varint()?,
             (6, wire::WIRE_VARINT) => header.emitted_at_ns = batch.read_varint()?,
             _ => batch.skip(wt)?,
         }
@@ -98,15 +112,17 @@ pub fn transform(
         Ok(h) => h,
         Err(e) => return Ok(MetricFailure::Wire(e).into_outcome()),
     };
-    if !header.has_schema && msg.payload.is_empty() {
-        return Ok(TransformOutcome::AckUnstored);
+    if !header.has_schema {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "unsupported_metric_schema".into(), detail: "expected serviceradar.metric.v1".into()
+        });
     }
     let resource = header.resource;
     let env = MetricEnv {
         msg,
         ctx,
         resource,
-        emitted_at_ns: header.emitted_at_ns,
+        header,
         partition: or_default(resource.partition, msg.ingest_partition),
         agent_id: or_default(resource.agent_id, msg.ingest_agent_id),
         gateway_id: or_default(resource.gateway_id, "default"),
@@ -123,7 +139,7 @@ struct MetricEnv<'a> {
     msg: &'a MessageView<'a>,
     ctx: &'a TransformContext<'a>,
     resource: MetricResource<'a>,
-    emitted_at_ns: u64,
+    header: BatchHeader<'a>,
     partition: &'a str,
     agent_id: &'a str,
     gateway_id: &'a str,
@@ -159,7 +175,9 @@ fn emit_metrics(
         let mut unit: Option<&str> = None;
         let mut scale: Option<f64> = None;
         let mut counter_width: Option<i32> = None;
-        let mut metric_non_numeric = false;
+        let mut metadata = TagSet::new();
+        let mut kind = 0;
+        let mut monotonic = false;
         let mut metric_snmp_meta = SnmpFactMeta::default();
         metric_tags.clear();
 
@@ -167,6 +185,8 @@ fn emit_metrics(
             match (mtag, mwt) {
                 (1, wire::WIRE_LEN_DELIM) => metric_name = mr.read_str()?,
                 (2, wire::WIRE_LEN_DELIM) => metric_type = mr.read_str()?,
+                (3, wire::WIRE_VARINT) => kind = mr.read_varint()?,
+                (5, wire::WIRE_VARINT) => monotonic = mr.read_varint()? != 0,
                 (4, wire::WIRE_VARINT) => temporality = mr.read_varint()?,
                 (6, wire::WIRE_LEN_DELIM) => {
                     let u = mr.read_str()?;
@@ -188,30 +208,16 @@ fn emit_metrics(
                 }
                 (31, wire::WIRE_LEN_DELIM) => {
                     let (k, v) = wire::read_string_map_entry(mr.read_len_delimited()?)?;
-                    if k == "non_numeric" && v == "true" {
-                        metric_non_numeric = true;
-                    } else {
-                        metric_snmp_meta.apply(k, v);
-                    }
+                    if !metadata.insert(k, v) { return Err(MetricFailure::TagLimit); }
+                    metric_snmp_meta.apply(k, v);
                 }
                 _ => mr.skip(mwt)?,
             }
         }
-        let is_delta = (temporality != 0).then_some(temporality == TEMPORALITY_DELTA);
-
-        // Pre-hash the metric-level MD5 prefix ONCE per Metric (copied on stack per point).
-        let mut prefix_hasher = Md5::new();
-        let mut prefix_first = true;
-        for (name, value) in [
-            ("metric_type", metric_type),
-            ("metric_name", metric_name),
-            ("partition", env.partition),
-            ("agent_id", env.agent_id),
-            ("device_id", env.resource.device_id),
-            ("target_device_ip", env.target_ip),
-        ] {
-            feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
+        for (name, value) in ["source","payload_kind","producer_id","producer_kind"].into_iter().zip(env.header.identity) {
+            if !metric_tags.add_default(name, value) { return Err(MetricFailure::TagLimit); }
         }
+        let is_delta = (temporality != 0).then_some(temporality == TEMPORALITY_DELTA);
 
         let mut mr2 = wire::WireReader::new(m_bytes);
         let mut point_idx: usize = 0;
@@ -227,7 +233,11 @@ fn emit_metrics(
             let mut observed_ns: u64 = 0;
             let mut if_index: i32 = 0;
             let mut interface_uid: &str = "";
-            let mut point_non_numeric = false;
+            let mut point_meta = TagSet::new();
+            point_meta.reset_from(&metadata);
+            let mut raw_type = 0;
+            let mut start_ns = 0;
+            let mut reset = "";
             let mut snmp_meta = metric_snmp_meta;
             merged.reset_from(&metric_tags);
 
@@ -235,9 +245,18 @@ fn emit_metrics(
                 match (ptag, pwt) {
                     (1, wire::WIRE_FIXED64) => value = pr.read_f64()?,
                     (2, wire::WIRE_LEN_DELIM) => raw_value = pr.read_str()?,
+                    (3, wire::WIRE_VARINT) => raw_type = pr.read_varint()?,
+                    (5, wire::WIRE_VARINT) => start_ns = pr.read_varint()?,
+                    (6, wire::WIRE_LEN_DELIM) => reset = pr.read_str()?,
                     (4, wire::WIRE_VARINT) => observed_ns = pr.read_varint()?,
                     (7, wire::WIRE_VARINT) => if_index = pr.read_varint()? as i32,
                     (8, wire::WIRE_LEN_DELIM) => interface_uid = pr.read_str()?,
+                    (9, wire::WIRE_LEN_DELIM) => {
+                        let hint = pr.read_str()?;
+                        if !point_meta.add_default("series_identity_hint", hint) {
+                            return Err(MetricFailure::TagLimit);
+                        }
+                    }
                     (20, wire::WIRE_LEN_DELIM) => {
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
                         if !merged.insert(k, v) {
@@ -246,11 +265,8 @@ fn emit_metrics(
                     }
                     (21, wire::WIRE_LEN_DELIM) => {
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
-                        if k == "non_numeric" && v == "true" {
-                            point_non_numeric = true;
-                        } else {
-                            snmp_meta.apply(k, v);
-                        }
+                        if !point_meta.insert(k, v) { return Err(MetricFailure::TagLimit); }
+                    snmp_meta.apply(k, v);
                     }
                     _ => pr.skip(pwt)?,
                 }
@@ -261,33 +277,57 @@ fn emit_metrics(
 
             let timestamp_us = if observed_ns > 0 {
                 (observed_ns / 1_000) as i64
-            } else if env.emitted_at_ns > 0 {
-                (env.emitted_at_ns / 1_000) as i64
+            } else if env.header.emitted_at_ns > 0 {
+                (env.header.emitted_at_ns / 1_000) as i64
             } else {
                 msg.received_at_us
             };
             let opt_if_index = (if_index > 0).then_some(if_index);
 
-            if metric_non_numeric || point_non_numeric {
-                emit_non_numeric_state_inputs(
-                    msg,
-                    env.resource.device_id,
-                    env.partition,
-                    env.agent_id,
-                    metric_name,
-                    raw_value,
-                    snmp_meta,
-                    metric_idx,
-                    cur_point_idx,
-                    if_index,
-                    interface_uid,
-                    env.target_ip,
-                    timestamp_us,
-                    p_bytes,
-                    outputs,
-                )?;
-                produced = true;
-                continue;
+            if !merged.add_default("interface_uid", interface_uid)
+                || (!env.resource.host_id.is_empty() && !merged.insert("host_id", env.resource.host_id)) {
+                return Err(MetricFailure::TagLimit);
+            }
+            let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
+                .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
+            let attribution = env.ctx.snapshots.device_attribution.load();
+            let host = env.header.identity[0] == "sysmon-metrics" || metric_type == "sysmon.network";
+            let device = non_empty(env.resource.device_id).or_else(|| {
+                let index = &attribution.as_ref()?.value;
+                if host { index.device_by_agent_id(env.agent_id) }
+                else { index.device_by_confirmed_ip_str(env.partition, target) }
+            }).unwrap_or_default();
+            let text = point_meta.get("non_numeric") == "true";
+            let interface = !text && host && metric_name == "network.bytes_recv" && if_index > 0 && !device.is_empty()
+                && !point_meta.get("interface_kind").is_empty()
+                && matches!(point_meta.get("oper_state"), "up"|"down"|"testing"|"unknown"|"dormant"|"notpresent"|"lowerlayerdown")
+                && ![point_meta.get("if_name"),point_meta.get("interface"),merged.get("interface")].iter().all(|s| s.is_empty());
+            if interface || !snmp_meta.oid.is_empty() {
+                let before = outputs.state_inputs.len();
+                let number;
+                let raw = if raw_value.is_empty() && !text {
+                    number = value.to_string();
+                    &number
+                } else { raw_value };
+                emit_metric_state_inputs(msg, device, env.partition, env.agent_id, metric_name, raw,
+                    snmp_meta, metric_idx, cur_point_idx, if_index, interface_uid, target, timestamp_us,
+                    interface, &point_meta, merged.get("interface"), env.gateway_id, env.resource.host_id, outputs)?;
+                produced |= outputs.state_inputs.len() > before;
+            }
+            if text { continue; }
+            projection::metadata(&mut point_meta, &mut arena.metric_metadata, &env.header,
+                kind, temporality, monotonic, counter_width, raw_value, raw_type, start_ns, reset)?;
+            let mut prefix_hasher = Md5::new();
+            let mut prefix_first = true;
+            for (name, value) in [
+                ("metric_type", metric_type),
+                ("metric_name", metric_name),
+                ("partition", env.partition),
+                ("agent_id", env.agent_id),
+                ("device_id", device),
+                ("target_device_ip", target),
+            ] {
+                feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
             }
 
             let mut series_key_hex = [0u8; 32];
@@ -311,7 +351,7 @@ fn emit_metrics(
                 sink.push_str(env.agent_id); // 3: agent_id
                 sink.push_str(metric_name); // 4: metric_name
                 sink.push_str(metric_type); // 5: metric_type
-                sink.push_opt_str(non_empty(env.resource.device_id)); // 6: device_id
+                sink.push_opt_str(non_empty(device)); // 6: device_id
                 sink.push_f64(value); // 7: value
                 sink.push_opt_str(unit); // 8: unit
                 sink.push_opt_i32(opt_if_index); // 9: if_index
@@ -319,8 +359,9 @@ fn emit_metrics(
                 sink.push_opt_f64(scale); // 11: scale
                 sink.push_opt_bool(is_delta); // 12: is_delta
                 sink.push_opt_i32(counter_width); // 13: counter_width
-                sink.push_opt_str(non_empty(env.target_ip)); // 14: target_device_ip
-                sink.push_json_raw(&arena.scratch_str); // 15: tags
+                sink.push_opt_str(non_empty(target)); // 14: target_device_ip
+                sink.push_json_raw(&arena.scratch_str);
+                sink.push_json_raw(&arena.metric_metadata);
                 sink.end_row().map_err(wire::WireError::from)?;
                 produced = true;
             }
@@ -329,7 +370,7 @@ fn emit_metrics(
                 && snap.value.index.may_match_metric(metric_name, metric_type, merged.as_slice(), &[
                         ("unit", unit.unwrap_or_default()),
                         ("gateway_id", env.gateway_id),
-                        ("device_id", env.resource.device_id),
+                        ("device_id", device),
                         ("agent_id", env.agent_id),
                         ("partition", env.partition),
                         ("series_key", series_key),
@@ -342,7 +383,7 @@ fn emit_metrics(
                     metric_type,
                     unit,
                     env.gateway_id,
-                    env.resource.device_id,
+                    device,
                     env.resource.service_name,
                     env.agent_id,
                     env.partition,
@@ -350,6 +391,9 @@ fn emit_metrics(
                     value,
                     timestamp_us,
                     &arena.scratch_str,
+                    &arena.metric_metadata,
+                    point_meta.as_slice(),
+                    merged.as_slice(),
                     outputs,
                 );
             }

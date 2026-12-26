@@ -179,7 +179,7 @@ fn addon_record_republishes_and_emits_bulk_ledger() {
 }
 
 #[test]
-fn metrics_batch_writes_16_columns_and_empty_state_payload() {
+fn metrics_batch_writes_canonical_columns_and_empty_state_payload() {
     let mut res_buf = Vec::new();
     enc_bytes(1, b"ag-1", &mut res_buf);
     enc_bytes(2, b"gw-1", &mut res_buf);
@@ -195,6 +195,7 @@ fn metrics_batch_writes_16_columns_and_empty_state_payload() {
     enc_bytes(20, &pt_buf, &mut metric_buf);
 
     let mut batch = Vec::new();
+    enc_bytes(1, b"serviceradar.metric.v1", &mut batch);
     enc_bytes(2, &res_buf, &mut batch);
     enc_bytes(20, &metric_buf, &mut batch);
 
@@ -268,11 +269,8 @@ fn enc_uint(field: u32, v: u64, out: &mut Vec<u8>) {
 
 fn run_bulk(frame: &[u8]) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
+    crate::transforms::metrics::tests::apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
     let res = transform(
@@ -469,11 +467,9 @@ fn direct_and_nested_snmp_text_points_emit_facts_without_numeric_rows() {
     pb::str(1, "sysName", &mut metric);
     pb::str(2, "snmp", &mut metric);
     pb::bytes(20, &point, &mut metric);
-    let mut resource = Vec::new();
-    pb::str(9, "sr:dev-1", &mut resource);
+    pb::bytes(31, &pb::string_entry("target_device_ip", "192.0.2.10"), &mut metric);
     let mut batch = Vec::new();
     pb::str(1, "serviceradar.metric.v1", &mut batch);
-    pb::bytes(2, &resource, &mut batch);
     pb::bytes(20, &metric, &mut batch);
     let mut record = Vec::new();
     pb::uint(4, 7, &mut record);

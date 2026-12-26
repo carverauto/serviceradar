@@ -58,7 +58,7 @@ impl<'a> SnmpFactMeta<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_non_numeric_state_inputs(
+pub(super) fn emit_metric_state_inputs(
     msg: &MessageView<'_>,
     device_uid: &str,
     partition: &str,
@@ -72,7 +72,11 @@ pub(super) fn emit_non_numeric_state_inputs(
     interface_uid: &str,
     host_ip: &str,
     timestamp_us: i64,
-    point_bytes: &[u8],
+    has_ifhost_identity: bool,
+    metadata: &super::TagSet<'_>,
+    interface: &str,
+    gateway: &str,
+    host_id: &str,
     outputs: &mut TransformOutputs,
 ) -> Result<(), wire::WireError> {
     let observed_at_ns = timestamp_us.saturating_mul(1_000);
@@ -80,12 +84,16 @@ pub(super) fn emit_non_numeric_state_inputs(
     let msg_ident = wire::format_msg_identity(msg, &mut msg_id_buf).unwrap_or("unknown");
     let device_block = u32::from(block_for_key(device_uid));
 
-    let has_ifhost_identity = (if_index > 0 || !interface_uid.is_empty())
-        && !device_uid.is_empty()
-        && !host_ip.is_empty();
     let mut attrs = String::new();
     if has_ifhost_identity {
-        wire::write_string_map_entries_json(point_bytes, 20, &mut attrs)?;
+        super::write_merged_tags_json(metadata.as_slice(), &mut attrs);
+        attrs.pop();
+        for (key, value) in [("interface", interface), ("agent_id", agent_id), ("gateway_id", gateway)] {
+            if !value.is_empty() && metadata.get(key).is_empty() {
+                crate::transforms::candidates::string_field(&mut attrs, key, value);
+            }
+        }
+        attrs.push('}');
     }
 
     if !device_uid.is_empty() && !snmp_meta.oid.is_empty() {
@@ -213,7 +221,7 @@ pub(super) fn emit_non_numeric_state_inputs(
                     interface_uid: interface_uid.to_owned(),
                     if_index,
                     host_ip: host_ip.to_owned(),
-                    host_id: String::new(),
+                    host_id: host_id.to_owned(),
                     partition: partition.to_owned(),
                     observed_at_ns,
                     attributes_json: attrs,
@@ -240,6 +248,9 @@ pub(super) fn evaluate_metric_rules(
     value: f64,
     timestamp_us: i64,
     tags_json: &str,
+    metadata_json: &str,
+    metadata: &[(&str, &str)],
+    tags: &[(&str, &str)],
     outputs: &mut TransformOutputs,
 ) {
     let mut rec_id_buf = wire::StackStr::<96>::new();
@@ -248,8 +259,9 @@ pub(super) fn evaluate_metric_rules(
 
     use crate::transforms::candidates::{emit, string_field};
     if !tags_json.contains(r#""metric_name""#)
-        && snap.index.visit_simple_matches("metric", metric_name, |rule, rev, fields, key| {
-            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields,
+        && snap.index.visit_borrowed_matches("metric", metric_name, None, None, value,
+            metadata, tags, |rule, rev, fields, key, violated| {
+            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
                 "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us, |dst| {
                     dst.push('{');
                     string_field(dst, "gateway_id", gateway_id);
@@ -272,6 +284,8 @@ pub(super) fn evaluate_metric_rules(
                     }
                     dst.push_str(",\"tags\":");
                     dst.push_str(tags_json);
+                    dst.push_str(",\"metadata\":");
+                    dst.push_str(metadata_json);
                     dst.push('}');
                 });
         })
@@ -279,6 +293,9 @@ pub(super) fn evaluate_metric_rules(
         return;
     }
     let mut rec = Map::new();
+    if let Ok(metadata) = serde_json::from_str(metadata_json) {
+        rec.insert("metadata".into(), metadata);
+    }
     rec.insert("gateway_id".to_owned(), Value::String(gateway_id.to_owned()));
     if let Some(unit) = unit {
         rec.insert("unit".to_owned(), Value::String(unit.to_owned()));

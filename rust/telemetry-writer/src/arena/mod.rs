@@ -69,6 +69,7 @@ pub struct ScratchArena {
     pub decompress_buf: Vec<u8>,
     pub max_decompressed_bytes: usize,
     pub scratch_str: String,
+    pub(crate) metric_metadata: String,
     pub scratch_bytes: Vec<u8>,
     dctx: DCtx<'static>,
 }
@@ -83,6 +84,7 @@ impl ScratchArena {
             decompress_buf: Vec::with_capacity(cap),
             max_decompressed_bytes,
             scratch_str: String::with_capacity(4096),
+            metric_metadata: String::with_capacity(1024),
             scratch_bytes: Vec::with_capacity(4096),
             dctx,
         }

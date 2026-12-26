@@ -50,7 +50,6 @@ impl CoreWorker {
         let message = message.message;
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
         let subject = message.subject.as_str();
-        let mut covered_by_other_block = false;
         let subject = if let Some((prefix, tail)) = subject.split_once(".v1.b")
             && matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
                 | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
@@ -59,19 +58,18 @@ impl CoreWorker {
             && let Some((block, source)) = tail.split_once('.')
             && block.bytes().all(|b| b.is_ascii_digit())
             && block.len() == 3
-            && let Ok(id @ 0..=127) = block.parse::<u16>()
-            && let Some(assigned) = self.bindings[bi].lease_block_id
+            && let Ok(0..=127) = block.parse::<u16>()
+            && self.bindings[bi].lease_block_id.is_some()
             && logical.push_str(prefix)
             && logical.push_byte(b'.')
             && logical.push_str(source)
         {
-            covered_by_other_block = assigned != id;
             logical.as_str()
         } else {
             subject
         };
         let routed = dataset_for_subject(subject);
-        let dataset = if !covered_by_other_block && self.active.contains(&routed) {
+        let dataset = if self.active.contains(&routed) {
             routed
         } else {
             DatasetId::Default
@@ -175,6 +173,11 @@ impl CoreWorker {
                 );
                 self.held.insert(key, HeldSource { message, dataset });
                 let now = Instant::now();
+                for idx in 0..self.sinks.len() {
+                    if self.sinks[idx].row_count() > 0 {
+                        self.include_source(self.sinks[idx].table().index(), dataset);
+                    }
+                }
                 let loads = handoff_sinks_to_coalescers(
                     msg_idx,
                     &mut self.sinks,

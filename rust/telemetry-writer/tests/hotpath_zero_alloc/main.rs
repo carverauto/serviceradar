@@ -301,7 +301,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
 
     let event = MessageView {
         subject: "events.ocsf.example",
-        payload: br#"{"id":"example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection"}"#,
+        payload: br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection"}"#,
         ..binary[0].1
     };
     let messages = [binary.as_slice(), &[(DatasetId::Events, event)]].concat();
@@ -329,7 +329,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 assert!(reference.truncated_to_reference && reference.inline_payload_json.is_empty());
                 assert!(!reference.stored_record_ref.is_empty());
             }
-            DatasetId::Metrics => assert_eq!(outputs.candidates.len(), 100),
+            DatasetId::Metrics => {
+                assert_eq!(outputs.candidates.len(), 100);
+                assert!(outputs.candidates.iter().all(|c| c.metric_violation_increment == 1));
+            }
             _ => assert!(outputs.candidates.is_empty()),
         }
         outputs.clear();
@@ -492,6 +495,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     );
     assert_eq!(csv_traces, HOTPATH_ITERATIONS, "otel_traces rows");
     assert_eq!(csv_flows, HOTPATH_ITERATIONS, "ocsf_network_activity rows");
-    assert_eq!(csv_rows, 105 * HOTPATH_ITERATIONS, "total CSV rows");
-    assert_eq!(pg_rows, 104 * HOTPATH_ITERATIONS, "total PGCOPY rows");
+    assert_eq!(csv_rows, 106 * HOTPATH_ITERATIONS, "total CSV rows");
+    assert_eq!(pg_rows, 105 * HOTPATH_ITERATIONS, "total PGCOPY rows");
 }

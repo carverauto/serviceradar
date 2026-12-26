@@ -39,7 +39,10 @@ struct CompiledStatefulRule {
     read_fields: Arc<[String]>,
 }
 
+mod borrowed;
+
 struct CompiledPromotionRule {
+    prepared: Option<PromotionMatch>,
     rule: PromotionRule,
     predicates: CompiledPredicates,
     read_fields: Arc<[String]>,
@@ -94,44 +97,6 @@ impl CompiledRuleIndex {
                         })
                     }))
         })
-    }
-
-    pub fn visit_simple_matches(
-        &self,
-        signal: &str,
-        value: &str,
-        mut emit: impl FnMut(&str, u64, &[String], Option<&str>),
-    ) -> bool {
-        let (rules, field, group) = match signal {
-            "log" if self.promotion_rules.is_empty() => (&self.log_rules, "body_contains", "service_name"),
-            "event" => (&self.event_rules, "body_contains", ""),
-            "metric" if value.is_ascii() => (&self.metric_rules, "metric_name", "metric_name"),
-            _ => return false,
-        };
-        for compiled in rules {
-            let rule = &compiled.rule;
-            if rule.match_clause.len() != 1
-                || rule.match_clause.get(field).and_then(Value::as_str).is_none_or(|s| !s.is_ascii() || s.is_empty())
-                || rule.group_by.len() > 1
-                || rule.group_by.first().is_some_and(|key| key != group)
-                || (signal == "event" && (!rule.group_by.is_empty() || compiled.anomaly_open))
-                || (signal != "metric" && compiled.predicates.body_contains.is_none())
-            {
-                return false;
-            }
-        }
-        for compiled in rules {
-            let rule = &compiled.rule;
-            let matched = if signal != "metric" {
-                compiled.predicates.body_contains.as_ref().is_some_and(|p| p.is_match(value))
-            } else {
-                possible_string(rule.match_clause.get(field), Some(value))
-            };
-            if matched {
-                emit(&rule.rule_id, rule.rule_revision, &compiled.read_fields, rule.group_by.first().map(String::as_str));
-            }
-        }
-        true
     }
 
     pub fn may_match_log(
@@ -358,19 +323,7 @@ impl CompiledRuleIndex {
                     continue;
                 }
                 let severity_id = resolve_promotion_severity(record.raw, &rule.event);
-                let (should_alert, alert_config) =
-                    should_create_promotion_alert(&rule.event, severity_id);
-                output.promotions.push(PromotionMatch {
-                    rule_id: rule.rule_id.clone(),
-                    rule_revision: rule.rule_revision,
-                    rule_name: rule.name.clone(),
-                    priority: rule.priority,
-                    event_overrides: rule.event.clone(),
-                    should_create_promotion_alert: should_alert,
-                    alert_config,
-                    resolved_severity_id: severity_id,
-                    rule_read_fields: Arc::clone(&compiled.read_fields),
-                });
+                output.promotions.push(promotion(rule, &compiled.read_fields, severity_id));
                 // Match LogPromotion's Enum.find first-match semantics.
                 break;
             }
@@ -458,7 +411,11 @@ fn compile_promotion_rules(
         if buckets.index_clause(&rule.match_clause, None, idx) {
             catch_all_count += 1;
         }
+        let prepared = rule.event.get("severity_id").and_then(Value::as_i64)
+            .map(|id| promotion(&rule, &read_fields, id))
+            .filter(|pm| !pm.should_create_promotion_alert);
         compiled.push(CompiledPromotionRule {
+            prepared,
             rule,
             predicates,
             read_fields,
@@ -467,4 +424,20 @@ fn compile_promotion_rules(
 
     buckets.finalize();
     Ok((compiled, buckets, catch_all_count))
+}
+
+fn promotion(rule: &PromotionRule, read_fields: &Arc<[String]>, severity_id: i64) -> PromotionMatch {
+    let (should_alert, alert_config) =
+        should_create_promotion_alert(&rule.event, severity_id);
+    PromotionMatch {
+        rule_id: rule.rule_id.clone(),
+        rule_revision: rule.rule_revision,
+        rule_name: rule.name.clone(),
+        priority: rule.priority,
+        event_overrides: rule.event.clone(),
+        should_create_promotion_alert: should_alert,
+        alert_config,
+        resolved_severity_id: severity_id,
+        rule_read_fields: Arc::clone(read_fields),
+    }
 }

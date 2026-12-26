@@ -263,6 +263,16 @@ impl StarRocksStore {
 
     /// Checks whether the StarRocks FE accepts TCP connections.
     pub async fn probe_shared(&self) -> bool {
+        if let Some(gate) = &self.trace_gate {
+            let probe = async {
+                let mut store = gate.lock().await;
+                let Ok(client) = store.connect().await else { return false };
+                matches!(client.try_shared_lock(7_203_950_116).await, Ok(Some(_)))
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(3), probe).await, Ok(true)) {
+                return false;
+            }
+        }
         matches!(
             tokio::time::timeout(
                 Duration::from_secs(3),

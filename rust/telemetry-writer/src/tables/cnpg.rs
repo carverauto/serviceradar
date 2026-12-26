@@ -133,6 +133,7 @@ pub(super) fn cnpg_copy_spec(table: TableId) -> Option<TableCopySpec> {
                 col("counter_width", Integer),
                 col("target_device_ip", Text),
                 col("tags", Jsonb),
+                col("metadata", Jsonb),
             ],
             ConflictClause::DoNothing,
         ),

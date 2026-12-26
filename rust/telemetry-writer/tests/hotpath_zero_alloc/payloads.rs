@@ -160,6 +160,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     ); // tags
+    encode_bytes_field(31, &encode_string_map_entry("region", "example"), &mut metric);
     for i in 0..point_count {
         let mut pt = Vec::new();
         encode_f64_field(1, 0.125 + (i as f64) * 0.001, &mut pt); // value
@@ -261,11 +262,16 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
     let rules = br#"{"stateful_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000013","enabled":true,"signal":"event",
-         "match":{"body_contains":"accepted connection"}},
+         "match":{"body_contains":"accepted connection","subject_prefix":"events."}},
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
-         "match":{"body_contains":"accepted connection"},"group_by":["service_name"]},
+         "match":{"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
-         "match":{"metric_name":"system.cpu.utilization"},"group_by":["metric_name"]}
+         "match":{"metric_name":"system.cpu.utilization","metadata_equals":{"region":"example"},
+                  "condition":{"threshold":0,"comparison":"gt"}},"group_by":["metric_name"]}
+    ],"promotion_rules":[
+        {"rule_id":"019b1000-0000-7000-8000-000000000014",
+         "match":{"service_name":"syslog.example.com","body_contains":"accepted connection"},
+         "event":{"severity_id":2,"alert":false}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 

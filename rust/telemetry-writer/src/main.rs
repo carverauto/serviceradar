@@ -188,8 +188,8 @@ fn build_config(cli: Cli) -> Result<WriterConfig> {
         }
         None => None,
     };
-    if !cfg.starrocks_enabled() && cfg.cnpg.is_none() {
-        anyhow::bail!("no telemetry store: set STARROCKS_FE_URL or CNPG_HOST");
+    if cfg.cnpg.is_none() {
+        anyhow::bail!("CNPG_HOST is required for telemetry storage or the StarRocks trace write gate");
     }
     if cli.workers > 0 {
         cfg.worker_count = cli.workers;

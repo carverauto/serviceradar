@@ -301,8 +301,9 @@ impl CoreWorker {
                 let Some(session) = state.session.as_mut() else {
                     return processed > 0;
                 };
-                match session.request_pull(grant_msgs, grant_bytes, idle).await {
-                    Ok(_) => {}
+                match session.pull(grant_msgs, grant_bytes).await {
+                    Ok(None) => return processed > 0,
+                    Ok(Some(_)) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
                         warn!(consumer = %state.durable, error = %err, "pending message exceeds the pull byte budget");
                         state.drain_before_rebind();

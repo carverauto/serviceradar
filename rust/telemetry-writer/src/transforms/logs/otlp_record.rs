@@ -295,14 +295,16 @@ pub(super) fn process_otlp_log_record(
         if !attrs.contains("serviceradar.ingest")
             && !attrs.contains(r#""service_name""#)
             && !resource.contains(r#""service_name""#)
-            && snap.index.visit_simple_matches("log", body.unwrap_or_default(), |rule, rev, fields, key| {
+            && let Some(promotion) = snap.index.borrowed_promotion(body.unwrap_or_default(), service_name, msg.subject)
+            && snap.index.visit_borrowed_matches("log", body.unwrap_or_default(), service_name,
+                Some(msg.subject), 0.0, &[], &[], |rule, rev, fields, key, violated| {
                 if key.is_some() && service_name.is_none() {
                     return;
                 }
                 let mut buf = [0; 36];
                 crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
                 let id = std::str::from_utf8(&buf).unwrap();
-                emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields,
+                emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
                     "log", key.zip(service_name), id, timestamp_us, |dst| {
                         dst.push('{');
                         string_field(dst, "id", id);
@@ -332,6 +334,13 @@ pub(super) fn process_otlp_log_record(
                     });
             })
         {
+            if let Some(pm) = promotion {
+                let mut buf = [0; 36];
+                crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
+                super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
+                    pm, std::str::from_utf8(&buf).unwrap(), timestamp_us, body, service_name,
+                    source, source_ip, trace_id, span_id, attributed_device_uid, &Value::Null)?;
+            }
             return Ok(());
         }
         let attrs_val: Value = serde_json::from_str(&s[attrs_range]).unwrap_or(Value::Null);

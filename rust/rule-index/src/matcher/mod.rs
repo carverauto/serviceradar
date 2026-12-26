@@ -1,7 +1,7 @@
 //! Exact predicate, group-key, and metric-condition parity with
 //! `ServiceRadar.Observability.StatefulAlertEngine.{RuleMatcher,Record,MetricCondition}`.
 
-mod metric;
+pub(crate) mod metric;
 mod predicates;
 
 use std::collections::BTreeMap;

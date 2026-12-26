@@ -274,7 +274,7 @@ fn parse_leading_float(s: &str) -> Option<f64> {
     s[..end].parse::<f64>().ok()
 }
 
-fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: &str) -> bool {
+pub(crate) fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: &str) -> bool {
     let (Some(v), Some(t)) = (value, threshold) else {
         return false;
     };
