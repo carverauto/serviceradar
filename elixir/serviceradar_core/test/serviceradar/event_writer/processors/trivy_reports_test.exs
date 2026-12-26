@@ -96,6 +96,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       assert row.metadata["finding_info"]["dimensions"]["resource_name"] == "nginx-123"
       assert row.metadata["security_signal"]["finding_uid"] == row.metadata["finding_info"]["uid"]
       assert row.metadata["service_radar"]["source_type"] == "trivy"
+      assert row.metadata["service_radar"]["agent_id"] == nil
       assert row.metadata["service_radar"]["finding_uid"] == row.metadata["finding_info"]["uid"]
       assert row.metadata["service_radar"]["device_hostname"] == "worker-1"
       assert row.metadata["service_radar"]["pod_uid"] == "pod-uid-1"

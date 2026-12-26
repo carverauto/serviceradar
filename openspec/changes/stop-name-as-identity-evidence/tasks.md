@@ -176,16 +176,16 @@ invented uids and names). Unboxed database tests delete every row they create.
       is not soft-deleted.
 
 ## 9. Attribution by name (T1-T5, D12)
-- [ ] 9.1 `DeviceCorrelation`: scope the hostname and name lookups to the candidate's partition
+- [x] 9.1 `DeviceCorrelation`: scope the hostname and name lookups to the candidate's partition
       when present, read at most two rows, attribute only on one; emit `ambiguous_name`
       telemetry and cache the miss. **Regression**: two live same-named devices leave the event
       unattributed. **Guard**: one attaches; an address is used before a name.
-- [ ] 9.2 Falco and Trivy: delete `inferred_agent_id/1`; store and correlate only a supplied
+- [x] 9.2 Falco and Trivy: delete `inferred_agent_id/1`; store and correlate only a supplied
       agent id. **Regression**: a payload without an agent id stores no `agent-<host>` id and is
       not correlated through one. Re-check `falco_events_test.exs` line 145.
-- [ ] 9.3 `K8sNodes.lookup_device_uid/1`: exactly one live match, else nil. **Regression**: two
+- [x] 9.3 `K8sNodes.lookup_device_uid/1`: exactly one live match, else nil. **Regression**: two
       same-named devices leave the readiness event without a device.
-- [ ] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
+- [x] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
       **Regression**: two devices with one hostname yield `:device_not_found` instead of the
       lowest uid.
 - [ ] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short

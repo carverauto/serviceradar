@@ -159,6 +159,7 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEventsTest do
 
       row = FalcoEvents.parse_message(message)
 
+      assert row.metadata["service_radar"]["agent_id"] == nil
       assert row.metadata["service_radar"]["device_hostname"] == "agent-k8s-cp3-worker1"
       assert row.metadata["service_radar"]["node_name"] == "agent-k8s-cp3-worker1"
       assert row.device[:uid] == "agent-k8s-cp3-worker1"
