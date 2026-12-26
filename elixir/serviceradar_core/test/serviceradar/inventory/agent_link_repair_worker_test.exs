@@ -337,6 +337,39 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     assert [^kept] = agent_identifiers(actor, agent_uid)
   end
 
+  test "keeps the exact default-partition row over an older NULL-partition agent_id row", %{
+    actor: actor
+  } do
+    {:ok, device} = create_device(actor)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    {:ok, null_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "legacy")
+
+    ServiceRadar.Repo.query!(
+      "UPDATE platform.device_identifiers SET partition = NULL WHERE id = $1",
+      [null_row.id]
+    )
+
+    {:ok, default_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
+    assert null_row.id < default_row.id
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [kept] = agent_identifiers(actor, agent_uid)
+    assert kept.id == default_row.id
+    assert kept.partition == "default"
+
+    %{rows: archived} =
+      ServiceRadar.Repo.query!(
+        "SELECT id, archive_reason FROM platform.device_identifier_archive WHERE id = $1",
+        [null_row.id]
+      )
+
+    assert archived == [[null_row.id, "duplicate_agent_id_partition"]]
+  end
+
   defp create_device(actor, opts \\ []) do
     uid = "sr:" <> Ecto.UUID.generate()
     seed = System.unique_integer([:positive, :monotonic])

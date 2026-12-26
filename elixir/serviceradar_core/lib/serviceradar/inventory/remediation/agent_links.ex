@@ -48,7 +48,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
-  alias ServiceRadar.Inventory.Identity.SourceRetirement
+  alias ServiceRadar.Inventory.Identity.AgentIdentifierPartition
   alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Inventory.Remediation.Decisions
   alias ServiceRadar.Inventory.Remediation.Manifest
@@ -61,7 +61,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   @step "agent-links"
   @default_statuses [:connected]
   @active_alias_states [:detected, :confirmed, :updated]
-  @duplicate_partition_archive_reason "duplicate_agent_id_partition"
   # A real host carries identity for one machine. Beyond this many MAC
   # identifiers the row is a faker/merge chimera, not a single host.
   @max_plausible_host_macs 32
@@ -168,9 +167,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     }
 
     cond do
-      is_nil(expected) ->
-        %{base | skip_reason: :no_expected_hostname}
-
       # The agent stays on the device an operator deleted; a new one would undo the deletion.
       Device.operator_deleted?(device) ->
         %{base | skip_reason: :operator_deleted}
@@ -307,25 +303,26 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     agent = plan.agent
     hostname = agent.host || agent.name
 
-    Map.merge(
-      %{
-        hostname: hostname,
-        name: hostname,
-        attribute_provenance: restore_provenance(hostname),
-        agent_id: agent.uid,
-        last_seen_time: DateTime.utc_now(),
-        discovery_sources: ["agent"],
-        metadata:
-          Map.merge(row.metadata || %{}, %{"created_by" => "dire_remediation", "step" => @step})
-      },
-      agent_ip_attrs(agent, row.uid, row.partition)
-    )
+    %{
+      agent_id: agent.uid,
+      last_seen_time: DateTime.utc_now(),
+      discovery_sources: ["agent"],
+      metadata:
+        Map.merge(row.metadata || %{}, %{"created_by" => "dire_remediation", "step" => @step})
+    }
+    |> Map.merge(restore_hostname_attrs(hostname))
+    |> Map.merge(agent_ip_attrs(agent, row.uid, row.partition))
   end
 
-  defp restore_provenance(hostname) when is_binary(hostname) and hostname != "",
-    do: %{"name" => AttributeStrength.tag("name", :agent_check_in, "agent")}
+  defp restore_hostname_attrs(hostname) when is_binary(hostname) and hostname != "" do
+    %{
+      hostname: hostname,
+      name: hostname,
+      attribute_provenance: %{"name" => AttributeStrength.tag("name", :agent_check_in, "agent")}
+    }
+  end
 
-  defp restore_provenance(_hostname), do: %{}
+  defp restore_hostname_attrs(_hostname), do: %{}
 
   defp create_attrs(agent) do
     %{
@@ -366,18 +363,14 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^plan.agent_uid)
       |> read_all!(actor)
 
-    target_partition =
-      if plan.action == :create do
-        normalize_partition(plan.create_attrs && Map.get(plan.create_attrs, :partition))
-      else
-        device_partition(target_uid, actor)
-      end
+    target_partition = planned_partition(plan, target_uid, actor)
 
-    {keeper, surplus} = select_identifier_keeper(identifiers, target_uid, target_partition)
+    {keeper, surplus} =
+      AgentIdentifierPartition.select_keeper(identifiers, target_uid, target_partition)
+
     moves = if keeper && keeper.device_id != target_uid, do: [keeper], else: []
 
-    fix_partition? =
-      keeper != nil and normalize_partition(keeper.partition) != target_partition
+    fix_partition? = keeper != nil and keeper.partition != target_partition
 
     alias_ids =
       if Decisions.valid_ip?(plan.agent.ip) do
@@ -408,6 +401,16 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         assign_target_agent?: assign_target_agent?,
         alias_ids: alias_ids
     }
+  end
+
+  defp planned_partition(%{action: :create}, _target_uid, _actor), do: "default"
+
+  defp planned_partition(_plan, target_uid, actor) do
+    case AgentIdentifierPartition.device_partition(target_uid, actor) do
+      {:ok, partition} -> partition
+      {:error, error} ->
+        raise "AgentLinks: cannot read partition of #{target_uid}: #{inspect(error)}"
+    end
   end
 
   defp device_agent_link_repairs(_agent_uid, nil, _action), do: {false, []}
@@ -748,75 +751,14 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   end
 
   defp repair_identifiers(plan, target_uid, manifest, actor) do
-    target_partition = device_partition(target_uid, actor)
-    now = DateTime.utc_now()
-
-    result =
-      Repo.transaction(fn ->
-        rows = lock_agent_identifier_rows(plan.agent_uid)
-
-        case select_identifier_keeper(rows, target_uid, target_partition) do
-          {nil, []} ->
-            case upsert_agent_identifier(target_uid, plan.agent_uid, target_partition, actor) do
-              {:ok, identifier} ->
-                %{registered: [identifier.id], archived: [], moved: [], partition_fixed: []}
-
-              {:error, error} ->
-                Repo.rollback(error)
-            end
-
-          {keeper, surplus} ->
-            archived =
-              Enum.map(surplus, fn row ->
-                _ =
-                  SourceRetirement.archive_identifiers(
-                    row.device_id,
-                    [row.id],
-                    now,
-                    @duplicate_partition_archive_reason
-                  )
-
-                row.id
-              end)
-
-            moved =
-              if keeper.device_id == target_uid do
-                []
-              else
-                case DeviceIdentifier
-                     |> Ash.Query.filter(id == ^keeper.id)
-                     |> Ash.read_one!(actor: actor)
-                     |> Ash.Changeset.for_update(:reassign_device, %{device_id: target_uid})
-                     |> Ash.update(actor: actor) do
-                  {:ok, _} -> [keeper.id]
-                  {:error, error} -> Repo.rollback(error)
-                end
-              end
-
-            partition_fixed =
-              if normalize_partition(keeper.partition) == target_partition do
-                []
-              else
-                query!(
-                  "UPDATE platform.device_identifiers SET partition = $1, last_seen = $2 WHERE id = $3",
-                  [target_partition, now, keeper.id]
-                )
-
-                [keeper.id]
-              end
-
-            %{
-              registered: [],
-              archived: archived,
-              moved: moved,
-              partition_fixed: partition_fixed
-            }
-        end
-      end)
-
-    case result do
+    case AgentIdentifierPartition.reconcile(
+           plan.agent_uid,
+           target_uid,
+           "dire_remediation",
+           actor
+         ) do
       {:ok, changes} ->
-        record_identifier_changes(changes, plan.agent_uid, target_uid, target_partition, manifest)
+        record_identifier_changes(changes, plan.agent_uid, target_uid, manifest)
         :ok
 
       {:error, _} = error ->
@@ -824,32 +766,21 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     end
   end
 
-  defp upsert_agent_identifier(target_uid, agent_uid, partition, actor) do
-    DeviceIdentifier
-    |> Ash.Changeset.for_create(:upsert, %{
-      device_id: target_uid,
-      identifier_type: :agent_id,
-      identifier_value: agent_uid,
-      partition: partition,
-      confidence: :strong,
-      source: "dire_remediation"
-    })
-    |> Ash.create(actor: actor)
-  end
+  defp record_identifier_changes(changes, agent_uid, target_uid, manifest) do
+    target_partition = changes.partition
 
-  defp record_identifier_changes(changes, agent_uid, target_uid, target_partition, manifest) do
     if changes.archived != [] do
       Manifest.record(
         manifest,
         @step,
         :archive_duplicate_agent_identifier,
         "platform.device_identifier_archive",
-        changes.archived,
+        Enum.map(changes.archived, & &1.id),
         %{
           agent_uid: agent_uid,
           to: target_uid,
           partition: target_partition,
-          archive_reason: @duplicate_partition_archive_reason
+          archive_reason: AgentIdentifierPartition.archive_reason()
         }
       )
     end
@@ -860,7 +791,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         @step,
         :reassign_agent_identifier,
         "platform.device_identifiers",
-        changes.moved,
+        Enum.map(changes.moved, & &1.id),
         %{agent_uid: agent_uid, to: target_uid}
       )
     end
@@ -871,7 +802,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         @step,
         :normalize_agent_identifier_partition,
         "platform.device_identifiers",
-        changes.partition_fixed,
+        Enum.map(changes.partition_fixed, & &1.id),
         %{agent_uid: agent_uid, to: target_uid, partition: target_partition}
       )
     end
@@ -887,55 +818,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       )
     end
   end
-
-  defp lock_agent_identifier_rows(agent_uid) do
-    %{rows: rows} =
-      query!(
-        """
-        SELECT id, device_id, partition
-        FROM platform.device_identifiers
-        WHERE identifier_type = 'agent_id' AND identifier_value = $1
-        ORDER BY id ASC
-        FOR UPDATE
-        """,
-        [agent_uid]
-      )
-
-    Enum.map(rows, fn [id, device_id, partition] ->
-      %{id: id, device_id: device_id, partition: partition}
-    end)
-  end
-
-  defp select_identifier_keeper([], _target_uid, _target_partition), do: {nil, []}
-
-  defp select_identifier_keeper(rows, target_uid, target_partition) do
-    [keeper | surplus] =
-      Enum.sort_by(rows, fn row ->
-        {
-          if(normalize_partition(row.partition) == target_partition, do: 0, else: 1),
-          if(row.device_id == target_uid, do: 0, else: 1),
-          row.id
-        }
-      end)
-
-    {keeper, surplus}
-  end
-
-  defp device_partition(device_uid, actor) do
-    case Device.get_by_uid(device_uid, true, actor: actor) do
-      {:ok, %Device{partition: partition}} -> normalize_partition(partition)
-      _ -> "default"
-    end
-  end
-
-  defp normalize_partition(partition) when is_binary(partition) do
-    case String.trim(partition) do
-      "" -> "default"
-      trimmed -> trimmed
-    end
-  end
-
-  defp normalize_partition(_), do: "default"
 
   defp stale_aliases(plan, manifest, actor) do
     staled =
