@@ -1273,7 +1273,8 @@ gobgp:
     pullPolicy: IfNotPresent
   # gobgpd's gRPC management API has no authentication. api.host takes effect only
   # together with service.api.enabled=true; without it the API listens on localhost
-  # inside the pod whatever api.host says. See the chart README.
+  # inside the pod whatever api.host says, and with the network policy enabled its
+  # port is also left out of the shared grants for the GoBGP pod. See the chart README.
   api:
     host: "127.0.0.1"
     port: 50051

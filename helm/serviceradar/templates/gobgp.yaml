@@ -108,7 +108,7 @@ spec:
             --config-file /etc/gobgp/gobgpd.toml \
             --api-hosts {{ $apiHost }}:{{ $apiPort }}
         ports:
-        - name: grpc
+        - name: {{ include "serviceradar.gobgpApiPortName" . }}
           containerPort: {{ $apiPort }}
           protocol: TCP
         - name: bgp
@@ -156,9 +156,9 @@ spec:
     app: serviceradar-gobgp
   ports:
   {{- if $apiPublished }}
-  - name: grpc
+  - name: {{ include "serviceradar.gobgpApiPortName" . }}
     port: {{ $apiPort }}
-    targetPort: grpc
+    targetPort: {{ include "serviceradar.gobgpApiPortName" . }}
     protocol: TCP
   {{- end }}
   {{- if .Values.gobgp.service.bgp.enabled }}
