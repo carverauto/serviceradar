@@ -969,8 +969,8 @@ void main() {
           httpClient: _StubHttpClient(
             (_) async => _jsonResponse(200, {
               'results': [
-                {'severity_text': 'error', 'lines': 7},
-                {'severity_text': 'warning', 'lines': 12},
+                {'severity': 'error', 'lines': 7},
+                {'severity': 'warning', 'lines': 12},
               ],
             }),
           ),
@@ -984,7 +984,7 @@ void main() {
               SentenceQuestion(
                 kind: QuestionKind.logs,
                 time: 'time:last_1h',
-                view: const QuestionView.group('severity_text'),
+                view: const QuestionView.group('level'),
               ),
               now: _fixedNow,
             );
@@ -992,6 +992,33 @@ void main() {
         expect(groupRes.groups.first.label, 'warning');
       },
     );
+
+    test('SrqlQuestionResultsDataSource keeps non-count stats results as rows', () async {
+      final seen = <String>[];
+      final api = ServiceRadarApi(
+        httpClient: _StubHttpClient((query) async {
+          seen.add(query);
+          return _jsonResponse(200, {
+            'results': [
+              {'dst_endpoint_ip': '192.0.2.10', 'total_bytes': 4096},
+              {'dst_endpoint_ip': '198.51.100.20', 'total_bytes': 1024},
+            ],
+          });
+        }),
+      );
+      const srql =
+          'in:flows stats:"sum(bytes_total) as total_bytes by dst_endpoint_ip"';
+      final res = await SrqlQuestionResultsDataSource(
+        api: api,
+        baseUri: Uri.parse('https://demo.example.invalid'),
+        auth: const StaticApiAuth('tok'),
+      ).runRawSrql(srql, now: _fixedNow, grouped: true);
+
+      expect(seen.single, srql);
+      expect(res.groups, isEmpty);
+      expect(res.totalCount, 2);
+      expect(res.rows.map((r) => r['total_bytes']), [4096, 1024]);
+    });
 
     test(
       'SrqlQuestionResultsDataSource retries without sort after HTTP 400',

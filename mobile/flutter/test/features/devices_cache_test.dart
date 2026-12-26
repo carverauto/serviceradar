@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
+import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/core/models/device.dart';
 import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
@@ -324,7 +327,10 @@ void main() {
           cachedAt: _fixedNow,
         );
 
-        final loadedA = await store.loadCachedDeviceFleet('inst-a');
+        final loadedA = await store.loadCachedDeviceFleet(
+          'inst-a',
+          now: _fixedNow,
+        );
         expect(loadedA, isNotNull);
         expect(loadedA!.cachedAt, _fixedNow);
         expect(
@@ -333,8 +339,91 @@ void main() {
         );
 
         await store.wipeForSignOut('inst-a');
+        expect(
+          await store.loadCachedDeviceFleet('inst-a', now: _fixedNow),
+          isNull,
+        );
+        expect(
+          await store.loadCachedDeviceFleet('inst-b', now: _fixedNow),
+          isNotNull,
+        );
+      },
+    );
+
+    test('ignores and deletes snapshots older than 24 hours', () async {
+      final kv = InMemoryKeyValueStore();
+      final store = InstallationStore(kv);
+      await store.saveCachedDeviceFleet(
+        'inst-a',
+        _sampleSnapshot().toCacheJson(),
+        cachedAt: _fixedNow,
+      );
+
+      final withinDay = _fixedNow.add(const Duration(hours: 23));
+      expect(
+        await store.loadCachedDeviceFleet('inst-a', now: withinDay),
+        isNotNull,
+      );
+
+      final pastDay = _fixedNow.add(const Duration(hours: 25));
+      expect(await store.loadCachedDeviceFleet('inst-a', now: pastDay), isNull);
+      expect(await kv.read('sr.device_fleet_cache.inst-a'), isNull);
+      expect(
+        await store.loadCachedDeviceFleet('inst-a', now: withinDay),
+        isNull,
+      );
+    });
+
+    test(
+      'a superseded session cannot persist its in-flight fleet snapshot',
+      () async {
+        final kv = InMemoryKeyValueStore();
+        const installation = InstallationRecord(
+          id: 'inst-a',
+          serverAddress: 'fleet.example.com',
+          displayName: 'fleet.example.com',
+        );
+        var token = 'operator-one';
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(kv),
+            mobileHttpClientProvider.overrideWithValue(
+              _RecordingHttpClient(
+                (_) async => _srqlJson(const <Map<String, Object?>>[]),
+              ),
+            ),
+            activeApiSessionProvider.overrideWith(
+              (ref) async => ActiveApiSession(
+                installation: installation,
+                baseUri: _baseUri,
+                auth: StaticApiAuth(token),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final store = container.read(installationStoreProvider);
+
+        await container.read(activeApiSessionProvider.future);
+        final oldSource = container.read(devicesDataSourceProvider)!;
+
+        token = 'operator-two';
+        container.invalidate(activeApiSessionProvider);
+        await container.read(activeApiSessionProvider.future);
+        final newSource = container.read(devicesDataSourceProvider)!;
+        expect(identical(oldSource, newSource), isFalse);
+
+        await oldSource.saveDiskCache!(
+          _sampleSnapshot().toCacheJson(),
+          DateTime.now().toUtc(),
+        );
         expect(await store.loadCachedDeviceFleet('inst-a'), isNull);
-        expect(await store.loadCachedDeviceFleet('inst-b'), isNotNull);
+
+        await newSource.saveDiskCache!(
+          _sampleSnapshot().toCacheJson(),
+          DateTime.now().toUtc(),
+        );
+        expect(await store.loadCachedDeviceFleet('inst-a'), isNotNull);
       },
     );
 
@@ -394,6 +483,76 @@ void main() {
         expect(savedAt, _fixedNow);
       },
     );
+
+    test(
+      'access denied evicts the in-memory and persisted fleet snapshot',
+      () async {
+        var deny = false;
+        var diskCleared = 0;
+        final client = _RecordingHttpClient((query) async {
+          if (deny) return _httpError(403, 'forbidden');
+          if (query.contains('stats:"count() as devices by availability"')) {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{'availability': 'available', 'devices': 8},
+              <String, Object?>{'availability': 'unavailable', 'devices': 2},
+            ]);
+          }
+          return _srqlJson(const <Map<String, Object?>>[]);
+        });
+        final source = SrqlDevicesDataSource(
+          api: ServiceRadarApi(httpClient: client),
+          baseUri: _baseUri,
+          auth: const StaticApiAuth('synthetic-token'),
+          clearDiskCache: () async => diskCleared++,
+        );
+        await source.loadFleet(now: _fixedNow);
+        expect(source.cachedFleet?.offlineCount, 2);
+        final emissions = <DeviceFleetSnapshot?>[];
+        source.fleetListenable.addListener(
+          () => emissions.add(source.fleetListenable.value),
+        );
+
+        deny = true;
+        await expectLater(
+          source.loadFleet(now: _fixedNow),
+          throwsA(
+            isA<MobileHttpException>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              403,
+            ),
+          ),
+        );
+        expect(source.cachedFleet, isNull);
+        expect(source.cachedFleetAt, isNull);
+        expect(emissions, <DeviceFleetSnapshot?>[null]);
+        expect(diskCleared, 1);
+      },
+    );
+
+    test('a transient failure keeps the cached fleet snapshot', () async {
+      var fail = false;
+      var diskCleared = 0;
+      final client = _RecordingHttpClient((query) async {
+        if (fail) return _httpError(503, 'unavailable');
+        return _srqlJson(const <Map<String, Object?>>[]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+        clearDiskCache: () async => diskCleared++,
+      );
+      final first = await source.loadFleet(now: _fixedNow);
+
+      fail = true;
+      await expectLater(
+        source.loadFleet(now: _fixedNow),
+        throwsA(isA<MobileHttpException>()),
+      );
+      expect(source.cachedFleet, same(first));
+      expect(diskCleared, 0);
+    });
 
     test(
       'hydrateFromDisk restores snapshot, rawKeys, and notifies listeners',

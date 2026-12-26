@@ -123,6 +123,9 @@ class CameraRecordingsController extends ChangeNotifier {
     final fromUs = dayStart.toUtc().microsecondsSinceEpoch;
     final toUs = dayEnd.toUtc().microsecondsSinceEpoch;
     final gen = ++_generation;
+    final sameDay =
+        _state.selectedDay == dayStart &&
+        _activeStreamProfileId == streamProfileId;
     _activeStreamProfileId = streamProfileId;
     _prefetchedWindow = null;
     _prefetchingFromUs = null;
@@ -130,6 +133,7 @@ class CameraRecordingsController extends ChangeNotifier {
     _setState(
       _state.copyWith(
         selectedDay: dayStart,
+        clearCoverage: !sameDay,
         isLoading: true,
         clearError: true,
         permissionDenied: false,

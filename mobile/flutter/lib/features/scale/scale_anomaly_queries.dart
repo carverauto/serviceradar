@@ -287,18 +287,24 @@ List<String> buildAnomalyMetricQueries({
 
   if (trimmedMetric.isNotEmpty && isSysmonNetworkMetric(trimmedMetric)) {
     final quotedMetric = srqlQuote(trimmedMetric);
+    final interfaceName = tags['interface']?.trim() ?? '';
+    final identity = [
+      if (validIfIndex != null) 'if_index:$validIfIndex',
+      if (interfaceName.isNotEmpty)
+        'tags.interface:${srqlQuote(interfaceName)}',
+    ].map((filter) => '$filter ').join();
     addQuery(
       'in:timeseries_metrics device_id:$quotedUid metric_type:"sysmon.network" '
-      'metric_name:$quotedMetric $range '
+      'metric_name:$quotedMetric $identity$range '
       'bucket:1m agg:rate series:metric_name limit:500',
     );
     addQuery(
       'in:timeseries_metrics device_id:$quotedUid metric_type:"sysmon.network" '
-      'metric_name:$quotedMetric $range sort:timestamp:asc limit:500',
+      'metric_name:$quotedMetric $identity$range sort:timestamp:asc limit:500',
     );
     addQuery(
       'in:timeseries_metrics device_id:$quotedUid metric_name:$quotedMetric '
-      '$range sort:timestamp:asc limit:500',
+      '$identity$range sort:timestamp:asc limit:500',
     );
     return queries;
   }

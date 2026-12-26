@@ -15,6 +15,61 @@ Widget _wrap(Widget child) {
 }
 
 void main() {
+  group('SrqlCatalog.fromJson', () {
+    test('decodes the structured catalog entities map', () {
+      final catalog = SrqlCatalog.fromJson(<String, Object?>{
+        'control_tokens': <Object?>[],
+        'operators': <Object?>[],
+        'version': 'v-test',
+        'entities': <String, Object?>{
+          'sample_logs': <String, Object?>{
+            'default_filter_field': 'message',
+            'default_sort': <String, Object?>{
+              'field': 'timestamp',
+              'direction': 'desc',
+            },
+            'default_time': 'last_24h',
+            'enums': <String, Object?>{
+              'severity_text': <String>['ERROR', 'WARN'],
+            },
+            'fields': <String, Object?>{
+              'filter': <String>['message', 'severity_text'],
+              'numeric': <String>['severity_number'],
+            },
+            'label': 'Sample logs',
+          },
+          'sample_inventory': <String, Object?>{
+            'default_filter_field': '',
+            'default_sort': <String, Object?>{'field': '', 'direction': 'desc'},
+            'default_time': '',
+            'enums': <String, Object?>{},
+            'fields': <String, Object?>{
+              'filter': <String>['hostname'],
+            },
+            'label': 'Sample inventory',
+          },
+        },
+      });
+
+      final byName = {for (final e in catalog.entities) e.name: e};
+      final logs = byName['sample_logs']!;
+      expect(logs.label, 'Sample logs');
+      expect(logs.fields, <String>['message', 'severity_text']);
+      expect(logs.knownValues['severity_text'], <String>['ERROR', 'WARN']);
+      expect(logs.defaultTime, 'time:last_24h');
+      expect(logs.defaultSortField, 'timestamp');
+      expect(logs.defaultSortDir, 'desc');
+      expect(logs.defaultFilterField, 'message');
+
+      final inventory = byName['sample_inventory']!;
+      expect(inventory.fields, <String>['hostname']);
+      expect(inventory.defaultTime, isNull);
+      expect(inventory.defaultSortField, isNull);
+      expect(inventory.defaultSortDir, isNull);
+      expect(inventory.defaultFilterField, isNull);
+    });
+  });
+
   group('SentenceQuestion.parseAny', () {
     test('keeps SentenceQuestion.parse strict while parseAny supports catalog entities', () {
       expect(SentenceQuestion.parse('in:flows'), isNull);
@@ -336,21 +391,40 @@ void main() {
       'merges remote catalog, supports custom entities, sort, and limit',
       (tester) async {
         SentenceQuestion? returned;
-        const remoteCatalog = SrqlCatalog(
-          entities: <SrqlEntityCatalogEntry>[
-            SrqlEntityCatalogEntry(
-              name: 'custom_events',
-              label: 'Custom events',
-              defaultTime: 'time:last_6h',
-              defaultSortField: 'event_ts',
-              defaultSortDir: 'desc',
-              fields: <String>['tenant', 'code'],
-              knownValues: <String, List<String>>{
+        final remoteCatalog = SrqlCatalog.fromJson(<String, Object?>{
+          'control_tokens': <Object?>[],
+          'operators': <Object?>[],
+          'version': 'v-test',
+          'entities': <String, Object?>{
+            'custom_events': <String, Object?>{
+              'default_filter_field': 'tenant',
+              'default_sort': <String, Object?>{
+                'field': 'event_ts',
+                'direction': 'desc',
+              },
+              'default_time': 'last_6h',
+              'downsample': false,
+              'enums': <String, Object?>{
                 'code': <String>['E_TIMEOUT', 'E_AUTH'],
               },
-            ),
-          ],
-        );
+              'fields': <String, Object?>{
+                'address': <String>[],
+                'array': <String>[],
+                'boolean': <String>[],
+                'filter': <String>['code', 'tenant'],
+                'filter_downsample': <String>[],
+                'numeric': <String>[],
+                'series': <String>[],
+                'stats': <String>[],
+                'timestamp': <String>['event_ts'],
+                'value': <String>[],
+              },
+              'label': 'Custom events',
+              'route': null,
+              'route_params': <String, Object?>{},
+            },
+          },
+        });
 
         await tester.pumpWidget(
           _wrap(

@@ -166,7 +166,19 @@ class _CamerasScreenState extends State<CamerasScreen> {
       return;
     }
     final next = _fleetListenable?.value;
-    if (next == null || identical(next, _fleet)) return;
+    if (next == null) {
+      if (_fleet == null) return;
+      setState(() {
+        _fleet = null;
+        _knownCameras.clear();
+        _cameras = const [];
+        _nextCursor = null;
+        _staleError = null;
+      });
+      unawaited(_loadFleet());
+      return;
+    }
+    if (identical(next, _fleet)) return;
     setState(() {
       _applyFleet(next);
       _loadingFleet = false;

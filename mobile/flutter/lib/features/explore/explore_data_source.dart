@@ -157,18 +157,6 @@ bool _isStarRocksHttpError(MobileHttpException err) {
 bool _hasStarRocksText(String? error) =>
     error != null && error.toLowerCase().contains('starrocks');
 
-const Set<String> _countKeys = {
-  'lines',
-  'alerts',
-  'cameras',
-  'devices',
-  'ports',
-  'events',
-  'agents',
-  'total',
-  'count',
-};
-
 /// Data source contract for Traffic screens.
 abstract interface class TrafficDataSource {
   Future<TrafficBreakdown> loadBreakdown({
@@ -752,14 +740,6 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
         api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
   );
 
-  int _extractCount(Map<String, Object?> row) {
-    for (final key in _countKeys) {
-      final v = asInt(row[key]);
-      if (v != null) return v;
-    }
-    return 0;
-  }
-
   @override
   Future<QuestionResultsData> runQuestion(
     SentenceQuestion question, {
@@ -799,20 +779,15 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
         throw QuestionQueryException(result.error!);
       }
 
-      if (grouped || RegExp(r'\bstats:').hasMatch(srql)) {
+      final grouping = srqlCountGrouping(srql);
+      if (grouping != null) {
         var total = 0;
         final groups = [
           for (final row in result.results)
             () {
-              final count = _extractCount(row);
+              final count = asInt(row[grouping.alias]) ?? 0;
               total += count;
-              final label = row.entries
-                  .firstWhere(
-                    (e) => !_countKeys.contains(e.key),
-                    orElse: () => const MapEntry('label', 'Other'),
-                  )
-                  .value
-                  ?.toString();
+              final label = row[grouping.field]?.toString();
               return QuestionGroupBucket(
                 label: (label == null || label.isEmpty) ? 'Unknown' : label,
                 count: count,

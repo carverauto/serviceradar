@@ -149,7 +149,7 @@ test("panels show the bound field, aggregated as in the web editor", () => {
   const list = panelContent({visual_type: "status_list", data_binding: {label_field: "name"}}, SITES)
   assert.deepEqual(list.items[1], {label: "SITE02", text: "down"})
   const table = panelContent({visual_type: "table", display_config: {table_columns: [{field: "name", label: "Site"}]}}, SITES)
-  assert.deepEqual([table.columns, table.rows[0]], [["Site"], ["SITE01"]])
+  assert.deepEqual([table.columns, table.rows[0]], [["Site"], {cells: [{text: "SITE01", severity: null}], sheet: null}])
 })
 
 test("a map without points starts at its own view, and a tiny map still has a zoom", () => {
@@ -218,8 +218,8 @@ test("kpi_grid and multi-series line panels render from rows", () => {
   assert.deepEqual(kpi, {
     kind: "kpi_grid",
     items: [
-      {label: "Metric A", text: "15 ms", caption: "Average"},
-      {label: "Metric B", text: "8", caption: null},
+      {label: "Metric A", text: "15 ms", caption: "Average", severity: null},
+      {label: "Metric B", text: "8", caption: null, severity: null},
     ],
   })
 
@@ -235,6 +235,7 @@ test("kpi_grid and multi-series line panels render from rows", () => {
       {name: "A", points: [10, 20]},
       {name: "B", points: [4, 8]},
     ],
+    thresholds: [],
   })
 
   const gapped = panelContent({
@@ -249,4 +250,69 @@ test("kpi_grid and multi-series line panels render from rows", () => {
     {name: "A", points: [10, 20, 30]},
     {name: "B", points: [null, 8, 9]},
   ])
+})
+
+test("threshold bands colour KPI values and chart thresholds become reference lines", () => {
+  const rows = [
+    {bucket: "2026-06-12T10:00:00Z", name: "SITE01", ap_count: 16, down_count: 0},
+    {bucket: "2026-06-12T11:00:00Z", name: "SITE02", ap_count: 9, down_count: 2},
+    {bucket: "2026-06-12T12:00:00Z", name: "SITE03", ap_count: 4, down_count: 6},
+  ]
+  const lowerIsBetter = {direction: "lower_is_better", warning: 1, critical: 5}
+  const kpi = panelContent({
+    visual_type: "kpi_grid",
+    display_config: {
+      kpi_items: [
+        {field: "down_count", label: "Down now", aggregate: "min", thresholds: lowerIsBetter},
+        {field: "down_count", label: "Down peak", aggregate: "max", thresholds: lowerIsBetter},
+        {field: "down_count", label: "Down mid", aggregate: "avg", thresholds: lowerIsBetter},
+        {field: "ap_count", label: "APs", aggregate: "min", thresholds: {direction: "higher_is_better", warning: 10, critical: 5}},
+      ],
+    },
+  }, rows)
+  assert.deepEqual(kpi.items.map((item) => item.severity), ["ok", "critical", "warning", "critical"])
+
+  const rules = [{value: 1, tone: "warning", label: "Warning"}, {value: 5, tone: "error", label: "Critical"}]
+  const line = panelContent({
+    visual_type: "line",
+    data_binding: {series_fields: [{field: "ap_count"}, {field: "down_count"}]},
+    display_config: {thresholds: rules},
+  }, rows)
+  assert.deepEqual(line.thresholds, [
+    {value: 1, severity: "warning", label: "Warning"},
+    {value: 5, severity: "critical", label: "Critical"},
+  ])
+
+  const bars = panelContent({
+    visual_type: "bar",
+    data_binding: {label_field: "name", value_field: "down_count"},
+    display_config: {thresholds: rules},
+  }, rows)
+  assert.deepEqual(bars.items.map((item) => [item.label, item.severity]), [["SITE01", null], ["SITE02", "warning"], ["SITE03", "critical"]])
+  assert.deepEqual(bars.thresholds.map((entry) => entry.value), [1, 5])
+})
+
+test("table rows carry column threshold tones and the panel's detail sheet", () => {
+  const rows = [
+    {site_code: "S01", name: "SITE01", status: "up", ap_count: 16, down_count: 0, device_uid: "sr:device:example-1"},
+    {site_code: "S02", name: "SITE02", status: "down", ap_count: 9, down_count: 7, device_uid: null},
+  ]
+  const table = panelContent({
+    visual_type: "table",
+    display_config: {
+      table_columns: [
+        {field: "name", label: "Site"},
+        {field: "down_count", label: "Down", thresholds: {direction: "lower_is_better", warning: 1, critical: 5}},
+      ],
+    },
+    sheet: {title_field: "name", fields: ["site_code", "ap_count"], link: {type: "device", field: "device_uid"}},
+  }, rows)
+  assert.deepEqual(table.rows[0].cells, [{text: "SITE01", severity: null}, {text: "0", severity: "ok"}])
+  assert.equal(table.rows[1].cells[1].severity, "critical")
+  assert.deepEqual(table.rows[0].sheet, {
+    title: "SITE01",
+    fields: [{label: "Site code", text: "S01"}, {label: "Ap count", text: "16"}],
+    link: {type: "device", target: "sr:device:example-1"},
+  })
+  assert.equal(table.rows[1].sheet.link, null)
 })

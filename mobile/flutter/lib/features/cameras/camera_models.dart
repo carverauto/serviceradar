@@ -1383,6 +1383,9 @@ class CameraApiException implements Exception {
   final String userMessage;
   final Duration? retryAfter;
 
+  /// True for 401/403 responses: the caller is no longer authorized.
+  bool get isAccessDenied => statusCode == 401 || statusCode == 403;
+
   @override
   String toString() =>
       'CameraApiException($code'

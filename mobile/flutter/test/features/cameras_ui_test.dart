@@ -500,9 +500,6 @@ void main() {
           if (path == '/api/cameras/$_cam1Id/snapshot') {
             return _png(_fixedNow);
           }
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(200, {
               'data': {
@@ -1019,9 +1016,6 @@ void main() {
         final client = _FakeHttpClient((req) {
           final path = req.uri.path;
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             openBodies.add(
               Map<String, Object?>.from(
@@ -1133,9 +1127,6 @@ void main() {
         final client = _FakeHttpClient((req) {
           final path = req.uri.path;
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             relayOpens++;
             return _json(200, {
@@ -1287,9 +1278,6 @@ void main() {
             });
           }
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(200, {
               'data': {
@@ -1432,9 +1420,6 @@ void main() {
         final client = _FakeHttpClient((req) {
           final path = req.uri.path;
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(201, {
               'data': {
@@ -1544,9 +1529,6 @@ void main() {
             });
           }
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(201, {
               'data': {
@@ -1664,9 +1646,6 @@ void main() {
             });
           }
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(201, {
               'data': {
@@ -1799,9 +1778,6 @@ void main() {
         final client = _FakeHttpClient((req) {
           final path = req.uri.path;
           if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-live-budget') {
-            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
-          }
           if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
             return _json(200, {
               'data': {
@@ -2044,7 +2020,7 @@ void main() {
               ],
             });
           }
-          if (q.contains('id:')) {
+          if (q.contains(' id:(')) {
             return _json(200, {
               'results': [_camJson(_cam1Id, 'North entrance')],
             });

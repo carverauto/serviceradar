@@ -2,6 +2,7 @@
 // the author which rows and fields a panel uses; the phone draws them better.
 
 import {fieldValue, readableName, readableValue, toNumber} from "./mobile-data.js"
+import {sheetFor} from "./mobile-map.js"
 
 export const MAX_ROWS = 50
 const STATUS_FIELDS = ["status", "state", "health", "result", "severity", "severity_label"]
@@ -15,6 +16,7 @@ export function panelContent(panel, rows) {
   const names = Object.keys(rows[0])
   const valueField = binding.value_field || names.find((name) => toNumber(rows[0][name]) !== null)
   const labelField = binding.label_field || names.find((name) => name !== valueField)
+  const thresholds = panel.display_config?.thresholds
 
   switch (panel.visual_type) {
     case "stat":
@@ -31,6 +33,7 @@ export function panelContent(panel, rows) {
             label: item.label || readableName(item.field),
             text: [readableValue(val), item.unit].filter(Boolean).join(" "),
             caption: item.caption || null,
+            severity: severityOf(val, item.thresholds),
           }
         }),
       }
@@ -38,11 +41,16 @@ export function panelContent(panel, rows) {
     case "category":
       return {
         kind: "bars",
-        items: rows.slice(0, MAX_ROWS).map((row) => ({
-          label: readableValue(fieldValue(row, labelField)),
-          value: toNumber(fieldValue(row, valueField)) ?? 0,
-          text: withUnit(fieldValue(row, valueField)),
-        })),
+        items: rows.slice(0, MAX_ROWS).map((row) => {
+          const value = toNumber(fieldValue(row, valueField))
+          return {
+            label: readableValue(fieldValue(row, labelField)),
+            value: value ?? 0,
+            text: withUnit(fieldValue(row, valueField)),
+            severity: severityOf(value, thresholds),
+          }
+        }),
+        thresholds: thresholdLines(thresholds),
       }
     case "line":
     case "area": {
@@ -54,10 +62,10 @@ export function panelContent(panel, rows) {
             points: rows.map((row) => toNumber(fieldValue(row, entry.field))),
           }))
           .filter((entry) => entry.points.some((value) => value !== null))
-        return series.length > 0 ? {kind: "line", unit, series} : {kind: "empty"}
+        return series.length > 0 ? {kind: "line", unit, series, thresholds: thresholdLines(thresholds)} : {kind: "empty"}
       }
       const points = rows.map((row) => toNumber(fieldValue(row, valueField))).filter((value) => value !== null)
-      return points.length > 0 ? {kind: "line", unit, points} : {kind: "empty"}
+      return points.length > 0 ? {kind: "line", unit, points, thresholds: thresholdLines(thresholds)} : {kind: "empty"}
     }
     case "status_list": {
       const status = binding.status_field || STATUS_FIELDS.find((name) => names.includes(name))
@@ -73,11 +81,52 @@ export function panelContent(panel, rows) {
       return {
         kind: "table",
         columns: columns.map((column) => column.label || readableName(column.field)),
-        rows: rows.slice(0, MAX_ROWS).map((row) => columns.map((column) => readableValue(fieldValue(row, column.field)))),
+        rows: rows.slice(0, MAX_ROWS).map((row) => ({
+          cells: columns.map((column) => ({
+            text: [readableValue(fieldValue(row, column.field)), column.unit].filter(Boolean).join(" "),
+            severity: severityOf(toNumber(fieldValue(row, column.field)), column.thresholds),
+          })),
+          sheet: panel.sheet ? sheetFor({sheet: panel.sheet}, {row}) : null,
+        })),
       }
     }
   }
 }
+
+export function severityOf(value, thresholds) {
+  if (value === null || value === undefined || !thresholds) return null
+  if (Array.isArray(thresholds)) {
+    const matched = thresholds
+      .filter((rule) => typeof rule?.value === "number" && value >= rule.value)
+      .sort((a, b) => a.value - b.value)
+      .at(-1)
+    return matched ? TONE_SEVERITY[matched.tone] ?? null : null
+  }
+  const {warning, critical} = thresholds
+  if (typeof warning !== "number" || typeof critical !== "number") return null
+  const direction = thresholds.direction || (warning <= critical ? "lower_is_better" : "higher_is_better")
+  if (direction === "higher_is_better") {
+    return value <= critical ? "critical" : value <= warning ? "warning" : "ok"
+  }
+  return value >= critical ? "critical" : value >= warning ? "warning" : "ok"
+}
+
+export function thresholdLines(thresholds) {
+  if (Array.isArray(thresholds)) {
+    return thresholds
+      .filter((rule) => typeof rule?.value === "number")
+      .map((rule) => ({value: rule.value, severity: TONE_SEVERITY[rule.tone] ?? null, label: rule.label || null}))
+  }
+  if (thresholds && typeof thresholds.warning === "number" && typeof thresholds.critical === "number") {
+    return [
+      {value: thresholds.warning, severity: "warning", label: "Warning"},
+      {value: thresholds.critical, severity: "critical", label: "Critical"},
+    ]
+  }
+  return []
+}
+
+const TONE_SEVERITY = {success: "ok", warning: "warning", error: "critical"}
 
 function aggregate(panel, rows, field) {
   const how = panel.data_binding?.aggregate || (panel.visual_type === "count" ? "count" : "sum")
@@ -97,14 +146,16 @@ function aggregateField(rows, field, how) {
   }
 }
 
-export function drawContent(content) {
+const toned = (attributes, severity) => severity ? {...attributes, style: `color: var(--${severity})`} : attributes
+
+export function drawContent(content, {onSheet} = {}) {
   switch (content.kind) {
     case "value": return element("p", {class: "value"}, content.text)
     case "kpi_grid":
-      return element("div", {class: "kpi-grid"}, ...content.items.map(({label, text, caption}) =>
+      return element("div", {class: "kpi-grid"}, ...content.items.map(({label, text, caption, severity}) =>
         element("div", {class: "kpi-card"},
           element("span", {class: "kpi-label"}, label),
-          element("strong", {class: "kpi-value"}, text),
+          element("strong", toned({class: "kpi-value"}, severity), text),
           ...(caption ? [element("span", {class: "note"}, caption)] : []))))
     case "bars": return drawBars(content)
     case "line": return drawLine(content)
@@ -114,25 +165,39 @@ export function drawContent(content) {
     case "table":
       return element("div", {class: "scroll"}, element("table", {},
         element("tr", {}, ...content.columns.map((column) => element("th", {}, column))),
-        ...content.rows.map((row) => element("tr", {}, ...row.map((cell) => element("td", {}, cell))))))
+        ...content.rows.map(({cells, sheet}) => {
+          const tr = element("tr", sheet ? {class: "opens-sheet"} : {},
+            ...cells.map(({text, severity}) => element("td", toned({}, severity), text)))
+          if (sheet && onSheet) tr.addEventListener("click", () => onSheet(sheet))
+          return tr
+        })))
     default: return element("p", {class: "note"}, "No data")
   }
 }
 
-function drawBars({items}) {
-  const largest = Math.max(...items.map((item) => Math.abs(item.value)), 1e-9)
-  return element("ul", {class: "bars"}, ...items.map(({label, value, text}) => {
+function drawBars({items, thresholds = []}) {
+  const largest = Math.max(...items.map((item) => Math.abs(item.value)), ...thresholds.map((line) => Math.abs(line.value)), 1e-9)
+  const list = element("ul", {class: "bars"}, ...items.map(({label, value, text, severity}) => {
     const bar = element("i", {})
     bar.style.width = `${(Math.abs(value) / largest) * 100}%`
+    if (severity) bar.style.background = `var(--${severity})`
     return element("li", {}, element("span", {}, label), element("strong", {}, text), bar)
   }))
+  return thresholds.length > 0 ? element("div", {}, list, thresholdLegend(thresholds)) : list
+}
+
+function thresholdLegend(thresholds) {
+  return element("ul", {class: "legend thresholds"}, ...thresholds.map(({value, severity, label}) =>
+    element("li", {},
+      element("i", {style: `background: var(--${severity || "muted"})`}),
+      [label, readableValue(value)].filter(Boolean).join(" "))))
 }
 
 const SERIES_COLORS = ["var(--brand)", "#0ea5e9", "#f59e0b", "#ef4444", "#8b5cf6", "#10b981"]
 
-function drawLine({points, series, unit}) {
+function drawLine({points, series, unit, thresholds = []}) {
   const lines = Array.isArray(series) && series.length > 0 ? series : [{name: null, points: points || []}]
-  const allPoints = lines.flatMap((entry) => entry.points).filter((value) => value !== null)
+  const allPoints = [...lines.flatMap((entry) => entry.points), ...thresholds.map((line) => line.value)].filter((value) => value !== null)
   const low = Math.min(...allPoints, 0)
   const high = Math.max(...allPoints, low + 1e-9)
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
@@ -154,6 +219,17 @@ function drawLine({points, series, unit}) {
       svg.append(line)
     }
   })
+  for (const {value, severity} of thresholds) {
+    const y = 40 - ((value - low) / (high - low)) * 40
+    const rule = document.createElementNS(svg.namespaceURI, "line")
+    rule.setAttribute("x1", "0")
+    rule.setAttribute("x2", "100")
+    rule.setAttribute("y1", String(y))
+    rule.setAttribute("y2", String(y))
+    rule.setAttribute("class", "threshold")
+    rule.setAttribute("style", `stroke: var(--${severity || "muted"})`)
+    svg.append(rule)
+  }
   const range = [low, high].map(readableValue).join(" to ")
   const legend = lines.length > 1
     ? [element("ul", {class: "legend"}, ...lines.map((entry, index) =>
@@ -161,7 +237,8 @@ function drawLine({points, series, unit}) {
         element("i", {style: `background: ${SERIES_COLORS[index % SERIES_COLORS.length]}`}),
         entry.name)))]
     : []
-  return element("div", {class: "line"}, svg, ...legend, element("p", {class: "note"}, [range, unit].filter(Boolean).join(" ")))
+  const thresholdKey = thresholds.length > 0 ? [thresholdLegend(thresholds)] : []
+  return element("div", {class: "line"}, svg, ...legend, ...thresholdKey, element("p", {class: "note"}, [range, unit].filter(Boolean).join(" ")))
 }
 
 export function element(tag, attributes = {}, ...children) {

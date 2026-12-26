@@ -18,6 +18,8 @@ const int maxIceCandidateBatchSize = 32;
 ///
 /// Every request runs through [auth] (so expired tokens auto-refresh on 401)
 /// and honors [requestGate] (so zero requests leave while App Lock is engaged).
+const int kCameraIdBatchSize = 50;
+
 class CameraApi {
   CameraApi({
     required this.api,
@@ -27,6 +29,7 @@ class CameraApi {
     this._requestGate,
     this.loadDiskCache,
     this.saveDiskCache,
+    this.clearDiskCache,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -42,6 +45,7 @@ class CameraApi {
   loadDiskCache;
   final Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
   saveDiskCache;
+  final Future<void> Function()? clearDiskCache;
   final DateTime Function() _now;
 
   /// In-memory stale-while-revalidate cache of the latest fleet summary.
@@ -62,6 +66,12 @@ class CameraApi {
     cachedFleetAt = null;
     _inFlightFleet = null;
     _fleetNotifier.value = null;
+  }
+
+  void _evictFleetCache() {
+    clearFleetCache();
+    final clear = clearDiskCache;
+    if (clear != null) unawaited(clear().catchError((Object _) {}));
   }
 
   /// Populates [cachedFleet] from [loadDiskCache] when empty.
@@ -201,11 +211,18 @@ class CameraApi {
     if (existing != null) return existing;
     final gen = _cacheGeneration;
     late final Future<CameraFleetSnapshot> future;
-    future = _fetchCameraFleetSummary(gen).whenComplete(() {
-      if (identical(_inFlightFleet, future)) {
-        _inFlightFleet = null;
-      }
-    });
+    future = _fetchCameraFleetSummary(gen)
+        .catchError((Object error, StackTrace stackTrace) {
+          if (error is CameraApiException && error.isAccessDenied) {
+            _evictFleetCache();
+          }
+          Error.throwWithStackTrace(error, stackTrace);
+        })
+        .whenComplete(() {
+          if (identical(_inFlightFleet, future)) {
+            _inFlightFleet = null;
+          }
+        });
     _inFlightFleet = future;
     return future;
   }
@@ -216,7 +233,8 @@ class CameraApi {
         'in:camera_sources stats:"count() as cameras by availability_status" '
         'limit:50';
     const sampleQuery =
-        'in:camera_sources sort:display_name:asc limit:$kMaxCachedSampleCameras';
+        'in:camera_sources sort:display_name:asc,id:asc '
+        'limit:$kMaxCachedSampleCameras';
     const motionQuery =
         'in:camera_sources last_event_type:"motion" '
         'sort:last_event_at:desc limit:$kMaxRecentMotionCameras';
@@ -356,11 +374,11 @@ class CameraApi {
     }
     final trimmedSearch = search?.trim();
     if (trimmedSearch != null && trimmedSearch.isNotEmpty) {
-      parts.add('display_name:%${_escapeLikeValue(trimmedSearch)}%');
+      parts.add('display_name:${srqlQuote('%$trimmedSearch%')}');
     }
     final availabilityPredicate = _availabilityPredicate(availability);
     if (availabilityPredicate != null) parts.add(availabilityPredicate);
-    parts.add('sort:display_name:asc');
+    parts.add('sort:display_name:asc,id:asc');
     parts.add('limit:$clampedLimit');
     return _runCameraPage(parts.join(' '), cursor: cursor, limit: clampedLimit);
   }
@@ -393,31 +411,36 @@ class CameraApi {
     }
   }
 
-  /// Fetches a bounded set of cameras by ID (used to populate the pinned strip
-  /// in large fleets without downloading all cameras).
+  /// Fetches cameras by ID in bounded batches (used to populate the pinned
+  /// strip in large fleets without downloading all cameras).
   Future<List<CameraSource>> fetchCamerasByIds(Set<String> ids) async {
-    final capped = ids.where((id) => id.trim().isNotEmpty).take(24).toList();
-    if (capped.isEmpty) return const <CameraSource>[];
-    final idExpr = capped.length == 1
-        ? srqlQuote(capped.first)
-        : '(${capped.map(srqlQuote).join(',')})';
-    final query = 'in:camera_sources id:$idExpr limit:${capped.length}';
+    final wanted = ids
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (wanted.isEmpty) return const <CameraSource>[];
+    final batches = <List<String>>[
+      for (var i = 0; i < wanted.length; i += kCameraIdBatchSize)
+        wanted.sublist(
+          i,
+          i + kCameraIdBatchSize > wanted.length
+              ? wanted.length
+              : i + kCameraIdBatchSize,
+        ),
+    ];
     try {
-      final rows = await _runSrqlRows(query, limit: capped.length);
-      return _toCameraPage(rows, null).cameras;
+      final pages = await Future.wait([
+        for (final batch in batches)
+          _runSrqlRows(
+            'in:camera_sources id:${srqlValueList(batch)} '
+            'limit:${batch.length}',
+            limit: batch.length,
+          ),
+      ]);
+      return [for (final rows in pages) ..._toCameraPage(rows, null).cameras];
     } on MobileHttpException catch (error) {
-      if (error.statusCode != 400) {
-        throw _mapHttpException(error);
-      }
-      try {
-        final page = await listCameras(limit: 50);
-        final wanted = capped.toSet();
-        return page.cameras
-            .where((c) => wanted.contains(c.id))
-            .toList(growable: false);
-      } on CameraApiException {
-        return const <CameraSource>[];
-      }
+      throw _mapHttpException(error);
     }
   }
 
@@ -465,7 +488,7 @@ class CameraApi {
     final parts = <String>['in:camera_sources'];
     final trimmedSearch = search?.trim();
     if (trimmedSearch != null && trimmedSearch.isNotEmpty) {
-      parts.add('display_name:%${_escapeLikeValue(trimmedSearch)}%');
+      parts.add('display_name:${srqlQuote('%$trimmedSearch%')}');
     }
     final availabilityPredicate = _availabilityPredicate(availability);
     if (availabilityPredicate != null) parts.add(availabilityPredicate);
@@ -473,17 +496,9 @@ class CameraApi {
     if (trimmedVendor != null && trimmedVendor.isNotEmpty) {
       parts.add('vendor:${srqlQuote(trimmedVendor)}');
     }
-    parts.add('sort:display_name:asc');
+    parts.add('sort:display_name:asc,id:asc');
     parts.add('limit:$clampedLimit');
     return _runCameraPage(parts.join(' '), cursor: cursor, limit: clampedLimit);
-  }
-
-  String _escapeLikeValue(String value) {
-    return value
-        .replaceAll(r'\', r'\\')
-        .replaceAll('"', r'\"')
-        .replaceAll('\n', ' ')
-        .replaceAll('\r', ' ');
   }
 
   CameraPage _toCameraPage(

@@ -42,12 +42,14 @@ class ActiveApiSession {
     loadDiskCache,
     Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
     saveDiskCache,
+    Future<void> Function()? clearDiskCache,
   }) => SrqlDevicesDataSource(
     api: api,
     baseUri: baseUri,
     auth: auth,
     loadDiskCache: loadDiskCache,
     saveDiskCache: saveDiskCache,
+    clearDiskCache: clearDiskCache,
   );
 
   SrqlTrafficDataSource trafficSource(ServiceRadarApi api) =>
@@ -65,6 +67,7 @@ class ActiveApiSession {
     loadDiskCache,
     Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
     saveDiskCache,
+    Future<void> Function()? clearDiskCache,
   }) => CameraApi(
     api: api,
     httpClient: httpClient,
@@ -74,6 +77,7 @@ class ActiveApiSession {
     now: now,
     loadDiskCache: loadDiskCache,
     saveDiskCache: saveDiskCache,
+    clearDiskCache: clearDiskCache,
   );
 }
 
@@ -112,15 +116,23 @@ final devicesDataSourceProvider = Provider<SrqlDevicesDataSource?>((ref) {
   final session = ref.watch(activeApiSessionProvider).value;
   if (session == null) return null;
   final store = ref.watch(installationStoreProvider);
+  final clock = ref.watch(clockProvider);
   final installationId = session.installation.id;
+  var current = true;
+  ref.onDispose(() => current = false);
   return session.devicesSource(
     ref.watch(serviceRadarApiProvider),
-    loadDiskCache: () => store.loadCachedDeviceFleet(installationId),
-    saveDiskCache: (snapshot, cachedAt) => store.saveCachedDeviceFleet(
-      installationId,
-      snapshot,
-      cachedAt: cachedAt,
-    ),
+    loadDiskCache: () =>
+        store.loadCachedDeviceFleet(installationId, now: clock.now()),
+    saveDiskCache: (snapshot, cachedAt) async {
+      if (!current) return;
+      await store.saveCachedDeviceFleet(
+        installationId,
+        snapshot,
+        cachedAt: cachedAt,
+      );
+    },
+    clearDiskCache: () => store.clearCachedDeviceFleet(installationId),
   );
 });
 
@@ -162,17 +174,24 @@ final cameraApiProvider = Provider<CameraApi?>((ref) {
   final clock = ref.watch(clockProvider);
   final store = ref.watch(installationStoreProvider);
   final installationId = session.installation.id;
+  var current = true;
+  ref.onDispose(() => current = false);
   return session.cameraApi(
     ref.watch(serviceRadarApiProvider),
     ref.watch(mobileHttpClientProvider),
     requestGate: lock.runWhenUnlocked,
     now: clock.now,
-    loadDiskCache: () => store.loadCachedCameraFleet(installationId),
-    saveDiskCache: (snapshot, cachedAt) => store.saveCachedCameraFleet(
-      installationId,
-      snapshot,
-      cachedAt: cachedAt,
-    ),
+    loadDiskCache: () =>
+        store.loadCachedCameraFleet(installationId, now: clock.now()),
+    saveDiskCache: (snapshot, cachedAt) async {
+      if (!current) return;
+      await store.saveCachedCameraFleet(
+        installationId,
+        snapshot,
+        cachedAt: cachedAt,
+      );
+    },
+    clearDiskCache: () => store.clearCachedCameraFleet(installationId),
   );
 });
 

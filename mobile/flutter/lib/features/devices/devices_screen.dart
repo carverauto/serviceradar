@@ -91,7 +91,16 @@ class _DevicesScreenState extends State<DevicesScreen> {
   void _onFleetListenableChanged() {
     if (!mounted) return;
     final next = _fleetListenable?.value;
-    if (next == null || identical(next, _snapshot)) return;
+    if (next == null) {
+      if (_snapshot == null) return;
+      setState(() {
+        _snapshot = null;
+        _staleError = null;
+      });
+      unawaited(_loadFleet());
+      return;
+    }
+    if (identical(next, _snapshot)) return;
     setState(() {
       _snapshot = next;
       _hydrating = false;
@@ -196,7 +205,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       setState(() {
         _loading = false;
         _refreshing = false;
-        if (hasCached) {
+        if (hasCached && _snapshot != null) {
           _staleError = message;
         } else {
           _error = message;

@@ -103,35 +103,43 @@ class SrqlEntityCatalogEntry {
     return '${words[0].toUpperCase()}${words.substring(1)}';
   }
 
-  factory SrqlEntityCatalogEntry.fromJson(Map<String, Object?> json) {
-    final filterFields = asStringList(json['filter_fields']);
-    final fallbackFields = asStringList(json['fields']);
-    final rawKnown = asJsonMap(json['known_values']);
+  factory SrqlEntityCatalogEntry.fromJson(
+    String id,
+    Map<String, Object?> json,
+  ) {
+    final fieldGroups = asJsonMap(json['fields']);
+    final rawEnums = asJsonMap(json['enums']);
     final known = <String, List<String>>{};
-    if (rawKnown != null) {
-      for (final entry in rawKnown.entries) {
+    if (rawEnums != null) {
+      for (final entry in rawEnums.entries) {
         final values = asStringList(entry.value);
         if (values.isNotEmpty) {
           known[entry.key] = List.unmodifiable(values);
         }
       }
     }
+    final defaultSort = asJsonMap(json['default_sort']);
+    final sortField = _nonEmpty(asString(defaultSort?['field']));
+    final rawTime = _nonEmpty(asString(json['default_time']));
     return SrqlEntityCatalogEntry(
-      name:
-          asString(json['id']) ??
-          asString(json['name']) ??
-          asStringOrEmpty(json['entity']),
-      label: asString(json['label']),
-      fields: List.unmodifiable(
-        filterFields.isNotEmpty ? filterFields : fallbackFields,
-      ),
+      name: id,
+      label: _nonEmpty(asString(json['label'])),
+      fields: List.unmodifiable(asStringList(fieldGroups?['filter'])),
       knownValues: Map.unmodifiable(known),
-      defaultTime: asString(json['default_time']),
-      defaultSortField: asString(json['default_sort_field']),
-      defaultSortDir: asString(json['default_sort_dir']),
-      defaultFilterField: asString(json['default_filter_field']),
-      description: asString(json['description']),
+      defaultTime: rawTime == null
+          ? null
+          : (rawTime.startsWith('time:') ? rawTime : 'time:$rawTime'),
+      defaultSortField: sortField,
+      defaultSortDir: sortField == null
+          ? null
+          : _nonEmpty(asString(defaultSort?['direction'])),
+      defaultFilterField: _nonEmpty(asString(json['default_filter_field'])),
     );
+  }
+
+  static String? _nonEmpty(String? value) {
+    final trimmed = value?.trim();
+    return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
 }
 
@@ -141,15 +149,13 @@ class SrqlCatalog {
   final List<SrqlEntityCatalogEntry> entities;
 
   static SrqlCatalog fromJson(Object? decoded) {
-    final map = asJsonMap(decoded);
-    final rawList = map != null ? map['entities'] : decoded;
+    final entities = asJsonMap(asJsonMap(decoded)?['entities']);
     final entries = <SrqlEntityCatalogEntry>[];
-    for (final item in asJsonList(rawList)) {
-      final entryMap = asJsonMap(item);
-      if (entryMap != null) {
-        entries.add(SrqlEntityCatalogEntry.fromJson(entryMap));
-      } else if (item is String) {
-        entries.add(SrqlEntityCatalogEntry(name: item));
+    if (entities != null) {
+      for (final entry in entities.entries) {
+        final metadata = asJsonMap(entry.value);
+        if (entry.key.isEmpty || metadata == null) continue;
+        entries.add(SrqlEntityCatalogEntry.fromJson(entry.key, metadata));
       }
     }
     return SrqlCatalog(entities: List.unmodifiable(entries));

@@ -197,6 +197,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required this.auth,
     this.loadDiskCache,
     this.saveDiskCache,
+    this.clearDiskCache,
   });
 
   final ServiceRadarApi api;
@@ -207,6 +208,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   loadDiskCache;
   final Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
   saveDiskCache;
+  final Future<void> Function()? clearDiskCache;
 
   Future<SrqlResult> _srql(String query) => auth.run(
     (token) =>
@@ -412,11 +414,20 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final existing = _inFlightFleet;
     if (existing != null) return existing;
     late final Future<DeviceFleetSnapshot> future;
-    future = _fetchFleet(now: now).whenComplete(() {
-      if (identical(_inFlightFleet, future)) {
-        _inFlightFleet = null;
-      }
-    });
+    future = _fetchFleet(now: now)
+        .catchError((Object error, StackTrace stackTrace) {
+          if (error is MobileHttpException && error.isAccessDenied) {
+            clearCache();
+            final clear = clearDiskCache;
+            if (clear != null) unawaited(clear().catchError((Object _) {}));
+          }
+          Error.throwWithStackTrace(error, stackTrace);
+        })
+        .whenComplete(() {
+          if (identical(_inFlightFleet, future)) {
+            _inFlightFleet = null;
+          }
+        });
     _inFlightFleet = future;
     return future;
   }

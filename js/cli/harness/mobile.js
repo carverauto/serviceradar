@@ -50,7 +50,7 @@ function drawPanel(panel, card) {
   if (rows.length > MAX_ROWS && ["bars", "list", "table"].includes(content.kind)) {
     notes.push(`The first ${MAX_ROWS} of ${rows.length} rows.`)
   }
-  card.append(drawContent(content), ...notes.map(note))
+  card.append(drawContent(content, {onSheet: showSheet}), ...notes.map(note))
 }
 
 function drawMap(panel, card) {

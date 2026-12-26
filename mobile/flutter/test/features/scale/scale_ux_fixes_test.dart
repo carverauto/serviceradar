@@ -142,6 +142,53 @@ void main() {
       expect(queries.first, contains('bucket:1m agg:rate series:metric_name'));
     });
 
+    test('sysmon.network evidence stays on the anomalous interface', () async {
+      final t0 = syntheticNow.subtract(const Duration(minutes: 3));
+      final samples = <String, List<double>>{
+        'if_index:2': <double>[100, 100, 100, 100],
+        'if_index:3': <double>[900, 900, 900, 900],
+      };
+      final item = ScaleAnomalyItem(
+        episode: AnomalyEpisode(
+          episodeUid: '',
+          status: 'open',
+          deviceUid: syntheticUuid,
+          metricName: 'network.bytes_recv',
+          metricClass: 'sysmon.network',
+          ifIndex: 3,
+          severityId: 5,
+          openedAt: syntheticNow,
+        ),
+        anomalyAt: syntheticNow,
+      );
+      final seen = <String>[];
+      final enriched = await loadAnomalyEvidenceWithRunner(
+        item,
+        tags: const <String, String>{'interface': 'eth1'},
+        runQuery: (query) async {
+          seen.add(query);
+          if (!query.contains('agg:rate')) return const [];
+          return <Map<String, Object?>>[
+            for (final entry in samples.entries)
+              if (!query.contains('if_index:') || query.contains(entry.key))
+                for (var i = 0; i < entry.value.length; i++)
+                  <String, Object?>{
+                    'timestamp': t0.add(Duration(minutes: i)).toIso8601String(),
+                    'value': entry.value[i],
+                  },
+          ];
+        },
+      );
+
+      expect(enriched.series.map((p) => p.value).toSet(), <double>{900});
+      final metricQueries = seen.where((q) => q.contains('network.bytes_recv'));
+      expect(metricQueries, isNotEmpty);
+      for (final q in metricQueries) {
+        expect(q, contains('if_index:3'));
+        expect(q, contains('tags.interface:"eth1"'));
+      }
+    });
+
     test('parseAnomalyMetricSeries derives per-second rates from raw counter samples', () {
       final t0 = DateTime.utc(2026, 12, 25, 13, 0);
       Map<String, Object?> row(int seconds, double value) => <String, Object?>{

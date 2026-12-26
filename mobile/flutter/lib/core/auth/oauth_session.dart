@@ -170,6 +170,7 @@ class OAuthSessionManager {
       refreshToken: response.refreshToken,
       expiresAt: _clock.now().add(Duration(seconds: response.expiresInSeconds)),
     );
+    await _store.clearCachedFleets(installation.id);
     await _store.saveTokens(installation.id, tokens);
     return tokens;
   }
@@ -275,7 +276,8 @@ class OAuthSessionManager {
         );
       }
       if (_isRefreshRefused(error)) {
-        // Session ended: delete tokens only, keeping saved queries and server entry.
+        // Session ended: delete tokens and cached inventory, keeping saved queries
+        // and server entry.
         await _store.clearTokensOnly(installation.id);
         _lastUnansweredRefreshAt = null;
         _lastUnansweredInstallationId = null;

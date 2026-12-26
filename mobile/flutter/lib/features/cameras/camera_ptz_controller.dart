@@ -44,6 +44,8 @@ class CameraPtzController extends ChangeNotifier {
   Future<void> _commandChain = Future<void>.value();
   int _holdGeneration = 0;
   int _holdCounter = 0;
+  int _teardownEpoch = 0;
+  int _pendingAcquisitions = 0;
 
   bool get isLoading => _isLoading;
   bool get prepared => _prepared;
@@ -144,7 +146,7 @@ class CameraPtzController extends ChangeNotifier {
     _notify();
 
     try {
-      final sent = await _enqueue(() async {
+      final sent = await _acquire(() async {
         if (!_isCurrentHold(gen, holdId)) return false;
         await api.ptzMove(
           cameraSourceId,
@@ -222,8 +224,10 @@ class CameraPtzController extends ChangeNotifier {
     _notice = null;
     _notify();
 
+    final epoch = _teardownEpoch;
     try {
-      await _enqueue(() async {
+      await _acquire(() async {
+        if (_disposed || epoch != _teardownEpoch) return;
         await api.ptzPreset(cameraSourceId, presetId: trimmed);
         _isControlledByMe = true;
       });
@@ -246,20 +250,36 @@ class CameraPtzController extends ChangeNotifier {
 
   /// Stops any active movement and releases control of the camera.
   Future<void> release() async {
+    final teardown = _beginTeardown();
+    _controllerName = null;
+    _busy = false;
+    _notify();
+    await teardown;
+  }
+
+  Future<void> _beginTeardown() {
     _cancelHoldTimer();
     _holdGeneration++;
+    _teardownEpoch++;
     final wasMoving = _moving || _activeHoldId != null;
-    final hadControl = wasMoving || _isControlledByMe;
+    final hadConfirmedControl = _isControlledByMe;
+    final hadPending = _pendingAcquisitions > 0;
     _moving = false;
     _activeHoldId = null;
     _activeDirection = null;
     _isControlledByMe = false;
-    _controllerName = null;
-    _busy = false;
-    _notify();
+    if (!wasMoving && !hadConfirmedControl && !hadPending) {
+      return Future<void>.value();
+    }
+    return _sendStopAndRelease(
+      wasMoving: wasMoving,
+      hadConfirmedControl: hadConfirmedControl,
+    );
+  }
 
-    if (!hadControl) return;
-    await _sendStopAndRelease(wasMoving: wasMoving);
+  Future<T> _acquire<T>(Future<T> Function() command) {
+    _pendingAcquisitions++;
+    return _enqueue(command).whenComplete(() => _pendingAcquisitions--);
   }
 
   Future<T> _enqueue<T>(Future<T> Function() command) {
@@ -307,10 +327,14 @@ class CameraPtzController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> _sendStopAndRelease({required bool wasMoving}) async {
+  Future<void> _sendStopAndRelease({
+    required bool wasMoving,
+    required bool hadConfirmedControl,
+  }) async {
     try {
       await _enqueue(() async {
         if (_routeMissing) return;
+        if (!wasMoving && !hadConfirmedControl && !_isControlledByMe) return;
         if (wasMoving) {
           try {
             await api.ptzStop(cameraSourceId);
@@ -369,17 +393,7 @@ class CameraPtzController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _cancelHoldTimer();
-    _holdGeneration++;
-    final wasMoving = _moving || _activeHoldId != null;
-    final hadControl = wasMoving || _isControlledByMe;
-    _moving = false;
-    _activeHoldId = null;
-    _activeDirection = null;
-    _isControlledByMe = false;
-    if (hadControl) {
-      unawaited(_sendStopAndRelease(wasMoving: wasMoving));
-    }
+    unawaited(_beginTeardown());
     super.dispose();
   }
 }

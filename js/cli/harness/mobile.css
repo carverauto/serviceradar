@@ -75,6 +75,8 @@ th, td { padding: 6px 16px 6px 0; }
 .bars i { grid-column: 1 / 3; height: 6px; border-radius: 3px; background: var(--brand); }
 .line svg { width: 100%; height: 120px; }
 .line polyline { fill: none; stroke: var(--brand); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.line line.threshold { stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+tr.opens-sheet { cursor: pointer; }
 
 .variable { display: grid; gap: 4px; font-size: 14px; }
 .variable :is(input, select) { padding: 8px; border: 1px solid var(--muted); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }

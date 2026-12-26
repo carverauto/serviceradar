@@ -343,9 +343,12 @@ class InstallationStore {
   Future<void> saveTokens(String installationId, StoredTokens tokens) =>
       _store.write(_tokensKey(installationId), jsonEncode(tokens.toJson()));
 
-  /// Wipes tokens ONLY (used on session expiry so saved queries are retained).
-  Future<void> clearTokensOnly(String installationId) =>
-      _store.delete(_tokensKey(installationId));
+  /// Wipes tokens and cached fleet inventory on session expiry, retaining
+  /// saved queries, starred items, and the server entry.
+  Future<void> clearTokensOnly(String installationId) async {
+    await _store.delete(_tokensKey(installationId));
+    await clearCachedFleets(installationId);
+  }
 
   /// Always wipes tokens, starred devices, starred cameras, cached device
   /// fleet, cached camera fleet, and saved queries for [installationId], even
@@ -354,8 +357,7 @@ class InstallationStore {
     await _store.delete(_tokensKey(installationId));
     await _store.delete(_starredDevicesKey(installationId));
     await _store.delete(_starredCamerasKey(installationId));
-    await _store.delete(_deviceFleetCacheKey(installationId));
-    await _store.delete(_cameraFleetCacheKey(installationId));
+    await clearCachedFleets(installationId);
     final Iterable<String> keys;
     try {
       keys = (await _store.readAll()).keys;
@@ -530,56 +532,77 @@ class InstallationStore {
     return saveStarredCameraIds(installationId, next);
   }
 
+  /// Persisted fleet snapshots older than this are discarded on load.
+  static const fleetCacheMaxAge = Duration(hours: 24);
+
   Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
-  loadCachedDeviceFleet(String installationId) async {
-    final raw = await _store.read(_deviceFleetCacheKey(installationId));
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = asJsonMap(jsonDecode(raw));
-      if (decoded == null) return null;
-      final cachedAt = asDateTime(decoded['cached_at']);
-      final snapshot = asJsonMap(decoded['snapshot']);
-      if (cachedAt == null || snapshot == null) return null;
-      return (snapshot: snapshot, cachedAt: cachedAt);
-    } on FormatException {
-      return null;
-    }
-  }
+  loadCachedDeviceFleet(String installationId, {DateTime? now}) =>
+      _loadFleetCache(_deviceFleetCacheKey(installationId), now);
 
   Future<void> saveCachedDeviceFleet(
     String installationId,
     Map<String, Object?> snapshot, {
     required DateTime cachedAt,
-  }) => _store.write(
-    _deviceFleetCacheKey(installationId),
-    jsonEncode(<String, Object?>{
-      'cached_at': cachedAt.toUtc().toIso8601String(),
-      'snapshot': snapshot,
-    }),
-  );
+  }) =>
+      _saveFleetCache(_deviceFleetCacheKey(installationId), snapshot, cachedAt);
+
+  Future<void> clearCachedDeviceFleet(String installationId) =>
+      _store.delete(_deviceFleetCacheKey(installationId));
 
   Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
-  loadCachedCameraFleet(String installationId) async {
-    final raw = await _store.read(_cameraFleetCacheKey(installationId));
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = asJsonMap(jsonDecode(raw));
-      if (decoded == null) return null;
-      final cachedAt = asDateTime(decoded['cached_at']);
-      final snapshot = asJsonMap(decoded['snapshot']);
-      if (cachedAt == null || snapshot == null) return null;
-      return (snapshot: snapshot, cachedAt: cachedAt);
-    } on FormatException {
-      return null;
-    }
-  }
+  loadCachedCameraFleet(String installationId, {DateTime? now}) =>
+      _loadFleetCache(_cameraFleetCacheKey(installationId), now);
 
   Future<void> saveCachedCameraFleet(
     String installationId,
     Map<String, Object?> snapshot, {
     required DateTime cachedAt,
-  }) => _store.write(
-    _cameraFleetCacheKey(installationId),
+  }) =>
+      _saveFleetCache(_cameraFleetCacheKey(installationId), snapshot, cachedAt);
+
+  Future<void> clearCachedCameraFleet(String installationId) =>
+      _store.delete(_cameraFleetCacheKey(installationId));
+
+  /// Deletes both persisted fleet snapshots for [installationId].
+  Future<void> clearCachedFleets(String installationId) async {
+    await clearCachedDeviceFleet(installationId);
+    await clearCachedCameraFleet(installationId);
+  }
+
+  Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> _loadFleetCache(
+    String key,
+    DateTime? now,
+  ) async {
+    final raw = await _store.read(key);
+    if (raw == null || raw.isEmpty) return null;
+    final ({Map<String, Object?> snapshot, DateTime cachedAt})? entry;
+    try {
+      final decoded = asJsonMap(jsonDecode(raw));
+      final cachedAt = asDateTime(decoded?['cached_at']);
+      final snapshot = asJsonMap(decoded?['snapshot']);
+      entry = (cachedAt == null || snapshot == null)
+          ? null
+          : (snapshot: snapshot, cachedAt: cachedAt);
+    } on FormatException {
+      return null;
+    }
+    if (entry == null) return null;
+    final age = (now ?? DateTime.now()).toUtc().difference(
+      entry.cachedAt.toUtc(),
+    );
+    if (age > fleetCacheMaxAge) {
+      await _store.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  Future<void> _saveFleetCache(
+    String key,
+    Map<String, Object?> snapshot,
+    DateTime cachedAt,
+  ) => _store.write(
+    key,
     jsonEncode(<String, Object?>{
       'cached_at': cachedAt.toUtc().toIso8601String(),
       'snapshot': snapshot,

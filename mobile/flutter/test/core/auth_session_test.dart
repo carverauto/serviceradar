@@ -183,6 +183,79 @@ void main() {
       },
     );
 
+    test(
+      'session expiry and a new sign-in drop the previous fleet inventory',
+      () async {
+        final clock = FakeClock();
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        Future<void> seedFleets() async {
+          final at = clock.now();
+          await store.saveCachedDeviceFleet(inst.id, const {
+            'total_count': 7,
+          }, cachedAt: at);
+          await store.saveCachedCameraFleet(inst.id, const {
+            'total_count': 3,
+          }, cachedAt: at);
+          await store.saveStarredCameraIds(inst.id, {'cam-01'});
+        }
+
+        Future<bool> hasAnyFleet() async =>
+            await store.loadCachedDeviceFleet(inst.id, now: clock.now()) !=
+                null ||
+            await store.loadCachedCameraFleet(inst.id, now: clock.now()) !=
+                null;
+
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'a', refreshToken: 'r'),
+        );
+        await seedFleets();
+        final client = _TestHttpClient((req) async {
+          final body = utf8.decode(req.body!);
+          if (body.contains('grant_type=refresh_token')) {
+            return _jsonResponse(400, {'error': 'invalid_grant'});
+          }
+          return _jsonResponse(200, {
+            'access_token': 'second-operator',
+            'refresh_token': 'r2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          });
+        });
+        final session = OAuthSessionManager(
+          api: ServiceRadarApi(httpClient: client, now: clock.now),
+          store: store,
+          clock: clock,
+        );
+
+        final outcome = await session.refresh(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+        );
+        expect(outcome.status, RefreshStatus.sessionEnded);
+        expect(await hasAnyFleet(), isFalse);
+        expect(await store.loadStarredCameraIds(inst.id), {'cam-01'});
+
+        await seedFleets();
+        await session.completeSignIn(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+          code: 'code-2',
+          pkce: PkceChallenge.generate(),
+        );
+        expect(await hasAnyFleet(), isFalse);
+        expect(
+          (await store.loadTokens(inst.id))?.accessToken,
+          'second-operator',
+        );
+      },
+    );
+
     test('new sign-in interrupts in-flight refresh cleanly', () async {
       final clock = FakeClock();
       final store = InstallationStore(InMemoryKeyValueStore());
