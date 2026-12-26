@@ -111,6 +111,26 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       assert [%{acknowledged: false}] = sightings(device)
     end
 
+    test "acts on the reports it showed, not on ones loaded while a click was queued", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id, hostname: "seen01.example.com")
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+      shown = rendered_reports(view, device, "keep")
+
+      see(device, ctx.group.id, hostname: "seen02.example.com")
+      view |> element("#deleted-seen-refresh") |> render_click()
+      assert has_element?(view, row(device), "seen02.example.com")
+
+      for {event, extra} <- [{"keep", %{}}, {"add_as_new", %{"address" => device.ip}}] do
+        html = render_click(view, event, Map.merge(extra, %{"uid" => device.uid, "reports" => shown}))
+        assert html =~ "Something new was reported"
+        assert render_click(view, event, Map.put(extra, "uid", device.uid)) =~ "Something new was reported"
+      end
+
+      assert [%{acknowledged: false}] = sightings(device)
+      assert deleted?(device)
+    end
+
     test "adds a separate device that later sweeps of the address find", ctx do
       device = deleted_device!()
       reported = String.replace_prefix(device.ip, "2001:db8:", "2001:0db8:")
@@ -267,6 +287,15 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
   # Through the button, so that a hidden or disabled one fails the test.
   defp click(view, device, event, values \\ %{}) do
     view |> element(~s(#{row(device)} button[phx-click="#{event}"])) |> render_click(values)
+  end
+
+  defp rendered_reports(view, device, event) do
+    view
+    |> element(~s(#{row(device)} button[phx-click="#{event}"]))
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.attribute("phx-value-reports")
+    |> List.first()
   end
 
   defp page!(ctx, page) do

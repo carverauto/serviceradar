@@ -142,6 +142,18 @@ defmodule ServiceRadarWebNGWeb.Api.DeletedDeviceControllerTest do
       assert %{"error" => "not_deleted"} =
                ctx.operator |> post(keep_path(live), %{"reports" => "x"}) |> json_response(404)
     end
+
+    test "is 404 for a device that does not exist, for every decision", ctx do
+      missing = %{uid: "sr:" <> Ecto.UUID.generate()}
+
+      for {path, body} <- [
+            {keep_path(missing), %{"reports" => "x"}},
+            {add_path(missing), %{"reports" => "x", "address" => "2001:db8::1"}},
+            {restore_path(missing), %{}}
+          ] do
+        assert %{"error" => "not_deleted"} = ctx.operator |> post(path, body) |> json_response(404)
+      end
+    end
   end
 
   describe "POST /api/devices/:uid/deleted-seen/add-as-new" do

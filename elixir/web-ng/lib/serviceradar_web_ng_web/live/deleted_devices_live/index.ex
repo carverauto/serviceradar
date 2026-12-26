@@ -75,23 +75,28 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
     end)
   end
 
-  def handle_event("add_as_new", %{"uid" => uid, "address" => address}, socket) do
+  def handle_event("add_as_new", %{"uid" => uid, "address" => address} = params, socket) do
     act(socket, uid, "devices.create", fn scope, entry ->
-      with {:ok, device} <- Decisions.add_as_new(scope, entry.uid, address, entry.reports) do
+      with {:ok, seen} <- shown_reports(params),
+           {:ok, device} <- Decisions.add_as_new(scope, entry.uid, address, seen) do
         {:ok, "Added a new device at #{device.ip}. #{device_label(entry)} stays deleted."}
       end
     end)
   end
 
-  def handle_event("keep", %{"uid" => uid}, socket) do
+  def handle_event("keep", %{"uid" => uid} = params, socket) do
     act(socket, uid, "devices.update", fn scope, entry ->
-      with :ok <- Decisions.keep_deleted(scope, entry.uid, entry.reports) do
+      with {:ok, seen} <- shown_reports(params),
+           :ok <- Decisions.keep_deleted(scope, entry.uid, seen) do
         {:ok, "#{device_label(entry)} stays deleted."}
       end
     end)
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp shown_reports(%{"reports" => reports}) when is_binary(reports), do: {:ok, reports}
+  defp shown_reports(_params), do: {:error, :changed}
 
   # Authority is read again for every action: a permission revoked after the page was opened
   # refuses it.

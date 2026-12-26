@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
 
   alias Ash.Error.Invalid
   alias Ash.Error.Query.InvalidArgument
+  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Ash.Page
@@ -48,10 +49,14 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
       {:ok, _live_or_missing} ->
         {:error, :not_deleted}
 
-      {:error, _reason} = error ->
-        error
+      {:error, reason} = error ->
+        if not_found?(reason), do: {:error, :not_deleted}, else: error
     end
   end
+
+  defp not_found?(%NotFound{}), do: true
+  defp not_found?(%Invalid{errors: errors}), do: Enum.any?(errors, &match?(%NotFound{}, &1))
+  defp not_found?(_reason), do: false
 
   @doc "Restores the device, while it is still an operator deletion. The restore deletes its sightings."
   @spec restore(map(), String.t()) :: :ok | {:error, reason()}

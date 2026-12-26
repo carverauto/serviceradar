@@ -162,6 +162,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Table do
         phx-click="add_as_new"
         phx-value-uid={@entry.uid}
         phx-value-address={address}
+        phx-value-reports={@entry.reports}
         phx-disable-with="Adding..."
         data-confirm={"Add a new device at #{address}? #{device_label(@entry)} stays deleted."}
         title={@add}
@@ -175,6 +176,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Table do
         id={"#{row_id(@entry)}-keep"}
         phx-click="keep"
         phx-value-uid={@entry.uid}
+        phx-value-reports={@entry.reports}
         phx-disable-with="Saving..."
         title={@keep}
         size="xs"
