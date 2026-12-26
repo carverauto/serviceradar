@@ -18,7 +18,8 @@ defmodule ServiceRadar.Repo.Migrations.AddAnsibleWeeklyDelegations do
     end
 
     create(
-      unique_index(:ansible_weekly_delegations, [:group_id, :playbook_id],
+      unique_index(:ansible_weekly_delegations, [:owner_id, :group_id, :playbook_id, :weekly],
+        name: :ansible_weekly_active_schedule_uidx,
         prefix: "platform",
         where: "state IN ('armed','claimed')"
       )
