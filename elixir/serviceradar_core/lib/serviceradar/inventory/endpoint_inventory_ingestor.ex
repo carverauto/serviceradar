@@ -95,13 +95,17 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
-    case with_result do
-      {:ok, %{duplicate_scan?: true}} -> :ok
-      {:ok, %{agent_id: _} = result} -> store_running_kernel(payload, result, actor)
-      _not_ingested -> :ok
-    end
+    kernel_result =
+      case with_result do
+        {:ok, %{duplicate_scan?: true}} -> :ok
+        {:ok, %{agent_id: _} = result} -> store_running_kernel(payload, result, actor)
+        _not_ingested -> :ok
+      end
 
-    normalize_short_circuit_result(with_result)
+    case kernel_result do
+      {:error, _reason} = error -> error
+      _stored -> normalize_short_circuit_result(with_result)
+    end
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
@@ -125,7 +129,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         pins,
         @fenced_pipeline,
         fn stale ->
-          if MapSet.size(stale) > 0 do
+          if MapSet.size(stale) > 0 or target_moved?(context, actor) do
             {:ok, :stale}
           else
             with {:ok, value} <- write_fun.(context), do: {:ok, {:written, value}}
@@ -149,6 +153,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       error ->
         error
     end
+  end
+
+  defp target_moved?(context, actor) do
+    resolve_device_uid(context.payload, context.agent_id, actor) != context.device_uid
   end
 
   defp write_scan(context, artifact, opts) do
@@ -234,7 +242,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         context = %{payload: payload, agent_id: result.agent_id, device_uid: result.device_uid}
 
         with_fence(context, actor, fn context ->
-          {:ok, update_running_kernel(context.agent_id, release)}
+          {:ok, update_running_kernel(context.agent_id, context.device_uid, release)}
         end)
 
       _not_reported ->
@@ -242,7 +250,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp update_running_kernel(agent_id, release) do
+  defp update_running_kernel(agent_id, device_uid, release) do
     Repo.query!(
       """
       UPDATE platform.endpoint_inventory_scans
@@ -250,9 +258,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
             COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
           updated_at = now() AT TIME ZONE 'utc'
       WHERE agent_id = $1 AND current
+        AND device_uid IS NOT DISTINCT FROM $3::text
         AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
       """,
-      [agent_id, release]
+      [agent_id, release, device_uid]
     )
   end
 
@@ -283,6 +292,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         :continue
 
       is_nil(current) ->
+        :continue
+
+      Map.get(current, :device_uid) != context.device_uid ->
         :continue
 
       not package_hash_matches_current?(context, current) ->
@@ -407,6 +419,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       from(s in "endpoint_inventory_scans",
         where:
           s.id == ^current.id and s.current == true and
+            fragment("? IS NOT DISTINCT FROM ?", s.device_uid, ^context.device_uid) and
             s.package_set_hash == ^context.package_set_hash and
             s.artifact_hash == ^context.artifact_hash and
             (is_nil(s.last_scan_at) or s.last_scan_at < ^context.last_scan_at),
