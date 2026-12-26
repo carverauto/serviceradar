@@ -38,6 +38,11 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   because ExSTUN carries the TURN HMAC key in it. `key` is sensitive only by the
   shape of its value: raw bytes, such as that HMAC key, are redacted, and a
   printable `key` (an object key, a cache key) is kept.
+
+  An SNMP community is a device credential, but `community` alone is also the name
+  of a public BGP attribute. It is therefore sensitive only as SNMP's: under the
+  key `snmp_community`, however it is written (`snmp.community`), and in a decoded
+  `snmp` map, where a stored trap keeps it.
   """
 
   @redacted "[REDACTED]"
@@ -45,18 +50,20 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   @sensitive_keys ~w(
     api_key apikey authorization bearer cookie credential credentials integrity jwt nkey
     nkey_seed passphrase passwd password private_key pwd secret secret_key seed signing_key
-    token
+    snmp_community token
   )
 
   @sensitive_key_set MapSet.new(@sensitive_keys)
   @sensitive_key_suffixes Enum.map(@sensitive_keys, &("_" <> &1))
 
-  # The shortest names every redacted key contains: `sensitive_keys/0` and `key`, without those
-  # that contain another. Most text and most keys hold none of them, and finding that out costs
-  # far less than the patterns, which run on every string of every stored log.
-  @key_fragments Enum.reject(["key" | @sensitive_keys], fn name ->
+  # The shortest names every redacted key contains: `sensitive_keys/0`, `key` and `community`,
+  # without those that contain another. `community` finds `snmp.community`, which is looked up
+  # before its separator is folded to the one in `snmp_community`. Most text and most keys hold
+  # none of them, and finding that out costs far less than the patterns, which run on every
+  # string of every stored log.
+  @key_fragments Enum.reject(["key", "community" | @sensitive_keys], fn name ->
                    Enum.any?(
-                     ["key" | @sensitive_keys],
+                     ["key", "community" | @sensitive_keys],
                      &(&1 != name and String.contains?(name, &1))
                    )
                  end)
@@ -102,7 +109,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   @spec redact_value(term()) :: term()
   def redact_value(value) when is_map(value) and not is_struct(value) do
     Map.new(value, fn {key, nested} ->
-      if sensitive_entry?(key, nested), do: {key, @redacted}, else: {key, redact_value(nested)}
+      if sensitive_entry?(key, nested),
+        do: {key, @redacted},
+        else: {key, key |> redact_snmp_community(nested) |> redact_value()}
     end)
   end
 
@@ -265,6 +274,11 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp redact_elements([head | tail]), do: [redact_term(head) | redact_elements(tail)]
   defp redact_elements([]), do: []
   defp redact_elements(tail), do: redact_term(tail)
+
+  defp redact_snmp_community("snmp", %{"community" => _} = snmp),
+    do: %{snmp | "community" => @redacted}
+
+  defp redact_snmp_community(_key, nested), do: nested
 
   defp sensitive_entry?(key, value) do
     sensitive_key?(key) or raw_key_material?(key, value)

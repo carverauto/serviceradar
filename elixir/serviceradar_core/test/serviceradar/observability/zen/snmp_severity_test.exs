@@ -16,7 +16,6 @@ defmodule ServiceRadar.Observability.Zen.SnmpSeverityTest do
     payload = %{
       "source" => "192.168.1.10:4161",
       "version" => "V2C",
-      "community" => "public",
       "body" => "38611538",
       "varbinds" => [
         %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 38611538"},
@@ -41,7 +40,6 @@ defmodule ServiceRadar.Observability.Zen.SnmpSeverityTest do
     assert normalized["service_name"] == "snmp"
     assert normalized["source_ip"] == "192.168.1.10"
     assert normalized["attributes"]["snmp"]["trap_oid"] == "1.3.6.1.4.1.9.9.41.2.0.1"
-    assert normalized["attributes"]["snmp"]["community"] == "public"
     assert normalized["attributes"]["snmp"]["source"] == "192.168.1.10:4161"
   end
 

@@ -155,6 +155,29 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "masks a stored trap's SNMP community and keeps a BGP one" do
+    trap = %{"version" => "V2C", "varbinds" => [%{"oid" => "1.3.6.1.2.1.1.1.0", "value" => "up"}]}
+
+    bgp = %{
+      "community" => "64500:100",
+      "bgp_community" => "64500:200",
+      "bgp" => %{"community" => ["64500:300"], "peer" => "192.0.2.1"}
+    }
+
+    stored = Map.put(bgp, "snmp", Map.put(trap, "community", "example-community"))
+
+    assert SecretRedaction.redact_value(%{"attributes" => stored}) == %{
+             "attributes" => Map.put(bgp, "snmp", Map.put(trap, "community", "[REDACTED]"))
+           }
+
+    # The log detail page flattens a stored trap's attributes to dotted keys.
+    assert SecretRedaction.sensitive_key?("snmp.community")
+    refute SecretRedaction.sensitive_key?("bgp.community")
+
+    text = "route from 192.0.2.1 community: 64500:100 bgp_community=64500:200"
+    assert SecretRedaction.redact_text(text) == text
+  end
+
   describe "redact_text/1" do
     test "removes credentials from every rendering of a credential-holding term" do
       term = {:badmatch, {:ok, turn_client()}}

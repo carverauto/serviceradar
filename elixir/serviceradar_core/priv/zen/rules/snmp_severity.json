@@ -29,11 +29,6 @@
             "value": "version"
           },
           {
-            "id": "exprSnmpCommunity",
-            "key": "attributes.snmp.community",
-            "value": "community"
-          },
-          {
             "id": "exprSnmpVarbinds",
             "key": "attributes.snmp.varbinds",
             "value": "varbinds"

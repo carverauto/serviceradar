@@ -219,7 +219,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
               "source" => "192.168.1.10:4161",
               "source_ip" => "192.168.1.10",
               "version" => "V2C",
-              "community" => "public",
               "varbinds" => [
                 %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 38611538"},
                 %{
@@ -241,7 +240,31 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
 
       assert result.source_ip == "192.168.1.10"
       assert result.attributes["snmp"]["trap_oid"] == "1.3.6.1.4.1.9.9.41.2.0.1"
-      assert result.attributes["snmp"]["community"] == "public"
+    end
+
+    test "stores no SNMP community from a trap daemon that still sends one" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:4161",
+              "source_ip" => "192.0.2.10",
+              "version" => "V2C",
+              "community" => "example-community",
+              "body" => "SNMP trap from 192.0.2.10",
+              "varbinds" => [
+                %{
+                  "oid" => "1.3.6.1.6.3.1.1.4.1.0",
+                  "value" => "OBJECT IDENTIFIER: 1.3.6.1.6.3.1.1.5.3"
+                }
+              ]
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.attributes["snmp"]["version"] == "V2C"
+      refute Map.has_key?(result.attributes["snmp"], "community")
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
     end
 
     test "snmp_severity rebuilds a trap body when the producer copied TimeTicks" do

@@ -41,7 +41,8 @@ Traps complement polling by pushing urgent events:
 ## Trap Processing Pipeline
 
 1. `serviceradar-trapd` publishes each decoded trap as JSON to the NATS JetStream
-   stream `events` on the `logs.snmp` subject.
+   stream `events` on the `logs.snmp` subject. The SNMP community string is a
+   device credential, so it is left out and never stored.
 2. `serviceradar_core` consumes the same raw subject, evaluates the bundled Zen
    rules through a Rustler NIF, and persists the normalized trap log into CNPG.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
