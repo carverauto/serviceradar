@@ -3,7 +3,7 @@
 use super::*;
 use async_nats::jetstream::stream::Config as StreamConfig;
 
-const STORE: &str = "jetstream { max_file_store: 20000000 }";
+const STORE: u64 = 20_000_000;
 const FLOWS: &str = "SYNTHETIC_FLOWS";
 
 /// Starts a broker with a 20 MB store in which a stream without a size limit,
@@ -11,10 +11,7 @@ const FLOWS: &str = "SYNTHETIC_FLOWS";
 /// starts the output with `max_bytes` for its stream and waits until it is up.
 /// Returns the stream's limit and whether the other stream accepts a message.
 async fn start_output_on_full_store(max_bytes: i64) -> (i64, bool) {
-    let directory = tempfile::tempdir().unwrap();
-    let config = directory.path().join("nats.conf");
-    std::fs::write(&config, STORE).unwrap();
-    let mut broker = Broker::start_with(&[std::ffi::OsStr::new("-c"), config.as_os_str()]);
+    let mut broker = Broker::start_with_store::<&str>(STORE, &[]);
     let js = broker.connect().await;
     for (name, subject, max_bytes) in [
         (FLOWS, "flows.>", 5_000_000),

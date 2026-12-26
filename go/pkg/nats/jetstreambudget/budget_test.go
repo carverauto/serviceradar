@@ -550,10 +550,10 @@ func interpolate(s string, env map[string]string) (string, error) {
 }
 
 // presetLoadingServices is every Compose service that must load the preset:
-// the size-owning services, plus the two that issue the platform account's
-// JetStream quota from max_file_store.
+// the size-owning services, trapd, which can create the events stream, and the
+// two that issue the platform account's JetStream quota from max_file_store.
 func presetLoadingServices() []string {
-	return append(sizeOwningServices(), natsCredsInitService, natsAccountLimitsService)
+	return append(sizeOwningServices(), trapdService, natsCredsInitService, natsAccountLimitsService)
 }
 
 // composeProblems checks that every preset-loading service loads the preset

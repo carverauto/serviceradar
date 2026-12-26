@@ -20,17 +20,27 @@ impl Broker {
     }
 
     fn start_with<A: AsRef<std::ffi::OsStr>>(extra: &[A]) -> Self {
+        Self::start_with_store(5_000_000_000, extra)
+    }
+
+    /// Without `max_file_store` the broker derives it from the free disk space.
+    fn start_with_store<A: AsRef<std::ffi::OsStr>>(max_file_store: u64, extra: &[A]) -> Self {
         let address = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
         let storage = tempfile::tempdir().unwrap();
+        let config = storage.path().join("nats.conf");
+        let jetstream = format!("jetstream {{ max_file_store: {max_file_store} }}");
+        std::fs::write(&config, jetstream).unwrap();
         let executable = std::env::var("NATS_SERVER_BIN").unwrap_or_else(|_| "nats-server".into());
         let process = Command::new(executable)
             .args(["--jetstream", "--addr", "127.0.0.1", "--port"])
             .arg(address.port().to_string())
             .arg("--store_dir")
             .arg(storage.path())
+            .arg("-c")
+            .arg(&config)
             .args(extra)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -1074,6 +1074,9 @@ services:
   trapd:
     image: ghcr.io/carverauto/serviceradar-trapd:${APP_TAG:-latest}
     container_name: serviceradar-trapd-mtls
+    env_file:
+      # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
+      - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env
     profiles:
       - network-ingest
       - snmp-traps

@@ -5,6 +5,8 @@
      so it would resurrect anything explicitly disabled. */ -}}
 {{- $gate8 := default (dict) .Values.trapd -}}
 {{- if or (not (hasKey $gate8 "enabled")) $gate8.enabled }}
+{{- /* trapd creates events when it starts first, at the size the chart budget counted. */}}
+{{- $eventsJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes.events }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -58,6 +60,8 @@ spec:
 {{ include "serviceradar.kvEnv" . | indent 8 }}
         - name: CONFIG_PATH
           value: "/etc/serviceradar/trapd.json"
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $eventsJs.stream "suffix" "MAX_BYTES") }}
+          value: {{ $eventsJs.maxBytes | quote }}
         - name: WAIT_FOR_NATS
           value: "true"
         - name: NATS_HOST

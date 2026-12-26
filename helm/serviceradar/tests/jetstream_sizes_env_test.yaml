@@ -9,6 +9,7 @@ templates:
   - templates/datasvc.yaml
   - templates/serviceradar-config.yaml
   - templates/log-collector.yaml
+  - templates/trapd.yaml
   - templates/flow-collector.yaml
   - templates/flow-collector-bootstrap-job.yaml
   - templates/bmp-collector.yaml
@@ -480,6 +481,18 @@ tests:
           path: kind
           value: ConfigMap
 
+
+  - it: gives trapd the events size, which 2 GiB would exceed on the smallest profile
+    set:
+      nats.jetstream.profile: tenant-2g
+    template: templates/trapd.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_EVENTS_MAX_BYTES, value: "268435456"}
 
   - it: gives flow-collector the flows size in its environment and its JSON
     set:

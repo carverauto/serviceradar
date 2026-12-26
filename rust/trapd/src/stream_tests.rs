@@ -13,11 +13,16 @@ impl Broker {
     fn start() -> Self {
         let storage = tempfile::tempdir().unwrap();
         let executable = std::env::var("NATS_SERVER_BIN").unwrap_or_else(|_| "nats-server".into());
+        // Without max_file_store the broker derives it from the free disk space.
+        let config = storage.path().join("nats.conf");
+        fs::write(&config, "jetstream { max_file_store: 5000000000 }").unwrap();
         // The broker picks a free port and writes it to the ports file.
         let process = Command::new(executable)
             .args(["--jetstream", "--addr", "127.0.0.1", "--port", "-1"])
             .arg("--store_dir")
             .arg(storage.path())
+            .arg("-c")
+            .arg(&config)
             .arg("--ports_file_dir")
             .arg(storage.path())
             .stdout(Stdio::null())
