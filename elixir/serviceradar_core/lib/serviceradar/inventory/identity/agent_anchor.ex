@@ -92,11 +92,16 @@ defmodule ServiceRadar.Inventory.Identity.AgentAnchor do
   """
   @spec conflicts_with_anchor?(String.t(), String.t(), term()) :: boolean()
   @spec conflicts_with_anchor?(String.t(), String.t(), term(), map()) :: boolean()
-  def conflicts_with_anchor?(agent_uid, candidate_device_uid, actor, simulated \\ %{})
+  def conflicts_with_anchor?(
+        agent_uid,
+        candidate_device_uid,
+        actor,
+        simulated \\ %{by_agent: %{}, by_device: %{}}
+      )
 
   def conflicts_with_anchor?(agent_uid, candidate_device_uid, actor, simulated)
       when is_binary(agent_uid) and is_binary(candidate_device_uid) do
-    transferred = for {uid, ids} <- simulated, agent_uid in ids, do: uid
+    transferred = Map.get(simulated.by_agent, agent_uid, [])
     anchors = anchored_device_uids(agent_uid, actor) ++ transferred
 
     other_anchors = Enum.reject(anchors, &(&1 == candidate_device_uid))
@@ -107,7 +112,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentAnchor do
           anchor_uid,
           candidate_device_uid,
           actor,
-          simulated
+          simulated.by_device
         )
       end)
   rescue

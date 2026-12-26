@@ -225,7 +225,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(60_000) == 60
     end
 
-    test "next_cursor_after_batch preserves previous cursor on mid-batch budget exhaustion" do
+    test "next_cursor_after_batch preserves the cursor when no row finished" do
       table = "platform.alerts"
       prev_cursor = %{table => "01950000-0000-7000-8000-000000000001"}
       rows = [{"01950000-0000-7000-8000-000000000002", "sr:repair-a", nil}]
@@ -234,7 +234,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                prev_cursor,
                table,
                rows,
-               :budget_exhausted
+               {:budget_exhausted, nil}
              ) == prev_cursor
 
       assert IdentityStrandedRowRepair.next_cursor_after_batch(
@@ -254,9 +254,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
     end
 
     test "validates simulated_live_agent_ids strictly for dry_run continuations" do
+      assert {:error, {:invalid_simulated_live_agent_ids, _}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
+               })
+
       assert {:ok, %{simulated_live_agent_ids: %{"sr:repair-dst" => ["agent-a", "agent-b"]}}} =
                IdentityStrandedRowRepair.validate_args(%{
                  "mode" => "dry_run",
+                 "cursor" => %{"platform.device_identifiers" => 10},
                  "simulated_live_agent_ids" => %{
                    "sr:repair-dst" => ["agent-b", "agent-a", "agent-a"]
                  }
@@ -287,16 +293,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       assert {:error, {:invalid_simulated_live_agent_ids, _}} =
                IdentityStrandedRowRepair.validate_args(%{
                  "mode" => "dry_run",
+                 "cursor" => %{"platform.device_identifiers" => 10},
                  "simulated_live_agent_ids" => %{"sr:repair-dst" => [123]}
                })
     end
 
     test "reduce_batch_groups excludes unprocessed groups on mid-batch budget exhaustion" do
-      groups = [
-        {"sr:repair-a", "sr:repair-dst", ["sr:repair-a", "sr:repair-dst"], ["row-1"]},
-        {"sr:repair-b", "sr:repair-dst", ["sr:repair-b", "sr:repair-dst"], ["row-2"]},
-        {"sr:repair-c", "sr:repair-dst", ["sr:repair-c", "sr:repair-dst"], ["row-3"]}
-      ]
+      a = "sr:repair-a"
+      b = "sr:repair-b"
+      dst = "sr:repair-dst"
+
+      resolutions =
+        Map.new([a, b], fn uid -> {uid, {:ok, dst, %{status: :live, path: [uid, dst]}}} end)
 
       {:ok, counter} = Agent.start_link(fn -> 0 end)
       on_exit(fn -> if Process.alive?(counter), do: Agent.stop(counter) end)
@@ -309,7 +317,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
         {:ok,
          %{
            repaired: length(keys),
-           repaired_ids: keys,
            skipped_non_live_terminal: 0,
            skipped_anchor_blocked: 0,
            skipped_chain_changed: 0,
@@ -319,30 +326,70 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
          }}
       end
 
-      assert {:budget_exhausted, single_partial} =
-               IdentityStrandedRowRepair.reduce_batch_groups(false, groups, budget_fn, run_fn)
+      rows = [{"row-1", b, nil}, {"row-2", a, nil}]
+      entry = %{table: "platform.alerts"}
 
-      assert single_partial.candidates == 1
-      assert single_partial.repaired == 1
+      assert {:budget_exhausted, %{candidates: 1, repaired: 1}, "row-1"} =
+               IdentityStrandedRowRepair.reduce_batch_groups(
+                 entry,
+                 rows,
+                 resolutions,
+                 budget_fn,
+                 run_fn
+               )
+
+      blocked = fn group ->
+        {:ok, outcome} = run_fn.(group)
+        {:ok, %{outcome | repaired: 0, skipped_anchor_blocked: 1, candidate_adjustment: 1}}
+      end
+
+      meta = %{identifier_type: "agent_id", identifier_value: "agent-a"}
+
+      for {table, first, second, data} <- [
+            {"platform.device_identifiers", 10, 11, meta},
+            {"platform.device_identifier_archive", 10, 11, meta},
+            {"platform.ocsf_agents", "agent-a", "agent-b", nil}
+          ] do
+        Agent.update(counter, fn _ -> 0 end)
+        pending = [{first, a, data}, {second, a, data}]
+
+        assert {:budget_exhausted, %{skipped_anchor_blocked: 1, candidates: 0}, key} =
+                 IdentityStrandedRowRepair.reduce_batch_groups(
+                   %{table: table},
+                   pending,
+                   resolutions,
+                   budget_fn,
+                   blocked
+                 )
+
+        assert IdentityStrandedRowRepair.next_cursor_after_batch(
+                 %{},
+                 table,
+                 pending,
+                 {:budget_exhausted, key}
+               ) == %{table => first}
+      end
 
       Agent.update(counter, fn _ -> 0 end)
 
-      assert {:budget_exhausted, multi_partial} =
-               IdentityStrandedRowRepair.reduce_batch_groups(true, groups, budget_fn, run_fn)
-
-      assert multi_partial.candidates == 1
-      assert multi_partial.repaired == 1
-
-      Agent.update(counter, fn _ -> 0 end)
-      shared = List.update_at(groups, 1, &put_elem(&1, 3, ["row-2", "row-1"]))
+      shared = [
+        {"row-1", nil, %{candidate_uids: [a, b]}},
+        {"row-2", nil, %{candidate_uids: [b]}}
+      ]
 
       record_run = fn {from, _, _, keys} = group ->
         send(self(), {:redirect, from, keys})
         run_fn.(group)
       end
 
-      assert {:budget_exhausted, %{candidates: 1, repaired: 1}} =
-               IdentityStrandedRowRepair.reduce_batch_groups(true, shared, budget_fn, record_run)
+      assert {:budget_exhausted, %{candidates: 1, repaired: 1}, "row-1"} =
+               IdentityStrandedRowRepair.reduce_batch_groups(
+                 %{table: "platform.stateful_alert_rule_states"},
+                 shared,
+                 resolutions,
+                 budget_fn,
+                 record_run
+               )
 
       assert_received {:redirect, "sr:repair-a", ["row-1"]}
       assert_received {:redirect, "sr:repair-b", ["row-1"]}
