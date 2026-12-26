@@ -345,6 +345,7 @@ defmodule Serviceradar.Edge.V1.SweepHostObservationV1 do
     json_name: "portErrors"
 
   field :mtr, 12, proto3_optional: true, type: Serviceradar.Edge.V1.SweepMtrSummaryV1
+  field :mac, 13, type: :bytes
 end
 
 defmodule Serviceradar.Edge.V1.SweepIcmpSummaryV1 do
@@ -844,4 +845,6 @@ defmodule Serviceradar.Edge.V1.SweepLeaseV1 do
     repeated: true,
     type: Serviceradar.Edge.V1.SweepCheckSetV1,
     json_name: "checkSets"
+
+  field :accepts_host_mac, 12, type: :bool, json_name: "acceptsHostMac"
 end
