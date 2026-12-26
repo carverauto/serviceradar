@@ -761,6 +761,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
               observer_ref: agent_id,
               address: source_ip,
               hostname: hostname,
+              # Not a locally administered MAC: a container agent gets a new one at every restart.
               mac: agent_identity_macs(attrs)
             }
           ])

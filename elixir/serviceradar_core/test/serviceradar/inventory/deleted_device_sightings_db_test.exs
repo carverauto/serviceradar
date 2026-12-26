@@ -119,7 +119,8 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
 
   test "a discovery batch records each job that polled the device, with its MAC", ctx do
     jobs = Enum.sort([Ash.UUID.generate(), Ash.UUID.generate()])
-    macs = [ctx.mac, mac(ctx.n, [0x00, 0x00, 0x0C])]
+    # The second job reports only a locally administered MAC: no identity, but still its report.
+    macs = [ctx.mac, mac(ctx.n, [0x02, 0x00, 0x0C])]
     assert :ok = poll(ctx, jobs, macs)
     assert {:ok, [device]} = live_at(ctx)
     delete!(ctx, device)
