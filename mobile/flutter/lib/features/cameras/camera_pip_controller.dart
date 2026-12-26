@@ -237,10 +237,7 @@ class CameraPipController extends ChangeNotifier {
     bool autoEnterAllowed = false,
   }) async {
     if (_disposed) return;
-    await _bridge.updatePiPState(
-      context,
-      autoEnterAllowed: autoEnterAllowed && context != null,
-    );
+    await _bridge.updatePiPState(context, autoEnterAllowed: autoEnterAllowed);
   }
 
   /// Requests native Picture-in-Picture entry for [context].

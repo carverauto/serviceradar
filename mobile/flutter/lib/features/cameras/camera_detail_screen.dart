@@ -85,6 +85,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   int _ticketRenewalsWithoutPlayback = 0;
   Duration? _playbackSinceRenewal;
   Uri? _failedPlaylistUri;
+  bool _isIosPlatform = false;
   bool _pausedByLifecycle = false;
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
@@ -142,6 +143,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_liveController.state.phase == CameraLivePhase.liveOff) return;
     _ptzProbed = true;
     unawaited(_ptzController.prepare(silent: true));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isIosPlatform = Theme.of(context).platform == TargetPlatform.iOS;
   }
 
   @override
@@ -478,7 +485,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _lastSyncedIsPlaying = isPlaying;
     _lastSyncedAutoEnter = autoEnter;
     unawaited(
-      _pipController.updatePlaybackContext(ctx, autoEnterAllowed: autoEnter),
+      _pipController.updatePlaybackContext(
+        _isIosPlatform ? ctx : null,
+        autoEnterAllowed: autoEnter,
+      ),
     );
   }
 
@@ -642,7 +652,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterRecordedMode(DateTime targetUtc) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -720,7 +730,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _jumpToNextAfter(DateTime atUtc) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -745,14 +755,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _selectRecordingDay(DateTime day) {
-    ++_recordingTransitionGeneration;
+    _beginRecordingTransition();
     unawaited(
       _recordingsController.loadDay(day, streamProfileId: _recordingProfileId),
     );
   }
 
   Future<void> _backToLive() async {
-    ++_recordingTransitionGeneration;
+    _beginRecordingTransition();
     _recordingsController.stopPlayback();
     _disposeHlsPlayer();
     _isRecordingMode = false;
@@ -852,6 +862,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
   }
 
+  int _beginRecordingTransition() {
+    _ticketRenewalsWithoutPlayback = 0;
+    _playbackSinceRenewal = null;
+    return ++_recordingTransitionGeneration;
+  }
+
   void _markRecordingFailed() {
     _failedPlaylistUri =
         _activePlaylistUri ?? _recordingsController.state.playlistUri;
@@ -862,6 +878,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
     if (active == null) return;
+    final playlistUri =
+        _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    if (playlistUri == _failedPlaylistUri) return;
     if (_ticketRenewalsWithoutPlayback >= _maxTicketRenewalsWithoutPlayback) {
       _markRecordingFailed();
       return;
@@ -874,7 +893,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           at ??
           (_isNativeExternalPipActive
               ? _nativeHlsPosition
-              : _hlsPlayer?.position ?? Duration.zero);
+              : _pendingDartHlsPosition ??
+                    _hlsPlayer?.position ??
+                    Duration.zero);
       final resumeUs = active.fromUs + position.inMicroseconds;
       final resumeUtc = DateTime.fromMicrosecondsSinceEpoch(
         resumeUs,
@@ -884,8 +905,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (window == null &&
           mounted &&
           identical(_recordingsController.state.activeWindow, active)) {
-        _failedPlaylistUri =
-            _activePlaylistUri ?? _recordingsController.state.playlistUri;
+        _markRecordingFailed();
       }
     } finally {
       _renewingTicket = false;
@@ -953,7 +973,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _stepPrevious() async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepPreviousBlock();
     if (!mounted ||
         window == null ||
@@ -972,7 +992,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _stepNext() async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepNextBlock();
     if (!mounted ||
         window == null ||
