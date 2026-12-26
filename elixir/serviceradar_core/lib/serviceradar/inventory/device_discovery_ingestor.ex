@@ -45,10 +45,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   settled ingest outcome. An update whose only evidence is a locally
   administered MAC is still written with no derived `integration_id`.
 
-  A complete source snapshot is always checked for freshness, but it is
-  activated (advancing source absence) only when every reported record was
-  admitted with a source integration id. Otherwise its admitted records are
-  written without activation, so reported records are never marked absent.
+  A complete source snapshot is always checked for freshness, and every record
+  carrying an integration id is validated by that check as before. Records
+  admitted without an integration id are written but not observed, and the
+  snapshot is activated (advancing source absence) only when no record was
+  skipped and every admitted record carries an integration id, so reported
+  records are never marked absent.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -689,10 +691,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp discovery_batch(envelope, updates, skipped) do
-    source = string_value(envelope, ["source"])
-
-    source_updates =
-      Enum.filter(updates, &DeviceSourceObservationIngestor.observable_source_device?(&1, source))
+    source_updates = Enum.filter(updates, &present?(get_in(&1, ["metadata", "integration_id"])))
 
     %{
       envelope: envelope,

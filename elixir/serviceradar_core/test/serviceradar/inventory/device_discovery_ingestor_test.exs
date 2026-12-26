@@ -764,6 +764,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     refute_received :snapshot_activated
   end
 
+  test "a complete collection with a foreign explicit integration id is still refused" do
+    payload =
+      complete_collection([
+        %{
+          "device_id" => "example-inventory:device:305",
+          "ip" => "192.0.2.35",
+          "metadata" => %{"integration_id" => "other-source:device:305"}
+        },
+        @identified_record
+      ])
+
+    assert {:refused, :invalid_source_integration_id, _meta} =
+             ingest_complete_collection(payload, {:ok, :process})
+
+    refute_received :snapshot_checked
+    refute_received {:device_sync, _}
+    refute_received :snapshot_activated
+  end
+
   test "rejects stale plugin inventory collections before canonical device sync" do
     parent = self()
 
