@@ -236,6 +236,82 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     assert [%{value: "newest-from-source"}] = snmp_facts(survivor2.uid, actor)
   end
 
+  test "convergent SNMP retry persists valid source reading when survivor reading fails validation",
+       %{actor: actor} do
+    source = create_device!(actor, "192.0.2.54")
+    survivor = create_device!(actor, "192.0.2.55")
+
+    t1 = System.os_time(:nanosecond) - 10_000_000_000
+    t2 = t1 + 5_000_000_000
+    too_long_name = String.duplicate("a", 65)
+
+    once_hook(
+      :metrics_processor_before_pin,
+      fn ->
+        assert {:ok, _merge} =
+                 MergeEngine.merge_devices(source.uid, survivor.uid,
+                   actor: actor,
+                   reason: "manual_merge"
+                 )
+      end
+    )
+
+    messages = [
+      snmp_message(source.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "valid-from-source", t1),
+      snmp_message(survivor.ip, too_long_name, "1.3.6.1.2.1.1.1.0", "invalid-survivor", t2)
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+    assert snmp_facts(source.uid, actor) == []
+    assert [%{value: "valid-from-source"}] = snmp_facts(survivor.uid, actor)
+  end
+
+  test "IP reassignment from live device A to live device B redirects IP-attributed SNMP fact to B",
+       %{actor: actor} do
+    shared_ip = "192.0.2.60"
+    device_a = create_device!(actor, shared_ip)
+    device_b = create_device!(actor, "192.0.2.61")
+
+    once_hook(fn ->
+      device_a
+      |> Ash.Changeset.for_update(:update, %{ip: "192.0.2.62"}, actor: actor)
+      |> Ash.update!(actor: actor)
+
+      bump_revision!(device_a.uid, actor)
+
+      device_b
+      |> Ash.Changeset.for_update(:update, %{ip: shared_ip}, actor: actor)
+      |> Ash.update!(actor: actor)
+    end)
+
+    messages = [snmp_message(shared_ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "moved-ip-fact")]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(device_a.uid, actor) == []
+    assert [%{value: "moved-ip-fact"}] = snmp_facts(device_b.uid, actor)
+  end
+
+  test "malformed SNMP fact savepoint rollback preserves healthy SNMP fact and host interface",
+       %{actor: actor} do
+    bad_dev = create_device!(actor, "192.0.2.70")
+    good_dev = create_device!(actor, "192.0.2.71")
+    host_dev = create_device!(actor, "192.0.2.72")
+    agent = register_agent!(actor, host_dev.uid)
+
+    messages = [
+      snmp_message(bad_dev.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "bad" <> <<0>> <> "value"),
+      snmp_message(good_dev.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "healthy-fact"),
+      host_if_message(agent.uid, 12, "eth2", "00:00:5e:00:53:72")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(bad_dev.uid, actor) == []
+    assert [%{value: "healthy-fact"}] = snmp_facts(good_dev.uid, actor)
+    assert [%{if_index: 12, if_name: "eth2"}] = interfaces(host_dev.uid, actor)
+  end
+
   defp once_hook(fun), do: once_hook(:metrics_processor_after_pin, fun)
 
   defp once_hook(event, fun) do

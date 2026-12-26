@@ -39,6 +39,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   itself.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeviceSNMPFact
   alias ServiceRadar.Repo
@@ -56,15 +58,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   # The `:create` action's upsert identity and upsert fields, plus the update
   # timestamp an upsert through the action also refreshes.
   @conflict_target [:device_uid, :oid, :oid_index]
-  @replace_fields [
-    :oid_name,
-    :value,
-    :data_type,
-    :snmp_profile_id,
-    :plugin_package_id,
-    :collected_at,
-    :updated_at
-  ]
 
   @doc """
   Writes one fact per SNMP reading in the batch.
@@ -196,39 +189,67 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   defp upsert_chunk(facts, actor) do
     now = DateTime.utc_now()
 
-    {rows, valid_attrs} =
-      Enum.reduce(facts, {[], []}, fn attrs, {rows_acc, valid_acc} ->
+    pairs =
+      facts
+      |> Enum.reduce([], fn attrs, acc ->
         case validated_row(attrs, actor, now) do
           {:ok, row} ->
-            {[row | rows_acc], [attrs | valid_acc]}
+            [{row, attrs} | acc]
 
           {:error, error} ->
             log_rejected(attrs, error)
-            {rows_acc, valid_acc}
+            acc
         end
       end)
+      |> Enum.reverse()
 
-    insert_chunk(Enum.reverse(rows), valid_attrs, actor)
+    insert_chunk(pairs)
   end
 
-  defp insert_chunk([], _valid_attrs, _actor), do: :ok
+  defp insert_chunk([]), do: :ok
 
-  defp insert_chunk(rows, valid_attrs, actor) do
-    Repo.insert_all(DeviceSNMPFact, rows,
-      on_conflict: {:replace, @replace_fields},
-      conflict_target: @conflict_target,
-      returning: false
-    )
-
+  defp insert_chunk(pairs) do
+    rows = Enum.map(pairs, &elem(&1, 0))
+    insert_rows(rows, "device_snmp_fact_chunk")
     :ok
   rescue
     error ->
       Logger.debug("device SNMP fact chunk upsert failed; retrying row by row",
-        rows: length(rows),
+        rows: length(pairs),
         error: inspect(error)
       )
 
-      Enum.each(valid_attrs, &upsert(&1, actor))
+      Enum.each(pairs, fn {row, attrs} -> upsert_row(row, attrs) end)
+  end
+
+  defp insert_rows(rows, savepoint_name) do
+    within_savepoint(savepoint_name, fn ->
+      Repo.insert_all(DeviceSNMPFact, rows,
+        on_conflict: on_conflict_query(),
+        conflict_target: @conflict_target,
+        returning: false
+      )
+    end)
+  end
+
+  # Atomic recency guard: a retried or out-of-order reading must never clobber a
+  # strictly newer (or equal-timestamp) snapshot already persisted for the same
+  # (device_uid, oid, oid_index).
+  defp on_conflict_query do
+    from(f in DeviceSNMPFact,
+      where: fragment("? < EXCLUDED.collected_at", f.collected_at),
+      update: [
+        set: [
+          oid_name: fragment("EXCLUDED.oid_name"),
+          value: fragment("EXCLUDED.value"),
+          data_type: fragment("EXCLUDED.data_type"),
+          snmp_profile_id: fragment("EXCLUDED.snmp_profile_id"),
+          plugin_package_id: fragment("EXCLUDED.plugin_package_id"),
+          collected_at: fragment("EXCLUDED.collected_at"),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
   end
 
   # The row the action would insert, after its casts, constraints and
@@ -257,17 +278,31 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     )
   end
 
-  defp upsert(attrs, actor) do
-    DeviceSNMPFact
-    |> Ash.Changeset.for_create(:create, attrs)
-    |> Ash.create(actor: actor)
-    |> case do
-      {:ok, _fact} ->
-        :ok
+  defp upsert_row(row, attrs) do
+    insert_rows([row], "device_snmp_fact_row")
+    :ok
+  rescue
+    error ->
+      log_rejected(attrs, error)
+      :ok
+  end
 
-      {:error, error} ->
-        log_rejected(attrs, error)
-        :ok
+  defp within_savepoint(name, fun) when is_function(fun, 0) do
+    if Repo.in_transaction?() do
+      Repo.query!("SAVEPOINT " <> name)
+
+      try do
+        result = fun.()
+        Repo.query!("RELEASE SAVEPOINT " <> name)
+        result
+      rescue
+        error ->
+          Repo.query!("ROLLBACK TO SAVEPOINT " <> name)
+          Repo.query!("RELEASE SAVEPOINT " <> name)
+          reraise error, __STACKTRACE__
+      end
+    else
+      fun.()
     end
   end
 

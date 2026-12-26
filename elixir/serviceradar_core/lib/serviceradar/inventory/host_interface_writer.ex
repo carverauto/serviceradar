@@ -8,6 +8,7 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Repo
 
   require Ash.Expr
   require Logger
@@ -144,13 +145,18 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
                          if_phys_address == upsert_conflict(:if_phys_address))))))
       )
 
-    case Ash.bulk_create(ports, Interface, :observe_host,
-           actor: SystemActor.system(:metric_envelope_ingestor),
-           batch_size: 250,
-           return_errors?: true,
-           stop_on_error?: false,
-           upsert_condition: condition
-         ) do
+    result =
+      within_savepoint("host_interface_writer", fn ->
+        Ash.bulk_create(ports, Interface, :observe_host,
+          actor: SystemActor.system(:metric_envelope_ingestor),
+          batch_size: 250,
+          return_errors?: true,
+          stop_on_error?: false,
+          upsert_condition: condition
+        )
+      end)
+
+    case result do
       %Ash.BulkResult{error_count: 0} ->
         :ok
 
@@ -160,6 +166,25 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
         )
 
         :ok
+    end
+  end
+
+  defp within_savepoint(name, fun) when is_function(fun, 0) do
+    if Repo.in_transaction?() do
+      Repo.query!("SAVEPOINT " <> name)
+
+      try do
+        result = fun.()
+        Repo.query!("RELEASE SAVEPOINT " <> name)
+        result
+      rescue
+        error ->
+          Repo.query!("ROLLBACK TO SAVEPOINT " <> name)
+          Repo.query!("RELEASE SAVEPOINT " <> name)
+          reraise error, __STACKTRACE__
+      end
+    else
+      fun.()
     end
   end
 end

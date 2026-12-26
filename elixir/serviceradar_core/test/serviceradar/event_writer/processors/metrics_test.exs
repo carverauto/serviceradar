@@ -593,16 +593,17 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
              ]
     end
 
-    test "split_snmp_rows/2 and split_host_devices/2 isolate stale devices from healthy siblings" do
+    test "split_snmp_entries/2 and split_host_devices/2 isolate stale devices from healthy siblings" do
       excluded = MapSet.new(["sr:stale-1"])
 
-      snmp_rows = [
-        %{device_id: "sr:stale-1", metric_name: "sysDescr"},
-        %{device_id: "sr:live-1", metric_name: "sysDescr"}
+      snmp_entries = [
+        {%{device_id: "sr:stale-1", metric_name: "sysDescr"}, {:ip, "192.0.2.10"}},
+        {%{device_id: "sr:live-1", metric_name: "sysDescr"}, :explicit}
       ]
 
-      assert {[%{device_id: "sr:live-1"}], [%{device_id: "sr:stale-1"}]} =
-               Metrics.split_snmp_rows(snmp_rows, excluded)
+      assert {[{%{device_id: "sr:live-1"}, :explicit}],
+              [{%{device_id: "sr:stale-1"}, {:ip, "192.0.2.10"}}]} =
+               Metrics.split_snmp_entries(snmp_entries, excluded)
 
       host_devices = %{"agent-stale" => "sr:stale-1", "agent-live" => "sr:live-1"}
 
@@ -610,74 +611,21 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
                Metrics.split_host_devices(host_devices, excluded)
     end
 
-    test "remap_snmp_rows/2 redirects stale uids using a complete uid-to-uid map" do
-      rows = [
-        %{device_id: "sr:from-1", value: 1.0},
-        %{device_id: "sr:keep-1", value: 3.0}
+    test "apply_stale_snmp_redirects/3 uses IP redirects for IP-derived rows and uid redirects for explicit rows" do
+      stale_entries = [
+        {%{device_id: "sr:old-ip-owner", value: 1.0}, {:ip, "192.0.2.10"}},
+        {%{device_id: "sr:dropped-ip", value: 2.0}, {:ip, "192.0.2.11"}},
+        {%{device_id: "sr:merged-explicit", value: 3.0}, :explicit}
       ]
 
-      redirects = %{"sr:from-1" => "sr:survivor-1", "sr:keep-1" => "sr:keep-1"}
+      ip_redirects = %{"192.0.2.10" => "sr:new-ip-owner"}
+      explicit_redirects = %{"sr:merged-explicit" => "sr:survivor"}
 
-      assert Metrics.remap_snmp_rows(rows, redirects) == [
-               %{device_id: "sr:survivor-1", value: 1.0},
-               %{device_id: "sr:keep-1", value: 3.0}
-             ]
-    end
-
-    test "drop_superseded_snmp_rows/2 preserves newer attempt-1 readings and allows newer retries" do
-      t1 = ~U[2026-12-26 10:00:00Z]
-      t2 = ~U[2026-12-26 10:00:05Z]
-      t3 = ~U[2026-12-26 10:00:10Z]
-
-      written = [
-        %{
-          device_id: "sr:survivor",
-          timestamp: t2,
-          metadata: %{"oid" => " 1.3.6.1.2.1.1.1.0 ", "oid_index" => "0"}
-        }
-      ]
-
-      candidates = [
-        %{
-          device_id: "sr:survivor",
-          timestamp: t1,
-          value: 1.0,
-          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => " 0 "}
-        },
-        %{
-          device_id: "sr:survivor",
-          timestamp: t2,
-          value: 2.0,
-          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
-        },
-        %{
-          device_id: "sr:survivor",
-          timestamp: t3,
-          value: 3.0,
-          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
-        },
-        %{
-          device_id: "sr:survivor",
-          timestamp: t1,
-          value: 4.0,
-          metadata: %{"oid" => "1.3.6.1.2.1.1.2.0", "oid_index" => ""}
-        }
-      ]
-
-      assert Metrics.drop_superseded_snmp_rows(candidates, written) == [
-               %{
-                 device_id: "sr:survivor",
-                 timestamp: t3,
-                 value: 3.0,
-                 metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
-               },
-               %{
-                 device_id: "sr:survivor",
-                 timestamp: t1,
-                 value: 4.0,
-                 metadata: %{"oid" => "1.3.6.1.2.1.1.2.0", "oid_index" => ""}
-               }
-             ]
+      assert Metrics.apply_stale_snmp_redirects(stale_entries, ip_redirects, explicit_redirects) ==
+               [
+                 {%{device_id: "sr:new-ip-owner", value: 1.0}, {:ip, "192.0.2.10"}},
+                 {%{device_id: "sr:survivor", value: 3.0}, :explicit}
+               ]
     end
   end
 
