@@ -24,9 +24,9 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
-// edgeRecordRequestSpacing is the shortest time between a requested run and the
-// next one, so a camera that reports many events a second costs the gateway at
-// most one delivery stream a second.
+// edgeRecordRequestSpacing is the shortest time between the end of a requested
+// drain and the start of the next one, so a camera that reports many events a
+// second costs the gateway at most one requested drain a second.
 const edgeRecordRequestSpacing = time.Second
 
 // edgeRecordPoll is when a worker delivers: at every interval, and on request.

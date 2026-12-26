@@ -1250,11 +1250,8 @@ func TestPollEdgeRecordSenderDrainsActiveGenerationBehindResolvedGenerations(t *
 	if wantSessions := []int{64, 64, 37}; !slices.Equal(counts, wantSessions) {
 		t.Fatalf("sessions = %v, want %v", counts, wantSessions)
 	}
-	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, errEdgeLaneScanIncomplete) {
-		t.Fatalf("first post-drain RunOnce = %v, want errEdgeLaneScanIncomplete", err)
-	}
 	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, sender.ErrNoUnresolvedRecords) {
-		t.Fatalf("second post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
+		t.Fatalf("post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
 	}
 }
 
