@@ -493,13 +493,18 @@ identified devices.
     with more than one, and archived refs never block
   - per-pair cooldown (default 24h, either direction) breaks merge
     oscillation; blocked re-merges alert via telemetry
-- Merges are transactional, audited (`merge_audit`), and move every
-  linked record (identifiers, service checks, alerts, agents, per-agent
-  availability, alias states, interfaces, endpoint inventory). When both
+- Merges are transactional and audited (`merge_audit`). They move identifiers,
+  service checks, alerts, agents, per-agent availability, alias states,
+  interfaces, and endpoint inventory to the survivor. When both
   devices hold an alias of one address, the merged device's row stays with
   it, marked `replaced`, and a confirmation it carried confirms the
   survivor's row if that row is pending or stale.
-  `unmerge_device` restores a tombstoned device in place from the audit
+- Interface settings move with their threshold state. If both devices have
+  settings for the same `interface_uid`, the survivor keeps its settings and
+  threshold state. The merge discards the duplicate and its threshold state.
+- The merge reassigns all existing anomaly episodes to the survivor, including
+  cleared and stale-closed episodes. Episode IDs and statuses stay unchanged.
+- `unmerge_device` restores a tombstoned device in place from the audit
   trail (the original IP is reclaimed only if unheld). Every merge records
   the merged-away device's own identifiers in
   `merge_audit.details.source_identifiers`; an unmerge moves back exactly

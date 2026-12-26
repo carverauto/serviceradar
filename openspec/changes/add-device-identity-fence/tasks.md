@@ -129,8 +129,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 
 ## 6. Reassign what the merge currently misses
 
-- [ ] 6.1 `InterfaceSettings` — identity `[:device_id, :interface_uid]`; not reassigned today,
-      which silently stops interface threshold monitoring forever.
+- [x] 6.1 Reassign `InterfaceSettings` on merge. See the collision and threshold state
+      regression in `identity_reconciler_merge_test.exs`.
 - [ ] 6.2 Stateful alert rule state — keyed on an interpolated `"device_id=sr:<uid>"` string
       with no FK. Either reassign it or key it so it can be.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
@@ -154,10 +154,9 @@ automatic, and the real defect is elsewhere.
       no TTL. Because the edge identity is merge-invariant, `episode_uid` is stable and the
       existing upsert already re-attributes the open episode in place.
 
-- [ ] 7.2 Reassign `anomaly_episodes.device_uid` on merge — **all** episodes on the merged-away
-      device, not only open ones. Closed rows never get another report and would otherwise
-      reference a tombstoned device forever. Register the column in the task 8.1 inventory so
-      the repair fixes history too. Depends on 9.2: without cache invalidation, an in-flight
+- [x] 7.2 Reassign `anomaly_episodes.device_uid` on merge for all existing episodes.
+      See `identity_reconciler_merge_test.exs` for coverage of all three statuses.
+      Depends on 9.2: without cache invalidation, an in-flight
       report resolving from a stale entry can write the merged-away device back via
       `EXCLUDED.device_uid` for the length of the correlation cache TTL. Note the honest
       scope — for a still-reporting series this write is cosmetic, since the upsert self-heals
@@ -206,7 +205,8 @@ automatic, and the real defect is elsewhere.
 ## 8. Repair stranded rows
 
 - [ ] 8.1 Build the declared inventory of device-keyed tables, each marked reassign / leave /
-      cannot-reassign. Explicit, not derived by scanning column names.
+      cannot-reassign. Explicit, not derived by scanning column names. Include
+      `anomaly_episodes.device_uid` for historical repair (task 7.2).
 - [ ] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
 - [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
