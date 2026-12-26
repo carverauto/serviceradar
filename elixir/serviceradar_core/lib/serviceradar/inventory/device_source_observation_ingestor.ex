@@ -400,10 +400,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   # Pin every observation device before opening the activation transaction, then
   # acquire the instance advisory lock before Fence.fenced_write locks device rows
   # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
-  # absent, merged, stale, and ownership-mismatched pin is collected together on
-  # both attempts before consuming the single retry so absent-marking and
-  # retirement stay atomic. Expected read-only outcomes (withheld, refusal) return
-  # as tagged values so Ash.transact does not wrap them in an Ash error struct
+  # attempt collects all absent, merged, stale, and ownership-mismatched pins
+  # so a single retry covers all affected devices. Activation marks absences and
+  # records them for retirement atomically. Read-only outcomes (withheld, refusal)
+  # return as tagged values so Ash.transact does not wrap them in an Ash error struct
   # (matching MergeEngine.transaction_refusal/1). On retry, unchanged siblings keep
   # their original pins; a second transition abandons the snapshot with telemetry.
   defp activate_snapshot(snapshot, observations, attempt, preserved_pins) do

@@ -3,9 +3,9 @@ defmodule ServiceRadar.Inventory.SourceObservationWrites do
   Stores the observations of one source collection.
 
   A collection holds up to 100,000 observations, and they are stored in the
-  transaction that also locks their devices. So `prepare/1` does the work that
-  needs no lock before that transaction, and `upsert!/2` binds one array for each
-  column instead of one parameter for each value.
+  transaction that also locks their devices. Before the transaction opens,
+  `prepare/1` builds each statement and its parameters. For each column,
+  `upsert!/2` binds either a shared value or an array of per-row values.
   """
 
   alias ServiceRadar.Repo
@@ -68,7 +68,8 @@ defmodule ServiceRadar.Inventory.SourceObservationWrites do
     end)
   end
 
-  # Most columns have one value in the whole collection. Such a value is sent once.
+  # Keep source_object_id as an array even for a single row so unnest always
+  # has an input that determines the number of rows.
   defp prepare_batch(observations) do
     columns =
       for {{name, type}, position} <- Enum.with_index(@columns, 2) do
