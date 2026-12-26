@@ -758,6 +758,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/log_live/alerts_bulk_test.exs",
         "test/phoenix/live/observability_health_live_test.exs",
         "test/phoenix/live/security_diagnostics_show_test.exs",
+        "test/phoenix/live/settings/ansible_credential_permission_live_test.exs",
         "test/phoenix/live/settings/ansible_live_test.exs",
         "test/phoenix/live/settings/audit_events_live_test.exs",
         "test/phoenix/live/settings/bmp_live_test.exs",

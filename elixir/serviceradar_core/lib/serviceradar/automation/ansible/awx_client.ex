@@ -915,7 +915,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxClient do
          "base_url" => scope.base_url,
          "controller_id" => controller.id,
          "controller_name" => controller.name,
-         "insecure_skip_verify" => insecure_skip_verify?(controller),
+         "insecure_skip_verify" => Controller.insecure_skip_verify?(controller),
          "credential_broker" => grant
        }
        |> maybe_put(
@@ -947,7 +947,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxClient do
     }
 
     inject =
-      if insecure_skip_verify?(controller) do
+      if Controller.insecure_skip_verify?(controller) do
         Map.put(inject, "allow_insecure_tls", "true")
       else
         inject
@@ -1676,13 +1676,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxClient do
   defp bounded_string?(value, max_bytes) when is_binary(value), do: byte_size(value) <= max_bytes
 
   defp bounded_string?(_value, _max_bytes), do: false
-
-  defp insecure_skip_verify?(%Controller{metadata: meta}) when is_map(meta) do
-    Map.get(meta, "insecure_skip_verify") == true or
-      Map.get(meta, :insecure_skip_verify) == true
-  end
-
-  defp insecure_skip_verify?(_), do: false
 
   defp normalize_callback_credential_create_binding(%Controller{} = controller, binding) do
     with {:ok, binding} <-

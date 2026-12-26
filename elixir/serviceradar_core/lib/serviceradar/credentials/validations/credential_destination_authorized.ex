@@ -5,11 +5,11 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   Without that permission an action may not:
 
-    * set or change the credential reference, or
+    * set or change a credential reference, or
     * change a destination attribute of a record that keeps using a stored
       credential.
 
-  Clearing the reference is allowed, and so is changing the destination of a
+  Clearing a reference is allowed, and so is changing the destination of a
   record that stores its own secret when the same action supplies a new one. A
   new secret does not lift the rule while the record still references a stored
   credential, because the reference is used in its place.
@@ -19,7 +19,9 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   ## Options
 
-    * `:reference` - the attribute that references the stored credential
+    * `:reference` - the attribute that references the stored credential, or a
+      list of them when the record uses several. The destination stays fixed
+      while any of them remains set.
     * `:destination` - attributes that decide where the credential is used. An
       `{attribute, {module, function}}` entry compares only the part of the value
       that the function returns for a map or record holding the attribute.
@@ -61,23 +63,35 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
   @spec refusal(atom()) :: {:error, keyword()}
   def refusal(attribute), do: {:error, field: attribute, message: @message}
 
-  defp check(changeset, opts) do
-    reference = Keyword.fetch!(opts, :reference)
+  @doc "The message of `refusal/1`, for callers that show it to a user."
+  @spec refusal_message() :: String.t()
+  def refusal_message, do: @message
 
-    case CredentialReference.changed(changeset, reference) do
-      :unchanged -> check_destination(changeset, opts, Map.get(changeset.data, reference))
-      {:changed, nil} -> check_destination(changeset, opts, nil)
-      _set -> refusal(reference)
+  defp check(changeset, opts) do
+    references = opts |> Keyword.fetch!(:reference) |> List.wrap()
+
+    case Enum.find(references, &sets?(changeset, &1)) do
+      nil -> check_destination(changeset, opts, Enum.any?(references, &keeps?(changeset, &1)))
+      reference -> refusal(reference)
     end
   end
 
-  defp check_destination(changeset, opts, secret_id) do
-    if is_nil(secret_id) and not keeps_inline_secret?(changeset, opts[:inline_secret]) do
-      :ok
-    else
+  defp sets?(changeset, reference) do
+    CredentialReference.changed(changeset, reference) not in [:unchanged, {:changed, nil}]
+  end
+
+  defp keeps?(changeset, reference) do
+    CredentialReference.changed(changeset, reference) == :unchanged and
+      not is_nil(Map.get(changeset.data, reference))
+  end
+
+  defp check_destination(changeset, opts, keeps_reference?) do
+    if keeps_reference? or keeps_inline_secret?(changeset, opts[:inline_secret]) do
       opts
       |> Keyword.get(:destination, [])
       |> Enum.find_value(:ok, &moved(changeset, &1))
+    else
+      :ok
     end
   end
 

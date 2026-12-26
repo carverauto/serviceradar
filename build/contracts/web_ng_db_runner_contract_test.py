@@ -232,6 +232,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/service_live_index_test.exs",
     "test/phoenix/live/settings/agents_releases_live_test.exs",
     "test/phoenix/live/settings/anomaly_detection_live_test.exs",
+    "test/phoenix/live/settings/ansible_credential_permission_live_test.exs",
     "test/phoenix/live/settings/ansible_live_test.exs",
     "test/phoenix/live/settings/ansible_review_live_test.exs",
     "test/phoenix/live/settings/audit_events_live_test.exs",

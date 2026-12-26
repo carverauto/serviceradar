@@ -5,6 +5,7 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
 
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
   alias ServiceRadar.Automation.Ansible.Validations.GitSource
 
@@ -139,7 +140,10 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
 
   # `Ash.update/2` builds this changeset to run the update as one statement.
   defp atomic_update(attrs) do
-    Ash.Changeset.fully_atomic_changeset(PlaybookRepository, :update, attrs, assume_casted?: true)
+    Ash.Changeset.fully_atomic_changeset(PlaybookRepository, :update, attrs,
+      assume_casted?: true,
+      actor: SystemActor.system(:playbook_repository_git_source_test)
+    )
   end
 
   defp error_fields(%Ash.Changeset{errors: errors}), do: Enum.map(errors, & &1.field)

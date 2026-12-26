@@ -21,6 +21,7 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
 
   alias ServiceRadar.Automation.Ansible.Changes.ScheduleGitCatalogSync
   alias ServiceRadar.Automation.Ansible.Validations.GitSource
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @manage_check {ActorHasPermission, permission: "ansible.repositories.manage"}
@@ -110,6 +111,9 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
       validate {GitSource, attribute: :git_url}
       validate {GitSource, attribute: :git_ref}
 
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: [:git_url]}
+
       # Seed the first sync job — the worker only re-schedules itself from
       # perform/1, so without this a new repository never syncs.
       change ScheduleGitCatalogSync
@@ -128,6 +132,9 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
 
       validate {GitSource, attribute: :git_url}
       validate {GitSource, attribute: :git_ref}
+
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: [:git_url]}
 
       change ScheduleGitCatalogSync
     end
