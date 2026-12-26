@@ -279,8 +279,10 @@ A skipped playbook file or parse error appears in the catalog with `parse_status
 
 The repository's last sync summary lists, each with its reason:
 
-- as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, and every playbook file whose path is not valid UTF-8. Such a path is shown in quotes with each invalid byte written as `\xHH`.
-- as `not recorded`: every playbook file that could not be read or whose catalog entry could not be saved, for example because the play has a blank tag. An entry saved by an earlier sync keeps its previous content.
+- as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, and every playbook file whose path is not valid UTF-8. Such a path is shown in quotes with each invalid byte written as `\xHH`. If the catalog entry for a skipped path could not be saved, its reason ends with `row not written:` and the cause.
+- as `not recorded`: every other playbook file that could not be read or whose catalog entry could not be saved, for example because the play has a blank tag.
+
+When an entry could not be saved, in either list, an entry saved by an earlier sync keeps its previous content. The same applies to a file that could not be read.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
