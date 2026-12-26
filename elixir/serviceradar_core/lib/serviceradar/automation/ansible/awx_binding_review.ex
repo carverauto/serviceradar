@@ -8,13 +8,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   """
 
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxLaunchContract
   alias ServiceRadar.Automation.Ansible.AwxTemplateBinding
   alias ServiceRadar.Automation.Ansible.Controller
   alias ServiceRadar.Automation.Ansible.ControllerProvenance
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RBAC
@@ -161,13 +161,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
   defp fetch_review(request) do
     with {:ok, ttl} <- approval_ttl(request["approval_ttl_seconds"]),
+         {:ok, hosts} <- selected_hosts(request),
          {:ok, controller} when not is_nil(controller) <-
            Controller.get_by_id(request["controller_id"], actor: @actor),
          {:ok, boundary} <- ControllerSecuritySnapshot.capture(controller),
          {:ok, %{agent_id: agent_id, partition_id: partition}} <-
            AgentCommandBus.resolve_control_session_evidence(controller.agent_id),
          true <- agent_id == controller.agent_id,
-         {:ok, hosts} <- selected_hosts(request),
          {:ok, preflight_request} <- preflight_request(request, hosts),
          provenance_opts = [
            expected_controller_snapshot: boundary,
@@ -197,19 +197,22 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     end
   end
 
-  defp selected_hosts(%{"membership_ids" => ids} = request)
-       when is_list(ids) and length(ids) in 1..100 do
-    if Enum.uniq(ids) == ids do
-      ids
-      |> Enum.reduce_while({:ok, []}, fn id, {:ok, hosts} ->
-        with {:ok, membership} when not is_nil(membership) <-
-               AwxHostMembership.get_by_id(id, actor: @actor),
-             true <-
-               membership.current and membership.enabled and
-                 membership.link_disposition == :approved,
-             true <- membership.controller_id == request["controller_id"],
-             true <- to_string(membership.inventory_id) == to_string(request["inventory_id"]) do
-          host = %{
+  defp selected_hosts(request) do
+    ids = Enum.map(request["membership_ids"], &Ecto.UUID.cast!/1)
+
+    with true <- Enum.uniq(ids) == ids || {:error, :review_memberships_must_be_unique},
+         {:ok, memberships} <- LaunchTargets.load_memberships(ids),
+         true <-
+           Enum.all?(memberships, fn membership ->
+             membership.current and membership.enabled and membership.link_disposition == :approved and
+               membership.controller_id == request["controller_id"] and
+               to_string(membership.inventory_id) == to_string(request["inventory_id"])
+           end) do
+      hosts =
+        memberships
+        |> Enum.sort_by(& &1.awx_host_id)
+        |> Enum.map(fn membership ->
+          %{
             "membership_id" => membership.id,
             "controller_id" => membership.controller_id,
             "inventory_id" => to_string(membership.inventory_id),
@@ -221,22 +224,15 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
             "membership_generation" => to_string(membership.source_generation),
             "source_fingerprint" => membership.source_fingerprint
           }
+        end)
 
-          {:cont, {:ok, [host | hosts]}}
-        else
-          _ -> {:halt, {:error, :review_membership_unavailable}}
-        end
-      end)
-      |> case do
-        {:ok, hosts} -> {:ok, Enum.sort_by(hosts, &String.to_integer(&1["awx_host_id"]))}
-        error -> error
-      end
+      {:ok, hosts}
     else
-      {:error, :review_memberships_must_be_unique}
+      false -> {:error, :review_membership_unavailable}
+      {:error, :membership_set_drift} -> {:error, :review_membership_unavailable}
+      error -> error
     end
   end
-
-  defp selected_hosts(_request), do: {:error, :review_memberships_required}
 
   defp preflight_request(request, hosts) do
     if is_list(request["credential_ids"]) do

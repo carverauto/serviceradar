@@ -12,6 +12,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.AutomationAwxLaunchPreflightEvidence
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
+  alias ServiceRadar.Automation.Ansible.AwxBindingReview
   alias ServiceRadar.Automation.Ansible.AwxLaunchContract
   alias ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation
   alias ServiceRadar.Automation.Ansible.AwxLaunchPreflightFixtures, as: Fixtures
@@ -24,6 +25,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
   alias ServiceRadar.Automation.Ansible.WeeklyDelegation
+  alias ServiceRadar.Automation.CallbackGrants.CurrentAuthorityAshSource
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RoleProfile
@@ -335,6 +337,37 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
       assert {:error, :target_no_longer_authorized} =
                SecureChildLauncher.AshAdapter.load_memberships(plan.membership_ids)
+    end
+
+    test "#{field} invalidates callback authority and binding review despite retained membership" do
+      fixture = fixture()
+      seed_dependencies(fixture)
+      reviewer = launch_user(["ansible.controllers.manage"])
+      ids = [fixture.membership.id]
+
+      request = %{
+        "controller_id" => fixture.membership.controller_id,
+        "template_id" => 42,
+        "project_id" => 24,
+        "inventory_id" => fixture.membership.inventory_id,
+        "credential_ids" => [26],
+        "execution_environment_id" => 27,
+        "membership_ids" => ids,
+        "machine_credential_id" => 26,
+        "content_sha256" => String.duplicate("7", 64),
+        "review_ticket" => "SYNTHETIC-REVIEW-1"
+      }
+
+      assert {:ok, [%{current: true, enabled: true, link_disposition: :approved}]} =
+               CurrentAuthorityAshSource.load_memberships(ids)
+
+      retire_device(fixture.device_uid, unquote(field))
+
+      assert {:error, :target_no_longer_authorized} = CurrentAuthorityAshSource.load_memberships(ids)
+      assert {:error, :target_no_longer_authorized} = AwxBindingReview.prepare(request, reviewer)
+
+      approval = Map.put(request, "expected_review_digest", String.duplicate("8", 64))
+      assert {:error, :target_no_longer_authorized} = AwxBindingReview.create(approval, reviewer)
     end
 
     test "#{field} after command insertion prevents handoff" do
