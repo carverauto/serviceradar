@@ -54,7 +54,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     assert recorded.last_sync_summary =~ "synced 2 of 3 playbooks"
   end
 
-  test "a remote that cannot be read is reported with git's message and no credentials", %{
+  test "a failed clone or fetch records git's failure lines without credentials", %{
     tmp_dir: tmp,
     base: base
   } do
@@ -62,33 +62,110 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     commit!(source)
     test_pid = self()
 
-    observed = fn runner ->
+    # Trace and progress lines ahead of the cause fill more than the 200-character bound.
+    trace =
+      for n <- 1..4,
+          do: "12:00:0#{n}.000000 run-command.c:654       trace: run_command: git-remote-https\n"
+
+    fatal =
+      "fatal: unable to access " <>
+        "'https://deploy:example-token@git.example.com/playbooks.git/': " <>
+        "Could not resolve host: git.example.com"
+
+    failing = fn command, output ->
+      real = git_from(source)
+
       fn "git", args, opts ->
-        send(test_pid, {:stderr_captured, opts[:stderr_to_stdout]})
-        runner.("git", args, opts)
+        send(test_pid, {:git_call, Enum.at(args, 2), opts[:stderr_to_stdout]})
+        if command in args, do: {output, 128}, else: real.("git", args, opts)
       end
     end
 
-    address = "https://deploy:example-token@git.example.com/playbooks.git"
-    unreadable = observed.(git_from("/nonexistent-catalog/#{address}"))
+    clone_output = Enum.join(trace) <> "Cloning into 'repo-1'...\n" <> fatal <> "\n"
 
-    # The first sync clones, the last one fetches into the clone the second one made.
-    first = sync_catalog(base, git_runner: unreadable)
-    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: observed.(git_from(source)))
-    last = sync_catalog(base, git_runner: unreadable)
+    fetch_output =
+      "warning: redirecting to https://deploy:example-token@git.example.com/moved.git/\n" <>
+        "remote: Counting objects:  50% (1/2)\rremote: Counting objects: 100% (2/2)\n" <>
+        fatal <> "\n"
 
-    for {result, rows, recorded} <- [first, last] do
-      assert {:error, {:git_failed, _code, reason}} = result
-      assert reason =~ "does not appear to be a git repository"
+    expected =
+      "fatal: unable to access '<credentials>@git.example.com/playbooks.git/': " <>
+        "Could not resolve host: git.example.com"
+
+    clone_failed = sync_catalog(base, git_runner: failing.("clone", clone_output))
+    clone_calls = git_calls([])
+    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
+    fetch_failed = sync_catalog(base, git_runner: failing.("fetch", fetch_output))
+    fetch_calls = git_calls([])
+
+    assert Enum.map(clone_calls, &elem(&1, 0)) == ["ls-remote", "clone"]
+    assert Enum.map(fetch_calls, &elem(&1, 0)) == ["remote", "ls-remote", "fetch"]
+
+    for {result, rows, recorded} <- [clone_failed, fetch_failed] do
+      assert {:error, {:git_failed, 128, ^expected}} = result
       assert recorded.last_sync_status == :error
-      assert recorded.last_sync_summary =~ reason
-      assert recorded.parse_diagnostics == %{"git_error" => reason}
-      refute inspect({result, recorded}, printable_limit: :infinity) =~ "example-token"
+      assert recorded.last_sync_summary == "git sync failed: " <> expected
+      assert recorded.parse_diagnostics == %{"git_error" => expected}
       assert rows == %{}
     end
 
     # Standard error that is not captured goes to the core process's own.
-    assert Enum.uniq(captured_flags([])) == [true]
+    assert Enum.uniq(for({_command, flag} <- clone_calls ++ fetch_calls, do: flag)) == [true]
+  end
+
+  test "a tracked playbook under a directory the walk cannot list is reported", %{
+    tmp_dir: tmp,
+    base: base
+  } do
+    source = new_source!(tmp)
+    File.mkdir_p!(Path.join(source, "plays"))
+    File.write!(Path.join(source, "plays/site.yml"), "- name: Nested play\n")
+    commit!(source)
+    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
+
+    # Permissions do not stop a root test runner from listing a directory, so the
+    # directory is replaced by a file while the index still lists the path under it.
+    plays = Path.join([base, "repo-1", "plays"])
+    File.rm_rf!(plays)
+    File.write!(plays, "")
+
+    {result, rows, recorded} = sync_catalog(base, git_runner: &index_on_disk/3)
+
+    assert result == :ok
+    assert Map.keys(rows) == ["site.yml"]
+
+    assert recorded.parse_diagnostics == %{
+             "plays/site.yml" => "skipped: the file could not be read"
+           }
+
+    assert recorded.last_sync_summary ==
+             "synced 1 of 1 playbooks; skipped plays/site.yml: the file could not be read"
+  end
+
+  test "a playbook refused for a blank tag is named with the inner reason", %{
+    tmp_dir: tmp,
+    base: base
+  } do
+    source = new_source!(tmp)
+    File.write!(Path.join(source, "blank.yml"), "- name: Blank tag\n  tags: \"\"\n")
+    commit!(source)
+
+    blank_tag =
+      Ash.Error.Invalid.exception(
+        errors: [Ash.Error.Changes.InvalidAttribute.exception(field: :tags, message: "is blank")]
+      )
+
+    upsert = fn args -> if "" in args.tags, do: {:error, blank_tag}, else: {:ok, args} end
+
+    {result, _rows, recorded} = sync_catalog(base, git_runner: git_from(source), upsert: upsert)
+
+    assert result == :ok
+    assert %{"blank.yml" => "upsert failed: " <> reason} = recorded.parse_diagnostics
+    assert reason =~ "tags"
+    assert reason =~ "is blank"
+    refute reason =~ "\n"
+    assert recorded.last_sync_summary =~ "synced 1 of 2 playbooks"
+    assert recorded.last_sync_summary =~ "not recorded blank.yml: upsert failed: #{reason}"
   end
 
   test "a file whose row cannot be stored is named with the reason", %{tmp_dir: tmp, base: base} do
@@ -128,13 +205,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
         ],
         do: git!(repo_dir, ["update-index", "--add", "--cacheinfo", "100644,#{blob}," <> path])
 
-    list_index = fn "git", args, opts ->
-      if "ls-files" in args,
-        do: System.cmd("git", args, opts),
-        else: on_disk_git("git", args, opts)
-    end
-
-    {result, rows, recorded} = sync_catalog(base, git_runner: list_index)
+    {result, rows, recorded} = sync_catalog(base, git_runner: &index_on_disk/3)
 
     assert result == :ok
     assert Map.keys(rows) == ["site.yml"]
@@ -145,11 +216,18 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     for name <- names, do: assert(recorded.last_sync_summary =~ "#{name}: #{reason}")
   end
 
-  defp captured_flags(flags) do
+  # The clone on disk as it is, with the paths git really lists in its index.
+  defp index_on_disk("git", args, opts) do
+    if "ls-files" in args,
+      do: System.cmd("git", args, opts),
+      else: on_disk_git("git", args, opts)
+  end
+
+  defp git_calls(calls) do
     receive do
-      {:stderr_captured, flag} -> captured_flags([flag | flags])
+      {:git_call, command, flag} -> git_calls([{command, flag} | calls])
     after
-      0 -> flags
+      0 -> Enum.reverse(calls)
     end
   end
 end

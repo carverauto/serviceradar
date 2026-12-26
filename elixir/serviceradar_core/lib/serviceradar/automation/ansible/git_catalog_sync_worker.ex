@@ -18,7 +18,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   A skipped playbook file gets an error row with the reason. So does a stored
   row whose path lies under a tracked link. A row whose file is no longer in the
   repository is left as it is. A playbook file whose path is not valid UTF-8
-  gets no row, since the catalog cannot store the path; it is only reported.
+  gets no row, since the catalog cannot store the path; it is only reported. So
+  is a tracked playbook file the walk cannot reach, for example under a
+  directory that cannot be listed; its stored row keeps its last state.
 
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
@@ -139,7 +141,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       relpaths = discover_yaml_files(repo_dir)
       linked = MapSet.union(links, MapSet.new(linked_rows))
       ingested = ingest_playbooks(repo, repo_dir, relpaths ++ linked_rows, linked, opts)
-      diagnostics = tracked |> unread_paths() |> Map.merge(ingested)
+      diagnostics = tracked |> unwalked_paths(relpaths) |> Map.merge(ingested)
       record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
     else
       {:error, reason} ->
@@ -303,18 +305,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  # What git tracks but the worker does not read, whether or not the walk returns it.
-  defp unread_paths(tracked) do
-    for {type, path} <- tracked, reason = unread_reason(type, path), into: %{} do
+  # What git tracks and the walk did not return: links, names that are not valid UTF-8
+  # and files the walk could not reach.
+  defp unwalked_paths(tracked, relpaths) do
+    walked = MapSet.new(relpaths)
+
+    for {type, path} <- tracked,
+        not MapSet.member?(walked, path),
+        reason = unwalked_reason(type, path),
+        into: %{} do
       {printable_path(path), "skipped: #{reason}"}
     end
   end
 
-  defp unread_reason(:link, _path), do: @link_reason
+  defp unwalked_reason(:link, _path), do: @link_reason
 
-  defp unread_reason(:file, path) do
-    if not String.valid?(path) and playbook_path?(path),
-      do: "the file name is not valid UTF-8"
+  defp unwalked_reason(:file, path) do
+    cond do
+      not playbook_path?(path) -> nil
+      not String.valid?(path) -> "the file name is not valid UTF-8"
+      true -> "the file could not be read"
+    end
   end
 
   # The walk's own rule: a YAML file with no hidden component in its path.

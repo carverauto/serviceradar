@@ -164,11 +164,31 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # A call that failed without a message still reports which call it was.
   defp failure_reason([subcommand | _], code, output) do
-    case output |> String.replace_invalid() |> String.trim() do
+    case output |> String.replace_invalid() |> diagnostic() do
       "" -> "git #{subcommand} exited with status #{code}"
       message -> message |> redact() |> String.slice(0, @max_reason_length)
     end
   end
+
+  # Trace, progress and redirect lines can precede the cause, so the reason is git's
+  # last block of fatal: or error: lines, or else its last line.
+  defp diagnostic(output) do
+    lines = output |> String.split(["\r\n", "\n", "\r"]) |> Enum.map(&String.trim/1)
+
+    failure =
+      lines
+      |> Enum.chunk_by(&failure_line?/1)
+      |> Enum.filter(&failure_line?(hd(&1)))
+      |> List.last()
+
+    case failure do
+      nil -> lines |> Enum.reject(&(&1 == "")) |> List.last("")
+      block -> Enum.join(block, "\n")
+    end
+  end
+
+  defp failure_line?(line),
+    do: String.starts_with?(line, "fatal: ") or String.starts_with?(line, "error: ")
 
   # An accepted address carries no credentials, but git can print one it was redirected
   # or rewritten to.

@@ -279,10 +279,10 @@ A skipped playbook file or parse error appears in the catalog with `parse_status
 
 The repository's last sync summary lists, each with its reason:
 
-- as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, and every playbook file whose path is not valid UTF-8. Such a path is shown in quotes with each invalid byte written as `\xHH`. If the catalog entry for a skipped path could not be saved, its reason ends with `row not written:` and the cause.
+- as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, every playbook file whose path is not valid UTF-8, and every playbook file that Git tracks but the worker could not reach, for example under a directory that cannot be listed. Such a path is shown in quotes with each invalid byte written as `\xHH`. If the catalog entry for a skipped path could not be saved, its reason ends with `row not written:` and the cause.
 - as `not recorded`: every other playbook file that could not be read or whose catalog entry could not be saved, for example because the play has a blank tag.
 
-When an entry could not be saved, in either list, an entry saved by an earlier sync keeps its previous content. The same applies to a file that could not be read.
+When an entry could not be saved, in either list, an entry saved by an earlier sync keeps its previous content. The same applies to a file that could not be read or reached.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
@@ -475,7 +475,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. When a Git command fails, that is Git's own message with any credentials in an address removed, cut to 200 characters. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. When a Git command fails, that is Git's own message, its last `fatal:` or `error:` lines (or its last line when it prints neither), with any credentials in an address removed, cut to 200 characters. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't flip to `ansible_managed: true`
 
