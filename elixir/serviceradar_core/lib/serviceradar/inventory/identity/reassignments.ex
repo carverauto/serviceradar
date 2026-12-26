@@ -1,8 +1,6 @@
 defmodule ServiceRadar.Inventory.Identity.Reassignments do
   @moduledoc """
-  Bulk reassignment of device-linked records (identifiers, archived
-  identifiers, service checks, alerts, agents, alias states, interfaces)
-  to a canonical device during merges.
+  Bulk reassignment of device-linked records to the canonical device during merges.
   """
 
   alias ServiceRadar.CompositeChecks.DeviceCompositeCheckResult

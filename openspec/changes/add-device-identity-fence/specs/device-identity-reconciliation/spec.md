@@ -123,8 +123,9 @@ the tombstone commit together, or none of them do.
 #### Scenario: Interface settings follow their interfaces
 - **GIVEN** a device with operator-configured interface threshold settings
 - **WHEN** that device is merged into another
-- **THEN** the settings reference the canonical device ID
-- **AND** interface threshold evaluation continues to run against them
+- **THEN** the canonical device keeps its own settings for any shared `interface_uid`
+- **AND** the remaining settings move to the canonical device with their threshold state
+- **AND** interface threshold evaluation continues against the resulting settings
 
 #### Scenario: A failed merge leaves no partial reassignment
 - **GIVEN** a merge whose reassignment chain fails partway
