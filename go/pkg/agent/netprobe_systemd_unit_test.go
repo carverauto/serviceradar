@@ -132,9 +132,15 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 		t.Fatalf("ExecStart --drop-user = %q, want [serviceradar]: %s", got, directives["ExecStart"][0])
 	}
 
+	assertNetprobeExecStartPre(t, directives["ExecStartPre"])
+}
+
+func assertNetprobeExecStartPre(t *testing.T, commands []string) {
+	t.Helper()
+
 	installedDirs := map[string]string{}
 	removedPaths := map[string]bool{}
-	for _, pre := range directives["ExecStartPre"] {
+	for _, pre := range commands {
 		command, ok := systemdCommandPath(pre)
 		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm" && command != "/bin/sh") {
 			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install, /usr/bin/rm or /bin/sh", command)
