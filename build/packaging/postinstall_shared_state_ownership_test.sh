@@ -175,6 +175,94 @@ for rel in agent agent/tmp agent/versions agent/versions/seed-installed; do
     [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
 done
 
+# An upgrade hands the cache and endpoint-inventory trees to the service account,
+# contents included, and keeps the subdirectory modes the scanner add-on set.
+state_dir="$test_root/var/lib/serviceradar"
+prepare_fixture
+mkdir -p "$state_dir/cache" "$state_dir/endpoint-inventory/spool/runs"
+touch "$state_dir/cache/stale.json" "$state_dir/endpoint-inventory/spool/runs/stale.json"
+chmod 0700 "$state_dir/cache" "$state_dir/endpoint-inventory"
+chmod 0770 "$state_dir/endpoint-inventory/spool"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$state_dir")" == "$service_owner:755" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/cache")" == "$service_owner:755" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/endpoint-inventory")" == "$service_owner:750" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/endpoint-inventory/spool")" == "$service_owner:770" ]]
+for rel in cache/stale.json endpoint-inventory/spool/runs/stale.json \
+    endpoint-inventory/profile endpoint-inventory/cache endpoint-inventory/tmp; do
+    [[ "$(stat -c '%u:%g' "$state_dir/$rel")" == "$service_owner" ]]
+done
+
+prepare_outside_dir() {
+    mkdir -p "$test_root/outside"
+    printf 'protected\n' > "$test_root/outside/sentinel"
+    chmod 0700 "$test_root/outside"
+    before="$(stat -c '%u:%g:%a' "$test_root/outside")"
+}
+
+assert_outside_dir_unchanged() {
+    if [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" != "$before" ]] || \
+       [[ "$(ls -A "$test_root/outside")" != sentinel ]]; then
+        echo "postinstall changed the target of a symlinked $1" >&2
+        exit 1
+    fi
+}
+
+# A symlinked state directory is refused; once it is removed, the next run
+# installs the normal tree.
+for rel in cache endpoint-inventory endpoint-inventory/profile \
+    endpoint-inventory/spool endpoint-inventory/cache endpoint-inventory/tmp; do
+    prepare_fixture
+    prepare_outside_dir
+    mkdir -p "$(dirname "$state_dir/$rel")"
+    ln -s "$test_root/outside" "$state_dir/$rel"
+    if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+        echo "postinstall accepted symlinked $rel" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
+    [[ "$(cat "$test_root/install.log")" == *"refusing symlinked $state_dir/$rel"* ]]
+    rm "$state_dir/$rel"
+    run_agent_postinstall
+    test -d "$state_dir/$rel"
+    test ! -L "$state_dir/$rel"
+    [[ "$(stat -c '%u:%g' "$state_dir")" == "$service_owner" ]]
+done
+
+# Once the state root belongs to the service account again, its entries can be
+# replaced at any time. Replace one at that moment: the rest of the script must
+# not reach through it.
+real_chown="$(command -v chown)"
+for rel in cache endpoint-inventory; do
+    prepare_fixture
+    prepare_outside_dir
+    cat > "$test_root/bin/chown" <<EOF
+#!/bin/sh
+set -e
+releasing=no
+for arg; do
+    shift
+    if [ "\$arg" = service-account ]; then
+        arg="$service_owner"
+        releasing=yes
+    fi
+    set -- "\$@" "\$arg"
+done
+"$real_chown" "\$@"
+if [ "\$releasing" = yes ] && [ "\$arg" = "$state_dir" ]; then
+    rm -rf "$state_dir/$rel"
+    ln -s "$test_root/outside" "$state_dir/$rel"
+fi
+EOF
+    chmod +x "$test_root/bin/chown"
+    run_agent_postinstall service-account
+    if [[ ! -L "$state_dir/$rel" ]]; then
+        echo "postinstall never returned the state root to the service account" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
+done
+
 prepare_fixture
 chmod 0777 "$test_root/usr/local/lib/serviceradar/agent/serviceradar-agent-seed"
 set +e
