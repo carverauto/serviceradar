@@ -72,7 +72,7 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
   Syncs repo-1 and returns `{result, rows, recorded}`: the rows offered to the catalog by
   path, and the recorded outcome.
 
-  Options: `:git_runner` (default: the clone on disk as it is), `:git_ref`, `:stored`
+  Options: `:git_runner` (default: the clone on disk as it is), `:git_url`, `:git_ref`, `:stored`
   (paths the catalog already holds) and `:upsert` (answers each row).
   """
   def sync_catalog(base, opts \\ []) do
@@ -83,7 +83,7 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
 
     repo = %PlaybookRepository{
       id: "repo-1",
-      git_url: @git_url,
+      git_url: Keyword.get(opts, :git_url, @git_url),
       git_ref: Keyword.get(opts, :git_ref, "main")
     }
 

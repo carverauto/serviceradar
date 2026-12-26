@@ -58,7 +58,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     # reports which paths are links.
     ls_files = ["ls-files", "--stage", "-z"]
 
-    with {:ok, output} <- git(runner, ls_files, repo_dir),
+    with {:ok, output} <- git(runner, ls_files, repo_dir, nil),
          {:ok, entries} <- parse_records(output, <<0>>, @ls_files_record, "ls-files") do
       {:ok, for([mode, path] <- entries, do: {path_type(mode), path})}
     end
@@ -88,11 +88,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   defp fetch(url, ref, repo_dir, runner) do
     set_url = ["remote", "set-url", "--end-of-options", "origin", url]
 
-    with {:ok, _} <- git(runner, set_url, repo_dir),
-         {:ok, full_ref} <- resolve_ref(runner, ref, "origin", repo_dir),
+    with {:ok, _} <- git(runner, set_url, repo_dir, url),
+         {:ok, full_ref} <- resolve_ref(runner, ref, "origin", repo_dir, url),
          fetch = ["fetch", "--depth", "50", "--prune", "--end-of-options", "origin", full_ref],
-         {:ok, _} <- git(runner, fetch, repo_dir),
-         {:ok, _} <- git(runner, ["reset", "--hard", "FETCH_HEAD"], repo_dir) do
+         {:ok, _} <- git(runner, fetch, repo_dir, url),
+         {:ok, _} <- git(runner, ["reset", "--hard", "FETCH_HEAD"], repo_dir, url) do
       :ok
     end
   end
@@ -101,8 +101,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     File.mkdir_p!(Path.dirname(repo_dir))
     clone = ["clone", "--depth", "50", "--branch", ref, "--", url, repo_dir]
 
-    with {:ok, _full_ref} <- resolve_ref(runner, ref, url, nil),
-         {:ok, _} <- git(runner, clone, nil) do
+    with {:ok, _full_ref} <- resolve_ref(runner, ref, url, nil, url),
+         {:ok, _} <- git(runner, clone, nil, url) do
       :ok
     end
   end
@@ -110,11 +110,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # fetch reads its argument as a refspec, so it gets the full name. Branches come
   # before tags, the order `git clone --branch` uses. A clone checks the ref the same
   # way first, so a missing ref is reported by field on every path.
-  defp resolve_ref(runner, ref, remote, cd) do
+  defp resolve_ref(runner, ref, remote, cd, url) do
     candidates = ["refs/heads/" <> ref, "refs/tags/" <> ref]
     ls_remote = ["ls-remote", "--end-of-options", remote | candidates]
 
-    with {:ok, output} <- git(runner, ls_remote, cd),
+    with {:ok, output} <- git(runner, ls_remote, cd, url),
          {:ok, advertised} <- parse_records(output, "\n", @ls_remote_record, "ls-remote") do
       case Enum.find(candidates, &([&1] in advertised)) do
         nil -> {:error, {:invalid_git_source, :git_ref, "does not name a branch or tag"}}
@@ -149,25 +149,40 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     end)
   end
 
-  defp git(runner, args, cd) do
+  defp git(runner, args, cd, url) do
     cmd_opts = [env: @git_env, stderr_to_stdout: true]
     cmd_opts = if cd, do: [{:cd, cd} | cmd_opts], else: cmd_opts
 
     # Links in the repository are checked out as plain files holding the link text.
     case runner.("git", ["-c", "core.symlinks=false" | args], cmd_opts) do
       {output, 0} -> {:ok, output}
-      {output, code} -> {:error, {:git_failed, code, failure_reason(args, code, output)}}
+      {output, code} -> {:error, {:git_failed, code, failure_reason(args, code, output, url)}}
     end
   rescue
     err in ErlangError -> {:error, {:git_unavailable, Exception.message(err)}}
   end
 
   # A call that failed without a message still reports which call it was.
-  defp failure_reason([subcommand | _], code, output) do
+  defp failure_reason([subcommand | _], code, output, url) do
     case output |> String.replace_invalid() |> diagnostic() do
       "" -> "git #{subcommand} exited with status #{code}"
-      message -> message |> redact() |> String.slice(0, @max_reason_length)
+      message -> message |> redact() |> name_repository(url) |> keep_end()
     end
+  end
+
+  # The repository row shows its address, so a long one cannot crowd out the cause.
+  defp name_repository(message, nil), do: message
+
+  defp name_repository(message, url) do
+    stem = url |> String.trim_trailing("/") |> String.replace_suffix(".git", "")
+    String.replace(message, ~r/#{Regex.escape(stem)}(?:\.git)?\/?(?![^\s'"])/, "<repository>")
+  end
+
+  # Git puts the cause at the end of its message.
+  defp keep_end(message) do
+    if String.length(message) > @max_reason_length,
+      do: "..." <> String.slice(message, -(@max_reason_length - 3)..-1//1),
+      else: message
   end
 
   # Trace, progress and redirect lines can precede the cause, so the reason is git's

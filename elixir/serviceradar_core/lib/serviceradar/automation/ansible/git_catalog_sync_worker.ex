@@ -15,12 +15,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   name. A file over 1 MiB, or one that does not decode within the memory, time
   and size limits, is skipped the same way.
 
+  A tracked playbook file the walk cannot reach, for example under a directory
+  that cannot be listed, is reported as skipped too.
+
   A skipped playbook file gets an error row with the reason. So does a stored
-  row whose path lies under a tracked link. A row whose file is no longer in the
-  repository is left as it is. A playbook file whose path is not valid UTF-8
-  gets no row, since the catalog cannot store the path; it is only reported. So
-  is a tracked playbook file the walk cannot reach, for example under a
-  directory that cannot be listed; its stored row keeps its last state.
+  row at any tracked path that is not read, or under a tracked link. A row whose
+  file is no longer in the repository is left as it is. A playbook file whose
+  path is not valid UTF-8 gets no row, since the catalog cannot store the path;
+  it is only reported.
 
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
@@ -136,12 +138,18 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     with :ok <- GitCatalogClone.update(repo, repo_dir, git_runner),
          {:ok, tracked} <- GitCatalogClone.tracked_paths(repo_dir, git_runner),
-         links = for({:link, path} <- tracked, into: MapSet.new(), do: path),
-         {:ok, linked_rows} <- stored_paths_under(links, repo, opts) do
-      relpaths = discover_yaml_files(repo_dir)
-      linked = MapSet.union(links, MapSet.new(linked_rows))
-      ingested = ingest_playbooks(repo, repo_dir, relpaths ++ linked_rows, linked, opts)
-      diagnostics = tracked |> unwalked_paths(relpaths) |> Map.merge(ingested)
+         relpaths = discover_yaml_files(repo_dir),
+         walked = MapSet.new(relpaths),
+         unread = unread_paths(tracked, walked),
+         {:ok, stored} <- stored_unread(unread, walked, repo, opts) do
+      reasons = Map.merge(unread, stored)
+      ingested = ingest_playbooks(repo, repo_dir, relpaths ++ Map.keys(stored), reasons, opts)
+
+      diagnostics =
+        unread
+        |> Map.new(fn {path, reason} -> {printable_path(path), "skipped: " <> reason} end)
+        |> Map.merge(ingested)
+
       record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
     else
       {:error, reason} ->
@@ -286,46 +294,52 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   ## Internals -----------------------------------------------------------------
 
-  # Rows imported when a link to a directory was still followed. Git tracks nothing
-  # under a link, so the walk never returns their paths.
-  defp stored_paths_under(links, repo, opts) do
-    if Enum.empty?(links) do
-      {:ok, []}
-    else
-      list_fn = Keyword.get(opts, :list_fn, &Playbook.list_by_repository/2)
-      prefixes = Enum.map(links, &(&1 <> "/"))
-
-      case list_fn.(repo.id, actor: Keyword.fetch!(opts, :actor)) do
-        {:ok, rows} ->
-          {:ok, for(%{path: path} <- rows, String.starts_with?(path, prefixes), do: path)}
-
-        {:error, reason} ->
-          {:error, {:stored_playbooks, short_reason(reason)}}
-      end
+  # Why each path git tracks is not read: every link, and each playbook file the walk
+  # did not return, because its name is not valid UTF-8 or the walk could not reach it.
+  defp unread_paths(tracked, walked) do
+    for {type, path} <- tracked, reason = unread_reason(type, path, walked), into: %{} do
+      {path, reason}
     end
   end
 
-  # What git tracks and the walk did not return: links, names that are not valid UTF-8
-  # and files the walk could not reach.
-  defp unwalked_paths(tracked, relpaths) do
-    walked = MapSet.new(relpaths)
+  defp unread_reason(:link, _path, _walked), do: @link_reason
 
-    for {type, path} <- tracked,
-        not MapSet.member?(walked, path),
-        reason = unwalked_reason(type, path),
-        into: %{} do
-      {printable_path(path), "skipped: #{reason}"}
-    end
-  end
-
-  defp unwalked_reason(:link, _path), do: @link_reason
-
-  defp unwalked_reason(:file, path) do
+  defp unread_reason(:file, path, walked) do
     cond do
-      not playbook_path?(path) -> nil
+      MapSet.member?(walked, path) or not playbook_path?(path) -> nil
       not String.valid?(path) -> "the file name is not valid UTF-8"
       true -> "the file could not be read"
     end
+  end
+
+  # Stored rows the walk did not return at an unread path, or below a link (imported when
+  # a link to a directory was still followed), with the reason they are not read.
+  defp stored_unread(unread, _walked, _repo, _opts) when map_size(unread) == 0, do: {:ok, %{}}
+
+  defp stored_unread(unread, walked, repo, opts) do
+    list_fn = Keyword.get(opts, :list_fn, &Playbook.list_by_repository/2)
+    prefixes = for {path, @link_reason} <- unread, do: path <> "/"
+
+    case list_fn.(repo.id, actor: Keyword.fetch!(opts, :actor)) do
+      {:ok, rows} ->
+        stored =
+          for %{path: path} <- rows,
+              not MapSet.member?(walked, path),
+              reason = stored_reason(unread, prefixes, path),
+              into: %{},
+              do: {path, reason}
+
+        {:ok, stored}
+
+      {:error, reason} ->
+        {:error, {:stored_playbooks, short_reason(reason)}}
+    end
+  end
+
+  defp stored_reason(unread, prefixes, path) do
+    Map.get_lazy(unread, path, fn ->
+      if prefixes != [] and String.starts_with?(path, prefixes), do: @link_reason
+    end)
   end
 
   # The walk's own rule: a YAML file with no hidden component in its path.
@@ -339,7 +353,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   # Reads and upserts one file at a time; only the paths are held for the whole walk.
-  defp ingest_playbooks(repo, repo_dir, relpaths, links, opts) do
+  defp ingest_playbooks(repo, repo_dir, relpaths, reasons, opts) do
     upsert_fn = Keyword.get(opts, :upsert_fn, &Playbook.upsert_git/2)
     actor = Keyword.fetch!(opts, :actor)
 
@@ -347,7 +361,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       abs = Path.join(repo_dir, relpath)
       basename = fallback_name(relpath)
 
-      case load_playbook(abs, basename, relpath in links) do
+      case load_playbook(abs, basename, Map.get(reasons, relpath)) do
         {:ok, parsed} ->
           args = parsed |> Map.put(:path, relpath) |> Map.put(:repository_id, repo.id)
 
@@ -424,12 +438,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     }
   end
 
-  defp load_playbook(_path, _fallback_name, true = _tracked_link?),
-    do: {:skip, @link_reason}
-
-  defp load_playbook(path, fallback_name, false = _tracked_link?) do
+  defp load_playbook(path, fallback_name, nil = _unread_reason) do
     with {:ok, body} <- read_playbook(path), do: parse_playbook(body, fallback_name)
   end
+
+  defp load_playbook(_path, _fallback_name, reason), do: {:skip, reason}
 
   defp read_playbook(path) do
     case File.lstat(path) do

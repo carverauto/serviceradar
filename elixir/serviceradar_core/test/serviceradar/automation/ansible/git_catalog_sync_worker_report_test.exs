@@ -113,6 +113,76 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     assert Enum.uniq(for({_command, flag} <- clone_calls ++ fetch_calls, do: flag)) == [true]
   end
 
+  test "a failure message keeps its cause whatever the length of an address", %{base: base} do
+    url = "https://git.example.com/" <> String.duplicate("team-playbooks/", 20) <> "site.git"
+    mirror = "https://mirror.example.com/" <> String.duplicate("cache/", 50) <> "site.git/"
+    assert String.length(url) > 300
+
+    clone_failing = fn output ->
+      fn "git", args, _opts ->
+        cond do
+          "ls-remote" in args -> {"#{String.duplicate("0", 40)}\trefs/heads/main\n", 0}
+          "clone" in args -> {output, 128}
+        end
+      end
+    end
+
+    resolve = "Could not resolve host: git.example.com"
+    certificate = "SSL certificate problem: unable to get local issuer certificate"
+    not_resolved = "Cloning into 'repo-1'...\nfatal: unable to access '#{url}/': #{resolve}\n"
+    untrusted = "fatal: unable to access '#{mirror}': #{certificate}\n"
+
+    {result, _rows, _recorded} =
+      sync_catalog(base, git_url: url, git_runner: clone_failing.(not_resolved))
+
+    assert {:error, {:git_failed, 128, reason}} = result
+    assert reason == "fatal: unable to access '<repository>': " <> resolve
+
+    {result, _rows, recorded} =
+      sync_catalog(base, git_url: url, git_runner: clone_failing.(untrusted))
+
+    assert {:error, {:git_failed, 128, reason}} = result
+    assert String.length(reason) == 200
+    assert String.starts_with?(reason, "...")
+    assert String.ends_with?(reason, certificate)
+    assert recorded.parse_diagnostics == %{"git_error" => reason}
+  end
+
+  test "a stored playbook that became a link the walk cannot reach becomes an error row", %{
+    tmp_dir: tmp,
+    base: base
+  } do
+    source = new_source!(tmp)
+    File.mkdir_p!(Path.join(source, "plays"))
+    File.ln_s!("../site.yml", Path.join(source, "plays/site.yml"))
+    commit!(source)
+    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
+
+    plays = Path.join([base, "repo-1", "plays"])
+    File.rm_rf!(plays)
+    File.write!(plays, "")
+
+    {result, rows, recorded} =
+      sync_catalog(base, git_runner: &index_on_disk/3, stored: ["plays/site.yml"])
+
+    assert result == :ok
+    assert Enum.sort(Map.keys(rows)) == ["plays/site.yml", "site.yml"]
+    reason = "a symbolic link in the repository"
+
+    assert %{
+             name: "site",
+             parse_status: :error,
+             parse_diagnostics: %{"skipped" => ^reason},
+             tags: [],
+             metadata: %{}
+           } = rows["plays/site.yml"]
+
+    assert recorded.parse_diagnostics == %{"plays/site.yml" => "skipped: " <> reason}
+
+    assert recorded.last_sync_summary ==
+             "synced 1 of 1 playbooks; skipped plays/site.yml: " <> reason
+  end
+
   test "a tracked playbook under a directory the walk cannot list is reported", %{
     tmp_dir: tmp,
     base: base
