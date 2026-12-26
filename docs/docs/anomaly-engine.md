@@ -207,8 +207,13 @@ An OCSF event row represents a lifecycle transition, not a detector evaluation.
 Every emitted row carries deterministic identity:
 
 - `finding_uid`: derived from the canonical device and finding series. If a
-  device merge changes it, the next report for the same `episode_uid` updates
-  the existing episode's finding identity in place.
+  report for the same `episode_uid` resolves to the surviving device after a
+  merge, the writer updates the device and finding IDs in place, preserving
+  the opening time and occurrence history. When an
+  accepted update changes one nonblank `finding_uid` to another, the event
+  writer records the old and new finding IDs in `platform.anomaly_finding_lineage`
+  atomically with the episode update. Each distinct pair is stored once, so
+  earlier findings remain traceable across successive merges.
 - `episode_uid`: stable per open lifecycle.
 - `transition`: `open`, `update`, or `clear`.
 - `producer_version`: anomaly add-on version.
