@@ -63,7 +63,9 @@ impl File<'_> {
     fn check_strings(&self) -> Result<(), CatalogError> {
         let ends = &self.words[self.layout.string_ends.clone()];
         ensure(
-            ends.first() == Some(&0) && are_ends(ends, self.counts.string_bytes),
+            ends.first() == Some(&0)
+                && ends.is_sorted_by(|a, b| a < b)
+                && are_ends(ends, self.counts.string_bytes),
             "string positions are wrong",
         )?;
         ensure(
