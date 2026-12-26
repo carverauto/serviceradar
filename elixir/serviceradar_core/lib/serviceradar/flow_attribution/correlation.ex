@@ -36,6 +36,7 @@ defmodule ServiceRadar.FlowAttribution.Correlation do
 
   alias ServiceRadar.Analytics.StarRocks.Attribution
   alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Literal
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.FlowAttribution
 
@@ -607,18 +608,10 @@ defmodule ServiceRadar.FlowAttribution.Correlation do
   defp backend_row(_row), do: nil
 
   @doc """
-  A StarRocks string literal. Backslash is the escape character in StarRocks
-  (MySQL) string literals, so it is escaped before the quote.
+  A StarRocks string literal; see `Literal.string/1`.
   """
   @spec literal(String.t()) :: String.t()
-  def literal(value) when is_binary(value) do
-    escaped =
-      value
-      |> String.replace("\\", "\\\\")
-      |> String.replace("'", "\\'")
-
-    "'" <> escaped <> "'"
-  end
+  defdelegate literal(value), to: Literal, as: :string
 
   # Workload identity from the observation wins over the standalone snapshot,
   # which only fills what the observation left out.

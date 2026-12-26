@@ -16,6 +16,7 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Literal
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
@@ -236,8 +237,10 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
 
   defp sampler_after_clause(nil), do: ""
 
+  # The cursor is the stored value as it is, address or not: refusing one here
+  # would end the scan before the samplers that sort after it.
   defp sampler_after_clause(address) when is_binary(address) do
-    " AND sampler_address > '#{String.replace(address, "'", "''")}'"
+    " AND sampler_address > #{Literal.string(address)}"
   end
 
   defp normalize_sampler_rows(rows) do

@@ -13,8 +13,8 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   `{:error, :starrocks_required}` -- never a CNPG fallback.
 
   Values reach the Frontend as literals, because it is queried over the text
-  protocol. Every interpolated value is therefore validated here first: an
-  address must parse with `:inet`, and a time is rendered from a `DateTime`.
+  protocol. An address is therefore rendered by `Literal.address/1`, which
+  refuses anything but a plain IP address, and a time from a `DateTime`.
 
   The hourly rollup is an async materialized view, and an unrefreshed one
   returns short counts with no error. A whole-hour bucket therefore reads it
@@ -25,6 +25,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Literal
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
 
@@ -94,7 +95,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   """
   @spec seen_for_ip?(term(), DateTime.t(), keyword()) :: {:ok, boolean()} | {:error, term()}
   def seen_for_ip?(ip, %DateTime{} = since, opts \\ []) do
-    case address(ip) do
+    case Literal.address(ip) do
       {:ok, literal} ->
         exists?(opts, since, "(src_endpoint_ip = #{literal} OR dst_endpoint_ip = #{literal})")
 
@@ -109,7 +110,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   """
   @spec seen_for_sampler?(term(), DateTime.t(), keyword()) :: {:ok, boolean()} | {:error, term()}
   def seen_for_sampler?(sampler, %DateTime{} = since, opts \\ []) do
-    case address(sampler) do
+    case Literal.address(sampler) do
       {:ok, literal} -> exists?(opts, since, "sampler_address = #{literal}")
       :error -> {:ok, false}
     end
@@ -132,21 +133,6 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  # Only a string `:inet` parses as an address is ever quoted. It is quoted as
-  # given rather than re-rendered, because the column holds the address as it
-  # was written and equality has to meet it in that form; a string that parses
-  # as an address cannot contain a quote.
-  defp address(value) when is_binary(value) do
-    trimmed = String.trim(value)
-
-    case trimmed |> String.to_charlist() |> :inet.parse_address() do
-      {:ok, _parsed} -> {:ok, "'#{trimmed}'"}
-      {:error, _reason} -> :error
-    end
-  end
-
-  defp address(_value), do: :error
 
   defp iso(%DateTime{} = dt), do: dt |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_iso8601()
 end
