@@ -93,16 +93,7 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
 
   # A refused query refuses the whole run. Any other node error is part of the
   # result: it is recorded in that node's trace and evaluation continues.
-  defp execute_nodes(
-         order,
-         nodes,
-         edges,
-         effective_inputs,
-         target_ctx,
-         now,
-         scrub_values,
-         opts
-       ) do
+  defp execute_nodes(order, nodes, edges, effective_inputs, target_ctx, now, scrub_values, opts) do
     nodes_by_id = Map.new(nodes, &{&1["id"], &1})
     incoming_by_target = Enum.group_by(edges, & &1["target"])
 
