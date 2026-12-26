@@ -1250,7 +1250,10 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
   # Committed fixtures need guarded identity teardown as well as their audit cleanup.
   defp cleanup!(uid) do
-    TestSupport.delete_device_fixtures!([uid])
+    TestSupport.delete_device_fixtures!([uid], fn ->
+      Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = $1", [uid])
+      Repo.query!("DELETE FROM platform.device_source_observations WHERE device_id = $1", [uid])
+    end)
 
     Repo.query!(
       "DELETE FROM platform.merge_audit WHERE from_device_id = $1 OR to_device_id = $1",
