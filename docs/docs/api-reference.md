@@ -168,11 +168,11 @@ several requests.
 Over HTTP/1.1, a response to a body that the server refuses or does not read to
 its end normally carries `connection: close`. The server can also close the
 connection without that header: after the `403` for a missing CSRF token, after a
-`400` for an invalid query string, when a JSON or form body stops arriving and
-times out, after a redirect from HTTP to HTTPS, and on the socket paths under
-`/live` and `/socket`. Treat any connection that closes after a refusal as final
-and open a new one for the next request. If you are still uploading, your client
-may see a connection reset instead of the response. HTTP/2 connections stay open.
+`400` for an invalid query string, when a body stops arriving and times out,
+after a redirect from HTTP to HTTPS, and on the socket paths under `/live` and
+`/socket`. Treat any connection that closes after a refusal as final and open a
+new one for the next request. If you are still uploading, your client may see a
+connection reset instead of the response. HTTP/2 connections stay open.
 
 ## Run an SRQL query — `POST /api/query`
 
