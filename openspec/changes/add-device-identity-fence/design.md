@@ -175,16 +175,15 @@ A fence prevents new stale writes and repairs nothing. This addresses the existi
 
 - Walks `merge_audit` transitively to a terminal canonical device, with a depth cap and cycle
   detection (a per-pair merge cooldown exists, but the audit table can still contain chains).
-- For each table in a **declared inventory** of device-keyed columns, repoints rows whose
+- For each table in `StrandedRowInventory.reassignable_entries/0`, repoints rows whose
   device reference is a merged-away tombstone.
 - Batched by keyset with a bounded batch size, idempotent, and safe to re-run.
 - **Dry-run first**: produces a per-table report of what it would change, and does nothing
   until explicitly run in apply mode.
 
-The inventory is explicit rather than reflective. A reflective sweep over every column named
-`device_id` would eventually repoint a column that is deliberately historical, and the tables
-here differ: some must move, some must be left alone (timeseries rows are deliberately not
-re-keyed), and some cannot move (hashed episode identities — those go through D7 instead).
+See `ServiceRadar.Inventory.Identity.StrandedRowInventory` for each table's disposition
+and rationale. For anomaly episodes, D7 explains why device attribution can change
+while `episode_uid` stays stable.
 
 **Rate limiting is mandatory, not optional.** This job rewrites rows across dozens of tables,
 which is exactly the shape that produced the WAL saturation in #3829: a bulk rewrite whose

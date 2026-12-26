@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
   @moduledoc """
   Explicit, hand-declared inventory of device-keyed tables in `platform.*`.
 
-  Used by stranded-row repair (`IdentityStrandedRowRepair`, design D8) so repair
-  only touches tables that are intentionally reassigned on merge and never
-  derives targets reflectively from column names.
+  `reassignable_entries/0` lists eligible targets for the planned repair job
+  (`IdentityStrandedRowRepair`, design D8). Inferring targets from column names
+  could rewrite deliberately historical references.
 
   Every entry declares:
 
