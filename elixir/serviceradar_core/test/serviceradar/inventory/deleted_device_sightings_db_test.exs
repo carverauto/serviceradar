@@ -80,6 +80,18 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
       # The record no longer holds the address, but the seed uid is still the address's own.
       Repo.query!("UPDATE platform.ocsf_devices SET ip = NULL WHERE uid = $1", [device.uid])
 
+      # Results from an unauthenticated reporter are quarantined and record nothing.
+      assert {:error, :conflicting_execution_reporter} =
+               SweepResultsIngestor.ingest_results(
+                 [%{"available" => true, "host_ip" => ctx.ip}],
+                 Ash.UUID.generate(),
+                 actor: ctx.actor,
+                 sweep_group_id: group.id,
+                 config_version: "deleted-sightings"
+               )
+
+      assert sightings(ctx, device.uid) == []
+
       sweep!(ctx, group, %{"available" => true})
 
       assert [%{observer_kind: :sweep, seen_count: 1, address: address}] =

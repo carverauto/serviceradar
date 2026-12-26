@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Observers do
   require Logger
 
   # What the recorders store when they do not know which job or assignment made the report.
-  @unnamed_refs %{sweep: "unresolved", mapper: "mapper", camera: "camera_inventory"}
+  @unnamed_refs %{mapper: "mapper", camera: "camera_inventory"}
 
   @type key :: {atom(), String.t()}
   @type target :: {:sweep | :mapper | :sync | :plugin | :agent, String.t()}
@@ -61,14 +61,23 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Observers do
   end
 
   defp plugins(scope, keys) do
-    assignments = read_ids(PluginAssignment, scope, uuids(keys, :camera), [:id, :plugin_package_id])
+    assignments =
+      read_ids(PluginAssignment, scope, uuids(keys, :camera), [:id, :plugin_package_id, :agent_uid])
+
     package_ids = assignments |> Enum.map(& &1.plugin_package_id) |> Enum.uniq()
     packages = PluginPackage |> read_ids(scope, package_ids, [:id, :name]) |> Map.new(&{&1.id, &1.name})
 
-    for %{id: id, plugin_package_id: package_id} <- assignments, name = packages[package_id], into: %{} do
-      {{:camera, id}, %{name: name, target: {:plugin, package_id}}}
+    for %{id: id, plugin_package_id: package_id} = assignment <- assignments,
+        name = packages[package_id],
+        into: %{} do
+      {{:camera, id}, %{name: assignment_name(name, assignment.agent_uid), target: {:plugin, package_id}}}
     end
   end
+
+  # One package can be assigned to several agents; the agent tells the assignments apart.
+  defp assignment_name(package, agent_uid) when is_binary(agent_uid) and agent_uid != "", do: "#{package} on #{agent_uid}"
+
+  defp assignment_name(package, _agent_uid), do: package
 
   defp agents(_scope, []), do: %{}
 

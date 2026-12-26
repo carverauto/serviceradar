@@ -559,7 +559,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         partition: partition
       )
 
-    {created_device_map, _seed_uid_collisions} =
+    {created_device_map, _seed_uid_collisions, _withheld} =
       create_available_unknown_devices(
         results,
         ips -- Map.keys(device_map),
@@ -637,13 +637,10 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         end
       end)
 
-    {batches_for_availability, pins} =
+    {batches_for_availability, pins, withheld} =
       ingested_batches
       |> Enum.reverse()
-      |> Enum.reduce({[], %{}}, fn {batch_results, batch_devices, batch_pins}, {acc, pin_acc} ->
-        {[{batch_results, batch_devices} | acc],
-         Map.merge(pin_acc, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end)}
-      end)
+      |> Enum.reduce({[], %{}, []}, &collect_ingested_batch/2)
 
     batches_for_availability = Enum.reverse(batches_for_availability)
 
@@ -659,6 +656,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
     batches_for_availability
     |> answered_devices()
+    |> Kernel.++(withheld)
     |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
 
     case outcome do
@@ -676,6 +674,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       {:error, _} = error ->
         error
     end
+  end
+
+  defp collect_ingested_batch(
+         {results, devices, batch_pins, batch_withheld},
+         {acc, pins, withheld}
+       ) do
+    {[{results, devices} | acc],
+     Map.merge(pins, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end),
+     withheld ++ batch_withheld}
   end
 
   defp answered_devices(batches) do
@@ -773,7 +780,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         actor
       )
 
-    {created_device_map, seed_uid_collisions} =
+    {created_device_map, seed_uid_collisions, withheld} =
       create_available_unknown_devices(
         results,
         ips -- known_ips,
@@ -813,7 +820,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           |> Map.put(:aliases_confirmed, aliases_confirmed)
           |> Map.put(:seed_uid_collisions, seed_uid_collisions)
 
-        {:ok, final_stats, {results, all_devices, batch_pins}}
+        {:ok, final_stats, {results, all_devices, batch_pins, withheld}}
 
       {:error, reason} ->
         {:error, reason}
@@ -949,7 +956,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       Keyword.get(opts, :track_collisions?, false)
     )
 
-    {%{}, 0}
+    {%{}, 0, []}
   end
 
   # Only a host inside the group's discovery scope (DiscoveryScope) is seeded as a
@@ -989,7 +996,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     )
 
     if map_size(available_unknown_hosts) == 0 do
-      {%{}, 0}
+      {%{}, 0, []}
     else
       available_unknown_ips = Map.keys(available_unknown_hosts)
 
@@ -1010,10 +1017,6 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         |> Map.values()
         |> seed_uids(partition, actor)
         |> Enum.split_with(&match?({_result, {:withheld, _uid}}, &1))
-
-      withheld
-      |> Enum.map(fn {result, {:withheld, uid}} -> {uid, result} end)
-      |> DeletedDeviceAnswers.record(group && group.id)
 
       # Created in uid order, the order every other writer locks device rows in, so two
       # transactions seeding overlapping addresses wait on each other instead of deadlocking.
@@ -1037,7 +1040,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           partition: partition
         )
 
-      {created_map, seed_uid_collisions}
+      {created_map, seed_uid_collisions,
+       Enum.map(withheld, fn {result, {:withheld, uid}} -> {uid, result} end)}
     end
   end
 
