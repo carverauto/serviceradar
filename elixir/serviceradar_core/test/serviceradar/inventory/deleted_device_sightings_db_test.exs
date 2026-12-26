@@ -9,6 +9,7 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
   import ExUnit.CaptureLog
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.DeletedDeviceReports
   alias ServiceRadar.Camera.InventoryIngestor
   alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.Inventory.DeletedDeviceSighting
@@ -116,6 +117,46 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
     assert {sighting.address, sighting.mac} == {ctx.ip, nil}
   end
 
+  test "a discovery batch records every job that polled the device", ctx do
+    jobs = Enum.sort([Ash.UUID.generate(), Ash.UUID.generate()])
+    assert :ok = poll(ctx, jobs)
+    assert {:ok, [device]} = live_at(ctx)
+    delete!(ctx, device)
+
+    # By its MAC, and by its address alone.
+    for {mac, count} <- [{ctx.mac, 1}, {nil, 2}] do
+      assert :ok = poll(ctx, jobs, mac)
+      sightings = sightings(ctx, device.uid)
+      assert sightings |> Enum.map(& &1.observer_ref) |> Enum.sort() == jobs
+      assert Enum.map(sightings, & &1.seen_count) == [count, count]
+    end
+  end
+
+  test "a discovery device report records its mapper job, not an integration", ctx do
+    job_id = Ash.UUID.generate()
+
+    report = %{
+      "ip" => ctx.ip,
+      "mac" => ctx.mac,
+      "source" => "mapper",
+      "agent_id" => "agent-poller-#{ctx.n}",
+      "metadata" => %{
+        "sync_service_id" => "agent-poller-#{ctx.n}",
+        "mapper_job_id" => job_id,
+        "identity_mac_kind" => "primary"
+      }
+    }
+
+    assert :ok = SyncIngestor.ingest_updates([report], actor: ctx.actor)
+    assert {:ok, [device]} = live_at(ctx)
+    delete!(ctx, device)
+
+    SyncIngestor.ingest_updates([report], actor: ctx.actor)
+
+    assert [sighting] = sightings(ctx, device.uid)
+    assert {sighting.observer_kind, sighting.observer_ref} == {:mapper, job_id}
+  end
+
   test "an integration sync records its source", ctx do
     source_id = Ash.UUID.generate()
     update = netbox_update(ctx, source_id)
@@ -185,6 +226,28 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
       assert :ok = report_camera(ctx, device.uid, "cam-new-#{ctx.n}")
 
       assert [%{observer_kind: :camera, seen_count: 1}] = sightings(ctx, device.uid)
+    end
+
+    test "logs a stored camera it cannot read, and records the reported device", ctx do
+      device = deleted_device!(ctx)
+      missing = Ash.UUID.generate()
+
+      sighting = %{
+        device_uid: device.uid,
+        observer_ref: ctx.assignment_id,
+        address: ctx.ip,
+        hostname: nil,
+        mac: nil
+      }
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   DeletedDeviceReports.record({:observed_retired, missing}, sighting, ctx.actor)
+        end)
+
+      assert log =~ "Could not record camera sightings of deleted devices: camera source #{missing}"
+      assert [%{observer_kind: :camera}] = sightings(ctx, device.uid)
     end
   end
 
@@ -339,22 +402,23 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
 
   defp poll(ctx, job_id), do: poll(ctx, job_id, ctx.mac)
 
-  defp poll(ctx, job_id, mac) do
-    MapperResultsIngestor.ingest_interfaces(
-      Jason.encode!([
+  # One interface per job in `job_ids`, all of one device.
+  defp poll(ctx, job_ids, mac) do
+    interfaces =
+      for {job_id, index} <- job_ids |> List.wrap() |> Enum.with_index(1) do
         %{
           "device_id" => "default:#{ctx.ip}",
           "partition" => "default",
           "device_ip" => ctx.ip,
-          "if_index" => 1,
-          "if_name" => "eth0",
+          "if_index" => index,
+          "if_name" => "eth#{index}",
           "if_phys_address" => mac,
           "timestamp" => DateTime.to_iso8601(DateTime.utc_now()),
           "metadata" => %{"mapper_job_id" => job_id}
         }
-      ]),
-      %{}
-    )
+      end
+
+    MapperResultsIngestor.ingest_interfaces(Jason.encode!(interfaces), %{})
   end
 
   defp netbox_update(ctx, source_id) do

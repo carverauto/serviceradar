@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Identity.DeviceLookup
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Inventory.DeletedDeviceSightings
   alias ServiceRadar.Inventory.Device
@@ -52,16 +53,24 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       assert has_element?(view, "#{row(device)} [data-reported=hostname]", "new01.example.com")
     end
 
-    test "gets devices an agent reports from first, one row and one count per device", ctx do
-      quiet = deleted_device!()
-      running = deleted_device!()
-      see(running, ctx.group.id)
-      DeletedDeviceSightings.record(:agent, [%{device_uid: running.uid, observer_ref: "agent-of-#{running.uid}"}])
-      see(quiet, ctx.group.id)
+    test "gets devices with an agent online first, one row and one count per device", ctx do
+      gateway = AshTestHelpers.gateway_fixture()
+      [running, stopped, quiet] = devices = for _ <- 1..3, do: deleted_device!()
 
-      assert {:ok, 2} = DeletedStillSeen.count(ctx.scope, ctx.filter)
-      assert [first, second] = [1, 2, 3] |> Enum.map(&page!(ctx, &1)) |> Enum.uniq()
-      assert {first, second} == {[running.uid], [quiet.uid]}
+      for {device, agent} <- [
+            {running, connected_agent!(gateway)},
+            {stopped, AshTestHelpers.agent_fixture(gateway)}
+          ] do
+        DeletedDeviceSightings.record(:agent, [%{device_uid: device.uid, observer_ref: agent.uid}])
+      end
+
+      # The most recently seen last, so that only the online agent can put its device first.
+      for device <- devices, do: see(device, ctx.group.id)
+
+      assert {:ok, 3} = DeletedStillSeen.count(ctx.scope, ctx.filter)
+
+      assert Enum.map(1..4, &page!(ctx, &1)) ==
+               [[running.uid], [quiet.uid], [stopped.uid], [stopped.uid]]
     end
 
     test "keeps a device deleted until something new is reported", ctx do
@@ -236,8 +245,18 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
   end
 
   defp page!(ctx, page) do
-    {:ok, %{entries: entries, total: 2}} = DeletedStillSeen.page(ctx.scope, ctx.filter, page: page, page_size: 1)
+    {:ok, %{entries: entries, total: 3}} = DeletedStillSeen.page(ctx.scope, ctx.filter, page: page, page_size: 1)
     Enum.map(entries, & &1.uid)
+  end
+
+  defp connected_agent!(gateway) do
+    Agent
+    |> Ash.Changeset.for_create(
+      :register_connected,
+      %{uid: "agent-#{System.unique_integer([:positive])}", type_id: 0, gateway_id: gateway.id},
+      actor: AshTestHelpers.system_actor()
+    )
+    |> Ash.create!()
   end
 
   defp deleted_device!(attrs \\ %{}, deleted_by \\ "operator@example.com") do

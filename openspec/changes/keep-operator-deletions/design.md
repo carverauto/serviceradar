@@ -41,7 +41,7 @@ The new device gets a uid of its own, never the deleted device's uid, even when 
 A deleted device's own page shows its sightings, acknowledged ones included.
 
 ### D7. Agent check-ins
-An agent that checks in on an operator-deleted device does not restore it. The agent stays connected and listed as an agent, and keeps its checks, before and after the purge. The sighting is shown first in the view, because a running agent means the host is certainly alive.
+An agent that checks in on an operator-deleted device does not restore it. The agent stays connected and listed as an agent, and keeps its checks, before and after the purge. The sighting is shown first in the view while that agent is online, because a running agent means the host is certainly alive.
 
 ## Risks
 - A device deleted by mistake no longer returns alone. The view, the count and the existing restore cover this.

@@ -76,7 +76,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   end
 
   @doc """
-  One page of listed devices: those an agent reports from first, then the most recently seen.
+  One page of listed devices: those with an agent online first, then the most recently seen.
 
   With `kept?`, the devices whose sightings have all been acknowledged. A page past the end
   returns the last one.
@@ -134,11 +134,18 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
         join: d in "ocsf_devices",
         on: d.uid == s.device_uid,
         prefix: "platform",
+        # The agent while it is online, as `Agent.is_online` defines it. A check-in from an
+        # agent that has since stopped says nothing about the host now.
+        left_join: a in "ocsf_agents",
+        on:
+          s.observer_kind == "agent" and a.uid == s.observer_ref and a.status == "connected" and
+            a.is_healthy and a.last_seen_time > ago(5, "minute"),
+        prefix: "platform",
         where: not is_nil(d.deleted_at) and d.deleted_reason in ^Device.operator_delete_reasons(),
         select: %{
           device_uid: s.device_uid,
           last_seen_at: s.last_seen_at,
-          from_agent: s.observer_kind == "agent",
+          from_agent: not is_nil(a.uid),
           open: not s.acknowledged,
           matched:
             fragment(
