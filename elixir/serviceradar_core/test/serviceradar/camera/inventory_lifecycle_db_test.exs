@@ -1,11 +1,13 @@
 defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
   @moduledoc """
-  Camera ingest against the camera lifecycle (OpenSpec
-  `add-camera-walls-and-dashboard-catalog`, device-inventory "Camera ingest never
-  revives an operator's deletion" and "Vendor snapshots retire cameras the vendor
-  no longer reports"). Each payload goes through `InventoryIngestor.ingest/3`
-  with its real device sync and source upsert; only device-uid resolution is
-  pinned to the descriptor's own uid.
+  Database tests for `InventoryIngestor.ingest/3` covering camera lifecycle
+  (OpenSpec `add-camera-walls-and-dashboard-catalog`, device-inventory "Camera
+  ingest never revives an operator's deletion" and "Vendor snapshots retire
+  cameras the vendor no longer reports") and hostname non-identity,
+  `camera_hostname` review decisions, and atomic create/IP-claim rollback
+  (OpenSpec `stop-name-as-identity-evidence`, D9). Lifecycle payloads pin
+  device-uid resolution to the descriptor's own uid; identity and review tests
+  exercise default resolution or explicit test hooks.
   """
 
   use ServiceRadar.DataCase, async: true
