@@ -67,6 +67,7 @@ defmodule ServiceRadarWebNG.SRQL do
     scope = Map.get(opts, :scope)
 
     with {:ok, access} <- read_access(query, scope),
+         :ok <- require_arrow_entity(query),
          {:ok, mode} <- resolve_backend_mode(query),
          {:ok, translation} <- translate(query, limit, cursor, direction, mode, access),
          {:ok, translation, mode} <-
@@ -121,10 +122,10 @@ defmodule ServiceRadarWebNG.SRQL do
 
         {:ok, access} ->
           cond do
-            entity == "dashboards" and Readers.query_key?(query, "context") ->
+            EntityAccess.dashboards?(entity) and Readers.query_key?(query, "context") ->
               {:error, "context:resource requires a logs, events or alerts row query"}
 
-            entity == "dashboards" ->
+            EntityAccess.dashboards?(entity) ->
               {:ok, unpaged_response(dashboard_search_rows(scope, query, limit))}
 
             GraphQuery.entity?(entity) ->
@@ -163,6 +164,14 @@ defmodule ServiceRadarWebNG.SRQL do
       "viz" => nil,
       "error" => nil
     }
+  end
+
+  # Dashboards are read only through `dashboard_search_rows/3`, which has no Arrow
+  # encoding. `FrameRunner` answers this error by asking for JSON rows instead.
+  defp require_arrow_entity(query) do
+    if query |> EntityAccess.extract_entity() |> EntityAccess.dashboards?(),
+      do: {:error, :arrow_not_supported},
+      else: :ok
   end
 
   defp dashboard_search_rows(scope, query, limit) do

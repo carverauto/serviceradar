@@ -119,7 +119,7 @@ defmodule ServiceRadarWebNG.Dashboards do
   defdelegate enabled_package_instances(opts \\ []), to: Packages, as: :enabled_instances
 
   @doc """
-  Returns SRQL-style dashboard discovery rows for `in:dashboards`.
+  Returns visibility-filtered dashboard discovery rows for `in:dashboards` and its aliases.
   """
   @spec search_dashboard_rows(term(), String.t(), keyword()) :: [map()]
   def search_dashboard_rows(scope, query, opts \\ []) do
