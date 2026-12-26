@@ -1667,6 +1667,60 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert resolved.neighbor_device_id == "sr:sw01-b"
       refute Map.has_key?(resolved.metadata, "neighbor_resolution_reason")
     end
+
+    test "an ambiguous-name neighbor with an unknown address or MAC is never promoted" do
+      devices =
+        for {uid, name, n} <- [
+              {"sr:core-01", "core01.example.com", 1},
+              {"sr:sw01-a", "sw01.a.example.com", 10},
+              {"sr:sw01-b", "sw01.b.example.com", 11}
+            ] do
+          %{
+            uid: uid,
+            partition: "default",
+            ip: "192.0.2.#{n}",
+            name: name,
+            hostname: name,
+            mac: "00:00:5e:00:53:#{n}",
+            metadata: %{}
+          }
+        end
+
+      index = MapperResultsIngestor.build_topology_device_index_maps(devices)
+
+      sighting = %{
+        local_device_id: "sr:core-01",
+        local_device_ip: "192.0.2.1",
+        neighbor_device_id: nil,
+        neighbor_mgmt_addr: "198.51.100.20",
+        neighbor_system_name: "sw01",
+        neighbor_chassis_id: "00:00:5e:00:53:99",
+        protocol: "LLDP",
+        partition: "default",
+        metadata: %{"source" => "lldp"}
+      }
+
+      unnamed = %{sighting | neighbor_system_name: "rtr09"}
+
+      [ambiguous, unknown] =
+        MapperResultsIngestor.resolve_topology_records([sighting, unnamed], index)
+
+      assert ambiguous.neighbor_device_id == nil
+      assert ambiguous.metadata["neighbor_resolution_reason"] == "ambiguous_name"
+      assert unknown.neighbor_device_id == nil
+
+      assert %{endpoint: [], ip: []} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([ambiguous], true)
+
+      assert %{ip: []} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([ambiguous], false)
+
+      assert %{endpoint: [^unknown]} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([unknown], true)
+
+      assert %{ip: [^unknown]} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([unknown], false)
+    end
   end
 
   describe "topology_candidate_metadata/1" do

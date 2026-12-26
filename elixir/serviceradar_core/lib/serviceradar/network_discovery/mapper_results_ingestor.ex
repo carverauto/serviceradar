@@ -483,7 +483,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         records
       else
         Enum.map(records, fn record ->
-          if ambiguous_client?(record) or
+          if ambiguous_neighbor?(record) or
                canonical_topology_uid?(normalize_string(record.neighbor_device_id)) do
             record
           else
@@ -515,8 +515,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   @doc false
   def partition_topology_sighting_candidates(records, endpoint_promotion_enabled?)
       when is_list(records) do
-    # Neither promotion path can disambiguate clients using a shared MAC.
-    records = Enum.reject(records, &ambiguous_client?/1)
+    # Neither promotion path can disambiguate clients using a shared MAC or
+    # neighbors whose name matches several devices.
+    records = Enum.reject(records, &ambiguous_neighbor?/1)
 
     {endpoint_candidates, remaining} =
       if endpoint_promotion_enabled? do
@@ -3865,8 +3866,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp strong_topology_evidence_record?(_record), do: false
 
-  defp ambiguous_client?(record),
-    do: Map.get(topology_record_metadata(record), "ambiguous_client_mac") == true
+  defp ambiguous_neighbor?(record) do
+    metadata = topology_record_metadata(record)
+
+    Map.get(metadata, "ambiguous_client_mac") == true or
+      Map.get(metadata, "neighbor_resolution_reason") == "ambiguous_name"
+  end
 
   defp maybe_put_neighbor_id(record, :ambiguous) do
     record
@@ -4571,8 +4576,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if is_binary(uid) and canonical_topology_uid?(uid), do: uid
   end
 
-  defp resolve_topology_name_match(nil, _partition, _index), do: nil
-
   defp resolve_topology_name_match(candidate_name, partition, index) do
     normalized_partition = normalize_partition(partition)
 
@@ -4701,6 +4704,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
             fragment(
               "SPLIT_PART(LOWER(BTRIM(COALESCE(?->>'sys_name', ''))), '.', 1)",
+              d.metadata
+            ) in ^names or
+            fragment("LOWER(COALESCE(?->>'sysName', ''))", d.metadata) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(BTRIM(COALESCE(?->>'sysName', ''))), '.', 1)",
               d.metadata
             ) in ^names or
             fragment(
