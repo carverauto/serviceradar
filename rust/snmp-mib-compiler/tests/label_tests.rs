@@ -281,3 +281,49 @@ fn a_definition_can_use_a_label_that_is_written_before_or_after_it() {
         assert_eq!(unresolved(&compiled), [""; 0], "{body}");
     }
 }
+
+/// A definition whose number does not fit has no OID, but it still has its name.
+#[test]
+fn a_label_does_not_replace_a_definition_that_cannot_be_read() {
+    let number = "4294967296";
+    for bad in [
+        node("bad", &format!("enterprises {number}")),
+        node("bad", &format!("enterprises x({number})")),
+        node("bad", &format!("ACME-MIB.acme({number})")),
+        format!("bad TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= {number}\n"),
+    ] {
+        let acme = node("acme", "enterprises 99999");
+        let label = node("valve", "enterprises bad(99998) 1");
+        let below = node("pump", "bad 2");
+        let text = module_text("ACME-MIB", &[acme, bad.clone(), label, below].concat());
+        let compiled = vendor_pack(&[("acme.mib", &text)]);
+        assert_eq!(unresolved(&compiled), ["bad", "pump"], "{bad}");
+        assert_eq!(compiled.name(&enterprise(&[99998])), "", "{bad}");
+        assert_eq!(compiled.name(&enterprise(&[99998, 1])), "ACME-MIB::valve");
+    }
+}
+
+/// The first definition of this name can be read, so it keeps its OID.
+#[test]
+fn a_definition_that_cannot_be_read_does_not_drop_one_with_its_name() {
+    let body = node("tank", "enterprises 99999") + &node("tank", "enterprises 4294967296");
+    let text = module_text("ACME-MIB", &body);
+    let compiled = vendor_pack(&[("acme.mib", &text)]);
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::tank");
+}
+
+/// An SMIv1 trap that another module has is a definition too.
+#[test]
+fn a_label_with_the_name_of_a_trap_of_another_module_names_nothing() {
+    let other = "OTHER-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM RFC1155-SMI;\n\
+        acme TRAP-TYPE ENTERPRISE enterprises DESCRIPTION \"x\" ::= 3\nEND\n";
+    for (import, label) in [("acme FROM OTHER-MIB", "acme"), ("", "OTHER-MIB.acme")] {
+        let text = format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM RFC1155-SMI {import};\n{}END\n",
+            node("tank", &format!("enterprises {label}(99999) 1"))
+        );
+        let compiled = vendor_pack(&[("acme.mib", &text), ("other.mib", other)]);
+        assert_eq!(compiled.name(&enterprise(&[99999])), "", "{label}");
+        assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::tank");
+    }
+}

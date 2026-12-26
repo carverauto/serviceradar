@@ -340,7 +340,7 @@ fn a_number_that_does_not_fit_in_an_oid_drops_the_definition() {
         .iter()
         .map(|(_, _, name, _)| *name)
         .collect();
-    assert_eq!(unresolved, ["below"]);
+    assert_eq!(unresolved, ["bad", "below"]);
 }
 
 #[test]

@@ -74,6 +74,14 @@ fn has(names: &HashMap<IrModuleId, HashSet<String>>, module: IrModuleId, name: &
     names.get(&module).is_some_and(|names| names.contains(name))
 }
 
+/// SNMPv2-SMI and RFC1155-SMI.
+fn standard_modules(ctx: &ResolverContext) -> impl Iterator<Item = IrModuleId> {
+    let allowed =
+        super::rules::constrained_foundation_modules(ResolutionDomain::Oid, ctx.strictness);
+    let modules = [ctx.snmpv2_smi, ctx.rfc1155_smi].into_iter().flatten();
+    modules.filter(move |_| !allowed.is_empty())
+}
+
 pub(super) fn components<'a>(ctx: &'a ResolverContext, od: &OidDef) -> &'a [OidComponent] {
     let definition = &ctx.modules[od.ir_mod.index()].definitions[od.def_idx];
     definition.oid().map_or(&[], |oid| &oid.components)
@@ -139,19 +147,20 @@ impl Names {
         })
     }
 
-    /// The name of a root, or a definition of SNMPv2-SMI or RFC1155-SMI. Old modules use
-    /// these without an import.
+    /// The name of a root, or a definition or a label of SNMPv2-SMI or RFC1155-SMI. Old
+    /// modules use these without an import. RFC1155-SMI has `org` and `dod` only as labels.
     fn standard(&self, ctx: &ResolverContext, name: &str) -> Option<Target> {
+        let label = |module| self.label(module, name);
+        self.standard_definition(ctx, name)
+            .or_else(|| standard_modules(ctx).find_map(label))
+    }
+
+    fn standard_definition(&self, ctx: &ResolverContext, name: &str) -> Option<Target> {
         if let Some(number) = ROOTS.iter().position(|root| *root == name) {
             return Some(Target::Root(number as u32));
         }
-        let foundation =
-            super::rules::constrained_foundation_modules(ResolutionDomain::Oid, ctx.strictness);
-        if foundation.is_empty() {
-            return None;
-        }
-        let mut modules = [ctx.snmpv2_smi, ctx.rfc1155_smi].into_iter().flatten();
-        let position = modules.find_map(|module| get(&self.definitions, module, name))?;
+        let position =
+            standard_modules(ctx).find_map(|module| get(&self.definitions, module, name))?;
         Some(Target::Definition(position))
     }
 
@@ -182,7 +191,7 @@ impl Names {
     }
 
     /// The root that a first step `name(number)` means. Its name decides when it is a
-    /// definition, an import or a standard name.
+    /// definition, an import or the name of a standard definition.
     pub fn root_by_number(
         &self,
         ctx: &ResolverContext,
@@ -191,7 +200,7 @@ impl Names {
         number: u32,
     ) -> Option<Target> {
         let known = self.definition(ctx, module, name).is_some()
-            || self.standard(ctx, name).is_some()
+            || self.standard_definition(ctx, name).is_some()
             || self.is_reserved(module, name);
         (!known && (number as usize) < ROOTS.len()).then_some(Target::Root(number))
     }
@@ -242,14 +251,29 @@ impl Names {
         of_module: Option<&str>,
         name: &str,
     ) -> bool {
+        let imported = ctx.module_imports.get(&module).and_then(|of| of.get(name));
         let versions = of_module.and_then(|of| ctx.module_index.get(of));
-        let mut versions = versions.into_iter().flatten();
-        self.definition(ctx, module, name).is_none()
-            && !has(&self.without_oid, module, name)
-            && !versions.any(|&version| get(&self.definitions, version, name).is_some())
+        let modules = [&module].into_iter().chain(imported);
+        let mut modules = modules.chain(versions.into_iter().flatten());
+        !modules.any(|&module| self.defines(ctx, module, name))
     }
 
-    /// The nodes that all modules give to each of `wanted`. A name with two nodes has none.
+    /// Whether a module has a definition of a name, with or without an OID. The roots are
+    /// names of SNMPv2-SMI.
+    fn defines(&self, ctx: &ResolverContext, module: IrModuleId, name: &str) -> bool {
+        get(&self.definitions, module, name).is_some()
+            || has(&self.without_oid, module, name)
+            || (ctx.snmpv2_smi == Some(module) && ROOTS.contains(&name))
+    }
+
+    /// Whether a module imports a name or writes it as a label, also when neither leads to a
+    /// node.
+    pub fn is_used(&self, module: IrModuleId, name: &str) -> bool {
+        has(&self.imported, module, name) || get(&self.labels, module, name).is_some()
+    }
+
+    /// The node that all modules give to each of `wanted`. There is none when one module
+    /// writes the name for another node or for a step without a node.
     pub fn only_nodes(
         &self,
         ctx: &ResolverContext,
@@ -258,36 +282,45 @@ impl Names {
         wanted: &HashSet<String>,
     ) -> HashMap<String, Option<NodeId>> {
         let mut nodes: HashMap<String, Option<NodeId>> = HashMap::new();
-        let mut add = |name: &str, node: NodeId| {
+        let mut add = |name: &str, node: Option<NodeId>| {
             if let Some(known) = nodes.get_mut(name) {
-                *known = known.filter(|known| *known == node);
+                *known = known.filter(|known| Some(*known) == node);
             } else if wanted.contains(name) {
-                nodes.insert(name.to_string(), Some(node));
+                nodes.insert(name.to_string(), node);
             }
         };
         for (od, steps) in oid_defs.iter().zip(all) {
-            if let Some(node) = steps.last() {
-                add(od.name(), node);
-            }
-            for (step, (component, node)) in
-                components(ctx, od).iter().zip(&steps.nodes).enumerate()
-            {
-                if let Some(label) = self.written_label(ctx, od.ir_mod, step, component) {
-                    add(label.name, *node);
+            add(od.name(), steps.last());
+            for (step, component) in components(ctx, od).iter().enumerate() {
+                if let Some((_, label)) = self.written_label(ctx, od.ir_mod, step, component) {
+                    add(label.name, steps.node(step));
                 }
             }
         }
         nodes
     }
 
-    /// The label of a step that names its node.
-    pub fn written_label<'a>(
+    /// The label of a step when it names its node.
+    pub fn naming_label<'a>(
         &self,
         ctx: &ResolverContext,
         module: IrModuleId,
         step: usize,
         component: &'a OidComponent,
     ) -> Option<WrittenLabel<'a>> {
+        let (of_module, label) = self.written_label(ctx, module, step, component)?;
+        let names_node = self.names_node(ctx, module, of_module, label.name);
+        names_node.then_some(label)
+    }
+
+    /// The label of a step, with the module that it is written with.
+    fn written_label<'a>(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        step: usize,
+        component: &'a OidComponent,
+    ) -> Option<(Option<&'a str>, WrittenLabel<'a>)> {
         let (of_module, name, range) = match component {
             OidComponent::NamedNumber {
                 name,
@@ -305,11 +338,8 @@ impl Names {
             } if step > 0 => (Some(of.as_str()), name, name_range),
             _ => return None,
         };
-        let names_node = self.names_node(ctx, module, of_module, name);
-        names_node.then_some(WrittenLabel {
-            name,
-            range: *range,
-        })
+        let range = *range;
+        Some((of_module, WrittenLabel { name, range }))
     }
 }
 
@@ -344,27 +374,32 @@ pub(super) fn resolve(ctx: &mut ResolverContext, names: &Names, oid_defs: &[OidD
         names,
         oid_defs,
         all: all.collect(),
-        standard_is_ready: false,
+        standard: None,
     };
-    let standard = [ctx.snmpv2_smi, ctx.rfc1155_smi];
-    let is_standard = |od: &OidDef| standard.contains(&Some(od.ir_mod));
-    for (position, od) in oid_defs.iter().enumerate() {
-        if is_standard(od) {
-            resolver.resolve(ctx, position);
-        }
+    let is_standard = |position: &usize| is_standard(ctx, &oid_defs[*position]);
+    let standard: Vec<usize> = (0..oid_defs.len()).filter(is_standard).collect();
+    for &position in &standard {
+        resolver.resolve(ctx, position);
     }
-    resolver.standard_is_ready = true;
+    let known = |position: &usize| resolver.all[*position].last().is_some();
+    resolver.standard = Some(standard.into_iter().filter(known).collect());
     for position in 0..oid_defs.len() {
         resolver.resolve(ctx, position);
     }
     resolver.all
 }
 
+fn is_standard(ctx: &ResolverContext, od: &OidDef) -> bool {
+    [ctx.snmpv2_smi, ctx.rfc1155_smi].contains(&Some(od.ir_mod))
+}
+
 struct StepResolver<'a> {
     names: &'a Names,
     oid_defs: &'a [OidDef],
     all: Vec<Steps>,
-    standard_is_ready: bool,
+    /// The standard definitions that have an OID without the help of another module. `None`
+    /// while these are resolved, and only these.
+    standard: Option<HashSet<usize>>,
 }
 
 enum Step {
@@ -396,6 +431,14 @@ impl StepResolver<'_> {
                     steps.failure = too_long.then_some(Failure::TooLong);
                 }
                 Step::Unknown => self.all[current].failure = Some(Failure::Unknown),
+                Step::Needs(needed, _)
+                    if self.standard.is_none() && !is_standard(ctx, &self.oid_defs[needed]) =>
+                {
+                    // The other module may need the standard nodes, so all of these wait.
+                    for (waiting, _) in stack.drain(..) {
+                        self.all[waiting].waiting = false;
+                    }
+                }
                 Step::Needs(needed, _) if self.all[needed].waiting => {
                     // Each definition from there on waits for the next one.
                     let start = stack.iter().position(|(waiting, _)| *waiting == needed);
@@ -473,13 +516,16 @@ impl StepResolver<'_> {
     /// `{ iso org dod internet private enterprises }` means the standard nodes, also in a
     /// module that uses one of these names for a node of its own.
     fn standard_child(&self, ctx: &ResolverContext, parent: NodeId, name: &str) -> Option<NodeId> {
-        if !self.standard_is_ready {
-            return None;
-        }
-        let Some(Target::Definition(position)) = self.names.standard(ctx, name) else {
-            return None;
+        let standard = self.standard.as_ref()?;
+        let node = match self.names.standard(ctx, name)? {
+            Target::Definition(position) if standard.contains(&position) => {
+                self.all[position].last()?
+            }
+            Target::Label { definition, step } if standard.contains(&definition) => {
+                self.all[definition].node(step)?
+            }
+            _ => return None,
         };
-        let node = self.all[position].last()?;
         (ctx.mib.tree().get(node).parent() == Some(parent)).then_some(node)
     }
 }

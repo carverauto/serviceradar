@@ -278,7 +278,7 @@ fn name_labels(
 ) {
     let components = oid_steps::components(ctx, od).to_vec();
     for (step, (component, &node)) in components.iter().zip(&steps.nodes).enumerate() {
-        let Some(label) = names.written_label(ctx, od.ir_mod, step, component) else {
+        let Some(label) = names.naming_label(ctx, od.ir_mod, step, component) else {
             continue;
         };
         let name = label.name;
@@ -326,7 +326,17 @@ fn record_failure(ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
             );
             return;
         }
-        Some(Failure::Empty) | None => return,
+        Some(Failure::Empty) => {
+            let range = ctx.modules[od.ir_mod.index()].definitions[od.def_idx].range();
+            ctx.emit_diagnostic(
+                DiagCode::OidOrphan,
+                Some(od.ir_mod),
+                Some(range),
+                format!("unresolved OID: {:?} has no numbers", od.name()),
+            );
+            return;
+        }
+        None => return,
     };
     let component = &components[component];
     let name = match component {
@@ -611,8 +621,8 @@ fn enterprise_of<'a>(ctx: &'a ResolverContext, od: &OidDef) -> Option<&'a str> {
 }
 
 /// Finds the node of each trap's enterprise. A trap is never the enterprise of another trap,
-/// so a trap with the name of its enterprise does not hide it. A name that is no definition
-/// of the module, and not one that it imports, may be the one node that other modules give
+/// so a trap with the name of its enterprise does not hide it. A name that the module neither
+/// defines nor imports nor writes as a label may be the one node that other modules give
 /// that name.
 fn find_enterprises(
     ctx: &mut ResolverContext,
@@ -630,13 +640,16 @@ fn find_enterprises(
     if super::rules::allows_trap_enterprise_fallback(ctx.strictness) {
         let unknown = trap_defs.iter().zip(&targets);
         let unknown = unknown.filter(|(_, target)| target.is_none());
-        wanted.extend(unknown.filter_map(|(od, _)| Some(enterprise_of(ctx, od)?.to_string())));
+        let unknown = unknown.filter_map(|(od, _)| Some((od.ir_mod, enterprise_of(ctx, od)?)));
+        let unknown = unknown.filter(|(module, name)| !names.is_used(*module, name));
+        wanted.extend(unknown.map(|(_, name)| name.to_string()));
     }
     let elsewhere = names.only_nodes(ctx, oid_defs, steps, &wanted);
     let mut enterprises = Vec::with_capacity(trap_defs.len());
     for (od, target) in trap_defs.iter().zip(targets) {
         let name = enterprise_of(ctx, od).unwrap_or_default().to_string();
         enterprises.push(match target {
+            None if names.is_used(od.ir_mod, &name) => None,
             None => elsewhere.get(&name).copied().flatten(),
             Some(Target::Root(number)) => {
                 let root = ctx.mib.tree().root();

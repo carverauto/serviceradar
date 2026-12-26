@@ -1,0 +1,132 @@
+//! The OIDs of SMIv1 traps, which come from their enterprise.
+
+use crate::oid_step_tests::{SMI, check, compile};
+
+/// A trap is never the enterprise of another trap, whatever the modules are called.
+#[test]
+fn a_trap_does_not_hide_the_enterprise_with_its_name() {
+    for module in ["AAA-MIB", "ZZZ-MIB"] {
+        check(
+            &[
+                (module, "", &[("acmeDown", "trap tank 2")]),
+                ("B-MIB", SMI, &[("tankNode", "enterprises tank(99999)")]),
+                (
+                    "C-MIB",
+                    SMI,
+                    &[("tank", "trap top 5"), ("top", "enterprises 99990")],
+                ),
+            ],
+            &[
+                ("acmeDown", "ACME.0.2"),
+                ("tankNode", "ACME"),
+                ("tank", "1.3.6.1.4.1.99990.0.5"),
+                ("top", "1.3.6.1.4.1.99990"),
+            ],
+        );
+    }
+    for import in ["alarm FROM B-MIB", ""] {
+        let compiled = compile(
+            &[
+                (
+                    "A-MIB",
+                    import,
+                    &[("alarm", "trap alarm 1"), ("clear", "trap alarm 2")],
+                ),
+                ("B-MIB", SMI, &[("alarm", "enterprises 99999")]),
+            ],
+            false,
+        );
+        let names = [[99999, 0, 1], [99999, 0, 2]].map(|oid| {
+            let oid = crate::fixtures::enterprise(&oid);
+            compiled.name(&oid)
+        });
+        assert_eq!(names, ["A-MIB::alarm", "A-MIB::clear"], "{import}");
+    }
+}
+
+/// One other module can write a label at two nodes.
+#[test]
+fn a_trap_does_not_guess_between_two_nodes_of_one_module() {
+    check(
+        &[
+            ("ACME-MIB", "", &[("down", "trap acme 7")]),
+            (
+                "OTHER-MIB",
+                SMI,
+                &[
+                    ("a", "enterprises acme(99999) 1"),
+                    ("b", "enterprises acme(99998) 1"),
+                ],
+            ),
+        ],
+        &[("down", ""), ("a", "ACME.1"), ("b", "1.3.6.1.4.1.99998.1")],
+    );
+}
+
+/// Another module can use the name in a way that gives no node, or that no definition can use.
+#[test]
+fn a_trap_does_not_guess_when_a_module_means_another_or_no_node() {
+    let others: [&[(&str, &str)]; 4] = [
+        &[("acme", "missing 1")],
+        &[("x", "missing acme(5) 1")],
+        &[("x", "enterprises acme(99998) 1"), ("acme", "missing 3")],
+        &[
+            ("x", "enterprises acme(99998) 1"),
+            ("acme", "trap enterprises 3"),
+        ],
+    ];
+    for other in others {
+        let modules = [
+            ("ACME-MIB", "", &[("down", "trap acme 7")][..]),
+            ("B-MIB", SMI, other),
+            ("C-MIB", SMI, &[("tank", "enterprises acme(99999) 1")]),
+        ];
+        let compiled = compile(&modules, false);
+        let unresolved = compiled.findings("unresolved_object");
+        assert!(
+            unresolved.iter().any(|finding| finding.2 == "down"),
+            "{other:?}"
+        );
+    }
+}
+
+/// A label that the definitions of the module cannot use is no enterprise either, and an
+/// import says which module has the name.
+#[test]
+fn a_trap_does_not_look_past_an_import_that_fails() {
+    let import = "enterprises FROM SNMPv2-SMI acme FROM MISSING-MIB";
+    check(
+        &[(
+            "ACME-MIB",
+            import,
+            &[
+                ("tank", "enterprises acme(99999) 1"),
+                ("down", "trap acme 7"),
+            ],
+        )],
+        &[("tank", "ACME.1"), ("down", "")],
+    );
+    check(
+        &[
+            ("ACME-MIB", import, &[("down", "trap acme 7")]),
+            ("OTHER-MIB", SMI, &[("acme", "enterprises 99999")]),
+        ],
+        &[("down", ""), ("acme", "ACME")],
+    );
+}
+
+/// Each trap has its own OID, so another definition with its name does not count for it.
+#[test]
+fn a_trap_without_an_oid_is_reported_next_to_a_definition_with_its_name() {
+    for (first, second) in [
+        ("trap enterprises 7", "trap missing 8"),
+        ("enterprises 99999", "trap missing 8"),
+        ("trap enterprises 7", ""),
+    ] {
+        let modules = [("ACME-MIB", SMI, &[("down", first), ("down", second)][..])];
+        let compiled = compile(&modules, false);
+        let findings = compiled.findings("unresolved_object");
+        let places: Vec<_> = findings.iter().map(|finding| finding.1).collect();
+        assert_eq!(places, [4], "{first}, {second}");
+    }
+}

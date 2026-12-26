@@ -1553,6 +1553,14 @@ struct NotificationObjectLookup {
     node_found: bool,
 }
 
+/// The object that all modules mean with a name, when its nodes are one object.
+fn only_object(ctx: &ResolverContext, name: &str) -> Option<ObjectId> {
+    let nodes = ctx.mib.nodes_by_name(name).iter();
+    let mut objects = nodes.filter_map(|node| ctx.mib.tree().get(*node).object());
+    let object = objects.next()?;
+    objects.all(|other| other == object).then_some(object)
+}
+
 fn lookup_notification_object(
     ctx: &mut ResolverContext,
     ir_mod: IrModuleId,
@@ -1561,24 +1569,6 @@ fn lookup_notification_object(
     if let Some(obj_id) = lookup_object_in_module_scope(ctx, ir_mod, name) {
         return NotificationObjectLookup {
             object: Some(obj_id),
-            node_found: true,
-        };
-    }
-
-    if super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness)
-        && let Some(node_id) = ctx.lookup_node_global(name)
-    {
-        trace!(
-            target: "mib_rs::resolver",
-            component = "resolver",
-            phase = "semantics",
-            module = %ctx.modules[ir_mod.index()].name,
-            name = %name,
-            fallback = "global_node_lookup",
-            "resolved notification object node via global fallback",
-        );
-        return NotificationObjectLookup {
-            object: ctx.mib.tree().get(node_id).object(),
             node_found: true,
         };
     }
@@ -1593,9 +1583,13 @@ fn lookup_notification_object(
         };
     }
 
+    let object =
+        super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness)
+            .then(|| only_object(ctx, name))
+            .flatten();
     NotificationObjectLookup {
-        object: None,
-        node_found: false,
+        object,
+        node_found: object.is_some(),
     }
 }
 

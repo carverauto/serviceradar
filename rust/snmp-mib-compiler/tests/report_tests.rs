@@ -344,3 +344,41 @@ fn a_row_that_augments_an_unknown_row_keeps_its_oid() {
     let expected = "unresolved AUGMENTS: \"tankEntry\" references unknown row \"missingEntry\"";
     assert_eq!(reasons, [expected]);
 }
+
+/// The notification imports nothing, so its object is found by name in another module.
+#[test]
+fn an_object_of_a_notification_is_the_only_object_with_its_name() {
+    let notification = module_text(
+        "ACME-MIB",
+        "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
+         ::= { enterprises 99992 0 1 }\n",
+    );
+    let object = module_text("LEVEL-MIB", &scalar("level", "enterprises 99991 1"));
+    for (other, found) in [
+        (
+            "q OBJECT IDENTIFIER ::= { enterprises 99990 level(3) 1 }\n".to_string(),
+            true,
+        ),
+        (
+            "level TRAP-TYPE ENTERPRISE enterprises DESCRIPTION \"x\" ::= 3\n".to_string(),
+            true,
+        ),
+        (scalar("level", "enterprises 99990 1"), false),
+    ] {
+        let files = [
+            ("a.mib", module_text("AAA-MIB", &other)),
+            ("level.mib", object.clone()),
+            ("acme.mib", notification.clone()),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+        let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
+        let objects: Vec<&str> = entry.objects().map(|object| object.name()).collect();
+        let findings = compiled.findings("unresolved_reference");
+        assert_eq!(
+            (objects.len(), findings.len()),
+            if found { (1, 0) } else { (0, 1) },
+            "{other}"
+        );
+    }
+}

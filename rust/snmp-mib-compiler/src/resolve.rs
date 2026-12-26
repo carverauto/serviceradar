@@ -125,6 +125,7 @@ fn report_diagnostics(
             | DiagCode::TypeCycle
             | DiagCode::IndexUnresolved
             | DiagCode::ObjectsUnresolved
+            | DiagCode::NotifObjectNotObject
             | DiagCode::UnknownRangeValue => FindingKind::UnresolvedReference,
             code if is_syntax(code) => FindingKind::ParseError,
             _ => continue,

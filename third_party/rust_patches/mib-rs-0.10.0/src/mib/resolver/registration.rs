@@ -88,6 +88,9 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
                 }
             }
         }
+        if ctx.snmpv2_smi == Some(ir_id) {
+            def_names.extend(super::oid_steps::ROOTS.map(str::to_owned));
+        }
         ctx.module_def_names.insert(ir_id, def_names);
         ctx.module_oid_def_names.insert(ir_id, oid_def_names);
         let last_updated = ctx.extract_last_updated(ir_id);
