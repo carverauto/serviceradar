@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneJSON do
   import Plug.Conn
 
   alias ServiceRadar.JSONDocument
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   def read(conn, limit) do
     with true <- json_content_type?(conn),
@@ -19,10 +20,10 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneJSON do
         {:error, :invalid_request} -> {:error, 400, :invalid_request, conn}
       end
     else
-      false -> {:error, 415, :unsupported_media_type, conn}
-      {:more, _body, conn} -> {:error, 413, :request_too_large, conn}
+      false -> {:error, 415, :unsupported_media_type, RefusedRequestBody.close_connection(conn)}
+      {:more, _body, conn} -> {:error, 413, :request_too_large, RefusedRequestBody.close_connection(conn)}
       {:ok, body, conn} when is_binary(body) -> {:error, 413, :request_too_large, conn}
-      _ -> {:error, 400, :invalid_request, conn}
+      _ -> {:error, 400, :invalid_request, RefusedRequestBody.close_connection(conn)}
     end
   end
 

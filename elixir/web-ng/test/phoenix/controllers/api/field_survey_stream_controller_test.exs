@@ -37,4 +37,17 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
       assert json_response(conn, 401)["error"] == "unauthorized"
     end
   end
+
+  test "a refused room artifact ends the HTTP/1.1 connection", %{conn: conn} do
+    {:ok, token, _claims} = Guardian.create_access_token(admin_user_fixture())
+
+    conn =
+      conn
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("content-type", "application/octet-stream")
+      |> post("/v1/field-survey/#{Ecto.UUID.generate()}/room-artifacts", "")
+
+    assert json_response(conn, 400)["error"] == "empty_artifact"
+    assert get_resp_header(conn, "connection") == ["close"]
+  end
 end

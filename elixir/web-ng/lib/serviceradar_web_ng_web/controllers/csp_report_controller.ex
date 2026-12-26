@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.CspReportController do
 
   alias ServiceRadar.Security.Events
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @max_detail_bytes 4_096
   @max_body_bytes 16_384
@@ -43,8 +44,11 @@ defmodule ServiceRadarWebNGWeb.CspReportController do
          {:ok, decoded} when is_map(decoded) <- Jason.decode(body) do
       {conn, decoded}
     else
-      {:more, _partial, conn} -> {conn, %{"unreadable" => "report larger than #{@max_body_bytes} bytes"}}
-      _other -> {conn, %{"unreadable" => "report is not a JSON object"}}
+      {:more, _partial, conn} ->
+        {RefusedRequestBody.close_connection(conn), %{"unreadable" => "report larger than #{@max_body_bytes} bytes"}}
+
+      _other ->
+        {RefusedRequestBody.close_connection(conn), %{"unreadable" => "report is not a JSON object"}}
     end
   end
 

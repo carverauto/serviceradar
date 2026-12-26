@@ -81,6 +81,32 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     assert Storage.blob_exists?(object_key)
   end
 
+  test "PUT /api/plugin-packages/:id/blob over the upload limit ends the HTTP/1.1 connection", %{conn: _conn} do
+    limit = 16
+    storage = Application.get_env(:serviceradar_web_ng, :plugin_storage)
+    Application.put_env(:serviceradar_web_ng, :plugin_storage, Keyword.put(storage, :max_upload_bytes, limit))
+
+    _plugin = create_plugin()
+    package = create_package()
+    object_key = Storage.object_key_for(package)
+    {token, _expires_at} = Storage.sign_token(:upload, package.id, object_key, 300)
+
+    package
+    |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
+    |> Ash.update!(actor: system_actor())
+
+    conn =
+      "PUT"
+      |> Plug.Test.conn("/api/plugin-packages/#{package.id}/blob", String.duplicate("a", limit + 1))
+      |> Plug.Conn.put_req_header("content-type", "application/wasm")
+      |> Plug.Conn.put_req_header("x-serviceradar-plugin-token", token)
+      |> ServiceRadarWebNGWeb.Endpoint.call([])
+
+    assert json_response(conn, 413)["error"] == "payload_too_large"
+    assert get_resp_header(conn, "connection") == ["close"]
+    refute Storage.blob_exists?(object_key)
+  end
+
   test "PUT /api/plugin-packages/:id/blob rejects a token after the package is approved", %{
     conn: _conn
   } do

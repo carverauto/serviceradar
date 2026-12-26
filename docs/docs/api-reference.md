@@ -162,6 +162,11 @@ document made of very many small values can receive the same answer below its by
 limit, because it needs too much memory to decode. Split a large import into
 several requests. Sign-in and `/oauth` requests have the smaller limit above.
 
+Over HTTP/1.1, that response carries `connection: close` and the server closes
+the connection. Open a new connection for the next request. If you are still
+uploading when the server refuses the body, your client may see a connection
+reset instead of the response. HTTP/2 connections stay open.
+
 ## Run an SRQL query — `POST /api/query`
 
 The `/api/query` endpoint executes a [ServiceRadar Query Language

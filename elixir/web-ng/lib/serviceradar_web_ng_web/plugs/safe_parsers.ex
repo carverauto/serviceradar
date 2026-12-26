@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   alias ServiceRadar.Catalog.PackArchive
   alias ServiceRadarWebNGWeb.NorthboundCallbackBody
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
   # The files of a Solution Pack upload. Dashboard package publish keeps the
@@ -231,15 +232,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   defp deferred_multipart_kind("POST", ["api", "v2", "catalog", "packs", "import"]), do: :ordinary_multipart
   defp deferred_multipart_kind(_method, _path), do: nil
 
-  defp automation_callback?(%{method: "POST", request_path: request_path}) do
-    String.starts_with?(request_path, "/api/v1/automation/callback-grants/") and
-      String.ends_with?(request_path, "/actions/remote_access.ssh_ca.bundle.read")
+  defp automation_callback?(%{method: "POST"} = conn) do
+    match?(
+      ["api", "v1", "automation", "callback-grants", _grant_id, "actions", "remote_access.ssh_ca.bundle.read"],
+      decoded_path(conn)
+    )
   end
 
   defp automation_callback?(_conn), do: false
 
-  defp topology_filter_body?(%{method: "POST", path_info: path_info}) do
-    path_info in [
+  defp topology_filter_body?(%{method: "POST"} = conn) do
+    decoded_path(conn) in [
       ["topology", "tiles", "search"],
       ["topology", "details"],
       ["topology", "snapshot", "latest"],
@@ -250,13 +253,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   defp topology_filter_body?(_conn), do: false
 
   # Anybody can post here, so nobody may fill memory with a password or token.
-  defp sign_in_body?(%{method: "POST", path_info: path_info}) do
-    match?(["oauth" | _], path_info) or path_info in [["auth", "sign-in"], ["auth", "local", "sign-in"]]
+  defp sign_in_body?(%{method: "POST"} = conn) do
+    path = decoded_path(conn)
+    match?(["oauth" | _], path) or path in [["auth", "sign-in"], ["auth", "local", "sign-in"]]
   end
 
   defp sign_in_body?(_conn), do: false
 
   defp send_malformed_request(conn) do
+    conn = RefusedRequestBody.close_connection(conn)
+
     if automation_callback?(conn) do
       conn
       |> Plug.Conn.put_resp_header("cache-control", "no-store")

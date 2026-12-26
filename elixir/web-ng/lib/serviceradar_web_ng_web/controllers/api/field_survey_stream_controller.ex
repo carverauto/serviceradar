@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
   alias ServiceRadarWebNG.FieldSurveySessionMetadata
   alias ServiceRadarWebNG.FieldSurveySessionOwnership
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
   alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
@@ -104,6 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
+            |> RefusedRequestBody.close_connection()
             |> put_status(:payload_too_large)
             |> json(%{ok: false, error: "artifact_too_large"})
 
@@ -113,6 +115,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
+            |> RefusedRequestBody.close_connection()
             |> put_status(:bad_request)
             |> json(%{ok: false, error: "empty_artifact"})
 
@@ -122,6 +125,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
+            |> RefusedRequestBody.close_connection()
             |> put_status(:internal_server_error)
             |> json(%{ok: false, error: "artifact_upload_failed"})
         end

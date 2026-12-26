@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
   alias ServiceRadar.Oban.Router, as: ObanRouter
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   require Ash.Query
   require Logger
@@ -88,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "storage_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
   end
 
   defp persist_destination(conn, document) when is_map(document) do
@@ -128,7 +129,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "storage_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
   end
 
   defp handle_enqueue_export(conn, params) do
@@ -224,7 +225,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "storage_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
   end
 
   defp handle_issue_restore_token(conn, params) do
@@ -330,13 +331,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
         decode_nonempty_json_object(conn, body, limit)
 
       {:more, _body, conn} ->
-        {:error, 413, :request_too_large, conn}
+        {:error, 413, :request_too_large, RefusedRequestBody.close_connection(conn)}
 
       {:ok, _body, conn} ->
         {:error, 413, :request_too_large, conn}
 
       {:error, _} ->
-        {:error, 400, :invalid_request, conn}
+        {:error, 400, :invalid_request, RefusedRequestBody.close_connection(conn)}
     end
   end
 

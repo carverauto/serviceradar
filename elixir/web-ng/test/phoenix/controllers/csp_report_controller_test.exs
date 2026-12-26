@@ -41,4 +41,19 @@ defmodule ServiceRadarWebNGWeb.CspReportControllerTest do
     assert [%{"violated-directive" => "script-src 'self'", "blocked-uri" => "https://cdn.example.net/widget.js"}] =
              reports
   end
+
+  test "a report that cannot be read ends the HTTP/1.1 connection", %{conn: conn} do
+    # The second report is one byte over the 16 KiB that a report may have.
+    for body <- ["not a report", String.duplicate("a", 16_385)] do
+      conn =
+        conn
+        |> put_req_header("content-type", "application/csp-report")
+        |> post("/api/security/csp-report", body)
+
+      assert conn.status == 204
+      assert get_resp_header(conn, "connection") == ["close"]
+    end
+
+    Events.flush()
+  end
 end
