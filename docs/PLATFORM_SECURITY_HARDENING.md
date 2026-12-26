@@ -209,11 +209,17 @@ select a row to inspect **Changes** and **Action inputs**, each rendered
 as pretty-printed JSON with values over 8 KB replaced by a
 `(N bytes, truncated)` placeholder. For StatefulAlertRule, these show
 changed attributes and the submitted mutation values respectively,
-alongside actor attribution. PaperTrail version rows honor each
-resource's per-resource read policy; StatefulAlertRule (AshEvents) rows
-are gated by the shared `settings.audit.view` policy. Actor filtering
-for PaperTrail resources is applied post-merge after the per-source
-reads.
+alongside actor attribution. StatefulAlertRule (AshEvents) rows are
+gated by the shared `settings.audit.view` policy.
+
+PaperTrail reads apply the policies defined on each version resource.
+Without `settings.credentials.manage`, network credential secrets and
+rules still appear in the resource filter, but selecting either returns
+no rows. New credential secret versions record the actor, action and
+changed public fields. They omit both the plaintext and encrypted payload.
+
+Actor filtering for PaperTrail resources is applied post-merge after the
+per-source reads.
 
 **Origin** shows the recorded source for StatefulAlertRule events and `—`
 for PaperTrail versions. Source classification is defined by

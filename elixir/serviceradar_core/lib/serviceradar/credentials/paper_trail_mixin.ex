@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Credentials.PaperTrailMixin do
   @moduledoc false
 
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
   def mixin do
     quote do
       postgres do
@@ -113,6 +115,24 @@ defmodule ServiceRadar.Credentials.PaperTrailMixin do
         attribute :request_id, :string do
           public? true
         end
+      end
+    end
+  end
+
+  # The mixin named by `base` plus the read rule of the credential resources
+  # themselves: `settings.credentials.manage` or a system actor. Reads filter,
+  # so any other actor gets no rows rather than an error. The resource must also
+  # set `version_extensions authorizers: [Ash.Policy.Authorizer]`; AshPaperTrail
+  # builds version resources without an authorizer.
+  def with_credential_read_policy(base) do
+    quote do
+      unquote(apply(__MODULE__, base, []))
+
+      policies do
+        import ServiceRadar.Policies
+
+        system_bypass()
+        read_with_permission({ActorHasPermission, permission: "settings.credentials.manage"})
       end
     end
   end
