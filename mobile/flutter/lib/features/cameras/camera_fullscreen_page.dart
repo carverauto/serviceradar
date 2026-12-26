@@ -60,17 +60,18 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
   bool _showHud = true;
   late bool _showPtz;
 
-  bool get _supportsPtz {
-    if (widget.camera.ptzCapabilities != null) {
-      return widget.camera.supportsPtz;
-    }
-    return widget.ptzController.isSupported;
+  bool get _supportsPtzMovement {
+    final caps = widget.camera.ptzCapabilities;
+    if (caps != null) return caps.panTilt || caps.zoom;
+    if (!widget.ptzController.isSupported) return false;
+    final probed = widget.ptzController.capabilities;
+    return probed.panTilt || probed.zoom || !probed.isSupported;
   }
 
   @override
   void initState() {
     super.initState();
-    _showPtz = _supportsPtz && widget.initialPtzVisible;
+    _showPtz = _supportsPtzMovement && widget.initialPtzVisible;
     unawaited(
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
     );
@@ -116,7 +117,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
           final badge = widget.statusBadgeLabel();
           final liveActive = widget.isLiveActive();
           final hasProfiles = widget.camera.streamProfiles.isNotEmpty;
-          final supportsPtz = _supportsPtz;
+          final supportsPtz = _supportsPtzMovement;
 
           return Stack(
             fit: StackFit.expand,

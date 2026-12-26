@@ -251,6 +251,19 @@ test("kpi_grid and multi-series line panels render from rows", () => {
     {name: "B", points: [null, 8, 9]},
   ])
 
+  const descending = panelContent({
+    visual_type: "line",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}]},
+  }, [
+    {bucket: "2026-06-12T12:00:00Z", a: 30, b: 9},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+    {bucket: "2026-06-12T10:00:00Z", a: 10},
+  ])
+  assert.deepEqual(descending.series, [
+    {name: "A", points: [10, 20, 30]},
+    {name: "B", points: [null, 8, 9]},
+  ])
+
   const untimed = panelContent({
     visual_type: "area",
     data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}]},

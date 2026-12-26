@@ -262,7 +262,9 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   /// parallel and best-effort. Results are cached in memory keyed by
   /// `(dimension, range)`. A cached entry younger than [cacheTtl] is returned
   /// as-is; an older one is returned immediately while a background fetch
-  /// revalidates it and delivers the fresh breakdown to [onRevalidated].
+  /// revalidates it and delivers the fresh breakdown to [onRevalidated]. If
+  /// that revalidation reports StarRocks is required, the entry is evicted and
+  /// [onStarRocksRequired] is called; other revalidation failures keep it.
   /// [forceRefresh] skips the cache and waits for a fresh fetch.
   Future<ExtendedTrafficBreakdown> loadDimensionBreakdown({
     required TrafficBreakdownDimension dimension,
@@ -270,6 +272,7 @@ class SrqlTrafficDataSource implements TrafficDataSource {
     required DateTime now,
     bool forceRefresh = false,
     void Function(ExtendedTrafficBreakdown fresh)? onRevalidated,
+    void Function()? onStarRocksRequired,
   }) async {
     if (!forceRefresh) {
       final cached = _cache[(dimension, range)];
@@ -281,7 +284,14 @@ class SrqlTrafficDataSource implements TrafficDataSource {
               dimension: dimension,
               range: range,
               now: now,
-            ).then((fresh) => onRevalidated?.call(fresh), onError: (_) {}),
+            ).then(
+              (fresh) => onRevalidated?.call(fresh),
+              onError: (Object error) {
+                if (error is! TrafficStarRocksRequiredException) return;
+                _cache.remove((dimension, range));
+                onStarRocksRequired?.call();
+              },
+            ),
           );
         }
         return cached.breakdown;

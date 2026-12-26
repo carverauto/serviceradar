@@ -599,6 +599,13 @@ class _TrafficScreenState extends State<TrafficScreen> {
             if (!mounted || generation != _loadGeneration) return;
             setState(() => _breakdown = fresh);
           },
+          onStarRocksRequired: () {
+            if (!mounted || generation != _loadGeneration) return;
+            setState(() {
+              _breakdown = null;
+              _starRocksMissing = true;
+            });
+          },
         );
       } else {
         result = await source.loadBreakdown(

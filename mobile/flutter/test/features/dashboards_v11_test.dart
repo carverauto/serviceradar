@@ -155,6 +155,60 @@ void main() {
   });
 
   group('SeriesPanelChart v1.1', () {
+    testWidgets('keeps a missing sample as a gap at its shared timestamp', (
+      tester,
+    ) async {
+      final data = PanelData.fromJson({
+        'kind': 'series',
+        'style': 'line',
+        'unit': 'ms',
+        'series': [
+          {
+            'name': 'A',
+            'points': [
+              ['2026-06-12T10:00:00Z', 10],
+              ['2026-06-12T11:00:00Z', 20],
+            ],
+          },
+          {
+            'name': 'B',
+            'points': [
+              ['2026-06-12T10:00:00Z', null],
+              ['2026-06-12T11:00:00Z', 8],
+            ],
+          },
+        ],
+      });
+      final series = (data as SeriesPanelData).series;
+      expect(series[1].points.map((p) => p.value).toList(), [null, 8]);
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: PanelRenderer(
+                envelope: PanelEnvelope(
+                  panelId: 'p-gap',
+                  type: 'line',
+                  data: data,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final bars = tester
+          .widget<LineChart>(find.byType(LineChart))
+          .data
+          .lineBarsData;
+      expect(bars[1].spots[0], FlSpot.nullSpot);
+      expect(bars[1].spots[1].x, 1);
+      expect(bars[1].spots[1].y, 8);
+    });
+
     testWidgets(
       'configures smooth curves, thresholds, x-axis time labels, and touch tooltip',
       (tester) async {

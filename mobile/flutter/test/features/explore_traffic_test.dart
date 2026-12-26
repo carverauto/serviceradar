@@ -9,6 +9,7 @@ import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/features/explore/explore.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_states.dart';
 
 final DateTime _fixedNow = DateTime.utc(2026, 6, 15, 14, 37, 42);
 
@@ -340,6 +341,90 @@ void main() {
     });
   });
 
+  group('SWR revalidation failures', () {
+    test('a StarRocks-required revalidation evicts the stale entry', () async {
+      var starRocksGone = false;
+      var calls = 0;
+      final source = _makeSource((query) async {
+        calls++;
+        if (starRocksGone) {
+          return _jsonResponse(409, {'error': 'starrocks_required'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      final first = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+
+      starRocksGone = true;
+      final unavailable = Completer<void>();
+      var revalidatedCalls = 0;
+      final stale = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 61)),
+        onRevalidated: (_) => revalidatedCalls++,
+        onStarRocksRequired: unavailable.complete,
+      );
+      expect(identical(stale, first), isTrue);
+      await unavailable.future;
+      expect(revalidatedCalls, 0);
+
+      final callsBefore = calls;
+      await expectLater(
+        source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow.add(const Duration(seconds: 62)),
+        ),
+        throwsA(isA<TrafficStarRocksRequiredException>()),
+      );
+      expect(calls, greaterThan(callsBefore));
+    });
+
+    test('a transient revalidation failure keeps the stale entry', () async {
+      var failing = false;
+      var calls = 0;
+      final source = _makeSource((query) async {
+        calls++;
+        if (failing) {
+          return _jsonResponse(503, {'error': 'service_unavailable'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      final first = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+
+      final callsAfterFirst = calls;
+      failing = true;
+      var unavailableCalls = 0;
+      final stale = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 61)),
+        onStarRocksRequired: () => unavailableCalls++,
+      );
+      expect(identical(stale, first), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(calls, greaterThan(callsAfterFirst));
+      expect(unavailableCalls, 0);
+
+      final again = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 62)),
+      );
+      expect(identical(again, first), isTrue);
+    });
+  });
+
   group('TrafficStackedAreaChart Y-axis labels', () {
     testWidgets(
       'renders top, mid, and 0 labels derived from series and indents time labels',
@@ -643,4 +728,39 @@ void main() {
     expect(queries.any((q) => q.contains('14:47:00')), isTrue);
     expect(queries.any((q) => q.contains('14:37:00')), isFalse);
   });
+
+  testWidgets(
+    'Traffic switches to the StarRocks-required view when revalidation reports it',
+    (tester) async {
+      var starRocksGone = false;
+      var clockNow = _fixedNow;
+      final source = _makeSource((query) async {
+        if (starRocksGone) {
+          return _jsonResponse(409, {'error': 'starrocks_required'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      await tester.pumpWidget(
+        _wrap(TrafficScreen(dataSource: source, clock: () => clockNow)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ShiftNoStarRocksView), findsNothing);
+
+      starRocksGone = true;
+      clockNow = _fixedNow.add(const Duration(seconds: 61));
+      await tester.pumpWidget(
+        _wrap(
+          TrafficScreen(
+            key: const ValueKey<String>('second'),
+            dataSource: source,
+            clock: () => clockNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ShiftNoStarRocksView), findsOneWidget);
+    },
+  );
 }

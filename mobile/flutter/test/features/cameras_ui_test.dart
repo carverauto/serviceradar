@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/cameras/cameras.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_controls.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_fullscreen_page.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 
 // 1x1 transparent PNG (synthetic fixture for real Image.memory decoding).
@@ -2449,6 +2451,222 @@ void main() {
 
         expect(find.text('42 offline'), findsOneWidget);
         expect(find.text('7,958 of 8,000 online'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Camera query replacement and PTZ capability gating', () {
+    Finder searchField() => find.descendant(
+      of: find.byKey(const ValueKey<String>('cameras_search_field')),
+      matching: find.byType(EditableText),
+    );
+
+    Future<void> search(WidgetTester tester, String text) async {
+      await tester.enterText(searchField(), text);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    testWidgets(
+      'replacing a search during Load more re-enables pagination and a failed replacement shows its error',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final heldLoadMore = Completer<MobileHttpResponse>();
+        addTearDown(() {
+          if (!heldLoadMore.isCompleted) {
+            heldLoadMore.complete(_json(200, {'results': <Object?>[]}));
+          }
+        });
+        final pageRequests = <Map<String, Object?>>[];
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path != '/api/query') {
+            return _json(404, {'error': 'not_found'});
+          }
+          final body =
+              jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+          final q = body['query'] as String;
+          final cursor = body['cursor'];
+          if (q.contains('%alpha%')) {
+            pageRequests.add(body);
+            if (cursor != null) return heldLoadMore.future;
+            return _json(200, {
+              'results': [_camJson(_cam1Id, 'Alpha one')],
+              'pagination': {'next_cursor': 'alpha-2'},
+            });
+          }
+          if (q.contains('%beta%')) {
+            pageRequests.add(body);
+            if (cursor != null) {
+              return _json(200, {
+                'results': [_camJson(_cam3Id, 'Beta two')],
+                'pagination': <String, Object?>{},
+              });
+            }
+            return _json(200, {
+              'results': [_camJson(_cam2Id, 'Beta one')],
+              'pagination': {'next_cursor': 'beta-2'},
+            });
+          }
+          if (q.contains('%gamma%')) {
+            return _json(400, {'error': 'invalid_query'});
+          }
+          return _json(200, {
+            'results': [
+              _camJson(_cam1Id, 'Alpha one'),
+              _camJson(_cam2Id, 'Beta one'),
+            ],
+            'pagination': <String, Object?>{},
+          });
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await search(tester, 'alpha');
+        expect(find.text('Alpha one'), findsOneWidget);
+        final loadMore = find.widgetWithText(OutlinedButton, 'Load more');
+        await tester.ensureVisible(loadMore);
+        await tester.tap(loadMore);
+        await tester.pump();
+        expect(pageRequests.last['cursor'], 'alpha-2');
+
+        await search(tester, 'beta');
+        await tester.pumpAndSettle();
+        expect(find.text('Beta one'), findsOneWidget);
+        final betaLoadMore = find.widgetWithText(OutlinedButton, 'Load more');
+        await tester.ensureVisible(betaLoadMore);
+        expect(
+          tester.widget<OutlinedButton>(betaLoadMore).onPressed,
+          isNotNull,
+        );
+        await tester.tap(betaLoadMore);
+        await tester.pumpAndSettle();
+        expect(pageRequests.last['query'], contains('%beta%'));
+        expect(pageRequests.last['cursor'], 'beta-2');
+        expect(find.text('Beta two'), findsOneWidget);
+
+        await search(tester, 'gamma');
+        await tester.pumpAndSettle();
+        expect(find.text('Could not load cameras'), findsOneWidget);
+        expect(find.text('Beta one'), findsNothing);
+        expect(find.text('Beta two'), findsNothing);
+      },
+    );
+
+    CameraPtzController ptzController(CameraPtzCapabilities caps) =>
+        CameraPtzController(
+          api: _makeApi(
+            _FakeHttpClient((_) => _json(404, {'error': 'not_found'})),
+          ),
+          cameraSourceId: _cam1Id,
+          initialCapabilities: caps,
+        );
+
+    testWidgets('a zoom-only camera shows zoom controls but no D-pad', (
+      tester,
+    ) async {
+      final controller = ptzController(const CameraPtzCapabilities(zoom: true));
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _host(Scaffold(body: CameraPtzPanel(controller: controller))),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('camera_ptz_zoom_in')), findsOneWidget);
+      expect(find.byKey(const ValueKey('camera_ptz_zoom_out')), findsOneWidget);
+      expect(find.byKey(const ValueKey('camera_ptz_up')), findsNothing);
+      expect(find.byKey(const ValueKey('camera_ptz_left')), findsNothing);
+    });
+
+    testWidgets('a pan/tilt-only camera shows the D-pad but no zoom', (
+      tester,
+    ) async {
+      final controller = ptzController(
+        const CameraPtzCapabilities(panTilt: true),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _host(Scaffold(body: CameraPtzPanel(controller: controller))),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('camera_ptz_up')), findsOneWidget);
+      expect(find.byKey(const ValueKey('camera_ptz_zoom_in')), findsNothing);
+    });
+
+    Widget fullscreen(Map<String, Object?> caps, CameraPtzController c) {
+      final camera = CameraSource.fromJson({
+        ..._camJson(_cam1Id, 'North entrance'),
+        'ptz_capabilities': caps,
+      });
+      return _host(
+        CameraFullscreenPage(
+          key: ValueKey<Object>(c),
+          camera: camera,
+          listenable: ChangeNotifier(),
+          ptzController: c,
+          buildVideoStage: (_) => const ColoredBox(color: Colors.black),
+          isRecordingMode: () => false,
+          statusBadgeLabel: () => 'Live',
+          isLiveActive: () => true,
+          qualityLabel: () => 'Auto',
+          selectedProfileId: () => null,
+          onSelectProfile: (_) {},
+          isPlayingRecording: () => false,
+          onPreviousBlock: () {},
+          onBack10: () {},
+          onTogglePlay: () {},
+          onForward10: () {},
+          onNextBlock: () {},
+          onBackToLive: () {},
+          initialPtzVisible: true,
+        ),
+      );
+    }
+
+    testWidgets(
+      'fullscreen offers no movement overlay for a preset-only camera',
+      (tester) async {
+        final presetOnly = ptzController(
+          const CameraPtzCapabilities(presets: true),
+        );
+        addTearDown(presetOnly.dispose);
+        await tester.pumpWidget(fullscreen({'presets': true}, presetOnly));
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_fullscreen_ptz_toggle')),
+          findsNothing,
+        );
+        expect(find.byType(CameraPtzOverlayPad), findsNothing);
+
+        final zoomCapable = ptzController(
+          const CameraPtzCapabilities(zoom: true, presets: true),
+        );
+        addTearDown(zoomCapable.dispose);
+        await tester.pumpWidget(
+          fullscreen({'zoom': true, 'presets': true}, zoomCapable),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_fullscreen_ptz_toggle')),
+          findsOneWidget,
+        );
+        expect(find.byType(CameraPtzOverlayPad), findsOneWidget);
       },
     );
   });

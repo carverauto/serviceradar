@@ -420,8 +420,10 @@ class _CamerasScreenState extends State<CamerasScreen> {
     final gen = ++_loadGeneration;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
-      if (isRefresh) _nextCursor = null;
+      _nextCursor = null;
+      if (!isRefresh) _cameras = const <CameraSource>[];
     });
     if (isRefresh) {
       widget.snapshotQueue.clear();
@@ -510,6 +512,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
       _cameras = _sortCameras(_fleet!.sampleCameras);
       _nextCursor = null;
       _loading = false;
+      _loadingMore = false;
       _error = null;
     });
   }
@@ -1417,8 +1420,10 @@ class _CameraGroupGridScreenState extends State<_CameraGroupGridScreen> {
     final gen = ++_gen;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
-      if (isRefresh) _nextCursor = null;
+      _nextCursor = null;
+      if (!isRefresh) _cameras = const <CameraSource>[];
     });
     try {
       final page = await widget.api.listCamerasByGroup(

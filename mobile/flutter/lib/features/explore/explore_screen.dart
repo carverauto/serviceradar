@@ -189,6 +189,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
                 if (!isCurrent()) return;
                 setState(() => _trafficPreview = fresh);
               },
+              onStarRocksRequired: () {
+                if (!isCurrent()) return;
+                setState(() {
+                  _trafficPreview = null;
+                  _trafficUnavailable = true;
+                });
+              },
             )
           : await source.loadBreakdown(
               split: TrafficSplit.talkers,

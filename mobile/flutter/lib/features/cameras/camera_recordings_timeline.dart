@@ -51,7 +51,7 @@ class CameraRecordingsTimeline extends StatelessWidget {
   String _dayLabel(DateTime day) {
     final today = _todayLocal;
     final local = DateTime(day.year, day.month, day.day);
-    final diff = today.difference(local).inDays;
+    final diff = calendarDaysBetween(today, local);
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
     return DateFormat('EEE, MMM d').format(local);
@@ -860,4 +860,10 @@ String formatRecordingDuration(Duration duration) {
   final hours = duration.inHours;
   final minutes = totalMinutes % 60;
   return minutes == 0 ? '$hours h' : '$hours h $minutes min';
+}
+
+int calendarDaysBetween(DateTime later, DateTime earlier) {
+  final a = DateTime.utc(later.year, later.month, later.day);
+  final b = DateTime.utc(earlier.year, earlier.month, earlier.day);
+  return a.difference(b).inDays;
 }

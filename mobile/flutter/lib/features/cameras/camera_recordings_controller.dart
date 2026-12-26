@@ -102,6 +102,7 @@ class CameraRecordingsController extends ChangeNotifier {
 
   CameraPlaybackWindow? _prefetchedWindow;
   CameraPlaybackWindow? get prefetchedWindow => _prefetchedWindow;
+  CameraPlaybackWindow? _prefetchedAfter;
   int? _prefetchingFromUs;
   bool _renewing = false;
   int _generation = 0;
@@ -204,6 +205,15 @@ class CameraRecordingsController extends ChangeNotifier {
     final gen = ++_playbackGeneration;
     _prefetchedWindow = null;
     _prefetchingFromUs = null;
+    if (_state.activeWindow != null) {
+      _setState(
+        _state.copyWith(
+          clearActiveWindow: true,
+          currentPosition: Duration.zero,
+          isPlaying: false,
+        ),
+      );
+    }
 
     final gap = _findGapAt(targetUs);
     final insidePlayable = _findPlayableBlockIndexAt(blocks, targetUs);
@@ -302,8 +312,11 @@ class CameraRecordingsController extends ChangeNotifier {
         toUs: bounds.toUs,
         streamProfileId: _activeStreamProfileId,
       );
-      if (!_isPlaybackCurrent(gen)) return;
+      if (!_isPlaybackCurrent(gen) || !identical(_state.activeWindow, active)) {
+        return;
+      }
       _prefetchedWindow = window;
+      _prefetchedAfter = active;
     } on Object {
       // Prefetch failures are silent so current playback keeps running.
     } finally {
@@ -316,8 +329,10 @@ class CameraRecordingsController extends ChangeNotifier {
   /// Promotes a prefetched window to active playback.
   bool activatePrefetchedWindow() {
     final next = _prefetchedWindow;
-    if (next == null || _disposed || _state.activeWindow == null) return false;
+    final active = _state.activeWindow;
+    if (next == null || _disposed || active == null) return false;
     _prefetchedWindow = null;
+    if (!identical(_prefetchedAfter, active)) return false;
     final blocks = playableBlocks;
     _setState(
       _state.copyWith(
@@ -349,6 +364,7 @@ class CameraRecordingsController extends ChangeNotifier {
         streamProfileId: _activeStreamProfileId,
       );
       if (!_isPlaybackCurrent(gen)) return null;
+      _prefetchedWindow = null;
       _setState(
         _state.copyWith(
           activeWindow: window,

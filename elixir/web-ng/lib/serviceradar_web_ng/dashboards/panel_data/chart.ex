@@ -120,7 +120,13 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Chart do
   end
 
   defp time_points(rows, value_field, time_field) do
-    for row <- rows, Values.instant(Map.get(row, time_field)), {:ok, value} <- [Values.sample(row, value_field)] do
+    for row <- rows, Values.instant(Map.get(row, time_field)) do
+      value =
+        case Values.sample(row, value_field) do
+          {:ok, value} -> value
+          :error -> nil
+        end
+
       %{
         name: Map.get(row, time_field),
         value: value,

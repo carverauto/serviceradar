@@ -514,9 +514,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       isUtc: true,
     ).toLocal();
     final todayBase = (widget.now ?? DateTime.now()).toLocal();
-    final today = DateTime(todayBase.year, todayBase.month, todayBase.day);
     final day = DateTime(current.year, current.month, current.day);
-    final diff = today.difference(day).inDays;
+    final diff = calendarDaysBetween(todayBase, day);
     final dayWord = diff == 0
         ? 'today'
         : diff == 1

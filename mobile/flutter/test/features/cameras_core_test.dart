@@ -13,6 +13,7 @@ import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart
 import 'package:serviceradar_mobile/features/cameras/camera_models.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_ptz_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_recordings_controller.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_recordings_timeline.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_snapshot_queue.dart';
 
 const _baseUriString = 'https://monitor.example.invalid';
@@ -1232,6 +1233,131 @@ void main() {
   });
 
   group('CameraRecordingsController', () {
+    test('a prefetch from the previous clip never survives a clip switch', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final b1Start = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final b1End = dayStartUs + const Duration(hours: 2).inMicroseconds;
+      final b2Start = dayStartUs + const Duration(hours: 3).inMicroseconds;
+      final b2End = dayStartUs + const Duration(hours: 4).inMicroseconds;
+      final held = <Completer<void>>[];
+      final playbackFroms = <int>[];
+
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b1Start,
+                  'timeline_end_us': b1End,
+                  'playable?': true,
+                },
+                {
+                  'id': _blockId2,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b2Start,
+                  'timeline_end_us': b2End,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          final fromUs = body['from_us'] as int;
+          playbackFroms.add(fromUs);
+          if (playbackFroms.length > 1) {
+            final gate = Completer<void>();
+            held.add(gate);
+            await gate.future;
+          }
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': body['to_us'] as int,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      await controller.loadDay(day);
+      final first = await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(b1Start, isUtc: true),
+      );
+      expect(first, isNotNull);
+
+      final prefetch = controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 30),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final switching = controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(b2Start, isUtc: true),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.state.activeWindow, isNull);
+      expect(controller.state.playlistUri, isNull);
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 45),
+      );
+      expect(playbackFroms, [b1Start, first!.toUs, b2Start]);
+
+      held[0].complete();
+      await prefetch;
+      held[1].complete();
+      final second = await switching;
+
+      expect(second?.fromUs, b2Start);
+      expect(controller.prefetchedWindow, isNull);
+      expect(controller.activatePrefetchedWindow(), isFalse);
+      expect(controller.state.activeWindow?.fromUs, b2Start);
+      controller.dispose();
+    });
+
+    test('labels calendar days across a spring-forward transition', () {
+      expect(
+        calendarDaysBetween(DateTime(2026, 3, 9), DateTime(2026, 3, 8)),
+        1,
+      );
+      expect(
+        calendarDaysBetween(DateTime(2026, 3, 9, 23, 59), DateTime(2026, 3, 9)),
+        0,
+      );
+      expect(
+        calendarDaysBetween(
+          DateTime(2026, 11, 2, 0, 30),
+          DateTime(2026, 11, 1),
+        ),
+        1,
+      );
+      expect(
+        calendarDaysBetween(DateTime(2027, 1, 1), DateTime(2026, 12, 25)),
+        7,
+      );
+    });
+
     test('caps playback window to 10m, prefetches, renews, and skips gaps', () async {
       final day = DateTime(2026, 12, 25);
       final dayStartUs = day.toUtc().microsecondsSinceEpoch;

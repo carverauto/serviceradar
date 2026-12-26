@@ -232,6 +232,39 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSONTest do
            ]
   end
 
+  test "a multi-series line keeps every series on the same timestamps, with null where a sample is missing" do
+    rows = [
+      %{"bucket" => "2026-06-12T11:00:00Z", "lcp" => 2100, "ttfb" => 320},
+      %{"bucket" => "2026-06-12T10:00:00Z", "lcp" => 1800},
+      %{"bucket" => "2026-06-12T12:00:00Z", "lcp" => 2300, "ttfb" => "n/a"}
+    ]
+
+    binding = %{
+      "time_field" => "bucket",
+      "series_fields" => [
+        %{"field" => "lcp", "label" => "LCP"},
+        %{"field" => "ttfb", "label" => "TTFB"}
+      ]
+    }
+
+    data = show(:line, rows, %{}, [], binding).data
+
+    assert Enum.map(data.series, &{&1.name, &1.points}) == [
+             {"LCP",
+              [
+                ["2026-06-12T10:00:00Z", 1800],
+                ["2026-06-12T11:00:00Z", 2100],
+                ["2026-06-12T12:00:00Z", 2300]
+              ]},
+             {"TTFB",
+              [
+                ["2026-06-12T10:00:00Z", nil],
+                ["2026-06-12T11:00:00Z", 320],
+                ["2026-06-12T12:00:00Z", nil]
+              ]}
+           ]
+  end
+
   test "stat and bar panels evaluate display_config thresholds" do
     band = %{"direction" => "lower_is_better", "warning" => 2500, "critical" => 4000}
 

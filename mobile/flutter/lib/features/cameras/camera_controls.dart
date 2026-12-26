@@ -271,6 +271,9 @@ class CameraPtzPanel extends StatelessWidget {
               );
             }
 
+            final showPanTilt =
+                controller.capabilities.panTilt ||
+                !controller.capabilities.isSupported;
             final showZoom =
                 controller.capabilities.zoom ||
                 !controller.capabilities.isSupported;
@@ -337,9 +340,10 @@ class CameraPtzPanel extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      _PtzDPad(controller: controller, compact: false),
+                      if (showPanTilt)
+                        _PtzDPad(controller: controller, compact: false),
                       if (showZoom) ...<Widget>[
-                        const SizedBox(width: 24),
+                        if (showPanTilt) const SizedBox(width: 24),
                         Column(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
@@ -443,9 +447,13 @@ class CameraPtzOverlayPad extends StatelessWidget {
           );
         }
 
+        final showPanTilt =
+            controller.capabilities.panTilt ||
+            !controller.capabilities.isSupported;
         final showZoom =
             controller.capabilities.zoom ||
             !controller.capabilities.isSupported;
+        if (!showPanTilt && !showZoom) return const SizedBox.shrink();
 
         return ClipRRect(
           borderRadius: BorderRadius.circular(20),
@@ -461,13 +469,14 @@ class CameraPtzOverlayPad extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  _PtzDPad(
-                    controller: controller,
-                    compact: true,
-                    onDarkOverlay: true,
-                  ),
+                  if (showPanTilt)
+                    _PtzDPad(
+                      controller: controller,
+                      compact: true,
+                      onDarkOverlay: true,
+                    ),
                   if (showZoom) ...<Widget>[
-                    const SizedBox(width: 8),
+                    if (showPanTilt) const SizedBox(width: 8),
                     Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[

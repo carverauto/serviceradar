@@ -59,7 +59,11 @@ export function panelContent(panel, rows) {
     case "area": {
       const seriesFields = Array.isArray(binding.series_fields) ? binding.series_fields : []
       if (seriesFields.length > 0) {
-        const timed = rows.filter((row) => !Number.isNaN(Date.parse(fieldValue(row, binding.time_field))))
+        const timed = rows
+          .map((row) => ({row, at: Date.parse(fieldValue(row, binding.time_field))}))
+          .filter((entry) => !Number.isNaN(entry.at))
+          .sort((a, b) => a.at - b.at)
+          .map((entry) => entry.row)
         const series = seriesFields
           .map((entry) => ({
             name: entry.label || readableName(entry.field),
