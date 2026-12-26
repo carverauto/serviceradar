@@ -859,6 +859,8 @@ faker:
     bgp:
       enabled: false
       manageDaemon: false
+      # Enabling this simulation also needs gobgp.api.host "0.0.0.0" and
+      # gobgp.service.api.enabled true: by default the API is local to the GoBGP pod.
       gobgpApiAddress: "serviceradar-gobgp.demo.svc.cluster.local:50051"
       gobgpBinary: "/opt/gobgp/gobgpd"
       gobgpCliBinary: "/opt/gobgp/gobgp"
