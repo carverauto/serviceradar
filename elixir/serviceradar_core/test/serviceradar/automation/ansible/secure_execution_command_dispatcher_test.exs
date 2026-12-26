@@ -50,6 +50,65 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     assert context["execution_id"] == @execution_id
   end
 
+  test "authorization cannot outlive the command deadline or launch evidence" do
+    start = ~U[2026-07-13 13:00:00.000000Z]
+    {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
+    resources = Map.update!(resources, :operation, &Map.put(&1, :request_source, "weekly:test"))
+
+    for {seconds, deadline, reason} <- [
+          {30, 30, :secure_execution_command_deadline_elapsed},
+          {60, 90, :awx_preflight_evidence_expired}
+        ] do
+      Process.put(:dispatch_clock, start)
+      finish = DateTime.shift(start, second: seconds)
+
+      assert {:error, ^reason} =
+               Dispatcher.dispatch(%{attempt | deadline_at: DateTime.shift(start, second: deadline)},
+                 now: fn -> Process.get(:dispatch_clock) end,
+                 resource_loader: fn _ -> {:ok, resources} end,
+                 preflight_evidence_reader: preflight_evidence_reader(resources),
+                 current_authorizer: fn _, _, _ ->
+                   Process.put(:dispatch_clock, finish)
+                   :ok
+                 end,
+                 authority_denial_handler: fn _, _, denied, time ->
+                   send(self(), {:denied, denied, time})
+                   :ok
+                 end,
+                 claim: fn _, _, _, _ -> send(self(), :claimed) end
+               )
+
+      assert_received {:denied, ^reason, ^finish}
+      refute_received :claimed
+    end
+  end
+
+  test "the lease starts after authorization and ends no later than the evidence" do
+    start = ~U[2026-07-13 13:00:00.000000Z]
+    {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
+    ready = DateTime.shift(start, second: 55)
+    Process.put(:dispatch_clock, start)
+
+    assert {:ok, :dispatched} =
+             Dispatcher.dispatch(%{attempt | deadline_at: DateTime.shift(start, second: 90)},
+               now: fn -> Process.get(:dispatch_clock) end,
+               resource_loader: fn _ -> {:ok, resources} end,
+               preflight_evidence_reader: preflight_evidence_reader(resources),
+               current_authorizer: fn _, _, _ ->
+                 Process.put(:dispatch_clock, ready)
+                 :ok
+               end,
+               claim: fn row, token, expires, claimed_at ->
+                 send(self(), {:lease, claimed_at, expires})
+                 claim(row, token, expires, claimed_at)
+               end,
+               awx_dispatcher: fn row, _, _, _, _ -> {:ok, %{id: row.command_id}} end,
+               mark_dispatched: fn row, _, _ -> {:ok, %{row | state: :dispatched}} end
+             )
+
+    assert_received {:lease, ^ready, ~U[2026-07-13 13:01:00.000000Z]}
+  end
+
   test "launch rejects legacy metadata without immutable preflight evidence before claim" do
     {attempt, resources} = launch_attempt(:dispatching, :dispatching)
 

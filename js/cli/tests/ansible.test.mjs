@@ -133,3 +133,34 @@ test("the AWX 128-host limit rejects overflow instead of preparing a partial sel
   assert.deepEqual(calls.map(c => c[1]), [base+"/prepare","/api/admin/ansible-groups/"+id,
     "/api/query","/api/query","/api/query","/api/query"])
 })
+
+test("SRQL page notices are reviewed and changes invalidate confirmation for unchanged devices", async t => {
+  const notices = ["Old vulnerability data", "Expired vulnerability data"]
+  const {calls,output} = fixture(t, (path,body) => {
+    if (path === "/api/query") {
+      const index = body.cursor ? 1 : 0
+      return {results:[{uid:"sr:"+index}],notice:notices[index],pagination:{next_cursor:index ? null : "more"}}
+    }
+    if (path.endsWith("/ansible-agent-targets")) return {device_uids:["sr:0","sr:1"]}
+    if (path === base+"/prepare") return {...body,target_review:"a".repeat(64),run_mode_supported:true,variables:[]}
+    return {operation:{id}}
+  })
+  for (const [preview,command,flag,query] of [
+    ["prepare","launch","--srql","in:devices cve:CVE-2026-0001"],
+    ["upgrade","upgrade","-srql","in:agents"]
+  ]) {
+    const args = [id,...instance,flag,query]
+    await dispatchAnsible([preview,...args])
+    const review = output.at(-1)
+    assert.deepEqual(review.notices,[{page:1,notice:"Old vulnerability data"},{page:2,notice:"Expired vulnerability data"}])
+    const confirmed = [command,...args,"--confirm",review.confirmation]
+    for (const index of [0,1]) {
+      const original = notices[index]
+      notices[index] = "Data source unreachable"
+      await assert.rejects(dispatchAnsible(confirmed), /stale/)
+      notices[index] = original
+    }
+    await dispatchAnsible(confirmed)
+  }
+  assert.equal(calls.filter(c => c[1] === base).length,2)
+})

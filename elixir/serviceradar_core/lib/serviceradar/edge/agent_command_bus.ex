@@ -214,7 +214,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
          :ok <- reject_sensitive_transmit_payload(transmit_payload),
          :ok <- reject_endpoint_inventory_blob_payload(command_type, transmit_payload),
          :ok <- ensure_dispatch_capacity(agent_id, command_type, dispatch.source, ash_opts),
-         {:ok, command} <- create_command(command_attrs, ash_opts) do
+         {:ok, command} <- create_command(command_attrs, ash_opts, opts) do
       _ = AgentCommandCleanupWorker.ensure_scheduled()
 
       payload_json =
@@ -3202,15 +3202,39 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     if value in ["fast", "balanced", "deep"], do: value, else: "fast"
   end
 
-  defp create_command(attrs, ash_opts) do
-    if control_repo_available?() do
+  defp create_command(attrs, ash_opts, opts) do
+    repo = control_repo()
+
+    if attrs.command_type == "awx.launch_job" and opts[:secure_execution_attempt] == true do
+      repo.transact(fn ->
+        sql = """
+        SELECT 1 FROM platform.automation_secure_execution_command_attempts
+        WHERE command_id = $1::text::uuid AND lease_token = $2::text::uuid
+          AND stage = 'launch_job' AND state = 'dispatching'
+          AND lease_expires_at > (clock_timestamp() AT TIME ZONE 'utc')
+        FOR UPDATE
+        """
+
+        case repo.query(sql, [attrs.command_id, opts[:launch_lease_token]]) do
+          {:ok, %{num_rows: 1}} -> insert_command(repo, attrs, ash_opts)
+          {:ok, _} -> {:error, :launch_lease_unavailable}
+          {:error, _} = error -> error
+        end
+      end)
+    else
+      insert_command(repo, attrs, ash_opts)
+    end
+  end
+
+  defp insert_command(repo, attrs, ash_opts) do
+    if repo == ControlRepo do
       command_id = Map.get(attrs, :command_id) || Ecto.UUID.generate()
       ttl_seconds = Map.get(attrs, :ttl_seconds) || 60
 
       expires_at =
         Map.get(attrs, :expires_at) || DateTime.shift(DateTime.utc_now(), second: ttl_seconds)
 
-      case control_repo().query(
+      case repo.query(
              """
              INSERT INTO platform.agent_commands (
                command_id,

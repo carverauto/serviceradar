@@ -192,7 +192,7 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
                (state == :planned and
                   (is_nil(next_attempt_at) or next_attempt_at <= ^arg(:now))) or
                  (state == :waiting and next_attempt_at <= ^arg(:now)) or
-                 (state == :dispatching and lease_expires_at <= ^arg(:now))
+                 (stage != :launch_job and state == :dispatching and lease_expires_at <= ^arg(:now))
              )
 
       change set_attribute(:state, :dispatching)

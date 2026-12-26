@@ -16,6 +16,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery do
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinator, as: Coordinator
   alias ServiceRadar.Edge.AgentCommand
+  alias ServiceRadar.Repo
 
   require Logger
 
@@ -57,9 +58,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery do
   defp recover_attempt(attempt, now, opts) do
     case fetch_command(attempt.command_id, opts) do
       {:ok, nil} ->
-        if DateTime.before?(now, attempt.deadline_at),
-          do: recover_without_command(attempt, opts),
-          else: coordinator(opts).expire_attempt(attempt, coordinator_opts(opts))
+        with {:ok, ready} <- recover_lease(attempt, now) do
+          if DateTime.before?(now, ready.deadline_at),
+            do: recover_without_command(ready, opts),
+            else: coordinator(opts).expire_attempt(ready, coordinator_opts(opts))
+        end
 
       {:ok, %AgentCommand{} = command} ->
         recover_with_command(attempt, command, now, opts)
@@ -68,6 +71,30 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery do
         {:error, {:secure_execution_command_fetch_failed, reason}}
     end
   end
+
+  defp recover_lease(%Attempt{stage: :launch_job, state: :dispatching} = attempt, now) do
+    if is_nil(attempt.dispatched_at) and not DateTime.before?(now, attempt.lease_expires_at) do
+      Repo.transact(fn ->
+        attrs = %{
+          lease_token: attempt.lease_token,
+          next_attempt_at: Enum.min([now, attempt.deadline_at], DateTime),
+          last_error_code: "dispatch_lease_expired"
+        }
+
+        with {:ok, ready} <- Attempt.release_dispatch(attempt, attrs, actor: @actor),
+             {:ok, nil} <- fetch_persisted_command(attempt.command_id) do
+          {:ok, ready}
+        else
+          {:ok, %AgentCommand{}} -> {:error, :command_already_persisted}
+          {:error, _} = error -> error
+        end
+      end)
+    else
+      {:error, :dispatch_lease_unavailable}
+    end
+  end
+
+  defp recover_lease(attempt, _now), do: {:ok, attempt}
 
   defp recover_without_command(%Attempt{state: state} = attempt, opts)
        when state in [:planned, :waiting, :dispatching] do

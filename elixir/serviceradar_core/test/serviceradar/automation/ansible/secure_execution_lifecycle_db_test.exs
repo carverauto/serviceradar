@@ -12,6 +12,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery, as: Recovery
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
+  alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
@@ -128,17 +129,51 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert_paused_on_recovery(61)
   end
 
-  test "stale recovery cannot fail a claimed or accepted weekly launch" do
-    {uuid, fixture, attempt, now} = weekly_launch()
-    token = Ash.UUID.generate()
-    resources = Map.put(fixture, :targets, [fixture.target])
+  test "a crashed launch with an expired lease pauses on drift or deadline expiry" do
+    for elapsed <- [16, 61] do
+      {uuid, _fixture, attempt, now} = weekly_launch()
+      leased = claim_launch(attempt, now)
+      assert_paused_on_recovery(uuid, leased, DateTime.shift(now, second: elapsed))
+    end
+  end
 
-    assert {:ok, leased} =
-             Attempt.claim_dispatch(
-               attempt,
-               %{lease_token: token, lease_expires_at: DateTime.shift(now, second: 15), now: now},
+  test "a command accepted after the recovery scan prevents expired lease reuse" do
+    {uuid, _fixture, attempt, now} = weekly_launch()
+    leased = claim_launch(attempt, now)
+
+    assert {:ok, _} =
+             AgentCommand.create_command_with_id(
+               %{
+                 command_id: leased.command_id,
+                 command_type: leased.command_type,
+                 agent_id: leased.dispatch_agent_id,
+                 partition_id: leased.dispatch_partition_id,
+                 payload: %{},
+                 context: %{},
+                 ttl_seconds: 60
+               },
                actor: @actor
              )
+
+    assert %{attempts: 1} =
+             Recovery.recover_once(
+               now: DateTime.shift(now, second: 16),
+               attempt_lister: fn _ -> {:ok, [leased]} end,
+               command_fetcher: fn _ -> {:ok, nil} end,
+               dispatcher: fn _ -> send(self(), :relaunched) end
+             )
+
+    refute_received :relaunched
+    assert {:ok, stored} = Attempt.get_by_command_id(leased.command_id, actor: @actor)
+    assert stored.state == :dispatching
+    assert stored.lease_token == leased.lease_token
+    assert weekly_state(uuid) == [["armed", "dispatching"]]
+  end
+
+  test "stale recovery cannot fail a claimed or accepted weekly launch" do
+    {uuid, fixture, attempt, now} = weekly_launch()
+    resources = Map.put(fixture, :targets, [fixture.target])
+    leased = claim_launch(attempt, now)
 
     for snapshot <- [attempt, leased] do
       assert {:error, _} = Contraction.deny(snapshot, resources, :controller_disabled, now)
@@ -148,7 +183,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
              Attempt.mark_dispatched(
                leased,
                %{
-                 lease_token: token,
+                 lease_token: leased.lease_token,
                  dispatched_at: now,
                  next_attempt_at: DateTime.shift(now, second: 1)
                },
@@ -168,6 +203,21 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert {:ok, stored} = Attempt.get_by_command_id(attempt.command_id, actor: @actor)
     assert stored.state == :dispatched
     assert weekly_state(uuid) == [["armed", "dispatching"]]
+  end
+
+  defp claim_launch(attempt, now) do
+    assert {:ok, leased} =
+             Attempt.claim_dispatch(
+               attempt,
+               %{
+                 lease_token: Ash.UUID.generate(),
+                 lease_expires_at: DateTime.shift(now, second: 15),
+                 now: now
+               },
+               actor: @actor
+             )
+
+    leased
   end
 
   defp weekly_launch do
@@ -192,10 +242,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
 
   defp assert_paused_on_recovery(elapsed) do
     {uuid, _fixture, attempt, now} = weekly_launch()
+    assert_paused_on_recovery(uuid, attempt, DateTime.shift(now, second: elapsed))
+  end
 
+  defp assert_paused_on_recovery(uuid, attempt, now) do
     assert %{attempts: 1} =
              Recovery.recover_once(
-               now: DateTime.shift(now, second: elapsed),
+               now: now,
                attempt_lister: fn _ -> {:ok, [attempt]} end
              )
 

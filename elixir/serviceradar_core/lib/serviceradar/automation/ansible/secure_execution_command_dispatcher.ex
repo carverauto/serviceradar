@@ -50,7 +50,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
            Contract.context_matches?(attempt, resources.execution, context) ||
              {:error, :secure_execution_context_digest_mismatch},
          :ok <- authorize_current_attempt(attempt, resources, now, opts),
-         {:ok, claimed, lease_token} <- claim(attempt, now, opts) do
+         dispatch_at = now(opts),
+         {:ok, expires_at} <- dispatch_expiry(attempt, resources, dispatch_at),
+         {:ok, claimed, lease_token} <- claim(attempt, dispatch_at, expires_at, opts) do
       dispatch_claimed(
         claimed,
         lease_token,
@@ -58,7 +60,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
         resources.controller,
         request,
         context,
-        now,
+        dispatch_at,
         opts
       )
     else
@@ -66,7 +68,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
         {:error, :secure_execution_command_contract_mismatch}
 
       {:error, {:secure_execution_current_authority_denied, reason}} ->
-        persist_authority_denial(attempt, reason, now, opts)
+        persist_authority_denial(attempt, reason, now(opts), opts)
 
       {:error, _reason} = error ->
         error
@@ -170,11 +172,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
       {:error, :awx_preflight_evidence_unavailable} = error ->
         error
 
-      {:error, reason} = error ->
-        case value(resources.operation, :request_source) do
-          "weekly:" <> _ -> {:error, {:secure_execution_current_authority_denied, reason}}
-          _ -> error
-        end
+      {:error, reason} ->
+        launch_error(resources, reason)
     end
   end
 
@@ -379,9 +378,31 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp rebuild_request(%Attempt{stage: :cancel_job} = attempt, _resources),
     do: Contract.cancel_job_request(attempt.expected_job_id)
 
-  defp claim(attempt, now, opts) do
+  defp launch_error(resources, reason) do
+    case value(resources.operation, :request_source) do
+      "weekly:" <> _ -> {:error, {:secure_execution_current_authority_denied, reason}}
+      _ -> {:error, reason}
+    end
+  end
+
+  defp dispatch_expiry(%Attempt{stage: :launch_job} = attempt, resources, now) do
+    snapshot = value(resources.operation, :immutable_launch_snapshot)
+
+    with :ok <- before_deadline(attempt, now),
+         {:ok, expiry} <- AwxLaunchPreflightAttestation.fresh_until(snapshot, now) do
+      lease_end = DateTime.shift(now, second: @lease_seconds)
+      {:ok, Enum.min([attempt.deadline_at, expiry, lease_end], DateTime)}
+    else
+      {:error, reason} -> launch_error(resources, reason)
+    end
+  end
+
+  defp dispatch_expiry(attempt, _resources, now) do
+    with :ok <- before_deadline(attempt, now), do: {:ok, DateTime.shift(now, second: @lease_seconds)}
+  end
+
+  defp claim(attempt, now, lease_expires_at, opts) do
     lease_token = Ecto.UUID.generate()
-    lease_expires_at = DateTime.shift(now, second: @lease_seconds)
     claimer = Keyword.get(opts, :claim, &claim_persisted/4)
 
     case claimer.(attempt, lease_token, lease_expires_at, now) do
@@ -426,6 +447,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     AwxClient.launch_job(controller, request.template_id, request.launch_opts,
       command_id: attempt.command_id,
       secure_execution_attempt: true,
+      launch_lease_token: attempt.lease_token,
       required_partition: attempt.dispatch_partition_id,
       source: :automation,
       context: context,
@@ -562,13 +584,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
 
   defp fetch_persisted_attempt(id), do: Attempt.get_by_id(id, actor: @actor)
 
+  defp next_attempt_at(attempt, now),
+    do: Enum.min([attempt.deadline_at, DateTime.shift(now, second: 1)], DateTime)
+
   defp mark_dispatched_persisted(attempt, lease_token, now) do
     Attempt.mark_dispatched(
       attempt,
       %{
         lease_token: lease_token,
         dispatched_at: now,
-        next_attempt_at: DateTime.shift(now, second: 1)
+        next_attempt_at: next_attempt_at(attempt, now)
       },
       actor: @actor
     )
@@ -577,7 +602,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp release_dispatch(attempt, lease_token, reason, now, opts) do
     releaser = Keyword.get(opts, :release_dispatch, &release_dispatch_persisted/4)
 
-    case releaser.(attempt, lease_token, DateTime.shift(now, second: 1), error_code(reason)) do
+    case releaser.(attempt, lease_token, next_attempt_at(attempt, now), error_code(reason)) do
       {:ok, _updated} -> {:ok, :deferred}
       {:error, release_reason} -> {:error, {:secure_execution_release_failed, release_reason}}
     end
@@ -633,8 +658,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp required({:ok, value}), do: {:ok, value}
   defp required({:error, reason}), do: {:error, reason}
 
-  defp now(opts),
-    do: opts |> Keyword.get(:now, DateTime.utc_now()) |> DateTime.truncate(:microsecond)
+  defp now(opts) do
+    case Keyword.get(opts, :now, &DateTime.utc_now/0) do
+      clock when is_function(clock, 0) -> clock.()
+      %DateTime{} = time -> time
+    end
+    |> DateTime.truncate(:microsecond)
+  end
 
   defp same_id?(left, right), do: to_string(left) == to_string(right)
 

@@ -199,7 +199,12 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
 
   @doc "Requires an attestation to be usable at `now`; expiry is fail closed."
   @spec verify_fresh(term(), DateTime.t()) :: :ok | {:error, atom()}
-  def verify_fresh(attestation, %DateTime{} = now) do
+  def verify_fresh(attestation, now) do
+    with {:ok, _expires_at} <- fresh_until(attestation, now), do: :ok
+  end
+
+  @spec fresh_until(term(), DateTime.t()) :: {:ok, DateTime.t()} | {:error, atom()}
+  def fresh_until(attestation, %DateTime{} = now) do
     with {:ok, snapshot} <- normalize(attestation),
          {:ok, verified_at} <- parse_datetime(snapshot["verified_at"]),
          {:ok, expires_at} <- parse_datetime(snapshot["expires_at"]),
@@ -207,13 +212,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
            DateTime.compare(now, verified_at) in [:eq, :gt] ||
              {:error, :awx_preflight_timestamp_invalid},
          true <- DateTime.before?(now, expires_at) || {:error, :awx_preflight_evidence_expired} do
-      :ok
+      {:ok, expires_at}
     else
       {:error, _reason} = error -> error
     end
   end
 
-  def verify_fresh(_attestation, _now), do: {:error, :awx_preflight_timestamp_invalid}
+  def fresh_until(_attestation, _now), do: {:error, :awx_preflight_timestamp_invalid}
 
   @doc """
   Verifies that an independently persisted evidence record exactly backs the

@@ -98,6 +98,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
   }
   const mode = v.mode ?? "run"
   if (!["run","check"].includes(mode) || [v.devices,v.group,v.srql].filter(x => x !== undefined).length !== 1) throw new Error(help)
+  const notices: {page: number, notice: string}[] = []
   let uids: string[]
   if (v.group !== undefined) {
     uids = targets((await request("GET", "/api/admin/ansible-groups/" + uuid(v.group))).device_uids)
@@ -109,6 +110,10 @@ export async function dispatchAnsible([command, ...args]: string[]) {
     do {
       const page = await request("POST", "/api/query", {query: v.srql, limit: maxHosts, cursor})
       if (!Array.isArray(page.results) || !Object.hasOwn(page.pagination ?? {}, "next_cursor")) throw new Error("Invalid SRQL page")
+      if (page.notice !== undefined) {
+        if (typeof page.notice !== "string") throw new Error("Invalid SRQL notice")
+        notices.push({page: seen.size + 1, notice: page.notice})
+      }
       rows.push(...page.results.map(row => row?.uid))
       cursor = page.pagination.next_cursor
       if (rows.length > maxHosts || (cursor !== null && (typeof cursor !== "string" || !cursor || seen.has(cursor) || !page.results.length))) {
@@ -129,7 +134,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
       plan[mode + "_mode_supported"] !== true || !Array.isArray(plan.variables) || plan.variables.some(x => x.required)) {
     throw new Error("Prepared targets, mode or required inputs are incompatible")
   }
-  const review = {instance: session.instance, mode, group: v.group, srql: v.srql, plan}
+  const review = {instance: session.instance, mode, group: v.group, srql: v.srql, ...(notices.length ? {notices} : {}), plan}
   const confirmation = createHash("sha256").update(JSON.stringify(review)).digest("hex")
   if (!v.confirm && command !== "launch") return print({...review, confirmation})
   if (v.confirm !== confirmation) throw new Error("Missing or stale --confirm digest. Preview again.")
