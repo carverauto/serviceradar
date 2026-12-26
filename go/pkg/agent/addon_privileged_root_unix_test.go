@@ -4,6 +4,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,6 +66,52 @@ func TestRestoreStateThroughAnchorWritesRegularDirectory(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Fatalf("restored state = %q, want %q", got, want)
+	}
+}
+
+// The staged artifact is read only as a regular file inside the staging tree, with
+// no link on the way to it.
+func TestStagedArtifactIsReadOnlyFromTheStagingTree(t *testing.T) {
+	anchor := t.TempDir()
+	stagingRoot := filepath.Join(anchor, "agent", "addons")
+	versions := filepath.Join(stagingRoot, "ref", "versions")
+	staged := filepath.Join(versions, "1.0.0", "artifact.tar.gz")
+	outside := filepath.Join(anchor, "outside", "artifact.tar.gz")
+	for _, path := range []string{staged, outside} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("example artifact"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		filepath.Join(versions, "linked-dir"):               filepath.Dir(outside),
+		filepath.Join(versions, "1.0.0", "linked-artifact"): outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got, err := readStagedArtifactThroughAnchor(anchor, stagingRoot, staged); err != nil || string(got) != "example artifact" {
+		t.Fatalf("staged artifact = %q, %v; want its content", got, err)
+	}
+	for name, path := range map[string]string{
+		"outside the staging tree": outside,
+		"dot segments":             stagingRoot + "/../../outside/artifact.tar.gz",
+		"linked directory":         filepath.Join(versions, "linked-dir", "artifact.tar.gz"),
+		"linked file":              filepath.Join(versions, "1.0.0", "linked-artifact"),
+		"directory":                filepath.Join(versions, "1.0.0"),
+	} {
+		if got, err := readStagedArtifactThroughAnchor(anchor, stagingRoot, path); err == nil {
+			t.Fatalf("%s: read %q, want a refusal", name, got)
+		}
+	}
+
+	missing := filepath.Join(versions, "2.0.0", "artifact.tar.gz")
+	if _, err := readStagedArtifactThroughAnchor(anchor, stagingRoot, missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing artifact = %v, want a not-exist error so the install is retried", err)
 	}
 }
 

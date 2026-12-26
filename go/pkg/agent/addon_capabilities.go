@@ -220,7 +220,7 @@ func (h systemHost) applyAddonCapabilitiesIn(ctx context.Context, req AddonCapab
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, h.setcapPath, setcapCapabilityString(caps), binary)
+	cmd := trustedToolCommand(ctx, h.setcapPath, setcapCapabilityString(caps), binary)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

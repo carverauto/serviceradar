@@ -123,6 +123,48 @@ func restoreStateThroughAnchor(anchor, stateDir string) error {
 	return nil
 }
 
+// readAddonArtifactForCaller reads the staged artifact an install names. When the
+// updater runs setuid, the path comes from an unprivileged caller, so it must be a
+// regular file in the agent's staging tree, reached without following links.
+func readAddonArtifactForCaller(path string) ([]byte, error) {
+	if os.Geteuid() == 0 && os.Getuid() != 0 {
+		return readStagedArtifactThroughAnchor("/var/lib", resolveAddonArtifactRoot(""), path)
+	}
+	return os.ReadFile(path)
+}
+
+func readStagedArtifactThroughAnchor(anchor, stagingRoot, path string) ([]byte, error) {
+	path = filepath.Clean(path)
+	if !pathIsWithin(path, stagingRoot) {
+		return nil, fmt.Errorf("%w: artifact %s", ErrAddonUnsafePath, path)
+	}
+	rel, err := filepath.Rel(anchor, filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("%w: artifact %s", ErrAddonUnsafePath, path)
+	}
+	dirfd, err := openDirNoFollow(anchor, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+
+	// Without O_NONBLOCK, opening a FIFO would wait for a writer.
+	fd, err := unix.Openat(dirfd, filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open addon artifact: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat addon artifact: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: artifact %s is not a regular file", ErrAddonUnsafePath, path)
+	}
+	return io.ReadAll(f)
+}
+
 func openDirNoFollow(anchor, rel string) (int, error) {
 	fd, err := unix.Open(anchor, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {

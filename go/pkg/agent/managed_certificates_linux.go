@@ -99,10 +99,10 @@ func RunManagedCertificateUpdater(ctx context.Context, action string, input io.R
 		now: time.Now, owner: managedCertificateOwner,
 		activate: func(ctx context.Context, adapter managedCertificateAdapter) error {
 			host := trustedSystemHost()
-			if err := host.runSystemctl(ctx, adapter.operation, adapter.unit); err != nil {
+			if err := host.runSystemctl(ctx, adapter.operation, "--", adapter.unit); err != nil {
 				return err
 			}
-			return host.runSystemctl(ctx, "is-active", "--quiet", adapter.unit)
+			return host.runSystemctl(ctx, "is-active", "--quiet", "--", adapter.unit)
 		},
 	}
 	if err := os.MkdirAll(store.root, 0755); err != nil {

@@ -114,8 +114,8 @@ var (
 	// ErrAddonSystemdTimerTargetMismatch is returned when systemd would start a
 	// different unit from a timer than the bundled service it is granted for.
 	ErrAddonSystemdTimerTargetMismatch = errors.New("systemd timer starts a different unit than its bundled service")
-	// ErrAddonUnitNameUnsafe is returned when a unit file name is not a safe single path
-	// segment ending in .service or .timer.
+	// ErrAddonUnitNameUnsafe is returned when a unit file name is not of the form
+	// add-on bundles use, serviceradar-<name>.service or serviceradar-<name>.timer.
 	ErrAddonUnitNameUnsafe = errors.New("addon systemd unit name is invalid")
 	// ErrAddonUnitNotRegular is returned when a staged unit path is not a regular file.
 	ErrAddonUnitNotRegular = errors.New("staged addon systemd unit is not a regular file")
@@ -179,6 +179,7 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonArtifactHashMismatch),
 		errors.Is(err, ErrAddonUnsafePath),
 		errors.Is(err, ErrAddonUnitNameUnsafe),
+		errors.Is(err, ErrAddonSystemdUnitNotOwned),
 		errors.Is(err, ErrAddonUnitNotRegular),
 		errors.Is(err, ErrAddonUnitEscape),
 		errors.Is(err, ErrAddonTarballUnsafe),
@@ -230,15 +231,11 @@ type AddonSystemdInstallRequest struct {
 	beforeInvoke func() error // runs after preflight, immediately before the updater is invoked
 }
 
-// validateAddonUnitName reports whether name is a safe single path segment naming a
-// systemd unit file (a plain filename ending in .service or .timer). This blocks path
-// traversal and restricts what the root-owned updater will copy into the unit dir.
+// validateAddonUnitName reports whether name has the form add-on bundles name
+// their units with: serviceradar-<name>.service or serviceradar-<name>.timer.
 func validateAddonUnitName(name string) error {
-	if !safeAddonSegment(name) {
-		return fmt.Errorf("%w: %q", ErrAddonUnitNameUnsafe, name)
-	}
-	if !strings.HasSuffix(name, ".service") && !strings.HasSuffix(name, ".timer") {
-		return fmt.Errorf("%w: %q (must end in .service or .timer)", ErrAddonUnitNameUnsafe, name)
+	if !addonUnitNamePattern.MatchString(name) {
+		return fmt.Errorf("%w: %q (must be serviceradar-<name>.service or .timer)", ErrAddonUnitNameUnsafe, name)
 	}
 
 	return nil
@@ -285,7 +282,7 @@ func resolveStagedAddonUnit(runtimeRoot, addonID, unitName string) (string, erro
 // runSystemctl runs `systemctl <args...>`, returning a wrapped error (with output) on
 // failure and ErrSystemctlUnavailable when systemctl is not installed.
 func (h systemHost) runSystemctl(ctx context.Context, args ...string) error {
-	cmd := exec.CommandContext(ctx, h.systemctlPath, args...)
+	cmd := trustedToolCommand(ctx, h.systemctlPath, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %w", ErrSystemctlUnavailable, err)
@@ -464,7 +461,7 @@ func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, 
 		stagingVersionDir := filepath.Join(resolveAddonArtifactRoot(req.RuntimeRoot), req.AddonID, addonVersionsDir, req.Version)
 		artifactPath = StagedAddonArtifactPath(stagingVersionDir)
 	}
-	data, err := os.ReadFile(artifactPath)
+	data, err := readAddonArtifactForCaller(artifactPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", ErrAddonArtifactMissing
@@ -837,7 +834,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 	if enable != "" {
 		for _, snap := range snapshots {
 			if snap.name == enable && snap.existed {
-				priorEnabled = h.runSystemctl(ctx, "is-enabled", "--quiet", enable) == nil
+				priorEnabled = h.runSystemctl(ctx, "is-enabled", "--quiet", "--", enable) == nil
 				break
 			}
 		}
@@ -910,13 +907,13 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 			runService = timerService
 		}
 		if err := h.activateAddonSystemdUnits(ctx, enable, runService); err != nil {
-			_ = h.runSystemctl(ctx, "disable", "--now", enable)
+			_ = h.runSystemctl(ctx, "disable", "--now", "--", enable)
 			cleanup()
 			if restoreErr := restoreAddonStateForCaller(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath); restoreErr != nil {
 				return restoreErr
 			}
 			if priorEnabled {
-				_ = h.runSystemctl(ctx, "enable", "--now", enable)
+				_ = h.runSystemctl(ctx, "enable", "--now", "--", enable)
 			}
 			return err
 		}
@@ -931,7 +928,7 @@ func (h systemHost) confirmTimerTarget(ctx context.Context, timer, service strin
 	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	out, err := exec.CommandContext(ctx, h.systemctlPath, "show", "--property=Unit", "--value", timer).Output()
+	out, err := trustedToolCommand(ctx, h.systemctlPath, "show", "--property=Unit", "--value", "--", timer).Output()
 	if err != nil {
 		return fmt.Errorf("query timer %s target: %w", timer, err)
 	}
@@ -998,16 +995,16 @@ func (h systemHost) activateAddonSystemdUnits(ctx context.Context, enable, timer
 			return err
 		}
 	}
-	if err := h.runSystemctl(ctx, "enable", "--now", enable); err != nil {
+	if err := h.runSystemctl(ctx, "enable", "--now", "--", enable); err != nil {
 		return err
 	}
-	if err := h.runSystemctl(ctx, "restart", enable); err != nil {
+	if err := h.runSystemctl(ctx, "restart", "--", enable); err != nil {
 		return err
 	}
 	if timerService != "" {
 		// Queue a fresh execution of the staged candidate without blocking the
 		// updater for an entire scan. Its own outcome remains visible to health.
-		return h.runSystemctl(ctx, "restart", "--no-block", timerService)
+		return h.runSystemctl(ctx, "restart", "--no-block", "--", timerService)
 	}
 	return nil
 }
@@ -1019,16 +1016,17 @@ func (h systemHost) activateAddonSystemdUnits(ctx context.Context, enable, timer
 // first time is not loaded yet, and `reset-failed` refuses it with "Unit ... not
 // loaded" -- which failed every first install of a timer add-on.
 func (h systemHost) clearUnitFailure(ctx context.Context, unit string) error {
-	if h.runSystemctl(ctx, "is-failed", "--quiet", unit) != nil {
+	if h.runSystemctl(ctx, "is-failed", "--quiet", "--", unit) != nil {
 		return nil
 	}
-	return h.runSystemctl(ctx, "reset-failed", unit)
+	return h.runSystemctl(ctx, "reset-failed", "--", unit)
 }
 
 // UninstallAddonSystemdUnits is the privileged teardown: it disables (--now) each unit,
 // removes the installed unit files, and reloads systemd. Missing/already-disabled units
-// are tolerated so teardown is idempotent. Used when an assignment is disabled/removed
-// and as part of rollback.
+// are tolerated so teardown is idempotent. A unit the updater did not install is
+// refused before anything is changed. Used when an assignment is disabled/removed and
+// as part of rollback.
 func UninstallAddonSystemdUnits(ctx context.Context, units []string) error {
 	return trustedSystemHost().uninstallUnits(ctx, units)
 }
@@ -1043,18 +1041,22 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 			return err
 		}
 	}
+	installed, err := h.unitsInstalledByUpdater(ctx, units)
+	if err != nil {
+		return err
+	}
 
-	for _, name := range units {
+	for _, name := range installed {
 		// An installed unit must stop and disable before its file and drop-ins
 		// are removed, so a failed teardown is reported and retried. A unit
 		// whose file is gone may still be running, so it is stopped too.
 		unitPath := filepath.Join(h.unitDir, name)
 		if _, err := os.Lstat(unitPath); err == nil {
-			if err := h.runSystemctl(ctx, "disable", "--now", name); err != nil {
+			if err := h.runSystemctl(ctx, "disable", "--now", "--", name); err != nil {
 				return fmt.Errorf("stop unit %s: %w", name, err)
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
-			_ = h.runSystemctl(ctx, "stop", name)
+			_ = h.runSystemctl(ctx, "stop", "--", name)
 		} else {
 			return fmt.Errorf("inspect unit %s: %w", name, err)
 		}
@@ -1109,7 +1111,7 @@ func confirmSystemdUnitRemoved(unitDir, unit string, activeState func(unit strin
 
 // querySystemdUnitActiveState asks systemd for a unit's ActiveState.
 func querySystemdUnitActiveState(ctx context.Context, systemctlPath, unit string) (string, error) {
-	out, err := exec.CommandContext(ctx, systemctlPath, "show", "--property=ActiveState", unit).Output()
+	out, err := trustedToolCommand(ctx, systemctlPath, "show", "--property=ActiveState", "--", unit).Output()
 	if err != nil {
 		return "", fmt.Errorf("query unit %s: %w", unit, err)
 	}
@@ -1295,7 +1297,7 @@ func isStagedAddonExecutable(name string, mode os.FileMode) bool {
 func (h systemHost) relabelPathAsBinT(path string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, h.chconPath, "-t", "bin_t", path).Run()
+	_ = trustedToolCommand(ctx, h.chconPath, "-t", "bin_t", path).Run()
 }
 
 // containsString reports whether s is in list.
@@ -1498,8 +1500,8 @@ func systemdCommandPath(value string) (string, bool) {
 // add-on's staged current/ dir. The unit files ride inside the signed bundle, so the
 // agent enumerates them (reading its own staging area) to tell the root-owned updater
 // exactly which units to install — avoiding any need to thread unit names through the
-// proto/manifest. The returned names are validated and sorted for determinism; the
-// updater independently re-resolves and escape-guards each one before installing.
+// proto/manifest. The returned names are sorted for determinism; the updater validates,
+// re-resolves and escape-guards each one before installing.
 func discoverStagedAddonUnits(runtimeRoot, addonID string) ([]string, error) {
 	if !safeAddonSegment(addonID) {
 		return nil, fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, addonID)
@@ -1514,8 +1516,9 @@ func discoverStagedAddonUnits(runtimeRoot, addonID string) ([]string, error) {
 	return filterSystemdUnitEntries(entries), nil
 }
 
-// filterSystemdUnitEntries returns the validated .service/.timer file names from a dir
-// listing, sorted for determinism.
+// filterSystemdUnitEntries returns every .service/.timer file name in a dir listing,
+// sorted for determinism. Names an install would refuse are kept, so a bundle that
+// ships one is refused instead of being installed without it.
 func filterSystemdUnitEntries(entries []os.DirEntry) []string {
 	var units []string
 	for _, e := range entries {
@@ -1523,7 +1526,7 @@ func filterSystemdUnitEntries(entries []os.DirEntry) []string {
 			continue
 		}
 		name := e.Name()
-		if (strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".timer")) && validateAddonUnitName(name) == nil {
+		if (strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".timer")) && safeAddonSegment(name) {
 			units = append(units, name)
 		}
 	}
