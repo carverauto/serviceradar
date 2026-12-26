@@ -867,6 +867,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _isLiveDisabledByBootstrap ||
         liveState.phase == CameraLivePhase.liveOff;
     final label = liveDisabled ? 'Live off' : liveState.statusLabel;
+    final audioAvailable = !liveDisabled && liveState.hasAudioTrack;
     final detail = liveDisabled
         ? _isLiveDisabledByBootstrap
               ? _liveDisabledReason
@@ -1006,14 +1007,20 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           const SizedBox(width: ShiftSpacing.xsmall),
           ShiftCircleButton(
             key: const ValueKey<String>('camera_audio_toggle_button'),
-            icon: _liveController.audioMuted
-                ? Icons.volume_off_rounded
-                : Icons.volume_up_rounded,
-            tooltip: _liveController.audioMuted ? 'Unmute audio' : 'Mute audio',
+            icon: audioAvailable && !_liveController.audioMuted
+                ? Icons.volume_up_rounded
+                : Icons.volume_off_rounded,
+            tooltip: !audioAvailable
+                ? 'No audio'
+                : _liveController.audioMuted
+                ? 'Unmute audio'
+                : 'Mute audio',
             size: 36,
-            onPressed: () => unawaited(
-              _liveController.setAudioMuted(!_liveController.audioMuted),
-            ),
+            onPressed: audioAvailable
+                ? () => unawaited(
+                    _liveController.setAudioMuted(!_liveController.audioMuted),
+                  )
+                : null,
           ),
         ],
       ),

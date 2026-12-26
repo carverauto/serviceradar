@@ -10,6 +10,7 @@ import 'package:serviceradar_mobile/features/cameras/cameras.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_controls.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_fullscreen_page.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 
 // 1x1 transparent PNG (synthetic fixture for real Image.memory decoding).
 final Uint8List _tinyPng = Uint8List.fromList(const <int>[
@@ -96,6 +97,8 @@ class _FakeWebRtcPeer implements CameraWebRtcPeer {
   bool disposed = false;
   void Function(String)? onConnectionState;
   void Function()? onFirstFrame;
+  void Function()? onAudioTrack;
+  final List<bool> audioMutedCalls = [];
 
   @override
   Future<String> acceptOfferAndCreateAnswer({
@@ -104,9 +107,11 @@ class _FakeWebRtcPeer implements CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
     this.onConnectionState = onConnectionState;
     this.onFirstFrame = onFirstFrame;
+    this.onAudioTrack = onAudioTrack;
     return 'v=0\r\ns=synthetic-answer\r\n';
   }
 
@@ -114,7 +119,9 @@ class _FakeWebRtcPeer implements CameraWebRtcPeer {
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
 
   @override
-  Future<void> setAudioMuted(bool muted) async {}
+  Future<void> setAudioMuted(bool muted) async {
+    audioMutedCalls.add(muted);
+  }
 
   @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
@@ -622,6 +629,24 @@ void main() {
         await tester.pump();
         expect(find.text('Live'), findsOneWidget);
         expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
+
+        ShiftCircleButton audioButton() => tester.widget<ShiftCircleButton>(
+          find.byKey(const ValueKey<String>('camera_audio_toggle_button')),
+        );
+        // A video-only session offers no audio control.
+        expect(audioButton().onPressed, isNull);
+        expect(audioButton().icon, Icons.volume_off_rounded);
+
+        // Once an audio track arrives the muted default can be toggled.
+        peerFactory.created.first.onAudioTrack?.call();
+        await tester.pump();
+        expect(audioButton().onPressed, isNotNull);
+        expect(audioButton().tooltip, 'Unmute audio');
+        audioButton().onPressed!();
+        await tester.pump();
+        expect(audioButton().icon, Icons.volume_up_rounded);
+        expect(audioButton().tooltip, 'Mute audio');
+        expect(peerFactory.created.first.audioMutedCalls.last, isFalse);
 
         // Recordings timeline shows gap + Jump to next and requests block
         // thumbnails by catalog entry id / id (never recording_block_id).

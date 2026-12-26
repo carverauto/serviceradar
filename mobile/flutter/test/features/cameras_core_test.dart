@@ -89,6 +89,7 @@ class _FakePeer implements CameraWebRtcPeer {
   void Function(CameraIceCandidate)? onLocalCandidate;
   void Function(String)? onConnectionState;
   void Function()? onFirstFrame;
+  void Function()? onAudioTrack;
   String? receivedOfferSdp;
   List<CameraIceServer> receivedIceServers = const [];
   final List<bool> audioMutedCalls = [];
@@ -101,7 +102,9 @@ class _FakePeer implements CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
+    this.onAudioTrack = onAudioTrack;
     receivedOfferSdp = offerSdp;
     receivedIceServers = iceServers;
     audioMutedAtOffer = audioMutedCalls.isEmpty ? null : audioMutedCalls.last;
@@ -3567,6 +3570,9 @@ void main() {
       await controller.start(tileWidth: 1280, tileHeight: 720);
       final first = peerFactory.created.single;
       expect(first.audioMutedAtOffer, isTrue);
+      expect(controller.state.hasAudioTrack, isFalse);
+      first.onAudioTrack?.call();
+      expect(controller.state.hasAudioTrack, isTrue);
 
       notifications = 0;
       await controller.setAudioMuted(false);
@@ -3579,6 +3585,9 @@ void main() {
       expect(first.disposed, isTrue);
       final second = peerFactory.created.last;
       expect(second.audioMutedAtOffer, isFalse);
+      expect(controller.state.hasAudioTrack, isFalse);
+      first.onAudioTrack?.call();
+      expect(controller.state.hasAudioTrack, isFalse);
 
       await controller.setAudioMuted(true);
       expect(second.audioMutedCalls.last, isTrue);

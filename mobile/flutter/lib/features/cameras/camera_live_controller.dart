@@ -111,6 +111,7 @@ abstract interface class CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   });
 
   Future<void> addRemoteCandidate(CameraIceCandidate candidate);
@@ -182,7 +183,13 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
+    void adoptAudioTrack(MediaStreamTrack track) {
+      _adoptAudioTrack(track);
+      onAudioTrack();
+    }
+
     void fireFirstFrame() {
       if (_firstFrameFired || _disposed) return;
       _firstFrameFired = true;
@@ -245,11 +252,11 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     pc.onTrack = (event) {
       if (_disposed) return;
       if (event.track.kind == 'audio') {
-        _adoptAudioTrack(event.track);
+        adoptAudioTrack(event.track);
       }
       if (event.streams.isNotEmpty) {
         final stream = event.streams.first;
-        stream.getAudioTracks().forEach(_adoptAudioTrack);
+        stream.getAudioTracks().forEach(adoptAudioTrack);
         _renderer.srcObject = stream;
       } else if (event.track.kind == 'video') {
         unawaited(_attachFallbackVideoTrack(event.track));
@@ -391,6 +398,7 @@ class CameraLiveState {
     this.resolutionLabel,
     this.canRetry = false,
     this.hasFirstFrame = false,
+    this.hasAudioTrack = false,
     this.peer,
   });
 
@@ -400,6 +408,9 @@ class CameraLiveState {
   final String? resolutionLabel;
   final bool canRetry;
   final bool hasFirstFrame;
+
+  /// Whether the current peer has received an incoming audio track.
+  final bool hasAudioTrack;
   final CameraWebRtcPeer? peer;
 
   CameraLiveState copyWith({
@@ -411,6 +422,7 @@ class CameraLiveState {
     bool clearResolutionLabel = false,
     bool? canRetry,
     bool? hasFirstFrame,
+    bool? hasAudioTrack,
     CameraWebRtcPeer? peer,
     bool clearPeer = false,
   }) {
@@ -425,6 +437,7 @@ class CameraLiveState {
           : (resolutionLabel ?? this.resolutionLabel),
       canRetry: canRetry ?? this.canRetry,
       hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
+      hasAudioTrack: hasAudioTrack ?? this.hasAudioTrack,
       peer: clearPeer ? null : (peer ?? this.peer),
     );
   }
@@ -791,6 +804,10 @@ class CameraLiveController extends ChangeNotifier {
         onFirstFrame: () {
           if (!_isCurrent(gen)) return;
           _markLive(gen, firstFrame: true);
+        },
+        onAudioTrack: () {
+          if (!_isCurrent(gen) || _state.hasAudioTrack) return;
+          _setState(_state.copyWith(hasAudioTrack: true));
         },
       );
     } on Object {
