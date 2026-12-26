@@ -1,13 +1,13 @@
-//! [`ensure_flows_stream`] against a broker that does not let the collector
-//! change the stream.
+//! Stream setup against a broker that does not let the collector change a
+//! stream.
 
 use super::*;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A broker on which the owner may do anything and everyone else may not create
-/// or update a stream.
+/// A broker on which the owner may do anything and everyone else may not publish
+/// to the denied subjects.
 struct Broker {
     process: Child,
     _stderr: BufReader<ChildStderr>,
@@ -16,7 +16,12 @@ struct Broker {
 }
 
 impl Broker {
+    /// The collector may not create or update any stream.
     fn start() -> Self {
+        Self::denying(&["$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>"])
+    }
+
+    fn denying(denied: &[&str]) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -41,7 +46,7 @@ authorization {{
       user: collector
       password: synthetic
       permissions: {{
-        publish: {{ allow: ">", deny: ["$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>"] }}
+        publish: {{ allow: ">", deny: {denied:?} }}
       }}
     }}
   ]
@@ -145,10 +150,115 @@ async fn refused_update_is_accepted_only_when_the_stream_covers_every_published_
     let (_, stored) = ensure(&covering)
         .await
         .expect("a stream that covers every published subject is usable as it is");
-    assert_eq!(stored, published);
+    // The caller records these as owned, so the remembered subject must stay.
+    for subject in &target {
+        assert!(stored.contains(subject), "{subject} missing in {stored:?}");
+    }
 
     let partial = Broker::start();
     partial.create_stream("flows", &["flows.raw.netflow"]).await;
     let error = ensure(&partial).await.unwrap_err().to_string();
     assert!(error.contains("'flows.raw.sflow'"), "{error}");
+}
+
+#[tokio::test]
+async fn refused_rehome_is_accepted_only_for_subjects_the_collector_does_not_publish() {
+    let published = subjects(&["flows.raw.netflow", "flows.raw.sflow"]);
+    let rehome = async |broker: &Broker, marker: &Path| {
+        rehome_subjects_from_events(&broker.collector().await, &published, "flows", marker).await
+    };
+
+    let unrelated = Broker::start();
+    unrelated
+        .create_stream("events", &["logs.example", "flows.raw.ipfix"])
+        .await;
+    let marker = unrelated.storage.join("rehome.json");
+    // An earlier start took one subject off events and failed on the other.
+    write_rehome_marker(
+        &marker,
+        &RehomeMarker {
+            target_stream: "flows".into(),
+            subjects: subjects(&["flows.raw.detached", "flows.raw.ipfix"]),
+        },
+    )
+    .unwrap();
+    let (moved, held) = rehome(&unrelated, marker.as_path())
+        .await
+        .expect("a subject the collector does not publish may stay on events");
+    assert_eq!(moved, subjects(&["flows.raw.detached"]));
+    assert_eq!(held, subjects(&["flows.raw.ipfix"]));
+    let recorded = load_rehome_marker(&marker).unwrap().unwrap();
+    assert_eq!(recorded.subjects, subjects(&["flows.raw.detached"]));
+
+    let blocking = Broker::start();
+    blocking
+        .create_stream("events", &["logs.example", "flows.raw.netflow"])
+        .await;
+    let marker = blocking.storage.join("rehome.json");
+    let error = rehome(&blocking, marker.as_path())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("flows.raw.netflow"), "{error}");
+    let recorded = load_rehome_marker(&marker).unwrap().unwrap();
+    assert_eq!(recorded.subjects, subjects(&["flows.raw.netflow"]));
+}
+
+/// The collector may change its own stream but not `events`, which holds a
+/// subject that the marker and the ownership inventory still name.
+#[tokio::test]
+async fn startup_finishes_when_events_keeps_a_subject_the_collector_does_not_publish() {
+    let broker = Broker::denying(&["$JS.API.STREAM.UPDATE.events"]);
+    broker
+        .create_stream("events", &["logs.example", "flows.raw.ipfix"])
+        .await;
+    broker
+        .create_stream("flows", &["flows.raw.netflow", "flows.raw.sflow"])
+        .await;
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "nats_url": broker.url,
+        "stream_name": "flows",
+        "stream_subjects": ["flows.raw.netflow", "flows.raw.sflow"],
+        "stream_max_bytes": 1024 * 1024,
+        "stream_replicas": 1,
+        "rehome_state_path": broker.storage.join("rehome.json"),
+        "listeners": []
+    }))
+    .unwrap();
+    let marker = rehome_state_path(&config);
+    write_rehome_marker(
+        &marker,
+        &RehomeMarker {
+            target_stream: "flows".into(),
+            subjects: subjects(&["flows.raw.ipfix"]),
+        },
+    )
+    .unwrap();
+    let inventory = ownership_state_path(&config);
+    write_ownership_inventory(
+        &inventory,
+        &OwnershipInventory {
+            stream: "flows".into(),
+            subjects: subjects(&["flows.raw.ipfix", "flows.raw.netflow", "flows.raw.sflow"]),
+        },
+    )
+    .unwrap();
+
+    let (_flows, rx) = mpsc::channel(1);
+    let mut publisher = Publisher::new(
+        Arc::new(config),
+        rx,
+        Arc::new(HostSliceMetricsRegistry::new(vec![])),
+    );
+    publisher
+        .connect_once()
+        .await
+        .expect("the flows stream covers every published subject");
+
+    assert!(load_rehome_marker(&marker).unwrap().is_none());
+    let owned = load_ownership_inventory(&inventory).unwrap().unwrap();
+    assert_eq!(
+        owned.subjects,
+        subjects(&["flows.raw.netflow", "flows.raw.sflow"])
+    );
 }
