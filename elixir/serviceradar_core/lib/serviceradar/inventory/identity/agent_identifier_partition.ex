@@ -77,10 +77,14 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
       Repo.transaction(fn ->
         rows = lock_rows(agent_uid)
 
-        case select_keeper(rows, target_uid, partition) do
-          {nil, []} -> register(agent_uid, target_uid, partition, source, actor)
-          {keeper, surplus} -> reconcile_rows(keeper, surplus, target_uid, partition, actor)
-        end
+        changes =
+          case select_keeper(rows, target_uid, partition) do
+            {nil, []} -> register(agent_uid, target_uid, partition, source, actor)
+            {keeper, surplus} -> reconcile_rows(keeper, surplus, target_uid, partition, actor)
+          end
+
+        bump_identity_revisions(changed_devices(changes, target_uid))
+        changes
       end)
     end
   end
@@ -136,14 +140,14 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
         [keeper]
       end
 
-    affected =
-      if surplus == [] and moved == [] and partition_fixed == [],
-        do: [],
-        else: [target_uid | Enum.map(surplus ++ moved, & &1.device_id)]
-
-    bump_identity_revisions(affected)
-
     changes(partition, archived: surplus, moved: moved, partition_fixed: partition_fixed)
+  end
+
+  defp changed_devices(changes, target_uid) do
+    gained? = changes.registered != [] or changes.moved != [] or changes.partition_fixed != []
+    losers = Enum.map(changes.archived ++ changes.moved, & &1.device_id)
+
+    if gained?, do: [target_uid | losers], else: losers
   end
 
   defp bump_identity_revisions([]), do: :ok

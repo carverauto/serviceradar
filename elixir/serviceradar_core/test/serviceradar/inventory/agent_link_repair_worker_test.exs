@@ -293,6 +293,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
 
     agent_uid = unique_agent_uid()
     {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    revision_before = identity_revision(device.uid)
 
     stats = AgentLinkRepairWorker.run_repair()
 
@@ -301,6 +302,43 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     assert identifier.device_id == device.uid
     assert identifier.partition == partition
     assert identifier.source == "agent_link_repair"
+    assert identity_revision(device.uid) == revision_before + 1
+  end
+
+  test "archiving another device's surplus agent_id row bumps only that device", %{
+    actor: actor
+  } do
+    {:ok, device} = create_device(actor)
+    {:ok, other} = create_device(actor)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    {:ok, _kept} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
+
+    {:ok, stray} =
+      upsert_agent_identifier(
+        actor,
+        agent_uid,
+        other.uid,
+        "lab-#{System.unique_integer([:positive, :monotonic])}"
+      )
+
+    device_before = identity_revision(device.uid)
+    other_before = identity_revision(other.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [kept] = agent_identifiers(actor, agent_uid)
+    assert kept.device_id == device.uid
+    refute kept.id == stray.id
+    assert identity_revision(device.uid) == device_before
+    assert identity_revision(other.uid) == other_before + 1
+
+    second = AgentLinkRepairWorker.run_repair()
+    assert second.errors == 0
+    assert identity_revision(device.uid) == device_before
+    assert identity_revision(other.uid) == other_before + 1
   end
 
   test "keeps the device-partition row and archives duplicate-partition agent_id rows", %{
