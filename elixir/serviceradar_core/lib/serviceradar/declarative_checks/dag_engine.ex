@@ -53,11 +53,13 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
     scrub_values = Keyword.get(opts, :secret_values_to_scrub, [])
 
     with {:ok, order} <- SchemaValidator.topological_order(nodes, edges),
+         nodes_by_id = Map.new(nodes, &{&1["id"], &1}),
+         incoming_by_target = Enum.group_by(edges, & &1["target"]),
          {:ok, outputs_by_id, traces_rev} <-
            execute_nodes(
              order,
-             nodes,
-             edges,
+             nodes_by_id,
+             incoming_by_target,
              effective_inputs,
              target_ctx,
              now,
@@ -93,10 +95,16 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
 
   # A refused query refuses the whole run. Any other node error is part of the
   # result: it is recorded in that node's trace and evaluation continues.
-  defp execute_nodes(order, nodes, edges, effective_inputs, target_ctx, now, scrub_values, opts) do
-    nodes_by_id = Map.new(nodes, &{&1["id"], &1})
-    incoming_by_target = Enum.group_by(edges, & &1["target"])
-
+  defp execute_nodes(
+         order,
+         nodes_by_id,
+         incoming_by_target,
+         effective_inputs,
+         target_ctx,
+         now,
+         scrub_values,
+         opts
+       ) do
     Enum.reduce_while(order, {:ok, %{}, []}, fn node_id, {:ok, out_acc, tr_acc} ->
       nodes_by_id
       |> Map.fetch!(node_id)
