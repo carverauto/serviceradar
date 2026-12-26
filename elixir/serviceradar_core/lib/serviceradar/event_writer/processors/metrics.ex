@@ -612,7 +612,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
           {reresolved_snmp, dropped_snmp_ids} = reresolve_snmp_entries(retry_snmp, actor)
           {reresolved_host, dropped_host_ids} = reresolve_host_devices(retry_host)
 
-          emit_withheld_pins(all_pins, MapSet.union(dropped_snmp_ids, dropped_host_ids))
+          emit_dropped_retry_pins(MapSet.union(dropped_snmp_ids, dropped_host_ids), actor)
 
           next_snmp = reresolved_snmp ++ rescued_snmp
           next_host = Map.merge(reresolved_host, rescued_host)
@@ -682,13 +682,18 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   end
 
   defp rescue_blocked_bindings(blocked_snmp, blocked_host, blocked_ids, _attempt) do
-    {rescued_snmp, withheld_snmp_ids} = rescue_blocked_snmp(blocked_snmp, blocked_ids)
-    {rescued_host, withheld_host_ids} = rescue_blocked_host(blocked_host, blocked_ids)
+    {rescued_snmp, withheld_snmp_ids, changed_snmp_ids} =
+      rescue_blocked_snmp(blocked_snmp, blocked_ids)
+
+    {rescued_host, withheld_host_ids, changed_host_ids} =
+      rescue_blocked_host(blocked_host, blocked_ids)
+
+    emit_binding_changed(changed_snmp_ids ++ changed_host_ids)
 
     {rescued_snmp, rescued_host, MapSet.union(withheld_snmp_ids, withheld_host_ids)}
   end
 
-  defp rescue_blocked_snmp([], _blocked_ids), do: {[], MapSet.new()}
+  defp rescue_blocked_snmp([], _blocked_ids), do: {[], MapSet.new(), []}
 
   defp rescue_blocked_snmp(blocked_snmp, blocked_ids) do
     {explicit_blocked, ip_blocked} =
@@ -702,44 +707,45 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     ip_keys = for {_row, {:ip, key}} <- ip_blocked, uniq: true, do: key
     ip_redirects = if ip_keys == [], do: %{}, else: resolve_device_ids(ip_keys)
 
-    {rescued, withheld_ip_ids} =
-      Enum.reduce(ip_blocked, {[], MapSet.new()}, fn {row, {:ip, key}}, {acc, withheld} ->
+    {rescued, withheld_ip_ids, changed_ids} =
+      Enum.reduce(ip_blocked, {[], MapSet.new(), []}, fn {row, {:ip, key}},
+                                                         {acc, withheld, changed} ->
         case Map.get(ip_redirects, key) do
           new_uid when is_binary(new_uid) and new_uid != "" and new_uid != row.device_id ->
             if MapSet.member?(blocked_ids, new_uid) do
-              {acc, MapSet.put(withheld, row.device_id)}
+              {acc, MapSet.put(withheld, row.device_id), changed}
             else
-              emit_binding_changed([row.device_id])
-              {[{%{row | device_id: new_uid}, {:ip, key}} | acc], withheld}
+              {[{%{row | device_id: new_uid}, {:ip, key}} | acc], withheld,
+               [row.device_id | changed]}
             end
 
           _unchanged_or_missing ->
-            {acc, MapSet.put(withheld, row.device_id)}
+            {acc, MapSet.put(withheld, row.device_id), changed}
         end
       end)
 
-    {Enum.reverse(rescued), MapSet.union(explicit_withheld, withheld_ip_ids)}
+    {Enum.reverse(rescued), MapSet.union(explicit_withheld, withheld_ip_ids), changed_ids}
   end
 
   defp rescue_blocked_host(blocked_host, _blocked_ids) when map_size(blocked_host) == 0 do
-    {%{}, MapSet.new()}
+    {%{}, MapSet.new(), []}
   end
 
   defp rescue_blocked_host(blocked_host, blocked_ids) do
     current_host = blocked_host |> Map.keys() |> agent_device_uids()
 
-    Enum.reduce(blocked_host, {%{}, MapSet.new()}, fn {agent_id, old_uid}, {acc, withheld} ->
+    Enum.reduce(blocked_host, {%{}, MapSet.new(), []}, fn {agent_id, old_uid},
+                                                          {acc, withheld, changed} ->
       case Map.get(current_host, agent_id) do
         new_uid when is_binary(new_uid) and new_uid != "" and new_uid != old_uid ->
           if MapSet.member?(blocked_ids, new_uid) do
-            {acc, MapSet.put(withheld, old_uid)}
+            {acc, MapSet.put(withheld, old_uid), changed}
           else
-            emit_binding_changed([old_uid])
-            {Map.put(acc, agent_id, new_uid), withheld}
+            {Map.put(acc, agent_id, new_uid), withheld, [old_uid | changed]}
           end
 
         _unchanged_or_missing ->
-          {acc, MapSet.put(withheld, old_uid)}
+          {acc, MapSet.put(withheld, old_uid), changed}
       end
     end)
   end
@@ -749,26 +755,54 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
       withheld_pins = Map.take(pins, MapSet.to_list(withheld_ids))
       {remaining, _retained_set} = Fence.take_retained(withheld_pins, @fenced_pipeline)
 
-      if map_size(remaining) > 0 do
-        Enum.each(remaining, fn {device_id, pin} ->
-          :telemetry.execute(
-            [:serviceradar, :identity_fence, :retained],
-            %{count: 1},
-            %{
-              pipeline: @fenced_pipeline,
-              device_id: device_id,
-              reason: if(pin == :absent, do: :absent, else: :tombstoned)
-            }
-          )
-        end)
-
-        Logger.info(
-          "identity fence: withheld control-plane write(s) for #{map_size(remaining)} " <>
-            "unwritable device(s) (pipeline=#{@fenced_pipeline}): " <>
-            Enum.join(Enum.sort(Map.keys(remaining)), ", ")
-        )
-      end
+      emit_retained_reasons(remaining, fn _device_id, pin ->
+        if pin == :absent, do: :absent, else: :tombstoned
+      end)
     end
+
+    :ok
+  end
+
+  defp emit_dropped_retry_pins(dropped_ids, actor) do
+    if MapSet.size(dropped_ids) > 0 do
+      current_pins = dropped_ids |> MapSet.to_list() |> Fence.pin_batch()
+      {remaining, _retained_set} = Fence.take_retained(current_pins, @fenced_pipeline)
+      integer_ids = for {uid, pin} <- remaining, is_integer(pin), do: uid
+      tombstoned_ids = non_merge_tombstone_ids(integer_ids, actor)
+
+      emit_retained_reasons(remaining, fn device_id, pin ->
+        cond do
+          pin == :absent -> :absent
+          pin == :merged -> :tombstoned
+          MapSet.member?(tombstoned_ids, device_id) -> :tombstoned
+          true -> :binding_lost
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp emit_retained_reasons(remaining, _reason_fun) when map_size(remaining) == 0, do: :ok
+
+  defp emit_retained_reasons(remaining, reason_fun) do
+    Enum.each(remaining, fn {device_id, pin} ->
+      :telemetry.execute(
+        [:serviceradar, :identity_fence, :retained],
+        %{count: 1},
+        %{
+          pipeline: @fenced_pipeline,
+          device_id: device_id,
+          reason: reason_fun.(device_id, pin)
+        }
+      )
+    end)
+
+    Logger.info(
+      "identity fence: withheld control-plane write(s) for #{map_size(remaining)} " <>
+        "unwritable device(s) (pipeline=#{@fenced_pipeline}): " <>
+        Enum.join(Enum.sort(Map.keys(remaining)), ", ")
+    )
 
     :ok
   end
