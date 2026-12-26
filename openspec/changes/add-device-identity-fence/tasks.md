@@ -172,24 +172,13 @@ automatic, and the real defect is elsewhere.
       existing episode row" fails on the pre-fix code.
       Rationale: [D7's corrected upsert defect](design.md#the-corrected-upsert-defect).
 
-- [x] 7.4 **Record lineage at ingest, on observation.** When the upsert matches an existing row
-      whose `finding_uid` differs from the incoming one, write the previous and new identities
-      to `platform.anomaly_finding_lineage` before rewriting, so findings already recorded
-      under the old hash stay joinable. Written by ingest when the change is *observed* — never
-      by the merge on a prediction about edge behaviour.
-      Done (#4867, task 7.4): `@upsert_sql` in
-      `event_writer/processors/anomaly_episode_registry.ex` locks `existing`
-      `FOR NO KEY UPDATE` and inserts into `platform.anomaly_finding_lineage` via a
-      `lineage` CTE with `ON CONFLICT (previous_finding_uid, new_finding_uid) DO NOTHING`
-      when an existing episode row is actually updated with a changed non-blank `finding_uid`.
+- [x] 7.4 **Record lineage at ingest, on observation.** See the
+      [episode model](../../../docs/docs/anomaly-engine.md#episode-model) and the
+      `lineage` CTE in `AnomalyEpisodeRegistry.@upsert_sql` (#4867).
 
-- [x] 7.5 **Pin the continuation that already works.** Regression test: after A is merged into
-      B, the next report from the unchanged edge identity lands on the *same* episode row
-      (matched by `episode_uid`), with device attribution rewritten to B, `opened_at`
-      unchanged, occurrence count incremented, and no second row. This behaviour exists today
-      and is untested, which is why nobody knew it was there.
-      Done (#4867, task 7.5): pinned in `anomaly_episode_registry_db_test.exs`
-      ("merging device A into B continues the same episode row and records lineage").
+- [x] 7.5 **Pin merge continuation.** Covered in `anomaly_episode_registry_db_test.exs`
+      ("merging device A into B continues the same episode row and records lineage", #4867).
+      The test clears `DeviceCorrelationCache` explicitly pending task 9.2.
 
 - [ ] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
       cannot silence a still-reporting producer, so `clear_reason: "stale"` is honest and a

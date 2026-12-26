@@ -141,29 +141,22 @@ The registry's two finding-based fold arms could then miss the row when the edge
 started a new episode, inserting a duplicate and eventually stale-closing the original.
 The synthetic regression is
 `anomaly_episode_registry_db_test.exs`, "a merge-changed finding_uid is adopted by the
-existing episode row". This fix does not implement the remaining lineage, resolver,
-or historical repair tasks.
+existing episode row".
 
 #### What lineage is actually for
 
-The lineage table survives with a different writer and a different purpose. Rewriting
-`finding_uid` in place orphans findings already written under the old hash — the mirror of
-the corrected bug. The remaining lineage work will write **by ingest, on observation**, at the moment the upsert
-sees an incoming `finding_uid` differing from the stored one, recording the previous and new
-identities so historical rows stay joinable.
-
-Lineage keyed on an *observation* is sound. Lineage keyed on a *prediction* about edge
-behaviour — the original design — describes an event that never occurs, and a record that
-looks like a guarantee but can never fire is worse than none.
+Historical findings retain the hash they were written under. Only ingest observes
+which finding identity actually replaces it. Recording lineage at merge time would
+require predicting the next report's identity. See the [episode model](../../../docs/docs/anomaly-engine.md#episode-model)
+for the recording contract.
 
 #### A dependency this design now rests on
 
 Core's resolution follows merges only **incidentally**: `DeviceCorrelation` never calls
 `follow_canonical_device_id/2` and never reads `MergeAudit`. It lands on the survivor only
-because the source device is tombstoned *and* its anchors were reassigned. Neither is
-asserted as an invariant of the anomaly path and nothing tests it, so a future merge variant
-that stops tombstoning would silently break continuation. This must be either hardened onto
-the merge-aware resolver or written down and tested.
+because the source device is tombstoned *and* its anchors were reassigned. The task 7.5
+regression covers continuation through a reassigned agent after a cache clear.
+It does not assert both preconditions independently. Task 7.8 tracks that dependency.
 
 **Deliberately not doing:** projecting `Agent.device_uid` onto `MetricResource.device_id` to
 reach a world where the edge does flip. It is independently motivated — the same gap already
