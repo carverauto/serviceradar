@@ -9,7 +9,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   ## Integration id format
 
-  When a record does not carry an explicit `integration_id`, one is minted as:
+  A nonblank plugin `integration_id` takes precedence. Otherwise, when a
+  suitable key exists, the derived id has the form
 
       <source>:<kind>:<key>
 
@@ -21,15 +22,33 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   2. stable hardware id (`hardware_id`, `hw_id`, `machine_id`, `chassis_id`,
      `chassis_serial`, `asset_tag`, `uuid`, `hardware_uuid` and camelCase
      variants)
-  3. hostname (`hostname`/`name`/`host`)
-  4. MAC address — only when no other key exists. The MAC component is the
-     first valid MAC normalized via `IdentityReconciler.normalize_mac/1`
-     (uppercase, separator-free, 12 hex chars) so payload format variations
-     (`aa:bb…`, `AA-BB…`, multi-value blobs) cannot rotate the id.
+  3. first universally administered unicast MAC from the primary field,
+     then `metadata.mac_addresses`, then `alt_mac:` metadata keys.
+     `Mac.normalize_mac_list/1` normalizes each address to 12 uppercase hex
+     digits so separator and case differences cannot rotate the id.
 
-  A MAC is never used as the id component when a more stable key exists:
-  rotating/randomized MACs would otherwise rotate the `integration_id` and
-  mint a new duplicate device per rotation.
+  Hostnames/names/hosts are never used as the id component: many hosts share a
+  name, and a name-keyed id would merge unrelated devices. Locally administered
+  (randomized) and multicast MACs never key a derived `integration_id` either.
+  When none of those keys exist, no `integration_id` is derived and the record
+  resolves by its remaining evidence. A source whose MACs rotate needs a
+  plugin-supplied stable id; without one, a MAC change may produce a new record.
+
+  An update is admitted only on evidence the identity resolver can use: a
+  `sr:`/`serviceradar:` device id, a valid integration id, an Armis/NetBox id,
+  an agent id from a source that reports on itself (an observer agent's id
+  names the scanner, not the device), hardware serial or TLS fingerprint, a
+  valid MAC of any kind, or a valid IP address. A plugin-local `device_id`
+  alone is insufficient.
+  Any other update is skipped and counted as `:no_identity_evidence` in the
+  settled ingest outcome. An update whose only evidence is a locally
+  administered MAC is still written with no derived `integration_id`.
+
+  A complete source snapshot is always checked for freshness and validated
+  against every admitted record. A record admitted without an integration id
+  passes that validation, but the snapshot is then not activated: it advances
+  source absence only when no record was skipped and every admitted record
+  carries an integration id, so reported records are never marked absent.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -46,10 +65,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.AwxSourceRetirementWorker
   alias ServiceRadar.Inventory.Identity.GuestAddress
+  alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.Inventory.Identity.MergeEngine
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.IdentityReconciler
+  alias ServiceRadar.Inventory.Sync.Normalize
+  alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
   alias ServiceRadar.Repo
@@ -61,7 +83,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   @settled_reasons [
     :stale_awx_membership_generation,
     :awx_inventory_observation_bootstrap_requires_newer_generation,
-    :stale_source_snapshot
+    :stale_source_snapshot,
+    :no_identity_evidence
   ]
 
   @refused_reasons [
@@ -177,10 +200,17 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     retire_absent = Keyword.get(opts, :retire_absent, &AwxSourceRetirementWorker.enqueue/1)
 
     case transaction.(aggregates, fn -> ingest_payload(payload, status, opts, true) end) do
-      {:ok, %{notifications: notifications, state_events: state_events}} ->
+      {:ok, %{notifications: notifications, state_events: state_events} = committed} ->
         :ok = emit_state_events.(state_events)
         queue_awx_source_retirement(aggregates, retire_absent)
-        AwxMembershipReconciler.notify_committed(notifications, opts)
+
+        case AwxMembershipReconciler.notify_committed(notifications, opts) do
+          :ok ->
+            finalize_no_identity_evidence(Map.get(committed, :no_identity_evidence, 0), status)
+
+          other ->
+            other
+        end
 
       {:ok, {:superseded, superseded}} ->
         settle_superseded(superseded, payload, status)
@@ -367,11 +397,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     source_observation_preflight =
       Keyword.get(opts, :source_observation_preflight, &preflight_source_observations/3)
 
-    discovery_batches =
+    {discovery_batches, skipped_count} =
       payload
       |> discovery_envelopes()
-      |> Enum.map(fn envelope ->
-        {envelope, device_updates(envelope, payload, status)}
+      |> Enum.map_reduce(0, fn envelope, skipped ->
+        {updates, envelope_skipped} = device_updates(envelope, payload, status)
+        {discovery_batch(envelope, updates, envelope_skipped), skipped + envelope_skipped}
       end)
 
     context = source_observation_context(status, actor)
@@ -390,7 +421,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
              context,
              source_observation_preflight
            ),
-         updates = Enum.flat_map(process_batches, fn {_envelope, batch} -> batch end),
+         updates = Enum.flat_map(process_batches, & &1.updates),
          {:ok, state_events} <- sync_devices_if_present(updates, device_context, device_sync),
          :ok <-
            sync_source_observation_batches(
@@ -400,10 +431,23 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
            ) do
       case membership_sync.(payload, membership_context) do
         {:ok, notifications} when serialize_awx? and is_list(notifications) ->
-          {:ok, %{notifications: notifications, state_events: state_events}}
+          {:ok,
+           %{
+             notifications: notifications,
+             state_events: state_events,
+             no_identity_evidence: skipped_count
+           }}
 
         :ok when serialize_awx? ->
-          {:ok, %{notifications: [], state_events: state_events}}
+          {:ok,
+           %{
+             notifications: [],
+             state_events: state_events,
+             no_identity_evidence: skipped_count
+           }}
+
+        :ok ->
+          finalize_no_identity_evidence(skipped_count, status)
 
         result ->
           result
@@ -489,7 +533,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp preflight_source_observations(envelope, updates, context) do
-    DeviceSourceObservationIngestor.preflight(envelope, updates, context)
+    DeviceSourceObservationIngestor.preflight(envelope, updates, context,
+      allow_missing_integration_id: true
+    )
   end
 
   defp source_observation_context(status, actor) do
@@ -501,8 +547,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp preflight_source_observation_batches(batches, context, preflight) do
     batches
-    |> Enum.reduce_while({:ok, []}, fn {envelope, updates} = batch, acc ->
-      case preflight.(envelope, updates, context) do
+    |> Enum.reduce_while({:ok, []}, fn batch, acc ->
+      case preflight.(batch.envelope, batch.updates, context) do
         :ok -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :process} -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :idempotent} -> {:cont, acc}
@@ -517,8 +563,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp sync_source_observation_batches(batches, context, source_observation_sync) do
-    Enum.reduce_while(batches, :ok, fn {envelope, updates}, acc ->
-      case source_observation_sync.(envelope, updates, context) do
+    batches
+    |> Enum.filter(& &1.activate?)
+    |> Enum.reduce_while(:ok, fn batch, acc ->
+      case source_observation_sync.(batch.envelope, batch.updates, context) do
         :ok -> {:cont, acc}
         {:error, _} = error -> defer_or_halt(acc, error)
         _other -> {:halt, {:error, :invalid_source_observation_result}}
@@ -576,13 +624,20 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp discovery_envelope?(_value), do: false
 
   defp device_updates(envelope, payload, status) do
-    envelope
-    |> list_value(["devices", "assets"])
-    |> Enum.map(&device_update(&1, envelope, payload, status))
-    |> Enum.reject(&is_nil/1)
+    {updates_rev, skipped} =
+      envelope
+      |> list_value(["devices", "assets"])
+      |> Enum.reduce({[], 0}, fn device, {updates, skipped} ->
+        case device_update(device, envelope, payload, status) do
+          {:ok, update} -> {[update | updates], skipped}
+          {:skip, :no_identity_evidence} -> {updates, skipped + 1}
+        end
+      end)
+
+    {Enum.reverse(updates_rev), skipped}
   end
 
-  defp device_update(device, envelope, payload, status) when is_map(device) do
+  defp device_update(device, envelope, payload, status) do
     metadata = device_metadata(device, envelope, payload)
 
     mac =
@@ -613,18 +668,42 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     }
 
     if strong_enough?(update) do
-      update
+      {:ok, update}
+    else
+      {:skip, :no_identity_evidence}
     end
   end
 
-  defp device_update(_device, _envelope, _payload, _status), do: nil
+  defp first_metadata_mac(metadata), do: metadata |> device_macs(nil) |> List.first()
 
-  defp first_metadata_mac(%{"mac_addresses" => [mac | _]}) when is_binary(mac), do: mac
-  defp first_metadata_mac(_metadata), do: nil
+  defp device_macs(metadata, primary),
+    do: Ids.extract_mac_values(%{mac: primary}, metadata || %{})
 
   defp strong_enough?(update) do
-    present?(update["device_id"]) or present?(update["ip"]) or present?(update["mac"]) or
-      present?(get_in(update, ["metadata", "integration_id"]))
+    normalized = Normalize.normalize_update(update)
+    ids = SourcePolicy.effective_identifiers(%{normalized | mac: nil})
+
+    Ids.serviceradar_uuid?(normalized.device_id) or
+      Ids.service_device_id?(normalized.device_id) or
+      Ids.has_strong_identifier?(ids) or
+      Ids.extract_mac_values(normalized, normalized.metadata) != [] or
+      valid_ip?(ids.ip)
+  end
+
+  defp discovery_batch(envelope, updates, skipped) do
+    %{
+      envelope: envelope,
+      updates: updates,
+      activate?:
+        skipped == 0 and Enum.all?(updates, &present?(get_in(&1, ["metadata", "integration_id"])))
+    }
+  end
+
+  defp finalize_no_identity_evidence(0, _status), do: :ok
+
+  defp finalize_no_identity_evidence(count, status) do
+    {:settled, :no_identity_evidence,
+     Map.put(base_discovery_meta(status), :no_identity_evidence, count)}
   end
 
   # Resolve the device's canonical IP. Most plugins set `ip` directly. The AWX
@@ -640,10 +719,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   # payloads still wrap it in stringified `variables`. A host whose
   # `ansible_host` is a DNS name stays IP-less — we never fabricate an address.
   defp device_ip(device) do
-    case string_value(device, ["ip", "ip_address", "ipAddress"]) do
-      ip when is_binary(ip) -> ip
-      _ -> awx_ansible_host_ip(device)
-    end
+    ip = string_value(device, ["ip", "ip_address", "ipAddress"])
+    if valid_ip?(ip), do: ip, else: awx_ansible_host_ip(device)
   end
 
   defp awx_ansible_host_ip(device) do
@@ -725,6 +802,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> enrich_awx_proxmox_metadata(device, envelope)
 
     base
+    |> drop_blank("integration_id")
     |> maybe_put_new("integration_type", string_value(envelope, ["source"]) || "plugin")
     |> maybe_put_new("integration_id", integration_id(device, envelope))
     |> maybe_put("plugin_discovery_schema", @schema)
@@ -813,14 +891,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp integration_id(device, envelope) do
     metadata = map_value(device, ["metadata"]) || %{}
 
-    string_value(metadata, ["integration_id", "integrationId"]) ||
-      string_value(device, ["integration_id", "integrationId"]) ||
-      prefixed_identifier(envelope, device)
+    sources = [
+      {metadata, "integration_id"},
+      {metadata, "integrationId"},
+      {device, "integration_id"},
+      {device, "integrationId"}
+    ]
+
+    case Enum.find(sources, fn {map, key} -> present?(Map.get(map, key)) end) do
+      nil -> prefixed_identifier(envelope, device)
+      {map, key} -> explicit_integration_id(Map.get(map, key))
+    end
   end
 
-  # Key preference: serial > stable hardware id > hostname > normalized MAC.
-  # MAC is the last resort because rotating/randomized MACs must not rotate
-  # the integration_id (see moduledoc).
+  defp explicit_integration_id(value) when is_binary(value), do: String.trim(value)
+  defp explicit_integration_id(value), do: value
+
+  # Key preference: serial > stable hardware id > normalized universally
+  # administered unicast MAC. Names and locally administered or multicast MACs
+  # never key a derived integration_id (see moduledoc).
   defp prefixed_identifier(envelope, device) do
     source = string_value(envelope, ["source"]) || "plugin"
     kind = string_value(device, ["type", "kind", "role"]) || "device"
@@ -829,13 +918,19 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       first_present([
         string_value(device, ["serial", "serial_number", "serialNumber"]),
         stable_hardware_id(device),
-        string_value(device, ["hostname", "name", "host"]),
-        IdentityReconciler.normalize_mac(
-          string_value(device, ["mac", "mac_address", "macAddress"])
+        universal_unicast_mac(
+          device_macs(
+            map_value(device, ["metadata"]),
+            string_value(device, ["mac", "mac_address", "macAddress"])
+          )
         )
       ])
 
     if present?(value), do: "#{source}:#{kind}:#{value}"
+  end
+
+  defp universal_unicast_mac(macs) do
+    Enum.find(macs, &(not Mac.locally_administered_mac?(&1) and not Mac.multicast_mac?(&1)))
   end
 
   defp stable_hardware_id(device) do
@@ -966,6 +1061,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp drop_blank(map, key) do
+    if present?(Map.get(map, key)), do: map, else: Map.delete(map, key)
+  end
 
   defp maybe_put_new(map, _key, nil), do: map
   defp maybe_put_new(map, _key, ""), do: map
