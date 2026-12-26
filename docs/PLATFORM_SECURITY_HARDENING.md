@@ -59,6 +59,11 @@ Land + observe in this order. Each step is independently revertible.
    in place — enforced CSP still emits reports for the bits the
    browser blocked.
 
+   Three rules do not wait for this step and are enforced in both
+   modes: only pages of the same origin may frame the application
+   (`frame-ancestors`, with `X-Frame-Options: SAMEORIGIN` for older
+   browsers), `base-uri 'self'` and `object-src 'none'`.
+
 ## 2. Required env vars (release builds)
 
 `config/prod.exs` reads these at `mix release` time. Builds will
