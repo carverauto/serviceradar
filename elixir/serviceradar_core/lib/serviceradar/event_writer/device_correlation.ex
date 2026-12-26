@@ -172,23 +172,29 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     actor = SystemActor.system(:event_writer_device_correlation)
     canonical_hint = snmp_metric_canonical_hint(candidate, actor)
 
-    lookup_snmp_metric_by_hint(candidate, canonical_hint, actor) ||
-      lookup_snmp_metric_by_raw_device(candidate, canonical_hint, actor) ||
-      lookup_snmp_metric_by_target(candidate, actor) ||
-      lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor)
+    cond do
+      canonical_device_uid?(candidate.device_uid) and is_nil(canonical_hint) ->
+        nil
+
+      is_binary(canonical_hint) ->
+        lookup_snmp_metric_by_hint(candidate, canonical_hint, actor) ||
+          lookup_snmp_metric_by_raw_device(candidate, canonical_hint, actor) ||
+          lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor) ||
+          lookup_snmp_metric_by_target(candidate, canonical_hint, actor)
+
+      true ->
+        lookup_snmp_metric_by_target(candidate, nil, actor)
+    end
   rescue
     error ->
       Logger.debug("SNMP metric tuple correlation lookup failed: #{Exception.message(error)}")
       nil
   end
 
-  defp lookup_snmp_metric_by_hint(candidate, canonical_hint, actor)
-       when is_binary(canonical_hint) do
+  defp lookup_snmp_metric_by_hint(candidate, canonical_hint, actor) do
     query_snmp_metric_by_device(candidate, canonical_hint, actor) ||
       query_snmp_metric_hourly_by_device(candidate, canonical_hint, actor)
   end
-
-  defp lookup_snmp_metric_by_hint(_candidate, _canonical_hint, _actor), do: nil
 
   defp lookup_snmp_metric_by_raw_device(
          %{device_uid: "sr:" <> _ = raw_uid} = candidate,
@@ -202,12 +208,16 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
 
   defp lookup_snmp_metric_by_raw_device(_candidate, _canonical_hint, _actor), do: nil
 
-  defp lookup_snmp_metric_by_target(%{target_device_ip: target_device_ip} = candidate, actor)
+  defp lookup_snmp_metric_by_target(
+         %{target_device_ip: target_device_ip} = candidate,
+         canonical_hint,
+         actor
+       )
        when is_binary(target_device_ip) do
-    query_snmp_metric_hourly_by_target(candidate, actor)
+    query_snmp_metric_hourly_by_target(candidate, canonical_hint, actor)
   end
 
-  defp lookup_snmp_metric_by_target(_candidate, _actor), do: nil
+  defp lookup_snmp_metric_by_target(_candidate, _canonical_hint, _actor), do: nil
 
   # `platform.timeseries_metrics` is not rewritten on merge and has no index on
   # `target_device_ip`, so during the hourly continuous aggregate lag window a
@@ -215,8 +225,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   # lookup plus `idx_timeseries_metrics_device_if_metric_time`. Each source UID
   # is re-verified with `resolve_live_canonical_uid/2` so reversed/unmerged
   # edges can never cross-attribute an unrelated live device.
-  defp lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor)
-       when is_binary(canonical_hint) do
+  defp lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor) do
     find_snmp_metric_in_merged_sources(
       candidate,
       canonical_hint,
@@ -227,8 +236,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       actor
     )
   end
-
-  defp lookup_snmp_metric_by_merged_sources(_candidate, _canonical_hint, _actor), do: nil
 
   defp find_snmp_metric_in_merged_sources(_cand, _hint, _frontier, _seen, 0, _budget, _actor),
     do: nil
@@ -404,7 +411,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     )
   end
 
-  defp query_snmp_metric_hourly_by_target(candidate, actor) do
+  defp query_snmp_metric_hourly_by_target(candidate, canonical_hint, actor) do
     """
     SELECT device_id
     FROM platform.timeseries_metrics_interface_hourly
@@ -423,7 +430,12 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       candidate.partition
     ])
     |> resolve_snmp_metric_uid(actor)
+    |> match_canonical_hint(canonical_hint)
   end
+
+  defp match_canonical_hint(uid, nil), do: uid
+  defp match_canonical_hint(uid, canonical_hint) when uid == canonical_hint, do: uid
+  defp match_canonical_hint(_uid, _canonical_hint), do: nil
 
   defp query_snmp_metric_raw_device_uid(sql, params) do
     caller = {__MODULE__, :snmp_metric_device_uid}
