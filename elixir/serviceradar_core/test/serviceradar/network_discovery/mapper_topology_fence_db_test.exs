@@ -82,6 +82,24 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     refute_received {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^local_uid}}
   end
 
+  test "an existing subnet edge leaves the router available for a WireGuard name match",
+       %{actor: actor} do
+    a = seed_device!(actor, "192.0.2.81", "00:00:5e:00:53:81", "router-a.example.com", 12)
+    b = seed_device!(actor, "192.0.2.82", "00:00:5e:00:53:82", "router-b.example.com", 12)
+    c = seed_device!(actor, "192.0.2.83", "00:00:5e:00:53:83", "router-c.example.com", 12)
+    seed_interface!(actor, a.uid, a.ip, 1, "wg-pair", ["198.51.100.80"])
+    seed_interface!(actor, b.uid, b.ip, 1, "wg-other", ["198.51.100.81"])
+    seed_interface!(actor, c.uid, c.ip, 1, "wg-pair", ["198.51.100.90"])
+
+    payload = Jason.encode!([topology_entry(b, a, 2, "eth2")])
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    [local, peer] = Enum.sort([a.uid, c.uid])
+
+    assert [%{protocol: "wireguard-derived", neighbor_device_id: ^peer}] =
+             links_for_local!(local, actor)
+  end
+
   test "concurrent merge between pin and write redirects links and interface settings to survivor",
        ctx do
     %{actor: actor} = ctx
@@ -259,7 +277,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     refute Map.has_key?(del_after.metadata || %{}, "device_role")
   end
 
-  defp seed_device!(actor, ip, mac, hostname) do
+  defp seed_device!(actor, ip, mac, hostname, type_id \\ 0) do
     uid = "sr:" <> Ecto.UUID.generate()
     normalized_mac = mac |> String.replace(":", "") |> String.upcase()
 
@@ -269,6 +287,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
         uid: uid,
         ip: ip,
         hostname: hostname,
+        type_id: type_id,
         discovery_sources: ["mapper"]
       })
       |> Ash.create(actor: actor)
@@ -286,7 +305,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     device
   end
 
-  defp seed_interface!(actor, device_id, device_ip, if_index, if_name) do
+  defp seed_interface!(actor, device_id, device_ip, if_index, if_name, ips \\ []) do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
     {:ok, _iface} =
@@ -298,6 +317,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
         device_ip: device_ip,
         if_index: if_index,
         if_name: if_name,
+        ip_addresses: ips,
         if_type: 6,
         available_metrics: [
           %{"name" => "ifInOctets", "oid" => ".1.3.6.1.2.1.2.2.1.10"},

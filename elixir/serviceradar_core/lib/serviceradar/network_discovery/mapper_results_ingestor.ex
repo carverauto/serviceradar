@@ -611,14 +611,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> resolve_topology_device_ids()
         |> enrich_resolved_topology_records()
 
-      records_with_wireguard = add_deterministic_wireguard_links(final_records)
-
-      if records_with_wireguard == [] do
+      if final_records == [] do
         Logger.debug("No topology links to ingest after device ID resolution")
         record_job_runs(updates, status: :success, source_kind: :topology)
         :ok
       else
-        ingest_fenced_topology(records_with_wireguard, updates, actor)
+        ingest_fenced_topology(final_records, updates, actor)
       end
     else
       {:error, reason} ->
@@ -711,7 +709,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp empty_written_topology_result, do: %{surviving: [], rejected: []}
 
-  defp write_fenced_topology(records, actor) do
+  defp write_fenced_topology(payload, actor) do
+    records = payload ++ deterministic_wireguard_links(payload)
     device_ids = Enum.flat_map(records, &topology_record_device_ids/1)
     {pins, merged} = Fence.pin_batch_with_merged_revisions(device_ids)
 
@@ -719,6 +718,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       actor: actor,
       attempt: 1,
       merged: merged,
+      payload: payload,
       bootstrap?: topology_metric_bootstrap_enabled?(records)
     }
 
@@ -803,7 +803,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             topology_retry_snapshot(stale_records, pins, stale, batch)
           end
 
-        eligible = filter_current_topology_owners(fresh_records)
+        eligible = filter_current_topology_owners(fresh_records, batch.payload)
 
         case execute_topology_bulk(eligible, pins, batch) do
           {:ok, written} -> {:ok, {written, invalid_redirects, retry}}
@@ -860,9 +860,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     MapSet.new(scrubbed)
   end
 
-  defp filter_current_topology_owners(records) do
+  defp filter_current_topology_owners(records, payload) do
     {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
-    tunnels = current_wireguard_keys(inferred)
+
+    tunnels =
+      if inferred == [] do
+        MapSet.new()
+      else
+        MapSet.new(deterministic_wireguard_links(payload), &wireguard_key/1)
+      end
 
     evidence =
       for record <- ordinary, {_, source} <- Map.get(record, :resolved_fields, %{}), do: source
@@ -891,14 +897,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
     (is_nil(ip) or address_owner(owners, topology_record_partition(record), ip, uid) != :displaced) and
       match?([%{^field => ^uid}], resolve_topology_endpoints([original], index))
-  end
-
-  defp current_wireguard_keys([]), do: MapSet.new()
-
-  defp current_wireguard_keys([record | _]) do
-    record.partition
-    |> deterministic_wireguard_links([])
-    |> MapSet.new(&wireguard_key/1)
   end
 
   defp wireguard_key(record) do
@@ -5075,13 +5073,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # - same exact tunnel name appears on exactly 2 router devices
   # - each side provides at least one tunnel IP
   # Emits a single derived WireGuard edge for that pair.
-  defp add_deterministic_wireguard_links([]), do: []
+  defp deterministic_wireguard_links(records) do
+    partition = inference_context(records).partition
 
-  defp add_deterministic_wireguard_links(records) do
-    records ++ deterministic_wireguard_links(inference_context(records).partition, records)
-  end
-
-  defp deterministic_wireguard_links(partition, records) do
     interfaces =
       partition
       |> lookup_recent_wireguard_interfaces_by_partition()
@@ -5755,8 +5749,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp alias_ip_mac_guarded_source?(metadata) when is_map(metadata) do
     metadata_value(metadata, "source") in @alias_ip_mac_guarded_sources
   end
-
-  defp alias_ip_mac_guarded_source?(_), do: false
 
   defp topology_record_metadata(%{metadata: metadata}) when is_map(metadata), do: metadata
   defp topology_record_metadata(%{"metadata" => metadata}) when is_map(metadata), do: metadata
