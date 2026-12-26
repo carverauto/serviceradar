@@ -178,17 +178,6 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     assert SecretRedaction.redact_text(text) == text
   end
 
-  test "masks the community a stored trap carries as a varbind and keeps the others" do
-    description = %{"oid" => "1.3.6.1.2.1.1.1.0", "value" => "OCTET STRING: synthetic notice"}
-
-    for oid <- ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"] do
-      community = %{"oid" => oid, "value" => "OCTET STRING: example-community"}
-
-      assert SecretRedaction.redact_value([community, description]) ==
-               [%{"oid" => oid, "value" => "[REDACTED]"}, description]
-    end
-  end
-
   test "masks the SNMP community key in text however its separator is written" do
     for key <- ["snmp_community", "snmp.community", "snmp-community", "SNMP.Community"] do
       assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=example-community") ==
@@ -202,56 +191,18 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     assert SecretRedaction.redact_text(text) == text
   end
 
-  test "masks a forwarded community a stored trap copied into its detail and body" do
-    snmp = %{
-      "version" => "V2C",
-      "detail" => "example-community",
-      "varbinds" => [
-        %{"oid" => "1.3.6.1.6.3.1.1.4.1.0", "value" => "OBJECT IDENTIFIER: 1.3.6.1.6.3.1.1.5.3"},
-        %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"}
-      ]
-    }
+  test "masks an unquoted SNMP community that starts with a number sign" do
+    for key <- ["snmp_community", "snmp.community", "snmp-community", "SNMP.Community"] do
+      assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=#example-community") ==
+               "trap from 192.0.2.10 #{key}=[REDACTED]"
 
-    record = %{
-      "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: example-community",
-      "attributes" => %{"snmp" => snmp, "bgp" => %{"community" => "64500:100"}}
-    }
+      assert SecretRedaction.redact_text("{#{key}, #example-community}") ==
+               "{#{key}, [REDACTED]}"
+    end
 
-    redacted = SecretRedaction.redact_snmp_trap(record)
-
-    assert redacted["body"] == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: [REDACTED]"
-    assert redacted["attributes"]["snmp"]["detail"] == "[REDACTED]"
-    assert redacted["attributes"]["bgp"] == %{"community" => "64500:100"}
-
-    assert Enum.at(redacted["attributes"]["snmp"]["varbinds"], 1) ==
-             %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "[REDACTED]"}
-
-    refute inspect(redacted, limit: :infinity, printable_limit: :infinity) =~ "example-community"
-
-    assert SecretRedaction.redact_value(%{"snmp" => snmp})["snmp"]["detail"] == "[REDACTED]"
-
-    bgp_log = %{"body" => "route community: 64500:100", "attributes" => %{"community" => "64500:100"}}
-    assert SecretRedaction.redact_snmp_trap(bgp_log) == bgp_log
-  end
-
-  test "strips the community from a trap daemon message before trap rules see it" do
-    uptime = %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 100"}
-
-    payload = %{
-      "source_ip" => "192.0.2.10",
-      "community" => "example-community",
-      "body" => "SNMP trap from 192.0.2.10: example-community",
-      "varbinds" => [
-        uptime,
-        %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"}
-      ]
-    }
-
-    assert SecretRedaction.strip_snmp_trap_community(payload) == %{
-             "source_ip" => "192.0.2.10",
-             "body" => "SNMP trap from 192.0.2.10: [REDACTED]",
-             "varbinds" => [uptime]
-           }
+    for text <- ["community=#64500", "{community, #64500}", "bgp.community: #64500"] do
+      assert SecretRedaction.redact_text(text) == text
+    end
   end
 
   describe "redact_text/1" do

@@ -353,7 +353,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   defp load_log(result, scope) do
     case result do
       {:ok, %{"results" => [log | _]}} when is_map(log) ->
-        {log |> augment_log(scope) |> SecretRedaction.redact_snmp_trap(), nil}
+        {log |> augment_log(scope) |> redact_snmp_trap_row(), nil}
 
       {:ok, %{"results" => []}} ->
         {nil, "Log entry not found."}
@@ -423,7 +423,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     case srql_module().query(strip_embedded_limit(query), opts) do
       {:ok, %{"results" => results} = resp} when is_list(results) ->
         entries =
-          results |> Enum.with_index() |> Enum.map(fn {row, idx} -> stream_entry(row, idx) end)
+          results
+          |> Enum.with_index()
+          |> Enum.map(fn {row, idx} -> row |> redact_snmp_trap_row() |> stream_entry(idx) end)
 
         entries =
           if is_nil(cursor) and is_map(log) do
@@ -539,6 +541,18 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
       {:error, _reason} ->
         Map.merge(srql, %{builder_supported: false, builder_sync: false})
+    end
+  end
+
+  defp redact_snmp_trap_row(%{} = log) do
+    case parse_attributes(Map.get(log, "attributes")) do
+      %{} = attributes ->
+        log
+        |> Map.put("attributes", unwrap_nested_attributes(attributes))
+        |> SecretRedaction.redact_snmp_trap()
+
+      _ ->
+        log
     end
   end
 
