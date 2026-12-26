@@ -109,22 +109,22 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
 - [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
-- [ ] 5.8 `inventory/device_source_observation_ingestor.ex` -- **blocked as written**: its test
-      is `use ExUnit.Case, async: true` with no `DataCase`
-      (`device_source_observation_ingestor_test.exs:2`), so adding a database read to the ingest
-      path breaks the database-free unit tier. Either move the pin outside the unit-tested
-      function or reclassify the test.
+- [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
+      database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
+      live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
 
 ## 6. Reassign what the merge currently misses
 
 - [x] 6.1 Reassign `InterfaceSettings` on merge. See the collision and threshold state
       regression in `identity_reconciler_merge_test.exs`.
-- [ ] 6.2 Stateful alert rule state — keyed on an interpolated `"device_id=sr:<uid>"` string
-      with no FK. Either reassign it or key it so it can be.
+- [x] 6.2 Reassign stateful alert snapshots on merge. See
+      `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
+      resolution routing regression in `identity_reconciler_merge_test.exs`.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
       merge soft-deletes.
-- [ ] 6.4 Add each newly reassigned table to the declared reassignment inventory, and add a
-      test asserting the inventory matches what the merge actually moves.
+- [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
+      `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
+      ordering and AshPostgres metadata checks.
 
 ## 7. Episodes
 

@@ -218,6 +218,261 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
              ])
   end
 
+  test "merge reassigns stateful alert rule states, handles composite keys and collisions, and keeps unrelated rows",
+       %{actor: actor} do
+    from_uid = "sr:" <> Ecto.UUID.generate()
+    to_uid = "sr:" <> Ecto.UUID.generate()
+    prefix_ext_uid = from_uid <> "-ext"
+    third_uid = "sr:" <> Ecto.UUID.generate()
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    standalone_rule_id = Ecto.UUID.generate()
+    composite_rule_id = Ecto.UUID.generate()
+    collision_rule_id = Ecto.UUID.generate()
+    values_only_rule_id = Ecto.UUID.generate()
+
+    assert {:ok, _} =
+             create_device(actor, from_uid, "alert-state-from.example.com", %{ip: "192.0.2.30"})
+
+    assert {:ok, _} =
+             create_device(actor, to_uid, "alert-state-to.example.com", %{ip: "192.0.2.31"})
+
+    standalone_alert_id = insert_alert!(from_uid, "Standalone open alert")
+    survivor_alert_id = insert_alert!(to_uid, "Survivor open alert")
+    losing_alert_id = insert_alert!(from_uid, "Losing colliding open alert")
+
+    standalone_id =
+      insert_stateful_alert_rule_state!(
+        standalone_rule_id,
+        "device_id=#{from_uid}",
+        %{"device_id" => from_uid},
+        %{
+          window_seconds: 300,
+          bucket_seconds: 60,
+          current_bucket_start: now,
+          bucket_counts: %{"0" => 4},
+          last_seen_at: now,
+          last_fired_at: now,
+          last_notification_at: now,
+          cooldown_until: DateTime.shift(now, minute: 5),
+          alert_id: standalone_alert_id,
+          first_seen_at: DateTime.shift(now, minute: -2),
+          diagnostics: %{"last_reason" => "threshold"}
+        }
+      )
+
+    composite_id =
+      insert_stateful_alert_rule_state!(
+        composite_rule_id,
+        "region=east|device_id=#{from_uid}|service=api",
+        %{"region" => "east", "device_id" => from_uid, "service" => "api"},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 2}}
+      )
+
+    prefix_ext_id =
+      insert_stateful_alert_rule_state!(
+        composite_rule_id,
+        "device_id=#{prefix_ext_uid}",
+        %{"device_id" => prefix_ext_uid},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 1}}
+      )
+
+    survivor_id =
+      insert_stateful_alert_rule_state!(
+        collision_rule_id,
+        "region=west|device_id=#{to_uid}",
+        %{"region" => "west", "device_id" => to_uid},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 9}, alert_id: survivor_alert_id}
+      )
+
+    losing_id =
+      insert_stateful_alert_rule_state!(
+        collision_rule_id,
+        "region=west|device_id=#{from_uid}",
+        %{"region" => "west", "device_id" => from_uid},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 3}, alert_id: losing_alert_id}
+      )
+
+    values_only_id =
+      insert_stateful_alert_rule_state!(
+        values_only_rule_id,
+        "service=billing",
+        %{"device_id" => from_uid, "service" => "billing"},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 5}}
+      )
+
+    unrelated_id =
+      insert_stateful_alert_rule_state!(
+        standalone_rule_id,
+        "device_id=#{third_uid}",
+        %{"device_id" => third_uid},
+        %{current_bucket_start: now, bucket_counts: %{"0" => 7}}
+      )
+
+    assert :ok = IdentityReconciler.merge_devices(from_uid, to_uid, actor: actor)
+
+    assert %{rows: rows} =
+             Repo.query!(
+               """
+               SELECT id, rule_id, group_key, group_values, window_seconds, bucket_seconds,
+                      bucket_counts, alert_id, diagnostics
+               FROM platform.stateful_alert_rule_states
+               WHERE id = ANY($1::uuid[])
+               """,
+               [
+                 Enum.map(
+                   [
+                     standalone_id,
+                     composite_id,
+                     prefix_ext_id,
+                     survivor_id,
+                     losing_id,
+                     values_only_id,
+                     unrelated_id
+                   ],
+                   &Ecto.UUID.dump!/1
+                 )
+               ]
+             )
+
+    by_id =
+      Map.new(rows, fn [
+                         id,
+                         rule_id,
+                         group_key,
+                         group_values,
+                         window_seconds,
+                         bucket_seconds,
+                         bucket_counts,
+                         alert_id,
+                         diagnostics
+                       ] ->
+        {Ecto.UUID.cast!(id),
+         %{
+           rule_id: Ecto.UUID.cast!(rule_id),
+           group_key: group_key,
+           group_values: group_values,
+           window_seconds: window_seconds,
+           bucket_seconds: bucket_seconds,
+           bucket_counts: bucket_counts,
+           alert_id: if(alert_id, do: Ecto.UUID.cast!(alert_id)),
+           diagnostics: diagnostics
+         }}
+      end)
+
+    refute Map.has_key?(by_id, losing_id)
+
+    assert %{
+             rule_id: ^standalone_rule_id,
+             group_key: standalone_key,
+             group_values: %{"device_id" => ^to_uid},
+             window_seconds: 300,
+             bucket_seconds: 60,
+             bucket_counts: %{"0" => 4},
+             alert_id: ^standalone_alert_id,
+             diagnostics: %{"last_reason" => "threshold"}
+           } = Map.fetch!(by_id, standalone_id)
+
+    assert standalone_key == "device_id=#{to_uid}"
+
+    assert %{
+             group_key: composite_key,
+             group_values: %{"region" => "east", "device_id" => ^to_uid, "service" => "api"},
+             bucket_counts: %{"0" => 2}
+           } = Map.fetch!(by_id, composite_id)
+
+    assert composite_key == "region=east|device_id=#{to_uid}|service=api"
+
+    assert %{
+             group_key: prefix_key,
+             group_values: %{"device_id" => ^prefix_ext_uid},
+             bucket_counts: %{"0" => 1}
+           } = Map.fetch!(by_id, prefix_ext_id)
+
+    assert prefix_key == "device_id=#{prefix_ext_uid}"
+
+    assert %{
+             group_key: survivor_key,
+             group_values: %{"region" => "west", "device_id" => ^to_uid},
+             bucket_counts: %{"0" => 9},
+             alert_id: ^survivor_alert_id
+           } = Map.fetch!(by_id, survivor_id)
+
+    assert survivor_key == "region=west|device_id=#{to_uid}"
+
+    assert %{
+             group_key: "service=billing",
+             group_values: %{"device_id" => ^to_uid, "service" => "billing"},
+             bucket_counts: %{"0" => 5}
+           } = Map.fetch!(by_id, values_only_id)
+
+    assert %{
+             group_key: unrelated_key,
+             group_values: %{"device_id" => ^third_uid},
+             bucket_counts: %{"0" => 7}
+           } = Map.fetch!(by_id, unrelated_id)
+
+    assert unrelated_key == "device_id=#{third_uid}"
+
+    assert %{rows: alert_rows} =
+             Repo.query!(
+               """
+               SELECT id, device_uid, status, resolved_at, resolved_by, resolution_note
+               FROM platform.alerts
+               WHERE id = ANY($1::uuid[])
+               """,
+               [
+                 Enum.map(
+                   [standalone_alert_id, survivor_alert_id, losing_alert_id],
+                   &Ecto.UUID.dump!/1
+                 )
+               ]
+             )
+
+    alerts_by_id =
+      Map.new(alert_rows, fn [id, device_uid, status, resolved_at, resolved_by, resolution_note] ->
+        {Ecto.UUID.cast!(id),
+         %{
+           device_uid: device_uid,
+           status: status,
+           resolved_at: resolved_at,
+           resolved_by: resolved_by,
+           resolution_note: resolution_note
+         }}
+      end)
+
+    assert %{
+             status: "resolved",
+             resolved_by: "system",
+             resolved_at: losing_resolved_at,
+             resolution_note: "Superseded by survivor snapshot during device merge"
+           } = Map.fetch!(alerts_by_id, losing_alert_id)
+
+    assert losing_resolved_at
+
+    assert %{
+             device_uid: ^to_uid,
+             status: "pending",
+             resolved_at: nil
+           } = Map.fetch!(alerts_by_id, survivor_alert_id)
+
+    assert %{
+             device_uid: ^to_uid,
+             status: "pending",
+             resolved_at: nil
+           } = Map.fetch!(alerts_by_id, standalone_alert_id)
+
+    assert [resolve_job] = routing_jobs(losing_alert_id)
+    assert resolve_job["queue"] == "notifications"
+    assert resolve_job["args"]["lifecycle_reason"] == "resolve"
+    assert resolve_job["args"]["alert_id"] == losing_alert_id
+    assert Map.has_key?(resolve_job["args"], "step_number")
+    assert Map.has_key?(resolve_job["args"], "dedupe_key")
+
+    assert routing_jobs(survivor_alert_id) == []
+    assert routing_jobs(standalone_alert_id) == []
+  end
+
   test "merge preserves manual classification before combining provenance", %{actor: actor} do
     cases = [
       {["manual", "netbox"], "Switch", 10, ["armis"], "Tablet", 4, {"Switch", 10}},
@@ -753,6 +1008,74 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
     )
 
     episode_uid
+  end
+
+  defp routing_jobs(alert_id) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT worker, queue, args
+        FROM platform.oban_jobs
+        WHERE worker = $1 AND args->>'alert_id' = $2
+        ORDER BY id
+        """,
+        ["ServiceRadar.Notifications.RoutingWorker", alert_id]
+      )
+
+    Enum.map(rows, fn [worker, queue, args] ->
+      %{"worker" => worker, "queue" => queue, "args" => args}
+    end)
+  end
+
+  defp insert_alert!(device_uid, title) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.alerts (title, severity, status, device_uid)
+        VALUES ($1, 'warning', 'pending', $2)
+        RETURNING id
+        """,
+        [title, device_uid]
+      )
+
+    Ecto.UUID.cast!(id)
+  end
+
+  defp insert_stateful_alert_rule_state!(rule_id, group_key, group_values, attrs) do
+    now = Map.fetch!(attrs, :current_bucket_start)
+
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.stateful_alert_rule_states
+          (rule_id, group_key, group_values, window_seconds, bucket_seconds,
+           current_bucket_start, bucket_counts, last_seen_at, last_fired_at,
+           last_notification_at, cooldown_until, alert_id, first_seen_at, diagnostics)
+        VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb)
+        RETURNING id
+        """,
+        [
+          Ecto.UUID.dump!(rule_id),
+          group_key,
+          group_values,
+          Map.get(attrs, :window_seconds, 300),
+          Map.get(attrs, :bucket_seconds, 60),
+          now,
+          Map.get(attrs, :bucket_counts, %{}),
+          Map.get(attrs, :last_seen_at),
+          Map.get(attrs, :last_fired_at),
+          Map.get(attrs, :last_notification_at),
+          Map.get(attrs, :cooldown_until),
+          case Map.get(attrs, :alert_id) do
+            nil -> nil
+            uuid -> Ecto.UUID.dump!(uuid)
+          end,
+          Map.get(attrs, :first_seen_at),
+          Map.get(attrs, :diagnostics, %{})
+        ]
+      )
+
+    Ecto.UUID.cast!(id)
   end
 
   defp fleet_ordinal_row(device_uid) do

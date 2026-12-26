@@ -22,8 +22,8 @@ load-bearing findings are cited inline below. Two constraints shape every decisi
 
 **Non-Goals**
 
-- Reassigning every device-keyed table. Roughly 43 of 53 are unreassigned; making all of
-  them move is a separate, larger project and for hashed identities it is impossible.
+- Reassigning every device-keyed table. See `Reassignments.reassigned_tables/0` for
+  current coverage. Hashed identities require lineage instead of reassignment.
 - Distributed consensus or a general fencing-token protocol. This is one column and a
   compare-and-set on the paths that need it.
 - Anything that depends on the ontology decision. This is deliberately independent of it.
@@ -246,8 +246,8 @@ missing, soft-deleted or merged is withheld and re-resolved like a stale pin
   and a deadlock between a fenced write and a writer that locks in another order aborts one
   transaction; the fenced write retries up to three times, a merge that loses reports
   `merge_failed` and is re-attempted by the next resolution.
-- **Enforcement converts silent misattribution into visible rejected writes** on the ~43
-  stranded tables. That is probably an improvement, but it is a behaviour change with a
+- **Enforcement converts silent misattribution into visible rejected writes** on tables
+  the merge leaves behind. That is probably an improvement, but it is a behaviour change with a
   per-pipeline policy decision attached, not a free win. Hence D6.
 - **The repair job rewrites a lot of rows.** See D8; this is why it is dry-run-first and
   rate-limited.
