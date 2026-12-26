@@ -166,10 +166,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp write_scan_in_transaction(context, artifact) do
-    current = current_scan_snapshot(context.agent_id)
+    current = owned_current_scan(context)
     context = require_base(context, current)
-    current_row_count = current_package_row_count(context.agent_id)
-    previous_packages = current_package_rows(context)
+    current_row_count = if current, do: current_package_row_count(context.agent_id), else: 0
+    previous_packages = if current, do: current_package_rows(context), else: []
     context = maybe_apply_package_delta(context, current, previous_packages)
     context = apply_hash_freshness(context, current, current_row_count)
     package_set = package_set(context, current)
@@ -366,28 +366,40 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp touch_hash_noop_freshness(context, current, actor) do
     invoke_before_hash_freshness_touch(context)
 
-    case with_fence(context, actor, fn context ->
-           floor_before = lock_scan_reconcile_floor(current.id)
-           {updated_count, _} = update_current_scan_freshness(context, current)
-           insert_scan_activity_event(current.id, context)
+    case with_fence(context, actor, &touch_owned_scan_freshness(&1, current)) do
+      {:ok, :continue} ->
+        :continue
 
-           latest = current_scan_snapshot(context.agent_id)
-
-           emit_floor? =
-             updated_count == 1 and floor_before == false and latest.reconcile_floor_due == true
-
-           result_context =
-             context
-             |> freshness_result_context(latest, updated_count)
-             |> Map.put(:emit_reconcile_floor?, emit_floor?)
-
-           {:ok, hash_noop_result(latest, result_context)}
-         end) do
       {:ok, result} ->
         {:ok, tap(result, &EndpointInventoryTelemetry.emit_ingest_result/1)}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp touch_owned_scan_freshness(context, current) do
+    floor_before = lock_scan_reconcile_floor(current.id)
+
+    case owned_current_scan(context) do
+      %{id: id} when id == current.id ->
+        {updated_count, _} = update_current_scan_freshness(context, current)
+        insert_scan_activity_event(current.id, context)
+
+        latest = current_scan_snapshot(context.agent_id)
+
+        emit_floor? =
+          updated_count == 1 and floor_before == false and latest.reconcile_floor_due == true
+
+        result_context =
+          context
+          |> freshness_result_context(latest, updated_count)
+          |> Map.put(:emit_reconcile_floor?, emit_floor?)
+
+        {:ok, hash_noop_result(latest, result_context)}
+
+      _not_owned ->
+        {:ok, :continue}
     end
   end
 
@@ -419,7 +431,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       from(s in "endpoint_inventory_scans",
         where:
           s.id == ^current.id and s.current == true and
-            fragment("? IS NOT DISTINCT FROM ?", s.device_uid, ^context.device_uid) and
             s.package_set_hash == ^context.package_set_hash and
             s.artifact_hash == ^context.artifact_hash and
             (is_nil(s.last_scan_at) or s.last_scan_at < ^context.last_scan_at),
@@ -1315,6 +1326,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       ),
       prefix: "platform"
     )
+  end
+
+  defp owned_current_scan(context) do
+    case current_scan_snapshot(context.agent_id) do
+      %{device_uid: device_uid} = current when device_uid == context.device_uid -> current
+      _not_owned -> nil
+    end
   end
 
   defp current_package_row_count(agent_id) do
