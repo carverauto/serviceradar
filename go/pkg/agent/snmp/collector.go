@@ -457,7 +457,7 @@ func (c *SNMPCollector) fetchGetOIDs(
 		results = make(map[string]interface{})
 	}
 
-	if len(overrides) > 0 && (err == nil || len(results) > 0) && !c.speedProbeInterrupted(ctx) {
+	if len(overrides) > 0 && (err == nil || len(results) > 0 || onlyGetPDUErrors(err)) && !c.speedProbeInterrupted(ctx) {
 		fallbackOIDs := make([]string, 0)
 		for hcOID, origCfg := range overrides {
 			val, present := results[hcOID]
@@ -478,6 +478,13 @@ func (c *SNMPCollector) fetchGetOIDs(
 			for oid, val := range fallbackResults {
 				results[oid] = val
 			}
+			resolved := make(map[string]bool)
+			for hcOID, origCfg := range overrides {
+				if _, ok := fallbackResults[origCfg.OID]; ok {
+					resolved[hcOID] = true
+				}
+			}
+			err = dropOIDErrors(err, resolved)
 			if fallbackErr != nil {
 				err = errors.Join(err, fallbackErr)
 			}
@@ -585,27 +592,23 @@ func (c *SNMPCollector) fetchWalkOID(
 	if c.supportsHC() && oidConfig.DataType == TypeCounter && !c.hcFallbackActive(oidConfig.OID, now) {
 		if hcOID, ok := preferredHCOID(oidConfig.OID); ok && !c.configuredOIDSet()[normalizeOID(hcOID)] {
 			rows, err := c.client.Walk(hcOID, oidConfig.walkRowLimit(), oidConfig.walkTimeout())
-			if err != nil && isWalkBoundError(err) && len(rows) > 0 {
+			if err != nil && (!isWalkBoundError(err) || len(rows) == 0) {
+				return nil, fmt.Errorf("%w - %w", ErrSNMPWalk, err)
+			}
+			if len(rows) > 0 && allCounter64Rows(rows) {
 				c.clearHCFallback(oidConfig.OID)
-				c.logger.Warn().
-					Err(err).
-					Str("target_name", c.target.Name).
-					Str("oid", hcOID).
-					Int("row_count", len(rows)).
-					Msg("SNMP walk stopped at a configured bound, using partial results")
-				return rows, nil
-			}
-			if err == nil && len(rows) > 0 {
-				c.clearHCFallback(oidConfig.OID)
-				return rows, nil
-			}
-			if err == nil {
-				c.markHCFallback(oidConfig.OID, now)
-			}
-			if c.speedProbeInterrupted(ctx) {
 				if err != nil {
-					return nil, fmt.Errorf("%w - %w", ErrSNMPWalk, err)
+					c.logger.Warn().
+						Err(err).
+						Str("target_name", c.target.Name).
+						Str("oid", hcOID).
+						Int("row_count", len(rows)).
+						Msg("SNMP walk stopped at a configured bound, using partial results")
 				}
+				return rows, nil
+			}
+			c.markHCFallback(oidConfig.OID, now)
+			if c.speedProbeInterrupted(ctx) {
 				return nil, nil
 			}
 		}
@@ -1578,6 +1581,50 @@ func isCounter64Value(v interface{}) bool {
 	return ok && cv.Width == 64
 }
 
+func leafErrors(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return joined.Unwrap()
+	}
+	return []error{err}
+}
+
+func onlyGetPDUErrors(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, leaf := range leafErrors(err) {
+		var snmpErr *SNMPError
+		if !errors.As(leaf, &snmpErr) || snmpErr.OID == "" || !errors.Is(leaf, ErrSNMPGet) {
+			return false
+		}
+	}
+	return true
+}
+
+func dropOIDErrors(err error, oids map[string]bool) error {
+	if err == nil || len(oids) == 0 {
+		return err
+	}
+	var kept []error
+	for _, leaf := range leafErrors(err) {
+		var snmpErr *SNMPError
+		if errors.As(leaf, &snmpErr) && oids[snmpErr.OID] {
+			continue
+		}
+		kept = append(kept, leaf)
+	}
+	return errors.Join(kept...)
+}
+
+func allCounter64Rows(rows []WalkResult) bool {
+	for i := range rows {
+		if !isCounter64Value(rows[i].Value) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *SNMPCollector) hcFallbackActive(oid string, now time.Time) bool {
 	norm := normalizeOID(oid)
 	c.mu.RLock()
@@ -1619,7 +1666,9 @@ func (c *SNMPCollector) beginPollResetState() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sysUpTimeReset = false
+	c.sysUpTimeObserved = false
 	clear(c.discontinuityResets)
+	clear(c.discontinuityObserved)
 }
 
 func toUint32(v interface{}) (uint32, bool) {
@@ -1630,21 +1679,22 @@ func toUint32(v interface{}) (uint32, bool) {
 	return uint32(u), true
 }
 
-func (c *SNMPCollector) recordSysUpTime(raw interface{}, now time.Time) {
+func (c *SNMPCollector) recordSysUpTime(raw interface{}, now time.Time) bool {
 	ticks, ok := toUint32(raw)
 	if !ok {
-		return
+		return false
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.sysUpTimeObserved = true
 	if !c.hasSysUpTime {
 		c.hasSysUpTime = true
 		c.lastSysUpTime = ticks
 		c.sysUpTimeAnchor = now.Unix() - int64(ticks/100)
 		c.sysUpTimeReset = false
-		return
+		return true
 	}
 
 	if ticks < c.lastSysUpTime {
@@ -1656,15 +1706,16 @@ func (c *SNMPCollector) recordSysUpTime(raw interface{}, now time.Time) {
 		c.sysUpTimeReset = true
 	}
 	c.lastSysUpTime = ticks
+	return true
 }
 
-func (c *SNMPCollector) recordDiscontinuityTime(ifIndex int, raw interface{}) {
+func (c *SNMPCollector) recordDiscontinuityTime(ifIndex int, raw interface{}) bool {
 	if ifIndex <= 0 {
-		return
+		return false
 	}
 	ticks, ok := toUint32(raw)
 	if !ok {
-		return
+		return false
 	}
 
 	c.mu.Lock()
@@ -1676,11 +1727,16 @@ func (c *SNMPCollector) recordDiscontinuityTime(ifIndex int, raw interface{}) {
 	if c.discontinuityResets == nil {
 		c.discontinuityResets = make(map[int]bool)
 	}
+	if c.discontinuityObserved == nil {
+		c.discontinuityObserved = make(map[int]bool)
+	}
 
 	if prev, exists := c.discontinuityTimes[ifIndex]; exists && ticks != prev {
 		c.discontinuityResets[ifIndex] = true
 	}
 	c.discontinuityTimes[ifIndex] = ticks
+	c.discontinuityObserved[ifIndex] = true
+	return true
 }
 
 func (c *SNMPCollector) counterResetState(ifIndex int) (anchor string, sysUpTimePtr, discontPtr *uint32, resetDetected bool) {
@@ -1688,25 +1744,34 @@ func (c *SNMPCollector) counterResetState(ifIndex int) (anchor string, sysUpTime
 	defer c.mu.RUnlock()
 
 	var parts []string
+	missing := false
 	if c.hasSysUpTime {
-		val := c.lastSysUpTime
-		sysUpTimePtr = &val
-		parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
-		if c.sysUpTimeReset {
-			resetDetected = true
+		if c.sysUpTimeObserved {
+			val := c.lastSysUpTime
+			sysUpTimePtr = &val
+			parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
+			if c.sysUpTimeReset {
+				resetDetected = true
+			}
+		} else {
+			missing = true
 		}
 	}
 	if ifIndex > 0 {
 		if val, ok := c.discontinuityTimes[ifIndex]; ok {
-			v := val
-			discontPtr = &v
-			parts = append(parts, "ifCounterDiscontinuityTime:"+strconv.FormatUint(uint64(val), 10))
-		}
-		if c.discontinuityResets[ifIndex] {
-			resetDetected = true
+			if c.discontinuityObserved[ifIndex] {
+				v := val
+				discontPtr = &v
+				parts = append(parts, "ifCounterDiscontinuityTime:"+strconv.FormatUint(uint64(val), 10))
+				if c.discontinuityResets[ifIndex] {
+					resetDetected = true
+				}
+			} else {
+				missing = true
+			}
 		}
 	}
-	if len(parts) > 0 {
+	if len(parts) > 0 && !missing {
 		anchor = strings.Join(parts, ";")
 	}
 	return anchor, sysUpTimePtr, discontPtr, resetDetected
@@ -1768,12 +1833,6 @@ func (c *SNMPCollector) shouldProbeDiscontinuity(now time.Time) bool {
 	return c.discontinuityProbeAfter.IsZero() || !now.Before(c.discontinuityProbeAfter)
 }
 
-func (c *SNMPCollector) setDiscontinuityProbeBackoff(until time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.discontinuityProbeAfter = until
-}
-
 func (c *SNMPCollector) pollResetAnchors(
 	ctx context.Context,
 	getOIDs, walkOIDs []*OIDConfig,
@@ -1797,14 +1856,14 @@ func (c *SNMPCollector) pollResetAnchors(
 		found := false
 		for oid, val := range results {
 			if oidMatchesColumn(oid, oidSysUpTime) {
-				c.recordSysUpTime(val, now)
-				found = true
+				found = c.recordSysUpTime(val, now)
 				break
 			}
 		}
-		if found {
+		switch {
+		case found:
 			c.setSysUpTimeProbeBackoff(time.Time{})
-		} else {
+		case !c.sysUpTimeProven():
 			c.setSysUpTimeProbeBackoff(now.Add(speedProbeTTL))
 		}
 	}
@@ -1838,16 +1897,11 @@ func (c *SNMPCollector) pollResetAnchors(
 			if ifIdx == 0 {
 				ifIdx = parseOIDColumnIndex(rows[i].OID, oidColIfCounterDiscontinuity)
 			}
-			if ifIdx > 0 {
-				c.recordDiscontinuityTime(ifIdx, rows[i].Value)
+			if c.recordDiscontinuityTime(ifIdx, rows[i].Value) {
 				recorded++
 			}
 		}
-		if recorded > 0 {
-			c.setDiscontinuityProbeBackoff(time.Time{})
-		} else {
-			c.setDiscontinuityProbeBackoff(now.Add(speedProbeTTL))
-		}
+		c.finishDiscontinuityProbe(recorded, now)
 		return
 	}
 
@@ -1885,14 +1939,26 @@ func (c *SNMPCollector) pollResetAnchors(
 	}
 	recorded := 0
 	for oid, val := range results {
-		if ifIdx := parseOIDColumnIndex(oid, oidColIfCounterDiscontinuity); ifIdx > 0 {
-			c.recordDiscontinuityTime(ifIdx, val)
+		if c.recordDiscontinuityTime(parseOIDColumnIndex(oid, oidColIfCounterDiscontinuity), val) {
 			recorded++
 		}
 	}
-	if recorded > 0 {
-		c.setDiscontinuityProbeBackoff(time.Time{})
-	} else {
-		c.setDiscontinuityProbeBackoff(now.Add(speedProbeTTL))
+	c.finishDiscontinuityProbe(recorded, now)
+}
+
+func (c *SNMPCollector) sysUpTimeProven() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hasSysUpTime
+}
+
+func (c *SNMPCollector) finishDiscontinuityProbe(recorded int, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case recorded > 0:
+		c.discontinuityProbeAfter = time.Time{}
+	case len(c.discontinuityTimes) == 0:
+		c.discontinuityProbeAfter = now.Add(speedProbeTTL)
 	}
 }

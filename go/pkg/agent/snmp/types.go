@@ -55,9 +55,11 @@ type SNMPCollector struct {
 	lastSysUpTime           uint32
 	sysUpTimeAnchor         int64
 	sysUpTimeReset          bool
+	sysUpTimeObserved       bool
 	sysUpTimeProbeAfter     time.Time
 	discontinuityTimes      map[int]uint32
 	discontinuityResets     map[int]bool
+	discontinuityObserved   map[int]bool
 	discontinuityProbeAfter time.Time
 	hcFallbackAfter         map[string]time.Time
 	bufferPool              *sync.Pool
