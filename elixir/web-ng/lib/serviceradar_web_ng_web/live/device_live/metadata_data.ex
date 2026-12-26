@@ -25,12 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
     metadata = row |> row_metadata() |> Map.drop(@server_built_keys)
     sync_service_id = Map.get(metadata, "sync_service_id")
 
-    metadata =
-      metadata
-      |> maybe_put_sync_service_path(sync_service_id)
-      |> maybe_put_armis_device_url(sync_service_id, scope)
-
-    Map.put(row, "metadata", metadata)
+    Map.put(row, "metadata", put_integration_links(metadata, sync_service_id, scope))
   end
 
   def value(row, key) when is_map(row) and is_binary(key) do
@@ -41,40 +36,45 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
 
   def value(_row, _key), do: nil
 
-  defp maybe_put_sync_service_path(metadata, sync_service_id)
-       when is_map(metadata) and is_binary(sync_service_id) and sync_service_id != "" do
-    Map.put(metadata, "sync_service_path", ~p"/settings/networks/integrations/#{sync_service_id}")
-  end
+  # A sync service ID can name something other than an integration, such as the
+  # reporting agent. Only an ID that resolves to an integration gets links.
+  defp put_integration_links(metadata, sync_service_id, scope)
+       when is_binary(sync_service_id) and sync_service_id != "" do
+    case IntegrationSource.get_by_id(sync_service_id, scope: scope) do
+      {:ok, %IntegrationSource{} = source} ->
+        metadata
+        |> Map.put("sync_service_path", ~p"/settings/networks/integrations/#{source.id}")
+        |> maybe_put_armis_device_url(source)
 
-  defp maybe_put_sync_service_path(metadata, _sync_service_id), do: metadata
-
-  defp maybe_put_armis_device_url(metadata, sync_service_id, scope)
-       when is_map(metadata) and is_binary(sync_service_id) and sync_service_id != "" do
-    armis_id =
-      first_metadata_value(metadata, ["armis_device_id", "source_device_id", "integration_id"])
-
-    if VisibilityComponents.metadata_lookup(metadata, "integration_type") == "armis" and present?(armis_id) do
-      case IntegrationSource.get_by_id(sync_service_id, scope: scope) do
-        {:ok, %IntegrationSource{endpoint: endpoint}} ->
-          Map.put(metadata, "armis_device_url", armis_device_url(endpoint, armis_id))
-
-        _ ->
-          metadata
-      end
-    else
-      metadata
+      _ ->
+        metadata
     end
   rescue
     _ -> metadata
   end
 
-  defp maybe_put_armis_device_url(metadata, _sync_service_id, _scope), do: metadata
+  defp put_integration_links(metadata, _sync_service_id, _scope), do: metadata
+
+  defp maybe_put_armis_device_url(metadata, %IntegrationSource{source_type: :armis, endpoint: endpoint}) do
+    armis_id =
+      first_metadata_value(metadata, ["armis_device_id", "source_device_id", "integration_id"])
+
+    if VisibilityComponents.metadata_lookup(metadata, "integration_type") == "armis" and present?(armis_id) do
+      Map.put(metadata, "armis_device_url", armis_device_url(endpoint, armis_id))
+    else
+      metadata
+    end
+  end
+
+  defp maybe_put_armis_device_url(metadata, _source), do: metadata
 
   defp armis_device_url(endpoint, armis_id) when is_binary(endpoint) do
+    segment = URI.encode(to_string(armis_id), &URI.char_unreserved?/1)
+
     endpoint
     |> String.trim()
     |> String.trim_trailing("/")
-    |> Kernel.<>("/inventory/devices/#{armis_id}/")
+    |> Kernel.<>("/inventory/devices/#{segment}/")
   end
 
   defp armis_device_url(_endpoint, _armis_id), do: nil

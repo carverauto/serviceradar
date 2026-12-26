@@ -42,6 +42,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
     refute has_element?(view, ~s(a[href^="javascript:"]))
   end
 
+  test "encodes a reported Armis device ID as one path segment", %{conn: conn} do
+    source = create_armis_source!("https://armis.example.com")
+    uid = insert_device!(%{"sync_service_id" => source.id, "armis_device_id" => "42/42?tab=1"})
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+    assert has_element?(view, ~s(a[href="https://armis.example.com/inventory/devices/42%2F42%3Ftab%3D1/"]))
+  end
+
+  test "links the sync service only when its ID is an integration", %{conn: conn} do
+    source = create_armis_source!("https://armis.example.com")
+    synced_uid = insert_device!(%{"sync_service_id" => source.id})
+    discovered_uid = insert_device!(%{"sync_service_id" => "agent-example-01"})
+
+    {:ok, synced, _html} = live(conn, ~p"/devices/#{synced_uid}")
+    {:ok, discovered, _html} = live(conn, ~p"/devices/#{discovered_uid}")
+
+    assert has_element?(synced, ~s(a[href="/settings/networks/integrations/#{source.id}"][title="#{source.id}"]))
+    assert has_element?(discovered, ~s(span[title="agent-example-01"]), "agent-example-01")
+    refute has_element?(discovered, ~s(a[title="agent-example-01"]))
+  end
+
+  test "ignores a stored sync service path when no integration matches", %{conn: conn} do
+    sync_service_id = Ecto.UUID.generate()
+
+    uid =
+      insert_device!(%{
+        "sync_service_id" => sync_service_id,
+        "sync_service_path" => "https://stored.example.com/integrations/7"
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+    assert has_element?(view, ~s(span[title="#{sync_service_id}"]), sync_service_id)
+    refute has_element?(view, ~s(a[href^="https://stored.example.com"]))
+  end
+
   defp insert_device!(metadata) do
     uid = "sr:armis-link-#{Ecto.UUID.generate()}"
     now = DateTime.truncate(DateTime.utc_now(), :second)
