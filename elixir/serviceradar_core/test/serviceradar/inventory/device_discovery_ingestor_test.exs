@@ -2,6 +2,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
+  alias ServiceRadar.Inventory.DeviceSourceObservationIngestor
 
   test "translates plugin device discovery envelopes into inventory updates" do
     parent = self()
@@ -646,10 +647,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     assert context == %{actor: :actor, partition: "default"}
   end
 
-  test "a complete collection with a skipped no_identity_evidence record does not advance source absence" do
-    parent = self()
-
-    payload = %{
+  defp complete_collection(devices) do
+    %{
       "status" => "OK",
       "device_discovery" => [
         %{
@@ -663,54 +662,105 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
             "snapshot_complete" => true,
             "query_hash" => String.duplicate("d", 64)
           },
-          "devices" => [
-            %{
-              "device_id" => "example-inventory:device:301",
-              "hostname" => "host08.example.com"
-            },
-            %{
-              "device_id" => "example-inventory:device:302",
-              "ip" => "192.0.2.32",
-              "metadata" => %{
-                "integration_id" => "example-inventory:v1:example-prod:device:302",
-                "integration_type" => "example-inventory"
-              }
-            }
-          ]
+          "devices" => devices
         }
       ]
     }
+  end
+
+  defp ingest_complete_collection(payload, check_result) do
+    parent = self()
+
+    DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"},
+      actor: :actor,
+      device_sync: fn updates, _context ->
+        send(parent, {:device_sync, updates})
+        :ok
+      end,
+      source_observation_preflight: fn envelope, updates, context ->
+        DeviceSourceObservationIngestor.preflight(envelope, updates, context,
+          checker: fn _snapshot ->
+            send(parent, :snapshot_checked)
+            check_result
+          end
+        )
+      end,
+      source_observation_sync: fn envelope, updates, context ->
+        DeviceSourceObservationIngestor.ingest(envelope, updates, context,
+          resolver: fn _devices, _partition -> {:ok, %{}} end,
+          activator: fn _snapshot, _observations ->
+            send(parent, :snapshot_activated)
+            :ok
+          end
+        )
+      end
+    )
+  end
+
+  @hostname_only_record %{
+    "device_id" => "example-inventory:device:301",
+    "hostname" => "host08.example.com"
+  }
+
+  @identified_record %{
+    "device_id" => "example-inventory:device:302",
+    "ip" => "192.0.2.32",
+    "metadata" => %{
+      "integration_id" => "example-inventory:v1:example-prod:device:302",
+      "integration_type" => "example-inventory"
+    }
+  }
+
+  test "a complete collection with a skipped no_identity_evidence record is checked but not activated" do
+    payload = complete_collection([@hostname_only_record, @identified_record])
 
     assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
-             DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"},
-               actor: :actor,
-               device_sync: fn _updates, _context -> :ok end,
-               source_observation_preflight: fn envelope, updates, context ->
-                 ServiceRadar.Inventory.DeviceSourceObservationIngestor.preflight(
-                   envelope,
-                   updates,
-                   context,
-                   checker: fn _snapshot ->
-                     send(parent, :snapshot_checked)
-                     {:ok, :process}
-                   end
-                 )
-               end,
-               source_observation_sync: fn envelope, updates, context ->
-                 ServiceRadar.Inventory.DeviceSourceObservationIngestor.ingest(
-                   envelope,
-                   updates,
-                   context,
-                   resolver: fn _devices, _partition -> {:ok, %{}} end,
-                   activator: fn _snapshot, _observations ->
-                     send(parent, :snapshot_activated)
-                     :ok
-                   end
-                 )
-               end
-             )
+             ingest_complete_collection(payload, {:ok, :process})
 
-    refute_received :snapshot_checked
+    assert_received :snapshot_checked
+    assert_received {:device_sync, [update]}
+    assert update["ip"] == "192.0.2.32"
+    refute_received :snapshot_activated
+  end
+
+  test "a stale complete collection with a skipped record is rejected before canonical sync" do
+    payload = complete_collection([@hostname_only_record, @identified_record])
+
+    assert {:settled, :stale_source_snapshot, _meta} =
+             ingest_complete_collection(payload, {:error, :stale_source_snapshot})
+
+    assert_received :snapshot_checked
+    refute_received {:device_sync, _}
+    refute_received :snapshot_activated
+  end
+
+  test "a complete collection writes records admitted without a source integration id but is not activated" do
+    payload =
+      complete_collection([
+        %{
+          "device_id" => "example-inventory:device:303",
+          "hostname" => "host09.example.com",
+          "mac" => "02:00:5e:00:53:33"
+        },
+        %{
+          "device_id" => "example-inventory:device:304",
+          "hostname" => "host10.example.com",
+          "ip" => "192.0.2.34"
+        },
+        @identified_record
+      ])
+
+    assert :ok = ingest_complete_collection(payload, {:ok, :process})
+
+    assert_received :snapshot_checked
+    assert_received {:device_sync, updates}
+
+    assert Enum.map(updates, & &1["device_id"]) == [
+             "example-inventory:device:303",
+             "example-inventory:device:304",
+             "example-inventory:device:302"
+           ]
+
     refute_received :snapshot_activated
   end
 

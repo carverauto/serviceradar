@@ -40,12 +40,15 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   an agent id from a source that reports on itself (an observer agent's id
   names the scanner, not the device), hardware serial or TLS fingerprint, a
   valid MAC of any kind (primary, `metadata.mac_addresses`, or `alt_mac:`
-  keys), or an address. A plugin-local
-  `device_id` alone is not such evidence. Any other update is skipped and
-  counted as `:no_identity_evidence` in the settled ingest outcome, and its
-  envelope is no longer treated as a complete source snapshot, so the records it
-  reported are not marked absent. An update whose only evidence is a locally
+  keys), or an address. A plugin-local `device_id` alone is not such evidence.
+  Any other update is skipped and counted as `:no_identity_evidence` in the
+  settled ingest outcome. An update whose only evidence is a locally
   administered MAC is still written with no derived `integration_id`.
+
+  A complete source snapshot is always checked for freshness, but it is
+  activated (advancing source absence) only when every reported record was
+  admitted with a source integration id. Otherwise its admitted records are
+  written without activation, so reported records are never marked absent.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -399,7 +402,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> discovery_envelopes()
       |> Enum.map_reduce(0, fn envelope, skipped ->
         {updates, envelope_skipped} = device_updates(envelope, payload, status)
-        {{partial_snapshot(envelope, envelope_skipped), updates}, skipped + envelope_skipped}
+        {discovery_batch(envelope, updates, envelope_skipped), skipped + envelope_skipped}
       end)
 
     context = source_observation_context(status, actor)
@@ -418,7 +421,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
              context,
              source_observation_preflight
            ),
-         updates = Enum.flat_map(process_batches, fn {_envelope, batch} -> batch end),
+         updates = Enum.flat_map(process_batches, & &1.updates),
          {:ok, state_events} <- sync_devices_if_present(updates, device_context, device_sync),
          :ok <-
            sync_source_observation_batches(
@@ -542,8 +545,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp preflight_source_observation_batches(batches, context, preflight) do
     batches
-    |> Enum.reduce_while({:ok, []}, fn {envelope, updates} = batch, acc ->
-      case preflight.(envelope, updates, context) do
+    |> Enum.reduce_while({:ok, []}, fn batch, acc ->
+      case preflight.(batch.envelope, batch.source_updates, context) do
         :ok -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :process} -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :idempotent} -> {:cont, acc}
@@ -558,8 +561,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp sync_source_observation_batches(batches, context, source_observation_sync) do
-    Enum.reduce_while(batches, :ok, fn {envelope, updates}, acc ->
-      case source_observation_sync.(envelope, updates, context) do
+    batches
+    |> Enum.filter(& &1.activate?)
+    |> Enum.reduce_while(:ok, fn batch, acc ->
+      case source_observation_sync.(batch.envelope, batch.source_updates, context) do
         :ok -> {:cont, acc}
         {:error, _} = error -> defer_or_halt(acc, error)
         _other -> {:halt, {:error, :invalid_source_observation_result}}
@@ -683,10 +688,19 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       ids.ip != ""
   end
 
-  defp partial_snapshot(%{"metadata" => %{} = metadata} = envelope, skipped) when skipped > 0,
-    do: %{envelope | "metadata" => Map.put(metadata, "snapshot_complete", false)}
+  defp discovery_batch(envelope, updates, skipped) do
+    source = string_value(envelope, ["source"])
 
-  defp partial_snapshot(envelope, _skipped), do: envelope
+    source_updates =
+      Enum.filter(updates, &DeviceSourceObservationIngestor.observable_source_device?(&1, source))
+
+    %{
+      envelope: envelope,
+      updates: updates,
+      source_updates: source_updates,
+      activate?: skipped == 0 and length(source_updates) == length(updates)
+    }
+  end
 
   defp finalize_no_identity_evidence(0, _status), do: :ok
 

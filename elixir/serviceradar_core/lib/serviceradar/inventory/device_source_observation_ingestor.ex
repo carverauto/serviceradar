@@ -262,6 +262,31 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       Map.get(observation, :collection_id) == Map.get(snapshot, :collection_id)
   end
 
+  @doc """
+  True when a discovery update names a source object that can be observed for
+  `source`: a bounded plugin `device_id` and a bounded `metadata.integration_id`
+  scoped to `source`.
+  """
+  @spec observable_source_device?(map(), String.t() | nil) :: boolean()
+  def observable_source_device?(update, source), do: is_nil(source_identity_error(update, source))
+
+  defp source_identity_error(update, source) do
+    source_object_id = string_value(update, "device_id")
+    source_integration_id = string_value(map_value(update, "metadata"), "integration_id")
+
+    cond do
+      not bounded_string?(source_object_id, 160) ->
+        :invalid_source_object_id
+
+      not is_binary(source) or not bounded_string?(source_integration_id, 320) or
+          not String.starts_with?(source_integration_id, source <> ":") ->
+        :invalid_source_integration_id
+
+      true ->
+        nil
+    end
+  end
+
   defp normalize_source_device(update, snapshot) do
     metadata = map_value(update, "metadata")
     source_object_id = string_value(update, "device_id")
@@ -269,12 +294,8 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     source_metadata = bounded_source_metadata(metadata)
 
     cond do
-      not bounded_string?(source_object_id, 160) ->
-        {:error, :invalid_source_object_id}
-
-      not bounded_string?(source_integration_id, 320) or
-          not String.starts_with?(source_integration_id, snapshot.source <> ":") ->
-        {:error, :invalid_source_integration_id}
+      error = source_identity_error(update, snapshot.source) ->
+        {:error, error}
 
       source_metadata == :too_large ->
         {:error, :source_metadata_too_large}
