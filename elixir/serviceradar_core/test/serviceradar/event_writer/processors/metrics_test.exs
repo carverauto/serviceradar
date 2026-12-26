@@ -610,18 +610,73 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
                Metrics.split_host_devices(host_devices, excluded)
     end
 
-    test "remap_snmp_rows/2 redirects merged uids, drops nil targets, and preserves unmapped rows" do
+    test "remap_snmp_rows/2 redirects stale uids using a complete uid-to-uid map" do
       rows = [
         %{device_id: "sr:from-1", value: 1.0},
-        %{device_id: "sr:drop-1", value: 2.0},
         %{device_id: "sr:keep-1", value: 3.0}
       ]
 
-      redirects = %{"sr:from-1" => "sr:survivor-1", "sr:drop-1" => nil}
+      redirects = %{"sr:from-1" => "sr:survivor-1", "sr:keep-1" => "sr:keep-1"}
 
       assert Metrics.remap_snmp_rows(rows, redirects) == [
                %{device_id: "sr:survivor-1", value: 1.0},
                %{device_id: "sr:keep-1", value: 3.0}
+             ]
+    end
+
+    test "drop_superseded_snmp_rows/2 preserves newer attempt-1 readings and allows newer retries" do
+      t1 = ~U[2026-12-26 10:00:00Z]
+      t2 = ~U[2026-12-26 10:00:05Z]
+      t3 = ~U[2026-12-26 10:00:10Z]
+
+      written = [
+        %{
+          device_id: "sr:survivor",
+          timestamp: t2,
+          metadata: %{"oid" => " 1.3.6.1.2.1.1.1.0 ", "oid_index" => "0"}
+        }
+      ]
+
+      candidates = [
+        %{
+          device_id: "sr:survivor",
+          timestamp: t1,
+          value: 1.0,
+          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => " 0 "}
+        },
+        %{
+          device_id: "sr:survivor",
+          timestamp: t2,
+          value: 2.0,
+          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
+        },
+        %{
+          device_id: "sr:survivor",
+          timestamp: t3,
+          value: 3.0,
+          metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
+        },
+        %{
+          device_id: "sr:survivor",
+          timestamp: t1,
+          value: 4.0,
+          metadata: %{"oid" => "1.3.6.1.2.1.1.2.0", "oid_index" => ""}
+        }
+      ]
+
+      assert Metrics.drop_superseded_snmp_rows(candidates, written) == [
+               %{
+                 device_id: "sr:survivor",
+                 timestamp: t3,
+                 value: 3.0,
+                 metadata: %{"oid" => "1.3.6.1.2.1.1.1.0", "oid_index" => "0"}
+               },
+               %{
+                 device_id: "sr:survivor",
+                 timestamp: t1,
+                 value: 4.0,
+                 metadata: %{"oid" => "1.3.6.1.2.1.1.2.0", "oid_index" => ""}
+               }
              ]
     end
   end

@@ -377,21 +377,82 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   end
 
   @doc false
-  @spec remap_snmp_rows([map()], %{String.t() => String.t() | nil}) :: [map()]
+  @spec remap_snmp_rows([map()], %{String.t() => String.t()}) :: [map()]
   def remap_snmp_rows(snmp_rows, redirects) do
-    Enum.flat_map(snmp_rows, fn row ->
-      case Map.fetch(redirects, row[:device_id]) do
-        {:ok, new_uid} when is_binary(new_uid) and new_uid != "" ->
-          [%{row | device_id: new_uid}]
-
-        {:ok, _dropped} ->
-          []
-
-        :error ->
-          [row]
-      end
+    Enum.map(snmp_rows, fn row ->
+      %{row | device_id: Map.fetch!(redirects, row.device_id)}
     end)
   end
+
+  @doc false
+  @spec drop_superseded_snmp_rows([map()], [map()]) :: [map()]
+  def drop_superseded_snmp_rows(candidate_rows, []), do: candidate_rows
+  def drop_superseded_snmp_rows([], _written_rows), do: []
+
+  def drop_superseded_snmp_rows(candidate_rows, written_rows) do
+    newest_written =
+      Enum.reduce(written_rows, %{}, fn row, acc ->
+        case snmp_fact_key(row) do
+          nil -> acc
+          key -> record_written_timestamp(acc, key, row[:timestamp])
+        end
+      end)
+
+    if map_size(newest_written) == 0 do
+      candidate_rows
+    else
+      Enum.filter(candidate_rows, &newer_than_written?(&1, newest_written))
+    end
+  end
+
+  defp record_written_timestamp(acc, key, %DateTime{} = ts) do
+    Map.update(acc, key, ts, fn
+      :unknown ->
+        :unknown
+
+      %DateTime{} = prev ->
+        if DateTime.after?(ts, prev), do: ts, else: prev
+    end)
+  end
+
+  defp record_written_timestamp(acc, key, _ts), do: Map.put(acc, key, :unknown)
+
+  defp newer_than_written?(row, newest_written) do
+    case snmp_fact_key(row) do
+      nil ->
+        true
+
+      key ->
+        case Map.get(newest_written, key) do
+          nil ->
+            true
+
+          :unknown ->
+            false
+
+          %DateTime{} = written_ts ->
+            match?(%DateTime{}, row[:timestamp]) and
+              DateTime.after?(row[:timestamp], written_ts)
+        end
+    end
+  end
+
+  defp snmp_fact_key(%{device_id: device_id} = row)
+       when is_binary(device_id) and device_id != "" do
+    metadata = row[:metadata] || %{}
+    oid = metadata |> Map.get("oid") |> trimmed()
+
+    if oid == "" do
+      nil
+    else
+      {device_id, oid, metadata |> Map.get("oid_index") |> trimmed()}
+    end
+  end
+
+  defp snmp_fact_key(_row), do: nil
+
+  defp trimmed(value) when is_binary(value), do: String.trim(value)
+  defp trimmed(_value), do: ""
 
   @doc false
   @spec control_plane_device_ids([map()], %{String.t() => String.t()}) :: [String.t()]
@@ -406,24 +467,30 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     host_if_rows = Enum.filter(decoded, &host_interface_row?/1)
     host_if_devices = active_host_devices(host_if_rows, devices)
 
-    write_control_plane_attempt(snmp_rows, host_if_rows, host_if_devices, 1)
+    write_control_plane_attempt(snmp_rows, host_if_rows, host_if_devices, 1, [])
   rescue
     error ->
       Logger.warning("Metrics control-plane fenced write failed", error: inspect(error))
       :ok
   end
 
-  defp write_control_plane_attempt([], _host_if_rows, host_if_devices, _attempt)
-       when map_size(host_if_devices) == 0,
-       do: :ok
+  defp write_control_plane_attempt([], _host_if_rows, host_if_devices, _attempt, _written_snmp)
+       when map_size(host_if_devices) == 0, do: :ok
 
-  defp write_control_plane_attempt(snmp_rows, host_if_rows, host_if_devices, attempt) do
+  defp write_control_plane_attempt(
+         snmp_rows,
+         host_if_rows,
+         host_if_devices,
+         attempt,
+         written_snmp
+       ) do
     actor = SystemActor.system(:metric_envelope_ingestor)
     uids = control_plane_device_ids(snmp_rows, host_if_devices)
 
     if uids == [] do
       :ok
     else
+      run_test_hook(:metrics_processor_before_pin)
       pins = Fence.pin_batch(uids)
       run_test_hook(:metrics_processor_after_pin)
 
@@ -442,6 +509,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
           host_if_rows,
           host_if_devices,
           attempt,
+          written_snmp,
           actor
         )
       end
@@ -454,6 +522,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
          host_if_rows,
          host_if_devices,
          attempt,
+         written_snmp,
          actor
        ) do
     case Fence.fenced_write(pins, @fenced_pipeline, fn stale ->
@@ -475,6 +544,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
           host_if_rows,
           host_if_devices,
           attempt,
+          written_snmp,
           actor
         )
 
@@ -495,6 +565,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
          host_if_rows,
          host_if_devices,
          attempt,
+         written_snmp,
          actor
        ) do
     cond do
@@ -502,13 +573,24 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
         :ok
 
       attempt < @max_fence_attempts ->
-        {_ready_snmp, stale_snmp} = split_snmp_rows(snmp_rows, stale)
+        {ready_snmp, stale_snmp} = split_snmp_rows(snmp_rows, stale)
         {_ready_host, stale_host} = split_host_devices(host_if_devices, stale)
+        all_written_snmp = written_snmp ++ ready_snmp
 
-        next_snmp = reresolve_snmp_rows(stale_snmp, actor)
+        next_snmp =
+          stale_snmp
+          |> reresolve_snmp_rows(actor)
+          |> drop_superseded_snmp_rows(all_written_snmp)
+
         next_host = reresolve_host_devices(stale_host)
 
-        write_control_plane_attempt(next_snmp, host_if_rows, next_host, attempt + 1)
+        write_control_plane_attempt(
+          next_snmp,
+          host_if_rows,
+          next_host,
+          attempt + 1,
+          all_written_snmp
+        )
 
       true ->
         stale

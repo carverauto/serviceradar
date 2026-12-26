@@ -180,18 +180,76 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     assert abandoned_uid == device.uid
   end
 
-  defp once_hook(fun) do
+  test "convergent SNMP retry preserves survivor newer reading and allows source newer reading",
+       %{actor: actor} do
+    source = create_device!(actor, "192.0.2.50")
+    survivor = create_device!(actor, "192.0.2.51")
+
+    t1 = System.os_time(:nanosecond) - 10_000_000_000
+    t2 = t1 + 5_000_000_000
+    t3 = t2 + 5_000_000_000
+
+    # Merge commits after IP resolution and before pinning, so source is pinned
+    # as :merged while survivor is pinned fresh at its post-merge revision.
+    once_hook(
+      :metrics_processor_before_pin,
+      fn ->
+        assert {:ok, _merge} =
+                 MergeEngine.merge_devices(source.uid, survivor.uid,
+                   actor: actor,
+                   reason: "manual_merge"
+                 )
+      end
+    )
+
+    older_messages = [
+      snmp_message(source.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "older-from-source", t1),
+      snmp_message(survivor.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "newer-from-survivor", t2)
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(older_messages)
+    assert snmp_facts(source.uid, actor) == []
+    assert [%{value: "newer-from-survivor"}] = snmp_facts(survivor.uid, actor)
+
+    # Reset with a second pair where the stale source reading is strictly newer.
+    source2 = create_device!(actor, "192.0.2.52")
+    survivor2 = create_device!(actor, "192.0.2.53")
+
+    once_hook(
+      :metrics_processor_before_pin,
+      fn ->
+        assert {:ok, _merge} =
+                 MergeEngine.merge_devices(source2.uid, survivor2.uid,
+                   actor: actor,
+                   reason: "manual_merge"
+                 )
+      end
+    )
+
+    newer_messages = [
+      snmp_message(source2.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "newest-from-source", t3),
+      snmp_message(survivor2.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "older-from-survivor", t2)
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(newer_messages)
+    assert snmp_facts(source2.uid, actor) == []
+    assert [%{value: "newest-from-source"}] = snmp_facts(survivor2.uid, actor)
+  end
+
+  defp once_hook(fun), do: once_hook(:metrics_processor_after_pin, fun)
+
+  defp once_hook(event, fun) do
     fired = :atomics.new(1, [])
 
-    hook(fn ->
+    hook(event, fn ->
       if :atomics.compare_exchange(fired, 1, 0, 1) == :ok, do: fun.()
     end)
   end
 
-  defp hook(fun) do
-    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
-      metrics_processor_after_pin: fun
-    })
+  defp hook(fun), do: hook(:metrics_processor_after_pin, fun)
+
+  defp hook(event, fun) do
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{event => fun})
   end
 
   defp bump_revision!(uid, actor) do
@@ -239,9 +297,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     |> Ash.create!(actor: actor)
   end
 
-  defp snmp_message(target_ip, metric_name, oid, raw_value) do
-    now_ns = System.os_time(:nanosecond)
-
+  defp snmp_message(target_ip, metric_name, oid, raw_value, now_ns \\ System.os_time(:nanosecond)) do
     data =
       MetricBatch.encode(%MetricBatch{
         schema_version: "serviceradar.metric.v1",
