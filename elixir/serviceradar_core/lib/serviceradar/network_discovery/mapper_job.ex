@@ -12,7 +12,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.Validations.AgentAssignment
   alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
 
@@ -57,7 +59,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
 
       change NormalizeSeedQuery
       validate AgentAssignment
-      validate SNMPCredential
+
+      validate {CredentialDestinationAuthorized,
+                reference: :snmp_credential_secret_id,
+                destination: [:discovery_mode, options: {MapperTargets, :query}]}
+
+      validate {SNMPCredential, attribute: :snmp_credential_secret_id}
     end
 
     update :update do
@@ -81,14 +88,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
 
       change NormalizeSeedQuery
       validate AgentAssignment
-      validate SNMPCredential
+
+      validate {CredentialDestinationAuthorized,
+                reference: :snmp_credential_secret_id,
+                destination: [:discovery_mode, options: {MapperTargets, :query}]}
+
+      validate {SNMPCredential, attribute: :snmp_credential_secret_id}
     end
 
     update :complete_snmp_credential_backfill do
       description "Backfill only: bind the pre-upgrade fallback credential, if any, and clear the mark"
       accept [:snmp_credential_secret_id]
       change set_attribute(:snmp_credential_backfill_pending, false)
-      validate SNMPCredential
+      validate {SNMPCredential, attribute: :snmp_credential_secret_id}
     end
 
     update :record_run do

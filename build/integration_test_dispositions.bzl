@@ -293,6 +293,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/composite_checks/srql_validation_test.exs": 1,
     "test/serviceradar/composite_checks/validation/coverage_test.exs": 1,
     "test/serviceradar/composite_checks/validation/orchestrator_test.exs": 1,
+    "test/serviceradar/credentials/credential_destination_authorization_db_test.exs": 1,
     "test/serviceradar/credentials/credential_secret_reference_committed_race_db_test.exs": 1,
     "test/serviceradar/credentials/credential_secret_reference_constraints_db_test.exs": 1,
     "test/serviceradar/credentials/network_credential_rule_lifecycle_db_test.exs": 1,

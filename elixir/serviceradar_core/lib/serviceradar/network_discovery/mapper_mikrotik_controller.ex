@@ -4,6 +4,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperMikrotikController do
   """
 
   use ServiceRadar.NetworkDiscovery.MapperControllerResource,
+    controller: :mikrotik,
     table: "mapper_mikrotik_controllers",
     index_name: "mapper_mikrotik_controllers_job_idx",
     secret_field: :password,

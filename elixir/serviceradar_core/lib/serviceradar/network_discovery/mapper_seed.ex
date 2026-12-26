@@ -9,6 +9,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperSeed do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkDiscovery.Validations.SeedAuthorized
+
   postgres do
     table "mapper_job_seeds"
     repo ServiceRadar.Repo
@@ -24,10 +26,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperSeed do
 
     create :create do
       accept [:seed, :mapper_job_id]
+      validate SeedAuthorized
     end
 
     update :update do
       accept [:seed]
+      validate SeedAuthorized
     end
 
     read :by_job do

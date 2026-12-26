@@ -1088,6 +1088,13 @@ job can therefore keep a v2c credential while matching switches use scoped v3
 credentials. The job credential never comes from the default SNMP profile, the
 mapper host's credential, or a monitoring rule.
 
+Changing where a stored credential is used needs the
+`settings.credentials.manage` permission. This covers selecting a credential
+for a job, controller, or device; a controller's URL or TLS verification while
+it has a stored secret; and the seeds, SRQL query, and discovery mode of a job
+that has an SNMP credential. Users without the permission can still edit the
+other settings.
+
 An SNMP discovery job without a credential still saves and runs, but probes
 only devices that have their own credential; the Discovery list marks it
 **No SNMP credential**. A credential referenced by a discovery job cannot be
