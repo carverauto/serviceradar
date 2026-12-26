@@ -8,10 +8,12 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Availability
   alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceSourceObservation
   alias ServiceRadar.Inventory.Identity.AgentAnchor
+  alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Monitoring.ServiceCheck
@@ -19,6 +21,142 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   require Ash.Query
   require Logger
+
+  @typedoc "A table reassigned from a merged-away device to the survivor during merges."
+  @type reassigned_table :: %{
+          table: String.t(),
+          columns: [String.t()],
+          handler: {module(), atom(), non_neg_integer()}
+        }
+
+  @reassigned_tables [
+    %{
+      table: "platform.device_identifiers",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_device_identifiers, 3}
+    },
+    %{
+      table: "platform.device_identifier_archive",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_archived_identifiers, 2}
+    },
+    %{
+      table: "platform.device_source_observations",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_source_observations, 3}
+    },
+    %{
+      table: "platform.service_checks",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_service_checks, 3}
+    },
+    %{
+      table: "platform.alerts",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_alerts, 3}
+    },
+    %{
+      table: "platform.ocsf_agents",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_agents, 3}
+    },
+    %{
+      table: "platform.device_agent_availability",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_availability, 3}
+    },
+    %{
+      table: "platform.device_availability_evidence",
+      columns: ["device_uid"],
+      handler: {Availability, :move_evidence, 2}
+    },
+    %{
+      table: "platform.device_composite_check_results",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_composite_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_instances",
+      columns: ["device_uid", "target_key"],
+      handler: {__MODULE__, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_edge_observations",
+      columns: ["device_uid", "target_key"],
+      handler: {__MODULE__, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.device_alias_states",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_alias_states, 3}
+    },
+    %{
+      table: "platform.discovered_interfaces",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_interfaces, 3}
+    },
+    %{
+      table: "platform.interface_settings",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_interface_settings, 2}
+    },
+    %{
+      table: "platform.anomaly_episodes",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_anomaly_episodes, 2}
+    },
+    %{
+      table: "platform.stateful_alert_rule_states",
+      columns: ["group_key", "group_values"],
+      handler: {__MODULE__, :reassign_stateful_alert_rule_states, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_scans",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_artifacts",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_packages",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.virtualization_guests",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_hosts",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_network_interfaces",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_host_disks",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.ansible_awx_host_memberships",
+      columns: ["canonical_device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    }
+  ]
+
+  @doc """
+  Declared inventory of tables reassigned during `MergeEngine.do_merge_devices/7`.
+  """
+  @spec reassigned_tables() :: [reassigned_table()]
+  def reassigned_tables, do: @reassigned_tables
 
   def reassign_device_identifiers(from_id, to_id, actor) do
     bulk_reassign(
@@ -194,6 +332,76 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       {:ok, _} -> :ok
       {:error, _} = error -> error
     end
+  end
+
+  @doc """
+  Repoint stateful alert rule state snapshots from the merged-away device to
+  the survivor.
+
+  Rows are matched when `group_key` contains an exact `device_id=<from_id>`
+  `|`-delimited segment or `group_values["device_id"]` equals `from_id`.
+  Matching rows are locked in deterministic `id` order before deleting losing
+  duplicates whose rewritten `(rule_id, group_key)` already exists on another
+  row (keeping the survivor's state) and updating the remaining rows in place.
+  """
+  @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_stateful_alert_rule_states(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
+             from_id != to_id do
+    statements = [
+      {"""
+       SELECT id
+       FROM platform.stateful_alert_rule_states
+       WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
+          OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
+       ORDER BY id
+       FOR UPDATE
+       """, [from_id]},
+      {"""
+       DELETE FROM platform.stateful_alert_rule_states AS src
+       WHERE 'device_id=' || $1 = ANY(string_to_array(src.group_key, '|'))
+         AND EXISTS (
+           SELECT 1
+           FROM platform.stateful_alert_rule_states AS dst
+           WHERE dst.rule_id = src.rule_id
+             AND dst.id <> src.id
+             AND dst.group_key = array_to_string(
+               array_replace(
+                 string_to_array(src.group_key, '|'),
+                 'device_id=' || $1,
+                 'device_id=' || $2
+               ),
+               '|'
+             )
+         )
+       """, [from_id, to_id]},
+      {"""
+       UPDATE platform.stateful_alert_rule_states
+       SET group_key = array_to_string(
+             array_replace(
+               string_to_array(group_key, '|'),
+               'device_id=' || $1,
+               'device_id=' || $2
+             ),
+             '|'
+           ),
+           group_values = CASE
+             WHEN group_values ? 'device_id' AND group_values->>'device_id' = $1
+               THEN jsonb_set(group_values, '{device_id}', to_jsonb($2::text), false)
+             ELSE group_values
+           END,
+           updated_at = (now() AT TIME ZONE 'utc')
+       WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
+          OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
+       """, [from_id, to_id]}
+    ]
+
+    Enum.reduce_while(statements, :ok, fn {sql, params}, :ok ->
+      case Repo.query(sql, params) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   def reassign_alerts(from_id, to_id, actor) do

@@ -555,6 +555,8 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
            :ok <- Reassignments.reassign_interface_settings(from_device_id, to_device_id),
            :ok <- Reassignments.reassign_anomaly_episodes(from_device_id, to_device_id),
            :ok <-
+             Reassignments.reassign_stateful_alert_rule_states(from_device_id, to_device_id),
+           :ok <-
              EndpointInventoryMoves.reconcile_endpoint_inventory_device_identity(
                from_device_id,
                to_device_id
