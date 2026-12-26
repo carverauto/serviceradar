@@ -16,7 +16,7 @@ the survivor only to confirm it exists and discards the result; every write targ
 tables. Any fence built on "the survivor changed" has nothing to observe: no timestamp
 moves, no trigger fires, no CDC event on `ocsf_devices`.
 
-The one forward-follow in the system, `Resolver.follow_canonical_device_id/2`, is reachable
+Before the fence, `Resolver.follow_canonical_device_id/2` was reachable
 from three call sites, none of them a write path holding a device id. The helper that looks
 like it re-resolves before a write — `DeviceCorrelation.explicit_device_uid` — short-circuits
 on `"sr:" <> _` and returns the uid verbatim with no existence check
@@ -35,8 +35,7 @@ transition at write time, the writer must pin the identity revision at resolutio
 - **Stateful alerts double-page, then hang open.** State is keyed on an interpolated string
   `"device_id=sr:<A>"` with no FK, absent from the merge's resource list. Engine-fired alerts
   carry `device_uid: nil`, so `reassign_alerts` structurally cannot see them.
-- **Endpoint inventory reverses the merge.** `build_context/5` prefers the agent's cached
-  stale uid over the freshly repointed value, so the next scan undoes `EndpointInventoryMoves`.
+- **Endpoint inventory could reverse a merge.** See [task 5.5](tasks.md#5-extend-pinning).
 - **AWX runs keep targeting the dead identity** behind a RESTRICT FK that never fires,
   because the merge soft-deletes.
 

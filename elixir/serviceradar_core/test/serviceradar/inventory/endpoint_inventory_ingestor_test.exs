@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
   alias ServiceRadar.Inventory.EndpointInventoryFleetOrdinal
   alias ServiceRadar.Inventory.EndpointInventoryIngestor
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
+  alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.NATS.DurablePublishWorker
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -355,6 +356,101 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     assert current_scan(agent_id).device_uid == nil
     assert [%{device_uid: nil}] = current_packages(agent_id)
     assert artifact_device_uids(result.scan_ref) == [nil]
+  end
+
+  test "post-merge scan ignores stale cached payload device_uid and lands on survivor", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    source = create_device!(actor, "sr:" <> Ecto.UUID.generate())
+    survivor = create_device!(actor, "sr:" <> Ecto.UUID.generate())
+    agent_id = "endpoint-inventory-merge-agent-#{unique}"
+    create_agent!(actor, agent_id, source.uid)
+
+    assert {:ok, first} =
+             EndpointInventoryIngestor.ingest_report(
+               scan_payload(agent_id, "scan-before-merge-#{unique}"),
+               actor: actor,
+               upload_object: successful_upload()
+             )
+
+    assert first.device_uid == source.uid
+
+    assert :ok =
+             IdentityReconciler.merge_devices(source.uid, survivor.uid,
+               actor: actor,
+               reason: "manual_merge"
+             )
+
+    stale_payload =
+      agent_id
+      |> scan_payload("scan-after-merge-#{unique}",
+        components: [package_component("example-lib", "2.0.0")]
+      )
+      |> Map.put("device_uid", source.uid)
+
+    assert {:ok, second} =
+             EndpointInventoryIngestor.ingest_report(stale_payload,
+               actor: actor,
+               upload_object: successful_upload()
+             )
+
+    assert second.device_uid == survivor.uid
+    assert current_scan(agent_id).device_uid == survivor.uid
+    assert [%{device_uid: landed_pkg_uid}] = current_packages(agent_id)
+    assert landed_pkg_uid == survivor.uid
+    assert artifact_device_uids(second.scan_ref) == [survivor.uid]
+
+    assert Repo.aggregate(
+             from(s in "endpoint_inventory_scans",
+               where: s.device_uid == ^source.uid and s.current == true
+             ),
+             :count,
+             prefix: "platform"
+           ) == 0
+  end
+
+  test "post-merge scan follows merge audit when agent record still caches tombstoned device_uid",
+       %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    source = create_device!(actor, "sr:" <> Ecto.UUID.generate())
+    survivor = create_device!(actor, "sr:" <> Ecto.UUID.generate())
+    agent_id = "endpoint-inventory-stale-agent-#{unique}"
+    create_agent!(actor, agent_id, source.uid)
+
+    assert :ok =
+             IdentityReconciler.merge_devices(source.uid, survivor.uid,
+               actor: actor,
+               reason: "manual_merge"
+             )
+
+    # Simulate an agent link that was not repointed during merge while merge_audit
+    # and the merged tombstone remain authoritative.
+    Repo.query!(
+      "UPDATE platform.ocsf_agents SET device_uid = $2 WHERE uid = $1",
+      [agent_id, source.uid]
+    )
+
+    Repo.query!(
+      "DELETE FROM platform.device_identifiers WHERE identifier_type = 'agent_id' AND identifier_value = $1",
+      [agent_id]
+    )
+
+    stale_payload =
+      agent_id
+      |> scan_payload("scan-stale-agent-#{unique}")
+      |> Map.put("device_uid", source.uid)
+
+    assert {:ok, result} =
+             EndpointInventoryIngestor.ingest_report(stale_payload,
+               actor: actor,
+               upload_object: successful_upload()
+             )
+
+    assert result.device_uid == survivor.uid
+    assert current_scan(agent_id).device_uid == survivor.uid
+    assert [%{device_uid: landed_pkg_uid}] = current_packages(agent_id)
+    assert landed_pkg_uid == survivor.uid
   end
 
   test "preserves scanner-style diagnostics through endpoint inventory ingest", %{actor: actor} do

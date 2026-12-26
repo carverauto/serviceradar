@@ -19,6 +19,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
   alias ServiceRadar.Inventory.EndpointPackageSets
+  alias ServiceRadar.Inventory.Identity.Fence
+  alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Repo
 
   require Logger
@@ -34,6 +36,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   # Storing the largest scan a record can carry takes longer than the default of
   # 15 seconds. The limit stays below the time after which the record is redelivered.
   @transaction_timeout_ms 60_000
+  @fenced_pipeline :endpoint_inventory_ingestor
+  @max_fence_attempts 2
 
   @state_upload_deferred "upload_deferred"
   @status_detail_full_upload_requested "full_upload_requested"
@@ -45,20 +49,30 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   The directives the agent gateway returns to an agent on its next status push.
 
   Scans reach core only as edge records (`ServiceRadar.Edge.Projectors.EndpointInventory`),
-  whose acknowledgement carries no directive back to the agent. So the reconcile floor is read
-  from the agent's current scan as the projection recorded it: while that scan has reached the
-  floor, every status interval asks the agent for a full upload, until the full upload is
-  projected and clears it. Repeating the request is harmless; the agent records the newest one.
-  An agent without a current scan is answered from the scan it reported last, which asks for
-  a full upload when it was an unchanged upload the server had no inventory for.
+  whose acknowledgement carries no directive back to the agent. The gateway uses the
+  reconcile floor from the agent's current scan if it belongs to the resolved device.
+  Otherwise it uses the most recently ingested scan so a missing-base request can reach
+  the agent even when another device still owns the current scan.
+
+  While the floor is due, every status interval requests a full upload until the projection
+  clears it. Repeating the request is harmless because the agent records the newest one.
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
+    actor = SystemActor.system(:endpoint_inventory_ingestor)
+    device_uid = resolve_device_uid(%{}, agent_id, actor)
+
     floor_due? =
       Repo.one(
         from(s in "endpoint_inventory_scans",
           where: s.agent_id == ^agent_id,
-          order_by: [desc: s.current, desc_nulls_last: s.ingested_at, desc: s.inserted_at],
+          order_by: [
+            desc:
+              s.current and
+                fragment("? IS NOT DISTINCT FROM ?", s.device_uid, type(^device_uid, :string)),
+            desc_nulls_last: s.ingested_at,
+            desc: s.inserted_at
+          ],
           limit: 1,
           select: s.reconcile_floor_due
         ),
@@ -77,112 +91,197 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     with_result =
       with {:ok, agent_id} <- Payload.required_string(payload, :agent_id),
            {:ok, scan_id} <- Payload.required_string(payload, :scan_id),
-           :continue <- maybe_short_circuit_noop(payload, agent_id, scan_id),
-           {:ok, context} <- build_context(payload, agent_id, scan_id, actor, opts),
-           :continue <- maybe_short_circuit_hash_noop(context),
-           {:ok, context} <- allocate_device_fleet_ordinal(context, opts),
+           device_uid = resolve_device_uid(payload, agent_id, actor),
+           :continue <- maybe_short_circuit_noop(payload, agent_id, scan_id, device_uid),
+           {:ok, context} <- build_context(payload, agent_id, scan_id, device_uid, opts),
+           :continue <- maybe_short_circuit_hash_noop(context, actor),
            {:ok, artifact} <-
              EndpointInventoryArtifactPersistence.maybe_upload(payload, context, opts) do
         context = EndpointInventoryArtifactPersistence.apply_metadata(context, artifact)
 
-        case Repo.transaction(
-               fn ->
-                 current = current_scan_snapshot(context.agent_id)
-                 context = require_base(context, current)
-                 current_row_count = current_package_row_count(context.agent_id)
-                 previous_packages = current_package_rows(context)
-                 context = maybe_apply_package_delta(context, current, previous_packages)
-                 context = apply_hash_freshness(context, current, current_row_count)
-                 package_set = package_set(context, current)
-                 scan_ref = upsert_scan(context, artifact, package_set.set_ref)
-                 insert_scan_activity_event(scan_ref, context)
-                 EndpointInventoryArtifactPersistence.replace(scan_ref, context, artifact)
-                 package_count = maybe_replace_packages(scan_ref, context, package_set)
-
-                 history =
-                   EndpointInventoryHistory.record_changed(
-                     scan_ref,
-                     current,
-                     previous_packages,
-                     Map.put(context, :successful_scan?, successful_scan?(context))
-                   )
-
-                 current? = maybe_promote_current(scan_ref, context)
-
-                 %{
-                   agent_id: context.agent_id,
-                   device_uid: context.device_uid,
-                   scan_id: context.scan_id,
-                   scan_ref: scan_ref,
-                   package_count: package_count,
-                   artifact_uploaded?: not is_nil(artifact),
-                   package_rows_replaced?: not context.package_replacement_noop?,
-                   scan_history_recorded?: history.scan_history_recorded?,
-                   package_event_count: history.package_event_count,
-                   package_set_hash_mismatch?: context.package_set_hash_mismatch?,
-                   reconcile_floor?: context.reconcile_floor_due?,
-                   upload_reason: context.upload_reason,
-                   directives:
-                     scan_ack_directives(%{
-                       reconcile_floor_due?: newly_reconcile_floor_due?(context, current)
-                     }),
-                   current?: current?,
-                   package_change_signals: history.package_change_signals
-                 }
-               end,
-               timeout: @transaction_timeout_ms
-             ) do
-          {:ok, result} ->
-            published_count =
-              result
-              |> Map.get(:package_change_signals, [])
-              |> EndpointInventoryHistory.publish_package_change_signals(opts)
-
-            {:ok,
-             result
-             |> Map.delete(:package_change_signals)
-             |> Map.put(:package_change_signal_publish_count, published_count)
-             |> tap(&EndpointInventoryTelemetry.emit_ingest_result/1)}
-
-          error ->
-            error
+        case with_fence(context, actor, &write_scan(&1, artifact, opts)) do
+          {:ok, result} -> {:ok, finalize_ingest_result(result, opts)}
+          error -> error
         end
       end
 
-    case with_result do
-      {:ok, %{duplicate_scan?: true}} -> :ok
-      {:ok, %{agent_id: agent_id}} -> store_running_kernel(payload, agent_id)
-      _not_ingested -> :ok
-    end
+    kernel_result =
+      case with_result do
+        {:ok, %{duplicate_scan?: true}} -> :ok
+        {:ok, %{agent_id: _} = result} -> store_running_kernel(payload, result, actor)
+        _not_ingested -> :ok
+      end
 
-    normalize_short_circuit_result(with_result)
+    case kernel_result do
+      {:error, _reason} = error -> error
+      _stored -> normalize_short_circuit_result(with_result)
+    end
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
 
+  defp with_fence(context, actor, write_fun, attempt \\ 1) do
+    pins = pin_device(context.device_uid)
+    run_test_hook(:endpoint_inventory_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, @fenced_pipeline)
+
+    if MapSet.size(retained) > 0 do
+      {:error, :identity_fence_retained}
+    else
+      run_fenced_write(context, pins, actor, write_fun, attempt)
+    end
+  end
+
+  defp run_fenced_write(context, pins, actor, write_fun, attempt) do
+    fenced_result =
+      Fence.fenced_write(
+        pins,
+        @fenced_pipeline,
+        fn stale ->
+          if MapSet.size(stale) > 0 or target_moved?(context, actor) do
+            {:ok, :stale}
+          else
+            with {:ok, value} <- write_fun.(context), do: {:ok, {:written, value}}
+          end
+        end,
+        timeout: @transaction_timeout_ms
+      )
+
+    case fenced_result do
+      {:ok, {{:written, value}, _stale}} ->
+        {:ok, value}
+
+      {:ok, {:stale, _stale}} when attempt < @max_fence_attempts ->
+        device_uid = resolve_device_uid(context.payload, context.agent_id, actor)
+        with_fence(%{context | device_uid: device_uid}, actor, write_fun, attempt + 1)
+
+      {:ok, {:stale, _stale}} ->
+        :ok = Fence.abandon(pins, @fenced_pipeline)
+        {:error, :identity_fence_stale}
+
+      error ->
+        error
+    end
+  end
+
+  defp target_moved?(context, actor) do
+    resolve_device_uid(context.payload, context.agent_id, actor) != context.device_uid
+  end
+
+  defp write_scan(context, artifact, opts) do
+    case reevaluate_hash_noop(context, owned_current_scan(context)) do
+      {:ok, :continue} ->
+        with {:ok, context} <- allocate_device_fleet_ordinal(context, opts) do
+          {:ok, write_scan_in_transaction(context, artifact)}
+        end
+
+      hash_noop_result ->
+        hash_noop_result
+    end
+  end
+
+  defp write_scan_in_transaction(context, artifact) do
+    current = owned_current_scan(context)
+    context = require_base(context, current)
+    current_row_count = if current, do: current_package_row_count(context.agent_id), else: 0
+    previous_packages = if current, do: current_package_rows(context), else: []
+    context = maybe_apply_package_delta(context, current, previous_packages)
+    context = apply_hash_freshness(context, current, current_row_count)
+    package_set = package_set(context, current)
+    scan_ref = upsert_scan(context, artifact, package_set.set_ref)
+    insert_scan_activity_event(scan_ref, context)
+    EndpointInventoryArtifactPersistence.replace(scan_ref, context, artifact)
+    package_count = maybe_replace_packages(scan_ref, context, package_set)
+
+    history =
+      EndpointInventoryHistory.record_changed(
+        scan_ref,
+        current,
+        previous_packages,
+        Map.put(context, :successful_scan?, successful_scan?(context))
+      )
+
+    current? = maybe_promote_current(scan_ref, context)
+
+    %{
+      agent_id: context.agent_id,
+      device_uid: context.device_uid,
+      scan_id: context.scan_id,
+      scan_ref: scan_ref,
+      package_count: package_count,
+      artifact_uploaded?: not is_nil(artifact),
+      package_rows_replaced?: not context.package_replacement_noop?,
+      scan_history_recorded?: history.scan_history_recorded?,
+      package_event_count: history.package_event_count,
+      package_set_hash_mismatch?: context.package_set_hash_mismatch?,
+      reconcile_floor?: context.reconcile_floor_due?,
+      upload_reason: context.upload_reason,
+      directives:
+        scan_ack_directives(%{
+          reconcile_floor_due?: newly_reconcile_floor_due?(context, current)
+        }),
+      current?: current?,
+      package_change_signals: history.package_change_signals
+    }
+  end
+
+  defp finalize_ingest_result(result, opts) do
+    published_count =
+      result
+      |> Map.get(:package_change_signals, [])
+      |> EndpointInventoryHistory.publish_package_change_signals(opts)
+
+    result
+    |> Map.delete(:package_change_signals)
+    |> Map.put(:package_change_signal_publish_count, published_count)
+    |> tap(&EndpointInventoryTelemetry.emit_ingest_result/1)
+  end
+
+  defp pin_device(nil), do: %{}
+  defp pin_device(device_uid), do: Fence.pin_batch([device_uid])
+
+  # Test-only barrier between pinning and the fenced write
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
+    end
+  end
+
   # A restart changes the running kernel and no package. Reports without a change
   # are not stored otherwise, so the current scan takes the kernel from them too.
-  defp store_running_kernel(payload, agent_id) do
+  defp store_running_kernel(payload, result, actor) do
     case payload |> Payload.metadata() |> Payload.value(:running_kernel) do
       release when is_binary(release) ->
-        Repo.query!(
-          """
-          UPDATE platform.endpoint_inventory_scans
-          SET metadata =
-                COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
-              updated_at = now() AT TIME ZONE 'utc'
-          WHERE agent_id = $1 AND current
-            AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
-          """,
-          [agent_id, release]
-        )
+        context = %{payload: payload, agent_id: result.agent_id, device_uid: result.device_uid}
+
+        with_fence(context, actor, fn context ->
+          {:ok, update_running_kernel(context.agent_id, context.device_uid, release)}
+        end)
 
       _not_reported ->
         :ok
     end
   end
 
-  defp maybe_short_circuit_hash_noop(context) do
+  defp update_running_kernel(agent_id, device_uid, release) do
+    Repo.query!(
+      """
+      UPDATE platform.endpoint_inventory_scans
+      SET metadata =
+            COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
+          updated_at = now() AT TIME ZONE 'utc'
+      WHERE agent_id = $1 AND current
+        AND device_uid IS NOT DISTINCT FROM $3::text
+        AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
+      """,
+      [agent_id, release, device_uid]
+    )
+  end
+
+  defp maybe_short_circuit_hash_noop(context, actor) do
     if hash_noop_candidate?(context) do
       current = current_scan_snapshot(context.agent_id)
       row_count_loader = fn -> current_package_row_count(context.agent_id) end
@@ -195,7 +294,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
           {:ok, emit_hash_noop_result(result_context, current)}
 
         {:touch_freshness, freshness_context} ->
-          touch_hash_noop_freshness(freshness_context, current)
+          touch_hash_noop_freshness(freshness_context, current, actor)
       end
     else
       :continue
@@ -209,6 +308,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         :continue
 
       is_nil(current) ->
+        :continue
+
+      Map.get(current, :device_uid) != context.device_uid ->
         :continue
 
       not package_hash_matches_current?(context, current) ->
@@ -277,31 +379,58 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> tap(&EndpointInventoryTelemetry.emit_ingest_result/1)
   end
 
-  defp touch_hash_noop_freshness(context, current) do
+  defp touch_hash_noop_freshness(context, current, actor) do
     invoke_before_hash_freshness_touch(context)
 
-    case Repo.transaction(fn ->
-           floor_before = lock_scan_reconcile_floor(current.id)
-           {updated_count, _} = update_current_scan_freshness(context, current)
-           insert_scan_activity_event(current.id, context)
+    case with_fence(context, actor, &touch_owned_scan_freshness(&1, current)) do
+      {:ok, :continue} ->
+        :continue
 
-           latest = current_scan_snapshot(context.agent_id)
-
-           emit_floor? =
-             updated_count == 1 and floor_before == false and latest.reconcile_floor_due == true
-
-           result_context =
-             context
-             |> freshness_result_context(latest, updated_count)
-             |> Map.put(:emit_reconcile_floor?, emit_floor?)
-
-           hash_noop_result(latest, result_context)
-         end) do
       {:ok, result} ->
         {:ok, tap(result, &EndpointInventoryTelemetry.emit_ingest_result/1)}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp touch_owned_scan_freshness(context, current) do
+    floor_before = lock_scan_reconcile_floor(current.id)
+
+    case owned_current_scan(context) do
+      %{id: id} when id == current.id ->
+        {updated_count, _} = update_current_scan_freshness(context, current)
+        insert_scan_activity_event(current.id, context)
+
+        latest = current_scan_snapshot(context.agent_id)
+
+        emit_floor? =
+          updated_count == 1 and floor_before == false and latest.reconcile_floor_due == true
+
+        result_context =
+          context
+          |> freshness_result_context(latest, updated_count)
+          |> Map.put(:emit_reconcile_floor?, emit_floor?)
+
+        {:ok, hash_noop_result(latest, result_context)}
+
+      owned ->
+        reevaluate_hash_noop(context, owned)
+    end
+  end
+
+  defp reevaluate_hash_noop(context, current) do
+    row_count_loader = fn -> current_package_row_count(context.agent_id) end
+
+    case evaluate_hash_noop(context, current, row_count_loader) do
+      :continue ->
+        {:ok, :continue}
+
+      {:short_circuit, result_context} ->
+        {:ok, hash_noop_result(current, result_context)}
+
+      {:touch_freshness, freshness_context} ->
+        touch_owned_scan_freshness(freshness_context, current)
     end
   end
 
@@ -426,10 +555,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       context.artifact_hash == Map.get(current || %{}, :artifact_hash)
   end
 
-  defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
+  defp maybe_short_circuit_noop(payload, agent_id, scan_id, device_uid) do
     cond do
       upload_already_acknowledged?(payload) ->
-        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
+        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id, device_uid)
 
       scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
         duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
@@ -440,7 +569,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
          |> Map.put(:duplicate_scan?, duplicate?)}
 
       empty_not_scanned_payload?(payload) ->
-        short_circuit_repeated_not_scanned(payload, agent_id, scan_id)
+        short_circuit_repeated_not_scanned(payload, agent_id, scan_id, device_uid)
 
       true ->
         :continue
@@ -458,11 +587,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp short_circuit_acknowledged_unchanged(payload, agent_id, scan_id) do
+  defp short_circuit_acknowledged_unchanged(payload, agent_id, scan_id, device_uid) do
     reported_hash = Payload.string_value(payload, :package_set_hash)
     artifact_hash = Payload.string_value(payload, :artifact_hash)
 
-    case current_scan_snapshot(agent_id) do
+    case owned_scan(current_scan_snapshot(agent_id), device_uid) do
       %{package_set_hash: ^reported_hash} = scan when reported_hash not in [nil, ""] ->
         {:ok,
          emit_short_circuit_result(
@@ -492,10 +621,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp short_circuit_repeated_not_scanned(payload, agent_id, scan_id) do
+  defp short_circuit_repeated_not_scanned(payload, agent_id, scan_id, device_uid) do
     coverage_state = Payload.string_value(payload, :coverage_state) || @state_not_scanned
 
-    case latest_scan_snapshot(agent_id) do
+    case owned_scan(latest_scan_snapshot(agent_id), device_uid) do
       %{state: @state_not_scanned, coverage_state: ^coverage_state, package_count: 0} = scan ->
         {:ok, emit_short_circuit_result(scan, agent_id, scan_id, "repeated_not_scanned")}
 
@@ -567,28 +696,15 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   @doc false
   def build_scan_context(payload, opts \\ []) when is_map(payload) do
-    actor = Keyword.get(opts, :actor, SystemActor.system(:endpoint_inventory_ingestor))
-
     with {:ok, agent_id} <- Payload.required_string(payload, :agent_id),
          {:ok, scan_id} <- Payload.required_string(payload, :scan_id) do
-      build_context(payload, agent_id, scan_id, actor, opts)
+      device_uid = canonical_device_uid(Payload.string_value(payload, :device_uid))
+      build_context(payload, agent_id, scan_id, device_uid, opts)
     end
   end
 
-  defp build_context(payload, agent_id, scan_id, actor, opts) do
+  defp build_context(payload, agent_id, scan_id, device_uid, opts) do
     now = DateTime.utc_now()
-
-    device_uid =
-      Enum.find_value(
-        [
-          fn -> Payload.string_value(payload, :device_uid) end,
-          fn -> resolve_agent_device_uid(agent_id, actor) end,
-          fn -> resolve_device_identifier_uid(agent_id) end,
-          fn -> resolve_device_by_agent_id(agent_id) end,
-          fn -> existing_scan_device_uid(agent_id) end
-        ],
-        &canonical_device_uid(&1.())
-      )
 
     packages = EndpointInventoryPackageSet.normalize_packages(payload)
 
@@ -1129,9 +1245,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   # An unchanged upload names the inventory the server already holds for the
-  # agent. Without a current scan of the agent there is none, for example after
-  # another agent's scan of the device superseded it: storing the upload as
-  # current would make an empty inventory current and supersede the real one. It
+  # agent on the resolved device. A scan left on another device after an
+  # unmerge cannot serve as the base. Promoting the package-free upload
+  # would supersede real inventory with an empty one. The upload
   # is kept as history under a scan id of its own, so that it never replaces a
   # scan the agent reported under the same id, and the agent is asked for a full
   # upload.
@@ -1242,6 +1358,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       prefix: "platform"
     )
   end
+
+  defp owned_current_scan(context) do
+    owned_scan(current_scan_snapshot(context.agent_id), context.device_uid)
+  end
+
+  defp owned_scan(%{device_uid: device_uid} = scan, device_uid), do: scan
+  defp owned_scan(_scan, _device_uid), do: nil
 
   defp current_package_row_count(agent_id) do
     Repo.one(
@@ -1598,6 +1721,30 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       )
 
     Repo.one(query, prefix: "platform")
+  end
+
+  defp resolve_device_uid(payload, agent_id, actor) do
+    Enum.find_value(
+      [
+        {fn -> resolve_device_identifier_uid(agent_id) end, false},
+        {fn -> resolve_device_by_agent_id(agent_id) end, false},
+        {fn -> resolve_agent_device_uid(agent_id, actor) end, true},
+        {fn -> existing_scan_device_uid(agent_id) end, true},
+        {fn -> Payload.string_value(payload, :device_uid) end, true}
+      ],
+      fn {candidate, follow?} ->
+        candidate.()
+        |> canonical_device_uid()
+        |> maybe_follow_canonical_device_uid(follow?, actor)
+      end
+    )
+  end
+
+  defp maybe_follow_canonical_device_uid(nil, _follow?, _actor), do: nil
+  defp maybe_follow_canonical_device_uid(device_uid, false, _actor), do: device_uid
+
+  defp maybe_follow_canonical_device_uid(device_uid, true, actor) do
+    Resolver.follow_canonical_device_id(device_uid, actor)
   end
 
   defp canonical_device_uid("sr:" <> _ = device_uid), do: device_uid

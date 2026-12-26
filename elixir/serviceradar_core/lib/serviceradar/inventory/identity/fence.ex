@@ -214,6 +214,9 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   `fun` runs, and those it hands to the queue, are sent once the write commits,
   or once an enclosing queue's transaction does.
 
+  The optional fourth argument passes transaction options such as `:timeout`
+  to `ServiceRadar.Ash.NotificationQueue.transact/3`.
+
   The locks are what make this enforcement rather than detection: a transition
   that has not committed when the rows are locked cannot commit until the write
   has, and one that has committed is seen as a moved revision.
@@ -221,22 +224,28 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   @spec fenced_write(
           %{String.t() => batch_pin()},
           atom(),
-          (MapSet.t() -> {:ok, term()} | {:error, term()})
+          (MapSet.t() -> {:ok, term()} | {:error, term()}),
+          keyword()
         ) :: {:ok, {term(), MapSet.t()}} | {:error, term()}
-  def fenced_write(pins, pipeline, fun) when is_map(pins) and is_function(fun, 1) do
-    NotificationQueue.transact([Device], fn ->
-      current = read_identity_rows(Map.keys(pins), lock?: true)
-      stale = stale_ids(pins, current)
+  def fenced_write(pins, pipeline, fun, opts \\ [])
+      when is_map(pins) and is_function(fun, 1) and is_list(opts) do
+    NotificationQueue.transact(
+      [Device],
+      fn ->
+        current = read_identity_rows(Map.keys(pins), lock?: true)
+        stale = stale_ids(pins, current)
 
-      Enum.each(stale, fn device_id ->
-        emit_batch(:stale, pipeline, device_id, Map.fetch!(pins, device_id), current)
-      end)
+        Enum.each(stale, fn device_id ->
+          emit_batch(:stale, pipeline, device_id, Map.fetch!(pins, device_id), current)
+        end)
 
-      case fun.(stale) do
-        {:ok, value} -> {value, stale}
-        {:error, _} = error -> error
-      end
-    end)
+        case fun.(stale) do
+          {:ok, value} -> {value, stale}
+          {:error, _} = error -> error
+        end
+      end,
+      opts
+    )
   end
 
   @doc """
