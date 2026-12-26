@@ -296,7 +296,8 @@ check_shared_dirs_held() {
 # check_final_owners INSTALLER OWNER:PATH...
 # The last recorded chown of each path names the owner the package gives it:
 # service (serviceradar:serviceradar), root (root:root) or rootgroup
-# (root:serviceradar), with -follows where the installer's chown follows links.
+# (root:serviceradar). A path below a shared directory must not be reached
+# through a link.
 check_final_owners() {
     local installer="$1" spec owner path want got
     shift
@@ -305,13 +306,17 @@ check_final_owners() {
         run_installer "$installer" || fail "$installer failed with recorded owners"
     for spec; do
         owner="${spec%%:*}" path="$test_root${spec#*:}"
-        case "${owner%-follows}" in
+        case "$owner" in
             service) want="$service_token" ;;
             root) want="$root_token" ;;
             rootgroup) want="$rootgroup_token" ;;
         esac
-        [[ "$owner" != *-follows ]] || want="follows-links:$want"
         got="$(last_owner "$path")"
+        case "$path" in
+            "$test_root"/etc/serviceradar/* | "$test_root"/var/lib/serviceradar/* | \
+                "$test_root"/run/serviceradar/*) ;;
+            *) got="${got#follows-links:}" ;;
+        esac
         [[ "$got" == "$want" ]] || fail "$installer left $path to ${got:-no owner}, want $want"
     done
 }
@@ -484,7 +489,7 @@ check_final_owners "$bumblebee_postinstall" \
     "rootgroup:$bumblebee/profile" "rootgroup:$bumblebee/spool" \
     "rootgroup:$bumblebee/spool/runs" "rootgroup:$bumblebee/tmp" \
     rootgroup:/etc/serviceradar/bumblebee-scan.json \
-    root-follows:/usr/local/lib/serviceradar/bin/serviceradar-bumblebee-scan
+    root:/usr/local/lib/serviceradar/bin/serviceradar-bumblebee-scan
 check_setgid_cleared "$bumblebee_postinstall" "$bumblebee:770" "$bumblebee/spool:750"
 
 check_installer "$template_postinstall" \
@@ -498,7 +503,7 @@ check_final_owners "$template_postinstall" \
     rootgroup:/var/lib/serviceradar/example-addon \
     rootgroup:/var/lib/serviceradar/example-addon/spool \
     rootgroup:/etc/serviceradar/serviceradar-addon-example.json \
-    root-follows:/usr/local/lib/serviceradar/bin/serviceradar-addon-example
+    root:/usr/local/lib/serviceradar/bin/serviceradar-addon-example
 check_setgid_cleared "$template_postinstall" /var/lib/serviceradar/example-addon:750 \
     /var/lib/serviceradar/example-addon/spool:750
 
@@ -506,20 +511,20 @@ check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
 check_shared_dirs_held "$faker_postinstall" 775
 check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
-    service-follows:/var/log/serviceradar
+    service:/var/log/serviceradar
 
 check_installer "$flow_postinstall" service:/etc/serviceradar/flow-collector.json:644
 check_shared_dirs_held "$flow_postinstall" 775
 check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
-check_final_owners "$flow_postinstall" service-follows:/var/log/serviceradar \
-    service:/var/lib/serviceradar service-follows:/usr/local/bin/serviceradar-flow-collector \
+check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
+    service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
     service:/etc/serviceradar/flow-collector.json
 
 check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
 check_shared_dirs_held "$log_postinstall" 775
 check_linked_parent "$log_postinstall" /etc/serviceradar
-check_final_owners "$log_postinstall" service-follows:/var/log/serviceradar \
-    service-follows:/usr/local/bin/serviceradar-log-collector \
+check_final_owners "$log_postinstall" service:/var/log/serviceradar \
+    service:/usr/local/bin/serviceradar-log-collector \
     service:/etc/serviceradar/log-collector.toml
 
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
@@ -530,8 +535,8 @@ check_final_owners "$profiler_postinstall" service:/etc/serviceradar/profiler.to
 check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
 check_shared_dirs_held "$trapd_postinstall" 775
 check_linked_parent "$trapd_postinstall" /etc/serviceradar
-check_final_owners "$trapd_postinstall" service-follows:/var/log/serviceradar \
-    service-follows:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
+check_final_owners "$trapd_postinstall" service:/var/log/serviceradar \
+    service:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
 
 check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
 check_link_kinds "$nats_spec" /etc/serviceradar/certs

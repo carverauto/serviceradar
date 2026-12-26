@@ -277,6 +277,33 @@ run_agent_postinstall
 [[ "$(stat -c '%u:%g' "$checkers_dir/sweep/sweep.json")" == "$service_owner" ]]
 [[ "$(cat "$checkers_dir/sweep/sweep.json")" == '{}' ]]
 
+# While sweep is prepared nobody but root can change entries in checkers, whatever
+# mode checkers had; it gets that mode back afterwards.
+real_chown_command="$(command -v chown)"
+for start_mode in 777 775; do
+    prepare_fixture
+    mkdir -p "$checkers_dir/sweep"
+    chmod "0$start_mode" "$checkers_dir"
+    cat > "$test_root/bin/chown" <<EOF
+#!/bin/sh
+for arg; do last="\$arg"; done
+if [ "\$last" = "$checkers_dir/sweep" ]; then
+    stat -c '%a' "$checkers_dir" >> "$test_root/checkers-modes.log"
+fi
+exec "$real_chown_command" "\$@"
+EOF
+    chmod +x "$test_root/bin/chown"
+    run_agent_postinstall
+    test -s "$test_root/checkers-modes.log"
+    while read -r locked; do
+        if (( 0$locked & 022 )); then
+            echo "checkers was $locked while sweep was prepared" >&2
+            exit 1
+        fi
+    done < "$test_root/checkers-modes.log"
+    [[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:$start_mode" ]]
+done
+
 for rel in checkers checkers/sweep; do
     prepare_fixture
     prepare_outside_dir
@@ -293,6 +320,25 @@ for rel in checkers checkers/sweep; do
     test -d "$test_root/etc/serviceradar/$rel"
     test ! -L "$test_root/etc/serviceradar/$rel"
 done
+
+# A linked agent.json is refused before anything uses it; a real file is accepted.
+agent_config="$test_root/etc/serviceradar/agent.json"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$test_root/etc/serviceradar"
+ln -s "$test_root/outside/sentinel" "$agent_config"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked agent.json" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged agent.json
+[[ "$(cat "$test_root/install.log")" == *"refusing symlinked $agent_config"* ]]
+rm "$agent_config"
+printf '%s\n' '{"agent_id":"example-agent"}' > "$agent_config"
+run_agent_postinstall
+test ! -L "$agent_config"
+[[ "$(stat -c '%u:%g' "$agent_config")" == "$service_owner" ]]
+[[ "$(cat "$agent_config")" == '{"agent_id":"example-agent"}' ]]
 
 # Once the state root belongs to the service account again, its entries can be
 # replaced at any time. Replace one at that moment: the rest of the script must

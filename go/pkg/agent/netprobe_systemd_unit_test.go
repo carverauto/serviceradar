@@ -103,9 +103,13 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 	if got := directives["ReadWritePaths"]; len(got) != 1 {
 		t.Fatalf("ReadWritePaths = %v", got)
 	} else {
+		paths := map[string]bool{}
+		for _, field := range strings.Fields(got[0]) {
+			paths[filepath.Clean(strings.TrimLeft(field, "-+"))] = true
+		}
 		wantPaths := []string{"/run/serviceradar", "/run/serviceradar/netprobe", "/var/lib/serviceradar", "/var/lib/serviceradar/netprobe", "/sys/fs/bpf"}
 		for _, path := range wantPaths {
-			if !strings.Contains(" "+got[0]+" ", " "+path+" ") {
+			if !paths[path] {
 				t.Fatalf("ReadWritePaths missing %s: %s", path, got[0])
 			}
 		}
@@ -124,8 +128,8 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 	if !ok || execStart != "/usr/lib/serviceradar/addons/netprobe/current/serviceradar-netprobe" {
 		t.Fatalf("ExecStart command = %q", execStart)
 	}
-	if !strings.Contains(directives["ExecStart"][0], "--drop-user serviceradar") {
-		t.Fatalf("ExecStart missing --drop-user serviceradar: %s", directives["ExecStart"][0])
+	if got := systemdOptionValues(directives["ExecStart"][0], "--drop-user"); !slices.Equal(got, []string{"serviceradar"}) {
+		t.Fatalf("ExecStart --drop-user = %q, want [serviceradar]: %s", got, directives["ExecStart"][0])
 	}
 
 	installedDirs := map[string]string{}
@@ -167,6 +171,21 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 			t.Fatalf("ExecStartPre rm does not remove %s", path)
 		}
 	}
+}
+
+// systemdOptionValues returns every value given to option in a systemd command
+// line, whether written as "option value" or "option=value".
+func systemdOptionValues(command, option string) []string {
+	fields := strings.Fields(command)
+	var values []string
+	for i, field := range fields {
+		if field == option && i+1 < len(fields) {
+			values = append(values, fields[i+1])
+		} else if value, ok := strings.CutPrefix(field, option+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 // installDirectoryOperands maps each directory an `install -d` command creates to

@@ -1,7 +1,8 @@
 #!/bin/sh
 set -e
 
-# Without a mode argument, an existing directory keeps the mode it has.
+# Without a mode argument, the directory is closed to group and others while it is
+# locked, and the mode it had is left in locked_mode for the caller to give back.
 lock_runtime_dir() {
     dir="$1"
     mode="${2:-}"
@@ -18,9 +19,14 @@ lock_runtime_dir() {
         echo "Error: refusing non-directory $dir" >&2
         exit 1
     fi
+    if [ -z "$mode" ]; then
+        locked_mode="$(stat -c '%a' "$dir")"
+    fi
     chown -h root:root "$dir"
     if [ -n "$mode" ]; then
         chmod "$mode" "$dir"
+    else
+        chmod go-w "$dir"
     fi
 }
 
@@ -78,9 +84,17 @@ own_runtime_dir /var/lib/serviceradar/agent 0755
 lock_runtime_dir /var/lib/serviceradar/cache 0755
 lock_runtime_dir /var/lib/serviceradar/endpoint-inventory 0750
 lock_runtime_dir /var/lib/serviceradar/endpoint-inventory/profile
+inventory_profile_mode="$locked_mode"
 lock_runtime_dir /var/lib/serviceradar/endpoint-inventory/spool
+inventory_spool_mode="$locked_mode"
 lock_runtime_dir /var/lib/serviceradar/endpoint-inventory/cache
+inventory_cache_mode="$locked_mode"
 lock_runtime_dir /var/lib/serviceradar/endpoint-inventory/tmp
+inventory_tmp_mode="$locked_mode"
+chmod "$inventory_profile_mode" /var/lib/serviceradar/endpoint-inventory/profile
+chmod "$inventory_spool_mode" /var/lib/serviceradar/endpoint-inventory/spool
+chmod "$inventory_cache_mode" /var/lib/serviceradar/endpoint-inventory/cache
+chmod "$inventory_tmp_mode" /var/lib/serviceradar/endpoint-inventory/tmp
 chown -h -R serviceradar:serviceradar /var/lib/serviceradar/cache
 chown -h -R serviceradar:serviceradar /var/lib/serviceradar/endpoint-inventory
 own_runtime_dir /var/lib/serviceradar/endpoint-inventory 0750
@@ -94,11 +108,17 @@ lock_runtime_dir /etc/serviceradar/sidecars 0750
 
 # Create checkers/sweep directory if it doesnt already exist
 lock_runtime_dir /etc/serviceradar/checkers
+checkers_mode="$locked_mode"
 lock_runtime_dir /etc/serviceradar/checkers/sweep
+chmod "$locked_mode" /etc/serviceradar/checkers/sweep
 
 # Set permissions. agent.json and the certificate directory stay service-owned
 # so the agent can renew its runtime certificate. host-trust is the root-owned
 # identity and CA the privileged helper reads, and this upgrade must not chown it.
+if [ -L /etc/serviceradar/agent.json ]; then
+    echo "Error: refusing symlinked /etc/serviceradar/agent.json" >&2
+    exit 1
+fi
 if [ -f /etc/serviceradar/agent.json ]; then
     chown -h serviceradar:serviceradar /etc/serviceradar/agent.json
 fi
@@ -111,6 +131,7 @@ if [ -d /etc/serviceradar/host-trust ]; then
     chmod 0755 /etc/serviceradar/host-trust
 fi
 chown -h -R serviceradar:serviceradar /etc/serviceradar/checkers
+chmod "$checkers_mode" /etc/serviceradar/checkers
 chown -h -R serviceradar:serviceradar /etc/serviceradar/sidecars
 chmod 755 /etc/serviceradar/
 
