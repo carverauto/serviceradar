@@ -30,6 +30,10 @@ const MAX_FRAME_ROWS: usize = 131_072;
 /// 8 MiB, and a frame written by a FieldSurvey client decodes to about its own size.
 const MAX_FRAME_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
+/// Fields, counted at every depth, the schema of one FieldSurvey frame may declare. The
+/// widest frame a FieldSurvey client writes has fewer than 20.
+const MAX_FRAME_FIELDS: usize = 64;
+
 /// Encodes an entire topology active state into an Apache Arrow IPC stream payload.
 ///
 /// This leverages columnar Arrow layouts to bypass Erlang term limits and securely
@@ -550,8 +554,9 @@ pub(crate) fn decode_fieldsurvey_spectrum_payload(
 
 /// Decodes one FieldSurvey frame: an Arrow IPC stream without dictionary columns.
 ///
-/// FieldSurvey clients send the stream format with plain columns, so the file format and
-/// dictionary-encoded fields at any depth are refused before a batch is read.
+/// FieldSurvey clients send the stream format with a few plain columns, so the file
+/// format, a schema with more fields than `MAX_FRAME_FIELDS` and dictionary-encoded
+/// fields at any depth are refused before a batch is read.
 fn decode_arrow_payload<T>(
     data: &[u8],
     extract_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,
@@ -560,10 +565,11 @@ fn decode_arrow_payload<T>(
         .map_err(|_| rustler::Error::BadArg)?;
 
     let schema = reader.schema();
-    if schema
-        .flattened_fields()
-        .iter()
-        .any(|field| matches!(field.data_type(), DataType::Dictionary(_, _)))
+    let fields = schema.flattened_fields();
+    if fields.len() > MAX_FRAME_FIELDS
+        || fields
+            .iter()
+            .any(|field| matches!(field.data_type(), DataType::Dictionary(_, _)))
     {
         return Err(rustler::Error::BadArg);
     }

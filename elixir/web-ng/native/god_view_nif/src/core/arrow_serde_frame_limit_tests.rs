@@ -123,6 +123,27 @@ fn refuses_the_arrow_file_format() {
     assert!(matches!(result, Err(rustler::Error::BadArg)));
 }
 
+fn with_extra_columns(batch: &RecordBatch, extra: usize) -> RecordBatch {
+    (0..extra).fold(batch.clone(), |wider, index| {
+        let column: ArrayRef = Arc::new(Float64Array::from(vec![0.0; batch.num_rows()]));
+        with_column(&wider, &format!("extra_{index}"), column)
+    })
+}
+
+#[test]
+fn decodes_a_stream_up_to_the_field_limit_and_refuses_one_field_more() {
+    let pose = pose_batch(1);
+    let spare = 64 - pose.num_columns();
+
+    let at_limit = with_extra_columns(&pose, spare);
+    let rows = decode_fieldsurvey_pose_payload(&encode_stream(&[&at_limit])).unwrap();
+    assert_eq!(rows.len(), 1);
+
+    let over_limit = with_extra_columns(&pose, spare + 1);
+    let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&over_limit]));
+    assert!(matches!(result, Err(rustler::Error::BadArg)));
+}
+
 #[test]
 fn refuses_a_stream_with_a_dictionary_column_at_any_depth() {
     let labels: DictionaryArray<Int32Type> = ["label"].into_iter().collect();
