@@ -17,6 +17,9 @@ defmodule ServiceRadar.Credentials.CredentialRotationDbTest do
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.ReusableCredential
+  alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -57,6 +60,42 @@ defmodule ServiceRadar.Credentials.CredentialRotationDbTest do
     |> Ash.update!(actor: @system_actor)
 
     assert stored_payload!(secret) == rotated_payload
+  end
+
+  test "create and complete_rotation write versions that carry no form of the payload" do
+    suffix = Integer.to_string(System.unique_integer([:positive, :monotonic]))
+    rotated_payload = "example-rotated-#{suffix}"
+
+    secret =
+      CredentialIntegrationFixtures.secret!(
+        actor: @system_actor,
+        secret_payload: "example-token-#{suffix}"
+      )
+
+    secret
+    |> Ash.Changeset.for_update(:start_rotation, %{}, actor: @system_actor)
+    |> Ash.update!(actor: @system_actor)
+    |> Ash.Changeset.for_update(:complete_rotation, %{secret_payload: rotated_payload},
+      actor: @system_actor
+    )
+    |> Ash.update!(actor: @system_actor)
+
+    changes =
+      NetworkCredentialSecret.Version
+      |> Ash.Query.filter(version_source_id == ^secret.id)
+      |> Ash.read!(actor: @system_actor)
+      |> Map.new(&{&1.version_action_name, &1.changes})
+
+    # The versions still record the change itself.
+    assert %{create: %{"name" => name}, complete_rotation: %{"last_rotated_at" => rotated_at}} =
+             changes
+
+    assert name == secret.name
+    assert is_binary(rotated_at)
+
+    for {action, recorded} <- changes, key <- ["secret_payload", "encrypted_secret_payload"] do
+      refute Map.has_key?(recorded, key), "#{action} version carries #{key}"
+    end
   end
 
   test "default rotation path refreshes authority and descriptor, backfills legacy metadata, and redacts secret material" do

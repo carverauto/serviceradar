@@ -237,12 +237,18 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecret do
   paper_trail do
     primary_key_type :uuid_v7
     table_name "network_credential_secret_versions"
-    mixin {ServiceRadar.Credentials.PaperTrailMixin, :cascade_versions_with_audit_actor, []}
+
+    mixin {ServiceRadar.Credentials.PaperTrailMixin, :with_credential_read_policy,
+           [:cascade_versions_with_audit_actor]}
+
+    version_extensions authorizers: [Ash.Policy.Authorizer]
     change_tracking_mode :changes_only
     store_action_name? true
     store_action_inputs? false
     create_version_on_destroy? false
-    ignore_attributes [:inserted_at, :updated_at, :secret_payload]
+    # AshCloak stores `secret_payload` as `encrypted_secret_payload`. Versions
+    # carry neither form; the action name records that the material changed.
+    ignore_attributes [:inserted_at, :updated_at, :secret_payload, :encrypted_secret_payload]
   end
 
   code_interface do

@@ -28,9 +28,11 @@ defmodule ServiceRadar.Security.AuditHistory do
   `changes` and preserves `data` in `version_action_inputs` alongside actor
   attribution.
 
-  PaperTrail version policies gate each version read; the shared ApiEvent
-  policy gates event reads with `settings.audit.view`. Failed reads contribute
-  no rows. The merged results are sorted and sliced after the source reads.
+  A version resource's own read policy, where it declares one, gates its rows:
+  network credential secrets and rules require `settings.credentials.manage`.
+  The shared ApiEvent policy gates event reads with `settings.audit.view`.
+  Failed reads contribute no rows. The merged results are sorted and sliced
+  after the source reads.
   """
 
   alias ServiceRadar.Observability.ApiEvent
