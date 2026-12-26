@@ -608,13 +608,15 @@ func TestCertRenewalRefusesExpiredCertificate(t *testing.T) {
 	})
 }
 
-// A renewal that replaces the connection while an earlier enrollment is still in
-// flight must not be discarded: the replacement still gets its own Hello.
+// A renewal that replaces the connection while the predecessor's enrollment is
+// still applying its initial config must not be discarded: the replacement gets
+// its own Hello without waiting for a push tick.
 func TestCertRenewalDuringInFlightEnrollmentReenrollsReplacement(t *testing.T) {
-	gw := &offlineTestGateway{releaseHello: make(chan struct{}, 2)}
+	gw := &offlineTestGateway{}
 	addr := startOfflineTestGatewayServer(t, gw)
 
-	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
+	clientLog := newCapturingTestLogger()
+	client := agentgateway.NewGatewayClient(addr, nil, clientLog)
 	require.NoError(t, client.Connect(t.Context()))
 	t.Cleanup(func() { _ = client.Disconnect() })
 
@@ -626,19 +628,31 @@ func TestCertRenewalDuringInFlightEnrollmentReenrollsReplacement(t *testing.T) {
 		loop.reconnectWG.Wait()
 	})
 
+	// Hold the predecessor owner in its initial config apply, after an accepted
+	// Hello and a received config response.
+	loop.configApplyMu.Lock()
+	applyHeld := true
+	t.Cleanup(func() {
+		if applyHeld {
+			loop.configApplyMu.Unlock()
+		}
+	})
+
 	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
-	require.Eventually(t, func() bool { return gw.helloCalls.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return clientLog.contains("Agent config not modified") }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), gw.helloCalls.Load())
 
-	loop.reenrollAfterRenewal(runCtx)
+	// Production order: the renewal replaces the connection, then notifies the loop.
 	require.NoError(t, client.ReloadAndReconnect(t.Context()))
+	loop.reenrollAfterRenewal(runCtx)
 
-	gw.releaseHello <- struct{}{}
-	gw.releaseHello <- struct{}{}
+	applyHeld = false
+	loop.configApplyMu.Unlock()
 
 	require.Eventually(t, func() bool {
 		loop.reconnectMu.Lock()
 		defer loop.reconnectMu.Unlock()
 		return loop.gatewayReady() && !loop.reconnectInFlight
-	}, 15*time.Second, 10*time.Millisecond, "the replacement connection must be enrolled after renewal")
+	}, 5*time.Second, 10*time.Millisecond, "the replacement connection must be enrolled after renewal")
 	require.Equal(t, int32(2), gw.helloCalls.Load())
 }

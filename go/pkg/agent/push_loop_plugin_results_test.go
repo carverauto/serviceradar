@@ -70,6 +70,12 @@ func (c *capturingTestLogger) WithFields(fields map[string]interface{}) zerolog.
 func (c *capturingTestLogger) SetLevel(level zerolog.Level) { c.log = c.log.Level(level) }
 func (*capturingTestLogger) SetDebug(_ bool)                {}
 
+func (c *capturingTestLogger) contains(message string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Contains(c.buf.String(), message)
+}
+
 func (c *capturingTestLogger) entriesAtLevel(t *testing.T, level string) []map[string]any {
 	t.Helper()
 	c.mu.Lock()

@@ -82,16 +82,18 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect f
 	}()
 }
 
-// connectAndEnroll establishes the gateway connection if needed and runs the
-// enrollment loop to completion.
+// connectAndEnroll keeps reconnecting with backoff until the gateway is
+// connected or ctx ends, then runs the enrollment loop to completion.
 func (p *PushLoop) connectAndEnroll(ctx context.Context, connect func(context.Context) error) {
-	if !p.gateway.IsConnected() {
+	for !p.gateway.IsConnected() {
 		p.logger.Debug().Msg("Attempting gateway connection")
 		if err := connect(ctx); err != nil {
-			if ctx.Err() == nil {
-				p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+			if ctx.Err() != nil {
+				return
 			}
-			return
+			p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+			connect = p.reconnectGateway
+			continue
 		}
 		p.logger.Info().Msg("Gateway connection established, attempting enrollment")
 	}
