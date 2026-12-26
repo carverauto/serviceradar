@@ -313,6 +313,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
     {:ok, default_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
     {:ok, partition_row} = upsert_agent_identifier(actor, agent_uid, device.uid, partition)
+    revision_before = identity_revision(device.uid)
 
     stats = AgentLinkRepairWorker.run_repair()
 
@@ -332,9 +333,23 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
              [default_row.id, device.uid, "default", "duplicate_agent_id_partition", "test"]
            ]
 
+    revision_after = identity_revision(device.uid)
+    assert revision_after > revision_before
+
     second = AgentLinkRepairWorker.run_repair()
     assert second.errors == 0
     assert [^kept] = agent_identifiers(actor, agent_uid)
+    assert identity_revision(device.uid) == revision_after
+  end
+
+  defp identity_revision(device_uid) do
+    %{rows: [[revision]]} =
+      ServiceRadar.Repo.query!(
+        "SELECT identity_revision FROM platform.ocsf_devices WHERE uid = $1",
+        [device_uid]
+      )
+
+    revision
   end
 
   test "keeps the exact default-partition row over an older NULL-partition agent_id row", %{

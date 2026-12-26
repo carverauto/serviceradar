@@ -44,6 +44,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   import Ecto.Query
 
+  alias ServiceRadar.Ash.Page
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
@@ -116,7 +117,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
     Agent
     |> Ash.Query.filter(status in ^statuses)
-    |> read_all!(actor)
+    |> Page.stream!(actor: actor)
     |> then(fn agents ->
       if uids == [], do: agents, else: Enum.filter(agents, &(&1.uid in uids))
     end)
@@ -263,12 +264,13 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})
       |> Ash.Query.filter(agent_id == ^agent.uid)
-      |> read_all!(actor)
+      |> Page.stream!(actor: actor)
+      |> Enum.to_list()
 
     identifier_device_ids =
       DeviceIdentifier
       |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^agent.uid)
-      |> read_all!(actor)
+      |> Ash.read!(actor: actor)
       |> Enum.map(& &1.device_id)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
@@ -282,7 +284,8 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
           Device
           |> Ash.Query.for_read(:read, %{include_deleted: true})
           |> Ash.Query.filter(uid in ^uids)
-          |> read_all!(actor)
+          |> Page.stream!(actor: actor)
+          |> Enum.to_list()
       end
 
     (by_agent_id ++ by_identifier)
@@ -361,7 +364,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     identifiers =
       DeviceIdentifier
       |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^plan.agent_uid)
-      |> read_all!(actor)
+      |> Ash.read!(actor: actor)
 
     target_partition = planned_partition(plan, target_uid, actor)
 
@@ -382,7 +385,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
             state in ^@active_alias_states and
             device_id != ^target_uid
         )
-        |> read_all!(actor)
+        |> Ash.read!(actor: actor)
       else
         []
       end
@@ -859,24 +862,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   end
 
   defp fix_ip_literal(_, _), do: 0
-
-  # Device and Agent primary reads paginate by default (250 rows); drain
-  # every page so carrier and agent reads are never silently truncated.
-  defp read_all!(query, actor) do
-    case Ash.read!(query, actor: actor) do
-      %Ash.Page.Keyset{} = page -> drain_page(page, [])
-      results when is_list(results) -> results
-    end
-  end
-
-  defp drain_page(%{results: results, more?: true} = page, acc) do
-    next = Ash.page!(page, :next)
-    drain_page(next, Enum.reverse(results, acc))
-  end
-
-  defp drain_page(%{results: results}, acc) do
-    results |> Enum.reverse(acc) |> Enum.reverse()
-  end
 
   defp fetch_device(uid, actor) do
     case Device.get_by_uid(uid, true, actor: actor) do

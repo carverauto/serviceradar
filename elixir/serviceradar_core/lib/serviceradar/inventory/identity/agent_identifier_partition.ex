@@ -10,7 +10,8 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   `duplicate_agent_id_partition`, and the keeper is repointed and its
   partition normalized. All of it runs in one transaction with the rows locked
   `FOR UPDATE`, so the normalization can never collide with a surplus row on
-  the unique key.
+  the unique key. Every live device that loses or gains the identifier has its
+  identity revision bumped in the same transaction.
   """
 
   require Ash.Query
@@ -135,7 +136,29 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
         [keeper]
       end
 
+    affected =
+      if surplus == [] and moved == [] and partition_fixed == [],
+        do: [],
+        else: [target_uid | Enum.map(surplus ++ moved, & &1.device_id)]
+
+    bump_identity_revisions(affected)
+
     changes(partition, archived: surplus, moved: moved, partition_fixed: partition_fixed)
+  end
+
+  defp bump_identity_revisions([]), do: :ok
+
+  defp bump_identity_revisions(device_ids) do
+    Repo.query!(
+      """
+      UPDATE platform.ocsf_devices
+      SET identity_revision = identity_revision + 1
+      WHERE uid = ANY($1) AND deleted_at IS NULL
+      """,
+      [device_ids |> Enum.reject(&is_nil/1) |> Enum.uniq()]
+    )
+
+    :ok
   end
 
   defp changes(partition, fields) do
