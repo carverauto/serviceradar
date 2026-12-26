@@ -41,17 +41,25 @@ Traps complement polling by pushing urgent events:
 ## Trap Processing Pipeline
 
 1. `serviceradar-trapd` publishes each decoded trap as JSON to the NATS JetStream
-   stream `events` on the `logs.snmp` subject. The SNMP community string is a
-   device credential, so it is left out and never stored.
-2. `serviceradar_core` consumes the same raw subject, evaluates the bundled Zen
-   rules through a Rustler NIF, and persists the normalized trap log into CNPG.
+   stream `events` on the `logs.snmp` subject. The community string is a device
+   credential, so the JSON omits both the header community and the
+   `snmpTrapCommunity.0` varbind forwarded by proxies.
+2. `serviceradar_core` strips these fields from messages sent by older daemons
+   before evaluating the Zen rules through a Rustler NIF and storing the
+   normalized trap log.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
    or bundled rules.
+
+Saved queries and promotion rules that match on `attributes.snmp.community`
+silently stop matching new traps. Review those filters after upgrading.
+For older traps, the log detail page shows `[REDACTED]` in place of the
+community. The upgrade leaves previously stored rows unchanged.
 
 ## Default Trap Rules
 
 - `snmp_severity` normalizes the severity field to a known value if the trap
-  does not supply one. Review the bundled JSON under
+  does not supply one. It skips the forwarded community when choosing trap
+  text, using the next useful varbind or the trap OID. Review the bundled JSON under
   `elixir/serviceradar_core/priv/zen/rules/snmp_severity.json`.
 - `passthrough` is available for cases where you only need the `.processed` suffix without transformations; it copies the input event unchanged.
 

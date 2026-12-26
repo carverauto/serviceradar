@@ -39,16 +39,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   shape of its value: raw bytes, such as that HMAC key, are redacted, and a
   printable `key` (an object key, a cache key) is kept.
 
-  An SNMP community is a device credential, but `community` alone is also the name
-  of a public BGP attribute. It is therefore sensitive only as SNMP's: under the
-  key `snmp_community`, however it is written (`snmp.community`), and in a decoded
-  `snmp` map, where a stored trap keeps it. A trap forwarded by a proxy also
-  carries it in the snmpTrapCommunity varbind (RFC 3584), so `redact_value/1`
-  redacts the `value` of a decoded map whose `oid` is that object's. An earlier
-  trap rule copied that varbind's text into the trap's `detail` and the end of
-  its body, so a decoded `snmp` map's `detail` and the body passed to
-  `redact_snmp_trap/1` are redacted when they hold it. The trap-only parts live
-  in `ServiceRadar.Logging.SnmpTrapRedaction`.
+  An SNMP community is a device credential. Keep `snmp_community` scoped to
+  SNMP because masking a bare `community` key would also erase BGP attributes
+  at ingest. See `ServiceRadar.Logging.SnmpTrapRedaction` for decoded SNMP
+  maps, forwarded varbinds and copies in older trap records.
   """
 
   alias ServiceRadar.Logging.SnmpTrapRedaction
