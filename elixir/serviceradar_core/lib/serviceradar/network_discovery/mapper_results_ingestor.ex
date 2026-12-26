@@ -112,6 +112,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         dispatch_interface_post_commit(written, updates, actor)
         :ok
 
+      {:partial_error, written, {:exception, exception, stacktrace}} ->
+        dispatch_interface_post_commit(written, updates, actor)
+        reraise exception, stacktrace
+
       {:partial_error, written, reason} ->
         dispatch_interface_post_commit(written, updates, actor)
         {:error, reason}
@@ -129,11 +133,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp dispatch_interface_post_commit(
-         %{
-           accepted: accepted,
-           written_records: written_records,
-           grouped_updates: grouped_updates
-         },
+         %{written_records: written_records, grouped_updates: grouped_updates},
          updates,
          actor
        ) do
@@ -150,12 +150,24 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       TopologyProjectionWorker.enqueue(:interfaces, written_records)
 
-      record_job_runs(updates,
+      record_job_runs(written_records,
         status: :success,
         source_kind: :interfaces,
-        accepted_counts: extract_job_counts(accepted)
+        accepted_counts: extract_job_counts(written_records),
+        prefer_accepted_count_jobs: partial_job_ids(updates, written_records)
       )
     end
+  end
+
+  defp partial_job_ids(updates, written_records) do
+    raw_counts = extract_job_counts(updates)
+    persisted_counts = extract_job_counts(written_records)
+
+    persisted_counts
+    |> Enum.filter(fn {job_id, persisted} ->
+      persisted < Map.get(raw_counts, job_id, 0)
+    end)
+    |> MapSet.new(&elem(&1, 0))
   end
 
   @doc false
@@ -200,10 +212,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   @doc false
-  @spec combine_interface_attempt_results(
-          map(),
+  @spec combine_interface_attempt_results(map(), {:ok, map()} | {:error, term()}) ::
           {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
-        ) :: {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
   def combine_interface_attempt_results(first, {:ok, second}) do
     {:ok, merge_written_interface_results(first, second)}
   end
@@ -216,20 +226,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  def combine_interface_attempt_results(first, {:partial_error, second, reason}) do
-    {:partial_error, merge_written_interface_results(first, second), reason}
-  end
-
   defp merge_written_interface_results(first, second) do
     %{
-      accepted: first.accepted ++ second.accepted,
       written_records: first.written_records ++ second.written_records,
       grouped_updates: first.grouped_updates ++ second.grouped_updates
     }
   end
 
   defp empty_written_interface_result do
-    %{accepted: [], written_records: [], grouped_updates: []}
+    %{written_records: [], grouped_updates: []}
   end
 
   defp write_fenced_interfaces(records, actor) do
@@ -420,7 +425,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     case insert_interfaces_bulk(fresh_records, actor) do
       {:ok, persisted_records} ->
         written = %{
-          accepted: persisted_records,
           written_records: persisted_records,
           grouped_updates: grouped_alias_updates(persisted_records)
         }
@@ -449,6 +453,26 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     do: {:ok, written}
 
   defp retry_stale_interfaces(written, stale_records, stale_ids, _pins, actor, 1) do
+    second_result = run_retry_interfaces(stale_records, stale_ids, actor)
+    combine_interface_attempt_results(written, second_result)
+  rescue
+    exception ->
+      if written.written_records == [] do
+        reraise exception, __STACKTRACE__
+      else
+        {:partial_error, written, {:exception, exception, __STACKTRACE__}}
+      end
+  end
+
+  defp retry_stale_interfaces(written, _stale_records, stale_ids, pins, _actor, _attempt) do
+    pins
+    |> Map.take(MapSet.to_list(stale_ids))
+    |> Fence.abandon(:mapper_interfaces)
+
+    {:ok, written}
+  end
+
+  defp run_retry_interfaces(stale_records, stale_ids, actor) do
     remap =
       stale_ids
       |> MapSet.to_list()
@@ -464,16 +488,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.map(fn record -> {record.device_id, remap_interface_record(record, remap)} end)
       |> drop_persisted_broadcast_ips_tagged()
 
-    second_result = write_fenced_interfaces_tagged(tagged_retried, actor, 2, redirect_sources)
-    combine_interface_attempt_results(written, second_result)
-  end
-
-  defp retry_stale_interfaces(written, _stale_records, stale_ids, pins, _actor, _attempt) do
-    pins
-    |> Map.take(MapSet.to_list(stale_ids))
-    |> Fence.abandon(:mapper_interfaces)
-
-    {:ok, written}
+    write_fenced_interfaces_tagged(tagged_retried, actor, 2, redirect_sources)
   end
 
   defp drop_persisted_broadcast_ips_tagged(tagged_records) do
@@ -7035,6 +7050,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             run_context.override_interface_count != nil ->
               run_context.override_interface_count
 
+            prefer_accepted_count?(run_context, job_id) ->
+              Map.get(run_context.accepted_counts, job_id, 0)
+
             summary.run_interface_count != nil ->
               summary.run_interface_count
 
@@ -7097,8 +7115,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       source_kind: Keyword.get(opts, :source_kind, :interfaces),
       error: Keyword.get(opts, :error),
       accepted_counts: Keyword.get(opts, :accepted_counts, %{}),
-      override_interface_count: Keyword.get(opts, :override_interface_count)
+      override_interface_count: Keyword.get(opts, :override_interface_count),
+      prefer_accepted_counts: Keyword.get(opts, :prefer_accepted_counts, false),
+      prefer_accepted_count_jobs: Keyword.get(opts, :prefer_accepted_count_jobs, MapSet.new())
     }
+  end
+
+  defp prefer_accepted_count?(run_context, job_id) do
+    Map.get(run_context, :prefer_accepted_counts, false) == true or
+      MapSet.member?(Map.get(run_context, :prefer_accepted_count_jobs, MapSet.new()), job_id)
   end
 
   defp normalize_trigger_source(nil), do: nil

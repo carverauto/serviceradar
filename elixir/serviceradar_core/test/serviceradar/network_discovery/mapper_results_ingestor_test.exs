@@ -2554,18 +2554,43 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
   describe "combine_interface_attempt_results/2" do
     test "preserves committed attempt-1 records when retry fails" do
       first = %{
-        accepted: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
         written_records: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
         grouped_updates: [%{device_id: "sr:a"}]
       }
 
-      empty = %{accepted: [], written_records: [], grouped_updates: []}
+      empty = %{written_records: [], grouped_updates: []}
 
       assert MapperResultsIngestor.combine_interface_attempt_results(first, {:error, :db_down}) ==
                {:partial_error, first, :db_down}
 
       assert MapperResultsIngestor.combine_interface_attempt_results(empty, {:error, :db_down}) ==
                {:error, :db_down}
+    end
+  end
+
+  describe "build_job_run_attrs/4 with prefer_accepted_count_jobs" do
+    test "uses persisted count when a job had withheld records and keeps full count otherwise" do
+      ts = DateTime.truncate(DateTime.utc_now(), :second)
+      job_id = "job-partial"
+      full_job_id = "job-full"
+      summary = %{sweep_only?: false, run_error: nil, run_interface_count: 5, update_ts: ts}
+
+      ctx =
+        MapperResultsIngestor.build_run_context(
+          status: :success,
+          source_kind: :interfaces,
+          accepted_counts: %{job_id => 1, full_job_id => 1},
+          prefer_accepted_count_jobs: MapSet.new([job_id])
+        )
+
+      partial_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, job_id, summary, ctx)
+
+      full_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, full_job_id, summary, ctx)
+
+      assert partial_attrs.last_run_interface_count == 1
+      assert full_attrs.last_run_interface_count == 5
     end
   end
 
