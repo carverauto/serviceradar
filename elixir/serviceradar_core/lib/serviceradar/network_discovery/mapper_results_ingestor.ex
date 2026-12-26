@@ -700,9 +700,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp empty_written_topology_result, do: %{surviving: [], rejected: []}
 
   defp write_fenced_topology(records, actor) do
-    batch = %{actor: actor, bootstrap?: topology_metric_bootstrap_enabled?(records)}
+    batch = %{actor: actor, attempt: 1, bootstrap?: topology_metric_bootstrap_enabled?(records)}
     tagged = Enum.map(records, &{topology_record_origins(&1), &1})
-    write_fenced_topology_tagged(tagged, batch, 1, %{}, MapSet.new())
+    device_ids = records |> Enum.flat_map(&topology_record_device_ids/1) |> Enum.uniq()
+    write_fenced_topology_tagged(tagged, batch, Fence.pin_batch(device_ids), %{}, MapSet.new())
   end
 
   defp topology_record_origins(record) do
@@ -710,53 +711,38 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
      normalize_string(Map.get(record, :neighbor_device_id))}
   end
 
-  defp write_fenced_topology_tagged([], _batch, _attempt, _redirect_sources, _purged_ids) do
-    {:ok, empty_written_topology_result()}
-  end
+  defp write_fenced_topology_tagged(tagged_records, batch, pins, redirect_sources, purged_ids) do
+    run_test_hook(:mapper_topology_after_pin)
 
-  defp write_fenced_topology_tagged(tagged_records, batch, attempt, redirect_sources, purged_ids) do
-    device_ids =
-      tagged_records
-      |> Enum.flat_map(fn {_origins, record} -> topology_record_device_ids(record) end)
-      |> Enum.uniq()
+    {pins, retained} = Fence.take_retained(pins, :mapper_topology)
+    {pins, newly_purged} = take_purged_pins(pins, purged_ids, :mapper_topology)
+    withheld = MapSet.union(retained, newly_purged)
 
-    if device_ids == [] do
+    live_tagged =
+      Enum.reject(tagged_records, fn {_origins, record} ->
+        topology_endpoint_in_set?(record, withheld)
+      end)
+
+    if live_tagged == [] or map_size(pins) == 0 do
       {:ok, empty_written_topology_result()}
     else
-      pins = Fence.pin_batch(device_ids)
-      run_test_hook(:mapper_topology_after_pin)
-
-      {pins, retained} = Fence.take_retained(pins, :mapper_topology)
-      {pins, newly_purged} = take_purged_pins(pins, purged_ids, :mapper_topology)
-      withheld = MapSet.union(retained, newly_purged)
-
-      live_tagged =
-        Enum.reject(tagged_records, fn {_origins, record} ->
-          topology_endpoint_in_set?(record, withheld)
-        end)
-
-      if live_tagged == [] do
-        {:ok, empty_written_topology_result()}
-      else
-        run_fenced_topology_attempt(pins, live_tagged, batch, attempt, redirect_sources)
-      end
+      run_fenced_topology_attempt(pins, live_tagged, batch, redirect_sources)
     end
   end
 
-  defp run_fenced_topology_attempt(pins, live_tagged, batch, attempt, redirect_sources) do
+  defp run_fenced_topology_attempt(pins, live_tagged, batch, redirect_sources) do
     case fenced_topology_write_tagged(pins, live_tagged, batch, redirect_sources) do
-      {:ok, {written, invalid_redirects, stale_ids, scrubbed}} ->
+      {:ok, {{written, invalid_redirects, retry}, stale_ids}} ->
         abandon_invalid_redirects(invalid_redirects, :mapper_topology)
 
-        stale_records =
-          live_tagged
-          |> Enum.filter(fn {_origins, record} ->
-            topology_endpoint_in_set?(record, stale_ids) and
-              not topology_endpoint_in_set?(record, scrubbed)
-          end)
-          |> Enum.map(&elem(&1, 1))
+        case retry do
+          nil ->
+            pins |> Map.take(MapSet.to_list(stale_ids)) |> Fence.abandon(:mapper_topology)
+            {:ok, written}
 
-        retry_stale_topology(written, stale_records, stale_ids, pins, batch, attempt)
+          {records, retry_pins, redirects} ->
+            retry_stale_topology(written, records, pins, batch, retry_pins, redirects)
+        end
 
       {:error, _reason} = error ->
         error
@@ -764,37 +750,66 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp fenced_topology_write_tagged(pins, live_tagged, batch, redirect_sources) do
-    run_write = fn ->
+    run_in_redirect_transaction(redirect_sources, fn ->
       lock_redirect_union(pins, redirect_sources)
 
       Fence.fenced_write(pins, :mapper_topology, fn stale ->
         invalid_redirects = invalid_redirect_sources(redirect_sources, batch.actor)
         scrubbed = scrubbed_topology_ids(pins)
-        withheld = MapSet.union(stale, scrubbed)
 
-        fresh_records =
+        {stale_records, fresh_records} =
           live_tagged
           |> Enum.reject(fn {{local_origin, neighbor_origin}, record} ->
-            topology_endpoint_in_set?(record, withheld) or
+            topology_endpoint_in_set?(record, scrubbed) or
               origin_invalid?(local_origin, invalid_redirects) or
               origin_invalid?(neighbor_origin, invalid_redirects)
           end)
           |> Enum.map(&elem(&1, 1))
+          |> Enum.split_with(&topology_endpoint_in_set?(&1, stale))
+
+        retry =
+          if stale_records != [] and batch.attempt == 1 do
+            topology_retry_snapshot(stale_records, pins, stale, batch.actor)
+          end
 
         case execute_topology_bulk(fresh_records, pins, batch) do
-          {:ok, written} -> {:ok, {written, invalid_redirects, scrubbed}}
+          {:ok, written} -> {:ok, {written, invalid_redirects, retry}}
           {:error, reason} -> {:error, reason}
         end
       end)
-    end
+    end)
+  end
 
-    case run_in_redirect_transaction(redirect_sources, run_write) do
-      {:ok, {{written, invalid_redirects, scrubbed}, stale_ids}} ->
-        {:ok, {written, invalid_redirects, stale_ids, scrubbed}}
+  defp topology_retry_snapshot(records, pins, stale, actor) do
+    observed = Fence.pin_batch(MapSet.to_list(stale))
 
-      {:error, _reason} = error ->
-        error
-    end
+    redirects =
+      for {uid, :merged} <- observed,
+          target = Resolver.follow_canonical_device_id(uid, actor),
+          target != uid,
+          into: %{},
+          do: {uid, target}
+
+    targets =
+      redirects
+      |> Map.values()
+      |> Enum.reject(&Map.has_key?(pins, &1))
+      |> Fence.pin_batch()
+
+    retry_pins =
+      Map.merge(pins, observed, fn
+        _uid, :merged, _current ->
+          :merged
+
+        _uid, previous, current
+        when is_integer(previous) and is_integer(current) and current > previous + 1 ->
+          previous
+
+        _uid, _previous, current ->
+          current
+      end)
+
+    {records, Map.merge(retry_pins, targets), redirects}
   end
 
   defp scrubbed_topology_ids(pins) do
@@ -849,10 +864,22 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> MapSet.new(&Map.get(remap, &1, &1))
   end
 
-  defp retry_stale_topology(written, [], _stale_ids, _pins, _batch, _attempt), do: {:ok, written}
+  defp retry_stale_topology(written, records, pins, batch, retry_pins, redirects) do
+    live_ids = live_topology_retry_ids(records, pins, redirects)
 
-  defp retry_stale_topology(written, stale_records, stale_ids, pins, batch, 1) do
-    second_result = run_retry_topology(stale_records, stale_ids, pins, batch)
+    tagged =
+      Enum.map(records, fn record ->
+        {topology_record_origins(record), remap_topology_record(record, redirects)}
+      end)
+
+    ids = Enum.flat_map(tagged, fn {_, record} -> topology_record_device_ids(record) end)
+    run_test_hook(:mapper_topology_before_retry_pin)
+
+    targets = Map.take(retry_pins, ids)
+
+    second_result =
+      write_fenced_topology_tagged(tagged, %{batch | attempt: 2}, targets, redirects, live_ids)
+
     combine_topology_attempt_results(written, second_result)
   rescue
     exception ->
@@ -861,35 +888,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       else
         {:partial_error, written, {:exception, exception, __STACKTRACE__}}
       end
-  end
-
-  defp retry_stale_topology(written, _stale_records, stale_ids, pins, _batch, _attempt) do
-    pins
-    |> Map.take(MapSet.to_list(stale_ids))
-    |> Fence.abandon(:mapper_topology)
-
-    {:ok, written}
-  end
-
-  defp run_retry_topology(stale_records, stale_ids, pins, batch) do
-    remap =
-      stale_ids
-      |> MapSet.to_list()
-      |> Map.new(&{&1, Resolver.follow_canonical_device_id(&1, batch.actor)})
-
-    redirect_sources =
-      Map.reject(remap, fn {source_id, target_id} -> source_id == target_id end)
-
-    live_ids = live_topology_retry_ids(stale_records, pins, remap)
-
-    run_test_hook(:mapper_topology_before_retry_pin)
-
-    tagged_retried =
-      Enum.map(stale_records, fn record ->
-        {topology_record_origins(record), remap_topology_record(record, remap)}
-      end)
-
-    write_fenced_topology_tagged(tagged_retried, batch, 2, redirect_sources, live_ids)
   end
 
   defp topology_endpoint_in_set?(record, id_set) do
@@ -1529,7 +1527,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     Enum.all?(macs, &bindable_endpoint_ip_device?(device_uid, &1, actor))
   end
 
-  defp register_fenced_mapper_mac_identifiers(uid, macs, ip, partition, actor, attempt \\ 1) do
+  defp register_fenced_mapper_mac_identifiers(uid, macs, ip, partition, actor) do
     pins = Fence.pin_batch([uid])
     {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
     {pins, absent} = take_absent_pins(pins, :mapper_topology_candidate)
@@ -1542,11 +1540,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         {:error, :absent_device}
 
       true ->
-        execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor, attempt)
+        execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor)
     end
   end
 
-  defp execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor, attempt) do
+  defp execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor) do
     case Fence.fenced_write(pins, :mapper_topology_candidate, fn stale ->
            cond do
              MapSet.member?(stale, uid) ->
@@ -1565,9 +1563,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       {:ok, {:conflict, _stale}} ->
         {:error, :mac_conflict}
-
-      {:ok, {:stale, _stale}} when attempt == 1 ->
-        register_fenced_mapper_mac_identifiers(uid, macs, ip, partition, actor, 2)
 
       {:ok, {:stale, _stale}} ->
         Fence.abandon(pins, :mapper_topology_candidate)
@@ -1749,10 +1744,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   @doc false
   def touch_topology_candidate(uid, candidate_ip, metadata, actor) do
-    do_touch_topology_candidate(uid, candidate_ip, metadata, actor, 1)
-  end
-
-  defp do_touch_topology_candidate(uid, candidate_ip, metadata, actor, attempt) do
     pins = Fence.pin_batch([uid])
     {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
     {pins, absent} = take_absent_pins(pins, :mapper_topology_candidate)
@@ -1765,7 +1756,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         {:error, :absent_device}
 
       true ->
-        execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor, attempt)
+        execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor)
     end
   rescue
     e ->
@@ -1773,7 +1764,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       {:error, e}
   end
 
-  defp execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor, attempt) do
+  defp execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor) do
     case Fence.fenced_write(pins, :mapper_topology_candidate, fn stale ->
            if MapSet.member?(stale, uid) do
              {:ok, :stale}
@@ -1786,9 +1777,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       {:ok, {{:skipped, _}, _stale}} ->
         {:error, :not_live}
-
-      {:ok, {:stale, _stale}} when attempt == 1 ->
-        do_touch_topology_candidate(uid, candidate_ip, metadata, actor, 2)
 
       {:ok, {:stale, _stale}} ->
         Fence.abandon(pins, :mapper_topology_candidate)
