@@ -8,6 +8,13 @@ Opens an SNMP session (one UDP socket) for each poll and closes it when the poll
 the sessions open at once across all targets are bounded, so the target count is not
 limited by the host's ephemeral port range
 Polls configured OIDs (GET) and walks configured subtrees (WALK)
+On SNMPv2c/v3 targets, automatically prefers 64-bit IF-MIB `ifXTable` HC counters for
+configured 32-bit interface counter OIDs when not already configured, preserving `oid_name`
+while reporting the HC OID and `counter_width: 64`, and falling back to 32-bit with backoff
+caching when unsupported
+Best-effort polls `sysUpTime` and `ifCounterDiscontinuityTime` after successful fetches on
+counter/delta targets to attach reset anchors (carrying raw ticks in point metadata) and
+drop/re-baseline delta intervals on reset
 Converts values based on data type
 Supports scaling and delta calculations
 

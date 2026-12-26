@@ -174,6 +174,7 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 			RawValue:           metricUTF8(raw),
 			RawValueType:       metricValueType(result.RawValue, result.Value),
 			ObservedAtUnixNano: observedAt,
+			ResetAnchor:        metricUTF8(result.ResetAnchor),
 			IfIndex:            int32Value(result.IfIndex),
 			InterfaceUid:       metricUTF8(result.InterfaceUID),
 			// Attributes feed the consumer's series-key tags, so keep them limited to
@@ -1393,6 +1394,14 @@ func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string 
 
 	if result.Error != "" {
 		metadata["error"] = result.Error
+	}
+
+	if result.SysUpTime != nil {
+		metadata["sys_up_time"] = strconv.FormatUint(uint64(*result.SysUpTime), 10)
+	}
+
+	if result.IfCounterDiscontinuityTime != nil {
+		metadata["if_counter_discontinuity_time"] = strconv.FormatUint(uint64(*result.IfCounterDiscontinuityTime), 10)
 	}
 
 	if !numeric {

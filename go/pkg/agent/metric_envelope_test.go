@@ -793,3 +793,60 @@ func TestBuildSNMPMetricBatchEmitsMaxCounterRateInMetadataOnly(t *testing.T) {
 	require.Empty(t, entry(byName["ifOutOctets"].Points[0].Metadata, "max_counter_rate_per_second"))
 	require.Empty(t, entry(byName["ifInErrors"].Points[0].Metadata, "max_counter_rate_per_second"))
 }
+
+func TestBuildSNMPMetricBatch_ResetAnchorAndMetadata(t *testing.T) {
+	ifIndex := 4
+	sysUp := uint32(12_345)
+	discontZero := uint32(0)
+
+	batch, err := buildSNMPMetricBatch([]snmpMetricResult{
+		{
+			Target:                     "router-a",
+			Host:                       "192.0.2.20",
+			Metric:                     "ifInOctets",
+			OID:                        ".1.3.6.1.2.1.31.1.1.1.6.4",
+			Value:                      uint64(1)<<33 + 1,
+			RawValue:                   uint64(1)<<33 + 1,
+			Timestamp:                  time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                   "counter",
+			CounterWidth:               64,
+			IfIndex:                    &ifIndex,
+			InterfaceUID:               "ifindex:4",
+			ResetAnchor:                "sysUpTime:1780000000;ifCounterDiscontinuityTime:0",
+			SysUpTime:                  &sysUp,
+			IfCounterDiscontinuityTime: &discontZero,
+		},
+		{
+			Target:       "router-a",
+			Host:         "192.0.2.20",
+			Metric:       "ifOutOctets",
+			OID:          ".1.3.6.1.2.1.2.2.1.16.4",
+			Value:        uint64(10),
+			RawValue:     uint64(10),
+			Timestamp:    time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:     "counter",
+			IfIndex:      &ifIndex,
+			InterfaceUID: "ifindex:4",
+		},
+	}, metricEnvelopeContext{AgentID: "agent-1", GatewayID: "gateway-1", Partition: defaultPartition})
+	require.NoError(t, err)
+
+	byName := metricsByName(batch)
+	inMetric := byName["ifInOctets"]
+	require.NotNil(t, inMetric)
+	pt := inMetric.Points[0]
+	require.Equal(t, "sysUpTime:1780000000;ifCounterDiscontinuityTime:0", pt.ResetAnchor)
+	require.Equal(t, ".1.3.6.1.2.1.31.1.1.1.6.4", entry(pt.Metadata, "oid"))
+	require.Equal(t, "12345", entry(pt.Metadata, "sys_up_time"))
+	require.Equal(t, "0", entry(pt.Metadata, "if_counter_discontinuity_time"))
+	require.Empty(t, entry(pt.Attributes, "sys_up_time"))
+	require.Empty(t, entry(pt.Attributes, "if_counter_discontinuity_time"))
+	require.Empty(t, entry(inMetric.Tags, "sys_up_time"))
+	require.Empty(t, entry(inMetric.Tags, "if_counter_discontinuity_time"))
+
+	outMetric := byName["ifOutOctets"]
+	require.NotNil(t, outMetric)
+	require.Empty(t, outMetric.Points[0].ResetAnchor)
+	require.Empty(t, entry(outMetric.Points[0].Metadata, "sys_up_time"))
+	require.Empty(t, entry(outMetric.Points[0].Metadata, "if_counter_discontinuity_time"))
+}
