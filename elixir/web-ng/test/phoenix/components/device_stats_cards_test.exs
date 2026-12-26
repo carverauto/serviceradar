@@ -97,7 +97,8 @@ defmodule ServiceRadarWebNGWeb.Components.DeviceStatsCardsTest do
   end
 
   test "the breakdown browser receives every canonical value and an escaped navigation target" do
-    items = [%{name: ~s(Example "Quoted" Vendor), count: 7} | facet_items("Vendor", 60)]
+    name = ~s(Example "Quoted" & #1 + Vendor)
+    items = [%{name: name, count: 7} | facet_items("Vendor", 60)]
 
     html =
       render_component(&Breakdown.breakdown_modal/1, %{
@@ -107,8 +108,12 @@ defmodule ServiceRadarWebNGWeb.Components.DeviceStatsCardsTest do
     [encoded] = html |> LazyHTML.from_fragment() |> LazyHTML.query("[data-items]") |> LazyHTML.attribute("data-items")
     values = Jason.decode!(encoded)
     assert length(values) == 61
-    assert %{"value" => ~s(Example "Quoted" Vendor), "count" => 7, "href" => href} = hd(values)
-    assert URI.decode(href) == ~S(/devices?q=in:devices vendor_name:"Example \"Quoted\" Vendor")
+    assert %{"value" => ^name, "count" => 7, "href" => href} = hd(values)
+    assert %URI{path: "/devices", query: query, fragment: nil} = URI.parse(href)
+
+    assert Plug.Conn.Query.decode(query) ==
+             %{"q" => ~S(in:devices vendor_name:"Example \"Quoted\" & #1 + Vendor")}
+
     assert List.last(values)["value"] == "Vendor 60"
   end
 

@@ -28,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
   end
 
   test "links the Armis device ID to the endpoint of the matching integration", %{conn: conn} do
-    source = create_armis_source!("https://armis.example.com/")
+    source = create_source!("https://armis.example.com/")
 
     uid =
       insert_device!(%{
@@ -43,7 +43,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
   end
 
   test "encodes a reported Armis device ID as one path segment", %{conn: conn} do
-    source = create_armis_source!("https://armis.example.com")
+    source = create_source!("https://armis.example.com")
     uid = insert_device!(%{"sync_service_id" => source.id, "armis_device_id" => "42/42?tab=1"})
 
     {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
@@ -52,8 +52,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
   end
 
   test "builds the Armis device link on the endpoint path without its query or fragment", %{conn: conn} do
-    with_query = create_armis_source!("https://armis.example.com/console/?region=west")
-    with_fragment = create_armis_source!("https://armis.example.com:8443/console#overview")
+    with_query = create_source!("https://armis.example.com/console/?region=west")
+    with_fragment = create_source!("https://armis.example.com:8443/console#overview")
     query_uid = insert_device!(%{"sync_service_id" => with_query.id})
     fragment_uid = insert_device!(%{"sync_service_id" => with_fragment.id})
 
@@ -69,8 +69,55 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
            )
   end
 
+  test "leaves the credentials of the endpoint out of the Armis device link", %{conn: conn} do
+    source = create_source!("https://reader:example-password@armis.example.com:8443/console")
+    uid = insert_device!(%{"sync_service_id" => source.id})
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+    assert has_element?(view, ~s(a[href="https://armis.example.com:8443/console/inventory/devices/4242/"]), "4242")
+    refute render(view) =~ "example-password"
+  end
+
+  test "shows an Armis device ID that is a relative path step as text", %{conn: conn} do
+    source = create_source!("https://armis.example.com")
+
+    for id <- [".", ".."] do
+      uid = insert_device!(%{"sync_service_id" => source.id, "armis_device_id" => id})
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+      assert has_element?(view, ~s(span[title="#{id}"]), id)
+      refute has_element?(view, ~s(a[href^="https://armis.example.com"]))
+    end
+  end
+
+  test "links only the sync service when the endpoint is not a web address", %{conn: conn} do
+    for endpoint <- ["armis.example.com", "https://bad host.example.com"] do
+      source = create_source!(endpoint)
+      uid = insert_device!(%{"sync_service_id" => source.id})
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+      assert has_element?(view, ~s(span[title="4242"]), "4242")
+      refute has_element?(view, ~s(a[title="4242"]))
+      assert has_element?(view, ~s(a[href="/settings/networks/integrations/#{source.id}"][title="#{source.id}"]))
+    end
+  end
+
+  test "links only the sync service when its integration is not Armis", %{conn: conn} do
+    source = create_source!("https://netbox.example.com", :netbox)
+    uid = insert_device!(%{"sync_service_id" => source.id})
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+    assert has_element?(view, ~s(span[title="4242"]), "4242")
+    refute has_element?(view, ~s(a[title="4242"]))
+    assert has_element?(view, ~s(a[href="/settings/networks/integrations/#{source.id}"][title="#{source.id}"]))
+  end
+
   test "links the sync service only when its ID is an integration", %{conn: conn} do
-    source = create_armis_source!("https://armis.example.com")
+    source = create_source!("https://armis.example.com")
     synced_uid = insert_device!(%{"sync_service_id" => source.id})
     discovered_uid = insert_device!(%{"sync_service_id" => "agent-example-01"})
 
@@ -83,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
   end
 
   test "shows the sync service as text to a user who cannot manage integrations", %{conn: conn} do
-    source = create_armis_source!("https://armis.example.com")
+    source = create_source!("https://armis.example.com")
     uid = insert_device!(%{"sync_service_id" => source.id})
     conn = log_in_user(conn, AshTestHelpers.viewer_user_fixture())
 
@@ -128,7 +175,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
     uid
   end
 
-  defp create_armis_source!(endpoint) do
+  defp create_source!(endpoint, source_type \\ :armis) do
     actor = AshTestHelpers.system_actor()
     unique = System.unique_integer([:positive])
     uid = "agent-armis-link-#{unique}"
@@ -142,8 +189,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
     |> Ash.Changeset.for_create(
       :create,
       %{
-        name: "Armis Link Source #{unique}",
-        source_type: :armis,
+        name: "Device Link Source #{unique}",
+        source_type: source_type,
         endpoint: endpoint,
         agent_id: uid,
         custom_fields: [],

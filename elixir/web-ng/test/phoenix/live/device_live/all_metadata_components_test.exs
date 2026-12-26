@@ -98,8 +98,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
 
     # It navigates to the Devices page with an SRQL query filtering on the exact
     # `metadata.<key>:"<value>"` predicate the Rust engine already supports.
-    expected_q = URI.encode(~s|in:devices metadata.proxmox_node:"pve-01"|)
-    assert html =~ "/devices?q=" <> expected_q
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.proxmox_node:"pve-01"|}
   end
 
   test "the deep-link quotes and escapes values so injection attempts stay inside the token" do
@@ -111,8 +110,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
     # embedded double-quote is escaped (\") rather than closing the SRQL token.
     # The engine binds the value as a parameter, so this can never break out of
     # the JSONB predicate — the link merely carries it safely.
-    expected_q = URI.encode(~s|in:devices metadata.site_tag:"New York\\" OR 1=1"|)
-    assert html =~ "/devices?q=" <> expected_q
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.site_tag:"New York\\" OR 1=1"|}
+  end
+
+  test "the deep-link carries a value with query-string characters as one search" do
+    device_row = %{"metadata" => %{"site_tag" => "Lab A&B #2 + 100% spare&page=9"}}
+
+    html = render_component(&AllMetadataComponents.all_metadata_section/1, device_row: device_row)
+
+    assert find_similar_params(html) ==
+             %{"q" => ~s|in:devices metadata.site_tag:"Lab A&B #2 + 100% spare&page=9"|}
   end
 
   test "no find-link is rendered for nested, blank, or non-whitelisted-key values" do
@@ -132,5 +139,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
 
     refute html =~ "data-metadata-find"
     refute html =~ "Find similar"
+  end
+
+  # The parameters the Devices page receives from the only find-similar link.
+  defp find_similar_params(html) do
+    [href] =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("a[data-metadata-find]")
+      |> LazyHTML.attribute("href")
+
+    assert %URI{path: "/devices", query: query, fragment: nil} = URI.parse(href)
+    Plug.Conn.Query.decode(query)
   end
 end
