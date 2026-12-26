@@ -1126,9 +1126,8 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           section: "ansible",
           resource: "ansible.schedules",
           action: "view",
-          label: "Reserved Ansible schedule access",
-          description:
-            "Reserved permission key for stored schedule records; no schedule UI or execution authority is exposed.",
+          label: "View weekly Ansible schedules",
+          description: "List your own weekly Ansible delegations.",
           default_roles: @all_roles
         },
         %{
@@ -1136,9 +1135,9 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           section: "ansible",
           resource: "ansible.schedules",
           action: "manage",
-          label: "Reserved Ansible schedule management",
+          label: "Manage weekly Ansible schedules",
           description:
-            "Reserved permission key for stored schedule records; it does not enable or authorize scheduled execution.",
+            "Review and revoke your own weekly Ansible delegations. Execution also requires launch and device access.",
           default_roles: @operator_roles
         },
         %{

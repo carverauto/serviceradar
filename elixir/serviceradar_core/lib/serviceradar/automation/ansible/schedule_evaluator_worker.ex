@@ -66,6 +66,8 @@ defmodule ServiceRadar.Automation.Ansible.ScheduleEvaluatorWorker do
     actor = SystemActor.system(:awx_schedule_evaluator)
     now = DateTime.utc_now()
 
+    ServiceRadar.Automation.Ansible.WeeklyDelegation.tick()
+
     case PlaybookSchedule.list_due(actor: actor) do
       {:ok, schedules} ->
         Enum.each(schedules, &evaluate_schedule(&1, now, actor))

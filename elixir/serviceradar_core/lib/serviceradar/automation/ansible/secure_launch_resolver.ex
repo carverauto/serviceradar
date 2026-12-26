@@ -75,6 +75,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
          variables: variables,
          run_mode_supported: value(binding, :run_mode_supported) == true,
          check_mode_supported: value(binding, :check_mode_supported) == true,
+         binding_id: value(binding, :id),
+         callback_actions: List.wrap(value(binding, :callback_actions)),
          binding_version: value(binding, :binding_version),
          approval_expires_at: value(binding, :approval_expires_at)
        }}

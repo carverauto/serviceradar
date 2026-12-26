@@ -1,0 +1,69 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import {dispatchAnsible} from "../dist/ansible.js"
+
+const id = "00000000-0000-4000-8000-000000000001"
+const instance = ["--instance","https://example.test"]
+const base = "/api/admin/ansible-operations"
+function fixture(t, reply) {
+  process.env.SERVICERADAR_TOKEN = "synthetic"
+  const calls = []
+  const output = []
+  t.mock.method(console,"log", value => output.push(JSON.parse(value)))
+  t.mock.method(globalThis,"fetch",async (url, options) => {
+    assert.equal(options.headers.authorization,"Bearer synthetic")
+    assert.equal(options.redirect,"error")
+    const path = new URL(url).pathname
+    const body = options.body && JSON.parse(options.body)
+    calls.push([options.method,path,body])
+    const response = reply(path,body)
+    return response instanceof Response ? response : Response.json(response)
+  })
+  return {calls,output}
+}
+
+test("upgrade resolves all pages and confirms only the reviewed device IDs", async t => {
+  let last = "agent:b"
+  const {calls,output} = fixture(t,(path,body) => {
+    if (path === "/api/query") return {results:[{uid:body.cursor ? last : "agent:a"}],pagination:{next_cursor:body.cursor ? null : "more"}}
+    if (path.endsWith("/ansible-agent-targets")) return {device_uids:body.agent_uids.map(uid => uid.replace("agent:", "sr:"))}
+    if (path === base+"/prepare") return {...body,run_mode_supported:true,variables:[]}
+    return {operation:{id}}
+  })
+  const args = ["upgrade",id,...instance,"-srql","in:agents"]
+  await dispatchAnsible(args)
+  assert.equal(calls.length,4)
+  const confirmed = [...args,"--confirm",output[0].confirmation]
+  await dispatchAnsible(confirmed)
+  assert.deepEqual(calls.at(-1),["POST",base,{playbook_id:id,device_uids:["sr:a","sr:b"],mode:"run",inputs:{}}])
+  last = "agent:c"
+  await assert.rejects(dispatchAnsible(confirmed),/stale/)
+  assert.equal(calls.filter(c => c[1]===base).length,1)
+})
+
+test("group selection cannot override denied preparation", async t => {
+  const {calls} = fixture(t,path => path.includes("groups/") ? {device_uids:["sr:a"]} : Response.json({error:"forbidden"},{status:403}))
+  await assert.rejects(dispatchAnsible(["launch",id,...instance,"--group",id,"--confirm","bad"]),/403/)
+  assert.deepEqual(calls.map(c => c[1]),["/api/admin/ansible-groups/"+id,base+"/prepare"])
+})
+
+test("refuse unknown flags, multiple selectors, unsafe transport and partial results", async t => {
+  const {calls} = fixture(t,() => ({results:[{uid:"sr:a"}]}))
+  for (const flags of [["--limit","all"],["--group",id,"--devices","sr:a"],["--srql","in:flows"],["--devices","sr:a,sr:a"]]) {
+    await assert.rejects(dispatchAnsible(["upgrade",id,...instance,...flags]))
+  }
+  await assert.rejects(dispatchAnsible(["list","--instance","http://example.test"]))
+  assert.equal(calls.length,0)
+  await assert.rejects(dispatchAnsible(["upgrade",id,...instance,"--srql","in:devices"]),/Invalid SRQL/)
+  assert.equal(calls.length,1)
+})
+
+test("weekly schedule is previewed before confirmation and revocation is explicit",async t=>{
+  const {calls} = fixture(t,()=>({confirmation:"review"}))
+  const args=["schedule",id,...instance,"--group",id,"--weekly","Sat@03:00"]
+  await dispatchAnsible(args)
+  await dispatchAnsible([...args,"--confirm","review"])
+  await assert.rejects(dispatchAnsible(["revoke",id,...instance]),/--yes/)
+  await dispatchAnsible(["revoke",id,...instance,"--yes"])
+  assert.deepEqual(calls.map(c=>c[1]),["/api/admin/ansible-weekly/prepare","/api/admin/ansible-weekly","/api/admin/ansible-weekly/"+id])
+})

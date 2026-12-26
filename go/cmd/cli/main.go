@@ -19,6 +19,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 
 	"github.com/carverauto/serviceradar/go/pkg/cli"
 )
@@ -33,6 +34,15 @@ func main() {
 
 // run handles the core logic of the CLI, parsing flags and dispatching subcommands.
 func run() error {
+	// Keep one implementation of the target review and confirmation protocol.
+	if len(os.Args) > 1 && os.Args[1] == "ansible" {
+		cmd := exec.Command("serviceradar-cli", os.Args[1:]...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("ansible requires the companion serviceradar-cli on PATH: %w", err)
+		}
+		return nil
+	}
 	// Parse command-line flags
 	cfg, err := cli.ParseFlags()
 	if err != nil {

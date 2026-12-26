@@ -214,6 +214,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncherTest do
     refute_receive {:launch, _, _}
   end
 
+  test "a delegation revoked during preflight cannot dispatch" do
+    guard = fn _ ->
+      if Process.put(:checked, true), do: {:error, :delegation_changed}, else: :ok
+    end
+
+    assert {:error, :delegation_changed} = launch(%{}, delegation_guard: guard)
+    assert_receive {:live_preflight, _context}
+    refute_receive {:launch, _, _}
+  end
+
   test "re-reads authorization and policy after preflight before it can launch" do
     Process.put(
       {FakeAdapter, :authorization},

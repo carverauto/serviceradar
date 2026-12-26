@@ -111,5 +111,13 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
     assert user_id == c.scope.user.id
   end
 
+  test "group resolution and schedule writes require additional authority", c do
+    for action <- [:agent_targets, :group, :weekly_prepare, :weekly_create, :weekly_revoke] do
+      assert json_response(call(c.conn, action, %{}), 403)["error"] == "forbidden"
+      client = assign(c.conn, :oauth_client_id, "synthetic-client")
+      assert json_response(call(client, action, %{}), 403)["error"] == "human_principal_required"
+    end
+  end
+
   defp call(conn, action, params), do: Controller.call(%{conn | params: params}, Controller.init(action))
 end

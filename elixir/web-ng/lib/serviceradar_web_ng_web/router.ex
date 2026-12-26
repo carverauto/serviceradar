@@ -1072,6 +1072,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-repositories/:id/sync", AnsibleRepositoryController, :sync)
     get("/ansible-repositories/:id/sync", AnsibleRepositoryController, :sync_status)
 
+    post("/ansible-agent-targets", AnsibleAutomationController, :agent_targets)
+    get("/ansible-groups/:id", AnsibleAutomationController, :group)
+    get("/ansible-weekly", AnsibleAutomationController, :weekly_list)
+    post("/ansible-weekly/prepare", AnsibleAutomationController, :weekly_prepare)
+    post("/ansible-weekly", AnsibleAutomationController, :weekly_create)
+    delete("/ansible-weekly/:id", AnsibleAutomationController, :weekly_revoke)
     get("/ansible-operations", AnsibleAutomationController, :index)
     post("/ansible-operations/prepare", AnsibleAutomationController, :prepare)
     post("/ansible-operations", AnsibleAutomationController, :create)

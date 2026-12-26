@@ -11,6 +11,30 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
 
   def paths do
     %{
+      (@base <> "/ansible-agent-targets") => %{
+        "post" =>
+          operation("Resolve current agent device links", "AnsibleGroupTargets", human: true, body: "AnsibleAgentTargets")
+      },
+      (@base <> "/ansible-groups/{id}") => %{
+        "get" =>
+          operation("Resolve group and descendants", "AnsibleGroupTargets", human: true, parameters: [id_parameter()])
+      },
+      (@base <> "/ansible-weekly") => %{
+        "get" => operation("List own weekly delegations", "AnsibleWeeklyResult", human: true),
+        "post" =>
+          operation("Confirm weekly delegation", "AnsibleWeeklyResult",
+            human: true,
+            status: "201",
+            body: "AnsibleWeeklyCreate"
+          )
+      },
+      (@base <> "/ansible-weekly/prepare") => %{
+        "post" => operation("Review weekly delegation", "AnsibleWeeklyResult", human: true, body: "AnsibleWeeklyPrepare")
+      },
+      (@base <> "/ansible-weekly/{id}") => %{
+        "delete" =>
+          operation("Revoke own weekly delegation", "AnsibleWeeklyResult", human: true, parameters: [id_parameter()])
+      },
       membership_collection() => %{
         "get" =>
           operation("List current inventory memberships", "AnsibleMembershipList",
@@ -147,6 +171,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
     prepare_keys = ["playbook_id", "device_uids", "variables"]
 
     %{
+      "AnsibleAgentTargets" => object(%{"agent_uids" => device_uids()}, ["agent_uids"]),
+      "AnsibleGroupTargets" => object(%{"device_uids" => device_uids()}, ["device_uids"]),
+      "AnsibleWeeklyResult" => %{"type" => "object"},
+      "AnsibleWeeklyPrepare" =>
+        object(
+          %{"playbook_id" => uuid(), "group_id" => uuid(), "weekly" => %{"type" => "string"}},
+          ~w(playbook_id group_id weekly)
+        ),
+      "AnsibleWeeklyCreate" =>
+        object(
+          %{
+            "playbook_id" => uuid(),
+            "group_id" => uuid(),
+            "weekly" => %{"type" => "string"},
+            "confirmation" => %{"type" => "string"}
+          },
+          ~w(playbook_id group_id weekly confirmation)
+        ),
       "AnsibleEmptyObject" => object(%{}, []),
       "AnsibleMembershipList" => %{"type" => "array", "items" => ref("AnsibleMembership")},
       "AnsibleLinkEvidence" =>

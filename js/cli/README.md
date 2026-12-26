@@ -619,3 +619,55 @@ from a working directory with a stale `dist/` silently ships the wrong build.
 
 The canonical Dashboard SDK + CLI reference lives on the developer portal:
 [`developer.serviceradar.cloud/docs/v2/dashboard-sdk`](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk).
+
+## Review and run Ansible maintenance
+
+Use a user-bound ServiceRadar API token through the protected CLI credential
+store or `SERVICERADAR_TOKEN`. Use a write-capable token for queries, prepare,
+launch and scheduling. Default device-code grants do not authorize these
+routes. ServiceRadar checks the active user and RBAC on each request. The
+CLI never connects to AWX. The Go helper forwards `srctl ansible` to the
+companion `serviceradar-cli` installed on PATH.
+
+Choose the reviewed, input-free package maintenance playbook UUID in the
+Ansible catalog. The playbook determines what runs. Start with a canary.
+
+```sh
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --devices "$CANARY" --mode check
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --devices "$CANARY" --mode check --confirm "$DIGEST"
+serviceradar-cli ansible show "$OPERATION" --instance "$URL"
+serviceradar-cli ansible prepare "$PLAYBOOK" --instance "$URL" --srql 'in:agents'
+serviceradar-cli ansible launch "$PLAYBOOK" --instance "$URL" --srql 'in:agents' --confirm "$DIGEST"
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --group "$GROUP"
+serviceradar-cli ansible list --instance "$URL"
+```
+
+Inspect each preview and use its own confirmation digest. Changing from check
+to run requires another preview. A digest confirms a selection, not authority.
+The server resolves current bindings again. Verify operation history before
+retrying an interrupted launch. Read requires `ansible.runs.view`, launch
+requires `ansible.runs.launch`, and group and agent targeting also require
+`devices.view`. Each selection must fit one approved controller inventory
+and contain 1–500 devices. Agent rows need a reciprocal device link.
+The CLI refuses partial mappings. Use separate groups per site and separate
+operations for quorum peers.
+
+Create groups at `/settings/auth/device-groups` and add members from Devices
+using bulk group assignment. A parent includes all descendants. Membership
+does not confer launch rights.
+
+```sh
+serviceradar-cli ansible schedule "$PLAYBOOK" --instance "$URL" --group "$GROUP" --weekly Sun@03:00
+serviceradar-cli ansible schedule "$PLAYBOOK" --instance "$URL" --group "$GROUP" --weekly Sun@03:00 --confirm "$DIGEST"
+serviceradar-cli ansible schedules --instance "$URL"
+serviceradar-cli ansible revoke "$SCHEDULE" --instance "$URL" --yes
+```
+
+Weekly times are UTC. Scheduling also requires `ansible.schedules.manage`.
+Listing your schedules requires `ansible.schedules.view`. The owner delegates
+only a run with no variables or callback actions. Approval lasts at most 90 days
+and ends by binding expiry. The evaluator pauses on drift, denied authority,
+missed windows over 15 minutes or lack of prior success. Review a new schedule
+after resolving the cause. Check operation history for a stuck claim before
+revoking and replacing it. Revocation stops future runs and cannot undo a
+dispatched operation.
