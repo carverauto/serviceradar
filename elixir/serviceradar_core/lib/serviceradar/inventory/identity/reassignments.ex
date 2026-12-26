@@ -574,9 +574,8 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   defp reassign_agents_sequentially(agents, from_id, to_id, actor) do
     agents
     |> Enum.sort_by(& &1.uid)
-    |> Enum.reduce_while({:ok, %{moved: 0, blocked: 0}, MapSet.new()}, fn agent,
-                                                                          {:ok, acc, transferred} ->
-      if agent_conflicts_with_destination?(agent.uid, to_id, transferred, actor) do
+    |> Enum.reduce_while({:ok, %{moved: 0, blocked: 0}}, fn agent, {:ok, acc} ->
+      if AgentAnchor.conflicts_with_anchor?(agent.uid, to_id, actor) do
         Logger.warning(
           "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
             "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
@@ -589,27 +588,17 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
           %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
         )
 
-        {:cont, {:ok, %{acc | blocked: acc.blocked + 1}, transferred}}
+        {:cont, {:ok, %{acc | blocked: acc.blocked + 1}}}
       else
         case reassign_records([agent], %{device_uid: to_id}, actor: actor) do
           :ok ->
-            {:cont, {:ok, %{acc | moved: acc.moved + 1}, MapSet.put(transferred, agent.uid)}}
+            {:cont, {:ok, %{acc | moved: acc.moved + 1}}}
 
           {:error, _} = error ->
             {:halt, error}
         end
       end
     end)
-    |> case do
-      {:ok, counts, _transferred} -> {:ok, counts}
-      {:error, _} = error -> error
-    end
-  end
-
-  defp agent_conflicts_with_destination?(agent_uid, to_id, transferred, actor) do
-    AgentAnchor.conflicts_with_anchor?(agent_uid, to_id, actor) or
-      (Enum.any?(transferred, &(&1 != agent_uid)) and
-         Enum.any?(AgentAnchor.anchored_device_uids(agent_uid, actor), &(&1 != to_id)))
   end
 
   @doc """

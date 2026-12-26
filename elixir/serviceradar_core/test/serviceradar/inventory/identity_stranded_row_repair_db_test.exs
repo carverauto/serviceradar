@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
   use ServiceRadar.DataCase, async: true
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.StrandedRowInventory
@@ -418,7 +419,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
-  test "two stranded agent_id rows in one batch evaluate sequentially without batch-boundary drift",
+  test "live device_identifiers agent_id rows evaluate in strict id order across sources and continuations",
        %{actor: actor} do
     assert {:ok, baseline} =
              run_until_complete(%{
@@ -428,7 +429,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
                "pause_ms" => 0
              })
 
-    src = create_device(actor, "seq-src")
+    # src_z sorts AFTER src_a lexicographically, but its row gets the lower id.
+    src_z = create_device(actor, "seq-z-src")
+    src_a = create_device(actor, "seq-a-src")
     dst = create_device(actor, "seq-dst")
     home_y = create_device(actor, "seq-home-y")
     agent_x = "agent-seq-x-#{System.unique_integer([:positive])}"
@@ -440,17 +443,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       agent_y
     ])
 
-    tombstone_device(src, "merged", actor)
-    insert_merge(src.uid, dst.uid)
+    tombstone_device(src_z, "merged", actor)
+    tombstone_device(src_a, "merged", actor)
+    insert_merge(src_z.uid, dst.uid)
+    insert_merge(src_a.uid, dst.uid)
 
-    ident_x_id = insert_device_identifier(src.uid, "agent_id", agent_x)
-    ident_y_id = insert_device_identifier(src.uid, "agent_id", agent_y)
+    ident_x_id = insert_device_identifier(src_z.uid, "agent_id", agent_x)
+    ident_y_id = insert_device_identifier(src_a.uid, "agent_id", agent_y)
+    assert ident_x_id < ident_y_id
 
     assert {:ok, dry_report} =
              run_until_complete(%{
                "mode" => "dry_run",
-               "batch_size" => 500,
-               "max_batches_per_job" => 50,
+               "batch_size" => 1,
+               "max_batches_per_job" => 1,
                "pause_ms" => 0
              })
 
@@ -481,7 +487,105 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert fetch_single_value(
              "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
              [ident_y_id]
-           ) == src.uid
+           ) == src_a.uid
+  end
+
+  test "declarative_check_instances repairs target_key device:<uid> even when device_uid is NULL",
+       %{actor: actor} do
+    src = create_device(actor, "dc-tk-src")
+    dst = create_device(actor, "dc-tk-dst")
+    tombstone_device(src, "merged", actor)
+    insert_merge(src.uid, dst.uid)
+
+    check_id = Ecto.UUID.generate()
+    tag = System.unique_integer([:positive])
+
+    Repo.query!(
+      """
+      INSERT INTO platform.declarative_checks (id, slug, name, template_fingerprint)
+      VALUES ($1::text::uuid, $2, $3, 'fp-synthetic-tk')
+      """,
+      [check_id, "repair-dc-tk-#{tag}", "Repair DC TK #{tag}"]
+    )
+
+    inst_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO platform.declarative_check_instances
+        (id, check_id, target_key, target_kind, device_uid, verdict, status, evaluated_at, changed_at)
+      VALUES (
+        $1::text::uuid,
+        $2::text::uuid,
+        $3,
+        'device',
+        NULL,
+        'healthy',
+        'healthy',
+        (now() AT TIME ZONE 'utc'),
+        (now() AT TIME ZONE 'utc')
+      )
+      """,
+      [inst_id, check_id, "device:#{src.uid}"]
+    )
+
+    assert {:ok, dry_report} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert dry_report.tables["platform.declarative_check_instances"].candidates >= 1
+
+    assert fetch_single_value(
+             "SELECT target_key FROM platform.declarative_check_instances WHERE id = $1::text::uuid",
+             [inst_id]
+           ) == "device:#{src.uid}"
+
+    assert {:ok, apply_report} =
+             run_until_complete(%{
+               "mode" => "apply",
+               "confirm_apply" => true,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert apply_report.status == :completed
+
+    assert fetch_single_value(
+             "SELECT target_key FROM platform.declarative_check_instances WHERE id = $1::text::uuid",
+             [inst_id]
+           ) == "device:#{dst.uid}"
+
+    assert fetch_single_value(
+             "SELECT device_uid FROM platform.declarative_check_instances WHERE id = $1::text::uuid",
+             [inst_id]
+           ) == nil
+  end
+
+  test "declarative check reassign helpers reject actors lacking declarative_checks.manage" do
+    viewer = %{
+      id: Ecto.UUID.generate(),
+      role: :viewer,
+      permissions: MapSet.new(["declarative_checks.view"])
+    }
+
+    assert {:error, %Forbidden{}} =
+             ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance.reassign_device_with_count(
+               "sr:repair-auth-a",
+               "sr:repair-auth-b",
+               actor: viewer
+             )
+
+    assert {:error, %Forbidden{}} =
+             ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation.reassign_device_with_count(
+               "sr:repair-auth-a",
+               "sr:repair-auth-b",
+               actor: viewer
+             )
   end
 
   test "IdentityMaintenanceScheduler tick schedules maintenance workers without enqueueing IdentityStrandedRowRepair" do
@@ -628,9 +732,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
         {:ok, report}
 
       {:ok, %{status: :paused} = report} ->
-        args
-        |> Map.put("cursor", report.cursor)
-        |> Map.put("completed_tables", report.completed_tables)
+        next_args =
+          args
+          |> Map.put("cursor", report.cursor)
+          |> Map.put("completed_tables", report.completed_tables)
+
+        next_args =
+          if Map.get(args, "mode", "dry_run") == "dry_run" and
+               map_size(report.simulated_live_agent_ids) > 0 do
+            Map.put(next_args, "simulated_live_agent_ids", report.simulated_live_agent_ids)
+          else
+            Map.delete(next_args, "simulated_live_agent_ids")
+          end
+
+        next_args
         |> run_until_complete()
         |> case do
           {:ok, next_report} -> {:ok, merge_reports(report, next_report)}

@@ -14,6 +14,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.ServiceStateProjector
@@ -249,25 +250,53 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
           {:ok, non_neg_integer()} | {:error, term()}
   def reassign_device_with_count(from_uid, to_uid, opts \\ [])
       when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
-    if from_uid == to_uid do
-      {:ok, 0}
-    else
-      actor = Keyword.get(opts, :actor, @system_actor)
+    case reassign_device_with_ids(from_uid, to_uid, opts) do
+      {:ok, ids} -> {:ok, length(ids)}
+      {:error, _} = err -> err
+    end
+  end
 
-      Repo.transaction(fn ->
-        with {:ok, rows} <- load_locked_device_rows(from_uid, Keyword.get(opts, :ids), actor),
-             {:ok, count} <- repoint_or_drop_rows(rows, from_uid, to_uid, actor, opts) do
-          count
-        else
-          {:error, err} -> Repo.rollback(err)
-        end
-      end)
+  @doc """
+  Reassigns or deduplicates `DeclarativeCheckInstance` rows matching either
+  `device_uid == from_uid` or `target_key == "device:<from_uid>"` and returns
+  `{:ok, affected_ids}` for the source rows updated or destroyed.
+  """
+  @spec reassign_device_with_ids(String.t(), String.t(), keyword()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def reassign_device_with_ids(from_uid, to_uid, opts \\ [])
+      when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
+    actor = Keyword.get(opts, :actor, @system_actor)
+
+    with :ok <- authorize_reassign(actor) do
+      if from_uid == to_uid do
+        {:ok, []}
+      else
+        Repo.transaction(fn ->
+          with {:ok, rows} <- load_locked_device_rows(from_uid, Keyword.get(opts, :ids), actor),
+               {:ok, ids} <- repoint_or_drop_rows(rows, from_uid, to_uid, actor, opts) do
+            ids
+          else
+            {:error, err} -> Repo.rollback(err)
+          end
+        end)
+      end
+    end
+  end
+
+  defp authorize_reassign(actor) do
+    if Ash.can?({__MODULE__, :reassign_device}, actor, maybe_is: false) and
+         Ash.can?({__MODULE__, :destroy}, actor, maybe_is: false) do
+      :ok
+    else
+      {:error, Forbidden.exception([])}
     end
   end
 
   defp load_locked_device_rows(_from_uid, [], _actor), do: {:ok, []}
 
   defp load_locked_device_rows(from_uid, ids, actor) do
+    device_target_key = "device:#{from_uid}"
+
     lock_result =
       case ids do
         nil ->
@@ -275,11 +304,11 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
             """
             SELECT id::text
             FROM platform.declarative_check_instances
-            WHERE device_uid = $1
+            WHERE (device_uid = $1 OR target_key = $2)
             ORDER BY id ASC
             FOR UPDATE
             """,
-            [from_uid]
+            [from_uid, device_target_key]
           )
 
         list when is_list(list) ->
@@ -287,12 +316,12 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
             """
             SELECT id::text
             FROM platform.declarative_check_instances
-            WHERE device_uid = $1
-              AND id = ANY($2::text[]::uuid[])
+            WHERE (device_uid = $1 OR target_key = $2)
+              AND id = ANY($3::text[]::uuid[])
             ORDER BY id ASC
             FOR UPDATE
             """,
-            [from_uid, list]
+            [from_uid, device_target_key, list]
           )
       end
 
@@ -305,7 +334,9 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
 
         __MODULE__
         |> Ash.Query.for_read(:read, %{}, actor: actor)
-        |> Ash.Query.filter(device_uid == ^from_uid and id in ^locked_ids)
+        |> Ash.Query.filter(
+          (device_uid == ^from_uid or target_key == ^device_target_key) and id in ^locked_ids
+        )
         |> Ash.Query.sort(id: :asc)
         |> Ash.read(actor: actor)
 
@@ -315,21 +346,35 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
   end
 
   defp repoint_or_drop_rows(rows, from_uid, to_uid, actor, opts) do
-    Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, count} ->
+    device_target_key = "device:#{from_uid}"
+
+    rows
+    |> Enum.reduce_while({:ok, []}, fn row, {:ok, acc_ids} ->
+      next_device_uid = if row.device_uid == from_uid, do: to_uid, else: row.device_uid
       target_key = next_target_key(row.target_key, from_uid, to_uid)
 
       case get_by_check_target(row.check_id, target_key, actor: actor) do
         {:ok, %{__struct__: __MODULE__, id: existing_id}} when existing_id != row.id ->
-          if target_key != row.target_key do
-            maybe_deactivate_old_service_state(row, actor, opts)
-          end
-
           case Repo.query(
-                 "DELETE FROM platform.declarative_check_instances WHERE id = $1::text::uuid AND device_uid = $2",
-                 [row.id, from_uid]
+                 """
+                 DELETE FROM platform.declarative_check_instances
+                 WHERE id = $1::text::uuid
+                   AND (device_uid = $2 OR target_key = $3)
+                 """,
+                 [row.id, from_uid, device_target_key]
                ) do
-            {:ok, %{num_rows: deleted}} -> {:cont, {:ok, count + deleted}}
-            {:error, err} -> {:halt, {:error, err}}
+            {:ok, %{num_rows: 0}} ->
+              {:cont, {:ok, acc_ids}}
+
+            {:ok, %{num_rows: _deleted}} ->
+              if target_key != row.target_key do
+                maybe_deactivate_old_service_state(row, actor, opts)
+              end
+
+              {:cont, {:ok, [row.id | acc_ids]}}
+
+            {:error, err} ->
+              {:halt, {:error, err}}
           end
 
         _ ->
@@ -340,27 +385,31 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
                      target_key = $3,
                      updated_at = (now() AT TIME ZONE 'utc')
                  WHERE id = $1::text::uuid
-                   AND device_uid = $4
+                   AND (device_uid = $4 OR target_key = $5)
                  """,
-                 [row.id, to_uid, target_key, from_uid]
+                 [row.id, next_device_uid, target_key, from_uid, device_target_key]
                ) do
             {:ok, %{num_rows: 0}} ->
-              {:cont, {:ok, count}}
+              {:cont, {:ok, acc_ids}}
 
-            {:ok, %{num_rows: updated_count}} ->
+            {:ok, %{num_rows: _updated_count}} ->
               if target_key != row.target_key do
                 maybe_deactivate_old_service_state(row, actor, opts)
               end
 
-              updated = %{row | device_uid: to_uid, target_key: target_key}
+              updated = %{row | device_uid: next_device_uid, target_key: target_key}
               maybe_project_new_service_state(updated, actor, opts)
-              {:cont, {:ok, count + updated_count}}
+              {:cont, {:ok, [row.id | acc_ids]}}
 
             {:error, err} ->
               {:halt, {:error, err}}
           end
       end
     end)
+    |> case do
+      {:ok, ids} -> {:ok, Enum.reverse(ids)}
+      {:error, _} = err -> err
+    end
   end
 
   defp next_target_key(target_key, from_uid, to_uid) do

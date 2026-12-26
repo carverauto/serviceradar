@@ -252,6 +252,79 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                :table_done
              ) == %{}
     end
+
+    test "validates simulated_live_agent_ids strictly for dry_run continuations" do
+      assert {:ok, %{simulated_live_agent_ids: %{"sr:repair-dst" => ["agent-a", "agent-b"]}}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => "dry_run",
+                 "simulated_live_agent_ids" => %{
+                   "sr:repair-dst" => ["agent-b", "agent-a", "agent-a"]
+                 }
+               })
+
+      assert {:error, :simulated_live_agent_ids_not_allowed_in_apply} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => "apply",
+                 "confirm_apply" => true,
+                 "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
+               })
+
+      assert {:error, {:invalid_simulated_live_agent_ids, _}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => "dry_run",
+                 "completed_tables" => ["platform.device_identifiers"],
+                 "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
+               })
+
+      assert {:error, {:invalid_simulated_live_agent_ids, _}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => "dry_run",
+                 "simulated_live_agent_ids" => %{"sr:repair-dst" => [123]}
+               })
+    end
+
+    test "reduce_batch_groups excludes unprocessed groups on mid-batch budget exhaustion" do
+      groups = [
+        {"sr:repair-a", "sr:repair-dst", ["sr:repair-a", "sr:repair-dst"], ["row-1"]},
+        {"sr:repair-b", "sr:repair-dst", ["sr:repair-b", "sr:repair-dst"], ["row-2"]},
+        {"sr:repair-c", "sr:repair-dst", ["sr:repair-c", "sr:repair-dst"], ["row-3"]}
+      ]
+
+      {:ok, counter} = Agent.start_link(fn -> 0 end)
+      on_exit(fn -> if Process.alive?(counter), do: Agent.stop(counter) end)
+
+      budget_fn = fn ->
+        Agent.get_and_update(counter, fn n -> {n >= 1, n + 1} end)
+      end
+
+      run_fn = fn {_from, _to, _path, keys} ->
+        {:ok,
+         %{
+           repaired: length(keys),
+           repaired_ids: keys,
+           skipped_non_live_terminal: 0,
+           skipped_anchor_blocked: 0,
+           skipped_chain_changed: 0,
+           cycles: 0,
+           depth_exceeded: 0,
+           candidate_adjustment: 0
+         }}
+      end
+
+      assert {:budget_exhausted, single_partial} =
+               IdentityStrandedRowRepair.reduce_batch_groups(false, groups, budget_fn, run_fn)
+
+      assert single_partial.candidates == 1
+      assert single_partial.repaired == 1
+
+      Agent.update(counter, fn _ -> 0 end)
+
+      assert {:budget_exhausted, multi_partial} =
+               IdentityStrandedRowRepair.reduce_batch_groups(true, groups, budget_fn, run_fn)
+
+      assert multi_partial.candidates == 1
+      assert multi_partial.repaired == 1
+    end
   end
 
   describe "perform/1 and job registration" do
