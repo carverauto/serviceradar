@@ -132,6 +132,10 @@ attribution is required.
    replayed through changed rules; records on `logs.normalized.syslog` already
    carry the result of the ruleset that produced them.
 
+For a collector at an edge site, see
+[Size Edge Storage for Outages](./edge-outage-sizing.md) for how long the site can
+keep messages while it is disconnected.
+
 ## Zen Rules
 
 The default decision group for syslog chains two GoRules/zen flows that focus on Ubiquiti-style events:

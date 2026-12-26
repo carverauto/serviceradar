@@ -16,22 +16,18 @@ The system SHALL let authorized users create saved dashboards composed of one or
 - **AND** the package-host route `/dashboards/:route_slug` SHALL continue to load package dashboards.
 
 ### Requirement: SRQL-searchable dashboards
-The system SHALL expose authored dashboards as a first-class SRQL entity so users can search saved dashboard definitions with `in:dashboards`.
+The system SHALL expose dashboards through the SRQL entity names `dashboards`, `dashboard`, `authored_dashboards`, and `authored_dashboard`, answered in web-ng through the visibility-checked dashboard search rather than SRQL SQL translation.
 
 #### Scenario: User searches dashboard definitions
-- **GIVEN** authored dashboards exist
-- **WHEN** a user runs `in:dashboards title:%health% status:active`
-- **THEN** SRQL SHALL return matching dashboard metadata rows including ID, title, slug, owner, visibility, status, timestamps, panel count, and report schedule count.
+- **GIVEN** authored dashboards and enabled dashboard packages exist
+- **WHEN** a user runs `in:dashboards title:%health% status:active` (or any dashboards entity alias)
+- **THEN** web-ng SHALL return only dashboards visible to the caller's scope
+- **AND** each row SHALL carry the dashboard discovery shape (`type`, `id`, `dashboard_ref`, `slug`, `title`, `description`, `visibility`, `status`, `href`, `updated_at`), filtered by the search's fields (`title`, `description`, `slug`, `dashboard_ref`, `id`, `type`, `status`) and free-text terms, bounded by `limit:`.
 
-#### Scenario: User searches panel query text
-- **GIVEN** an authored dashboard contains a panel with an SRQL query
-- **WHEN** a user runs `in:dashboards srql_query:%cpu_metrics%`
-- **THEN** SRQL SHALL return dashboards with at least one matching panel query.
-
-#### Scenario: Dashboard entity preserves limits and ordering
-- **GIVEN** a user runs `in:dashboards sort:updated_at:desc limit:25`
-- **WHEN** SRQL translates the query
-- **THEN** the generated query SHALL apply the requested limit and stable ordering.
+#### Scenario: Direct SRQL translation refuses dashboards
+- **GIVEN** a caller asks the SRQL translator or engine to translate or execute a query for any dashboards entity name
+- **WHEN** SRQL processes the request
+- **THEN** SRQL SHALL refuse the query as forbidden instead of translating SQL against `platform.authored_dashboards`.
 
 ### Requirement: Bounded SRQL preview and field inference
 The system SHALL provide a bounded SRQL preview for dashboard authoring that executes the query with enforced limits and returns field metadata used to configure compatible visuals.

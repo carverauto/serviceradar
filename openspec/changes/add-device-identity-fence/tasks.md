@@ -220,12 +220,10 @@ automatic, and the real defect is elsewhere.
 
 ## 9. Events and caches
 
-- [ ] 9.1 Give `MergeAudit` a notifier and publish an identity transition naming the previous
+- [x] 9.1 Give `MergeAudit` a notifier and publish an identity transition naming the previous
       and resulting canonical device ids.
-- [ ] 9.2 Invalidate `IdentityCache` and `DeviceCorrelationCache` on that event. Both are
-      node-local with no cluster broadcast today, so a merged-away mapping can be served by
-      other nodes for the length of the TTL.
-- [ ] 9.3 Test that a node not performing the merge stops serving the pre-merge mapping.
+- [x] 9.2 Invalidate `IdentityCache` and `DeviceCorrelationCache` on that event.
+- [x] 9.3 Test that a node not performing the merge stops serving the pre-merge mapping.
 
 ## 10. Deferred, with reasons
 

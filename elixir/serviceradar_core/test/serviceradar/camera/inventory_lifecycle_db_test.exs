@@ -1,11 +1,13 @@
 defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
   @moduledoc """
-  Camera ingest against the camera lifecycle (OpenSpec
-  `add-camera-walls-and-dashboard-catalog`, device-inventory "Camera ingest never
-  revives an operator's deletion" and "Vendor snapshots retire cameras the vendor
-  no longer reports"). Each payload goes through `InventoryIngestor.ingest/3`
-  with its real device sync and source upsert; only device-uid resolution is
-  pinned to the descriptor's own uid.
+  Database tests for `InventoryIngestor.ingest/3` covering camera lifecycle
+  (OpenSpec `add-camera-walls-and-dashboard-catalog`, device-inventory "Camera
+  ingest never revives an operator's deletion" and "Vendor snapshots retire
+  cameras the vendor no longer reports") and hostname non-identity,
+  `camera_hostname` review decisions, and atomic create/IP-claim rollback
+  (OpenSpec `stop-name-as-identity-evidence`, D9). Lifecycle payloads pin
+  device-uid resolution to the descriptor's own uid; identity and review tests
+  exercise default resolution or explicit test hooks.
   """
 
   use ServiceRadar.DataCase, async: true
@@ -15,6 +17,10 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
   alias ServiceRadar.Camera.InventoryIngestor
   alias ServiceRadar.Camera.Lifecycle
   alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DistinctDeviceAssertion
+  alias ServiceRadar.Inventory.IdentityDecision
+  alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.TestSupport
 
   require Ash.Query
@@ -237,6 +243,312 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     end
   end
 
+  test "a camera descriptor matched only by hostname stays separate and records one review decision",
+       ctx do
+    suffix = unique()
+    hostname = "cam-single-#{suffix}.example.com"
+    ip = "192.0.2.#{rem(suffix, 200) + 10}"
+
+    existing =
+      create_device_with!(%{
+        uid: "sr:existing-host-#{suffix}",
+        hostname: hostname,
+        type: "camera",
+        type_id: 7
+      })
+
+    descriptor = %{
+      "vendor" => @vendor,
+      "camera_id" => "cam-hint-#{suffix}",
+      "name" => "Hint Camera",
+      "ip" => ip,
+      "metadata" => %{"camera_host" => hostname}
+    }
+
+    assert :ok = ingest_default(ctx, [descriptor], @t0)
+
+    source = source_for(descriptor)
+    assert source.device_uid != existing.uid
+
+    assert [
+             %IdentityDecision{
+               decision_kind: :policy_block,
+               reason: "hostname_agreement_not_identity",
+               source: "camera_hostname",
+               subject: ^ip,
+               device_uids: device_uids,
+               evidence: evidence
+             }
+           ] = hostname_review_decisions(source.device_uid)
+
+    assert device_uids == Enum.sort([source.device_uid, existing.uid])
+
+    assert evidence == %{
+             "name" => hostname,
+             "ip" => ip,
+             "incoming_device_uid" => source.device_uid,
+             "existing_device_uid" => existing.uid
+           }
+  end
+
+  test "a descriptor with only a hostname hint stays unresolved in resolve_identity_from_hints",
+       ctx do
+    suffix = unique()
+    hostname = "cam-only-host-#{suffix}.example.com"
+    parent = self()
+
+    _existing =
+      create_device_with!(%{
+        uid: "sr:existing-only-host-#{suffix}",
+        hostname: hostname,
+        type: "camera",
+        type_id: 7
+      })
+
+    descriptor = %{"metadata" => %{"camera_host" => hostname}}
+
+    payload = %{
+      "status" => "OK",
+      "details" => Jason.encode!(%{"camera_descriptors" => [descriptor]})
+    }
+
+    assert {:refused, :missing_camera_identity, _} =
+             InventoryIngestor.ingest(payload, ctx.status,
+               actor: system_actor(),
+               observed_at: @t0,
+               device_sync: fn resolved, _status, _observed_at, _actor ->
+                 send(parent, {:synced_uid, resolved["device_uid"]})
+                 :ok
+               end
+             )
+
+    assert_receive {:synced_uid, nil}
+  end
+
+  test "fallback_generated_camera_uid does not attach to a device matched only by hostname",
+       ctx do
+    suffix = unique()
+    hostname = "cam-fallback-#{suffix}.example.com"
+    ip = "198.51.100.#{rem(suffix, 200) + 10}"
+    parent = self()
+
+    agent_device =
+      create_device_with!(%{
+        uid: "sr:agent-fallback-#{suffix}",
+        agent_id: "agent-fallback-#{suffix}",
+        hostname: "agent-#{suffix}.example.com",
+        ip: ip,
+        discovery_sources: ["agent"]
+      })
+
+    same_name =
+      create_device_with!(%{
+        uid: "sr:same-name-fallback-#{suffix}",
+        hostname: hostname,
+        type: "camera",
+        type_id: 7
+      })
+
+    descriptor = %{
+      "device_uid" => agent_device.uid,
+      "ip" => ip,
+      "metadata" => %{"camera_host" => hostname}
+    }
+
+    payload = %{
+      "status" => "OK",
+      "details" => Jason.encode!(%{"camera_descriptors" => [descriptor]})
+    }
+
+    assert {:refused, :missing_camera_identity, _} =
+             InventoryIngestor.ingest(payload, ctx.status,
+               actor: system_actor(),
+               observed_at: @t0,
+               resolve_device_uid: fn d, _status, _actor -> d["device_uid"] end,
+               device_sync: fn resolved, _status, _observed_at, _actor ->
+                 send(parent, {:fallback_uid, resolved["device_uid"]})
+                 :ok
+               end
+             )
+
+    assert_receive {:fallback_uid, resolved_uid}
+    assert is_binary(resolved_uid)
+    assert resolved_uid != same_name.uid
+  end
+
+  test "no hostname review is recorded when multiple live devices or only another partition share the hostname",
+       ctx do
+    suffix = unique()
+    dup_hostname = "cam-dup-#{suffix}.example.com"
+    other_part_hostname = "cam-other-part-#{suffix}.example.com"
+
+    for i <- 1..2 do
+      create_device_with!(%{
+        uid: "sr:dup-host-#{suffix}-#{i}",
+        hostname: dup_hostname,
+        type: "camera",
+        type_id: 7
+      })
+    end
+
+    create_device_with!(%{
+      uid: "sr:other-part-#{suffix}",
+      hostname: other_part_hostname,
+      partition: "other-#{suffix}",
+      type: "camera",
+      type_id: 7
+    })
+
+    dup_desc = %{
+      "vendor" => @vendor,
+      "camera_id" => "cam-dup-#{suffix}",
+      "metadata" => %{"camera_host" => dup_hostname}
+    }
+
+    other_part_desc = %{
+      "vendor" => @vendor,
+      "camera_id" => "cam-other-part-#{suffix}",
+      "metadata" => %{"camera_host" => other_part_hostname}
+    }
+
+    assert :ok = ingest_default(ctx, [dup_desc, other_part_desc], @t0)
+
+    assert [] = hostname_review_decisions(source_for(dup_desc).device_uid)
+    assert [] = hostname_review_decisions(source_for(other_part_desc).device_uid)
+  end
+
+  test "review runs after the address claim and uses the descriptor's own hostname, not a MAC peer's",
+       ctx do
+    suffix = unique()
+    claimed_hostname = "cam-claimed-#{suffix}.example.com"
+    claimed_ip = "192.0.2.#{rem(suffix, 100) + 10}"
+
+    holder =
+      create_device_with!(%{
+        uid: "sweep-claimable-#{suffix}",
+        hostname: claimed_hostname,
+        ip: claimed_ip,
+        metadata: %{"identity_state" => "provisional"}
+      })
+
+    claimed_desc = %{
+      "vendor" => @vendor,
+      "camera_id" => "cam-claimed-#{suffix}",
+      "ip" => claimed_ip,
+      "metadata" => %{"camera_host" => claimed_hostname}
+    }
+
+    assert :ok = ingest_default(ctx, [claimed_desc], @t0)
+    claimed_source = source_for(claimed_desc)
+    assert %Device{deleted_at: %DateTime{}} = device!(holder.uid)
+    assert %Device{ip: ^claimed_ip} = device!(claimed_source.device_uid)
+    assert [] = hostname_review_decisions(claimed_source.device_uid)
+
+    peer_mac =
+      "00:00:5e:00:53:#{suffix |> rem(200) |> Integer.to_string(16) |> String.pad_leading(2, "0")}"
+
+    peer_hostname = "cam-peer-#{suffix}.example.com"
+
+    _peer =
+      create_device_with!(%{
+        uid: "sr:mac-peer-#{suffix}",
+        hostname: peer_hostname,
+        mac: peer_mac
+      })
+
+    no_host_uid = "sr:no-own-host-#{suffix}"
+
+    no_host_desc = %{
+      "device_uid" => no_host_uid,
+      "vendor" => @vendor,
+      "camera_id" => "cam-no-host-#{suffix}",
+      "identity" => %{"mac" => peer_mac},
+      "metadata" => %{}
+    }
+
+    assert :ok = ingest(ctx, [no_host_desc], @t0)
+    assert %Device{hostname: ^peer_hostname} = device!(no_host_uid)
+    assert [] = hostname_review_decisions(no_host_uid)
+  end
+
+  test "camera create and address claim are atomic when the claim merge is blocked", ctx do
+    suffix = unique()
+    ip = "198.51.100.#{rem(suffix, 100) + 10}"
+    camera_uid = "sr:atomic-cam-#{suffix}"
+
+    holder =
+      create_device_with!(%{
+        uid: "sweep-atomic-#{suffix}",
+        hostname: "cam-atomic-#{suffix}.example.com",
+        ip: ip,
+        metadata: %{"identity_state" => "provisional"}
+      })
+
+    DistinctDeviceAssertion
+    |> Ash.Changeset.for_create(:assert, %{device_a: holder.uid, device_b: camera_uid},
+      actor: system_actor()
+    )
+    |> Ash.create!()
+
+    descriptor = %{
+      "device_uid" => camera_uid,
+      "vendor" => @vendor,
+      "camera_id" => "cam-atomic-#{suffix}",
+      "ip" => ip,
+      "metadata" => %{"camera_host" => "cam-atomic-#{suffix}.example.com"}
+    }
+
+    assert {:error, {:camera_inventory_sync_failed, [_failure]}} = ingest(ctx, [descriptor], @t0)
+
+    assert match?({:error, _}, Device.get_by_uid(camera_uid, true, actor: system_actor()))
+    assert %Device{deleted_at: nil, ip: ^ip} = device!(holder.uid)
+    assert [] = hostname_review_decisions(camera_uid)
+  end
+
+  test "a camera matched by a strong MAC identifier resolves to that device without a hostname review",
+       ctx do
+    suffix = unique()
+    shared_hostname = "cam-strong-#{suffix}.example.com"
+
+    mac =
+      "00:00:5e:00:53:#{suffix |> rem(200) |> Integer.to_string(16) |> String.pad_leading(2, "0")}"
+
+    existing_cam =
+      create_device_with!(%{
+        uid: "sr:strong-cam-#{suffix}",
+        mac: mac,
+        hostname: "other-name-#{suffix}.example.com",
+        type: "camera",
+        type_id: 7
+      })
+
+    :ok =
+      IdentityReconciler.register_identifiers(
+        existing_cam.uid,
+        IdentityReconciler.extract_strong_identifiers(%{mac: mac}),
+        actor: system_actor()
+      )
+
+    _same_name =
+      create_device_with!(%{
+        uid: "sr:same-name-strong-#{suffix}",
+        hostname: shared_hostname,
+        type: "camera",
+        type_id: 7
+      })
+
+    descriptor = %{
+      "vendor" => @vendor,
+      "camera_id" => "cam-strong-#{suffix}",
+      "identity" => %{"mac" => mac},
+      "metadata" => %{"camera_host" => shared_hostname}
+    }
+
+    assert :ok = ingest_default(ctx, [descriptor], @t0)
+    assert source_for(descriptor).device_uid == existing_cam.uid
+    assert [] = hostname_review_decisions(existing_cam.uid)
+  end
+
   defp camera!(ctx) do
     uid = "sr:camera-lifecycle-#{unique()}"
     create_device!(uid)
@@ -267,6 +579,30 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
       observed_at: observed_at,
       resolve_device_uid: fn _descriptor, _status, _actor -> {:ok, nil} end
     )
+  end
+
+  defp ingest_default(ctx, descriptors, observed_at) do
+    payload = %{
+      "status" => "OK",
+      "details" => Jason.encode!(%{"camera_descriptors" => descriptors})
+    }
+
+    InventoryIngestor.ingest(payload, ctx.status, actor: system_actor(), observed_at: observed_at)
+  end
+
+  defp create_device_with!(attrs) do
+    Device
+    |> Ash.Changeset.for_create(:create, attrs, actor: system_actor())
+    |> Ash.create!()
+  end
+
+  defp hostname_review_decisions(device_uid) do
+    {:ok, decisions} = IdentityDecision.for_device(device_uid, actor: system_actor())
+
+    Enum.filter(decisions, fn decision ->
+      decision.decision_kind == :policy_block and
+        decision.reason == "hostname_agreement_not_identity"
+    end)
   end
 
   defp source_for(%{"camera_id" => camera_id}) do

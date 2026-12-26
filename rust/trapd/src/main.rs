@@ -86,7 +86,6 @@ struct TrapMessage {
     source: String,
     source_ip: String,
     version: String,
-    community: String,
     body: String,
     varbinds: Vec<Varbind>,
     attributes: record::Attributes,
@@ -306,32 +305,25 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
 const SYS_UP_TIME_OID: &str = "1.3.6.1.2.1.1.3.0";
 const SNMP_TRAP_OID: &str = "1.3.6.1.6.3.1.1.4.1.0";
 
+/// The community string is a device credential, so it is never published:
+/// neither the message's own nor the one a proxy forwards as a varbind (RFC 3584).
 fn build_message(trap: &decoder::Trap<'_>, addr: SocketAddr) -> TrapMessage {
     let version = match trap.version {
         decoder::Version::V1 => "V1",
         decoder::Version::V2c => "V2C",
     }
     .to_string();
-    let community = String::from_utf8_lossy(trap.community).into_owned();
     let mut varbinds = Vec::new();
     let mut undecoded = None;
     for varbind in trap.varbinds.clone() {
         match varbind {
-            Ok(varbind) => {
-                let secret = record::is_secret(&varbind);
-                varbinds.push(Varbind {
-                    oid: varbind.oid.to_string(),
-                    value: if secret {
-                        String::new()
-                    } else {
-                        record::readable(&varbind.value)
-                    },
-                    value_type: record::type_name(&varbind.value),
-                    raw: record::raw(&varbind.value)
-                        .filter(|_| !secret)
-                        .map(hex::encode),
-                });
-            }
+            Ok(varbind) if record::is_secret(&varbind) => {}
+            Ok(varbind) => varbinds.push(Varbind {
+                oid: varbind.oid.to_string(),
+                value: record::readable(&varbind.value),
+                value_type: record::type_name(&varbind.value),
+                raw: record::raw(&varbind.value).map(hex::encode),
+            }),
             Err(stopped) => undecoded = Some(stopped),
         }
     }
@@ -343,7 +335,6 @@ fn build_message(trap: &decoder::Trap<'_>, addr: SocketAddr) -> TrapMessage {
         source,
         source_ip,
         version,
-        community,
         body,
         varbinds,
         attributes: record::Attributes::new(trap, undecoded),

@@ -77,7 +77,7 @@ impl Attributes {
     }
 }
 
-/// Suppress both representations of the snmpTrapCommunity varbind.
+/// Whether this is the community that a proxy received the trap with (RFC 3584).
 pub fn is_secret(varbind: &Varbind<'_>) -> bool {
     varbind.oid.starts_with(Oid::SNMP_TRAP_COMMUNITY)
 }

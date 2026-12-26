@@ -9,6 +9,7 @@ defmodule ServiceRadar.Inventory.DevicePubSub do
   @pubsub ServiceRadar.PubSub
   @topic "serviceradar:inventory:devices"
   @invalidation_topic "serviceradar:inventory:device_invalidations"
+  @identity_transition_topic "serviceradar:inventory:identity_transitions"
 
   @doc """
   Returns the devices topic.
@@ -17,6 +18,38 @@ defmodule ServiceRadar.Inventory.DevicePubSub do
 
   @doc "Topic for bounded dirty-identity hints, including committed bulk writes."
   def invalidation_topic, do: @invalidation_topic
+
+  @doc "Topic for committed device identity transitions (merges and unmerges)."
+  def identity_transition_topic, do: @identity_transition_topic
+
+  @doc """
+  Subscribe to device identity transition broadcasts when `ServiceRadar.PubSub` is running.
+  """
+  def subscribe_identity_transitions do
+    case Process.whereis(@pubsub) do
+      nil -> :ok
+      _pid -> Phoenix.PubSub.subscribe(@pubsub, @identity_transition_topic)
+    end
+  end
+
+  @doc """
+  Broadcast a committed device identity transition naming the previous and resulting
+  canonical device ids.
+  """
+  def broadcast_identity_transition(%{from_device_id: from_id, to_device_id: to_id} = transition)
+      when is_binary(from_id) and from_id != "" and is_binary(to_id) and to_id != "" do
+    payload = %{
+      from_device_id: from_id,
+      to_device_id: to_id,
+      from_device_ip: extract_from_device_ip(Map.get(transition, :details)),
+      reason: Map.get(transition, :reason),
+      event_id: Map.get(transition, :event_id)
+    }
+
+    safe_broadcast(@identity_transition_topic, {:identity_transition, payload})
+  end
+
+  def broadcast_identity_transition(_transition), do: :ok
 
   @doc "Broadcasts committed identities; consumers reread current state instead of trusting event order."
   def broadcast_invalidated(ids) do
@@ -99,6 +132,21 @@ defmodule ServiceRadar.Inventory.DevicePubSub do
   end
 
   def broadcast_deleted(_), do: :ok
+
+  defp extract_from_device_ip(details) when is_map(details) do
+    case Map.get(details, :from_device_ip) || Map.get(details, "from_device_ip") do
+      ip when is_binary(ip) ->
+        case String.trim(ip) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp extract_from_device_ip(_details), do: nil
 
   defp safe_broadcast(topic, event) do
     case Process.whereis(@pubsub) do

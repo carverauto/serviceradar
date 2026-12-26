@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageAssetControllerTest do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.PluginStorageTestClient
+  alias ServiceRadarWebNG.TestSupport.PublishedMessages
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -44,6 +45,36 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageAssetControllerTest do
     assert ["text/javascript" <> _] = get_resp_header(conn, "content-type")
     assert get_resp_header(conn, "etag") == [~s("#{Storage.sha256(@renderer)}")]
     assert ["private, max-age=31536000, immutable"] = get_resp_header(conn, "cache-control")
+  end
+
+  test "refuses and audits a stored renderer that does not match the package hash", %{conn: conn} do
+    {:ok, package} = import_package("com.test.asset-controller.mismatch")
+    {:ok, package} = Dashboards.enable_package(package.id, scope: nil)
+    {:ok, _instance} = enable_public_instance(package)
+    :ok = Storage.put_blob(package.wasm_object_key, "export function mountOther() {}")
+    PublishedMessages.capture()
+
+    conn = get(conn, ~p"/dashboard-packages/#{package.id}/renderer")
+
+    assert response(conn, 404) == "dashboard renderer not found"
+    assert audited_reason(package) == "renderer_hash_mismatch"
+  end
+
+  test "refuses and audits a renderer whose package has no recorded hash", %{conn: conn} do
+    {:ok, package} = import_package("com.test.asset-controller.no-hash")
+    {:ok, package} = Dashboards.enable_package(package.id, scope: nil)
+    {:ok, _instance} = enable_public_instance(package)
+
+    package
+    |> Ash.Changeset.for_update(:update, %{renderer: Map.delete(package.renderer, "sha256")})
+    |> Ash.update!(actor: ServiceRadarWebNG.AshTestHelpers.system_actor())
+
+    PublishedMessages.capture()
+
+    conn = get(conn, ~p"/dashboard-packages/#{package.id}/renderer")
+
+    assert response(conn, 404) == "dashboard renderer not found"
+    assert audited_reason(package) == "renderer_hash_missing"
   end
 
   test "does not serve disabled renderer artifacts", %{conn: conn} do
@@ -99,6 +130,10 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageAssetControllerTest do
     conn = get(conn, ~p"/dashboard-packages/#{package.id}/renderer")
 
     assert response(conn, 404) == "dashboard renderer not found"
+  end
+
+  defp audited_reason(package) do
+    PublishedMessages.receive_audit_record(package.id)["unmapped"]["details"]["reason"]
   end
 
   defp enable_public_instance(package) do

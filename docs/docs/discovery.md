@@ -123,6 +123,14 @@ non-MAC subtype and for chassis IDs encoded with `base64:`.
 Mapper keeps the first usable management IPv4 address for each exact LLDP
 neighbor row and ignores addresses with no matching row.
 
+If no device ID, chassis MAC, or address resolves a topology neighbor,
+Mapper looks for the full system name in the discovery partition. It tries
+the first label only if the full name has no match. Mapper accepts a name
+only when it identifies exactly one canonical device.
+If multiple devices match, Mapper leaves `neighbor_device_id` unset, records
+`neighbor_resolution_reason` as `ambiguous_name` in the link metadata, and
+skips device promotion for that sighting.
+
 When a topology link reports a local interface index without a name, Mapper
 uses interface observations from that device in the same discovery job. It
 prefers an exact device ID. Address fallback requires unambiguous ownership

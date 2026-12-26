@@ -1,6 +1,6 @@
 use crate::build_message;
 use crate::decoder::Trap;
-use crate::decoder::wire::{notification, trap_v1, trap_v2c, varbind, vendor_oid};
+use crate::decoder::wire::{COMMUNITY, notification, trap_v1, trap_v2c, varbind, vendor_oid};
 use serde_json::{Value, json};
 
 const SNMP_TRAP_OID: &[u8] = &[0x2b, 6, 1, 6, 3, 1, 1, 4, 1, 0];
@@ -98,20 +98,27 @@ fn a_partly_decoded_trap_is_marked_and_holds_no_undecoded_bytes() {
 }
 
 #[test]
-fn a_community_varbind_never_shows_its_value() {
-    for (tag, name) in [(0x04, "OCTET STRING"), (0x44, "OPAQUE")] {
-        let message = published(&trap_v2c(&[varbind(
-            SNMP_TRAP_COMMUNITY,
-            tag,
-            b"invented-word",
-        )]));
+fn a_published_trap_carries_no_community() {
+    // snmpTrapCommunity.0, which a proxy adds to a trap that it forwards.
+    let forwarded = varbind(SNMP_TRAP_COMMUNITY, 0x04, COMMUNITY);
+    let message = published(&trap_v2c(&[
+        forwarded,
+        varbind(IF_DESCR, 0x04, b"ethernet7"),
+    ]));
 
-        assert_eq!(
-            message["varbinds"],
-            json!([{"oid": "1.3.6.1.6.3.18.1.4.0", "value": "", "type": name}])
-        );
-        assert_eq!(message["body"], "SNMP trap from 192.0.2.1");
-    }
+    let text = message.to_string();
+    let community = std::str::from_utf8(COMMUNITY).unwrap();
+    assert!(!text.contains(community), "{text}");
+    assert!(!text.contains(&hex::encode(COMMUNITY)), "{text}");
+    assert_eq!(
+        message["varbinds"],
+        json!([{
+            "oid": "1.3.6.1.2.1.2.2.1.2.7",
+            "value": "OCTET STRING: ethernet7",
+            "type": "OCTET STRING",
+        }])
+    );
+    assert_eq!(message["body"], "SNMP trap from 192.0.2.1: ethernet7");
 }
 
 #[test]

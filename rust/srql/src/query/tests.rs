@@ -6,6 +6,7 @@ use crate::parser::{self, FilterOp, FilterValue, OrderDirection};
 use std::time::Duration as StdDuration;
 
 mod alert_order;
+mod dashboards_refused;
 mod device_queries;
 mod entity_examples;
 mod keyset;

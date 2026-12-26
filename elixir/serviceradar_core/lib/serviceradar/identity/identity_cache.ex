@@ -23,6 +23,8 @@ defmodule ServiceRadar.Identity.IdentityCache do
 
   use GenServer
 
+  alias ServiceRadar.Inventory.DevicePubSub
+
   require Logger
 
   @table_name :serviceradar_identity_cache
@@ -199,6 +201,8 @@ defmodule ServiceRadar.Identity.IdentityCache do
       write_concurrency: true
     ])
 
+    DevicePubSub.subscribe_identity_transitions()
+
     # Schedule cleanup
     schedule_cleanup()
 
@@ -216,11 +220,42 @@ defmodule ServiceRadar.Identity.IdentityCache do
   end
 
   @impl true
+  def handle_info({:identity_transition, %{from_device_id: from_device_id} = transition}, state)
+      when is_binary(from_device_id) and from_device_id != "" do
+    invalidate_identity_transition(transition)
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info(_msg, state) do
     {:noreply, state}
   end
 
   # Private functions
+
+  defp invalidate_identity_transition(%{from_device_id: from_device_id} = transition) do
+    match_spec =
+      maybe_add_key_match(
+        [
+          {{:_, %{canonical_device_id: from_device_id}, :_}, [], [true]},
+          {{from_device_id, :_, :_}, [], [true]}
+        ],
+        Map.get(transition, :from_device_ip)
+      )
+
+    deleted = :ets.select_delete(@table_name, match_spec)
+    emit_invalidation_telemetry(deleted, :identity_transition)
+    :ok
+  rescue
+    ArgumentError ->
+      :ok
+  end
+
+  defp maybe_add_key_match(match_spec, ip) when is_binary(ip) and ip != "" do
+    [{{ip, :_, :_}, [], [true]} | match_spec]
+  end
+
+  defp maybe_add_key_match(match_spec, _ip), do: match_spec
 
   defp schedule_cleanup do
     Process.send_after(self(), :cleanup, @cleanup_interval_ms)

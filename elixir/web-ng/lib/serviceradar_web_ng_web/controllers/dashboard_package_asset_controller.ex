@@ -30,6 +30,10 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageAssetController do
         DashboardRendererEvents.record(conn, id, :not_found, %{reason: "renderer_unavailable"})
         renderer_not_found(conn)
 
+      {:error, reason} when reason in [:hash_missing, :hash_mismatch] ->
+        DashboardRendererEvents.record(conn, id, :not_found, %{reason: "renderer_#{reason}"})
+        renderer_not_found(conn)
+
       _ ->
         DashboardRendererEvents.record(conn, id, :not_found, %{})
         renderer_not_found(conn)
@@ -57,8 +61,10 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageAssetController do
     {:error, :built_in_renderer}
   end
 
+  # The import verified the artifact against the manifest's renderer hash, so the
+  # stored bytes must still match it. `content_hash` may be set separately.
   defp fetch_renderer_blob(%DashboardPackage{} = package) do
-    Storage.fetch_blob(package.wasm_object_key)
+    Storage.fetch_verified_blob(package.wasm_object_key, package.renderer["sha256"])
   end
 
   @sobelow_skip ["XSS.ContentType", "XSS.SendResp"]

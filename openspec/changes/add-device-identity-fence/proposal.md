@@ -23,10 +23,8 @@ on `"sr:" <> _` and returns the uid verbatim with no existence check
 (`device_correlation.ex:219-233`). Every canonical uid is `sr:<uuid>`, so that guard is a
 no-op in production.
 
-There is also no merge event on any bus. `MergeAudit` has no notifier, nothing publishes to
-JetStream, and the only PubSub signal is a generic Device update carrying no `to_device_id`.
-Fencing cannot be added at the messaging layer; it has to be a value the in-flight work
-already pinned.
+A merge notification can arrive after a writer has resolved a device. To detect a
+transition at write time, the writer must pin the identity revision at resolution time.
 
 ### Proven consequences today
 
@@ -51,9 +49,8 @@ already pinned.
 - **ADD** a pinned-revision contract: a resolver that returns `{uid, identity_revision}`
   together, a compare-and-set check at write time, and a defined staleness policy
   (re-resolve once, then drop with telemetry — never raise, never silently discard).
-- **ADD** an identity-transition event so caches and subscribers can react. `MergeAudit`
-  gains a notifier and the transition is published; today nothing anywhere says "A folded
-  into B".
+- **ADD (implemented, section 9)** [identity transition events](specs/device-identity-reconciliation/spec.md#requirement-identity-transition-events)
+  for cluster-wide cache invalidation after a merge.
 - **MODIFY** merge to bump the survivor as well as the source, so the fence has something to
   observe on B.
 - **FIX (implemented, task 7.3)** the episode duplicate-and-false-resolve bug.

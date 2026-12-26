@@ -30,7 +30,6 @@ pub enum Version {
 /// A decoded trap or inform.
 pub struct Trap<'a> {
     pub version: Version,
-    pub community: &'a [u8],
     pub pdu: Pdu<'a>,
     pub varbinds: Varbinds<'a>,
 }
@@ -97,7 +96,8 @@ impl<'a> Trap<'a> {
             1 => Version::V2c,
             _ => return Err(Error::UnsupportedVersion),
         };
-        let community = message.expect(ber::OCTET_STRING)?;
+        // The community is a device credential, so it is checked and not kept.
+        message.expect(ber::OCTET_STRING)?;
 
         let pdu = message.element()?;
         let mut body = Reader::new(pdu.content);
@@ -118,7 +118,6 @@ impl<'a> Trap<'a> {
 
         Ok(Self {
             version,
-            community,
             pdu,
             varbinds: Varbinds::new(body.expect(ber::SEQUENCE)?),
         })

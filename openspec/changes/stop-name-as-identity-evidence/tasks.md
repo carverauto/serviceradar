@@ -134,10 +134,10 @@ invented uids and names). Unboxed database tests delete every row they create.
       is still rejected by `ambiguous_name_keyed?/1`.
 
 ## 6. Camera inventory (A10, D9)
-- [ ] 6.1 Remove every `lookup_device_by_hostname/2` fallback from `Camera.InventoryIngestor`.
-- [ ] 6.2 Record the D1 decision (source `camera_hostname`) when the camera's device is written
+- [x] 6.1 Remove every `lookup_device_by_hostname/2` fallback from `Camera.InventoryIngestor`.
+- [x] 6.2 Record the D1 decision (source `camera_hostname`) when the camera's device is written
       while exactly one live device in its partition carries its hostname.
-- [ ] 6.3 **Regression** (the fallback has no tests today): a camera descriptor whose only link
+- [x] 6.3 **Regression** (the fallback has no tests today): a camera descriptor whose only link
       to a live device is its hostname is not attached to that device, both in
       `fallback_generated_camera_uid/4` and in `resolve_identity_from_hints/3`.
 
@@ -188,7 +188,7 @@ invented uids and names). Unboxed database tests delete every row they create.
 - [x] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
       **Regression**: two devices with one hostname yield `:device_not_found` instead of the
       lowest uid.
-- [ ] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short
+- [x] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short
       label) carried by several canonical devices as ambiguous; leave such a neighbor an
       unresolved endpoint with the reason. **Regression**: an LLDP neighbor `sw01` with two
       `sw01.*` devices in the partition is unresolved. **Guard**: a chassis MAC still resolves.

@@ -29,6 +29,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   import Ash.Expr
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Camera.InventoryIngestTally
   alias ServiceRadar.Camera.InventoryReconciliation
@@ -45,6 +46,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceClaimPolicy
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Sync.Aliases
   alias ServiceRadar.Inventory.Sync.AttributeStrength
@@ -684,29 +686,12 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp upsert_device_inventory(device_uid, attrs, actor) do
+    descriptor_hostname = attrs.hostname
     attrs = enrich_camera_device_attrs(device_uid, attrs, actor)
 
     case get_device_by_uid(device_uid, true, actor) do
       {:ok, nil} ->
-        {create_attrs, conflicting_ip_device} = prepare_camera_ip_claim(device_uid, attrs, actor)
-        {ranked, provenance} = camera_ranked_attrs(attrs)
-
-        create_attrs =
-          create_attrs
-          |> Map.merge(Map.take(ranked, [:name, :vendor_name, :model]))
-          |> Map.put(:attribute_provenance, provenance)
-
-        Device
-        |> Ash.Changeset.for_create(:create, create_attrs, actor: actor)
-        |> Ash.create()
-        |> case do
-          {:ok, _device} ->
-            register_camera_identifiers(device_uid, attrs, actor)
-            finalize_camera_ip_claim(device_uid, attrs, conflicting_ip_device, actor)
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        create_camera_device_with_claim(device_uid, attrs, descriptor_hostname, actor)
 
       {:ok, %Device{} = device} ->
         merged_attrs =
@@ -717,6 +702,35 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         with {:ok, update_attrs} <- resolve_camera_ip_claim(device_uid, merged_attrs, actor) do
           update_camera_device(device, update_attrs, actor)
         end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp create_camera_device_with_claim(device_uid, attrs, descriptor_hostname, actor) do
+    {create_attrs, conflicting_ip_device} = prepare_camera_ip_claim(device_uid, attrs, actor)
+    {ranked, provenance} = camera_ranked_attrs(attrs)
+
+    create_attrs =
+      create_attrs
+      |> Map.merge(Map.take(ranked, [:name, :vendor_name, :model]))
+      |> Map.put(:attribute_provenance, provenance)
+
+    [Device, DeviceAliasState]
+    |> NotificationQueue.transact(fn ->
+      with {:ok, created} <-
+             Device
+             |> Ash.Changeset.for_create(:create, create_attrs, actor: actor)
+             |> Ash.create() do
+        finalize_camera_ip_claim(device_uid, attrs, conflicting_ip_device, created, actor)
+      end
+    end)
+    |> case do
+      {:ok, %Device{} = written} ->
+        register_camera_identifiers(device_uid, attrs, actor)
+        maybe_record_hostname_review(written, descriptor_hostname, attrs.ip, actor)
+        :ok
 
       {:error, reason} ->
         {:error, reason}
@@ -766,28 +780,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp update_camera_device_attrs(device, attrs, actor) do
     case {device, attrs} do
       {%Device{} = device, attrs} when is_map(attrs) ->
-        [Device, DeviceAliasState]
-        |> Ash.transact(fn ->
-          with {:ok, locked} <- lock_camera_device(device.uid, actor),
-               held = held_device_address(locked),
-               # The descriptor's availability goes to the compatibility table, not the
-               # device row (merged availability, LegacyWrites).
-               update_attrs =
-                 locked
-                 |> camera_device_update_attrs(attrs)
-                 |> LegacyWrites.route_attrs(locked.uid),
-               {:ok, _device} <-
-                 locked
-                 |> Ash.Changeset.for_update(:update, update_attrs, actor: actor)
-                 |> Ash.update(),
-               :ok <- write_ranked_camera_attrs(locked, attrs) do
-            held
-            |> Aliases.replaced_addresses(%{})
-            |> Aliases.retain_replaced_addresses(actor)
-          end
-        end)
-        |> case do
-          {:ok, :ok} ->
+        case update_camera_device_attrs_in_tx(device, attrs, actor) do
+          {:ok, _updated} ->
             if camera_classified_device?(device) do
               register_camera_identifiers(device.uid, attrs, actor)
             end
@@ -800,6 +794,34 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
       _ ->
         {:error, {:invalid_camera_update_target, device, attrs}}
+    end
+  end
+
+  defp update_camera_device_attrs_in_tx(%Device{} = device, attrs, actor) do
+    NotificationQueue.transact([Device, DeviceAliasState], fn ->
+      write_camera_device_attrs(device, attrs, actor)
+    end)
+  end
+
+  defp write_camera_device_attrs(%Device{} = device, attrs, actor) do
+    with {:ok, locked} <- lock_camera_device(device.uid, actor),
+         held = held_device_address(locked),
+         # The descriptor's availability goes to the compatibility table, not the
+         # device row (merged availability, LegacyWrites).
+         update_attrs =
+           locked
+           |> camera_device_update_attrs(attrs)
+           |> LegacyWrites.route_attrs(locked.uid),
+         {:ok, updated} <-
+           locked
+           |> Ash.Changeset.for_update(:update, update_attrs, actor: actor)
+           |> Ash.update(),
+         :ok <- write_ranked_camera_attrs(locked, attrs),
+         :ok <-
+           held
+           |> Aliases.replaced_addresses(%{})
+           |> Aliases.retain_replaced_addresses(actor) do
+      updated
     end
   end
 
@@ -939,13 +961,14 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   defp prepare_camera_ip_claim(_device_uid, attrs, _actor), do: {attrs, nil}
 
-  defp finalize_camera_ip_claim(_device_uid, _attrs, nil, _actor), do: :ok
+  defp finalize_camera_ip_claim(_device_uid, _attrs, nil, %Device{} = created, _actor),
+    do: created
 
-  defp finalize_camera_ip_claim(device_uid, attrs, %Device{} = conflict, actor)
+  defp finalize_camera_ip_claim(device_uid, attrs, %Device{} = conflict, _created, actor)
        when is_binary(device_uid) and is_map(attrs) do
     with :ok <- claim_conflicting_device_ip(conflict, device_uid, attrs, actor),
          {:ok, %Device{} = device} <- Device.get_by_uid(device_uid, false, actor: actor) do
-      update_camera_device(device, attrs, actor)
+      write_camera_device_attrs(device, attrs, actor)
     end
   end
 
@@ -2040,45 +2063,33 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     with {:ok, update} <- identity_update_from_descriptor(descriptor) do
       ids = IdentityReconciler.extract_strong_identifiers(update)
 
-      case resolve_camera_identity(ids, update, descriptor, actor) do
+      case resolve_camera_identity(ids, update, actor) do
         {:ok, uid} when is_binary(uid) and uid != "" ->
           if reusable_camera_device_uid?(uid, actor) do
             {:ok, uid}
           else
-            fallback_generated_camera_uid(ids, update, descriptor, actor)
+            fallback_generated_camera_uid(ids, update, actor)
           end
 
         {:ok, nil} ->
-          fallback_generated_camera_uid(ids, update, descriptor, actor)
+          fallback_generated_camera_uid(ids, update, actor)
 
         {:error, _} = error ->
           error
 
         _ ->
-          fallback_generated_camera_uid(ids, update, descriptor, actor)
+          fallback_generated_camera_uid(ids, update, actor)
       end
     end
   end
 
   defp fallback_camera_device_uid_from_identity(_descriptor, _actor), do: {:error, :unresolved}
 
-  defp fallback_generated_camera_uid(ids, update, descriptor, actor) when is_map(ids) do
+  defp fallback_generated_camera_uid(ids, update, actor) when is_map(ids) do
     if IdentityReconciler.has_strong_identifier?(ids) do
       {:ok, IdentityReconciler.generate_deterministic_device_id(ids)}
     else
-      case lookup_device_by_hostname(descriptor_hostname(descriptor), actor) do
-        {:ok, uid} when is_binary(uid) and uid != "" ->
-          {:ok, uid}
-
-        {:error, :not_found} ->
-          IdentityReconciler.resolve_device_id(update, actor: actor)
-
-        {:error, _} = error ->
-          error
-
-        _ ->
-          IdentityReconciler.resolve_device_id(update, actor: actor)
-      end
+      IdentityReconciler.resolve_device_id(update, actor: actor)
     end
   end
 
@@ -2106,37 +2117,26 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         error
 
       _ ->
-        case identity_update_from_descriptor(descriptor) do
-          {:ok, update} ->
-            ids = IdentityReconciler.extract_strong_identifiers(update)
+        with {:ok, update} <- identity_update_from_descriptor(descriptor) do
+          ids = IdentityReconciler.extract_strong_identifiers(update)
 
-            case resolve_camera_identity(ids, update, descriptor, actor) do
-              {:ok, uid} when is_binary(uid) and uid != "" ->
-                {:ok, uid}
-
-              {:ok, nil} ->
-                lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
-
-              {:error, _} = error ->
-                error
-
-              _ ->
-                lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
-            end
-
-          {:error, :no_identity_hints} ->
-            lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
+          case resolve_camera_identity(ids, update, actor) do
+            {:ok, uid} when is_binary(uid) and uid != "" -> {:ok, uid}
+            {:ok, nil} -> {:error, :not_found}
+            {:error, _} = error -> error
+            _ -> {:error, :not_found}
+          end
         end
     end
   end
 
   defp resolve_identity_from_hints(_descriptor, _status, _actor), do: {:error, :unresolved}
 
-  defp resolve_camera_identity(ids, update, descriptor, actor) when is_map(update) do
+  defp resolve_camera_identity(ids, update, actor) when is_map(update) do
     if IdentityReconciler.has_strong_identifier?(ids) do
       resolve_strong_camera_identity(ids, actor)
     else
-      resolve_weak_camera_identity(update, descriptor, actor)
+      IdentityReconciler.resolve_device_id(update, actor: actor)
     end
   end
 
@@ -2191,22 +2191,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
       _ ->
         {:ok, IdentityReconciler.generate_deterministic_device_id(ids)}
-    end
-  end
-
-  defp resolve_weak_camera_identity(update, descriptor, actor) when is_map(update) do
-    case IdentityReconciler.resolve_device_id(update, actor: actor) do
-      {:ok, uid} when is_binary(uid) and uid != "" ->
-        {:ok, uid}
-
-      {:ok, nil} ->
-        lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
-
-      {:error, _} = error ->
-        error
-
-      _ ->
-        lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
     end
   end
 
@@ -2362,21 +2346,85 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   defp normalize_auth_mode(_value), do: nil
 
-  defp lookup_device_by_hostname(nil, _actor), do: {:error, :not_found}
-  defp lookup_device_by_hostname("", _actor), do: {:error, :not_found}
+  # Hostname agreement is not identity (stop-name-as-identity-evidence, D1 & D9).
+  # After creating a camera device (and completing any address claim), record a
+  # review decision only when the descriptor's own hostname matches exactly one
+  # other live device in the same partition.
+  defp maybe_record_hostname_review(%Device{} = written, descriptor_hostname, ip, actor) do
+    case normalize_hostname(descriptor_hostname) do
+      nil ->
+        :ok
 
-  defp lookup_device_by_hostname(hostname, actor) do
-    query =
-      Device
-      |> Ash.Query.for_read(:read, %{}, actor: actor)
-      |> Ash.Query.filter(hostname == ^hostname)
-      |> Ash.Query.limit(1)
+      normalized ->
+        case unique_same_hostname_device_uid(written, normalized, actor) do
+          {:ok, matched_uid} ->
+            DecisionLog.record(
+              :policy_block,
+              "hostname_agreement_not_identity",
+              [written.uid, matched_uid],
+              subject: ip,
+              source: "camera_hostname",
+              evidence: %{
+                "name" => String.trim(descriptor_hostname),
+                "ip" => ip,
+                "incoming_device_uid" => written.uid,
+                "existing_device_uid" => matched_uid
+              }
+            )
 
-    case Ash.read(query, actor: actor) do
-      {:ok, [%{uid: uid} | _]} when is_binary(uid) and uid != "" -> {:ok, uid}
-      {:ok, []} -> {:error, :not_found}
-      {:error, reason} -> {:error, {:device_lookup_failed, reason}}
-      _ -> {:error, :not_found}
+          :none ->
+            :ok
+
+          :ambiguous ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "Failed to check same-hostname devices for camera #{written.uid}: #{inspect(reason)}"
+            )
+
+            :ok
+        end
+    end
+  end
+
+  defp normalize_hostname(hostname) when is_binary(hostname) do
+    case String.trim(hostname) do
+      "" -> nil
+      trimmed -> String.downcase(trimmed)
+    end
+  end
+
+  defp normalize_hostname(_hostname), do: nil
+
+  defp unique_same_hostname_device_uid(%Device{} = written, normalized_hostname, actor) do
+    partition = written.partition
+    device_uid = written.uid
+
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
+    |> Ash.Query.filter(
+      is_nil(deleted_at) and
+        partition == ^partition and
+        uid != ^device_uid and
+        fragment("lower(btrim(?)) = ?", hostname, ^normalized_hostname)
+    )
+    |> Ash.Query.select([:uid])
+    |> Ash.Query.limit(2)
+    |> Ash.read(actor: actor)
+    |> Page.unwrap()
+    |> case do
+      {:ok, [%Device{uid: matched_uid}]} when is_binary(matched_uid) and matched_uid != "" ->
+        {:ok, matched_uid}
+
+      {:ok, []} ->
+        :none
+
+      {:ok, [_first, _second | _]} ->
+        :ambiguous
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

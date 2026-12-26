@@ -64,7 +64,7 @@ serviceradar-trapd --config trapd.json
 ## Published message
 
 Trapd publishes one JSON message per decoded SNMPv1 trap, SNMPv2c trap or
-SNMPv2c inform. This example omits the top-level `community` field.
+SNMPv2c inform:
 
 ```json
 {
@@ -98,7 +98,8 @@ SNMPv2c inform. This example omits the top-level `community` field.
   length, when `value` does not show them exactly. An octet string without `raw`
   is exactly the text in `value`, although a short binary value can look like
   text.
-- An `snmpTrapCommunity` varbind has an empty `value` and no `raw`.
+- The community string is never published: not the one of the message, and not an
+  `snmpTrapCommunity` varbind, which is left out.
 - `pdu_type` is `trap-v1`, `trap-v2` or `inform`. Only SNMPv1 traps have
   `enterprise`, `agent_address`, `generic_trap` and `specific_trap`. Their trap
   OID follows RFC 3584 section 3.1.
@@ -107,7 +108,7 @@ SNMPv2c inform. This example omits the top-level `community` field.
   is in hundredths of a second for both versions.
 - When a varbind cannot be decoded, the message keeps the preceding varbinds and
   adds these fields under `attributes.snmp`:
-  `"partial": true`, `undecoded_varbind` (its position, counted from 1) and
+  `"partial": true`, `undecoded_varbind` (its position in the trap, counted from 1) and
   `undecoded_bytes` (the size of the rest of the list). The bytes themselves are
   never published or logged.
 

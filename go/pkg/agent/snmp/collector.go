@@ -57,14 +57,16 @@ const (
 	// port range (32768-60999); polls past it wait for a free session.
 	maxOpenSessions = 8192
 
-	oidColIfSpeed          = "1.3.6.1.2.1.2.2.1.5"
-	oidColIfHighSpeed      = "1.3.6.1.2.1.31.1.1.1.15"
-	ifSpeed32Sentinel      = uint64(0xFFFFFFFF)
-	speedProbeTTL          = 15 * time.Minute
-	rateHeadroomMultiplier = 1.25
-	bitsPerByte            = 8.0
-	minPacketBits          = 512.0
-	mbpsToBps              = uint64(1_000_000)
+	oidSysUpTime                 = "1.3.6.1.2.1.1.3.0"
+	oidColIfSpeed                = "1.3.6.1.2.1.2.2.1.5"
+	oidColIfHighSpeed            = "1.3.6.1.2.1.31.1.1.1.15"
+	oidColIfCounterDiscontinuity = "1.3.6.1.2.1.31.1.1.1.19"
+	ifSpeed32Sentinel            = uint64(0xFFFFFFFF)
+	speedProbeTTL                = 15 * time.Minute
+	rateHeadroomMultiplier       = 1.25
+	bitsPerByte                  = 8.0
+	minPacketBits                = 512.0
+	mbpsToBps                    = uint64(1_000_000)
 )
 
 type speedKind uint8
@@ -89,6 +91,19 @@ func ifMIBOctetCounterColumns() [4]string {
 		"1.3.6.1.2.1.2.2.1.16",    // ifOutOctets
 		"1.3.6.1.2.1.31.1.1.1.6",  // ifHCInOctets
 		"1.3.6.1.2.1.31.1.1.1.10", // ifHCOutOctets
+	}
+}
+
+func ifMIB32To64CounterColumns() map[string]string {
+	return map[string]string{
+		"1.3.6.1.2.1.2.2.1.10":   "1.3.6.1.2.1.31.1.1.1.6",  // ifInOctets -> ifHCInOctets
+		"1.3.6.1.2.1.2.2.1.16":   "1.3.6.1.2.1.31.1.1.1.10", // ifOutOctets -> ifHCOutOctets
+		"1.3.6.1.2.1.2.2.1.11":   "1.3.6.1.2.1.31.1.1.1.7",  // ifInUcastPkts -> ifHCInUcastPkts
+		"1.3.6.1.2.1.2.2.1.17":   "1.3.6.1.2.1.31.1.1.1.11", // ifOutUcastPkts -> ifHCOutUcastPkts
+		"1.3.6.1.2.1.31.1.1.1.2": "1.3.6.1.2.1.31.1.1.1.8",  // ifInMulticastPkts -> ifHCInMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.4": "1.3.6.1.2.1.31.1.1.1.12", // ifOutMulticastPkts -> ifHCOutMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.3": "1.3.6.1.2.1.31.1.1.1.9",  // ifInBroadcastPkts -> ifHCInBroadcastPkts
+		"1.3.6.1.2.1.31.1.1.1.5": "1.3.6.1.2.1.31.1.1.1.13", // ifOutBroadcastPkts -> ifHCOutBroadcastPkts
 	}
 }
 
@@ -167,7 +182,10 @@ func newCollector(target *Target, log logger.Logger, sessions sessionSlots) (Col
 		status: TargetStatus{
 			OIDStatus: make(map[string]OIDStatus),
 		},
-		interfaceSpeeds: make(map[int]interfaceSpeedEntry),
+		interfaceSpeeds:     make(map[int]interfaceSpeedEntry),
+		discontinuityTimes:  make(map[int]uint32),
+		discontinuityResets: make(map[int]bool),
+		hcFallbackAfter:     make(map[string]time.Time),
 		bufferPool: &sync.Pool{
 			New: func() interface{} {
 				return make([]byte, 0, defaultByteBuffer)
@@ -251,6 +269,16 @@ func (c *SNMPCollector) collect(ctx context.Context) {
 	}
 }
 
+type pendingGetResults struct {
+	results   map[string]interface{}
+	overrides map[string]*OIDConfig
+}
+
+type pendingWalkResults struct {
+	oidConfig *OIDConfig
+	rows      []WalkResult
+}
+
 // pollTarget performs a single poll of all OIDs for the target. The target's
 // SNMP session is open only for the duration of the poll.
 func (c *SNMPCollector) pollTarget(ctx context.Context) error {
@@ -259,6 +287,8 @@ func (c *SNMPCollector) pollTarget(ctx context.Context) error {
 	}
 	defer c.sessions.release()
 	defer c.closeSession()
+
+	c.beginPollResetState()
 
 	getOIDs, walkOIDs := c.partitionOIDs()
 
@@ -271,31 +301,70 @@ func (c *SNMPCollector) pollTarget(ctx context.Context) error {
 
 	var errs []error
 	tracker := newPollCounterTracker()
+	anySuccess := false
 
 	walkHighSpeed, walkLowSpeed, walkOther := partitionWalkSpeedOIDs(walkOIDs)
 
 	for _, oidConfig := range walkHighSpeed {
-		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
+		rows, err := c.fetchWalkOID(ctx, oidConfig)
+		if err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		if len(rows) > 0 {
+			anySuccess = true
+		}
+		c.processWalkRows(ctx, oidConfig, rows, tracker)
 	}
 
 	for _, oidConfig := range walkLowSpeed {
-		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
+		rows, err := c.fetchWalkOID(ctx, oidConfig)
+		if err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		if len(rows) > 0 {
+			anySuccess = true
+		}
+		c.processWalkRows(ctx, oidConfig, rows, tracker)
 	}
 
+	var getPending *pendingGetResults
 	if len(getOIDs) > 0 {
-		if err := c.pollGetOIDs(ctx, getOIDs, tracker); err != nil {
+		fetched, err := c.fetchGetOIDs(ctx, getOIDs)
+		if fetched != nil && len(fetched.results) > 0 {
+			anySuccess = true
+			getPending = fetched
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 
+	otherWalks := make([]pendingWalkResults, 0, len(walkOther))
 	for _, oidConfig := range walkOther {
-		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
+		rows, err := c.fetchWalkOID(ctx, oidConfig)
+		if err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		if len(rows) > 0 {
+			anySuccess = true
+			otherWalks = append(otherWalks, pendingWalkResults{oidConfig: oidConfig, rows: rows})
+		}
+	}
+
+	if anySuccess && !c.speedProbeInterrupted(ctx) && c.hasCountersOrDelta() {
+		explicitSysUpTime, explicitWalkDiscont, explicitGetDiscont := c.recordExplicitResetAnchors(getPending, otherWalks)
+		c.pollResetAnchors(ctx, getOIDs, walkOIDs, explicitSysUpTime, explicitWalkDiscont, explicitGetDiscont)
+	}
+
+	if getPending != nil {
+		c.processGetResults(ctx, getPending, tracker)
+	}
+
+	for i := range otherWalks {
+		c.processWalkRows(ctx, otherWalks[i].oidConfig, otherWalks[i].rows, tracker)
 	}
 
 	c.maybeProbeInterfaceSpeed(ctx, tracker)
@@ -362,44 +431,116 @@ func (c *SNMPCollector) partitionOIDs() (getOIDs, walkOIDs []*OIDConfig) {
 	return getOIDs, walkOIDs
 }
 
-// pollGetOIDs retrieves every GET-mode OID for the target.
-func (c *SNMPCollector) pollGetOIDs(
+func (c *SNMPCollector) fetchGetOIDs(
 	ctx context.Context,
 	oidConfigs []*OIDConfig,
-	tracker *pollCounterTracker,
-) error {
+) (*pendingGetResults, error) {
+	now := time.Now()
+	configured := c.configuredOIDSet()
 	oids := make([]string, len(oidConfigs))
+	overrides := make(map[string]*OIDConfig)
+
 	for i, oidConfig := range oidConfigs {
-		oids[i] = oidConfig.OID
+		reqOID := oidConfig.OID
+		if c.supportsHC() && oidConfig.DataType == TypeCounter && !c.hcFallbackActive(oidConfig.OID, now) {
+			if hcOID, ok := preferredHCOID(oidConfig.OID); ok && !configured[normalizeOID(hcOID)] {
+				reqOID = hcOID
+				overrides[hcOID] = oidConfig
+			}
+		}
+		oids[i] = reqOID
 	}
 
 	// Get SNMP data
 	results, err := c.client.Get(oids)
+	if results == nil {
+		results = make(map[string]interface{})
+	}
 
-	if len(results) > 0 {
-		c.logger.Debug().
-			Str("target_name", c.target.Name).
-			Int("result_count", len(results)).
-			Msg("Successfully polled target, processing results")
+	if len(overrides) > 0 && (err == nil || len(results) > 0 || onlyGetPDUErrors(err)) && !c.speedProbeInterrupted(ctx) {
+		fallbackOIDs := make([]string, 0, len(overrides))
+		fellBack := make(map[string]bool)
+		for hcOID, origCfg := range overrides {
+			val, present := results[hcOID]
+			if present && isCounter64Value(val) {
+				c.clearHCFallback(origCfg.OID)
+				continue
+			}
+			if present {
+				delete(results, hcOID)
+			}
+			fallbackOIDs = append(fallbackOIDs, origCfg.OID)
+			fellBack[hcOID] = true
+			c.markHCFallback(origCfg.OID, now)
+		}
 
-		for _, oid := range c.orderGetResultOIDs(results) {
-			if procErr := c.processResultWithTracker(ctx, oid, results[oid], tracker); procErr != nil {
-				c.logger.Error().
-					Err(procErr).
-					Str("oid", oid).
-					Msg("Error processing result for OID")
+		if len(fallbackOIDs) > 0 {
+			sort.Strings(fallbackOIDs)
+			fallbackResults, fallbackErr := c.client.Get(fallbackOIDs)
+			for oid, val := range fallbackResults {
+				results[oid] = val
+			}
+			resolved := make(map[string]bool)
+			for hcOID := range fellBack {
+				if _, ok := fallbackResults[overrides[hcOID].OID]; ok || fallbackErr == nil {
+					resolved[hcOID] = true
+				}
+			}
+			err = dropOIDErrors(err, resolved)
+			if fallbackErr != nil {
+				err = errors.Join(err, fallbackErr)
 			}
 		}
 	}
 
-	if err != nil {
-		return fmt.Errorf("%w - %w", ErrSNMPGet, err)
+	pending := &pendingGetResults{
+		results:   results,
+		overrides: overrides,
 	}
 
-	return nil
+	if err != nil {
+		return pending, fmt.Errorf("%w - %w", ErrSNMPGet, err)
+	}
+
+	return pending, nil
 }
 
-func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []string {
+func (c *SNMPCollector) processGetResults(
+	ctx context.Context,
+	pending *pendingGetResults,
+	tracker *pollCounterTracker,
+) {
+	if pending == nil || len(pending.results) == 0 {
+		return
+	}
+
+	c.logger.Debug().
+		Str("target_name", c.target.Name).
+		Int("result_count", len(pending.results)).
+		Msg("Successfully polled target, processing results")
+
+	for _, oid := range c.orderGetResultOIDs(pending.results, pending.overrides) {
+		oidConfig := pending.overrides[oid]
+		if oidConfig == nil {
+			oidConfig = c.findOIDConfig(oid)
+		}
+		if oidConfig == nil {
+			c.logger.Error().
+				Err(fmt.Errorf("%w %s", ErrNoOIDConfig, oid)).
+				Str("oid", oid).
+				Msg("Error processing result for OID")
+			continue
+		}
+		if procErr := c.processValue(ctx, oidConfig, oid, oidConfig.Name, "", pending.results[oid], tracker); procErr != nil {
+			c.logger.Error().
+				Err(procErr).
+				Str("oid", oid).
+				Msg("Error processing result for OID")
+		}
+	}
+}
+
+func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}, overrides map[string]*OIDConfig) []string {
 	type orderedOID struct {
 		oid      string
 		priority int
@@ -408,14 +549,22 @@ func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []str
 	items := make([]orderedOID, 0, len(results))
 	for oid := range results {
 		priority := 2
-		if cfg := c.findOIDConfig(oid); cfg != nil {
-			switch classifySpeedOID(cfg) {
-			case speedKindHigh:
-				priority = 0
-			case speedKindLow:
-				priority = 1
-			case speedKindNone:
-				priority = 2
+		cfg := overrides[oid]
+		if cfg == nil {
+			cfg = c.findOIDConfig(oid)
+		}
+		if cfg != nil {
+			if oidMatchesColumn(cfg.OID, oidSysUpTime) || oidMatchesColumn(cfg.OID, oidColIfCounterDiscontinuity) {
+				priority = -1
+			} else {
+				switch classifySpeedOID(cfg) {
+				case speedKindHigh:
+					priority = 0
+				case speedKindLow:
+					priority = 1
+				case speedKindNone:
+					priority = 2
+				}
 			}
 		}
 		items = append(items, orderedOID{oid: oid, priority: priority})
@@ -435,16 +584,42 @@ func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []str
 	return ordered
 }
 
-// pollWalkOID walks one OID subtree and emits a data point per discovered row.
-func (c *SNMPCollector) pollWalkOID(
+// fetchWalkOID walks one OID subtree, preferring the 64-bit HC equivalent when
+// available on SNMPv2c/v3 and falling back to the 32-bit column otherwise.
+func (c *SNMPCollector) fetchWalkOID(
 	ctx context.Context,
 	oidConfig *OIDConfig,
-	tracker *pollCounterTracker,
-) error {
+) ([]WalkResult, error) {
+	now := time.Now()
+	if c.supportsHC() && oidConfig.DataType == TypeCounter && !c.hcFallbackActive(oidConfig.OID, now) {
+		if hcOID, ok := preferredHCOID(oidConfig.OID); ok && !c.configuredOIDSet()[normalizeOID(hcOID)] {
+			rows, err := c.client.Walk(hcOID, oidConfig.walkRowLimit(), oidConfig.walkTimeout())
+			if err != nil && (!isWalkBoundError(err) || len(rows) == 0) {
+				return nil, fmt.Errorf("%w - %w", ErrSNMPWalk, err)
+			}
+			if len(rows) > 0 && allCounter64Rows(rows) {
+				c.clearHCFallback(oidConfig.OID)
+				if err != nil {
+					c.logger.Warn().
+						Err(err).
+						Str("target_name", c.target.Name).
+						Str("oid", hcOID).
+						Int("row_count", len(rows)).
+						Msg("SNMP walk stopped at a configured bound, using partial results")
+				}
+				return rows, nil
+			}
+			c.markHCFallback(oidConfig.OID, now)
+			if c.speedProbeInterrupted(ctx) {
+				return nil, nil
+			}
+		}
+	}
+
 	rows, err := c.client.Walk(oidConfig.OID, oidConfig.walkRowLimit(), oidConfig.walkTimeout())
 	if err != nil {
 		if !isWalkBoundError(err) {
-			return fmt.Errorf("%w - %w", ErrSNMPWalk, err)
+			return nil, fmt.Errorf("%w - %w", ErrSNMPWalk, err)
 		}
 
 		// The walk stopped at one of its bounds; the rows it did collect are
@@ -455,6 +630,19 @@ func (c *SNMPCollector) pollWalkOID(
 			Str("oid", oidConfig.OID).
 			Int("row_count", len(rows)).
 			Msg("SNMP walk stopped at a configured bound, using partial results")
+	}
+
+	return rows, nil
+}
+
+func (c *SNMPCollector) processWalkRows(
+	ctx context.Context,
+	oidConfig *OIDConfig,
+	rows []WalkResult,
+	tracker *pollCounterTracker,
+) {
+	if len(rows) == 0 {
+		return
 	}
 
 	c.logger.Debug().
@@ -472,8 +660,6 @@ func (c *SNMPCollector) pollWalkOID(
 				Msg("Error processing result for OID")
 		}
 	}
-
-	return nil
 }
 
 // processResult handles a single OID result.
@@ -492,7 +678,7 @@ func (c *SNMPCollector) processResultWithTracker(
 		return fmt.Errorf("%w %s", ErrNoOIDConfig, oid)
 	}
 
-	return c.processValue(ctx, oidConfig, oidConfig.Name, "", value, tracker)
+	return c.processValue(ctx, oidConfig, oid, oidConfig.Name, "", value, tracker)
 }
 
 // processWalkResult handles a single row discovered by a walk. Each row becomes
@@ -509,7 +695,7 @@ func (c *SNMPCollector) processWalkResultWithTracker(
 	row *WalkResult,
 	tracker *pollCounterTracker,
 ) error {
-	return c.processValue(ctx, oidConfig, walkPointName(oidConfig.Name, row.Index), row.Index, row.Value, tracker)
+	return c.processValue(ctx, oidConfig, row.OID, walkPointName(oidConfig.Name, row.Index), row.Index, row.Value, tracker)
 }
 
 // walkPointName names a walked row's series after the configured OID name plus
@@ -522,26 +708,99 @@ func walkPointName(name, index string) string {
 	return name + walkIndexSeparator + index
 }
 
+// recordObservedMetadata updates cached interface speed and reset-anchor state
+// from an explicitly polled reading before value conversion.
+func (c *SNMPCollector) recordObservedMetadata(oidConfig *OIDConfig, index string, value interface{}, now time.Time) {
+	if kind, speedIdx := classifySpeedReading(oidConfig, index); kind != speedKindNone && speedIdx > 0 {
+		c.recordInterfaceSpeed(speedIdx, kind, value)
+	}
+	if oidMatchesColumn(oidConfig.OID, oidSysUpTime) {
+		c.recordSysUpTime(value, now)
+		return
+	}
+	if oidMatchesColumn(oidConfig.OID, oidColIfCounterDiscontinuity) {
+		ifIdx := parsePositiveIntToken(index)
+		if ifIdx == 0 {
+			ifIdx = parseOIDColumnIndex(oidConfig.OID, oidColIfCounterDiscontinuity)
+		}
+		if ifIdx > 0 {
+			c.recordDiscontinuityTime(ifIdx, value)
+		}
+	}
+}
+
+func (c *SNMPCollector) evaluateDeltaValue(
+	oidConfig *OIDConfig,
+	name, index string,
+	converted interface{},
+	counterWidth int,
+	now time.Time,
+) (finalValue interface{}, resetAnchor string, sysUpTimePtr, discontinuityPtr *uint32, emit bool) {
+	_, counterIfIndex := classifyInterfaceCounter(oidConfig, index)
+	var resetDetected bool
+	resetAnchor, sysUpTimePtr, discontinuityPtr, resetDetected = c.counterResetState(counterIfIndex)
+
+	c.mu.RLock()
+	prevStatus, exists := c.status.OIDStatus[name]
+	c.mu.RUnlock()
+
+	if resetDetected || (prevStatus.ResetAnchor != "" && resetAnchor != "" && prevStatus.ResetAnchor != resetAnchor) {
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	if !exists || prevStatus.LastValue == nil || prevStatus.LastUpdate.IsZero() {
+		// First sample, just store it and wait for next poll to calculate rate
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	elapsed := now.Sub(prevStatus.LastUpdate).Seconds()
+	if elapsed <= 0 {
+		// Avoid division by zero or negative time
+		return nil, "", nil, nil, false
+	}
+
+	delta, ok := calculateDelta(prevStatus.LastValue, converted, counterWidth)
+	if !ok {
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	// Calculate per-second rate
+	return delta / elapsed, resetAnchor, sysUpTimePtr, discontinuityPtr, true
+}
+
 // processValue converts one collected value and emits it as a data point. name
 // is the series name to publish under: the OID name for a GET, or the OID name
 // plus the row index for a walked row.
 func (c *SNMPCollector) processValue(
 	ctx context.Context,
 	oidConfig *OIDConfig,
-	name, index string,
+	actualOID, name, index string,
 	value interface{},
 	tracker *pollCounterTracker,
 ) error {
-	if kind, speedIdx := classifySpeedReading(oidConfig, index); kind != speedKindNone && speedIdx > 0 {
-		c.recordInterfaceSpeed(speedIdx, kind, value)
-	}
+	now := time.Now()
+	c.recordObservedMetadata(oidConfig, index, value, now)
 
 	converted, err := c.convertValue(value, oidConfig)
 	if err != nil {
 		return fmt.Errorf("%w - %w", ErrSNMPConvert, err)
 	}
 
-	now := time.Now()
 	finalValue := converted
 	var rawValue interface{}
 	dataType := oidConfig.DataType
@@ -570,6 +829,9 @@ func (c *SNMPCollector) processValue(
 	var maxCounterRatePerSecond float64
 	var counterClass interfaceCounterClass
 	var counterIfIndex int
+	var resetAnchor string
+	var sysUpTimePtr *uint32
+	var discontinuityPtr *uint32
 
 	if dataType == TypeCounter {
 		rawValue = converted
@@ -584,36 +846,13 @@ func (c *SNMPCollector) processValue(
 				maxCounterRatePerSecond = computeMaxCounterRatePerSecond(counterClass, speedBps)
 			}
 		}
+		resetAnchor, sysUpTimePtr, discontinuityPtr, _ = c.counterResetState(counterIfIndex)
 	} else if oidConfig.Delta {
-		c.mu.RLock()
-		prevStatus, exists := c.status.OIDStatus[name]
-		c.mu.RUnlock()
-
-		if exists && prevStatus.LastValue != nil && !prevStatus.LastUpdate.IsZero() {
-			elapsed := now.Sub(prevStatus.LastUpdate).Seconds()
-			if elapsed > 0 {
-				delta, ok := calculateDelta(prevStatus.LastValue, converted, counterWidth)
-				if !ok {
-					c.updateOIDStatus(name, &DataPoint{
-						Value:     converted,
-						Timestamp: now,
-					})
-
-					return nil
-				}
-
-				// Calculate per-second rate
-				finalValue = delta / elapsed
-			} else {
-				// Avoid division by zero or negative time
-				return nil
-			}
-		} else {
-			// First sample, just store it and wait for next poll to calculate rate
-			c.updateOIDStatus(name, &DataPoint{
-				Value:     converted,
-				Timestamp: now,
-			})
+		var emit bool
+		finalValue, resetAnchor, sysUpTimePtr, discontinuityPtr, emit = c.evaluateDeltaValue(
+			oidConfig, name, index, converted, counterWidth, now,
+		)
+		if !emit {
 			return nil
 		}
 	}
@@ -632,19 +871,23 @@ func (c *SNMPCollector) processValue(
 	}
 
 	point := DataPoint{
-		OIDName:                 name,
-		OIDIndex:                index,
-		Value:                   finalValue,
-		RawValue:                rawValue,
-		Timestamp:               now,
-		DataType:                dataType,
-		Scale:                   oidConfig.Scale,
-		Delta:                   isDelta,
-		Kind:                    kind,
-		Temporality:             temporality,
-		IsMonotonic:             isMonotonic,
-		CounterWidth:            counterWidth,
-		MaxCounterRatePerSecond: maxCounterRatePerSecond,
+		OIDName:                    name,
+		OID:                        actualOID,
+		OIDIndex:                   index,
+		Value:                      finalValue,
+		RawValue:                   rawValue,
+		Timestamp:                  now,
+		DataType:                   dataType,
+		Scale:                      oidConfig.Scale,
+		Delta:                      isDelta,
+		Kind:                       kind,
+		Temporality:                temporality,
+		IsMonotonic:                isMonotonic,
+		CounterWidth:               counterWidth,
+		MaxCounterRatePerSecond:    maxCounterRatePerSecond,
+		ResetAnchor:                resetAnchor,
+		SysUpTime:                  sysUpTimePtr,
+		IfCounterDiscontinuityTime: discontinuityPtr,
 	}
 
 	// Update OID status
@@ -795,6 +1038,9 @@ func (c *SNMPCollector) updateOIDStatus(oidName string, point *DataPoint) {
 	status := c.status.OIDStatus[oidName]
 	status.LastValue = point.Value
 	status.LastUpdate = point.Timestamp
+	if point.ResetAnchor != "" {
+		status.ResetAnchor = point.ResetAnchor
+	}
 
 	c.status.OIDStatus[oidName] = status
 }
@@ -1308,4 +1554,452 @@ func parseOIDColumnIndex(oid, column string) int {
 	}
 	suffix := strings.TrimPrefix(normOID, normCol+".")
 	return parsePositiveIntToken(suffix)
+}
+
+func (c *SNMPCollector) supportsHC() bool {
+	return c.target == nil || c.target.Version != Version1
+}
+
+func (c *SNMPCollector) configuredOIDSet() map[string]bool {
+	if c.target == nil {
+		return nil
+	}
+	set := make(map[string]bool, len(c.target.OIDs))
+	for i := range c.target.OIDs {
+		set[normalizeOID(c.target.OIDs[i].OID)] = true
+	}
+	return set
+}
+
+func preferredHCOID(oid string) (string, bool) {
+	trimmed := strings.TrimSpace(oid)
+	hasLeadingDot := strings.HasPrefix(trimmed, ".")
+	norm := normalizeOID(trimmed)
+	if norm == "" {
+		return "", false
+	}
+
+	for col32, col64 := range ifMIB32To64CounterColumns() {
+		if norm == col32 {
+			if hasLeadingDot {
+				return "." + col64, true
+			}
+			return col64, true
+		}
+		if strings.HasPrefix(norm, col32+".") {
+			suffix := strings.TrimPrefix(norm, col32+".")
+			if parsePositiveIntToken(suffix) > 0 {
+				mapped := col64 + "." + suffix
+				if hasLeadingDot {
+					return "." + mapped, true
+				}
+				return mapped, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+func isCounter64Value(v interface{}) bool {
+	cv, ok := v.(CounterValue)
+	return ok && cv.Width == 64
+}
+
+func leafErrors(err error) []error {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		return joined.Unwrap()
+	}
+	return []error{err}
+}
+
+func onlyGetPDUErrors(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, leaf := range leafErrors(err) {
+		var snmpErr *SNMPError
+		if !errors.As(leaf, &snmpErr) || snmpErr.OID == "" || !errors.Is(leaf, ErrSNMPGet) {
+			return false
+		}
+	}
+	return true
+}
+
+func dropOIDErrors(err error, oids map[string]bool) error {
+	if err == nil || len(oids) == 0 {
+		return err
+	}
+	leaves := leafErrors(err)
+	kept := make([]error, 0, len(leaves))
+	for _, leaf := range leaves {
+		var snmpErr *SNMPError
+		if errors.As(leaf, &snmpErr) && oids[snmpErr.OID] {
+			continue
+		}
+		kept = append(kept, leaf)
+	}
+	return errors.Join(kept...)
+}
+
+func allCounter64Rows(rows []WalkResult) bool {
+	for i := range rows {
+		if !isCounter64Value(rows[i].Value) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *SNMPCollector) hcFallbackActive(oid string, now time.Time) bool {
+	norm := normalizeOID(oid)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	until, ok := c.hcFallbackAfter[norm]
+	return ok && now.Before(until)
+}
+
+func (c *SNMPCollector) markHCFallback(oid string, now time.Time) {
+	norm := normalizeOID(oid)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hcFallbackAfter == nil {
+		c.hcFallbackAfter = make(map[string]time.Time)
+	}
+	c.hcFallbackAfter[norm] = now.Add(speedProbeTTL)
+}
+
+func (c *SNMPCollector) clearHCFallback(oid string) {
+	norm := normalizeOID(oid)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.hcFallbackAfter, norm)
+}
+
+func (c *SNMPCollector) hasCountersOrDelta() bool {
+	if c.target == nil {
+		return false
+	}
+	for i := range c.target.OIDs {
+		if c.target.OIDs[i].DataType == TypeCounter || c.target.OIDs[i].Delta {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *SNMPCollector) beginPollResetState() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sysUpTimeReset = false
+	c.sysUpTimeObserved = false
+	clear(c.discontinuityResets)
+	clear(c.discontinuityObserved)
+}
+
+func toUint32(v interface{}) (uint32, bool) {
+	u, ok := toUint64(v)
+	if !ok || u > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(u), true
+}
+
+func (c *SNMPCollector) recordSysUpTime(raw interface{}, now time.Time) bool {
+	ticks, ok := toUint32(raw)
+	if !ok {
+		return false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.sysUpTimeObserved = true
+	if !c.hasSysUpTime {
+		c.hasSysUpTime = true
+		c.lastSysUpTime = ticks
+		c.sysUpTimeAnchor = now.Unix() - int64(ticks/100)
+		c.sysUpTimeReset = false
+		return true
+	}
+
+	if ticks < c.lastSysUpTime {
+		newAnchor := now.Unix() - int64(ticks/100)
+		if newAnchor == c.sysUpTimeAnchor {
+			newAnchor++
+		}
+		c.sysUpTimeAnchor = newAnchor
+		c.sysUpTimeReset = true
+	}
+	c.lastSysUpTime = ticks
+	return true
+}
+
+func (c *SNMPCollector) recordDiscontinuityTime(ifIndex int, raw interface{}) bool {
+	if ifIndex <= 0 {
+		return false
+	}
+	ticks, ok := toUint32(raw)
+	if !ok {
+		return false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.discontinuityTimes == nil {
+		c.discontinuityTimes = make(map[int]uint32)
+	}
+	if c.discontinuityResets == nil {
+		c.discontinuityResets = make(map[int]bool)
+	}
+	if c.discontinuityObserved == nil {
+		c.discontinuityObserved = make(map[int]bool)
+	}
+
+	if prev, exists := c.discontinuityTimes[ifIndex]; exists && ticks != prev {
+		c.discontinuityResets[ifIndex] = true
+	}
+	c.discontinuityTimes[ifIndex] = ticks
+	c.discontinuityObserved[ifIndex] = true
+	return true
+}
+
+func (c *SNMPCollector) counterResetState(ifIndex int) (anchor string, sysUpTimePtr, discontPtr *uint32, resetDetected bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	parts := make([]string, 0, 2)
+	missing := false
+	if c.hasSysUpTime {
+		parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
+		if c.sysUpTimeObserved {
+			val := c.lastSysUpTime
+			sysUpTimePtr = &val
+			resetDetected = c.sysUpTimeReset
+		} else {
+			missing = true
+		}
+	}
+	if ifIndex > 0 {
+		if val, ok := c.discontinuityTimes[ifIndex]; ok {
+			parts = append(parts, "ifCounterDiscontinuityTime:"+strconv.FormatUint(uint64(val), 10))
+			if c.discontinuityObserved[ifIndex] {
+				v := val
+				discontPtr = &v
+				resetDetected = resetDetected || c.discontinuityResets[ifIndex]
+			} else {
+				missing = true
+			}
+		}
+	}
+	if len(parts) > 0 && (!missing || resetDetected) {
+		anchor = strings.Join(parts, ";")
+	}
+	return anchor, sysUpTimePtr, discontPtr, resetDetected
+}
+
+func (c *SNMPCollector) recordExplicitResetAnchors(
+	getPending *pendingGetResults,
+	otherWalks []pendingWalkResults,
+) (gotSysUpTime, gotWalkDiscont bool, explicitGetDiscont map[int]bool) {
+	now := time.Now()
+	explicitGetDiscont = make(map[int]bool)
+
+	if getPending != nil {
+		for oid, val := range getPending.results {
+			if oidMatchesColumn(oid, oidSysUpTime) {
+				c.recordSysUpTime(val, now)
+				gotSysUpTime = true
+			} else if ifIdx := parseOIDColumnIndex(oid, oidColIfCounterDiscontinuity); ifIdx > 0 {
+				c.recordDiscontinuityTime(ifIdx, val)
+				explicitGetDiscont[ifIdx] = true
+			}
+		}
+	}
+
+	for i := range otherWalks {
+		if !oidMatchesColumn(otherWalks[i].oidConfig.OID, oidColIfCounterDiscontinuity) {
+			continue
+		}
+		gotWalkDiscont = true
+		for j := range otherWalks[i].rows {
+			ifIdx := parsePositiveIntToken(otherWalks[i].rows[j].Index)
+			if ifIdx == 0 {
+				ifIdx = parseOIDColumnIndex(otherWalks[i].rows[j].OID, oidColIfCounterDiscontinuity)
+			}
+			if ifIdx > 0 {
+				c.recordDiscontinuityTime(ifIdx, otherWalks[i].rows[j].Value)
+			}
+		}
+	}
+
+	return gotSysUpTime, gotWalkDiscont, explicitGetDiscont
+}
+
+func (c *SNMPCollector) shouldProbeSysUpTime(now time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sysUpTimeProbeAfter.IsZero() || !now.Before(c.sysUpTimeProbeAfter)
+}
+
+func (c *SNMPCollector) setSysUpTimeProbeBackoff(until time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sysUpTimeProbeAfter = until
+}
+
+func (c *SNMPCollector) shouldProbeDiscontinuity(now time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.discontinuityProbeAfter.IsZero() || !now.Before(c.discontinuityProbeAfter)
+}
+
+func (c *SNMPCollector) pollResetAnchors(
+	ctx context.Context,
+	getOIDs, walkOIDs []*OIDConfig,
+	explicitSysUpTime, explicitWalkDiscont bool,
+	explicitGetDiscont map[int]bool,
+) {
+	now := time.Now()
+	targetName := ""
+	if c.target != nil {
+		targetName = c.target.Name
+	}
+
+	if !explicitSysUpTime && !c.speedProbeInterrupted(ctx) && c.shouldProbeSysUpTime(now) {
+		c.probeSysUpTime(now, targetName)
+	}
+
+	if !c.supportsHC() || explicitWalkDiscont || c.speedProbeInterrupted(ctx) || !c.shouldProbeDiscontinuity(now) {
+		return
+	}
+
+	if hasWalkInterfaceCounter(walkOIDs) {
+		c.probeWalkDiscontinuity(now, targetName)
+		return
+	}
+
+	c.probeGetDiscontinuity(getOIDs, explicitGetDiscont, now, targetName)
+}
+
+func (c *SNMPCollector) probeSysUpTime(now time.Time, targetName string) {
+	results, err := c.client.Get([]string{"." + oidSysUpTime})
+	if err != nil && c.logger != nil {
+		c.logger.Debug().
+			Err(err).
+			Str("target_name", targetName).
+			Msg("Best-effort sysUpTime probe failed")
+	}
+	found := false
+	for oid, val := range results {
+		if oidMatchesColumn(oid, oidSysUpTime) {
+			found = c.recordSysUpTime(val, now)
+			break
+		}
+	}
+	switch {
+	case found:
+		c.setSysUpTimeProbeBackoff(time.Time{})
+	case !c.sysUpTimeProven():
+		c.setSysUpTimeProbeBackoff(now.Add(speedProbeTTL))
+	}
+}
+
+func hasWalkInterfaceCounter(walkOIDs []*OIDConfig) bool {
+	for _, oidConfig := range walkOIDs {
+		if oidConfig.DataType != TypeCounter && !oidConfig.Delta {
+			continue
+		}
+		if class, _ := classifyInterfaceCounter(oidConfig, ""); class != interfaceCounterNone {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *SNMPCollector) probeWalkDiscontinuity(now time.Time, targetName string) {
+	rows, err := c.client.Walk("."+oidColIfCounterDiscontinuity, defaultWalkMaxRows, defaultWalkTimeout)
+	if err != nil && c.logger != nil {
+		c.logger.Debug().
+			Err(err).
+			Str("target_name", targetName).
+			Msg("Best-effort ifCounterDiscontinuityTime walk probe failed")
+	}
+	recorded := 0
+	for i := range rows {
+		ifIdx := parsePositiveIntToken(rows[i].Index)
+		if ifIdx == 0 {
+			ifIdx = parseOIDColumnIndex(rows[i].OID, oidColIfCounterDiscontinuity)
+		}
+		if c.recordDiscontinuityTime(ifIdx, rows[i].Value) {
+			recorded++
+		}
+	}
+	c.finishDiscontinuityProbe(recorded, now)
+}
+
+func (c *SNMPCollector) probeGetDiscontinuity(
+	getOIDs []*OIDConfig,
+	explicitGetDiscont map[int]bool,
+	now time.Time,
+	targetName string,
+) {
+	indexSet := make(map[int]struct{})
+	for _, oidConfig := range getOIDs {
+		if oidConfig.DataType != TypeCounter && !oidConfig.Delta {
+			continue
+		}
+		class, ifIdx := classifyInterfaceCounter(oidConfig, "")
+		if class != interfaceCounterNone && ifIdx > 0 && !explicitGetDiscont[ifIdx] {
+			indexSet[ifIdx] = struct{}{}
+		}
+	}
+	if len(indexSet) == 0 {
+		return
+	}
+
+	indices := make([]int, 0, len(indexSet))
+	for ifIdx := range indexSet {
+		indices = append(indices, ifIdx)
+	}
+	sort.Ints(indices)
+
+	discontOIDs := make([]string, len(indices))
+	for i, ifIdx := range indices {
+		discontOIDs[i] = "." + oidColIfCounterDiscontinuity + "." + strconv.Itoa(ifIdx)
+	}
+
+	results, err := c.client.Get(discontOIDs)
+	if err != nil && c.logger != nil {
+		c.logger.Debug().
+			Err(err).
+			Str("target_name", targetName).
+			Msg("Best-effort ifCounterDiscontinuityTime get probe failed")
+	}
+	recorded := 0
+	for oid, val := range results {
+		if c.recordDiscontinuityTime(parseOIDColumnIndex(oid, oidColIfCounterDiscontinuity), val) {
+			recorded++
+		}
+	}
+	c.finishDiscontinuityProbe(recorded, now)
+}
+
+func (c *SNMPCollector) sysUpTimeProven() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hasSysUpTime
+}
+
+func (c *SNMPCollector) finishDiscontinuityProbe(recorded int, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case recorded > 0:
+		c.discontinuityProbeAfter = time.Time{}
+	case len(c.discontinuityTimes) == 0:
+		c.discontinuityProbeAfter = now.Add(speedProbeTTL)
+	}
 }

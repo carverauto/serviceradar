@@ -115,16 +115,6 @@ fn translate_param_arity_matches_sql_placeholders() {
                 permitted_signals: None,
             },
             QueryRequest {
-                query:
-                    "in:dashboards status:active srql_query:%cpu_metrics% sort:updated_at:desc"
-                        .to_string(),
-                limit: Some(25),
-                cursor: None,
-                direction: QueryDirection::Next,
-                mode: None,
-                permitted_signals: None,
-            },
-            QueryRequest {
                 query: "in:devices time:last_7d sort:last_seen:desc is_available:true discovery_sources:(sweep,armis)".to_string(),
                 limit: Some(20),
                 cursor: Some(cursor.clone()),

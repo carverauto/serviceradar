@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -341,6 +342,11 @@ func testGetStatus(ctrl *gomock.Controller, config *SNMPConfig) func(t *testing.
 // result processing must end with it.
 func TestReconfigureTouchesOnlyChangedTargets(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testReconfigureTouchesOnlyChangedTargets)
+}
+
+func testReconfigureTouchesOnlyChangedTargets(t *testing.T) {
+	t.Helper()
 
 	ctrl := gomock.NewController(t)
 
@@ -441,6 +447,9 @@ func TestReconfigureTouchesOnlyChangedTargets(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, ReconfigureSummary{Unchanged: 1, Restarted: 1, Added: 1, Removed: 1}, summary)
+
+	// Until a cancelled goroutine has run, it can still take a point.
+	synctest.Wait()
 
 	service.mu.RLock()
 	assert.Same(t, kept, service.targets["kept"].collector)
