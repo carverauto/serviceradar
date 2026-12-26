@@ -25,9 +25,13 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndex
   @live_predicate "deleted_at IS NULL AND COALESCE(is_active, true) = true AND source_retired_at IS NULL"
 
   @trimmed_ip "NULLIF(btrim(split_part(ip, ',', 1)), '')"
-  @ipv4_octet "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-  @ipv4_addr "#{@ipv4_octet}(\\.#{@ipv4_octet}){3}"
-  @ipv4_regex "\\A#{@ipv4_addr}(/([0-9]|[12][0-9]|3[0-2]))?\\Z"
+  @ipv4_octet "0*(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+  @ipv4_regex "\\A(" <>
+                "#{@ipv4_octet}(\\.#{@ipv4_octet}){3}(/0*([0-9]|[12][0-9]|3[0-2]))?" <>
+                "|#{@ipv4_octet}(\\.#{@ipv4_octet}){2}/0*([0-9]|[12][0-9]|3[01])" <>
+                "|#{@ipv4_octet}\\.#{@ipv4_octet}/0*([0-9]|1[0-9]|2[0-3])" <>
+                "|#{@ipv4_octet}/0*([0-9]|1[0-5])" <>
+                ")\\Z"
   @embedded_ipv4_octet "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])"
   @embedded_ipv4_addr "#{@embedded_ipv4_octet}(\\.#{@embedded_ipv4_octet}){3}"
   @h "[0-9a-fA-F]{1,4}"
