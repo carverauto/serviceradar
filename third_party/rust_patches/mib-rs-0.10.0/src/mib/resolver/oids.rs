@@ -37,8 +37,9 @@ impl OidDef {
         &self.symbol.name
     }
 
-    /// Whether a later definition of the module has the name. Only the labels count then.
-    pub(super) fn is_superseded(&self) -> bool {
+    /// Whether another definition of the module has the name instead. Only the labels count
+    /// then.
+    fn is_superseded(&self) -> bool {
         self.symbol.name.is_empty()
     }
 }

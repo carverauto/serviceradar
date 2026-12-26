@@ -249,7 +249,9 @@ impl Names {
         component: &OidComponent,
     ) -> Option<Target> {
         match component {
-            OidComponent::Number { value, .. } => Some(Target::Root(*value)),
+            OidComponent::Number { value, .. } => {
+                ((*value as usize) < ROOTS.len()).then_some(Target::Root(*value))
+            }
             OidComponent::Name { name, .. } => self.target(ctx, module, name),
             OidComponent::NamedNumber { name, number, .. } => self
                 .root_by_number(ctx, module, name, *number)
@@ -326,8 +328,7 @@ impl Names {
                 nodes.insert(name.to_string(), node);
             }
         };
-        let current = oid_defs.iter().zip(all);
-        for (od, steps) in current.filter(|(od, _)| !od.is_superseded()) {
+        for (od, steps) in oid_defs.iter().zip(all) {
             add(od.name(), steps.last());
             for (step, component) in components(ctx, od).iter().enumerate() {
                 if let Some((of_module, label)) =
