@@ -2,14 +2,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   @moduledoc """
   Records the latest value of every SNMP reading against the device it came from.
 
-  This runs alongside the timeseries write, not instead of it. Numeric readings
-  continue to `timeseries_metrics` exactly as before; this adds the current-state
-  surface beside it, and exists because `timeseries_metrics.value` is a
-  non-nullable float while `string` is a legal SNMP data type. A software
-  version, a node role, a service name can be polled successfully and then have
-  nowhere to land.
-
-  Everything needed is already on the decoded metric row:
+  See `ServiceRadar.Inventory.DeviceSNMPFact` for the snapshot model.
+  The metrics processor supplies the resolved device UID and the decoded
+  reading supplies the following metadata.
 
     * `metadata["oid"]` is the *instance* OID - the configured OID with the walk
       index already appended (`instanceOID/2` in `go/pkg/agent/push_loop_snmp.go`)
@@ -25,8 +20,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   falls through to `parseIfIndexFromOID` and yields `"ifindex:<last arc>"`. That
   would record an index for a reading that has none - silently, stably, and
   wrongly.
-    * `device_id` is the canonical device uid, resolved upstream by
-      `backfill_device_ids/1`.
 
   A reading whose device could not be resolved is skipped before it reaches the
   database. `device_uid` is a foreign key to `ocsf_devices.uid`, so such a row
@@ -55,12 +48,12 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   # PostgreSQL parameter limit.
   @chunk_size 1_000
 
-  # The `:create` action's upsert identity and upsert fields, plus the update
-  # timestamp an upsert through the action also refreshes.
   @conflict_target [:device_uid, :oid, :oid_index]
 
   @doc """
-  Writes one fact per SNMP reading in the batch.
+  Selects the newest valid reading per device, OID and index in the batch.
+  PostgreSQL updates an existing fact only if the incoming `collected_at`
+  is strictly later, so retries cannot overwrite an equal or newer reading.
 
   Always returns `:ok`. Fact storage is a secondary surface: a failure here
   must not affect the timeseries write the same batch already performed, because
@@ -89,9 +82,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
 
   def write_rows(_rows), do: :ok
 
-  # Deduplicates within the batch before writing. One drained batch can carry
-  # several polls of the same OID; without this they would upsert over each
-  # other in arbitrary order and could leave the older reading stored.
   @doc false
   @spec eligible_row?(term()) :: boolean()
   def eligible_row?(%{metric_type: @snmp_metric_type} = row) do
@@ -239,9 +229,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     end)
   end
 
-  # Atomic recency guard: a retried or out-of-order reading must never clobber a
-  # strictly newer (or equal-timestamp) snapshot already persisted for the same
-  # (device_uid, oid, oid_index).
   defp on_conflict_query do
     from(f in DeviceSNMPFact,
       where: fragment("? < EXCLUDED.collected_at", f.collected_at),

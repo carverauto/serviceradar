@@ -95,12 +95,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.1 Enforce the identity fence in `sweep_jobs/sweep_results_ingestor.ex`.
       See `update_device_availability/6` for lock ordering and retry handling.
 - [x] 5.2 ~~`event_writer/processors/sweep.ex`~~ **Historical target only -- unregistered processor removed; active sweep work is `sweep_jobs/sweep_results_ingestor.ex`**
-- [x] 5.3 `event_writer/processors/metrics.ex` -- highest write volume of the set;
-      `observe_many/2` emits one telemetry event per pinned device, so instead of
-      observe-only polling this enforces `Fence.pin_batch/1` + `Fence.fenced_write/3`
-      around `DeviceSNMPFactWriter` and `HostInterfaceWriter` only (keeping
-      `Telemetry.insert_rows/1` unfenced per D8), short-circuiting batches with no
-      control-plane writes and emitting zero telemetry on healthy devices.
+- [x] 5.3 Fence inventory writes in `event_writer/processors/metrics.ex`.
+      See `process_batch/1` for the boundary between inventory and telemetry.
 - [x] ~~5.4 `core/result_processor.ex`~~ **Dropped, not pinned** (still true on staging on
       2026-09-27). The module performs ZERO writes
       (no Ash create/update/destroy/bulk, no Repo write) and has ZERO production callers --

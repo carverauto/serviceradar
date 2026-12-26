@@ -7,10 +7,10 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFact do
   name - the values that are *facts about a device* rather than a series to
   graph - can be collected successfully today and then have nowhere to land.
 
-  The split is by data shape, not by source: numeric OIDs keep going to
-  `timeseries_metrics` exactly as before, and this is the current-state surface
-  beside it. A row is replaced in place on each poll rather than appended, so
-  this is a snapshot and never a history.
+  Numeric readings also go to the configured telemetry backend. This resource
+  holds a single snapshot per device, OID and index. See
+  `ServiceRadar.Inventory.DeviceSNMPFactWriter.write_rows/1` for how poll
+  results update that snapshot.
 
   `oid_index` is the walk row's index, and an empty string for a scalar get. It
   is not nullable: NULL does not compare equal to NULL in a unique index, so a

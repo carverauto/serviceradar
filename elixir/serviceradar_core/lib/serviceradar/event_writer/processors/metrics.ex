@@ -56,15 +56,10 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     numeric_rows = Enum.filter(rows, &numeric_row?/1)
     result = Telemetry.insert_rows(numeric_rows)
 
-    # The SNMP fact snapshot runs AFTER device_id backfill, because a fact is
-    # keyed by the canonical device uid and an unresolved reading cannot be
-    # written at all, and AFTER the timeseries insert so it can never delay or
-    # fail it: losing a metric point is worse than losing a snapshot row the
-    # next poll rewrites. It runs whatever the insert returned; a batch that is
-    # redelivered rewrites the same facts, which is an idempotent upsert.
-    # Telemetry.insert_rows/1 stays unfenced (append-only high-volume telemetry).
-    # Both control-plane writers share one Identity.Fence batch lock per attempt
-    # pinned at resolution time so healthy batches emit zero per-device telemetry.
+    # Keep append-only telemetry outside the fence. Even if the insert returns
+    # an error, try the inventory writes so string OIDs still have a destination.
+    # Both writers share a fence per attempt. Only stale or blocked identities
+    # need per-device fence events.
     write_control_plane_fenced(control_plane)
 
     with {:ok, count} <- result do
@@ -107,7 +102,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   def parse_message(message), do: decode_message(message, [])
 
   # decode_batch/1 marks plugin-scoped device references and agent host readings
-  # for attribute_device_ids/1; parse_message/1 keeps returning insert-ready rows.
+  # for resolve_devices/1; parse_message/1 keeps returning insert-ready rows.
   defp decode_message(%{data: data, metadata: metadata}, decode_opts) do
     # Per-message decode WITHOUT per-message SUCCESS telemetry. Firing two
     # :telemetry.execute calls for every successfully decoded message dominated
@@ -150,10 +145,12 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   emitted -- it is never replaced by an IP match. A reading of the reporting
   agent's own host (sysmon) is attributed to the live device that agent is linked
   to. Host interface counters require this link because an index belongs to
-  exactly one host. Other unresolved rows can still use the target IP.
+  exactly one host. Eligible unresolved rows use the target IP within the
+  reading's partition (defaulting to "default" when missing or blank).
+  IP matches on merged devices follow the canonical merge target.
   `sr:` uids pass through untouched.
 
-  Lookups run once per batch and are best-effort: a miss or a lookup failure
+  Initial attribution is best-effort. A miss or a lookup failure
   keeps the row, and `device_id` stays nil when nothing resolves it. The anomaly
   hot path does not call this.
   """
