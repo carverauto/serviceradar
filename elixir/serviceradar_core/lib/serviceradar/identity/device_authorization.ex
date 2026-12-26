@@ -18,7 +18,8 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
       :pending -> :approved   (user clicked Approve in the LiveView)
       :pending -> :denied     (user clicked Deny)
       :pending -> :expired    (TTL hit before user acted, or cleanup job ran)
-      :approved -> :expired   (linked CliSession's JWT TTL elapsed)
+      :approved -> :expired   (the CLI polls after the device code expires)
+      :denied -> :expired     (the CLI polls after the device code expires)
 
   `consume/2` stamps `consumed_at` before token issuance. The code stays
   consumed even if issuance fails.
