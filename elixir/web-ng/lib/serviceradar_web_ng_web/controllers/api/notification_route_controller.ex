@@ -101,14 +101,27 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   def reorder(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
-         {:ok, updates} <- parse_reorder_updates(params),
+         {:ok, mode} <- parse_reorder_updates(params),
+         {:ok, routes} <- list_routes(scope, nil, nil),
+         {:ok, updates} <- build_reorder_updates(mode, routes),
          {:ok, _updated} <- apply_reorder(scope, updates),
-         {:ok, routes} <- list_routes(scope, nil, nil) do
-      json(conn, %{data: Enum.map(routes, &NotificationsSupport.route_to_json/1)})
+         {:ok, reordered} <- list_routes(scope, nil, nil) do
+      json(conn, %{data: Enum.map(reordered, &NotificationsSupport.route_to_json/1)})
     else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      {:error, :route_not_found} -> {:error, :not_found}
-      other -> other
+      {:error, :invalid_request, message} ->
+        NotificationsSupport.invalid_request(conn, message)
+
+      {:error, :route_not_found} ->
+        {:error, :not_found}
+
+      {:error, :route_mismatch, message} ->
+        NotificationsSupport.unprocessable(conn, "route_reorder_mismatch", message)
+
+      {:error, :priority_conflict, message} ->
+        NotificationsSupport.unprocessable(conn, "route_priority_conflict", message)
+
+      other ->
+        other
     end
   end
 
@@ -307,14 +320,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
     end
   end
 
+  defp parse_reorder_updates(%{"route_ids" => ids}) when is_list(ids) and ids != [] do
+    with {:ok, parsed_ids} <- parse_uuid_list(ids, "route_ids") do
+      {:ok, {:ordered_ids, parsed_ids}}
+    end
+  end
+
   defp parse_reorder_updates(%{"ordered_ids" => ids}) when is_list(ids) and ids != [] do
     with {:ok, parsed_ids} <- parse_uuid_list(ids, "ordered_ids") do
-      updates =
-        parsed_ids
-        |> Enum.with_index(1)
-        |> Enum.map(fn {id, idx} -> {id, idx * 10} end)
-
-      {:ok, updates}
+      {:ok, {:ordered_ids, parsed_ids}}
     end
   end
 
@@ -327,13 +341,60 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
       end
     end)
     |> case do
-      {:ok, pairs} -> ensure_unique_ids(Enum.reverse(pairs), "routes")
-      error -> error
+      {:ok, pairs} ->
+        with {:ok, unique_pairs} <- ensure_unique_ids(Enum.reverse(pairs), "routes") do
+          {:ok, {:routes, unique_pairs}}
+        end
+
+      error ->
+        error
     end
   end
 
   defp parse_reorder_updates(_params) do
-    {:error, :invalid_request, "ordered_ids (non-empty array of route UUIDs) or routes ([{id, priority}]) is required"}
+    {:error, :invalid_request,
+     "route_ids / ordered_ids (non-empty array of route UUIDs) or routes ([{id, priority}]) is required"}
+  end
+
+  defp build_reorder_updates({:ordered_ids, ids}, routes) do
+    existing = MapSet.new(routes, &to_string(&1.id))
+    requested = MapSet.new(ids)
+
+    if MapSet.equal?(existing, requested) do
+      updates =
+        ids
+        |> Enum.with_index(1)
+        |> Enum.map(fn {id, idx} -> {id, idx * 10} end)
+
+      {:ok, updates}
+    else
+      {:error, :route_mismatch, "route_ids / ordered_ids must contain the exact set of existing notification routes"}
+    end
+  end
+
+  defp build_reorder_updates({:routes, entries}, routes) do
+    existing_ids = MapSet.new(routes, &to_string(&1.id))
+    entry_map = Map.new(entries, fn {id, priority} -> {to_string(id), priority} end)
+
+    cond do
+      not MapSet.subset?(MapSet.new(Map.keys(entry_map)), existing_ids) ->
+        {:error, :route_not_found}
+
+      length(Enum.uniq(Map.values(entry_map))) != map_size(entry_map) ->
+        {:error, :priority_conflict, "routes priorities must be distinct"}
+
+      true ->
+        unchanged_priorities =
+          routes
+          |> Enum.reject(&Map.has_key?(entry_map, to_string(&1.id)))
+          |> MapSet.new(& &1.priority)
+
+        if Enum.any?(Map.values(entry_map), &MapSet.member?(unchanged_priorities, &1)) do
+          {:error, :priority_conflict, "priority collides with another existing notification route"}
+        else
+          {:ok, entries}
+        end
+    end
   end
 
   defp parse_route_priority_entry(%{"id" => raw_id, "priority" => raw_priority}) do
@@ -411,36 +472,66 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   # --- routing preview helpers -----------------------------------------------
 
-  defp resolve_preview_subject(scope, %{"alert_id" => raw_id}) when is_binary(raw_id) do
-    if String.trim(raw_id) == "" do
-      resolve_preview_subject(scope, %{})
-    else
-      with {:ok, alert_id} <- NotificationsSupport.parse_required_uuid(raw_id, "alert_id") do
-        Alert
-        |> Ash.Query.for_read(:read, %{}, scope: scope)
-        |> Ash.Query.filter(id == ^alert_id)
-        |> Ash.Query.limit(1)
-        |> Ash.read_one(scope: scope)
-        |> case do
-          {:ok, nil} -> {:error, :alert_not_found}
-          {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert_subject(alert)}
-          {:error, error} -> {:error, error}
-        end
+  @flat_preview_keys ~w(
+    id title description severity status source_type source_id alert_type
+    service device_uid agent_uid partition_id rule_id tags metadata
+  )
+
+  defp resolve_preview_subject(scope, params) when is_map(params) do
+    cond do
+      is_binary(params["alert_id"]) and String.trim(params["alert_id"]) != "" ->
+        fetch_preview_alert_by_id(scope, params["alert_id"])
+
+      Map.has_key?(params, "alert") and is_map(params["alert"]) and not is_struct(params["alert"]) ->
+        subject = stringify_keys(params["alert"])
+        info = %{id: Map.get(subject, "id"), title: Map.get(subject, "title")}
+        {:ok, info, subject}
+
+      Map.has_key?(params, "alert") ->
+        {:error, :invalid_request, "alert must be a JSON object"}
+
+      has_flat_preview_params?(params) ->
+        subject =
+          params
+          |> Map.take(@flat_preview_keys)
+          |> Enum.reject(fn {_k, v} -> is_nil(v) or v == "" end)
+          |> Map.new()
+
+        info = %{id: Map.get(subject, "id"), title: Map.get(subject, "title")}
+        {:ok, info, subject}
+
+      true ->
+        fetch_latest_active_alert(scope)
+    end
+  end
+
+  defp has_flat_preview_params?(params) do
+    Enum.any?(@flat_preview_keys, fn key ->
+      case Map.get(params, key) do
+        nil -> false
+        "" -> false
+        map when is_map(map) -> map_size(map) > 0
+        _other -> true
+      end
+    end)
+  end
+
+  defp fetch_preview_alert_by_id(scope, raw_id) do
+    with {:ok, alert_id} <- NotificationsSupport.parse_required_uuid(raw_id, "alert_id") do
+      Alert
+      |> Ash.Query.for_read(:read, %{}, scope: scope)
+      |> Ash.Query.filter(id == ^alert_id)
+      |> Ash.Query.limit(1)
+      |> Ash.read_one(scope: scope)
+      |> case do
+        {:ok, nil} -> {:error, :alert_not_found}
+        {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert_subject(alert)}
+        {:error, error} -> {:error, error}
       end
     end
   end
 
-  defp resolve_preview_subject(_scope, %{"alert" => alert_map}) when is_map(alert_map) and not is_struct(alert_map) do
-    subject = stringify_keys(alert_map)
-    info = %{id: Map.get(subject, "id"), title: Map.get(subject, "title")}
-    {:ok, info, subject}
-  end
-
-  defp resolve_preview_subject(_scope, %{"alert" => _other}) do
-    {:error, :invalid_request, "alert must be a JSON object"}
-  end
-
-  defp resolve_preview_subject(scope, _params) do
+  defp fetch_latest_active_alert(scope) do
     Alert
     |> Ash.Query.for_read(:active, %{}, scope: scope)
     |> Ash.Query.sort(created_at: :desc)

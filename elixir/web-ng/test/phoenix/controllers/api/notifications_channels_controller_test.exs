@@ -192,10 +192,20 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         })
 
       body = json_response(resp, 422)
-      assert body["error"] == "test_send_failed"
+      assert body["error"] == "outbound_url_refused"
       refute inspect(body) =~ "ultra-secret-bearer"
       assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
       assert length(NotificationsFixtures.read_all(NotificationDelivery)) == deliveries_before
+
+      invalid_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/test-send", %{
+          "provider_key" => "webhook",
+          "config" => %{}
+        })
+
+      assert json_response(invalid_resp, 422)["error"] == "invalid_configuration"
     end
 
     test "saved test-send validates SSRF and requires notifications.test.send", %{
@@ -221,7 +231,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         })
 
       body = json_response(resp, 422)
-      assert body["error"] == "test_send_failed"
+      assert body["error"] == "outbound_url_refused"
       refute inspect(body) =~ "saved-secret-token"
     end
   end

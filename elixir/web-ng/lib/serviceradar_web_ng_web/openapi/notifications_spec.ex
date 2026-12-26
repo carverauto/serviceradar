@@ -33,14 +33,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       },
       "NotificationChannelTestSendResult" =>
         object(%{
-          "ok" => %{"type" => "boolean"},
-          "delivery_id" => uuid(true),
-          "provider_key" => %{"type" => "string"},
-          "provider_type" => %{"type" => "string"},
-          "status" => %{"type" => "string", "nullable" => true},
-          "http_status" => %{"type" => "integer", "nullable" => true},
-          "latency_ms" => %{"type" => "integer", "nullable" => true},
-          "error" => %{"type" => "string", "nullable" => true}
+          "status" => %{"type" => "string", "enum" => ["ok", "error"]},
+          "headline" => %{"type" => "string"},
+          "detail" => %{"type" => "string", "nullable" => true},
+          "error_class" => %{"type" => "string", "nullable" => true},
+          "summary" => obj(),
+          "redaction_policy" => %{"type" => "string"}
         }),
       "NotificationSilence" => silence_schema(),
       "NotificationSilenceUpsert" => %{
@@ -49,6 +47,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           "name" => %{"type" => "string"},
           "comment" => %{"type" => "string", "nullable" => true},
           "matchers" => obj(),
+          "rows" => %{"type" => "array", "items" => obj()},
+          "combinator" => %{"type" => "string", "enum" => ["all", "any"]},
           "starts_at" => %{"type" => "string", "format" => "date-time"},
           "ends_at" => %{"type" => "string", "format" => "date-time"}
         }
@@ -68,9 +68,27 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       "NotificationProviderVersion" =>
         object(%{
           "version" => %{"type" => "integer"},
-          "source" => %{"type" => "string"},
           "definition" => obj(),
-          "inserted_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
+          "recorded_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
+          "action" => %{"type" => "string"},
+          "current" => %{"type" => "boolean"}
+        }),
+      "NotificationProviderVersionsResponse" =>
+        object(%{
+          "provider" => schema_ref("NotificationProvider"),
+          "versions" => %{
+            "type" => "array",
+            "items" => schema_ref("NotificationProviderVersion")
+          },
+          "channels" => %{
+            "type" => "array",
+            "items" =>
+              object(%{
+                "id" => uuid(false),
+                "name" => %{"type" => "string"},
+                "enabled" => %{"type" => "boolean"}
+              })
+          }
         }),
       "NotificationProviderRollback" => %{
         "type" => "object",
@@ -85,35 +103,51 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "properties" => %{
           "name" => %{"type" => "string"},
           "description" => %{"type" => "string", "nullable" => true},
-          "enabled" => %{"type" => "boolean"},
-          "priority" => %{"type" => "integer"},
-          "match" => obj(),
-          "match_expression" => %{"type" => "string", "nullable" => true},
-          "group_by" => %{"type" => "array", "items" => %{"type" => "string"}},
-          "group_wait_seconds" => %{"type" => "integer", "minimum" => 0},
-          "group_interval_seconds" => %{"type" => "integer", "minimum" => 0},
-          "repeat_interval_seconds" => %{"type" => "integer", "minimum" => 0},
-          "channel_id" => uuid(true),
-          "escalation_policy_id" => uuid(true),
+          "priority" => %{"type" => "integer", "minimum" => 0},
+          "match_expression" => obj(),
+          "rows" => %{"type" => "array", "items" => obj()},
+          "combinator" => %{"type" => "string", "enum" => ["all", "any"]},
+          "escalation_policy_id" => uuid(false),
           "schedule_id" => uuid(true),
-          "override_mode" => %{"type" => "string", "enum" => ["respect_silences", "bypass_silences"]},
-          "metadata" => obj()
+          "dedupe_key_template" => %{"type" => "string", "nullable" => true},
+          "throttle_seconds" => %{"type" => "integer", "minimum" => 0, "nullable" => true},
+          "group_wait_seconds" => %{"type" => "integer", "minimum" => 0},
+          "group_interval_seconds" => %{"type" => "integer", "minimum" => 0, "nullable" => true},
+          "continue" => %{"type" => "boolean"}
         }
       },
       "NotificationRouteReorder" => %{
         "type" => "object",
         "required" => ["route_ids"],
         "properties" => %{
-          "route_ids" => %{"type" => "array", "items" => uuid(false)}
+          "route_ids" => %{"type" => "array", "items" => uuid(false)},
+          "ordered_ids" => %{"type" => "array", "items" => uuid(false)},
+          "routes" => %{
+            "type" => "array",
+            "items" =>
+              object(%{
+                "id" => uuid(false),
+                "priority" => %{"type" => "integer", "minimum" => 0}
+              })
+          }
         }
       },
       "NotificationRoutePreviewRequest" => %{
         "type" => "object",
         "properties" => %{
+          "alert_id" => uuid(false),
+          "alert" => obj(),
+          "id" => %{"type" => "string"},
+          "title" => %{"type" => "string"},
+          "description" => %{"type" => "string"},
           "severity" => %{"type" => "string"},
+          "status" => %{"type" => "string"},
+          "source_type" => %{"type" => "string"},
+          "source_id" => %{"type" => "string"},
           "alert_type" => %{"type" => "string"},
           "service" => %{"type" => "string"},
           "device_uid" => %{"type" => "string"},
+          "agent_uid" => %{"type" => "string"},
           "partition_id" => %{"type" => "string"},
           "rule_id" => %{"type" => "string"},
           "tags" => obj(),
@@ -126,29 +160,80 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           "name" => %{"type" => "string"},
           "description" => %{"type" => "string", "nullable" => true},
           "enabled" => %{"type" => "boolean"},
+          "repeat_count" => %{"type" => "integer", "minimum" => 0},
           "repeat_interval_seconds" => %{"type" => "integer", "nullable" => true},
-          "max_repeats" => %{"type" => "integer"},
-          "metadata" => obj(),
+          "resolve_notifies" => %{"type" => "boolean"},
+          "steps" => %{
+            "type" => "array",
+            "items" => schema_ref("NotificationEscalationStep")
+          },
+          "edge_route_safety" => obj(),
           "inserted_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
           "updated_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
         }),
+      "NotificationEscalationPolicyUpsert" => %{
+        "type" => "object",
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "description" => %{"type" => "string", "nullable" => true},
+          "repeat_count" => %{"type" => "integer", "minimum" => 0},
+          "repeat_interval_seconds" => %{"type" => "integer", "nullable" => true},
+          "resolve_notifies" => %{"type" => "boolean"},
+          "enabled" => %{"type" => "boolean"},
+          "steps" => %{
+            "type" => "array",
+            "items" => schema_ref("NotificationEscalationStepUpsert")
+          }
+        }
+      },
       "NotificationEscalationStep" =>
         object(%{
           "id" => uuid(false),
           "policy_id" => uuid(false),
           "step_number" => %{"type" => "integer"},
           "delay_seconds" => %{"type" => "integer"},
-          "stop_on_ack" => %{"type" => "boolean"},
-          "notify_if_unacked_only" => %{"type" => "boolean"},
-          "metadata" => obj()
+          "condition" => %{"type" => "string", "enum" => ["always", "if_unacknowledged"]},
+          "channel_ids" => %{"type" => "array", "items" => uuid(false)},
+          "step_channels" => %{
+            "type" => "array",
+            "items" => schema_ref("NotificationEscalationStepChannel")
+          },
+          "inserted_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
+          "updated_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
         }),
+      "NotificationEscalationStepUpsert" => %{
+        "type" => "object",
+        "properties" => %{
+          "step_number" => %{"type" => "integer", "minimum" => 1},
+          "delay_seconds" => %{"type" => "integer", "minimum" => 0},
+          "condition" => %{"type" => "string", "enum" => ["always", "if_unacknowledged"]},
+          "channel_ids" => %{"type" => "array", "items" => uuid(false)}
+        }
+      },
+      "NotificationEscalationStepReorder" => %{
+        "type" => "object",
+        "required" => ["ordered_step_ids"],
+        "properties" => %{
+          "ordered_step_ids" => %{"type" => "array", "items" => uuid(false)},
+          "step_ids" => %{"type" => "array", "items" => uuid(false)}
+        }
+      },
       "NotificationEscalationStepChannel" =>
         object(%{
           "id" => uuid(false),
           "step_id" => uuid(false),
           "channel_id" => uuid(false),
-          "position" => %{"type" => "integer"}
+          "inserted_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
+          "updated_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
+          "channel" => obj()
         }),
+      "NotificationEscalationStepChannelAttach" => %{
+        "type" => "object",
+        "properties" => %{
+          "channel_id" => uuid(false),
+          "channel_ids" => %{"type" => "array", "items" => uuid(false)}
+        }
+      },
       "NotificationDelivery" => delivery_schema(),
       "NotificationDeliveryMember" =>
         object(%{
@@ -227,8 +312,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" => op("Disable a notification provider", "NotificationProvider", parameters: [id_param()])
       },
       (@base <> "/providers/{id}/versions") => %{
-        "get" =>
-          op("List provider contract versions", "NotificationProviderVersion", parameters: [id_param()], list: true)
+        "get" => op("List provider contract versions", "NotificationProviderVersionsResponse", parameters: [id_param()])
       },
       (@base <> "/providers/{id}/rollback") => %{
         "post" =>
@@ -278,12 +362,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "get" => op("List escalation policies", "NotificationEscalationPolicy", list: true),
         "post" =>
           op("Create an escalation policy", "NotificationEscalationPolicy",
-            body: "AnyObject",
+            body: "NotificationEscalationPolicyUpsert",
             status: "201"
           )
       },
       (@base <> "/escalation-policies/{id}") =>
-        item_ops("escalation policy", "NotificationEscalationPolicy", "AnyObject"),
+        item_ops("escalation policy", "NotificationEscalationPolicy", "NotificationEscalationPolicyUpsert"),
       (@base <> "/escalation-policies/{id}/enable") => %{
         "post" => op("Enable an escalation policy", "NotificationEscalationPolicy", parameters: [id_param()])
       },
@@ -295,7 +379,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" =>
           op("Create an escalation policy step", "NotificationEscalationStep",
             parameters: [policy_param],
-            body: "AnyObject",
+            body: "NotificationEscalationStepUpsert",
             status: "201"
           )
       },
@@ -303,12 +387,17 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" =>
           op("Reorder escalation policy steps", "NotificationEscalationStep",
             parameters: [policy_param],
-            body: "AnyObject",
+            body: "NotificationEscalationStepReorder",
             list: true
           )
       },
       (@base <> "/escalation-policies/{policy_id}/steps/{id}") =>
-        item_ops("escalation step", "NotificationEscalationStep", "AnyObject", [policy_param, id_param()]),
+        item_ops(
+          "escalation step",
+          "NotificationEscalationStep",
+          "NotificationEscalationStepUpsert",
+          [policy_param, id_param()]
+        ),
       (@base <> "/escalation-policies/{policy_id}/steps/{step_id}/channels") => %{
         "get" =>
           op("List channels attached to an escalation step", "NotificationEscalationStepChannel",
@@ -318,7 +407,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" =>
           op("Attach a channel to an escalation step", "NotificationEscalationStepChannel",
             parameters: [policy_param, step_param],
-            body: "AnyObject",
+            body: "NotificationEscalationStepChannelAttach",
             status: "201"
           )
       },
@@ -416,9 +505,21 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
   end
 
   defp route_preview_params do
-    Enum.map(["severity", "alert_type", "service", "device_uid", "partition_id", "rule_id"], fn name ->
-      %{"name" => name, "in" => "query", "required" => false, "schema" => %{"type" => "string"}}
-    end)
+    Enum.map(
+      [
+        "alert_id",
+        "title",
+        "severity",
+        "status",
+        "alert_type",
+        "service",
+        "device_uid",
+        "agent_uid",
+        "partition_id",
+        "rule_id"
+      ],
+      fn name -> %{"name" => name, "in" => "query", "required" => false, "schema" => %{"type" => "string"}} end
+    )
   end
 
   defp delivery_filter_params do
@@ -468,8 +569,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "name" => %{"type" => "string"},
         "description" => %{"type" => "string", "nullable" => true},
         "provider_id" => uuid(false),
-        "enabled" => %{"type" => "boolean"},
+        "provider_key" => %{"type" => "string"},
         "config" => obj(),
+        "secrets" => obj(),
         "secret_refs" => obj(),
         "execution_route" => %{"type" => "string", "enum" => ["control_plane", "edge_agent"]},
         "agent_uid" => %{"type" => "string", "nullable" => true},
@@ -519,12 +621,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       "description" => %{"type" => "string", "nullable" => true},
       "enabled" => %{"type" => "boolean"},
       "priority" => %{"type" => "integer"},
-      "match" => obj(),
-      "match_expression" => %{"type" => "string", "nullable" => true},
-      "channel_id" => uuid(true),
+      "match_expression" => obj(),
       "escalation_policy_id" => uuid(true),
       "schedule_id" => uuid(true),
-      "override_mode" => %{"type" => "string"}
+      "dedupe_key_template" => %{"type" => "string", "nullable" => true},
+      "throttle_seconds" => %{"type" => "integer", "nullable" => true},
+      "group_wait_seconds" => %{"type" => "integer"},
+      "group_interval_seconds" => %{"type" => "integer", "nullable" => true},
+      "continue" => %{"type" => "boolean"},
+      "inserted_at" => %{"type" => "string", "format" => "date-time", "nullable" => true},
+      "updated_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
     })
   end
 

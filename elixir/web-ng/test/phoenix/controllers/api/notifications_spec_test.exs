@@ -132,4 +132,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert detail =~ "request.url:"
     refute detail =~ "top-secret-token"
   end
+
+  test "NotificationsSpec schemas reflect controller payloads accurately" do
+    schemas = NotificationsSpec.schemas()
+
+    refute Map.has_key?(schemas["NotificationChannelUpsert"]["properties"], "enabled")
+    assert Map.has_key?(schemas["NotificationChannelUpsert"]["properties"], "secrets")
+    assert Map.has_key?(schemas["NotificationChannelTestSendResult"]["properties"], "redaction_policy")
+    assert Map.has_key?(schemas["NotificationProviderVersionsResponse"]["properties"], "versions")
+    assert Map.has_key?(schemas["NotificationRoute"]["properties"], "continue")
+    assert Map.has_key?(schemas["NotificationEscalationPolicy"]["properties"], "repeat_count")
+  end
 end

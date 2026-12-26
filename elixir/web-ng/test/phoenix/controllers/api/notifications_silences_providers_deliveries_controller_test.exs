@@ -97,19 +97,32 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
       conn: conn,
       admin: admin,
       admin_key: key,
-      operator_key: operator_key
+      operator_key: operator_key,
+      helpdesk_key: helpdesk_key
     } do
       now = DateTime.utc_now()
       ends_at = DateTime.shift(now, hour: 2)
 
       assert conn
-             |> ApiHelpers.key_conn(operator_key)
+             |> ApiHelpers.key_conn(helpdesk_key)
              |> post(~p"/api/admin/notifications/silences", %{
                "name" => "Denied",
                "starts_at" => DateTime.to_iso8601(now),
                "ends_at" => DateTime.to_iso8601(ends_at)
              })
              |> response(403)
+
+      operator_created =
+        conn
+        |> ApiHelpers.key_conn(operator_key)
+        |> post(~p"/api/admin/notifications/silences", %{
+          "name" => "Operator Window",
+          "starts_at" => DateTime.to_iso8601(now),
+          "ends_at" => DateTime.to_iso8601(ends_at)
+        })
+        |> json_response(201)
+
+      assert operator_created["data"]["name"] == "Operator Window"
 
       created =
         conn
@@ -186,6 +199,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
         |> post(~p"/api/admin/notifications/providers/upload", %{"document" => @declarative_v2})
         |> json_response(200)
 
+      assert v2["data"]["id"] == provider_id
       assert v2["data"]["definition_version"] == 2
     end
 
@@ -253,12 +267,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
       now = DateTime.utc_now()
       snapshot = %{"title" => "Link Down", "severity" => "critical"}
 
+      alert_id = Ecto.UUID.generate()
+
       origin =
         NotificationDelivery
         |> Ash.Changeset.for_create(
           :record_dispatch,
           %{
-            alert_id: Ecto.UUID.generate(),
+            alert_id: nil,
             alert_snapshot: snapshot,
             channel_id: channel.id,
             dedupe_key: "origin-#{Ash.UUID.generate()}",
@@ -274,7 +290,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
         |> Ash.Changeset.for_create(
           :record_dispatch,
           %{
-            alert_id: origin.alert_id,
+            alert_id: nil,
             alert_snapshot: snapshot,
             channel_id: channel.id,
             originating_delivery_id: origin.id,
@@ -292,7 +308,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
           :attach,
           %{
             delivery_id: successor.id,
-            alert_id: origin.alert_id,
+            alert_id: alert_id,
             source_due_at: now,
             alert_snapshot: snapshot
           },
@@ -321,7 +337,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
         |> json_response(200)
 
       assert detail["failover_chain"]["origin"]["id"] == origin.id
-      assert Enum.map(detail["members"], & &1["alert_id"]) == [origin.alert_id]
+      assert Enum.map(detail["members"], & &1["alert_id"]) == [alert_id]
     end
   end
 end

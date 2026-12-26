@@ -166,7 +166,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         |> ApiHelpers.key_conn(key)
         |> delete(~p"/api/admin/notifications/escalation-policies/#{policy_id}")
 
-      assert json_response(conflict, 409)["error"] == "conflict"
+      assert json_response(conflict, 409)["error"] == "policy_in_use"
 
       assert conn
              |> ApiHelpers.key_conn(key)
@@ -213,11 +213,18 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/reorder", %{
-          "step_ids" => [step2_id, step1_id]
+          "ordered_step_ids" => [step2_id, step1_id]
         })
         |> json_response(200)
 
       assert Enum.map(reordered["data"], & &1["id"]) == [step2_id, step1_id]
+
+      other_policy = NotificationsFixtures.escalation_policy_fixture()
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> get(~p"/api/admin/notifications/escalation-policies/#{other_policy.id}/steps/#{step1_id}")
+             |> response(404)
 
       assert conn
              |> ApiHelpers.key_conn(key)

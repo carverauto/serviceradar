@@ -272,20 +272,40 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     end
   end
 
-  defp validate_literal_url(%Definition{request: %{url: url}}) do
-    if String.contains?(url, "{{") do
-      :ok
-    else
-      case OutboundURLPolicy.validate_https_public_url(url) do
-        {:ok, _uri} ->
-          :ok
+  defp validate_literal_url(%Definition{request: %{url: url}}) when is_binary(url) do
+    trimmed = String.trim(url)
 
-        {:error, :dns_resolution_failed} ->
-          :ok
+    case Regex.run(~r{^([a-zA-Z][a-zA-Z0-9+.-]*)://([^/?#]+)(.*)$}, trimmed) do
+      [_full, scheme, authority, _rest] ->
+        if String.contains?(authority, "{{") do
+          if String.downcase(scheme) == "https",
+            do: :ok,
+            else:
+              {:error, :validation_errors,
+               [%{path: "request.url", message: "refused by outbound URL policy (disallowed_scheme)"}]}
+        else
+          probe = "#{scheme}://#{authority}/" <> if(String.contains?(trimmed, "{{"), do: "placeholder", else: "")
+          target = if String.contains?(trimmed, "{{"), do: probe, else: trimmed
 
-        {:error, reason} ->
-          {:error, :validation_errors, [%{path: "request.url", message: "refused by outbound URL policy (#{reason})"}]}
-      end
+          case OutboundURLPolicy.validate_https_public_url(target) do
+            {:ok, _uri} ->
+              :ok
+
+            {:error, :dns_resolution_failed} ->
+              :ok
+
+            {:error, reason} ->
+              {:error, :validation_errors,
+               [%{path: "request.url", message: "refused by outbound URL policy (#{reason})"}]}
+          end
+        end
+
+      nil ->
+        if String.starts_with?(trimmed, "{{") do
+          :ok
+        else
+          {:error, :validation_errors, [%{path: "request.url", message: "refused by outbound URL policy (invalid_url)"}]}
+        end
     end
   end
 

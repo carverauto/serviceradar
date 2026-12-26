@@ -6,10 +6,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationEscalationPolicy
   alias ServiceRadar.Notifications.NotificationEscalationStep
   alias ServiceRadar.Notifications.NotificationEscalationStepChannel
+  alias ServiceRadar.Notifications.NotificationRoute
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNG.RBAC
@@ -125,10 +127,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  def show_step(conn, %{"id" => id}) do
+  def show_step(conn, %{"policy_id" => policy_id, "id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, step} <-
-           NotificationsSupport.fetch_by_id(NotificationEscalationStep, id, scope, load: [:step_channels]) do
+         {:ok, step} <- fetch_step_for_policy(policy_id, id, scope, load: [:step_channels]) do
       conn
       |> ConfigurationRequest.put_etag(step)
       |> json(%{data: NotificationsSupport.step_to_json(step)})
@@ -152,11 +153,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  def update_step(conn, %{"id" => id} = params) do
+  def update_step(conn, %{"policy_id" => policy_id, "id" => id} = params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
-         {:ok, step} <-
-           NotificationsSupport.fetch_by_id(NotificationEscalationStep, id, scope, load: [:step_channels]),
+         {:ok, step} <- fetch_step_for_policy(policy_id, id, scope, load: [:step_channels]),
          {:ok, step_attrs, channel_ids} <- build_step_update_attrs(params),
          {:ok, updated} <-
            update_step_and_channels(scope, step, step_attrs, channel_ids, mutation_opts),
@@ -170,10 +170,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  def delete_step(conn, %{"id" => id}) do
+  def delete_step(conn, %{"policy_id" => policy_id, "id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
-         {:ok, step} <- NotificationsSupport.fetch_by_id(NotificationEscalationStep, id, scope),
+         {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
          :ok <- destroy_step_and_renumber(scope, step, mutation_opts) do
       send_resp(conn, :no_content, "")
     end
@@ -203,17 +203,17 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   # --- step channels ---------------------------------------------------------
 
-  def index_step_channels(conn, %{"step_id" => step_id}) do
+  def index_step_channels(conn, %{"policy_id" => policy_id, "step_id" => step_id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, step} <- NotificationsSupport.fetch_by_id(NotificationEscalationStep, step_id, scope),
+         {:ok, step} <- fetch_step_for_policy(policy_id, step_id, scope),
          {:ok, links} <- list_step_channels(scope, step.id) do
       json(conn, %{data: Enum.map(links, &NotificationsSupport.step_channel_to_json/1)})
     end
   end
 
-  def attach_channel(conn, %{"step_id" => step_id} = params) do
+  def attach_channel(conn, %{"policy_id" => policy_id, "step_id" => step_id} = params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
-         {:ok, step} <- NotificationsSupport.fetch_by_id(NotificationEscalationStep, step_id, scope),
+         {:ok, step} <- fetch_step_for_policy(policy_id, step_id, scope),
          {:ok, channel_ids, single?} <- parse_attach_channel_ids(params),
          {:ok, attached} <- attach_channels_tx(scope, step.id, channel_ids) do
       payload =
@@ -230,9 +230,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  def detach_channel(conn, %{"step_id" => step_id, "channel_id" => channel_id}) do
+  def detach_channel(conn, %{"policy_id" => policy_id, "step_id" => step_id, "channel_id" => channel_id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
-         {:ok, step} <- NotificationsSupport.fetch_by_id(NotificationEscalationStep, step_id, scope),
+         {:ok, step} <- fetch_step_for_policy(policy_id, step_id, scope),
          {:ok, target_id} <- NotificationsSupport.parse_required_uuid(channel_id, "channel_id"),
          {:ok, link} <- find_step_channel(scope, step.id, target_id),
          :ok <- Ash.destroy(link, scope: scope) do
@@ -356,33 +356,66 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp destroy_policy(policy, scope, mutation_opts) do
-    policy
-    |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
-    |> ConfigurationRequest.constrain(mutation_opts)
-    |> Ash.destroy(scope: scope)
-    |> ConfigurationRequest.normalize_result()
-    |> case do
-      :ok ->
-        :ok
-
-      {:error, error} ->
-        if foreign_key_in_use?(error), do: {:error, :policy_in_use}, else: {:error, error}
+  defp fetch_step_for_policy(policy_id, step_id, scope, opts \\ []) do
+    with {:ok, policy} <-
+           NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
+         {:ok, step} <-
+           NotificationsSupport.fetch_by_id(NotificationEscalationStep, step_id, scope, opts) do
+      if step.policy_id == policy.id, do: {:ok, step}, else: {:error, :not_found}
     end
   end
 
-  defp foreign_key_in_use?(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
-    Enum.any?(errors, fn err ->
-      msg = Map.get(err, :message) || ""
-      constraint = Map.get(err, :constraint) || ""
+  defp destroy_policy(policy, scope, mutation_opts) do
+    actor = SystemActor.system(:notification_escalation_api)
 
-      String.contains?(to_string(constraint), "escalation_policy") or
-        String.contains?(to_string(msg), "escalation_policy") or
-        String.contains?(to_string(msg), "still referenced")
-    end)
+    referencing_routes =
+      NotificationRoute
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(escalation_policy_id == ^policy.id)
+      |> Ash.Query.limit(1)
+      |> Ash.read!(actor: actor)
+
+    if referencing_routes == [] do
+      policy
+      |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
+      |> ConfigurationRequest.constrain(mutation_opts)
+      |> Ash.destroy(scope: scope)
+      |> ConfigurationRequest.normalize_result()
+      |> case do
+        :ok ->
+          :ok
+
+        {:error, error} ->
+          if foreign_key_in_use?(error), do: {:error, :policy_in_use}, else: {:error, error}
+      end
+    else
+      {:error, :policy_in_use}
+    end
   end
 
-  defp foreign_key_in_use?(_error), do: false
+  defp foreign_key_in_use?(%Ash.Error.Invalid{errors: errors}), do: Enum.any?(errors, &fk_error_match?/1)
+
+  defp foreign_key_in_use?(%Ash.Error.Unknown{errors: errors}), do: Enum.any?(errors, &fk_error_match?/1)
+
+  defp foreign_key_in_use?(error), do: fk_error_match?(error)
+
+  defp fk_error_match?(%{private_vars: vars}) when is_list(vars) do
+    Keyword.get(vars, :constraint_type) == :foreign_key
+  end
+
+  defp fk_error_match?(%Ecto.ConstraintError{type: :foreign_key}), do: true
+
+  defp fk_error_match?(err) when is_map(err) do
+    msg = to_string(Map.get(err, :message) || Map.get(err, :error) || "")
+    constraint = to_string(Map.get(err, :constraint) || "")
+
+    String.contains?(constraint, "escalation_policy") or
+      String.contains?(msg, "escalation_policy") or
+      String.contains?(msg, "still referenced") or
+      String.contains?(msg, "foreign key")
+  end
+
+  defp fk_error_match?(_err), do: false
 
   defp create_policy_with_steps(scope, attrs, steps) do
     Repo.transaction(fn ->
@@ -744,15 +777,23 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   end
 
   defp parse_ordered_step_ids(%{"ordered_step_ids" => ids}) when is_list(ids) and ids != [] do
-    with {:ok, uuids} <- parse_uuid_array(ids, "ordered_step_ids") do
-      if length(Enum.uniq(uuids)) == length(uuids),
-        do: {:ok, uuids},
-        else: {:error, :invalid_request, "ordered_step_ids must not contain duplicates"}
-    end
+    parse_unique_step_ids(ids, "ordered_step_ids")
+  end
+
+  defp parse_ordered_step_ids(%{"step_ids" => ids}) when is_list(ids) and ids != [] do
+    parse_unique_step_ids(ids, "step_ids")
   end
 
   defp parse_ordered_step_ids(_params) do
-    {:error, :invalid_request, "ordered_step_ids (non-empty array of step UUIDs) is required"}
+    {:error, :invalid_request, "ordered_step_ids / step_ids (non-empty array of step UUIDs) is required"}
+  end
+
+  defp parse_unique_step_ids(ids, field) do
+    with {:ok, uuids} <- parse_uuid_array(ids, field) do
+      if length(Enum.uniq(uuids)) == length(uuids),
+        do: {:ok, uuids},
+        else: {:error, :invalid_request, "#{field} must not contain duplicates"}
+    end
   end
 
   defp validate_step_permutation(steps, ordered_ids) do

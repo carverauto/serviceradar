@@ -77,10 +77,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            |> Ash.Changeset.for_create(:create, attrs, scope: scope)
            |> Ash.create(scope: scope),
          {:ok, loaded} <- Ash.load(channel, [:provider], scope: scope) do
+      index = channel_index_for_channel(scope, loaded)
+
       conn
       |> put_status(:created)
       |> ConfigurationRequest.put_etag(loaded)
-      |> json(%{data: NotificationsSupport.channel_to_json(loaded)})
+      |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
       {:error, :provider_not_found} -> {:error, :not_found}
@@ -102,9 +104,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
+      index = channel_index_for_channel(scope, loaded)
+
       conn
       |> ConfigurationRequest.put_etag(loaded)
-      |> json(%{data: NotificationsSupport.channel_to_json(loaded)})
+      |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     else
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
@@ -200,9 +204,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
+      index = channel_index_for_channel(scope, loaded)
+
       conn
       |> ConfigurationRequest.put_etag(loaded)
-      |> json(%{data: NotificationsSupport.channel_to_json(loaded)})
+      |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     end
   end
 
@@ -377,24 +383,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   # --- test-send helpers -----------------------------------------------------
 
   defp build_unsaved_test_payload(params, provider) do
-    with {:ok, config_map} <- optional_map(params, "config"),
-         {:ok, secrets_map} <- optional_map(params, "secrets") do
-      schema = Contracts.config_schema(provider)
-      secret_fields = SecretRefs.secret_ref_fields(schema)
-      raw_config = stringify_keys(config_map || %{})
-      explicit_secrets = stringify_keys(secrets_map || %{})
+    schema = Contracts.config_schema(provider)
 
-      {inline_secrets, clean_config} = split_test_secrets(raw_config, secret_fields)
-      secrets = Map.merge(inline_secrets, explicit_secrets)
-
-      normalized_config =
-        if map_size(schema) > 0 do
-          ConfigSchema.normalize_params(schema, clean_config)
-        else
-          clean_config
-        end
-
-      {:ok, normalized_config, secrets}
+    with {:ok, clean_config, secrets} <- extract_raw_test_payload(params, schema) do
+      {:ok, normalize_test_config(schema, clean_config), secrets}
     end
   end
 
@@ -403,10 +395,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     schema = Contracts.config_schema(provider)
 
     with {:ok, resolved_stored} <- resolve_saved_secrets(channel, provider, schema),
-         {:ok, override_config, override_secrets} <- build_unsaved_test_payload(params, provider) do
-      base_config = channel.config || %{}
+         {:ok, override_config, override_secrets} <- extract_raw_test_payload(params, schema) do
+      base_config = stringify_keys(channel.config || %{})
 
-      config =
+      merged_config =
         if Map.has_key?(params, "config"),
           do: Map.merge(base_config, override_config),
           else: base_config
@@ -416,7 +408,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
         |> expand_secret_field_keys(schema)
         |> Map.merge(override_secrets)
 
-      {:ok, config, secrets}
+      {:ok, normalize_test_config(schema, merged_config), secrets}
+    end
+  end
+
+  defp extract_raw_test_payload(params, schema) do
+    with {:ok, config_map} <- optional_map(params, "config"),
+         {:ok, secrets_map} <- optional_map(params, "secrets") do
+      secret_fields = SecretRefs.secret_ref_fields(schema)
+      raw_config = stringify_keys(config_map || %{})
+      explicit_secrets = stringify_keys(secrets_map || %{})
+
+      {inline_secrets, clean_config} = split_test_secrets(raw_config, secret_fields)
+
+      secrets =
+        inline_secrets
+        |> Map.merge(explicit_secrets)
+        |> expand_secret_field_keys(schema)
+
+      {:ok, clean_config, secrets}
+    end
+  end
+
+  defp normalize_test_config(schema, config) do
+    if map_size(schema) > 0 do
+      ConfigSchema.normalize_params(schema, config)
+    else
+      config
     end
   end
 
@@ -487,6 +505,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
           conn,
           "invalid_configuration",
           outcome.detail || headline,
+          %{data: serialize_test_outcome(outcome)}
+        )
+
+      {:error, %{error_class: error_class} = outcome}
+      when error_class in ["invalid_config", "invalid_configuration"] ->
+        NotificationsSupport.unprocessable(
+          conn,
+          "invalid_configuration",
+          outcome.detail || outcome.headline,
           %{data: serialize_test_outcome(outcome)}
         )
 
