@@ -33,31 +33,27 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointController do
   end
 
   def update(conn, %{"id" => id} = params) do
-    with {:ok, scope} <- scope(conn),
-         {:ok, endpoint} <- Webhooks.get_endpoint(scope, id) do
-      respond(conn, scope, Webhooks.update_endpoint(scope, endpoint, body(params)))
+    with {:ok, scope} <- scope(conn) do
+      respond(conn, scope, Webhooks.update_endpoint(scope, id, body(params)))
     end
   end
 
   def delete(conn, %{"id" => id}) do
     with {:ok, scope} <- scope(conn),
-         {:ok, endpoint} <- Webhooks.get_endpoint(scope, id),
-         {:ok, _} <- Webhooks.delete_endpoint(scope, endpoint) do
+         {:ok, _} <- Webhooks.delete_endpoint(scope, id) do
       send_resp(conn, :no_content, "")
     end
   end
 
   def rotate(conn, %{"id" => id} = params) do
-    with {:ok, scope} <- scope(conn),
-         {:ok, endpoint} <- Webhooks.get_endpoint(scope, id) do
-      respond(conn, scope, Webhooks.rotate(scope, endpoint, params["credential_id"]))
+    with {:ok, scope} <- scope(conn) do
+      respond(conn, scope, Webhooks.rotate(scope, id, params["credential_id"]))
     end
   end
 
   def finish_rotation(conn, %{"id" => id}) do
-    with {:ok, scope} <- scope(conn),
-         {:ok, endpoint} <- Webhooks.get_endpoint(scope, id) do
-      respond(conn, scope, Webhooks.finish_rotation(scope, endpoint))
+    with {:ok, scope} <- scope(conn) do
+      respond(conn, scope, Webhooks.finish_rotation(scope, id))
     end
   end
 
@@ -99,6 +95,7 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointController do
 
   defp to_json(endpoint, scope) do
     health = Webhooks.health(scope, endpoint)
+    receiver = health.receiver
 
     %{
       id: endpoint.id,
@@ -120,7 +117,11 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointController do
       pinged_at: health.pinged_at,
       applied_revision: endpoint.applied_revision,
       applied_at: endpoint.applied_at,
-      desired_revision: health.receiver && health.receiver.desired,
+      desired_revision: receiver && receiver.desired,
+      receiver_state: receiver && receiver.state,
+      receiver_health: receiver && receiver.status && receiver.status.state,
+      receiver_reported_at: receiver && receiver.status && receiver.status.reported_at,
+      backlog: receiver && receiver.backlog,
       inserted_at: endpoint.inserted_at,
       updated_at: endpoint.updated_at
     }

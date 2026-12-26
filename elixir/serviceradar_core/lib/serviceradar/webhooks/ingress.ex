@@ -56,8 +56,10 @@ defmodule ServiceRadar.Webhooks.Ingress do
     end
   end
 
-  # Serialize attempts by delivery, keeping the first timestamp for events
-  # like pushes with no provider timestamp. Only verified requests get rows.
+  # Serialize attempts by delivery. The first attempt's time is the event time
+  # for events like pushes with no provider timestamp, so every retry publishes
+  # the same event. Acceptance restarts the retention clock for the identity.
+  # Only verified requests get rows.
   def deliver(endpoint, delivery, kind, payload, source_time \\ nil) do
     ids = [Ecto.UUID.dump!(endpoint.id), Ecto.UUID.dump!(delivery)]
 
@@ -72,17 +74,17 @@ defmodule ServiceRadar.Webhooks.Ingress do
           Repo.query!(
             """
             INSERT INTO platform.webhook_receipts AS r (endpoint_id,delivery_id,event_type,result,received_at)
-            VALUES ($1,$2,$3,'pending',now())
+            VALUES ($1,$2,$3,'pending',COALESCE($4::timestamp, now()::timestamp))
             ON CONFLICT (endpoint_id,delivery_id) DO UPDATE SET result = r.result
             RETURNING r.result, r.received_at
             """,
-            ids ++ [kind]
+            ids ++ [kind, source_time && DateTime.to_naive(source_time)]
           )
 
         if state == "accepted" do
           :duplicate
         else
-          received = source_time || DateTime.from_naive!(time, "Etc/UTC")
+          received = DateTime.from_naive!(time, "Etc/UTC")
 
           result =
             endpoint
@@ -90,7 +92,11 @@ defmodule ServiceRadar.Webhooks.Ingress do
             |> publish()
 
           Repo.query!(
-            "UPDATE platform.webhook_receipts SET result=$3 WHERE endpoint_id=$1 AND delivery_id=$2",
+            """
+            UPDATE platform.webhook_receipts
+            SET result=$3::text, received_at = CASE WHEN $3::text = 'accepted' THEN now()::timestamp ELSE received_at END
+            WHERE endpoint_id=$1 AND delivery_id=$2
+            """,
             ids ++ [Atom.to_string(result)]
           )
 
@@ -149,8 +155,10 @@ defmodule ServiceRadar.Webhooks.Ingress do
   defp publish(other), do: other
 
   @doc """
-  Marks terminal GitHub rows older than their group's published watermark as
-  not current, so a redelivered batch cannot evaluate behind a newer outcome.
+  Advances each terminal GitHub row's group watermark from consumption and
+  marks rows older than it as not current. JetStream may store an event whose
+  PubAck timed out, so admission alone cannot be the watermark's only writer.
+  Rows must be passed in evaluation order.
   """
   def demote_superseded(rows) do
     Enum.map(rows, fn row ->
@@ -159,12 +167,19 @@ defmodule ServiceRadar.Webhooks.Ingress do
            true <- outcome in @terminal and Map.get(row, :log_provider) == "github",
            %DateTime{} = time <- Map.get(row, :time),
            {:ok, _} <- Ecto.UUID.cast(attrs["endpoint_id"]),
+           occurred = DateTime.to_naive(time),
            %{rows: [[%NaiveDateTime{} = latest]]} <-
              Repo.query!(
-               "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
-               group_key(attrs)
+               """
+               INSERT INTO platform.webhook_group_times AS g (endpoint_id,group_id,occurred_at)
+               SELECT $1,$2,$3 WHERE EXISTS (SELECT 1 FROM platform.webhook_endpoints WHERE id=$1)
+               ON CONFLICT (endpoint_id,group_id)
+               DO UPDATE SET occurred_at = GREATEST(g.occurred_at, EXCLUDED.occurred_at)
+               RETURNING g.occurred_at
+               """,
+               group_key(attrs) ++ [occurred]
              ),
-           true <- NaiveDateTime.after?(latest, DateTime.to_naive(time)) do
+           true <- NaiveDateTime.after?(latest, occurred) do
         put_in(row, [:unmapped, "log_attributes", "current"], "false")
       else
         _ -> row

@@ -61,18 +61,41 @@ reporting HTTPS. Restrict direct access to the backend.
 
 Install GitHub Alerts in the Solution Packs catalog with
 `catalog.packs.install`. Review the two paused rules in Rules. Enable desired
-rules with `observability.rules.update` and configure notification routing
-separately. They cover all GitHub receivers with distinct groups per endpoint.
+rules with `observability.rules.update`. They cover all GitHub receivers with
+distinct groups per endpoint. Repeated failures in one group keep the same
+incident open until a newer success; the 30 day cooldown is only the gap after
+which a new failure starts a new incident.
 An older terminal result stays visible in Events with current set to false.
 EventWriter re-checks that ordering when it evaluates a redelivered batch, so a
 late older result cannot open or resolve an incident. Each rule in Rules links
 to the webhook subscription it needs.
 The pack can be removed independently of webhook endpoints.
 
+## Notification setup
+
+Installing the pack or enabling its rules never sends notifications. Routing
+is configured separately in Settings > Notifications and needs its own
+permissions, independent of webhook and rule permissions:
+
+1. On Channels (`notifications.channels.manage`), select an existing channel or
+   create one, then use Send test (`notifications.test.send`) to confirm it
+   delivers.
+2. On Routes and Escalation (`notifications.routes.manage`), select or create
+   an escalation policy whose step notifies that channel.
+3. Add a route using that policy with the matcher `alert.title` matches
+   `^GitHub (deployment|workflow) failed$`. To route the two rules
+   differently, add one route per title with `equals` instead. Routes are
+   evaluated in priority order, so place it before broader routes.
+4. After the next failure, check the Delivery Log
+   (`notifications.deliveries.view`) for a delivery to the channel. A newer
+   success in the same group resolves the incident.
+
 ## Agent placement
 
-Install and approve the signed webhook native add-on and assign it to the
-intended Linux agent. Set the loopback port (default 9847). Select that
+Install the signed webhook native add-on, approve it with the record-relay:v1
+capability and assign it to the intended Linux agent. Only such assignments
+can be selected, and revoking the package or disabling the assignment stops
+route delivery and relayed records. Set the loopback port (default 9847). Select that
 assignment when creating the webhook and supply the external HTTPS origin.
 Only the local TLS proxy should reach the loopback listener. It must overwrite
 X-Forwarded-Proto with https and X-Real-IP with the originating address. Keep

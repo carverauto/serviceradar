@@ -1836,16 +1836,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
       event
     end
 
-    published = fn event ->
-      Repo.query!(
-        """
-        INSERT INTO platform.webhook_group_times VALUES ($1,$2,$3)
-        ON CONFLICT (endpoint_id, group_id) DO UPDATE SET occurred_at = EXCLUDED.occurred_at
-        """,
-        Ingress.group_key(event.unmapped["log_attributes"]) ++ [DateTime.to_naive(event.time)]
-      )
-    end
-
     evaluate = fn event ->
       message = %{
         data: Jason.encode!(event),
@@ -1863,14 +1853,25 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
       unmapped["log_attributes"]["current"]
     end
 
-    # A failure then a newer success were both published; the failure batch
-    # is redelivered after the success evaluated without an open incident.
+    group_time = fn event ->
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
+          Ingress.group_key(event.unmapped["log_attributes"])
+        )
+
+      List.flatten(rows)
+    end
+
+    # Ingress never recorded these as published, as when JetStream stores an
+    # event but its PubAck times out. Consumption alone must order them: the
+    # failure batch is redelivered after the newer success evaluated.
     ep = endpoint.()
     failure = delivery.(ep, "failure", 120)
     success = delivery.(ep, "success", 60)
-    published.(failure)
-    published.(success)
+    assert group_time.(success) == []
     assert evaluate.(success) == "true"
+    assert group_time.(success) == [DateTime.to_naive(success.time)]
     assert evaluate.(failure) == "false"
     assert active_alerts_by_title(actor, alert_title) == []
 
@@ -1878,8 +1879,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     ep = endpoint.()
     success = delivery.(ep, "success", 120)
     failure = delivery.(ep, "failure", 60)
-    published.(success)
-    published.(failure)
     assert evaluate.(failure) == "true"
     assert [open] = active_alerts_by_title(actor, alert_title)
     assert evaluate.(success) == "false"
@@ -1887,8 +1886,17 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
 
     # The ordinary newer success still resolves the incident.
     recovery = delivery.(ep, "success", 10)
-    published.(recovery)
     assert evaluate.(recovery) == "true"
+    assert active_alerts_by_title(actor, alert_title) == []
+
+    # Repeated failures further apart than the stock 300 second incident gap
+    # keep the one incident open until a newer success.
+    ep = endpoint.()
+    assert evaluate.(delivery.(ep, "failure", 900)) == "true"
+    assert [open] = active_alerts_by_title(actor, alert_title)
+    assert evaluate.(delivery.(ep, "failure", 30)) == "true"
+    assert [^open] = active_alerts_by_title(actor, alert_title)
+    assert evaluate.(delivery.(ep, "success", 5)) == "true"
     assert active_alerts_by_title(actor, alert_title) == []
   end
 

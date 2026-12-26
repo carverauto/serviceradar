@@ -66,7 +66,8 @@ defmodule ServiceRadar.Webhooks.GitHub do
          true <- Enum.all?(fields, fn {_, value} -> is_binary(value) and value != "" end) do
       repo = payload["repository"]
       occurred = timestamp(source_time)
-      ordered = occurred != nil or outcome(state) == "neutral"
+      outcome = outcome(kind, state)
+      ordered = occurred != nil or outcome == "neutral"
 
       attrs =
         Map.merge(fields, %{
@@ -76,7 +77,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
           "delivery_id" => delivery,
           "repository" => repo["full_name"],
           "repository_id" => to_string(repo["id"]),
-          "outcome" => outcome(state),
+          "outcome" => outcome,
           "current" => to_string(ordered),
           "source_time" => if(occurred, do: "provider", else: "received"),
           "action" => if(is_binary(payload["action"]), do: payload["action"], else: kind)
@@ -92,7 +93,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
          category_uid: 1,
          type_uid: 100_801,
          activity_id: 1,
-         severity_id: if(outcome(state) == "failure", do: 4, else: 1),
+         severity_id: if(outcome == "failure", do: 4, else: 1),
          metadata: %{"event_type" => kind},
          log_provider: "github",
          log_name: "github." <> kind,
@@ -139,9 +140,10 @@ defmodule ServiceRadar.Webhooks.GitHub do
 
   defp details(_, _), do: :invalid
 
-  defp outcome("success"), do: "success"
-  defp outcome(state) when state in ~w(error failure timed_out), do: "failure"
-  defp outcome(_), do: "neutral"
+  defp outcome(kind, "success") when kind in ~w(deployment_status workflow_run), do: "success"
+  defp outcome("deployment_status", state) when state in ~w(error failure), do: "failure"
+  defp outcome("workflow_run", state) when state in ~w(failure timed_out), do: "failure"
+  defp outcome(_, _), do: "neutral"
 
   defp timestamp(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do

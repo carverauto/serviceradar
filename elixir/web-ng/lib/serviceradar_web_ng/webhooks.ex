@@ -71,7 +71,9 @@ defmodule ServiceRadarWebNG.Webhooks do
     if can_assign_agents?(scope) do
       AddonAssignment
       |> Ash.Query.filter(enabled and addon_id == "webhook")
+      |> Ash.Query.load(:addon_package)
       |> Ash.read!(scope: scope)
+      |> Enum.filter(&Edge.relay_approved?(&1.addon_package))
       |> Enum.map(&{&1.agent_uid, &1.id})
     else
       []
@@ -88,82 +90,108 @@ defmodule ServiceRadarWebNG.Webhooks do
     end
   end
 
-  @doc "Redacted receiver health: the latest verified ping and agent relay status."
+  @doc """
+  Redacted receiver health: the latest verified ping and, for an agent
+  receiver, its effective assignment state. A disabled assignment or a package
+  without relay approval is `:revoked`: the agent stops receiving routes, and
+  any status row belongs to that agent rather than this assignment.
+  """
   def health(scope, %Endpoint{} = endpoint) do
     %{pinged_at: endpoint.pinged_at, receiver: receiver(scope, endpoint)}
   end
 
   defp receiver(scope, %{assignment_id: id}) when is_binary(id) do
+    case Ash.get(AddonAssignment, id, scope: scope, load: [:addon_package]) do
+      {:ok, %{enabled: true, agent_uid: uid, addon_package: package, params: params}} ->
+        if Edge.relay_approved?(package), do: assigned(scope, id, uid, params), else: revoked()
+
+      _ ->
+        revoked()
+    end
+  end
+
+  defp receiver(_, _), do: nil
+
+  defp assigned(scope, id, uid, params) do
     endpoints =
       Endpoint
       |> Ash.Query.filter(enabled and assignment_id == ^id)
       |> Ash.read!(scope: scope)
 
     status =
-      with {:ok, %{agent_uid: uid}} <- Ash.get(AddonAssignment, id, scope: scope),
-           {:ok, status} <-
-             AddonStatus |> Ash.Query.filter(agent_uid == ^uid and addon_id == "webhook") |> Ash.read_one(scope: scope) do
-        status
-      else
+      case AddonStatus |> Ash.Query.filter(agent_uid == ^uid and addon_id == "webhook") |> Ash.read_one(scope: scope) do
+        {:ok, status} -> status
         _ -> nil
       end
 
-    %{desired: Edge.revision(endpoints), status: status}
+    %{state: :assigned, desired: Edge.revision(endpoints, Edge.port(params)), status: status, backlog: backlog(status)}
   end
 
-  defp receiver(_, _), do: nil
+  defp revoked, do: %{state: :revoked, desired: nil, status: nil, backlog: nil}
+
+  defp backlog(%{degradation_reason: "queued records: " <> count}) do
+    case Integer.parse(count) do
+      {n, _} when n >= 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp backlog(%{state: "running"}), do: 0
+  defp backlog(_), do: nil
 
   def create_endpoint(scope, params) do
-    with :ok <- allow(can_manage_keys?(scope)),
-         {:ok, attrs} <- settings(params),
-         {:ok, credential} <- credential(scope, params["credential_id"]),
-         {:ok, action, attrs} <- placement(scope, params, Map.put(attrs, :credential_id, credential)) do
-      audit(scope, :create, Ash.create(Endpoint, attrs, action: action, scope: scope), "new")
-    end
+    audited(scope, :create, "new", fn ->
+      with :ok <- allow(can_manage_keys?(scope)),
+           {:ok, attrs} <- settings(params),
+           {:ok, credential} <- credential(scope, params["credential_id"]),
+           {:ok, action, attrs} <- placement(scope, params, Map.put(attrs, :credential_id, credential)) do
+        Ash.create(Endpoint, attrs, action: action, scope: scope)
+      end
+    end)
   end
 
-  def update_endpoint(scope, %Endpoint{} = endpoint, params) do
-    with :ok <- allow(can_manage?(scope)),
-         {:ok, attrs} <- settings(params) do
-      audit(scope, :update, Ash.update(endpoint, attrs, action: :update, scope: scope), endpoint.id)
-    end
+  def update_endpoint(scope, ref, params) do
+    audited(scope, :update, ref, fn ->
+      with :ok <- allow(can_manage?(scope)),
+           {:ok, endpoint} <- fetch(scope, ref),
+           {:ok, attrs} <- settings(params) do
+        Ash.update(endpoint, attrs, action: :update, scope: scope)
+      end
+    end)
   end
 
-  def delete_endpoint(scope, %Endpoint{} = endpoint) do
-    with :ok <- allow(can_manage?(scope)) do
-      result =
-        case Ash.destroy(endpoint, scope: scope) do
-          :ok -> {:ok, endpoint}
-          error -> error
-        end
-
-      audit(scope, :delete, result, endpoint.id)
-    end
+  def delete_endpoint(scope, ref) do
+    audited(scope, :delete, ref, fn ->
+      with :ok <- allow(can_manage?(scope)),
+           {:ok, endpoint} <- fetch(scope, ref),
+           :ok <- Ash.destroy(endpoint, scope: scope) do
+        {:ok, endpoint}
+      end
+    end)
   end
 
-  def rotate(scope, %Endpoint{} = endpoint, key) do
-    with :ok <- allow(can_manage_keys?(scope)),
-         {:ok, key} <- credential(scope, key),
-         true <- key != endpoint.credential_id || {:error, {:invalid, "Select a different signing credential."}} do
-      audit(
-        scope,
-        :rotate,
-        Ash.update(endpoint, %{credential_id: key}, action: :rotate, scope: scope),
-        endpoint.id
-      )
-    end
+  def rotate(scope, ref, key) do
+    audited(scope, :rotate, ref, fn ->
+      with :ok <- allow(can_manage_keys?(scope)),
+           {:ok, endpoint} <- fetch(scope, ref),
+           {:ok, key} <- credential(scope, key),
+           true <- key != endpoint.credential_id || {:error, {:invalid, "Select a different signing credential."}} do
+        Ash.update(endpoint, %{credential_id: key}, action: :rotate, scope: scope)
+      end
+    end)
   end
 
-  def finish_rotation(scope, %Endpoint{} = endpoint) do
-    with :ok <- allow(can_manage_keys?(scope)) do
-      audit(
-        scope,
-        :finish_rotation,
-        Ash.update(endpoint, %{}, action: :finish_rotation, scope: scope),
-        endpoint.id
-      )
-    end
+  def finish_rotation(scope, ref) do
+    audited(scope, :finish_rotation, ref, fn ->
+      with :ok <- allow(can_manage_keys?(scope)),
+           {:ok, endpoint} <- fetch(scope, ref) do
+        Ash.update(endpoint, %{}, action: :finish_rotation, scope: scope)
+      end
+    end)
   end
+
+  defp fetch(_scope, %Endpoint{} = endpoint), do: {:ok, endpoint}
+  defp fetch(scope, id), do: get_endpoint(scope, id)
 
   defp allow(true), do: :ok
   defp allow(_), do: {:error, :forbidden}
@@ -183,7 +211,7 @@ defmodule ServiceRadarWebNG.Webhooks do
 
   defp placement(scope, params, attrs) do
     assignment = params["assignment_id"]
-    base = String.trim_trailing(String.trim(to_string(params["external_base"] || "")), "/")
+    base = String.trim_trailing(String.trim(params["external_base"] || ""), "/")
     edge = assignment not in [nil, ""]
 
     cond do
@@ -207,7 +235,7 @@ defmodule ServiceRadarWebNG.Webhooks do
     attrs =
       [
         {"name", :name, &Function.identity/1},
-        {"enabled", :enabled, &(&1 in [true, "true"])},
+        {"enabled", :enabled, &boolean/1},
         {"organizations", :organizations, &split/1},
         {"repositories", :repositories, &split/1},
         {"subscriptions", :subscriptions, &List.wrap/1},
@@ -219,6 +247,12 @@ defmodule ServiceRadarWebNG.Webhooks do
       |> Map.new(fn {key, field, cast} -> {field, params |> Map.get(key) |> cast_value(key, cast)} end)
 
     cond do
+      Map.get(attrs, :enabled) == :invalid ->
+        {:error, {:invalid, "Enabled must be true or false."}}
+
+      not (is_nil(params["external_base"]) or is_binary(params["external_base"])) ->
+        {:error, {:invalid, "Enter the external HTTPS origin as text."}}
+
       Enum.any?(@lists, &(params |> Map.get(&1) |> invalid_list?())) ->
         {:error, {:invalid, "Organizations, repositories and source CIDRs must be text or lists of text."}}
 
@@ -231,6 +265,10 @@ defmodule ServiceRadarWebNG.Webhooks do
   end
 
   defp settings(_), do: {:error, {:invalid, "Expected an object."}}
+
+  defp boolean(value) when value in [true, "true"], do: true
+  defp boolean(value) when value in [false, "false"], do: false
+  defp boolean(_), do: :invalid
 
   defp cast_value(nil, "subscriptions", _), do: []
   defp cast_value(nil, key, _) when key in @lists, do: []
@@ -257,27 +295,39 @@ defmodule ServiceRadarWebNG.Webhooks do
     end
   end
 
-  defp audit(scope, action, {:ok, endpoint} = result, _id) do
+  # Every attempted mutation is recorded once, with only its outcome class:
+  # never submitted values, secrets or raw errors.
+  defp audited(scope, action, ref, fun) do
+    result = fun.()
+    {status, outcome, id} = outcome(result, ref)
+
     AuditWriter.write_async(
-      actor: scope.user,
+      actor: scope && scope.user,
       action: action,
       resource_type: "webhook_endpoint",
-      resource_id: endpoint.id,
-      details: %{enabled: endpoint.enabled, result: "success"}
+      resource_id: id,
+      status: status,
+      details: %{result: outcome}
     )
 
     result
   end
 
-  defp audit(scope, action, error, id) do
-    AuditWriter.write_async(
-      actor: scope.user,
-      action: action,
-      resource_type: "webhook_endpoint",
-      resource_id: id,
-      details: %{result: "failed"}
-    )
+  defp outcome({:ok, %Endpoint{id: id}}, _ref), do: {:success, "success", id}
+  defp outcome(error, ref), do: {:failure, failure(error), ref_id(ref)}
 
-    error
+  defp failure({:error, :forbidden}), do: "forbidden"
+  defp failure({:error, :not_found}), do: "not_found"
+  defp failure({:error, {:invalid, _}}), do: "invalid"
+  defp failure(_), do: "failed"
+
+  defp ref_id(%Endpoint{id: id}), do: id
+  defp ref_id("new"), do: "new"
+
+  defp ref_id(ref) do
+    case Ecto.UUID.cast(ref) do
+      {:ok, id} -> id
+      :error -> "unknown"
+    end
   end
 end

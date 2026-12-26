@@ -37,6 +37,19 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     end
   end
 
+  test "release config consumes agent-relayed webhook records without owning ADDON_RECORDS" do
+    entry =
+      event_writer_config()
+      |> provisioned_entries()
+      |> Enum.find(&(&1[:subject] == "addons.records.webhook.v1"))
+
+    assert entry, "release config must consume addons.records.webhook.v1"
+    assert entry[:stream_name] == "ADDON_RECORDS"
+    assert entry[:processor] == ServiceRadar.EventWriter.Processors.WebhookRecords
+    assert entry[:ensure_stream] == false
+    assert entry[:allow_stream_fallback] == false
+  end
+
   defp provisioned_entries(event_writer) do
     Enum.flat_map([:streams, :flow_streams], fn key ->
       entries = event_writer[key]

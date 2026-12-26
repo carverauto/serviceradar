@@ -70,24 +70,13 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
     )
   end
 
-  defp backlog(%{degradation_reason: "queued records: " <> count}) do
-    case Integer.parse(count) do
-      {n, _} when n >= 0 -> n
-      _ -> "unknown"
-    end
-  end
-
-  defp backlog(%{state: "running"}), do: 0
-  defp backlog(_), do: "unknown"
-
   @impl true
   def handle_event(event, params, socket) do
     scope = socket.assigns.current_scope
 
     cond do
-      not Webhooks.can_manage?(scope) -> denied(socket)
       event == "new" and not Webhooks.can_manage_keys?(scope) -> denied(socket)
-      event not in ["new", "save"] and is_nil(socket.assigns.selected) -> denied(socket)
+      event == "edit" and (not Webhooks.can_manage?(scope) or is_nil(socket.assigns.selected)) -> denied(socket)
       true -> manage(event, params, socket)
     end
   end
@@ -199,15 +188,23 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
             </p>
             <p :if={!@health.pinged_at}>Waiting for a signed GitHub ping.</p>
             <div :if={@health.receiver} class="space-y-1">
+              <p :if={@health.receiver.state == :revoked} class="text-warning">
+                Agent assignment disabled or not approved for record relay. The receiver is being removed from the agent.
+              </p>
               <p :if={@health.receiver.status}>
                 Agent {@health.receiver.status.state} at {@health.receiver.status.reported_at} UTC.
-                Queued records at last report: {backlog(@health.receiver.status)}
+                Queued records at last report: {@health.receiver.backlog || "unknown"}
               </p>
-              <p :if={!@health.receiver.status}>Awaiting agent health report.</p>
+              <p :if={@health.receiver.state == :assigned and !@health.receiver.status}>
+                Awaiting agent health report.
+              </p>
               <p :if={@selected.applied_revision}>
                 Applied revision {String.slice(@selected.applied_revision, 0, 12)} at {@selected.applied_at} UTC
               </p>
-              <p :if={@selected.applied_revision != @health.receiver.desired} class="text-warning">
+              <p
+                :if={@health.receiver.desired && @selected.applied_revision != @health.receiver.desired}
+                class="text-warning"
+              >
                 Pending revision {String.slice(@health.receiver.desired, 0, 12)}
               </p>
             </div>

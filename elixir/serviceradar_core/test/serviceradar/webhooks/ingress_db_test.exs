@@ -270,6 +270,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
             }
           },
           requires: %{"platforms" => ["linux"]},
+          capabilities: ["record-relay:v1"],
           config_schema: %{"type" => "object"}
         },
         actor: system
@@ -280,7 +281,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
       package
       |> Ash.Changeset.for_update(
         :approve,
-        %{approved_capabilities: [], approved_by: "system:webhook_test"},
+        %{approved_capabilities: ["record-relay:v1"], approved_by: "system:webhook_test"},
         actor: system
       )
       |> Ash.update(actor: system)
@@ -315,17 +316,34 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
         external_base: "https://hooks.example.com"
       })
 
-    config = Edge.configure(%{addon_id: "webhook", assignment_id: assignment.id}, agent_uid, %{})
+    assigned = %{
+      addon_id: "webhook",
+      assignment_id: assignment.id,
+      capabilities: ["record-relay:v1"]
+    }
+
+    assert Edge.relay_approved?(package)
+    config = Edge.configure(assigned, agent_uid, %{})
     assert [%{id: id, grant: grant}] = config["endpoints"]
     assert id == ep.id
     assert config["revision"] =~ ~r/\A[0-9a-f]{64}\z/
-    renewed = Edge.configure(%{addon_id: "webhook", assignment_id: assignment.id}, agent_uid, %{})
+    renewed = Edge.configure(assigned, agent_uid, %{})
     assert [%{grant: ^grant}] = renewed["endpoints"]
+    moved = Edge.configure(assigned, agent_uid, %{"port" => 9900})
+    assert moved["revision"] != config["revision"]
 
-    relay = fn agent, record ->
+    # Without effective record-relay approval the supervisor never starts the
+    # relay, so no routes or signing grants are issued.
+    unapproved = Edge.configure(%{assigned | capabilities: []}, agent_uid, %{"port" => 9847})
+    assert unapproved == %{"port" => 9847}
+
+    relay = fn agent, record, instance ->
       WebhookRecords.process_batch([
         %{
-          metadata: %{headers: %{"sr-agent-id" => agent}, subject: "addons.records.webhook.v1"},
+          metadata: %{
+            headers: %{"sr-agent-id" => agent, "sr-addon-instance" => instance},
+            subject: "addons.records.webhook.v1"
+          },
           data: Jason.encode!(record)
         }
       ])
@@ -353,23 +371,60 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
       "received_at" => DateTime.to_iso8601(DateTime.utc_now())
     }
 
-    assert {:ok, 1} = relay.(agent_uid, applied)
+    assert {:ok, 1} = relay.(agent_uid, applied, assignment.id)
     assert Ash.get!(Endpoint, ep.id, actor: system).applied_revision == config["revision"]
 
+    # A redelivery keeps the first attempt's time, whatever the relay stamps:
+    # the first verified ping for this endpoint reports that time.
+    retried = Ecto.UUID.generate()
+    put_receipt(ep, retried, "unavailable", 3)
+    assert {:ok, 1} = relay.(agent_uid, delivered.(retried), assignment.id)
+
+    assert %{rows: [[first_seen, pinged_at]]} =
+             Repo.query!(
+               """
+               SELECT r.received_at, e.pinged_at FROM platform.webhook_receipts r
+               JOIN platform.webhook_endpoints e ON e.id = r.endpoint_id
+               WHERE r.endpoint_id=$1 AND r.delivery_id=$2
+               """,
+               [Ecto.UUID.dump!(ep.id), Ecto.UUID.dump!(retried)]
+             )
+
+    assert NaiveDateTime.diff(NaiveDateTime.utc_now(), first_seen, :hour) >= 71
+    assert NaiveDateTime.compare(pinged_at, first_seen) == :eq
+
     first = Ecto.UUID.generate()
-    assert {:ok, 1} = relay.(agent_uid, delivered.(first))
+    assert {:ok, 1} = relay.(agent_uid, delivered.(first), assignment.id)
     assert results(ep, first) == ["ping"]
 
     spoofed = Ecto.UUID.generate()
-    assert {:ok, 0} = relay.("another-agent-#{unique}", delivered.(spoofed))
+    assert {:ok, 0} = relay.("another-agent-#{unique}", delivered.(spoofed), assignment.id)
+    assert {:ok, 0} = relay.(agent_uid, delivered.(spoofed), Ecto.UUID.generate())
     assert results(ep, spoofed) == []
+
+    disabled = Ecto.UUID.generate()
 
     assignment
     |> Ash.Changeset.for_update(:update, %{enabled: false}, actor: system)
     |> Ash.update!(actor: system)
 
+    assert {:ok, 0} = relay.(agent_uid, delivered.(disabled), assignment.id)
+    assert results(ep, disabled) == []
+
+    assignment
+    |> Ash.Changeset.for_update(:update, %{enabled: true}, actor: system)
+    |> Ash.update!(actor: system)
+
+    # Revoking the package stops queued records even while the assignment stays enabled.
+    package
+    |> Ash.Changeset.for_update(:revoke, %{denied_reason: "synthetic revocation"}, actor: system)
+    |> Ash.update!(actor: system)
+
     revoked = Ecto.UUID.generate()
-    assert {:ok, 0} = relay.(agent_uid, delivered.(revoked))
+    assert {:ok, 0} = relay.(agent_uid, delivered.(revoked), assignment.id)
+    stale = %{applied | "revision" => String.duplicate("a", 64)}
+    assert {:ok, 0} = relay.(agent_uid, stale, assignment.id)
     assert results(ep, revoked) == []
+    assert Ash.get!(Endpoint, ep.id, actor: system).applied_revision == config["revision"]
   end
 end

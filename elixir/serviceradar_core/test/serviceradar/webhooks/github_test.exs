@@ -122,6 +122,60 @@ defmodule ServiceRadar.Webhooks.GitHubTest do
     assert %{"current" => "true", "source_time" => "provider"} = event.unmapped["log_attributes"]
   end
 
+  # The approved design maps deployment failure/error and completed workflow
+  # failure/timed_out to failure; GitHub states outside each set stay neutral.
+  test "terminal outcomes follow each event's approved state set" do
+    deployment = fn state ->
+      {:ok, event} =
+        normalize("deployment_status", %{
+          "repository" => @repo,
+          "deployment" => %{"environment" => "blue", "sha" => "def456"},
+          "deployment_status" => %{"state" => state, "created_at" => "2026-01-02T03:04:05Z"}
+        })
+
+      event.unmapped["log_attributes"]["outcome"]
+    end
+
+    workflow = fn conclusion ->
+      {:ok, event} =
+        normalize("workflow_run", %{
+          "repository" => @repo,
+          "action" => "completed",
+          "workflow_run" => %{
+            "workflow_id" => 5,
+            "head_branch" => "main",
+            "head_sha" => "abc123",
+            "conclusion" => conclusion,
+            "updated_at" => "2026-01-02T03:04:05Z"
+          }
+        })
+
+      event.unmapped["log_attributes"]["outcome"]
+    end
+
+    deployments = ~w(success failure error timed_out inactive pending)
+
+    assert Map.new(deployments, &{&1, deployment.(&1)}) == %{
+             "success" => "success",
+             "failure" => "failure",
+             "error" => "failure",
+             "timed_out" => "neutral",
+             "inactive" => "neutral",
+             "pending" => "neutral"
+           }
+
+    workflows = ~w(success failure timed_out error cancelled skipped)
+
+    assert Map.new(workflows, &{&1, workflow.(&1)}) == %{
+             "success" => "success",
+             "failure" => "failure",
+             "timed_out" => "failure",
+             "error" => "neutral",
+             "cancelled" => "neutral",
+             "skipped" => "neutral"
+           }
+  end
+
   test "a pull request event takes the provider time the agent relay preserves" do
     payload = %{
       "repository" => @repo,

@@ -61,4 +61,28 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointControllerTest do
     assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{"cidrs" => [42]})
     assert {:error, {:invalid, _}} = Webhooks.create_endpoint(manager, %{"name" => "x", "cidrs" => "not-a-cidr"})
   end
+
+  test "enabled and external origin are validated before conversion instead of coerced" do
+    endpoint = %Endpoint{id: "00000000-0000-4000-8000-000000000031", enabled: true}
+    manager = scope([@manage, @keys])
+
+    for value <- [1, 0, "yes", "TRUE", nil, %{}] do
+      assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{"enabled" => value})
+    end
+
+    for value <- [%{"host" => "hooks.example.com"}, ["https://hooks.example.com"], 443] do
+      assert {:error, {:invalid, _}} =
+               Webhooks.create_endpoint(manager, %{"name" => "synthetic", "external_base" => value})
+    end
+  end
+
+  test "rejected mutations by id stop at the shared permission check" do
+    viewer = scope(["settings.webhooks.view"])
+    id = "00000000-0000-4000-8000-000000000031"
+
+    assert {:error, :forbidden} = Webhooks.update_endpoint(viewer, id, %{"enabled" => false})
+    assert {:error, :forbidden} = Webhooks.delete_endpoint(viewer, id)
+    assert {:error, :forbidden} = Webhooks.rotate(viewer, id, "00000000-0000-4000-8000-000000000033")
+    assert {:error, :forbidden} = Webhooks.finish_rotation(viewer, id)
+  end
 end

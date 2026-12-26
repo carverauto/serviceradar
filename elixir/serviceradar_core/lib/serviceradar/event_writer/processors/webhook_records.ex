@@ -5,6 +5,7 @@ defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
   alias Ash.Error.Unknown
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.AddonAssignment
+  alias ServiceRadar.Webhooks.Edge
   alias ServiceRadar.Webhooks.Endpoint
   alias ServiceRadar.Webhooks.GitHub
   alias ServiceRadar.Webhooks.Ingress
@@ -37,11 +38,14 @@ defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
          metadata: %{headers: headers, subject: "addons.records.webhook.v1"},
          data: bytes
        }) do
-    with agent when is_binary(agent) <- agent_header(headers),
-         {:ok, %{"assignment" => assignment} = record} <- Jason.decode(bytes),
-         {:ok, assignment} <- Ecto.UUID.cast(assignment),
-         {:ok, %{enabled: true, agent_uid: ^agent, addon_id: "webhook"}} <-
-           Ash.get(AddonAssignment, assignment, actor: @actor) do
+    with agent when is_binary(agent) <- header(headers, "sr-agent-id"),
+         instance when is_binary(instance) <- header(headers, "sr-addon-instance"),
+         {:ok, %{"assignment" => ^instance} = record} <- Jason.decode(bytes),
+         {:ok, assignment} <- Ecto.UUID.cast(instance),
+         {:ok,
+          %{enabled: true, agent_uid: ^agent, addon_id: "webhook", addon_package: package}} <-
+           Ash.get(AddonAssignment, assignment, actor: @actor, load: [:addon_package]),
+         true <- Edge.relay_approved?(package) do
       apply_record(record, assignment)
     else
       {:error, %Unknown{}} -> :unavailable
@@ -99,11 +103,11 @@ defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
 
   defp apply_record(_, _), do: :rejected
 
-  defp agent_header(headers) when is_map(headers) or is_list(headers) do
+  defp header(headers, name) when is_map(headers) or is_list(headers) do
     Enum.find_value(headers, fn {k, v} ->
-      if String.downcase(k) == "sr-agent-id", do: List.first(List.wrap(v))
+      if String.downcase(k) == name, do: List.first(List.wrap(v))
     end)
   end
 
-  defp agent_header(_), do: nil
+  defp header(_, _), do: nil
 end

@@ -215,8 +215,8 @@ func (a *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	delivery, err := uuid.Parse(req.Header.Get("X-GitHub-Delivery"))
-	media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" {
+	media, _, mediaErr := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if err != nil || mediaErr != nil || media != "application/json" {
 		w.WriteHeader(400)
 		return
 	}

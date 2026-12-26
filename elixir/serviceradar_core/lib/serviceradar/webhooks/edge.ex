@@ -10,10 +10,32 @@ defmodule ServiceRadar.Webhooks.Edge do
   require Logger
 
   @actor SystemActor.system(:webhook_edge)
+  @relay "record-relay:v1"
+  @port 9847
 
-  # Only enrich the approved winner, after validation of operator params.
-  def configure(%{addon_id: "webhook", assignment_id: assignment}, agent, params)
+  @doc "Whether an add-on package may relay webhook records: approved with record-relay:v1."
+  def relay_approved?(%{addon_id: "webhook", status: :approved, approved_capabilities: caps})
+      when is_list(caps),
+      do: @relay in caps
+
+  def relay_approved?(_), do: false
+
+  @doc "The receiver port an assignment's params select."
+  def port(params) when is_map(params), do: Map.get(params, "port", @port)
+  def port(_), do: @port
+
+  # Only enrich the approved winner, after validation of operator params, and
+  # only when its effective capabilities let the supervisor start the relay.
+  def configure(%{addon_id: "webhook", assignment_id: assignment} = addon, agent, params)
       when is_binary(assignment) do
+    if @relay in List.wrap(addon[:capabilities]),
+      do: routes(assignment, agent, params),
+      else: params
+  end
+
+  def configure(_, _, params), do: params
+
+  defp routes(assignment, agent, params) do
     endpoints =
       Endpoint
       |> Ash.Query.filter(enabled and assignment_id == ^assignment)
@@ -33,25 +55,26 @@ defmodule ServiceRadar.Webhooks.Edge do
       end)
 
     applied = MapSet.new(routes, & &1.id)
+    port = port(params)
 
     %{
       "assignment" => assignment,
-      "revision" => revision(Enum.filter(endpoints, &MapSet.member?(applied, &1.id))),
-      "port" => Map.get(params, "port", 9847),
+      "revision" => revision(Enum.filter(endpoints, &MapSet.member?(applied, &1.id)), port),
+      "port" => port,
       "endpoints" => routes,
       "credential_brokers" => grants
     }
   end
 
-  def configure(_, _, params), do: params
-
-  def revision(endpoints) do
+  def revision(endpoints, port) do
     changes =
       endpoints
       |> Enum.map(&{&1.id, DateTime.to_unix(&1.updated_at, :microsecond)})
       |> Enum.sort()
 
-    :sha256 |> :crypto.hash(:erlang.term_to_binary(changes)) |> Base.encode16(case: :lower)
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary({to_string(port), changes}))
+    |> Base.encode16(case: :lower)
   end
 
   defp route(ep, agent) do

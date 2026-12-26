@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +218,160 @@ func TestMalformedEventHeaderRejected(t *testing.T) {
 	a.ServeHTTP(w, req)
 	if w.Code != 400 || q.front() != nil {
 		t.Fatalf("got %d", w.Code)
+	}
+}
+
+// An assigned receiver keeps its backlog through grant replacement, revocation
+// and restart: a replaced key stops verifying, a revoked route stops accepting
+// while queued deliveries survive, and a restarted receiver drains them in order.
+func TestAssignedReceiverRenewalRevocationRestartAndDrain(t *testing.T) {
+	const assignment = "00000000-0000-4000-8000-000000000041"
+	const id = "00000000-0000-4000-8000-000000000042"
+	const body = `{"repository":{"id":3,"full_name":"example/widget"},"ref":"refs/heads/main","after":"abcd"}`
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	lease := time.Now().Add(time.Hour).Unix()
+	configure := func(a *receiver, revision string, grants map[string]string) {
+		t.Helper()
+		endpoints := []map[string]any{}
+		credentials := []addon.CredentialMaterial{}
+		for grant, key := range grants {
+			endpoints = append(endpoints, map[string]any{"id": id, "assignment": assignment, "grant": grant, "limit": 30, "maxBytes": 1024, "subscriptions": []string{"push"}})
+			credentials = append(credentials, addon.CredentialMaterial{GrantID: grant, Value: key, LeaseExpiresAtUnix: lease})
+		}
+		cfg, err := json.Marshal(map[string]any{"assignment": assignment, "revision": strings.Repeat(revision, 64), "port": port, "endpoints": endpoints, addon.CredentialConfigKey: map[string]any{"credentials": credentials}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result, err := a.Configure(t.Context(), cfg); err != nil || !result.Accepted {
+			t.Fatal("configuration rejected", result.Error, err)
+		}
+	}
+	send := func(a *receiver, key, delivery string, want int) {
+		t.Helper()
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write([]byte(body))
+		req := httptest.NewRequest("POST", "/api/webhooks/v1/"+id, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("delivery %s: got %d want %d", delivery, w.Code, want)
+		}
+	}
+
+	dir := t.TempDir()
+	q, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &receiver{queue: q}
+	configure(a, "a", map[string]string{"grant-1": "synthetic-key-1"})
+	send(a, "synthetic-key-1", "00000000-0000-4000-8000-000000000051", 202)
+
+	configure(a, "b", map[string]string{"grant-2": "synthetic-key-2"})
+	send(a, "synthetic-key-1", "00000000-0000-4000-8000-000000000052", 401)
+	send(a, "synthetic-key-2", "00000000-0000-4000-8000-000000000053", 202)
+
+	configure(a, "c", nil)
+	send(a, "synthetic-key-2", "00000000-0000-4000-8000-000000000054", 404)
+	a.mu.Lock()
+	listening := a.server != nil
+	a.mu.Unlock()
+	if listening {
+		t.Fatal("revoked receiver still listening")
+	}
+
+	restarted, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &receiver{queue: restarted}
+	configure(b, "d", map[string]string{"grant-2": "synthetic-key-2"})
+	defer func() {
+		b.mu.Lock()
+		if b.server != nil {
+			_ = b.server.Close()
+		}
+		b.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	acks := make(chan uint64, 1)
+	stream, err := b.RelayRecords(ctx, acks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for len(order) < 6 {
+		frame := <-stream
+		if frame == nil {
+			t.Fatalf("relay stopped after %v", order)
+		}
+		var record struct {
+			Schema   string `json:"schema"`
+			Revision string `json:"revision"`
+			Delivery string `json:"delivery"`
+		}
+		if err = json.Unmarshal(frame.Payload, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Schema == "applied.v1" {
+			order = append(order, record.Revision[:1])
+		} else {
+			order = append(order, record.Delivery[len(record.Delivery)-2:])
+		}
+		acks <- frame.Seq
+	}
+	cancel()
+	for range stream {
+	}
+	if want := []string{"a", "51", "b", "53", "c", "d"}; !slices.Equal(order, want) {
+		t.Fatalf("drained %v want %v", order, want)
+	}
+}
+
+// GitHub sends application/json, optionally with parameters. Prefixes such as
+// application/jsonp and unparsable parameters are not JSON deliveries.
+func TestContentTypeMustBeExactJSONMediaType(t *testing.T) {
+	q, err := openSpool(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := addon.CredentialMaterial{Value: "synthetic-signing-key", LeaseExpiresAtUnix: time.Now().Add(time.Hour).Unix()}
+	a := &receiver{queue: q, routes: map[string]*route{"/hook": {endpoint: endpoint{Limit: 30, MaxBytes: 1024, Subscriptions: []string{"push"}}, key: key}}}
+	const body = `{"repository":{"id":3,"full_name":"example/widget"},"ref":"refs/heads/main","after":"abcd"}`
+	mac := hmac.New(sha256.New, []byte(key.Value))
+	mac.Write([]byte(body))
+	for i, tc := range []struct {
+		contentType string
+		want        int
+	}{
+		{"application/jsonp", 400},
+		{"application/json-seq", 400},
+		{"application/json; charset", 400},
+		{"text/plain", 400},
+		{"Application/JSON; charset=utf-8", 202},
+	} {
+		req := httptest.NewRequest("POST", "/hook", strings.NewReader(body))
+		req.Header.Set("Content-Type", tc.contentType)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-GitHub-Delivery", "00000000-0000-4000-8000-00000000002"+string(rune('0'+i)))
+		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("%q: got %d want %d", tc.contentType, w.Code, tc.want)
+		}
 	}
 }
 

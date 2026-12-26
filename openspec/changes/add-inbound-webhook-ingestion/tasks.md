@@ -51,10 +51,17 @@ delivery without a provider timestamp is stored but never current. The relay
 keeps the pull request provider time. A receiver restarted with a full spool
 at the record or byte limit accepts configuration, drains, then queues its
 revision report.
-EventWriter now re-checks each terminal GitHub row against the published
-group watermark before storage and evaluation. A serial integration test drives
-reordered batches through the Events processor and the real engine. It has not
-yet run in this round because it needs the shared fixture database.
+EventWriter now advances each terminal GitHub group's watermark from consumed
+rows with a monotonic upsert before storage and evaluation, and marks older rows
+not current. Ingress still checks the watermark at admission, but a success
+whose PubAck timed out after JetStream stored it is now ordered by consumption.
+The serial engine test drives both orderings through the Events processor and
+the real engine with no seeded watermark, and checks that repeated failures
+beyond the former 300 second incident gap keep one incident open until a newer
+success. Both rules now use a 30 day cooldown, since the engine treats the
+cooldown as the incident rollover gap and the Rules editor requires it to be
+positive. Deployment outcomes map only failure and error to failure, and
+workflow outcomes only failure and timed_out.
 
 A database-backed async integration test,
 `test/serviceradar/webhooks/ingress_db_test.exs`, covers several cases with
@@ -62,14 +69,29 @@ synthetic credentials. Signed central ingress checks exact bytes, wrong keys,
 scope, filtering, accepted duplicates and expired-receipt redelivery. It also
 covers rotation overlap and release, disablement, and independent endpoint and
 receipt read policies. Through `WebhookRecords` it checks agent lease renewal
-reuse, applied revisions, wrong-agent rejection and revocation. Like the
-ordering test it has not yet run in this round, because it needs the shared
-fixture database lifecycle that CI runs.
+reuse, a port change altering the desired revision, no routes or grants
+without effective record-relay approval, applied revisions, wrong-agent and
+wrong-instance rejection, first-attempt time on a relayed retry, assignment
+disablement and package revocation while the assignment stays enabled.
+Receipts keep the first attempt's time as the event time and restart their
+retention clock on acceptance; no committed test reaches acceptance, because
+ingress publication needs a JetStream stream.
+
+Go receiver tests drive `Configure`, the HTTP handler and `RelayRecords` for an
+assigned route through grant replacement, revocation with a retained backlog,
+restart on the same spool and ordered drain, and reject non-JSON media types.
+`go/pkg/agent/addon/manager_test.go` covers supervised drain after paused
+acknowledgements with injected credential material; it does not cover
+credential replacement, restart or revocation under the supervisor.
+
+The new Elixir and Go tests in this round have not yet run, because they need
+the shared fixture database lifecycle and remote Bazel execution that CI runs.
 
 Unchecked items still need integrated verification. No committed automated test
-yet publishes a terminal event through a real JetStream stream, or drives the
-supervised add-on process through disconnection and drain. The full Settings
-LiveView permission matrix is also unexercised. Exercise the Settings
-permission matrix, guided install and full incident lifecycle on each storage
-backend. Use the release signing process for the add-on and verify an assigned
-agent through credential renewal, disconnection, revocation and drain.
+yet publishes a signed terminal event through a real JetStream stream into an
+incident, or drives the supervised add-on process and agent through credential
+renewal, disconnection, revocation and drain. The full Settings LiveView
+permission matrix is also unexercised. Exercise the Settings permission
+matrix, guided install and full incident lifecycle on each storage backend.
+Use the release signing process for the add-on and verify an assigned agent
+end to end.
