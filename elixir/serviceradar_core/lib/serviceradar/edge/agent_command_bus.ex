@@ -465,7 +465,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         pid,
         {:send_command, request, context},
         metadata,
-        min(@send_timeout, ttl * 1000)
+        min(@send_timeout, ttl * 1000),
+        :session_missing
       )
     end)
   end
@@ -1509,12 +1510,19 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     list_online_sessions()
   end
 
-  defp call_control_session(agent_id, pid, request, metadata, timeout \\ @send_timeout) do
+  defp call_control_session(
+         agent_id,
+         pid,
+         request,
+         metadata,
+         timeout \\ @send_timeout,
+         missing \\ {:error, :control_session_unavailable}
+       ) do
     GenServer.call(pid, request, timeout)
   catch
     :exit, {:noproc, _} ->
       maybe_unregister_control_session(agent_id, pid, metadata)
-      {:error, :control_session_unavailable}
+      missing
 
     :exit, {:normal, _} ->
       maybe_unregister_control_session(agent_id, pid, metadata)

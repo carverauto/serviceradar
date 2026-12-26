@@ -446,10 +446,21 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
           deadline = DateTime.from_naive!(expiry, "Etc/UTC")
 
           with {:ok, limit} <- WeeklyDelegation.dispatch_deadline(operation, deadline),
+               true <- DateTime.before?(DateTime.utc_now(), limit),
+               :ok <- reauthorize_weekly(operation, command_id),
                now = DateTime.utc_now(),
                seconds when seconds > 0 <- min(ttl, DateTime.diff(limit, now, :second)) do
-            handoff.(DateTime.truncate(now, :second), seconds)
+            case handoff.(DateTime.truncate(now, :second), seconds) do
+              :session_missing when phase == :send ->
+                deny_unsent(phase, command_id, token, :control_session_unavailable)
+
+              result ->
+                result
+            end
           else
+            {:error, {:secure_execution_current_authority_denied, reason}} ->
+              deny_unsent(phase, command_id, token, reason)
+
             {:error, :delegation_changed} ->
               deny_unsent(phase, command_id, token, :delegation_changed)
 
@@ -469,6 +480,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     end)
     |> handoff_result()
   end
+
+  defp reauthorize_weekly(%{request_source: "weekly:" <> _}, command_id) do
+    with {:ok, attempt} <- required(Attempt.get_by_command_id(command_id, actor: @actor)),
+         {:ok, resources} <- load_persisted_resources(attempt),
+         :ok <- authorize_current_attempt(attempt, resources, DateTime.utc_now(), []) do
+      verify_controller_boundary(attempt, resources, DateTime.utc_now(), [])
+    end
+  end
+
+  defp reauthorize_weekly(_operation, _command_id), do: :ok
 
   def reject_before_send(command_id, token, reason) do
     Repo.transact(fn -> deny_unsent(:send, command_id, token, reason) end)
