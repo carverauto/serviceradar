@@ -238,6 +238,12 @@ Each flow appears once even if several indicators cover an endpoint. Omitting
 in:flows threat_indicator:"198.51.100.0/24" time:last_24h sort:time:desc limit:100
 ```
 
+`threat_indicator:` and `threat_source:` require StarRocks 4.2 or newer (they
+run through `cnpg_platform.native_query(...)` so PostgreSQL evaluates its own
+`cidr` and `text[]` semantics). `threat_matched:`, `threat_observed_ip:`, and
+`threat_severity:` read the scalar cache columns directly through the plain
+`cnpg_platform` catalog.
+
 ### Attributed threat-matched flows
 
 ```srql
@@ -372,12 +378,9 @@ in:flows dst_near:37.7749,-122.4194,25mi time:last_1h
 
 `near:` matches if **either** endpoint's IP is within the radius of the coordinate
 according to `platform.ip_geo_enrichment_cache`. `src_near:` / `dst_near:` are
-directional. Distances are great-circle distances on a sphere (StarRocks
-`st_distance_sphere`, mean Earth radius 6371.01 km), computed from the cache's
-`latitude`/`longitude`. The radius is not measured on the WGS84 spheroid, so an
-IP within a fraction of a percent of the radius edge can land on the other side
-of it compared with PostGIS `ST_DWithin`. GeoIP positions are far coarser than
-that difference.
+directional. Distances use exact PostGIS `ST_DWithin` spheroid semantics on
+the cache's generated `location` geography via `cnpg_platform.native_query(...)`,
+which requires StarRocks 4.2 or newer.
 Radius units: `km` (default if omitted), `m`, `mi`. IPs missing from the geo
 cache are excluded from proximity matches without error.
 

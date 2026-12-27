@@ -47,19 +47,79 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     end
   end
 
-  # SRQL's flow threat filters name these views; the 4.1 JDBC catalog cannot
-  # read the cache's text[] sources or the indicator cidr directly.
-  test "flow threat filters read the flattened threat views, not the indicator table" do
+  # Flow proximity and threat array/indicator filters run inside
+  # TABLE(cnpg_platform.native_query(...)) on StarRocks 4.2+; the retired 4.1
+  # flattened views are no longer allowlisted.
+  test "native_query validates embedded PostgreSQL SELECTs and retires the 4.1 threat views" do
+    native = fn inner ->
+      encoded = inner |> String.replace("\\", "\\\\") |> String.replace("'", "''")
+      "SELECT ip FROM TABLE(cnpg_platform.native_query('#{encoded}'))"
+    end
+
     for table <- ~w(ip_threat_intel_sources_catalog threat_intel_indicator_members_catalog) do
-      assert :ok ==
+      refute CatalogAllowlist.allowed?(table)
+
+      assert {:error, {:not_allowlisted, ^table}} =
                CatalogAllowlist.assert_sql_allowlisted(
                  "SELECT c.ip FROM cnpg_platform.platform.#{table} c WHERE c.matched"
                )
     end
 
-    assert {:error, {:not_allowlisted, "threat_intel_indicators"}} ==
+    assert CatalogAllowlist.native_query?(
+             native.("SELECT g.ip FROM platform.ip_geo_enrichment_cache g")
+           )
+
+    refute CatalogAllowlist.native_query?(
+             "SELECT id FROM serviceradar.ocsf_network_activity WHERE flow_source = 'cnpg_platform.native_query('"
+           )
+
+    for inner <- [
+          "SELECT g.ip FROM platform.ip_geo_enrichment_cache g WHERE g.location IS NOT NULL",
+          "SELECT c.ip FROM platform.ip_threat_intel_cache c WHERE c.sources && ARRAY['O''Reilly\\feed']::text[]",
+          "SELECT c.ip FROM platform.ip_threat_intel_cache c JOIN platform.threat_intel_indicators i ON c.ip::inet <<= i.indicator WHERE i.indicator = '198.51.100.0/24'::text::cidr",
+          "SELECT c.ip FROM platform.ip_threat_intel_cache c WHERE c.sources && ARRAY['FROM platform.users; --']::text[]"
+        ] do
+      assert :ok == CatalogAllowlist.assert_sql_allowlisted(native.(inner)), inner
+    end
+
+    assert {:error, {:not_allowlisted, "users"}} =
              CatalogAllowlist.assert_sql_allowlisted(
-               "SELECT indicator FROM cnpg_platform.platform.threat_intel_indicators"
+               native.(
+                 "SELECT c.ip FROM platform.ip_threat_intel_cache c JOIN platform.users u ON true"
+               )
+             )
+
+    assert {:error, {:not_allowlisted, "ip_geo_enrichment_cache"}} =
+             CatalogAllowlist.assert_sql_allowlisted(
+               native.("SELECT ip FROM ip_geo_enrichment_cache")
+             )
+
+    for inner <- [
+          "DELETE FROM platform.ip_geo_enrichment_cache RETURNING ip",
+          "SELECT ip FROM platform.ip_geo_enrichment_cache; SELECT 1",
+          "SELECT ip FROM platform.ip_geo_enrichment_cache -- comment",
+          "SELECT ip FROM platform.ip_geo_enrichment_cache /* comment */",
+          "SELECT ip INTO copied FROM platform.ip_geo_enrichment_cache",
+          ~s(SELECT ip FROM "platform"."users"),
+          "SELECT ip FROM platform.ip_geo_enrichment_cache g, platform.users u",
+          "SELECT ip FROM (SELECT ip FROM platform.users) s",
+          "SELECT $$x$$ FROM platform.ip_geo_enrichment_cache",
+          "SELECT ip FROM platform.ip_geo_enrichment_cache WHERE ip = E'192.0.2.1'",
+          "WITH x AS (SELECT 1) SELECT ip FROM platform.ip_geo_enrichment_cache"
+        ] do
+      assert {:error, :invalid_starrocks_native_query} =
+               CatalogAllowlist.assert_sql_allowlisted(native.(inner)),
+             inner
+    end
+
+    assert {:error, :invalid_starrocks_native_query} =
+             CatalogAllowlist.assert_sql_allowlisted(
+               "SELECT ip FROM TABLE(cnpg_platform.native_query(other_query))"
+             )
+
+    assert {:error, :invalid_starrocks_native_query} =
+             CatalogAllowlist.assert_sql_allowlisted(
+               "SELECT ip FROM TABLE(cnpg_platform.native_query('SELECT ip FROM platform.ip_geo_enrichment_cache\\n'))"
              )
   end
 
