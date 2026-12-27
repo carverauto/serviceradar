@@ -130,10 +130,10 @@ fn match_metric_impl(index: &CompiledRuleIndex, record_json: &str) -> Result<Str
 fn match_log_impl(index: &CompiledRuleIndex, record_json: &str) -> Result<String, String> {
     let mut raw = parse_record_json(record_json)?;
     for key in ["attributes", "resource_attributes"] {
-        if let Some(value) = raw.get_mut(key) {
-            if let Some(Ok(Value::Object(fields))) = value.as_str().map(serde_json::from_str) {
-                *value = Value::Object(fields);
-            }
+        if let Some(value) = raw.get_mut(key)
+            && let Some(Ok(Value::Object(fields))) = value.as_str().map(serde_json::from_str)
+        {
+            *value = Value::Object(fields);
         }
     }
     let view = RecordView::from_log(&raw);
