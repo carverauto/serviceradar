@@ -71,6 +71,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.DeliveryFilters
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.LadderLock
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Predicate
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
@@ -1634,17 +1635,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
     case recent_alerts(scope, 1) do
       [alert | _rest] ->
-        decision =
-          NotificationRouter.match(
-            alert_subject(alert),
-            Enum.map(routes, &route_map/1),
-            DateTime.utc_now()
-          )
+        {_decision, classified} = RoutePreview.evaluate(RoutePreview.alert_subject(alert), routes)
 
         %{
           description:
             "Evaluated against the most recent active alert (#{Presentation.truncate(alert_title(alert), 60)}), in the order the routing engine uses.",
-          rows: preview_rows(routes, decision)
+          rows: Enum.map(classified, &preview_row/1)
         }
 
       [] ->
@@ -1652,60 +1648,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end
   end
 
-  defp preview_rows(routes, decision) do
-    matched_ids = MapSet.new(decision.matched, &to_string(&1.route_id))
-    halted = decision.halted_by && to_string(decision.halted_by)
-    considered = decision.considered
+  defp preview_row({route, status}) do
+    {label, variant} = preview_status_display(status)
 
-    routes
-    |> Enum.filter(& &1.enabled)
-    |> Enum.with_index()
-    |> Enum.map(fn {route, index} ->
-      id = to_string(route.id)
-
-      cond do
-        id == halted ->
-          row(
-            route,
-            "Matched - evaluation stops here",
-            "warning",
-            "continue is off on this route"
-          )
-
-        MapSet.member?(matched_ids, id) ->
-          row(route, "Matched", "success", "continue is on, evaluation falls through")
-
-        index < considered ->
-          row(route, "Did not match", "ghost", "")
-
-        true ->
-          row(route, "Not evaluated", "ghost", "an earlier terminal route stopped evaluation")
-      end
-    end)
-  end
-
-  defp row(route, label, variant, note) do
     %{
       name: route.name,
       priority: route.priority,
       status_label: label,
       status_variant: variant,
-      note: note
+      note: RoutePreview.note(status) || ""
     }
   end
 
-  defp route_map(route) do
-    %{
-      id: route.id,
-      enabled: route.enabled,
-      priority: route.priority,
-      continue: route.continue,
-      match_expression: route.match_expression,
-      escalation_policy_id: route.escalation_policy_id,
-      schedule_id: route.schedule_id,
-      dedupe_key_template: route.dedupe_key_template
-    }
-  end
+  defp preview_status_display(:matched_terminal), do: {"Matched - evaluation stops here", "warning"}
+  defp preview_status_display(:matched_continue), do: {"Matched", "success"}
+  defp preview_status_display(:not_matched), do: {"Did not match", "ghost"}
+  defp preview_status_display(:not_evaluated), do: {"Not evaluated", "ghost"}
 
   # --- policy form helpers ---------------------------------------------------
 
@@ -1890,13 +1848,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp replace_steps(scope, policy, steps) do
     scope
     |> LadderLock.run(policy.id, fn current ->
-      with :ok <- destroy_steps(scope, current),
+      with :ok <- LadderLock.ensure_monotonic_delays(Enum.map(steps, &integer_or_default(&1["delay_seconds"], 0))),
+           :ok <- destroy_steps(scope, current),
            :ok <- create_steps(scope, policy, steps) do
         {:ok, :ok}
       end
     end)
     |> case do
       {:ok, :ok} -> :ok
+      {:error, _tag, message} -> {:error, message}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -2054,7 +2014,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
           Enum.filter(alerts, fn alert ->
             match?(
               {:ok, true},
-              Evaluator.evaluate(document, NotificationRouter.subject(alert_subject(alert)))
+              Evaluator.evaluate(document, NotificationRouter.subject(RoutePreview.alert_subject(alert)))
             )
           end)
 
@@ -2081,23 +2041,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       {:ok, alerts} -> alerts
       {:error, _reason} -> []
     end
-  end
-
-  # The routing subject is a plain string-keyed map, matching what the dispatcher
-  # builds from an alert snapshot.
-  defp alert_subject(alert) do
-    %{
-      "id" => stringify(alert.id),
-      "title" => alert.title,
-      "description" => Map.get(alert, :description),
-      "severity" => stringify(Map.get(alert, :severity)),
-      "status" => stringify(Map.get(alert, :status)),
-      "source_type" => stringify(Map.get(alert, :source_type)),
-      "source_id" => stringify(Map.get(alert, :source_id)),
-      "device_uid" => Map.get(alert, :device_uid),
-      "agent_uid" => Map.get(alert, :agent_uid),
-      "metadata" => Map.get(alert, :metadata) || %{}
-    }
   end
 
   defp alert_title(%{title: title}) when is_binary(title), do: title

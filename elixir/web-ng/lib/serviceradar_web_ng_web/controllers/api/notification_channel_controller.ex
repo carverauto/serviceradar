@@ -10,8 +10,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadar.Notifications.NotificationProvider
+  alias ServiceRadar.Notifications.Transports.ChannelCredentials
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
@@ -48,8 +50,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
              @execution_routes,
              "execution_route"
            ),
-         {:ok, channels} <- list_channels(scope, enabled, provider_id, execution_route) do
-      index = NotificationsSupport.channel_safety_index(scope, channels)
+         {:ok, channels} <- list_channels(scope, enabled, provider_id, execution_route),
+         {:ok, index} <- NotificationsSupport.channel_safety_index(scope, channels) do
       json(conn, %{data: Enum.map(channels, &NotificationsSupport.channel_to_json(&1, index))})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
@@ -60,9 +62,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   def show(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
          {:ok, channel} <-
-           NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]) do
-      index = NotificationsSupport.channel_safety_index(scope, [channel])
-
+           NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
+         {:ok, index} <- NotificationsSupport.channel_safety_index(scope, [channel]) do
       conn
       |> ConfigurationRequest.put_etag(channel)
       |> json(%{data: NotificationsSupport.channel_to_json(channel, index)})
@@ -73,14 +74,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_manage()),
          {:ok, provider} <- resolve_provider(params),
          {:ok, attrs} <- build_create_attrs(params, provider),
-         :ok <- validate_destination(attrs.config),
          {:ok, channel} <-
-           NotificationChannel
-           |> Ash.Changeset.for_create(:create, attrs, scope: scope)
-           |> Ash.create(scope: scope),
-         {:ok, loaded} <- Ash.load(channel, [:provider], scope: scope) do
-      index = NotificationsSupport.channel_safety_index(scope, [loaded])
-
+           guard_destination(provider, fn ->
+             NotificationChannel
+             |> Ash.Changeset.for_create(:create, attrs, scope: scope)
+             |> Ash.create(scope: scope)
+           end),
+         {:ok, loaded} <- Ash.load(channel, [:provider], scope: scope),
+         {:ok, index} <- NotificationsSupport.channel_safety_index(scope, [loaded]) do
       conn
       |> put_status(:created)
       |> ConfigurationRequest.put_etag(loaded)
@@ -100,16 +101,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
          :ok <- reject_provider_change(params, channel),
          {:ok, attrs} <- build_update_attrs(params, channel.provider),
-         :ok <- validate_destination(Map.get(attrs, :config, channel.config)),
          {:ok, updated} <-
-           channel
-           |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-           |> ConfigurationRequest.constrain(mutation_opts)
-           |> Ash.update(scope: scope)
-           |> ConfigurationRequest.normalize_result(),
-         {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
-      index = NotificationsSupport.channel_safety_index(scope, [loaded])
-
+           guard_destination(channel.provider, fn ->
+             channel
+             |> Ash.Changeset.for_update(:update, attrs, scope: scope)
+             |> ConfigurationRequest.constrain(mutation_opts)
+             |> Ash.update(scope: scope)
+             |> ConfigurationRequest.normalize_result()
+           end),
+         {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope),
+         {:ok, index} <- NotificationsSupport.channel_safety_index(scope, [loaded]) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
@@ -159,14 +160,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   def test_send(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.test_send()),
          {:ok, channel} <- NotificationsSupport.fetch_by_id(NotificationChannel, id, scope),
-         {:ok, delivery} <- record_test_delivery(channel, scope),
-         result = Dispatcher.deliver(delivery.id),
-         {:ok, recorded} <- reload_test_delivery(delivery) do
-      {status, outcome} = saved_test_outcome(result, recorded)
-
-      conn
-      |> put_status(status)
-      |> json(%{data: NotificationsSupport.delivery_to_json(recorded), outcome: outcome})
+         {:ok, delivery} <- record_test_delivery(channel, scope) do
+      delivery.id
+      |> Dispatcher.deliver()
+      |> render_saved_test(conn, delivery)
     end
   end
 
@@ -200,16 +197,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, channel} <-
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
-         :ok <- if(action == :enable, do: validate_destination(channel.config), else: :ok),
-         {:ok, updated} <-
-           channel
-           |> Ash.Changeset.for_update(action, %{}, scope: scope)
-           |> ConfigurationRequest.constrain(mutation_opts)
-           |> Ash.update(scope: scope)
-           |> ConfigurationRequest.normalize_result(),
-         {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
-      index = NotificationsSupport.channel_safety_index(scope, [loaded])
-
+         {:ok, updated} <- toggle_channel(channel, action, scope, mutation_opts),
+         {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope),
+         {:ok, index} <- NotificationsSupport.channel_safety_index(scope, [loaded]) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
@@ -219,12 +209,59 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  defp validate_destination(config) do
-    case TestSend.validate_saved_destination(config || %{}) do
+  defp toggle_channel(channel, :disable, scope, mutation_opts),
+    do: apply_toggle(channel, :disable, scope, mutation_opts)
+
+  defp toggle_channel(channel, :enable, scope, mutation_opts) do
+    guard_destination(channel.provider, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)
+  end
+
+  defp apply_toggle(channel, action, scope, mutation_opts) do
+    channel
+    |> Ash.Changeset.for_update(action, %{}, scope: scope)
+    |> ConfigurationRequest.constrain(mutation_opts)
+    |> Ash.update(scope: scope)
+    |> ConfigurationRequest.normalize_result()
+  end
+
+  defp guard_destination(provider, write) do
+    fn ->
+      with {:ok, channel} <- write.(),
+           :ok <- validate_destination(channel, provider) do
+        channel
+      else
+        {:error, :outbound_url_refused, message} -> Repo.rollback({:outbound_url_refused, message})
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+    |> Repo.transaction()
+    |> case do
+      {:ok, channel} -> {:ok, channel}
+      {:error, {:outbound_url_refused, message}} -> {:error, :outbound_url_refused, message}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp validate_destination(channel, provider) do
+    case TestSend.validate_saved_destination(provider, channel.config || %{}, destination_secrets(channel, provider)) do
       :ok -> :ok
       {:error, message} -> {:error, :outbound_url_refused, message}
     end
   end
+
+  defp destination_secrets(%{execution_route: :control_plane} = channel, provider) do
+    opts = [
+      broker_opts: ChannelCredentials.broker_opts(channel.id),
+      grant_issuer: &ChannelCredentials.issue_grant(&1, channel.id, to_string(provider.provider_key))
+    ]
+
+    case SecretRefs.resolve_runtime_params(Contracts.config_schema(provider), channel.secret_refs || %{}, opts) do
+      {:ok, resolved} -> resolved
+      {:error, _errors} -> %{}
+    end
+  end
+
+  defp destination_secrets(_channel, _provider), do: %{}
 
   defp url_refused(conn, message), do: NotificationsSupport.unprocessable(conn, "outbound_url_refused", message)
 
@@ -244,23 +281,70 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     |> Ash.create(scope: scope)
   end
 
+  defp render_saved_test({:retry, at}, conn, delivery) do
+    retry_at = NotificationsSupport.format_datetime(at)
+
+    with {:ok, settled} <- settle_unsent_test(delivery, "rate_limited", "channel rate limit reached") do
+      conn
+      |> put_status(:too_many_requests)
+      |> json(%{
+        error: "rate_limited",
+        message: "The channel's rate limit is exhausted; retry after retry_at",
+        retry_at: retry_at,
+        data: NotificationsSupport.delivery_to_json(settled)
+      })
+    end
+  end
+
+  defp render_saved_test({:ok, _outcome}, conn, delivery), do: render_settled_test(conn, delivery)
+
+  defp render_saved_test({:error, {:delivery_failed, _class}}, conn, delivery), do: render_settled_test(conn, delivery)
+
+  defp render_saved_test({:error, _reason}, conn, delivery) do
+    with {:ok, settled} <- settle_unsent_test(delivery, "dispatch_failed", "the test delivery could not be dispatched") do
+      conn
+      |> put_status(:internal_server_error)
+      |> json(%{
+        error: "dispatch_failed",
+        message: "The test delivery could not be dispatched",
+        data: NotificationsSupport.delivery_to_json(settled)
+      })
+    end
+  end
+
+  defp render_settled_test(conn, delivery) do
+    with {:ok, recorded} <- reload_test_delivery(delivery) do
+      status = if recorded.state == :dispatching, do: :accepted, else: :ok
+
+      conn
+      |> put_status(status)
+      |> json(%{data: NotificationsSupport.delivery_to_json(recorded), outcome: %{result: to_string(recorded.state)}})
+    end
+  end
+
+  defp settle_unsent_test(delivery, error_class, error_message) do
+    with {:ok, current} <- reload_test_delivery(delivery) do
+      if current.state == :pending do
+        current
+        |> Ash.Changeset.for_update(
+          :record_cancelled,
+          %{error_class: error_class, error_message: error_message},
+          actor: test_delivery_actor()
+        )
+        |> Ash.update(actor: test_delivery_actor())
+      else
+        {:ok, current}
+      end
+    end
+  end
+
   defp reload_test_delivery(delivery) do
-    actor = SystemActor.system(:notification_channel_api)
-
     NotificationDelivery
-    |> Ash.Query.for_read(:by_id, %{id: delivery.id}, actor: actor)
-    |> Ash.read_one(actor: actor)
+    |> Ash.Query.for_read(:by_id, %{id: delivery.id}, actor: test_delivery_actor())
+    |> Ash.read_one(actor: test_delivery_actor())
   end
 
-  defp saved_test_outcome({:retry, at}, _recorded) do
-    {:accepted, %{result: "queued", retry_at: NotificationsSupport.format_datetime(at)}}
-  end
-
-  defp saved_test_outcome(_result, %{state: state}) when state in [:pending, :dispatching] do
-    {:accepted, %{result: to_string(state), retry_at: nil}}
-  end
-
-  defp saved_test_outcome(_result, %{state: state}), do: {:ok, %{result: to_string(state), retry_at: nil}}
+  defp test_delivery_actor, do: SystemActor.system(:notification_channel_api)
 
   defp destroy_channel(channel, scope, mutation_opts) do
     channel

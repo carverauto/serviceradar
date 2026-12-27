@@ -8,11 +8,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Notifications.NotificationRoute
-  alias ServiceRadar.Notifications.Router, as: NotificationRouter
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview
 
   require Ash.Query
 
@@ -139,12 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
           })
 
         alert_map ->
-          decision =
-            NotificationRouter.match(
-              alert_map,
-              Enum.map(routes, &route_map/1),
-              DateTime.utc_now()
-            )
+          {decision, classified} = RoutePreview.evaluate(alert_map, routes)
 
           json(conn, %{
             data: %{
@@ -155,7 +150,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
               matched: Enum.map(decision.matched, &serialize_match/1),
               disabled: decision.disabled,
               errors: Enum.map(decision.errors, &%{route_id: &1.route_id, reason: &1.reason}),
-              rows: preview_rows(routes, decision)
+              rows: Enum.map(classified, &preview_row/1)
             }
           })
       end
@@ -407,7 +402,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
       |> Ash.read_one(scope: scope)
       |> case do
         {:ok, nil} -> {:error, :alert_not_found}
-        {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert}
+        {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, RoutePreview.alert_subject(alert)}
         {:error, error} -> {:error, error}
       end
     end
@@ -421,22 +416,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, nil} -> {:ok, nil, nil}
-      {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert}
+      {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, RoutePreview.alert_subject(alert)}
       {:error, error} -> {:error, error}
     end
-  end
-
-  defp route_map(route) do
-    %{
-      id: route.id,
-      enabled: route.enabled,
-      priority: route.priority,
-      continue: route.continue,
-      match_expression: route.match_expression,
-      escalation_policy_id: route.escalation_policy_id,
-      schedule_id: route.schedule_id,
-      dedupe_key_template: route.dedupe_key_template
-    }
   end
 
   defp serialize_match(match) do
@@ -451,40 +433,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
     }
   end
 
-  defp preview_rows(routes, decision) do
-    matched_ids = MapSet.new(decision.matched, &to_string(&1.route_id))
-    halted = decision.halted_by && to_string(decision.halted_by)
-    considered = decision.considered
-
-    routes
-    |> Enum.filter(& &1.enabled)
-    |> Enum.with_index()
-    |> Enum.map(fn {route, index} ->
-      id = to_string(route.id)
-
-      {status, note} =
-        cond do
-          id == halted ->
-            {"matched_terminal", "continue is off on this route"}
-
-          MapSet.member?(matched_ids, id) ->
-            {"matched_continue", "continue is on, evaluation falls through"}
-
-          index < considered ->
-            {"not_matched", nil}
-
-          true ->
-            {"not_evaluated", "an earlier terminal route stopped evaluation"}
-        end
-
-      %{
-        route_id: route.id,
-        name: route.name,
-        priority: route.priority,
-        status: status,
-        note: note
-      }
-    end)
+  defp preview_row({route, status}) do
+    %{
+      route_id: route.id,
+      name: route.name,
+      priority: route.priority,
+      status: Atom.to_string(status),
+      note: RoutePreview.note(status)
+    }
   end
 
   defp maybe_put_param(attrs, params, key, attr, transform) do

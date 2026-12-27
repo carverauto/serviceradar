@@ -150,15 +150,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   @doc """
-  The outbound URL policy applied when a channel configuration is saved or
-  enabled. Scheme, port and literal loopback, link-local or private hosts are
-  refused here. A host name that cannot be resolved right now is left to the
-  transport, which re-applies the same policy to the resolved address at send.
+  The outbound URL policy applied to a saved channel's effective destination when
+  it is created, updated or enabled: every URL in its configuration, every URL its
+  resolved secrets carry (a Slack or Discord webhook URL is a secret), and the
+  request URL a declarative provider renders from both.
+
+  Scheme, port and literal loopback, link-local or private hosts are refused
+  here. A host name that cannot be resolved right now, or a declarative URL that
+  cannot be rendered without a credential that is unavailable right now, is left
+  to the transport, which re-applies the same policy at send.
   """
-  @spec validate_saved_destination(map()) :: :ok | {:error, String.t()}
-  def validate_saved_destination(config) when is_map(config) do
-    config
-    |> url_values()
+  @spec validate_saved_destination(term(), map(), map()) :: :ok | {:error, String.t()}
+  def validate_saved_destination(provider, config, secrets) when is_map(config) and is_map(secrets) do
+    (url_values(config) ++ url_values(secrets) ++ declarative_destination(provider, config, secrets))
     |> Enum.find_value(:ok, fn {key, url} ->
       case OutboundURLPolicy.validate_https_public_url(url) do
         {:ok, _uri} -> nil
@@ -167,6 +171,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
       end
     end)
   end
+
+  defp declarative_destination(%{provider_type: :declarative, definition: raw}, config, secrets) when is_map(raw) do
+    context = %{
+      "alert" => sample_alert(),
+      "links" => test_links(),
+      "config" => stringify_keys(config),
+      "secrets" => stringify_keys(secrets)
+    }
+
+    with {:ok, definition} <- Definition.parse(raw),
+         {:ok, %{url: url}} when is_binary(url) <- Declarative.render_request(definition, context) do
+      [{"request.url", url}]
+    else
+      _other -> []
+    end
+  end
+
+  defp declarative_destination(_provider, _config, _secrets), do: []
 
   defp url_values(map) when is_map(map) do
     map

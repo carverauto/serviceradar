@@ -38,12 +38,19 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           "data" => schema_ref("NotificationDelivery"),
           "outcome" =>
             object(%{
-              "result" => %{
-                "type" => "string",
-                "enum" => ["sent", "suppressed", "failed", "pending", "dispatching", "queued"]
-              },
-              "retry_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
+              "result" => %{"type" => "string", "enum" => ["sent", "suppressed", "failed", "dispatching"]}
             })
+        }),
+      "NotificationChannelSavedTestSendRefused" =>
+        object(%{
+          "error" => %{"type" => "string", "enum" => ["rate_limited", "dispatch_failed"]},
+          "message" => %{"type" => "string"},
+          "retry_at" => %{
+            "type" => "string",
+            "format" => "date-time",
+            "description" => "When the channel's rate limit admits another send; present only for rate_limited"
+          },
+          "data" => schema_ref("NotificationDelivery")
         }),
       "NotificationChannelTestSendResult" =>
         object(%{
@@ -254,11 +261,20 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
             parameters: [id_param()],
             description:
               "Records an auditable test delivery and dispatches it like a real notification: the channel's " <>
-                "execution route, rate limit and saved credentials apply. 202 means the delivery is still " <>
-                "pending, dispatching to an agent, or queued behind the rate limit until retry_at.",
+                "execution route, rate limit and saved credentials apply. A test send is never queued or retried: " <>
+                "an exhausted rate limit answers 429 with retry_at, and 202 means only that an edge agent is " <>
+                "still dispatching it.",
             responses: %{
-              "200" => saved_test_response("Test delivery settled"),
-              "202" => saved_test_response("Test delivery accepted but not yet settled")
+              "200" => saved_test_response("Test delivery settled as sent, suppressed or failed"),
+              "202" => saved_test_response("Test delivery handed to the edge agent and still dispatching"),
+              "429" =>
+                saved_test_refused_response(
+                  "The channel's rate limit is exhausted (rate_limited); the test delivery is cancelled, not retried"
+                ),
+              "500" =>
+                saved_test_refused_response(
+                  "The test delivery could not be dispatched (dispatch_failed); it is cancelled if it was never attempted"
+                )
             }
           )
       }
@@ -508,6 +524,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
     }
   end
 
+  defp saved_test_refused_response(desc) do
+    %{
+      "description" => desc,
+      "content" => %{"application/json" => %{"schema" => schema_ref("NotificationChannelSavedTestSendRefused")}}
+    }
+  end
+
   defp url_refused_response do
     error_response("A configured URL is refused by the outbound URL policy (outbound_url_refused)")
   end
@@ -643,7 +666,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       "display_name" => %{"type" => "string"},
       "description" => %{"type" => "string", "nullable" => true},
       "config_schema" => obj(),
-      "definition" => %{"type" => "object", "nullable" => true},
+      "definition" => %{
+        "type" => "object",
+        "nullable" => true,
+        "description" =>
+          "Stored declarative definition. Omitted from index and show unless the caller holds notifications.providers.manage."
+      },
       "definition_version" => %{"type" => "integer", "nullable" => true},
       "source" => %{"type" => "string"},
       "status" => %{"type" => "string"}

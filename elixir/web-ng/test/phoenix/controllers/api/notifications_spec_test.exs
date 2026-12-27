@@ -83,42 +83,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
   end
 
   test "TestSend enforces SSRF policy and scrubs secrets for declarative providers without DB" do
-    provider = %{
-      provider_key: "custom_webhook",
-      provider_type: :declarative,
-      payload_formats: [:markdown, :plain],
-      definition_version: 2,
-      definition: %{
-        "schema_version" => 1,
-        "key" => "custom_webhook",
-        "display_name" => "Custom Webhook",
-        "capabilities" => ["send", "test"],
-        "payload_formats" => ["markdown", "plain"],
-        "routes" => ["control_plane"],
-        "config_schema" => %{
-          "type" => "object",
-          "additionalProperties" => false,
-          "required" => ["target_url", "api_token"],
-          "properties" => %{
-            "target_url" => %{"type" => "string"},
-            "api_token" => %{
-              "type" => "string",
-              "secretRef" => true,
-              "credentialKind" => "api_token"
-            }
-          }
-        },
-        "request" => %{
-          "method" => "POST",
-          "url" => "{{ config.target_url }}",
-          "headers" => %{"x-api-token" => "{{ secrets.api_token }}"},
-          "body_format" => "json",
-          "body" => %{"text" => "{{ alert.title }}"}
-        },
-        "success" => %{"status" => [200, 202]},
-        "failure" => %{"retryable_status" => [429, "500-599"]}
-      }
-    }
+    provider = declarative_provider()
 
     ssrf_result =
       TestSend.run(
@@ -317,13 +282,64 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert message =~ "token__credential is not accepted"
   end
 
-  test "saved destinations refuse non-HTTPS and private URLs" do
-    assert {:error, "url: " <> _} = TestSend.validate_saved_destination(%{"url" => "https://127.0.0.1/hook"})
-    assert {:error, "url: " <> _} = TestSend.validate_saved_destination(%{"url" => "http://hooks.example.com/hook"})
+  test "saved destinations refuse private URLs in config, secrets, and rendered declarative requests" do
+    assert {:error, "url: " <> _} = TestSend.validate_saved_destination(nil, %{"url" => "https://127.0.0.1/hook"}, %{})
+
+    assert {:error, "url: " <> _} =
+             TestSend.validate_saved_destination(nil, %{"url" => "http://hooks.example.com/hook"}, %{})
 
     assert {:error, "webhook_url: " <> _} =
-             TestSend.validate_saved_destination(%{"webhook_url" => "https://10.1.2.3/hook"})
+             TestSend.validate_saved_destination(nil, %{}, %{"webhook_url" => "https://10.1.2.3/api/webhooks/1/x"})
 
-    assert :ok = TestSend.validate_saved_destination(%{"channel" => "#alerts"})
+    assert {:error, "request.url: " <> _} =
+             TestSend.validate_saved_destination(
+               declarative_provider(),
+               %{"target_url" => "https://192.168.1.20/notify"},
+               %{"api_token" => "synthetic-token"}
+             )
+
+    assert :ok = TestSend.validate_saved_destination(nil, %{"channel" => "#alerts"}, %{})
+
+    assert :ok =
+             TestSend.validate_saved_destination(declarative_provider(), %{}, %{"api_token" => "synthetic-token"})
+  end
+
+  defp declarative_provider do
+    %{
+      provider_key: "custom_webhook",
+      provider_type: :declarative,
+      payload_formats: [:markdown, :plain],
+      definition_version: 2,
+      definition: %{
+        "schema_version" => 1,
+        "key" => "custom_webhook",
+        "display_name" => "Custom Webhook",
+        "capabilities" => ["send", "test"],
+        "payload_formats" => ["markdown", "plain"],
+        "routes" => ["control_plane"],
+        "config_schema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["target_url", "api_token"],
+          "properties" => %{
+            "target_url" => %{"type" => "string"},
+            "api_token" => %{
+              "type" => "string",
+              "secretRef" => true,
+              "credentialKind" => "api_token"
+            }
+          }
+        },
+        "request" => %{
+          "method" => "POST",
+          "url" => "{{ config.target_url }}",
+          "headers" => %{"x-api-token" => "{{ secrets.api_token }}"},
+          "body_format" => "json",
+          "body" => %{"text" => "{{ alert.title }}"}
+        },
+        "success" => %{"status" => [200, 202]},
+        "failure" => %{"retryable_status" => [429, "500-599"]}
+      }
+    }
   end
 end

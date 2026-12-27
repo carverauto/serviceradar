@@ -34,9 +34,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   def index_policies(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
-         {:ok, policies} <- list_policies(scope, enabled) do
-      index = channel_index_for(scope, policies)
-
+         {:ok, policies} <- list_policies(scope, enabled),
+         {:ok, index} <- channel_index_for(scope, policies) do
       json(conn, %{
         data: Enum.map(policies, &NotificationsSupport.policy_to_json(&1, index))
       })
@@ -48,9 +47,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   def show_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, policy} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope, [policy])
-
+         {:ok, policy} <- fetch_policy_loaded(id, scope),
+         {:ok, index} <- channel_index_for(scope, [policy]) do
       conn
       |> ConfigurationRequest.put_etag(policy)
       |> json(%{data: NotificationsSupport.policy_to_json(policy, index)})
@@ -64,9 +62,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            NotificationEscalationPolicy
            |> Ash.Changeset.for_create(:create, attrs, scope: scope)
            |> Ash.create(scope: scope),
-         {:ok, loaded} <- fetch_policy_loaded(policy.id, scope) do
-      index = channel_index_for(scope, [loaded])
-
+         {:ok, loaded} <- fetch_policy_loaded(policy.id, scope),
+         {:ok, index} <- channel_index_for(scope, [loaded]) do
       conn
       |> put_status(:created)
       |> ConfigurationRequest.put_etag(loaded)
@@ -88,9 +85,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            |> ConfigurationRequest.constrain(mutation_opts)
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
-         {:ok, loaded} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope, [loaded])
-
+         {:ok, loaded} <- fetch_policy_loaded(id, scope),
+         {:ok, index} <- channel_index_for(scope, [loaded]) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.policy_to_json(loaded, index)})
@@ -299,9 +295,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
         |> Enum.map(& &1.channel_id)
         |> Enum.uniq()
 
-      NotificationsSupport.channel_safety_index(scope, NotificationsSupport.read_channels(scope, channel_ids))
+      with {:ok, channels} <- NotificationsSupport.read_channels(scope, channel_ids) do
+        NotificationsSupport.channel_safety_index(scope, channels)
+      end
     else
-      %{}
+      {:ok, %{}}
     end
   end
 
@@ -317,9 +315,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            |> ConfigurationRequest.constrain(mutation_opts)
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
-         {:ok, loaded} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope, [loaded])
-
+         {:ok, loaded} <- fetch_policy_loaded(id, scope),
+         {:ok, index} <- channel_index_for(scope, [loaded]) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.policy_to_json(loaded, index)})
@@ -395,7 +392,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
       |> Map.merge(attrs)
       |> Map.merge(%{policy_id: policy_id, step_number: next_step_number(steps)})
 
-    with :ok <- ensure_monotonic_delays(ladder_delays([attrs | steps])) do
+    with :ok <- LadderLock.ensure_monotonic_delays(ladder_delays([attrs | steps])) do
       NotificationEscalationStep
       |> Ash.Changeset.for_create(:create, attrs, scope: scope)
       |> Ash.create(scope: scope)
@@ -404,7 +401,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   defp change_step(scope, steps, step, attrs, mutation_opts) do
     with {:ok, current} <- current_step(steps, step),
-         :ok <- ensure_monotonic_delays(ladder_delays(Enum.map(steps, &apply_step_change(&1, current, attrs)))) do
+         :ok <-
+           LadderLock.ensure_monotonic_delays(ladder_delays(Enum.map(steps, &apply_step_change(&1, current, attrs)))) do
       current
       |> Ash.Changeset.for_update(:update, attrs, scope: scope)
       |> ConfigurationRequest.constrain(mutation_opts)
@@ -428,7 +426,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   defp reorder_ladder(scope, steps, ordered_ids) do
     with :ok <- validate_step_permutation(steps, ordered_ids),
-         :ok <- ensure_monotonic_delays(reordered_delays(steps, ordered_ids)) do
+         :ok <- LadderLock.ensure_monotonic_delays(reordered_delays(steps, ordered_ids)) do
       by_id = Map.new(steps, &{to_string(&1.id), &1})
       renumber_steps_in_tx(scope, Enum.map(ordered_ids, &Map.fetch!(by_id, &1)))
       {:ok, :reordered}
@@ -546,15 +544,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   defp reordered_delays(steps, ordered_ids) do
     by_id = Map.new(steps, &{to_string(&1.id), &1.delay_seconds})
     Enum.map(ordered_ids, &Map.fetch!(by_id, &1))
-  end
-
-  defp ensure_monotonic_delays(delays) do
-    if delays == Enum.sort(delays) do
-      :ok
-    else
-      {:error, :non_monotonic_delay,
-       "escalation step delay_seconds must not decrease as step_number increases, because steps fire by absolute delay"}
-    end
   end
 
   defp non_monotonic(conn, message), do: NotificationsSupport.unprocessable(conn, "non_monotonic_delay", message)

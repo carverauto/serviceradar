@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationDelivery
+  alias ServiceRadar.Notifications.RateLimiter
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.NotificationsFixtures
   alias ServiceRadarWebNGWeb.NotificationsApiTestHelpers, as: ApiHelpers
@@ -345,7 +346,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         })
         |> json_response(200)
 
-      assert body["outcome"] == %{"result" => "failed", "retry_at" => nil}
+      assert body["outcome"] == %{"result" => "failed"}
       assert body["data"]["is_test"] == true
       assert body["data"]["channel_id"] == channel.id
       assert body["data"]["state"] == "failed"
@@ -358,6 +359,35 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert [%{is_test: true, state: :failed, id: id}] = recorded
       assert id == body["data"]["id"]
+    end
+
+    test "saved test-send answers 429 when the channel's rate limit is spent and cancels the unsent delivery", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      channel = NotificationsFixtures.channel_fixture(%{rate_limit_per_minute: 1})
+      now = DateTime.utc_now()
+
+      for instant <- [now, DateTime.add(now, 60, :second)] do
+        assert :ok = RateLimiter.check_and_consume(channel.id, 1, instant)
+      end
+
+      body =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{})
+        |> json_response(429)
+
+      assert body["error"] == "rate_limited"
+      assert {:ok, retry_at, 0} = DateTime.from_iso8601(body["retry_at"])
+      assert DateTime.after?(retry_at, now)
+      assert body["data"]["state"] == "cancelled"
+      assert body["data"]["error_class"] == "rate_limited"
+
+      assert [%{is_test: true, state: :cancelled, next_attempt_at: nil}] =
+               NotificationDelivery
+               |> NotificationsFixtures.read_all()
+               |> Enum.filter(&(&1.channel_id == channel.id))
     end
   end
 
@@ -407,6 +437,55 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
              |> get(~p"/api/admin/notifications/channels/#{disabled.id}")
              |> json_response(200)
              |> get_in(["data", "enabled"]) == false
+    end
+
+    test "refuses private webhook URLs carried in secret fields, supplied or retained", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      discord = NotificationsFixtures.provider_fixture("discord")
+      channels_before = length(NotificationsFixtures.read_all(NotificationChannel))
+
+      created =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "Private Discord hook",
+          "provider_id" => discord.id,
+          "config" => %{},
+          "secrets" => %{"webhook_url" => "https://10.20.30.40/api/webhooks/1/synthetic"}
+        })
+
+      assert json_response(created, 422)["error"] == "outbound_url_refused"
+      refute inspect(json_response(created, 422)) =~ "synthetic"
+      assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
+
+      retained =
+        NotificationsFixtures.channel_fixture(%{
+          provider: discord,
+          enabled: false,
+          config: %{},
+          secret_refs: %{"webhook_url" => "https://127.0.0.1/api/webhooks/2/synthetic"}
+        })
+
+      renamed =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> patch(~p"/api/admin/notifications/channels/#{retained.id}", %{"description" => "renamed"})
+
+      assert json_response(renamed, 422)["error"] == "outbound_url_refused"
+
+      enabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{retained.id}/enable", %{})
+
+      assert json_response(enabled, 422)["error"] == "outbound_url_refused"
+
+      assert %{enabled: false, description: nil} =
+               NotificationChannel
+               |> NotificationsFixtures.read_all()
+               |> Enum.find(&(&1.id == retained.id))
     end
 
     test "rejects non-string secret values and LiveView credential selector keys", %{

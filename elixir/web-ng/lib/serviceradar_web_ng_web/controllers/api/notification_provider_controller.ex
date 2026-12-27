@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadarWebNG.ConfigurationRequest
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
@@ -47,7 +48,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
              "provider_type"
            ),
          {:ok, providers} <- list_providers(scope, status, provider_type) do
-      json(conn, %{data: Enum.map(providers, &NotificationsSupport.provider_to_json/1)})
+      definition? = RBAC.can?(scope, Access.providers_manage())
+      json(conn, %{data: Enum.map(providers, &NotificationsSupport.provider_to_json(&1, definition?))})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
       other -> other
@@ -59,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
          {:ok, provider} <- NotificationsSupport.fetch_by_id(NotificationProvider, id, scope) do
       conn
       |> ConfigurationRequest.put_etag(provider)
-      |> json(%{data: NotificationsSupport.provider_to_json(provider)})
+      |> json(%{data: NotificationsSupport.provider_to_json(provider, RBAC.can?(scope, Access.providers_manage()))})
     end
   end
 

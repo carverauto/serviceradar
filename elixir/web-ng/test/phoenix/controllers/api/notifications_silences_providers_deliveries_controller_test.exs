@@ -195,6 +195,45 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
       assert v2["data"]["definition_version"] == 2
     end
 
+    test "shows stored provider definitions only to callers holding notifications.providers.manage", %{
+      conn: conn,
+      admin_key: key,
+      operator_key: operator_key
+    } do
+      provider_id =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/providers/upload", %{"document" => @declarative_v1})
+        |> json_response(201)
+        |> get_in(["data", "id"])
+
+      operator_show =
+        conn
+        |> ApiHelpers.key_conn(operator_key)
+        |> get(~p"/api/admin/notifications/providers/#{provider_id}")
+        |> json_response(200)
+
+      assert operator_show["data"]["id"] == provider_id
+      refute Map.has_key?(operator_show["data"], "definition")
+
+      operator_index =
+        conn
+        |> ApiHelpers.key_conn(operator_key)
+        |> get(~p"/api/admin/notifications/providers")
+        |> json_response(200)
+
+      assert operator_index["data"] != []
+      refute Enum.any?(operator_index["data"], &Map.has_key?(&1, "definition"))
+
+      admin_show =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/providers/#{provider_id}")
+        |> json_response(200)
+
+      assert admin_show["data"]["definition"]["request"]["url"] == "{{ config.webhook_url }}"
+    end
+
     test "lists provider version history, toggles status, and rolls back append-only", %{
       conn: conn,
       admin_key: key

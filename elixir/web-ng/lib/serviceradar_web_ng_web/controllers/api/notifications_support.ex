@@ -85,33 +85,30 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   Edge-route safety index for `channels` plus the fallback each one names,
   read by id so presentation filters and list limits never hide a fallback.
   """
-  @spec channel_safety_index(Scope.t(), [struct()]) :: map()
+  @spec channel_safety_index(Scope.t(), [struct()]) :: {:ok, map()} | {:error, term()}
   def channel_safety_index(scope, channels) when is_list(channels) do
     known = Map.new(channels, &{to_string(&1.id), channel_safety_entry(&1)})
 
-    fallbacks =
+    missing =
       channels
       |> Enum.map(& &1.fallback_channel_id)
       |> Enum.reject(&(is_nil(&1) or Map.has_key?(known, to_string(&1))))
       |> Enum.uniq()
-      |> then(&read_channels(scope, &1))
 
-    Map.merge(known, Map.new(fallbacks, &{to_string(&1.id), channel_safety_entry(&1)}))
+    with {:ok, fallbacks} <- read_channels(scope, missing) do
+      {:ok, Map.merge(known, Map.new(fallbacks, &{to_string(&1.id), channel_safety_entry(&1)}))}
+    end
   end
 
   @doc "Reads the channels with the given ids through Ash policies, without a row limit."
-  @spec read_channels(Scope.t(), [term()]) :: [struct()]
-  def read_channels(_scope, []), do: []
+  @spec read_channels(Scope.t(), [term()]) :: {:ok, [struct()]} | {:error, term()}
+  def read_channels(_scope, []), do: {:ok, []}
 
   def read_channels(scope, ids) do
     NotificationChannel
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> Ash.Query.filter(id in ^ids)
     |> Ash.read(scope: scope)
-    |> case do
-      {:ok, channels} -> channels
-      {:error, _reason} -> []
-    end
   end
 
   defp channel_safety_entry(channel) do
@@ -198,12 +195,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     end
   end
 
-  def parse_optional_enum(value, allowed, field) when is_atom(value) and is_map(allowed) do
-    if value in Map.values(allowed),
-      do: {:ok, value},
-      else: {:error, :invalid_request, "invalid #{field}"}
-  end
-
   def parse_optional_enum(_value, _allowed, field), do: {:error, :invalid_request, "invalid #{field}"}
 
   @doc "Parses an optional ISO 8601 timestamp that carries a UTC offset."
@@ -211,7 +202,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
           {:ok, DateTime.t() | nil} | {:error, :invalid_request, String.t()}
   def parse_optional_datetime(nil, _field), do: {:ok, nil}
   def parse_optional_datetime("", _field), do: {:ok, nil}
-  def parse_optional_datetime(%DateTime{} = dt, _field), do: {:ok, dt}
 
   def parse_optional_datetime(value, field) when is_binary(value) do
     trimmed = String.trim(value)
@@ -421,10 +411,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     end)
   end
 
-  @doc "Serializes a `NotificationProvider`."
-  @spec provider_to_json(struct()) :: map()
-  def provider_to_json(provider) do
-    %{
+  @doc """
+  Serializes a `NotificationProvider`. The stored definition is included only
+  when `include_definition?` is true, because reading it requires
+  notifications.providers.manage.
+  """
+  @spec provider_to_json(struct(), boolean()) :: map()
+  def provider_to_json(provider, include_definition? \\ true) do
+    json = %{
       id: provider.id,
       provider_key: provider.provider_key,
       provider_type: provider.provider_type,
@@ -449,6 +443,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
       inserted_at: format_datetime(provider.inserted_at),
       updated_at: format_datetime(provider.updated_at)
     }
+
+    if include_definition?, do: json, else: Map.delete(json, :definition)
   end
 
   @doc "Serializes a `NotificationRoute`."

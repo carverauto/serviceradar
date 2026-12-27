@@ -43,6 +43,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.LadderLock do
     end
   end
 
+  @doc """
+  Steps fire by absolute delay, so a ladder's `delay_seconds` in step order must
+  never decrease.
+  """
+  @spec ensure_monotonic_delays([integer()]) :: :ok | {:error, :non_monotonic_delay, String.t()}
+  def ensure_monotonic_delays(delays) do
+    if delays == Enum.sort(delays) do
+      :ok
+    else
+      {:error, :non_monotonic_delay,
+       "escalation step delay_seconds must not decrease as step_number increases, because steps fire by absolute delay"}
+    end
+  end
+
   @doc "The policy's steps in ladder order, with their channel attachments."
   @spec list_steps(term(), term()) :: {:ok, [struct()]} | {:error, term()}
   def list_steps(scope, policy_id) do
