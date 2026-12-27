@@ -153,11 +153,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(startReply, isNotNull);
         expect(commitReply, isNotNull);
+        codec.decodeEnvelope(commitReply!);
         return codec.decodeEnvelope(startReply!);
       }
 
+      RoutePopDisposition settingsPopDisposition() => ModalRoute.of(
+        tester.element(find.text('Security & App Lock', skipOffstage: false)),
+      )!.popDisposition;
+
       // Android predictive back gesture (startBackGesture + commitBackGesture)
       // while locked must not pop Settings underneath AppLockScreen.
+      expect(settingsPopDisposition(), RoutePopDisposition.doNotPop);
       expect(await sendPredictiveBack(), isA<bool>());
       expect(
         find.byKey(const ValueKey<String>('app_lock_screen')),
@@ -171,6 +177,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('Security & App Lock'), findsOneWidget);
+      expect(settingsPopDisposition(), RoutePopDisposition.pop);
 
       // Once unlocked, the same predictive back gesture pops Settings.
       expect(await sendPredictiveBack(), isA<bool>());
