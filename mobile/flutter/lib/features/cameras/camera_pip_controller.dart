@@ -33,13 +33,12 @@ class CameraPipPlaybackContext {
   final Duration position;
   final bool isPlaying;
 
-  Map<String, Object?> toWireMap({bool? autoEnterAllowed}) => <String, Object?>{
+  Map<String, Object?> toWireMap() => <String, Object?>{
     'mode': mode.name,
     'textureId': ?textureId,
     if (playlistUri != null) 'playlistUrl': playlistUri.toString(),
     'positionMs': position.inMilliseconds,
     'isPlaying': isPlaying,
-    'autoEnterAllowed': ?autoEnterAllowed,
   };
 }
 
@@ -154,7 +153,7 @@ class MethodChannelCameraPipBridge {
     try {
       await _channel.invokeMethod<void>(
         'updatePiPState',
-        context?.toWireMap(autoEnterAllowed: autoEnterAllowed) ??
+        context?.toWireMap() ??
             <String, Object?>{'autoEnterAllowed': autoEnterAllowed},
       );
     } on MissingPluginException {

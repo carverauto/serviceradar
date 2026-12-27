@@ -1682,6 +1682,84 @@ void main() {
     );
 
     testWidgets(
+      'restoring iOS PiP after the last recorded window ended keeps the recording stopped',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+
+        // Native playback rolls over into the window that reaches the end of
+        // recorded coverage.
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+        await _emitNativePipEvent(tester, {
+          'event': 'ended',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        await tester.pump();
+        final lastPlayer = h.hlsFactory.created.last;
+        expect(lastPlayer.uri.path, contains('synthetic-ticket-2'));
+        final lastWindow = Duration(
+          microseconds:
+              (h.playbackBodies[1]['to_us']! as int) -
+              (h.playbackBodies[1]['from_us']! as int),
+        );
+        lastPlayer.totalDuration = lastWindow;
+
+        // The final window plays to its end: no further ticket exists.
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs':
+              (lastWindow - const Duration(seconds: 30)).inMilliseconds,
+          'isPlaying': true,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'ended',
+          'inPipWindow': false,
+          'positionMs': lastWindow.inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': lastWindow.inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        await tester.pump();
+
+        expect(lastPlayer.seeks.last, lastWindow);
+        expect(lastPlayer.playCount, 0);
+        expect(lastPlayer.isPlaying, isFalse);
+      },
+    );
+
+    testWidgets(
       'a ticket renewal that completes after background PiP dismissal waits for the app to return before building a player',
       (tester) async {
         final h = await _RecordingHarness.mount(
