@@ -30,24 +30,22 @@ pub(crate) fn match_row(
         if let Some(status) = r.status_id { write!(dst, ",\"status_id\":{status}").unwrap(); }
         write!(dst, ",\"metadata\":{},\"device\":{}", r.metadata_json, r.device_json).unwrap();
     };
-    if outputs.buffered_events + outputs.event_count < crate::coalescer::MAX_EVENT_SUMMARY_ROWS {
-        if outputs.event_rows.len() == outputs.event_count {
-            outputs.event_rows.push(String::with_capacity(2048));
-        }
-        let dst = &mut outputs.event_rows[outputs.event_count];
-        dst.clear();
-        encode(dst);
-        if dst.len() > 16384 {
-            dst.clear();
-            dst.push('{');
-            string_field(dst, "id", id);
-        }
-        if let Some(time) = chrono::DateTime::from_timestamp_micros(r.time_us) {
-            write!(dst, ",\"time\":\"{time:?}\"").unwrap();
-        }
-        dst.push('}');
-        outputs.event_count += 1;
+    if outputs.event_rows.len() == outputs.event_count {
+        outputs.event_rows.push(String::with_capacity(2048));
     }
+    let dst = &mut outputs.event_rows[outputs.event_count];
+    dst.clear();
+    encode(dst);
+    if dst.len() > 16384 {
+        dst.clear();
+        dst.push('{');
+        string_field(dst, "id", id);
+    }
+    if let Some(time) = chrono::DateTime::from_timestamp_micros(r.time_us) {
+        write!(dst, ",\"time\":\"{time:?}\"").unwrap();
+    }
+    dst.push('}');
+    outputs.event_count += 1;
     let Some(snap) = ctx.snapshots.rule_set.load() else { return };
     if snap.value.index.stats().event_rules == 0 { return; }
     let encode = |dst: &mut String| {

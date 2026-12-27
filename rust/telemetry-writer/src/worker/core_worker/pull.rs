@@ -31,9 +31,9 @@ use futures::FutureExt;
 use std::task::Poll;
 
 pub(in crate::worker) fn required_durables(
-    active: &[crate::tables::DatasetId], blocks: &[u16], cutover_open: bool,
+    base: &str, active: &[crate::tables::DatasetId], blocks: &[u16], cutover_open: bool,
 ) -> Vec<String> {
-    build_bindings(active, blocks)
+    build_bindings(base, active, blocks)
         .into_iter()
         .filter(|binding| binding_is_eligible(binding, cutover_open, true))
         .map(|binding| binding.durable)

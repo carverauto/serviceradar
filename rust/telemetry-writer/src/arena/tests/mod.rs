@@ -24,6 +24,16 @@ use zstd::zstd_safe::{CCtx, CParameter};
 use super::{ArenaError, CSV_NULL_LITERAL, ScratchArena, simd_scan, write_f64};
 
 #[test]
+fn integer_fields_match_decimal_display_at_digit_boundaries() {
+    let mut out = BytesMut::new();
+    for value in [0, 9, 10, 99, 100, 101, 9999, 10000, u64::MAX] {
+        out.clear();
+        super::write_u64(&mut out, value);
+        assert_eq!(&out[..], value.to_string().as_bytes());
+    }
+}
+
+#[test]
 fn write_f64_round_trips_extreme_magnitudes() {
     let values = [
         0.0,

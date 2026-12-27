@@ -389,12 +389,26 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
-  def ordered_specs(opts) do
-    ordered = ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
-                 ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
+  @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
+              ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
 
-    for source <- ServiceRadar.EventWriter.Config.load().streams,
-        source.name in ordered,
+  def writer_durables do
+    config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
+
+    shared =
+      for stream <- config.streams, stream.name not in @ordered, stream.name != "EDGE_RECORD_DLQ" do
+        ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
+      end
+
+    ordered = ordered_specs(config.streams, []) ++ all_snmp_traps_durable_specs()
+    shared ++ Enum.map(ordered, & &1.durable_name)
+  end
+
+  def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
+
+  defp ordered_specs(streams, opts) do
+    for source <- streams,
+        source.name in @ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
       prefix = String.trim_trailing(source.subject, ".>")
       token = block_token(spec.block)

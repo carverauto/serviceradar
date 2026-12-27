@@ -246,3 +246,31 @@ fn mixed_inserts_notify_only_new_healthy_rows() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&full).unwrap(),
         serde_json::json!({"event_count": 2, "rows": [{"id": "1"}, {"id": "3"}]}));
 }
+
+#[test]
+fn replayed_rows_do_not_spend_the_committed_notification_allowance() {
+    for (table, replays) in [(TableId::Events, 16), (TableId::DeviceAvailabilityTransitions, 513)] {
+        let mut c = TableCoalescer::with_format(table, crate::arena::SinkFormat::CnpgBinaryCopy);
+        for id in 0..=replays {
+            c.push(id, 1, Bytes::from_static(b"row"), Instant::now());
+            let key = if id == replays { "new".to_owned() } else { format!("old-{id}") };
+            if table == TableId::Events {
+                c.record_text(id, &format!(r#"{{"id":"{key}"}}"#));
+            } else {
+                c.record_text(id, &key);
+            }
+        }
+        let outcome = BatchOutcome {
+            stored_rows: 1,
+            inserted_keys: ["new".to_owned()].into(),
+            ..Default::default()
+        };
+        let json = notification_summary(&c.take_batch().unwrap(), &outcome).unwrap();
+        let actual: serde_json::Value = serde_json::from_str(&json).unwrap();
+        if table == TableId::Events {
+            assert_eq!(actual, serde_json::json!({"event_count": 1, "rows": [{"id": "new"}]}));
+        } else {
+            assert_eq!(actual, serde_json::json!({"device_uids": ["new"]}));
+        }
+    }
+}

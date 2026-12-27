@@ -107,21 +107,31 @@ pub fn write_uuid_lower(out: &mut BytesMut, bytes: &[u8; 16]) {
     out.extend_from_slice(&buf);
 }
 
-/// Writes decimal `u64` directly into `out` with zero allocation.
 #[inline]
-pub fn write_u64(out: &mut BytesMut, mut value: u64) {
-    if value == 0 {
-        out.extend_from_slice(b"0");
-        return;
-    }
-    let mut buf = [0u8; 20];
+pub(crate) fn decimal_bytes(mut value: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut pos = buf.len();
-    while value > 0 {
-        pos -= 1;
-        buf[pos] = b'0' + (value % 10) as u8;
-        value /= 10;
+    while value >= 100 {
+        pos -= 2;
+        write_2digits(buf, pos, (value % 100) as u32);
+        value /= 100;
     }
-    out.extend_from_slice(&buf[pos..]);
+    if value < 10 {
+        pos -= 1;
+        buf[pos] = b'0' + value as u8;
+    } else {
+        pos -= 2;
+        write_2digits(buf, pos, value as u32);
+    }
+    &buf[pos..]
+}
+
+#[inline]
+pub fn write_u64(out: &mut BytesMut, value: u64) {
+    if value < 10 {
+        out.put_u8(b'0' + value as u8);
+    } else {
+        out.extend_from_slice(decimal_bytes(value, &mut [0; 20]));
+    }
 }
 
 /// Writes decimal `i64` directly into `out` with zero allocation.

@@ -18,10 +18,11 @@ use jetstream_pull::PullCapacity;
 
 use super::budget::{PullBudgetUsage, binding_is_eligible, build_bindings, pull_grant_for_binding};
 use crate::tables::DatasetId;
+use crate::worker::routing::DEFAULT_CONSUMER_BASE;
 
 #[test]
 fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_unordered() {
-    let bindings = build_bindings(&[DatasetId::Logs, DatasetId::K8sNodes], &[2, 7]);
+    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::Logs, DatasetId::K8sNodes], &[2, 7]);
     let ordered: Vec<_> = bindings
         .iter()
         .filter(|b| b.binding.dataset == DatasetId::Logs)
@@ -40,7 +41,7 @@ fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_uno
     assert_eq!(unordered[0].lease_block_id, None);
     assert_eq!(unordered[0].durable, "serviceradar-event-writer-k8s-nodes");
 
-    let empty_ordered = build_bindings(&[DatasetId::Logs], &[]);
+    let empty_ordered = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::Logs], &[]);
     assert!(
         empty_ordered.is_empty(),
         "must never fabricate substitute block IDs when assigned_blocks is empty"
@@ -49,9 +50,9 @@ fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_uno
 
 #[test]
 fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
-    let bindings = build_bindings(&[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
+    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
     for dataset in [DatasetId::EdgeRecord, DatasetId::EdgeRecordRecovery] {
-        let edge = build_bindings(&[dataset], &[0, 1]);
+        let edge = build_bindings(DEFAULT_CONSUMER_BASE, &[dataset], &[0, 1]);
         assert_eq!(edge.len(), 1);
         assert_eq!(edge[0].lease_block_id, Some(0));
         assert!(!binding_is_eligible(&edge[0], false, true));
@@ -201,7 +202,7 @@ fn heartbeat_tracks_cutover_and_singleton_edge_durables() {
     use DatasetId::{EdgeRecord, EdgeRecordRecovery, K8sNodes, Logs};
     let active = [EdgeRecord, EdgeRecordRecovery, Logs, K8sNodes];
     let required = |blocks: &[u16], open| {
-        let mut names = super::required_durables(&active, blocks, open);
+        let mut names = super::required_durables(DEFAULT_CONSUMER_BASE, &active, blocks, open);
         names.sort();
         names
     };
@@ -216,5 +217,20 @@ fn heartbeat_tracks_cutover_and_singleton_edge_durables() {
     assert_eq!(required(&[1], true), [
         "serviceradar-event-writer-k8s-nodes",
         "serviceradar-event-writer-logs-b001",
+    ]);
+}
+
+#[test]
+fn custom_consumer_base_applies_only_to_shared_and_edge_durables() {
+    use DatasetId::{EdgeRecord, Logs, OtelTraces, SnmpTraps};
+    let mut names = super::required_durables(
+        "example-writer", &[EdgeRecord, Logs, OtelTraces, SnmpTraps], &[0], true,
+    );
+    names.sort();
+    assert_eq!(names, [
+        "example-writer-edge-record",
+        "example-writer-otel-traces",
+        "serviceradar-event-writer-logs-b000",
+        "serviceradar-event-writer-snmp-traps-b000",
     ]);
 }

@@ -79,7 +79,6 @@ impl CoreWorker {
         }
         self.arena.reset_scratch();
         self.outputs.clear();
-        self.outputs.prepare_summaries(&self.coalescers);
         let disposition = {
             let headers = message.headers.as_ref();
             let view = MessageView {

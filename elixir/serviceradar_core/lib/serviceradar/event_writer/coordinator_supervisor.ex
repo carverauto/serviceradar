@@ -34,18 +34,25 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
   def init(_opts) do
     owned = ConsumerReconciler.default_config()
 
+    local_children =
+      if ServiceRadar.EventWriter.Supervisor.enabled?() do
+        ServiceRadar.EventWriter.Supervisor.pipelines(
+          [],
+          Config.for_coordinator(Config.load()),
+          ServiceRadar.EventWriter.CoordinatorPipeline
+        )
+      else
+        [ServiceRadar.Edge.PipelineStats]
+      end
+
     children =
-      [{ConsumerReconciler, config: owned}]
-      |> ServiceRadar.EventWriter.Supervisor.pipelines(
-        Config.for_coordinator(Config.load()),
-        ServiceRadar.EventWriter.CoordinatorPipeline
-      )
-      |> Kernel.++([
-        {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
-        ServiceRadar.FlowAttribution.Correlator,
-        ServiceRadar.Edge.AddonRecordsStream,
-        ServiceRadar.Edge.AddonReturns
-      ])
+      [{ConsumerReconciler, config: owned}] ++ local_children ++
+        [
+          {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
+          ServiceRadar.FlowAttribution.Correlator,
+          ServiceRadar.Edge.AddonRecordsStream,
+          ServiceRadar.Edge.AddonReturns
+        ]
 
     Supervisor.init(children, strategy: :one_for_one)
   end

@@ -253,6 +253,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       retention: "limits",
       discard: "new",
       max_msgs_per_subject: 1,
+      max_bytes: 4_194_304,
       allow_direct: true,
       num_replicas: replicas
     }

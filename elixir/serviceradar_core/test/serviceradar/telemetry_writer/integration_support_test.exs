@@ -374,6 +374,31 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   end
 
   describe "HealthRegistry" do
+    test "unready and pruned replicas leave their assigned blocks uncovered" do
+      state = HealthRegistry.new(stale_after_ms: 100)
+      assert "serviceradar-event-writer-otel-traces" in state.required_streams
+      assert "serviceradar-event-writer-edge-record" in state.required_streams
+      refute "serviceradar-event-writer-edge-record-dlq" in state.required_streams
+      assert "serviceradar-event-writer-logs-b127" in state.required_streams
+      assert "serviceradar-event-writer-snmp-traps-b064" in state.required_streams
+      {upper, lower} = Enum.split_with(state.required_streams, &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1))
+      heartbeat = fn names -> %{ready: true, active_streams: names, required_streams: names} end
+
+      live =
+        state
+        |> HealthRegistry.record_heartbeat("upper", heartbeat.(upper), 10)
+        |> HealthRegistry.record_heartbeat("lower", heartbeat.(lower), 70)
+
+      assert HealthRegistry.cluster_health(live, now_ms: 80).healthy
+
+      for partial <- [HealthRegistry.record_heartbeat(live, "upper", %{ready: false}, 80),
+                      HealthRegistry.prune_stale(live, 120)] do
+        report = HealthRegistry.cluster_health(partial, now_ms: 120)
+        refute report.healthy
+        assert report.streams_without_consumers == upper
+      end
+    end
+
     test "reports unhealthy when zero replicas ready or a required stream lacks consumers" do
       empty = HealthRegistry.new(required_streams: ["logs", "flows"], stale_after_ms: 10_000)
       report = HealthRegistry.cluster_health(empty, now_ms: 50_000)

@@ -110,7 +110,7 @@ pub fn transform_availability_transitions(
 
     if let Some(sink) = sink_for(sinks, TableId::DeviceAvailabilityTransitions) {
         sink.begin_row(ctx.msg_idx);
-        if !outputs.availability_full { outputs.availability_uid.push_str(uid); }
+        outputs.availability_uid.push_str(uid);
         sink.push_str(uid); // 0 device_uid
         sink.push_timestamp_micros(changed_at_us); // 1 changed_at
         sink.push_str(to_state); // 2 to_state

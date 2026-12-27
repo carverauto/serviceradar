@@ -497,21 +497,18 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
 
   # Only EventWriter's single-owner duties: every core replica runs the workers
   # (see ServiceRadar.Application).
+  defp writer_enabled? do
+    ServiceRadar.EventWriter.Supervisor.enabled?() or ServiceRadar.TelemetryWriter.Supervisor.enabled?()
+  end
+
   defp event_writer_child do
-    cond do
-      ServiceRadar.EventWriter.Supervisor.enabled?() ->
-        Supervisor.child_spec(ServiceRadar.EventWriter.CoordinatorSupervisor, restart: :permanent)
-
-      ServiceRadar.TelemetryWriter.Supervisor.enabled?() ->
-        Supervisor.child_spec(ServiceRadar.EventWriter.ConsumerReconciler, restart: :permanent)
-
-      true ->
-        nil
+    if writer_enabled?() do
+      Supervisor.child_spec(ServiceRadar.EventWriter.CoordinatorSupervisor, restart: :permanent)
     end
   end
 
   defp horizon_topology_consumer_child do
-    if ServiceRadar.EventWriter.Supervisor.enabled?() and
+    if writer_enabled?() and
          enabled?("HORIZON_TOPOLOGY_CONSUMER_ENABLED", :horizon_topology_consumer_enabled, true) do
       ServiceRadar.EventWriter.HorizonTopologyConsumer
     end

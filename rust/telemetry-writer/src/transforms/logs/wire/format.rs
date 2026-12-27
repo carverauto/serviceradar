@@ -63,7 +63,16 @@ pub(crate) fn format_ip_bytes<'a>(
     out: &'a mut StackStr<64>,
 ) -> Option<(IpAddr, &'a str)> {
     let addr = match bytes.len() {
-        4 => IpAddr::V4(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3])),
+        4 => {
+            let ip = Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+            for (index, octet) in ip.octets().into_iter().enumerate() {
+                if index != 0 && !out.push_byte(b'.') { return None; }
+                if octet >= 100 && !out.push_byte(b'0' + octet / 100) { return None; }
+                if octet >= 10 && !out.push_byte(b'0' + octet / 10 % 10) { return None; }
+                if !out.push_byte(b'0' + octet % 10) { return None; }
+            }
+            return Some((IpAddr::V4(ip), out.as_str()));
+        }
         16 => {
             let mut octets = [0u8; 16];
             octets.copy_from_slice(bytes);

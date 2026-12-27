@@ -157,24 +157,39 @@ pub fn active_bindings(active: &[DatasetId]) -> Vec<Binding> {
 
 /// EventWriter's durable name: `<base>-<lowercase name, non-alphanumerics as '-'>`.
 pub fn durable_name(base: &str, consumer: &str) -> String {
-    let mut suffix = String::with_capacity(consumer.len());
-    let mut pending_dash = false;
-    for ch in consumer.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            if pending_dash && !suffix.is_empty() {
-                suffix.push('-');
+    let sanitize = |name: &str, fallback: &str| {
+        let mut token = String::with_capacity(name.len());
+        let mut dash = false;
+        for ch in name.chars().flat_map(char::to_lowercase) {
+            if ch.is_ascii_alphanumeric() {
+                if dash && !token.is_empty() {
+                    token.push('-');
+                }
+                token.push(ch);
+                dash = false;
+            } else {
+                dash = true;
             }
-            pending_dash = false;
-            suffix.push(lower);
-        } else {
-            pending_dash = true;
         }
+        if token.is_empty() {
+            token.push_str(fallback);
+        }
+        token
+    };
+    let mut suffix = sanitize(consumer, "stream");
+    if base.len() + 1 + suffix.len() <= 255 {
+        return format!("{base}-{suffix}");
     }
-    if suffix.is_empty() {
-        suffix.push_str("stream");
+    use sha2::{Digest, Sha256};
+    let hash = hex::encode(&Sha256::digest(consumer.as_bytes())[..4]);
+    let mut token = sanitize(base, "ew");
+    if suffix.len() > 244 {
+        token.truncate(81);
+        suffix.truncate(163);
+    } else {
+        token.truncate((244 - suffix.len()).max(1));
     }
-    format!("{base}-{suffix}")
+    format!("{token}-{suffix}-{hash}")
 }
 
 /// Per-block durable name for a leased ordered stream binding:
@@ -273,14 +288,14 @@ fn has_child(subject: &str, token: &str) -> bool {
         && subject.as_bytes()[token.len()] == b'.'
 }
 
-pub(crate) fn extra_flow_durables() -> Vec<String> {
+pub(crate) fn extra_flow_durables(base: &str) -> Vec<String> {
     let raw = std::env::var("EVENT_WRITER_FLOW_EXTRA_SUBJECTS")
         .or_else(|_| std::env::var("EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS"))
         .unwrap_or_default();
-    flow_durables(&raw)
+    flow_durables(base, &raw)
 }
 
-fn flow_durables(raw: &str) -> Vec<String> {
+fn flow_durables(base: &str, raw: &str) -> Vec<String> {
     use sha2::{Digest, Sha256};
     let mut seen = std::collections::HashSet::new();
     raw.split(',').map(str::trim).filter_map(|subject| {
@@ -293,7 +308,7 @@ fn flow_durables(raw: &str) -> Vec<String> {
             .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("_");
         readable.truncate(24);
         let hash = hex::encode(&Sha256::digest(subject.as_bytes())[..4]);
-        Some(durable_name(DEFAULT_CONSUMER_BASE, &format!("FLOW_{readable}_{hash}")))
+        Some(durable_name(base, &format!("FLOW_{readable}_{hash}")))
     }).collect()
 }
 
@@ -305,7 +320,7 @@ mod tests {
     #[test]
     fn concrete_extra_flow_subjects_match_core_durables() {
         let raw = "flows.raw.example, flows.raw.netflow,flows.raw.example,flows.raw.>";
-        assert_eq!(flow_durables(raw), ["serviceradar-event-writer-flow-example-4a301c4f"]);
+        assert_eq!(flow_durables("example-writer", raw), ["example-writer-flow-example-4a301c4f"]);
         assert_eq!(dataset_for_subject("flows.raw.example"), DatasetId::Flows);
     }
 

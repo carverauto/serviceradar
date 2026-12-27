@@ -142,6 +142,13 @@ spec:
         - name: HEALTH_LISTEN_ADDR
           value: {{ printf "0.0.0.0:%d" $healthPort | quote }}
         {{- include "serviceradar.extraFlowEnv" . }}
+        - name: EVENT_WRITER_CONSUMER_NAME
+        {{- with (default (dict) .Values.core.extraEnvValueFrom).EVENT_WRITER_CONSUMER_NAME }}
+          valueFrom:
+{{ toYaml . | indent 12 }}
+        {{- else }}
+          value: {{ dig "EVENT_WRITER_CONSUMER_NAME" "serviceradar-event-writer" (default (dict) .Values.core.extraEnv) | quote }}
+        {{- end }}
         - name: SERVICERADAR_NATS_MQTT_ENABLED
           value: {{ include "serviceradar.natsMqttEnabled" . | quote }}
         - name: NATS_URL

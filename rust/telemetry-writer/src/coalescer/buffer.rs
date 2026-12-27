@@ -84,18 +84,17 @@ impl BatchSummary {
                     .map(|(_, range)| &data[range.clone()]);
                 if *table == TableId::DeviceAvailabilityTransitions {
                     let mut seen = HashSet::new();
-                    let uids: Vec<_> = values.filter(|uid| take(uid) && seen.insert(*uid)).collect();
+                    let uids: Vec<_> = values.filter(|uid| take(uid) && seen.insert(*uid))
+                        .take(MAX_AVAILABILITY_SUMMARY_UIDS).collect();
                     return serde_json::to_string(&std::collections::BTreeMap::from([("device_uids", uids)])).unwrap();
                 }
                 let mut json = format!("{{\"event_count\":{stored_rows},\"rows\":[");
-                for row in values {
-                    if inserted.is_some() {
-                        #[derive(serde::Deserialize)]
-                        struct Event<'a> { id: &'a str }
-                        if !serde_json::from_str::<Event>(row).is_ok_and(|event| take(event.id)) {
-                            continue;
-                        }
-                    }
+                #[derive(serde::Deserialize)]
+                struct Event<'a> { id: &'a str }
+                let rows = values.filter(|row| {
+                    inserted.is_none() || serde_json::from_str::<Event>(row).is_ok_and(|event| take(event.id))
+                });
+                for row in rows.take(MAX_EVENT_SUMMARY_ROWS) {
                     if !json.ends_with('[') { json.push(','); }
                     json.push_str(row);
                 }
@@ -231,6 +230,7 @@ impl TableCoalescer {
         byte_capacity: usize,
         contribution_capacity: usize,
     ) -> Self {
+        let summarize = matches!(table, TableId::Events | TableId::DeviceAvailabilityTransitions);
         Self {
             table,
             format,
@@ -242,8 +242,8 @@ impl TableCoalescer {
             byte_len: 0,
             first_enqueued_at: None,
             summary: BatchSummary::None,
-            slots: Vec::new(),
-            text: String::new(),
+            slots: Vec::with_capacity(if summarize { contribution_capacity } else { 0 }),
+            text: String::with_capacity(if summarize { byte_capacity } else { 0 }),
         }
     }
 
@@ -335,17 +335,8 @@ impl TableCoalescer {
         }
     }
 
-    pub(crate) fn summary_len(&self) -> usize {
-        self.slots.len()
-    }
-
     pub(crate) fn record_text(&mut self, msg_idx: u32, text: &str) {
-        let limit = match self.table {
-            TableId::Events => MAX_EVENT_SUMMARY_ROWS,
-            TableId::DeviceAvailabilityTransitions => MAX_AVAILABILITY_SUMMARY_UIDS,
-            _ => return,
-        };
-        if self.slots.len() >= limit || text.is_empty() { return; }
+        if text.is_empty() { return; }
         let start = self.text.len();
         self.text.push_str(text);
         self.slots.push((msg_idx, start..self.text.len()));

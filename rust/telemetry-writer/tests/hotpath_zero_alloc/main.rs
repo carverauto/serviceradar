@@ -348,7 +348,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         .collect();
     let now = Instant::now();
     for (idx, (dataset, msg)) in messages.iter().enumerate() {
-        outputs.prepare_summaries(&csv_coalescers);
         let sr_out = dispatch_dataset(
             *dataset,
             msg,
@@ -364,7 +363,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         assert!(sr_tables > 0, "csv handoff {dataset:?}");
         if *dataset != DatasetId::Flows {
             let payload = if *dataset == DatasetId::Metrics { &metric_batches[1][..] } else { msg.payload };
-            outputs.prepare_summaries(&pg_coalescers);
             let pg_out = dispatch_dataset(
                 *dataset,
                 &MessageView { payload, ..*msg },
@@ -410,7 +408,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     nats_msg_id: None,
                     ..*msg
                 };
-                outputs.prepare_summaries(&csv_coalescers);
                 let outcome = dispatch_dataset(
                     *dataset,
                     msg,
@@ -432,7 +429,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 outputs.clear();
                 black_box(sr_n);
                 if *dataset != DatasetId::Flows {
-                    outputs.prepare_summaries(&pg_coalescers);
                     let pg_outcome = dispatch_dataset(
                         *dataset,
                         msg,

@@ -21,7 +21,7 @@
 //! column count. The sink emits tuples only; the `PGCOPY` header and trailer
 //! are added once per load by [`crate::coalescer::TableBuffer::materialize`].
 
-use bytes::BytesMut;
+use bytes::{BufMut, BytesMut};
 use sha2::{Digest, Sha256};
 
 use super::cnpg_field as pg;
@@ -190,7 +190,7 @@ impl TableRowSink {
         match self.format {
             SinkFormat::StarRocksCsv => {
                 if idx > 0 {
-                    self.buf.extend_from_slice(&[CSV_COLUMN_SEP]);
+                    self.buf.put_u8(CSV_COLUMN_SEP);
                 }
                 Slot::Csv(idx)
             }
@@ -461,7 +461,7 @@ impl TableRowSink {
             return Ok(());
         }
         match self.format {
-            SinkFormat::StarRocksCsv => self.buf.extend_from_slice(&[CSV_ROW_DELIM]),
+            SinkFormat::StarRocksCsv => self.buf.put_u8(CSV_ROW_DELIM),
             SinkFormat::StarRocksNdJson => self.buf.extend_from_slice(b"}\n"),
             SinkFormat::CnpgBinaryCopy => {}
         }

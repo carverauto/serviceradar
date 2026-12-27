@@ -273,9 +273,11 @@ impl SeenSet {
     }
 }
 
-/// Fast non-zero 128-bit FNV-1a-pair fingerprint (zero heap allocations).
 #[inline]
 fn fingerprint128(bytes: &[u8]) -> u128 {
+    if let Ok(key) = <[u8; 8]>::try_from(bytes) {
+        return (1u128 << 64) | u128::from(u64::from_le_bytes(key));
+    }
     struct Fnv(u64);
     impl Hasher for Fnv {
         fn finish(&self) -> u64 {

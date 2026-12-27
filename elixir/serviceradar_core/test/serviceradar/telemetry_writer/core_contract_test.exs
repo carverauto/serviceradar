@@ -232,7 +232,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
       pid =
         start_supervised!(
-          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0,
+          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0, required_streams: ["example-writer-otel-traces"],
            clock_fun: fn -> 1_700_000_000_000 end}
         )
 
@@ -329,19 +329,31 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   describe "Supervisor" do
     test "writer-only coordinator owns shared consumers without Broadway" do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)
-      legacy = System.get_env("EVENT_WRITER_ENABLED")
+      env = System.get_env("EVENT_WRITER_ENABLED")
+      horizon = System.get_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED")
       on_exit(fn ->
         restore_env(previous)
-        restore_system_env("EVENT_WRITER_ENABLED", legacy)
+        restore_system_env("EVENT_WRITER_ENABLED", env)
+        restore_system_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", horizon)
       end)
 
-      System.put_env("EVENT_WRITER_ENABLED", "false")
       Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
+      System.put_env("EVENT_WRITER_ENABLED", "false")
+      System.put_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", "true")
       children = ServiceRadar.Cluster.CoordinatorChildren.children()
-      assert Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.ConsumerReconciler}, &1))
-      refute Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.CoordinatorSupervisor}, &1))
-    end
+      assert ServiceRadar.EventWriter.HorizonTopologyConsumer in children
+      assert Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.CoordinatorSupervisor}, &1))
+      assert {:ok, {_, specs}} = ServiceRadar.EventWriter.CoordinatorSupervisor.init([])
 
+      assert Enum.map(specs, & &1.id) == [
+               ServiceRadar.EventWriter.ConsumerReconciler,
+               ServiceRadar.Edge.PipelineStats,
+               ServiceRadar.EventWriter.ConsumerLagReporter,
+               ServiceRadar.FlowAttribution.Correlator,
+               ServiceRadar.Edge.AddonRecordsStream,
+               ServiceRadar.Edge.AddonReturns
+             ]
+    end
 
     test "is disabled unless configured and starts its children when it is" do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)
@@ -419,6 +431,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       "replica_id" => replica_id,
       "ready" => ready,
       "cutover_open" => true,
+      "consumer_lag" => %{"example-writer-otel-traces" => 0},
       "shutting_down" => Keyword.get(opts, :shutting_down, false),
       "reported_at_unix_ms" => 1_700_000_000_000,
       "leaf_source_messages" => 12,

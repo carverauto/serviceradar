@@ -167,6 +167,7 @@ impl ReplicaServices {
         let now = unix_now_ms();
         let mut report = self.health.report();
         report.required_streams = super::core_worker::required_durables(
+            &self.config.consumer_base,
             &self.config.active_datasets(),
             &self.config.ordered_block_ids,
             report.cutover_open,

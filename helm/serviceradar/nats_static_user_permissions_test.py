@@ -145,13 +145,13 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
                 "$JS.API.CONSUMER.MSG.NEXT.events.example", "$KV.telemetry_block_leases.b001",
                 "metrics.event_writer.warehouse", "serviceradar.telemetry_writer.health.example", "serviceradar.telemetry_writer.seasonal",
                 "metrics.ingestion_lanes", "telemetry.edge-record-dlq.v1.example",
-                "addons.records.example.v1", "otel.traces.raw", "logs.otel",
-                "otel.metrics.raw", "otel.metrics.derived", "serviceradar.horizon.outages.example",
+                "addons.records.example.v1", "serviceradar.horizon.outages.example",
                 "serviceradar.horizon.bgp.example", "state.v1.example.b001",
                 "alerts.candidates.v1.b001.v0001", "notify.v1.example", "telemetry.dlq.v1.example",
             ):
                 self.assertEqual(may_publish(writer, subject), enabled, subject)
             for subject in (
+                "otel.traces.raw", "logs.otel", "otel.metrics.raw", "otel.metrics.derived",
                 "logs.normalized.example", "serviceradar.horizon.other.example",
                 "addons.records.example.v2", "$KV.other.example",
                 "$JS.API.CONSUMER.CREATE.events", "$JS.API.CONSUMER.UPDATE.events.example",

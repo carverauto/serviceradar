@@ -59,7 +59,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       clock_fun: Keyword.get(opts, :clock_fun, fn -> System.system_time(:millisecond) end),
       required_streams:
         opts
-        |> Keyword.get(:required_streams, [])
+        |> Keyword.get_lazy(:required_streams, &ServiceRadar.TelemetryWriter.StateStreamSpec.writer_durables/0)
         |> Enum.map(&to_string/1)
         |> Enum.uniq(),
       stale_after_ms: Keyword.get(opts, :stale_after_ms, @default_stale_after_ms),
@@ -172,10 +172,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       end)
       |> MapSet.new(&to_string/1)
 
-    streams_without_consumers =
-      (required_streams ++ Enum.flat_map(live_ready, & &1.required_streams))
-      |> Enum.uniq()
-      |> Enum.reject(&MapSet.member?(covered_streams, &1))
+    streams_without_consumers = Enum.reject(required_streams, &MapSet.member?(covered_streams, &1))
 
     healthy? = live_ready != [] and streams_without_consumers == []
 

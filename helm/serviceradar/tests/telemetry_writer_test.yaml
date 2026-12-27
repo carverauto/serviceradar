@@ -29,7 +29,16 @@ tests:
     set:
       telemetryWriter.enabled: true
       telemetryWriter.replicaCount: 3
+      core.extraEnv.EVENT_WRITER_CONSUMER_NAME: example-writer
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EVENT_WRITER_CONSUMER_NAME
+            value: example-writer
+        documentSelector:
+          path: kind
+          value: Deployment
       - equal:
           path: spec.replicas
           value: 3
@@ -429,3 +438,41 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: telemetry-writer-key.pem
+
+  - it: rejects a tenant budget that cannot place writer streams and snapshots
+    template: templates/nats.yaml
+    set:
+      telemetryWriter.enabled: true
+      nats.jetstream.profile: tenant-2g
+      nats.replicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: 'TELEMETRY_WRITER_HEALTH: 16777216 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'KV_telemetry_block_leases: 4194304 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'KV_SERVICERADAR_WRITER_LEASES: 4194304 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'STATE_V1: 268435456 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'SNMP_TRAPS: 268435456 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'TELEMETRY_DLQ_V1: 134217728 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'KV_SERVICERADAR_WRITER_SNAPSHOTS: 67108864 bytes .* x R1, spread'
+      - failedTemplate:
+          errorPattern: 'OBJ_SERVICERADAR_WRITER_PAYLOADS: 536870912 bytes .* x R1, spread'
+
+  - it: fits compact writer reservations on a single server
+    template: templates/nats.yaml
+    set:
+      telemetryWriter.enabled: true
+      nats.jetstream.profile: compact
+      nats.replicas: 1
+      nats.persistence.size: 10Gi
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - isKind:
+          of: StatefulSet

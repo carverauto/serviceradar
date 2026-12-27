@@ -97,23 +97,25 @@ pub(super) fn transform_flow_protobuf(
     let dst_mac = wire::format_mac_u64(flow.dst_mac, &mut dst_mac_buf);
 
     // Zero-allocation snapshot lookups (OUI, app classifier, provider/prefix tries).
-    let oui_snap = ctx.snapshots.oui_table.load();
-    let src_mac_vendor = oui_snap.as_deref().and_then(|t| {
-        (flow.src_mac != 0)
-            .then(|| {
-                t.value
-                    .vendor_for_oui(((flow.src_mac >> 24) & 0x00ff_ffff) as u32)
-            })
-            .flatten()
-    });
-    let dst_mac_vendor = oui_snap.as_deref().and_then(|t| {
-        (flow.dst_mac != 0)
-            .then(|| {
-                t.value
-                    .vendor_for_oui(((flow.dst_mac >> 24) & 0x00ff_ffff) as u32)
-            })
-            .flatten()
-    });
+    let oui_snap = if flow.src_mac | flow.dst_mac == 0 {
+        None
+    } else {
+        ctx.snapshots.oui_table.load()
+    };
+    let vendor = |mac: u64| {
+        if mac == 0 {
+            return None;
+        }
+        oui_snap.as_deref()?.value.vendor_for_oui(((mac >> 24) & 0x00ff_ffff) as u32)
+    };
+    let src_mac_vendor = vendor(flow.src_mac);
+    let dst_mac_vendor = if flow.src_mac != 0 && flow.dst_mac != 0
+        && flow.src_mac >> 24 == flow.dst_mac >> 24
+    {
+        src_mac_vendor
+    } else {
+        vendor(flow.dst_mac)
+    };
 
     let app_snap = ctx.snapshots.flow_app_rules.load();
     let fallback = snapshot_client::FlowAppRulesSnapshot::default();
@@ -121,7 +123,11 @@ pub(super) fn transform_flow_protobuf(
     let app = rules.classify(partition, flow.proto.try_into().ok().filter(|p| *p != 0),
         src_ip.map(|v| v.0), dst_ip.map(|v| v.0), flow.src_port.try_into().ok().filter(|p| *p != 0),
         flow.dst_port.try_into().ok().filter(|p| *p != 0));
-    let trie_snap = ctx.snapshots.network_tries.load();
+    let trie_snap = if src_ip.is_some() || dst_ip.is_some() {
+        ctx.snapshots.network_tries.load()
+    } else {
+        None
+    };
     let src_provider = trie_snap
         .as_deref()
         .and_then(|t| src_ip.and_then(|(ip, _)| t.value.provider_for(ip)));
@@ -142,16 +148,20 @@ pub(super) fn transform_flow_protobuf(
     ]
     .into_iter()
     .find(|&ns| ns > 0);
-    let time = chosen_ns
-        .and_then(|ns| parse_epoch(i128::from(ns)))
-        .unwrap_or(ExDateTime::new(msg.received_at_us, 6));
+    let chosen_time = chosen_ns.and_then(|ns| parse_epoch(i128::from(ns)));
+    let time = chosen_time.unwrap_or(ExDateTime::new(msg.received_at_us, 6));
     let time_us = time.unix_us;
-    let start = (flow.time_flow_start_ns > 0)
-        .then(|| parse_epoch(i128::from(flow.time_flow_start_ns)))
-        .flatten();
-    let end = (flow.time_flow_end_ns > 0)
-        .then(|| parse_epoch(i128::from(flow.time_flow_end_ns)))
-        .flatten();
+    let endpoint_time = |ns: u64| {
+        if ns == 0 {
+            None
+        } else if Some(ns) == chosen_ns {
+            chosen_time
+        } else {
+            parse_epoch(i128::from(ns))
+        }
+    };
+    let start = endpoint_time(flow.time_flow_start_ns);
+    let end = endpoint_time(flow.time_flow_end_ns);
     let start_us = start.map(|t| t.unix_us);
     let end_us = end.map(|t| t.unix_us);
 

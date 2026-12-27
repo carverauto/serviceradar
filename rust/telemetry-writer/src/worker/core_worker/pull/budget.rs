@@ -100,6 +100,7 @@ impl BindingState {
 ///   If `assigned_blocks` is empty, no ordered bindings are created so an
 ///   unleased ordered durable is never bound.
 pub(in crate::worker::core_worker) fn build_bindings(
+    base: &str,
     active: &[DatasetId],
     assigned_blocks: &[u16],
 ) -> Vec<BindingState> {
@@ -107,7 +108,7 @@ pub(in crate::worker::core_worker) fn build_bindings(
     for binding in active_bindings(active) {
         if matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery) {
             if assigned_blocks.contains(&0) {
-                let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+                let durable = durable_name(base, binding.consumer);
                 out.push(BindingState::new(binding, durable, Some(0)));
             }
         } else if binding.block_leased {
@@ -116,10 +117,10 @@ pub(in crate::worker::core_worker) fn build_bindings(
                 out.push(BindingState::new(binding, durable, Some(block_id)));
             }
         } else {
-            let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+            let durable = durable_name(base, binding.consumer);
             out.push(BindingState::new(binding, durable, None));
             if binding.consumer == "NETFLOW_RAW" {
-                for extra in crate::worker::routing::extra_flow_durables() {
+                for extra in crate::worker::routing::extra_flow_durables(base) {
                     out.push(BindingState::new(binding, extra, None));
                 }
             }

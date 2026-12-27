@@ -192,6 +192,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         config = st.streams["KV_#{bucket}"]["config"]
         assert config["subjects"] == ["$KV.#{bucket}.>"]
         assert config["max_msgs_per_subject"] == 1
+        assert config["max_bytes"] == 4_194_304
         if bucket == "telemetry_block_leases", do: assert(config["max_age"] == 60_000_000_000)
       end
 

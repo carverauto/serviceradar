@@ -141,7 +141,7 @@ impl CoreWorker {
         let active = config.active_datasets();
         let snapshot_keys = active.iter().map(|d| d.snapshot_key()).collect();
         let leases = LeaseManager::new(worker_id, &config);
-        let bindings = build_bindings(&active, leases.assigned_blocks());
+        let bindings = build_bindings(&config.consumer_base, &active, leases.assigned_blocks());
         let binding_count = bindings.len();
         let settings = config.initial_settings.clone();
         let default_msgs = default_max_in_flight_messages(&settings);

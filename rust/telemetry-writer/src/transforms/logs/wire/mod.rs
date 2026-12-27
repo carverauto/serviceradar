@@ -129,8 +129,15 @@ impl<'a> WireReader<'a> {
 
     #[inline]
     pub(crate) fn read_varint(&mut self) -> Result<u64, WireError> {
-        let mut result = 0u64;
-        let mut shift = 0u32;
+        let Some(&first) = self.buf.get(self.pos) else {
+            return Err(WireError::new("truncated varint"));
+        };
+        self.pos += 1;
+        if first < 128 {
+            return Ok(u64::from(first));
+        }
+        let mut result = u64::from(first & 0x7f);
+        let mut shift = 7u32;
         loop {
             let Some(&byte) = self.buf.get(self.pos) else {
                 return Err(WireError::new("truncated varint"));
@@ -144,9 +151,6 @@ impl<'a> WireReader<'a> {
                 return Ok(result);
             }
             shift += 7;
-            if shift >= 70 {
-                return Err(WireError::new("varint exceeds 10 bytes"));
-            }
         }
     }
 
@@ -293,18 +297,12 @@ impl<const N: usize> StackStr<N> {
     }
 
     #[inline]
-    pub(crate) fn push_u64(&mut self, mut v: u64) -> bool {
+    pub(crate) fn push_u64(&mut self, v: u64) -> bool {
         if v < 10 {
             return self.push_byte(b'0' + v as u8);
         }
         let mut tmp = [0u8; 20];
-        let mut pos = 20;
-        while v > 0 {
-            pos -= 1;
-            tmp[pos] = b'0' + (v % 10) as u8;
-            v /= 10;
-        }
-        let slice = &tmp[pos..];
+        let slice = crate::arena::decimal_bytes(v, &mut tmp);
         if self.len + slice.len() > N {
             return false;
         }

@@ -74,6 +74,7 @@ impl fmt::Debug for CnpgConfig {
 pub struct WriterConfig {
     pub replica_id: String,
     pub nats_url: String,
+    pub consumer_base: String,
     pub nats_ca_file: Option<String>,
     pub nats_cert_file: Option<String>,
     pub nats_key_file: Option<String>,
@@ -151,6 +152,8 @@ impl WriterConfig {
         Self {
             replica_id,
             nats_url: nats_url.into(),
+            consumer_base: std::env::var("EVENT_WRITER_CONSUMER_NAME")
+                .unwrap_or_else(|_| super::routing::DEFAULT_CONSUMER_BASE.to_owned()),
             nats_ca_file: None,
             nats_cert_file: None,
             nats_key_file: None,

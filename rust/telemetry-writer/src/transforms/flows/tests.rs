@@ -255,6 +255,7 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
         received_at_us: 1_750_000_000_000_000,
     };
 
+    let mut sinks = make_sinks();
     let mut out_a = TransformOutputs::default();
     let mut out_b = TransformOutputs::default();
     assert_eq!(
@@ -262,12 +263,16 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
             &mk_msg(leaf_a),
             &ctx,
             &mut ScratchArena::with_defaults(),
-            &mut make_sinks(),
+            &mut sinks,
             &mut out_a,
         )
         .unwrap(),
         TransformOutcome::Stored
     );
+    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    assert_eq!(row["src_endpoint_ip"], "192.0.2.10");
+    assert_eq!(row["dst_endpoint_ip"], "198.51.100.20");
+    assert_eq!(row["sampler_address"], "203.0.113.1");
     assert_eq!(
         transform_flows(
             &mk_msg(leaf_b),

@@ -377,4 +377,12 @@ async fn balance_workers(total: u16, disjoint: bool) {
         assert!(Instant::now() < deadline, "each replica must consume its block");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    if disjoint {
+        let [remaining, lost] = workers;
+        drop(lost);
+        let report = remaining.pool.health_state().report();
+        assert_eq!(report.consumer_lag.len(), 64);
+        assert!(report.consumer_lag.contains_key("serviceradar-event-writer-logs-b063"));
+        assert!(!report.consumer_lag.contains_key("serviceradar-event-writer-logs-b064"));
+    }
 }
