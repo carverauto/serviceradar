@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use serde_json::Value;
-use serviceradar_rule_index::{GroupValue, RecordView, Signal};
+use serviceradar_rule_index::{GroupValue, Node, RecordView, Signal};
 
 use serviceradar_telemetry_proto::{
     CandidateKind, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
@@ -31,7 +31,7 @@ pub(super) fn emit<'k, 'v>(
     group: &mut dyn Iterator<Item = (&'k str, GroupValue<'v>)>,
     id: &str,
     timestamp_us: i64,
-    record: &Value,
+    record: Node<'_>,
     payload: &str,
 ) {
     let mut c = outputs.candidate_pool.pop().unwrap_or_default();
@@ -93,10 +93,10 @@ pub(super) fn emit<'k, 'v>(
     push_candidate_with_limit(outputs, c, limit, Some((record, fields)));
 }
 
-pub(super) fn metric_reference(dst: &mut String, record: &Value, timestamp_us: i64) {
+pub(super) fn metric_reference(dst: &mut String, record: Node<'_>, timestamp_us: i64) {
     write!(dst, "{{\"timestamp_us\":{timestamp_us}").unwrap();
     for key in ["gateway_id", "series_key", "partition", "metric_name", "device_id"] {
-        if let Some(text) = record.get(key).and_then(Value::as_str) {
+        if let Some(text) = record.get(key).and_then(Node::as_str) {
             string_field(dst, key, text);
         } else {
             write!(dst, ",\"{key}\":null").unwrap();
@@ -148,14 +148,15 @@ fn project(dst: &mut String, view: &RecordView<'_>, signal: Signal, groups: &str
         if value.as_str().is_some_and(|s| s.len() > budget) { return; }
         if dst.len() > 1 { dst.push(','); }
         push_json_str(dst, key);
-        write!(dst, ":{value}").unwrap();
+        dst.push(':');
+        value.write_json(dst);
     }
 }
 
 pub(super) fn bound_reference(
     c: &mut serviceradar_telemetry_proto::Candidate,
     limit: usize,
-    borrowed: Option<(&Value, &[String])>,
+    borrowed: Option<(Node<'_>, &[String])>,
 ) {
     use prost::Message;
     use sha2::{Digest, Sha256};
@@ -167,7 +168,7 @@ pub(super) fn bound_reference(
             serde_json::from_str::<Value>(&c.inline_payload_json).unwrap_or_default(),
             serde_json::from_str::<Vec<String>>(&c.rule_read_fields_json).unwrap_or_default(),
         );
-        (&owned.0, owned.1.as_slice())
+        (Node::from(&owned.0), owned.1.as_slice())
     };
     c.inline_payload_json.clear();
     c.rule_read_fields_json.clear();

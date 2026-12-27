@@ -241,8 +241,8 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
 
 pub fn event_payload(prefix: &str) -> Vec<u8> {
     let mut attributes = serde_json::Map::new();
-    for i in 0..12 {
-        attributes.insert(format!("{prefix}{i}"), serde_json::json!({"label":"example"}));
+    for i in 0..32 {
+        attributes.insert(format!("{prefix}{i}"), serde_json::json!(i));
     }
     let mut payload = br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection","device":{"note":"\"example\"\n\uD83D\uDE80","port":443,"active":true},"unmapped":{"log_attributes":"#.to_vec();
     serde_json::to_writer(&mut payload, &attributes).unwrap();

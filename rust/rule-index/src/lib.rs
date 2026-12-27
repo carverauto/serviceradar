@@ -11,6 +11,8 @@ mod compiler;
 mod matcher;
 mod model;
 mod promotion;
+mod record;
+pub use record::{Node, RecordArena};
 mod trie;
 
 pub use compiler::{CompiledRuleIndex, IndexStats};

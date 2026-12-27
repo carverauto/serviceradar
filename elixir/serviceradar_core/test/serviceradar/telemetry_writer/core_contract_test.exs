@@ -64,12 +64,21 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     compile = {nif, :compile_index, 1}
     :erlang.trace_pattern(compile, true, [:call_count])
     on_exit(fn -> :erlang.trace_pattern(compile, false, [:call_count]) end)
-    log = %{"attributes" => %{"zone" => "west"}}
-    assert {:ok, %{"results" => [^log]}} =
-             ServiceRadar.Observability.RuleIndexNif.preview_logs(
-               %{"attribute_equals" => %{"zone" => "west"}},
-               [%{"attributes" => %{"zone" => "east"}}, log]
-             )
+    log = %{"attributes" => %{"zone" => "west"}, "resource_attributes" => %{"region" => "north"}}
+    stored = Map.new(log, fn {key, value} -> {key, Jason.encode!(value)} end)
+    clause = %{
+      "attribute_equals" => %{"zone" => "west"},
+      "resource_attribute_equals" => %{"region" => "north"}
+    }
+
+    assert {:ok, %{"results" => [^log, ^stored]}} =
+             nif.preview_logs(clause, [
+               log,
+               %{stored | "attributes" => ~s({"zone":"east"})},
+               %{stored | "resource_attributes" => ~s({"region":"south"})},
+               stored
+             ])
+
     assert {:call_count, 1} = :erlang.trace_info(compile, :call_count)
   end
 

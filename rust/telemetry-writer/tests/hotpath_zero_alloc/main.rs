@@ -286,7 +286,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             },
         ),
     ];
-    let events = ["alpha", "bravo"].map(payloads::event_payload);
+    let events = ["alpha", "bravo", "delta", "gamma"].map(payloads::event_payload);
     let event = MessageView {
         subject: "events.ocsf.example",
         payload: &events[0],
@@ -403,7 +403,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 let msg_idx = (iter * 8 + idx) as u32;
                 let msg = &MessageView {
                     payload: match dataset {
-                        DatasetId::Events => &events[iter % 2],
+                        DatasetId::Events => &events[iter % events.len()],
                         DatasetId::Metrics => &metric_batches[iter],
                         DatasetId::OtelTraces => &traces[iter + 1],
                         DatasetId::Flows => &flows[iter + 1],

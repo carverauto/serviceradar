@@ -1,5 +1,6 @@
 //! Data model types for rule snapshots, record views, match outputs, and errors.
 
+use crate::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -147,7 +148,7 @@ pub enum IndexError {
 /// Zero-copy view over a log, event, or metric record with pre-extracted hot fields.
 #[derive(Debug, Clone)]
 pub struct RecordView<'a> {
-    pub raw: &'a Value,
+    pub raw: Node<'a>,
     pub subject: Option<&'a str>,
     pub service_name: Option<&'a str>,
     pub metric_name: Option<&'a str>,
@@ -162,7 +163,8 @@ pub struct RecordView<'a> {
 
 impl<'a> RecordView<'a> {
     /// Builds a view for an event record (`log_name` -> subject, `log_provider` -> service_name).
-    pub fn from_event(raw: &'a Value) -> Self {
+    pub fn from_event(raw: impl Into<Node<'a>>) -> Self {
+        let raw = raw.into();
         let obj = raw.as_object();
         let subject = obj.and_then(|m| get_str(m, "log_name"));
         let service_name = obj.and_then(|m| get_str(m, "log_provider"));
@@ -173,7 +175,7 @@ impl<'a> RecordView<'a> {
         let body = obj.and_then(|m| get_str(m, "message"));
         let device_uid = obj.and_then(|m| {
             m.get("device")
-                .and_then(Value::as_object)
+                .and_then(Node::as_object)
                 .and_then(|d| get_str(d, "uid"))
                 .or_else(|| get_str(m, "device_uid"))
         });
@@ -195,11 +197,12 @@ impl<'a> RecordView<'a> {
     }
 
     /// Builds a view for a log record (`attributes.serviceradar.ingest.subject` -> subject).
-    pub fn from_log(raw: &'a Value) -> Self {
+    pub fn from_log(raw: impl Into<Node<'a>>) -> Self {
+        let raw = raw.into();
         let obj = raw.as_object();
         let attrs = obj
             .and_then(|m| m.get("attributes"))
-            .and_then(Value::as_object);
+            .and_then(Node::as_object);
         let subject = attrs.and_then(extract_ingest_subject);
         let service_name = obj.and_then(|m| get_str(m, "service_name"));
         let severity_id = obj.and_then(|m| get_f64(m, "severity_number"));
@@ -214,12 +217,12 @@ impl<'a> RecordView<'a> {
                     get_str(a, "device_uid")
                         .or_else(|| {
                             a.get("device")
-                                .and_then(Value::as_object)
+                                .and_then(Node::as_object)
                                 .and_then(|d| get_str(d, "uid"))
                         })
                         .or_else(|| {
                             a.get("device.uid")
-                                .and_then(Value::as_str)
+                                .and_then(Node::as_str)
                                 .or_else(|| get_nested_str(a, "device.uid"))
                         })
                 })
@@ -242,7 +245,8 @@ impl<'a> RecordView<'a> {
     }
 
     /// Builds a view for a metric record.
-    pub fn from_metric(raw: &'a Value) -> Self {
+    pub fn from_metric(raw: impl Into<Node<'a>>) -> Self {
+        let raw = raw.into();
         let obj = raw.as_object();
         let metric_name = obj.and_then(|m| get_str(m, "metric_name"));
         let service_name = obj.and_then(|m| get_str(m, "service_name"));
@@ -251,7 +255,7 @@ impl<'a> RecordView<'a> {
                 .or_else(|| get_str(m, "device_uid"))
                 .or_else(|| {
                     m.get("device")
-                        .and_then(Value::as_object)
+                        .and_then(Node::as_object)
                         .and_then(|d| get_str(d, "uid"))
                 })
         });
@@ -314,12 +318,12 @@ pub struct LogMatchOutput {
     pub promotions: Vec<PromotionMatch>,
 }
 
-fn get_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    map.get(key).and_then(Value::as_str)
+fn get_str<'a>(map: Node<'a>, key: &str) -> Option<&'a str> {
+    map.get(key).and_then(Node::as_str)
 }
 
-fn get_i64(map: &Map<String, Value>, key: &str) -> Option<i64> {
-    match map.get(key) {
+fn get_i64(map: Node<'_>, key: &str) -> Option<i64> {
+    match map.get(key)?.scalar() {
         Some(Value::Number(n)) => n
             .as_i64()
             .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok())),
@@ -327,46 +331,46 @@ fn get_i64(map: &Map<String, Value>, key: &str) -> Option<i64> {
     }
 }
 
-fn get_f64(map: &Map<String, Value>, key: &str) -> Option<f64> {
-    map.get(key).and_then(Value::as_f64)
+fn get_f64(map: Node<'_>, key: &str) -> Option<f64> {
+    map.get(key).and_then(Node::as_f64)
 }
 
-fn get_nested_str<'a>(map: &'a Map<String, Value>, path: &str) -> Option<&'a str> {
+fn get_nested_str<'a>(map: Node<'a>, path: &str) -> Option<&'a str> {
     if let Some(direct) = map.get(path)
         && !direct.is_null()
     {
         return direct.as_str();
     }
-    let mut cur: Option<&'a Value> = None;
+    let mut cur: Option<Node<'a>> = None;
     let mut first = true;
     for segment in path.split('.') {
         if first {
             cur = map.get(segment);
             first = false;
         } else {
-            cur = cur.and_then(Value::as_object).and_then(|m| m.get(segment));
+            cur = cur.and_then(Node::as_object).and_then(|m| m.get(segment));
         }
         cur?;
     }
-    cur.and_then(Value::as_str)
+    cur.and_then(Node::as_str)
 }
 
-pub(crate) fn extract_ingest_subject(attrs: &Map<String, Value>) -> Option<&str> {
+pub(crate) fn extract_ingest_subject(attrs: Node<'_>) -> Option<&str> {
     get_nested_str(attrs, "serviceradar.ingest.subject").or_else(|| {
         attrs
             .get("serviceradar.ingest")
-            .and_then(Value::as_object)
+            .and_then(Node::as_object)
             .and_then(|nested| get_str(nested, "subject"))
     })
 }
 
-fn extract_event_type_from_attrs(attrs: &Map<String, Value>) -> Option<&str> {
+fn extract_event_type_from_attrs(attrs: Node<'_>) -> Option<&str> {
     get_nested_str(attrs, "event_type")
 }
 
-fn extract_event_type_from_event(event: &Map<String, Value>) -> Option<&str> {
-    if let Some(unmapped) = event.get("unmapped").and_then(Value::as_object) {
-        if let Some(log_attrs) = unmapped.get("log_attributes").and_then(Value::as_object)
+fn extract_event_type_from_event(event: Node<'_>) -> Option<&str> {
+    if let Some(unmapped) = event.get("unmapped").and_then(Node::as_object) {
+        if let Some(log_attrs) = unmapped.get("log_attributes").and_then(Node::as_object)
             && !log_attrs.is_empty()
         {
             return extract_event_type_from_attrs(log_attrs);

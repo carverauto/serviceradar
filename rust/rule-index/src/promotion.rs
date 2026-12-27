@@ -1,6 +1,7 @@
 //! Log-to-OCSF-event promotion matching and alert policy parity with
 //! `ServiceRadar.Observability.LogPromotion`.
 
+use crate::Node;
 use crate::matcher::{
     CompiledPredicates, get_nested_value, match_attr_regex_uncompiled, match_body_value, match_map,
     match_service_name_value, match_severity_values, match_subject_prefix, match_value,
@@ -19,26 +20,26 @@ pub fn rule_matches_promotion(log: &Value, rule: &PromotionRule) -> bool {
     if rule.match_clause.get("always").and_then(Value::as_bool) == Some(true) {
         return true;
     }
-    promotion_match_clause_matches_with(log, &rule.match_clause, None)
+    promotion_match_clause_matches_with(log.into(), &rule.match_clause, None)
 }
 
 pub(crate) fn promotion_match_clause_matches_with(
-    log: &Value,
+    log: Node<'_>,
     match_clause: &Map<String, Value>,
     compiled: Option<&CompiledPredicates>,
 ) -> bool {
     let Some(obj) = log.as_object() else {
         return false;
     };
-    let empty = Map::new();
+    let empty = Node::empty();
     let attrs = obj
         .get("attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+        .and_then(Node::as_object)
+        .unwrap_or(empty);
     let resource_attrs = obj
         .get("resource_attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+        .and_then(Node::as_object)
+        .unwrap_or(empty);
     let subject = extract_ingest_subject(attrs);
 
     let body_ok = match compiled {
@@ -67,7 +68,7 @@ pub(crate) fn promotion_match_clause_matches_with(
         && attr_regex_ok
 }
 
-fn match_event_type(attrs: &Map<String, Value>, match_clause: &Map<String, Value>) -> bool {
+fn match_event_type(attrs: Node<'_>, match_clause: &Map<String, Value>) -> bool {
     let Some(expected) = match_clause.get("event_type") else {
         return true;
     };
@@ -84,7 +85,7 @@ fn match_event_type(attrs: &Map<String, Value>, match_clause: &Map<String, Value
 /// Resolves the OCSF severity ID for a promoted event.
 ///
 /// Mirrors `LogPromotion.resolve_severity/2`.
-pub fn resolve_promotion_severity(log: &Value, event_overrides: &Map<String, Value>) -> i64 {
+pub fn resolve_promotion_severity<'a>(log: impl Into<Node<'a>>, event_overrides: &Map<String, Value>) -> i64 {
     if let Some(id) = event_overrides.get("severity_id").and_then(Value::as_str).and_then(|v| v.parse().ok()) {
         return id;
     }
@@ -94,11 +95,11 @@ pub fn resolve_promotion_severity(log: &Value, event_overrides: &Map<String, Val
     if let Some(text) = event_overrides.get("severity").and_then(Value::as_str) {
         return severity_from_text(text);
     }
-    if let Some(obj) = log.as_object() {
-        if let Some(number) = obj.get("severity_number").and_then(Value::as_f64) {
+    if let Some(obj) = log.into().as_object() {
+        if let Some(number) = obj.get("severity_number").and_then(Node::as_f64) {
             return severity_from_otel_number(number);
         }
-        if let Some(text) = obj.get("severity_text").and_then(Value::as_str) {
+        if let Some(text) = obj.get("severity_text").and_then(Node::as_str) {
             return severity_from_text(text);
         }
     }

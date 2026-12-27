@@ -128,7 +128,14 @@ fn match_metric_impl(index: &CompiledRuleIndex, record_json: &str) -> Result<Str
 }
 
 fn match_log_impl(index: &CompiledRuleIndex, record_json: &str) -> Result<String, String> {
-    let raw = parse_record_json(record_json)?;
+    let mut raw = parse_record_json(record_json)?;
+    for key in ["attributes", "resource_attributes"] {
+        if let Some(value) = raw.get_mut(key) {
+            if let Some(Ok(Value::Object(fields))) = value.as_str().map(serde_json::from_str) {
+                *value = Value::Object(fields);
+            }
+        }
+    }
     let view = RecordView::from_log(&raw);
     let output: LogMatchOutputDto = index.match_log(&view).into();
     serde_json::to_string(&output).map_err(|err| format!("failed to serialize log output: {err}"))
@@ -164,25 +171,6 @@ fn match_log(
     record_json: String,
 ) -> Result<String, String> {
     contained(|| match_log_impl(&index.0, &record_json))
-}
-
-#[rustler::nif(schedule = "DirtyCpu")]
-fn preview_match(
-    snapshot_json: String,
-    signal: String,
-    record_json: String,
-) -> Result<String, String> {
-    contained(|| {
-        let index = compile_from_json(&snapshot_json)?;
-        match signal.trim().to_ascii_lowercase().as_str() {
-            "event" => match_event_impl(&index, &record_json),
-            "metric" => match_metric_impl(&index, &record_json),
-            "log" => match_log_impl(&index, &record_json),
-            other => Err(format!(
-                "unsupported signal {other:?}; expected \"event\", \"metric\", or \"log\""
-            )),
-        }
-    })
 }
 
 rustler::init!("Elixir.ServiceRadar.Observability.RuleIndexNif");

@@ -4,6 +4,7 @@
 pub(crate) mod metric;
 mod predicates;
 
+use crate::Node;
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -102,10 +103,10 @@ pub fn anomaly_open_rule(rule: &StatefulRule) -> bool {
         return false;
     };
     match_value(
-        Some(&Value::String("anomaly".to_owned())),
+        Some(Node::from(&Value::String("anomaly".to_owned()))),
         attrs.get("event_type").unwrap_or(&Value::Null),
     ) && match_value(
-        Some(&Value::String("anomaly_open".to_owned())),
+        Some(Node::from(&Value::String("anomaly_open".to_owned()))),
         attrs.get("anomaly.state").unwrap_or(&Value::Null),
     )
 }
@@ -125,26 +126,26 @@ pub fn event_candidate(event: &Value, rule: &StatefulRule) -> bool {
 }
 
 pub fn log_matches(log: &Value, match_clause: &Map<String, Value>) -> bool {
-    log_matches_with(log, match_clause, None)
+    log_matches_with(log.into(), match_clause, None)
 }
 
 pub(crate) fn log_matches_with(
-    log: &Value,
+    log: Node<'_>,
     match_clause: &Map<String, Value>,
     compiled: Option<&CompiledPredicates>,
 ) -> bool {
     let Some(obj) = log.as_object() else {
         return false;
     };
-    let empty = Map::new();
+    let empty = Node::empty();
     let attrs = obj
         .get("attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+        .and_then(Node::as_object)
+        .unwrap_or(empty);
     let resource_attrs = obj
         .get("resource_attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+        .and_then(Node::as_object)
+        .unwrap_or(empty);
     let subject = extract_ingest_subject(attrs);
 
     let body_ok = match compiled {
@@ -172,21 +173,21 @@ pub(crate) fn log_matches_with(
         && attr_regex_ok
 }
 
-pub fn event_matches(event: &Value, match_clause: &Map<String, Value>) -> bool {
-    event_matches_with(event, match_clause, None)
+pub fn event_matches<'a>(event: impl Into<Node<'a>>, match_clause: &Map<String, Value>) -> bool {
+    event_matches_with(event.into(), match_clause, None)
 }
 
 pub(crate) fn event_matches_with(
-    event: &Value,
+    event: Node<'_>,
     match_clause: &Map<String, Value>,
     compiled: Option<&CompiledPredicates>,
 ) -> bool {
     let Some(obj) = event.as_object() else {
         return false;
     };
-    let empty = Map::new();
-    let (attrs, resource_attrs) = event_match_sources(obj, &empty);
-    let subject = obj.get("log_name").and_then(Value::as_str);
+    let empty = Node::empty();
+    let (attrs, resource_attrs) = event_match_sources(obj, empty);
+    let subject = obj.get("log_name").and_then(Node::as_str);
 
     let body_ok = match compiled {
         Some(c) => c.matches_body(obj.get("message"), match_clause),
@@ -214,27 +215,27 @@ pub(crate) fn is_always_true(match_clause: &Map<String, Value>) -> bool {
 }
 
 fn event_match_sources<'a>(
-    event: &'a Map<String, Value>,
-    empty: &'a Map<String, Value>,
-) -> (&'a Map<String, Value>, &'a Map<String, Value>) {
+    event: Node<'a>,
+    empty: Node<'a>,
+) -> (Node<'a>, Node<'a>) {
     let unmapped = event
         .get("unmapped")
-        .and_then(Value::as_object)
+        .and_then(Node::as_object)
         .unwrap_or(empty);
     let log_attrs = unmapped
         .get("log_attributes")
-        .and_then(Value::as_object)
+        .and_then(Node::as_object)
         .filter(|m| !m.is_empty());
     let log_res_attrs = unmapped
         .get("log_resource_attributes")
-        .and_then(Value::as_object)
+        .and_then(Node::as_object)
         .filter(|m| !m.is_empty());
 
     let attrs = log_attrs.unwrap_or(unmapped);
     let res_attrs = log_res_attrs.unwrap_or_else(|| {
         event
             .get("metadata")
-            .and_then(Value::as_object)
+            .and_then(Node::as_object)
             .unwrap_or(empty)
     });
 
@@ -246,7 +247,7 @@ impl<'a> RecordView<'a> {
         group_value(self.raw, key)
     }
 
-    pub fn projected_field(&self, signal: Signal, key: &str) -> Option<&'a Value> {
+    pub fn projected_field(&self, signal: Signal, key: &str) -> Option<Node<'a>> {
         let obj = self.raw.as_object()?;
         if let Some((source, name)) = key.split_once('.') {
             match source {
@@ -255,9 +256,7 @@ impl<'a> RecordView<'a> {
                     let map = match signal {
                         Signal::Log => obj.get(source)?.as_object()?,
                         Signal::Event => {
-                            static EMPTY: std::sync::LazyLock<Map<String, Value>> =
-                                std::sync::LazyLock::new(Map::new);
-                            let (attrs, res) = event_match_sources(obj, &EMPTY);
+                            let (attrs, res) = event_match_sources(obj, Node::empty());
                             if resource { res } else { attrs }
                         }
                         Signal::Metric => return if resource {
@@ -279,7 +278,7 @@ impl<'a> RecordView<'a> {
     }
 }
 
-pub(crate) fn group_scalar<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn group_scalar<'a>(record: Node<'a>, key: &str) -> Option<Node<'a>> {
     let unmapped = record.get("unmapped");
     [
         record.get("attributes"),
@@ -292,15 +291,16 @@ pub(crate) fn group_scalar<'a>(record: &'a Value, key: &str) -> Option<&'a Value
         record.get("metadata"),
     ].into_iter().flatten().find_map(|source| {
         get_nested_value(source.as_object()?, key)
-            .filter(|v| v.is_string() || v.is_boolean() || v.is_number())
+            .filter(|v| v.scalar().is_some_and(|s| s.is_string() || s.is_boolean() || s.is_number()))
     })
 }
 
 /// Builds a group key and map of resolved group values matching `Record.build_group/2`.
-pub fn build_group(keys: &[String], record: &Value) -> Option<(String, BTreeMap<String, String>)> {
+pub fn build_group<'a>(keys: &[String], record: impl Into<Node<'a>>) -> Option<(String, BTreeMap<String, String>)> {
     if keys.is_empty() {
         return Some(("global".to_owned(), BTreeMap::new()));
     }
+    let record = record.into();
     let mut values = BTreeMap::new();
     let mut parts = Vec::with_capacity(keys.len());
     for key in keys {
@@ -327,8 +327,8 @@ impl std::fmt::Display for GroupValue<'_> {
     }
 }
 
-fn scalar(val: &Value) -> Option<GroupValue<'_>> {
-    match val {
+fn scalar(val: Node<'_>) -> Option<GroupValue<'_>> {
+    match val.scalar()? {
         Value::String(s) => Some(GroupValue::Text(s)),
         Value::Number(n) => Some(GroupValue::Number(n)),
         Value::Bool(b) => Some(GroupValue::Bool(*b)),
@@ -336,33 +336,33 @@ fn scalar(val: &Value) -> Option<GroupValue<'_>> {
     }
 }
 
-fn first_scalar<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<GroupValue<'a>> {
+fn first_scalar<'a>(obj: Node<'a>, keys: &[&str]) -> Option<GroupValue<'a>> {
     keys.iter().find_map(|key| obj.get(*key).and_then(scalar))
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<&str> {
-    val.and_then(Value::as_str)
+fn non_empty_str(val: Option<Node<'_>>) -> Option<&str> {
+    val.and_then(Node::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-fn record_device_uid(obj: &Map<String, Value>) -> Option<GroupValue<'_>> {
+fn record_device_uid(obj: Node<'_>) -> Option<GroupValue<'_>> {
     obj.get("device")
-        .and_then(Value::as_object)
+        .and_then(Node::as_object)
         .and_then(|d| d.get("uid"))
         .and_then(scalar)
 }
 
 fn record_agent_id<'a>(
-    log_attributes: &'a Map<String, Value>,
-    unmapped: &'a Map<String, Value>,
-    metadata: &'a Map<String, Value>,
+    log_attributes: Node<'a>,
+    unmapped: Node<'a>,
+    metadata: Node<'a>,
 ) -> Option<&'a str> {
     if let Some(s) = non_empty_str(log_attributes.get("agent_id")) {
         return Some(s);
     }
-    if let Some(health) = log_attributes.get("health").and_then(Value::as_object)
-        && health.get("entity_type").and_then(Value::as_str) == Some("agent")
+    if let Some(health) = log_attributes.get("health").and_then(Node::as_object)
+        && health.get("entity_type").and_then(Node::as_str) == Some("agent")
         && let Some(s) = non_empty_str(health.get("entity_id"))
     {
         return Some(s);
@@ -373,11 +373,11 @@ fn record_agent_id<'a>(
     let sr = metadata
         .get("service_radar")
         .or_else(|| metadata.get("serviceradar"))
-        .and_then(Value::as_object)?;
+        .and_then(Node::as_object)?;
     non_empty_str(sr.get("agent_id"))
 }
 
-fn group_value<'a>(record: &'a Value, key: &str) -> Option<GroupValue<'a>> {
+fn group_value<'a>(record: Node<'a>, key: &str) -> Option<GroupValue<'a>> {
     if let Some(value) = group_scalar(record, key) {
         return scalar(value);
     }
@@ -399,10 +399,10 @@ fn group_value<'a>(record: &'a Value, key: &str) -> Option<GroupValue<'a>> {
             .and_then(scalar)
             .or_else(|| record_device_uid(obj)),
         "agent_id" | "serviceradar.agent_id" => {
-            static EMPTY: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
-            let unmapped = obj.get("unmapped").and_then(Value::as_object).unwrap_or(&EMPTY);
-            let log_attributes = unmapped.get("log_attributes").and_then(Value::as_object).unwrap_or(&EMPTY);
-            let metadata = obj.get("metadata").and_then(Value::as_object).unwrap_or(&EMPTY);
+            let empty = Node::empty();
+            let unmapped = obj.get("unmapped").and_then(Node::as_object).unwrap_or(empty);
+            let log_attributes = unmapped.get("log_attributes").and_then(Node::as_object).unwrap_or(empty);
+            let metadata = obj.get("metadata").and_then(Node::as_object).unwrap_or(empty);
             non_empty_str(obj.get("agent_id"))
                 .or_else(|| record_agent_id(log_attributes, unmapped, metadata))
                 .map(GroupValue::Text)

@@ -1,12 +1,13 @@
+use crate::Node;
 use super::*;
 
 impl CompiledStatefulRule {
-    pub(super) fn recovers(&self, raw: &Value) -> bool {
+    pub(super) fn recovers(&self, raw: Node<'_>) -> bool {
         self.rule.match_clause.get("recovery").and_then(Value::as_object)
             .is_some_and(|clause| event_matches_with(raw, clause, self.recovery_predicates.as_ref()))
     }
 
-    pub(super) fn matches(&self, signal: Signal, raw: &Value) -> bool {
+    pub(super) fn matches(&self, signal: Signal, raw: Node<'_>) -> bool {
         let clause = &self.rule.match_clause;
         let predicates = Some(&self.predicates);
         is_always_true(clause) || match signal {
@@ -18,7 +19,7 @@ impl CompiledStatefulRule {
 }
 
 impl CompiledPromotionRule {
-    pub(super) fn matches(&self, raw: &Value) -> bool {
+    pub(super) fn matches(&self, raw: Node<'_>) -> bool {
         is_always_true(&self.rule.match_clause)
             || promotion_match_clause_matches_with(raw, &self.rule.match_clause, Some(&self.predicates))
     }

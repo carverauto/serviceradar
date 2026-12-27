@@ -14,9 +14,8 @@
 
 //! OCSF Events (`events.>`) and PowerDNS (`pdns.ocsf`) transform.
 
-use std::borrow::Cow;
-
-use serde::Deserialize;
+use serviceradar_rule_index::Node;
+use serde_json::Value;
 use sonic_rs::{JsonValueTrait, LazyValue};
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -30,179 +29,71 @@ use crate::transforms::{
 use super::match_row;
 use super::helpers::{
     EventRowFields,  non_empty_trimmed,
-    normalize_raw_utf8, parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
+    parse_value_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
     write_event_row,
 };
 use super::horizon::project_horizon_event;
-use super::lazy_json::{is_json_object, json_container_or};
+use super::lazy_json::is_json_object;
 
 const OCSF_CLASS_DNS_ACTIVITY: i32 = 4003;
 
-fn deserialize_opt_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct OptI32Visitor;
-
-    impl<'de> serde::de::Visitor<'de> for OptI32Visitor {
-        type Value = Option<i32>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("optional integer, numeric string, or null")
+fn integer(value: Node<'_>) -> Option<i32> {
+    match value.scalar()? {
+        Value::Number(n) => {
+            let t = n.as_f64()?.trunc();
+            (t >= f64::from(i32::MIN) && t <= f64::from(i32::MAX)).then_some(t as i32)
         }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
-            d.deserialize_any(self)
-        }
-
-        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(i32::try_from(v).ok())
-        }
-
-        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(i32::try_from(v).ok())
-        }
-
-        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-            let t = v.trunc();
-            Ok((t >= f64::from(i32::MIN) && t <= f64::from(i32::MAX)).then_some(t as i32))
-        }
-
-        fn visit_str<E>(self, s: &str) -> Result<Self::Value, E> {
-            Ok(s.trim().parse::<i32>().ok())
-        }
-
-        fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-            Ok(None)
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            while map
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            Ok(None)
-        }
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
     }
-
-    deserializer.deserialize_option(OptI32Visitor)
 }
 
-fn deserialize_double_option<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<Cow<'de, str>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    super::lazy_json::optional_text(deserializer).map(Some)
+fn container<'a>(node: Node<'a>, json: &'a str) -> Option<&'a str> {
+    if let Some(raw) = node.raw_container(json) {
+        return Some(raw);
+    }
+    let text = node.as_str()?;
+    let inner = sonic_rs::from_str::<LazyValue<'_>>(text).ok()?;
+    (inner.is_object() || inner.is_array()).then_some(text)
 }
 
-fn deserialize_double_option_lazy<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<LazyValue<'de>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<LazyValue<'de>>::deserialize(deserializer).map(Some)
-}
-
-fn as_str_opt<'a>(opt: &'a Option<Cow<'a, str>>) -> Option<&'a str> {
-    opt.as_deref()
-}
-
-#[derive(Deserialize)]
+#[derive(Default)]
 struct OcsfEventPayload<'a> {
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    schema: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    temporality: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    points: Option<LazyValue<'a>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    id: Option<Cow<'a, str>>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     class_uid: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     category_uid: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     type_uid: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     activity_id: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     severity_id: Option<i32>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    severity: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    source: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    src_endpoint_ip: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    firewall_rule_name: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    source_type: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    message: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    activity_name: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    status: Option<Cow<'a, str>>,
-    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     status_id: Option<i32>,
-    #[serde(borrow, default, deserialize_with = "deserialize_double_option")]
-    log_name: Option<Option<Cow<'a, str>>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    log_provider: Option<Cow<'a, str>>,
-    #[serde(borrow, default, alias = "traceId")]
-    trace_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default, alias = "spanId")]
-    span_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    log_level: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    status_code: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    status_detail: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    log_version: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "deserialize_double_option_lazy")]
-    raw_data: Option<Option<LazyValue<'a>>>,
-    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
-    event_type: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    time: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    metadata: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    unmapped: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    device: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    observables: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    actor: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    src_endpoint: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
-    dst_endpoint: Option<LazyValue<'a>>,
+    time: Option<Node<'a>>,
+    metadata: Option<Node<'a>>,
+    unmapped: Option<Node<'a>>,
+    device: Option<Node<'a>>,
+    observables: Option<Node<'a>>,
+    actor: Option<Node<'a>>,
+    src_endpoint: Option<Node<'a>>,
+    dst_endpoint: Option<Node<'a>>,
+    raw_data: Option<&'a str>,
+    metric: bool,
+    schema: Option<&'a str>,
+    id: Option<&'a str>,
+    severity: Option<&'a str>,
+    source: Option<&'a str>,
+    src_endpoint_ip: Option<&'a str>,
+    firewall_rule_name: Option<&'a str>,
+    source_type: Option<&'a str>,
+    message: Option<&'a str>,
+    activity_name: Option<&'a str>,
+    status: Option<&'a str>,
+    log_name: Option<&'a str>,
+    log_provider: Option<&'a str>,
+    trace_id: Option<&'a str>,
+    span_id: Option<&'a str>,
+    log_level: Option<&'a str>,
+    status_code: Option<&'a str>,
+    status_detail: Option<&'a str>,
+    log_version: Option<&'a str>,
+    event_type: Option<&'a str>,
 }
 
 /// Transforms `events.>` and `pdns.ocsf` payloads into `TableId::Events`,
@@ -211,7 +102,7 @@ pub fn transform_events(
     dataset: crate::tables::DatasetId,
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
-    _arena: &mut ScratchArena,
+    arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
@@ -221,23 +112,89 @@ pub fn transform_events(
             detail: "OCSF event payload must be a JSON object".to_owned(),
         });
     }
-    let payload: OcsfEventPayload<'_> = match sonic_rs::from_slice(msg.payload) {
-        Ok(p) => p,
-        Err(err) => {
-            return Ok(TransformOutcome::DeadLetter {
-                reason: "invalid_json".to_owned(),
-                detail: err.to_string(),
-            });
-        }
+    let Ok(json) = simdutf8::basic::from_utf8(msg.payload) else {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_json".to_owned(),
+            detail: "Invalid UTF-8".to_owned(),
+        });
     };
+    if !arena.event_record.decode(json) {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_json".to_owned(),
+            detail: "Invalid OCSF JSON".to_owned(),
+        });
+    }
+    let mut payload = OcsfEventPayload::default();
+    let mut invalid = arena.event_record.duplicate_root_keys;
+    let mut trace_seen = false;
+    let mut span_seen = false;
+    payload.log_name = non_empty_trimmed(Some(msg.subject));
+    payload.raw_data = Some(json);
+    arena.event_record.root().for_each_field(|key, value| {
+        match key {
+            "class_uid" => payload.class_uid = integer(value),
+            "category_uid" => payload.category_uid = integer(value),
+            "type_uid" => payload.type_uid = integer(value),
+            "activity_id" => payload.activity_id = integer(value),
+            "severity_id" => payload.severity_id = integer(value),
+            "status_id" => payload.status_id = integer(value),
+            "time" => payload.time = Some(value),
+            "metadata" => payload.metadata = Some(value),
+            "unmapped" => payload.unmapped = Some(value),
+            "device" => payload.device = Some(value),
+            "observables" => payload.observables = Some(value),
+            "actor" => payload.actor = Some(value),
+            "src_endpoint" => payload.src_endpoint = Some(value),
+            "dst_endpoint" => payload.dst_endpoint = Some(value),
+            "raw_data" => payload.raw_data = value.as_str(),
+            "temporality" | "points" => payload.metric |= !value.is_null(),
+            _ => {
+                let target = match key {
+                    "schema" => &mut payload.schema,
+                    "id" => &mut payload.id,
+                    "severity" => &mut payload.severity,
+                    "source" => &mut payload.source,
+                    "src_endpoint_ip" => &mut payload.src_endpoint_ip,
+                    "firewall_rule_name" => &mut payload.firewall_rule_name,
+                    "source_type" => &mut payload.source_type,
+                    "message" => &mut payload.message,
+                    "activity_name" => &mut payload.activity_name,
+                    "status" => &mut payload.status,
+                    "log_name" => &mut payload.log_name,
+                    "log_provider" => &mut payload.log_provider,
+                    "trace_id" | "traceId" => {
+                        invalid |= trace_seen;
+                        trace_seen = true;
+                        &mut payload.trace_id
+                    }
+                    "span_id" | "spanId" => {
+                        invalid |= span_seen;
+                        span_seen = true;
+                        &mut payload.span_id
+                    }
+                    "log_level" => &mut payload.log_level,
+                    "status_code" => &mut payload.status_code,
+                    "status_detail" => &mut payload.status_detail,
+                    "log_version" => &mut payload.log_version,
+                    "event_type" => &mut payload.event_type,
+                    _ => return,
+                };
+                *target = value.as_str();
+                invalid |= target.is_none() && !value.is_null();
+            }
+        }
+    });
+    if invalid {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_json".to_owned(),
+            detail: "Duplicate or invalid OCSF field".to_owned(),
+        });
+    }
 
     // Reject mis-bucketed metric payloads on the OCSF events stream.
-    if payload
-        .schema
-        .as_deref()
+    if payload.schema
         .is_some_and(|s| s.starts_with("serviceradar.metric"))
-        || payload.temporality.is_some()
-        || payload.points.is_some()
+        || payload.metric
     {
         return Ok(TransformOutcome::DeadLetter {
             reason: "metric_on_events_stream".to_owned(),
@@ -245,7 +202,7 @@ pub fn transform_events(
         });
     }
 
-    let Some(raw_id) = non_empty_trimmed(payload.id.as_deref()) else {
+    let Some(raw_id) = non_empty_trimmed(payload.id) else {
         return Ok(TransformOutcome::DeadLetter {
             reason: "missing_id".to_owned(),
             detail: "OCSF event missing non-empty id".to_owned(),
@@ -273,10 +230,9 @@ pub fn transform_events(
         });
     }
 
-    let time_us = payload
-        .time
-        .as_ref()
-        .and_then(parse_lazy_timestamp_micros)
+    let time_us = payload.time
+        .and_then(Node::scalar)
+        .and_then(parse_value_timestamp_micros)
         .unwrap_or(msg.received_at_us);
     let id_bytes = parse_uuid_v7_bytes(raw_id).unwrap_or_else(|| {
         deterministic_uuid_v7_bytes(timestamp_ms_from_micros(time_us), raw_id.as_bytes())
@@ -285,46 +241,22 @@ pub fn transform_events(
     crate::transforms::ids::format_uuid_bytes_lower(&id_bytes, &mut id_buf);
     let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
     let severity_id = payload.severity_id.unwrap_or(1);
-    let severity = non_empty_trimmed(payload.severity.as_deref())
+    let severity = non_empty_trimmed(payload.severity)
         .unwrap_or_else(|| severity_name(severity_id));
 
-    // Absent key defaults to subject / raw payload; explicit JSON null stays null.
-    let log_name = match payload.log_name.as_ref() {
-        Some(v) => v.as_deref(),
-        None => non_empty_trimmed(Some(msg.subject)),
-    };
-    let raw_payload_utf8 = normalize_raw_utf8(msg.payload);
-    let raw_data = match payload.raw_data.as_ref() {
-        Some(Some(lv)) => lv.as_str(),
-        Some(None) => None,
-        None => Some(raw_payload_utf8.as_ref()),
-    };
-
-    let metadata_json = json_container_or(payload.metadata.as_ref(), "{}");
-    let unmapped_json = json_container_or(payload.unmapped.as_ref(), "{}");
-    let device_json = json_container_or(payload.device.as_ref(), "{}");
-    let observables_json = json_container_or(payload.observables.as_ref(), "[]");
-    let actor_json = json_container_or(payload.actor.as_ref(), "{}");
-    let src_endpoint_json = json_container_or(payload.src_endpoint.as_ref(), "{}");
-    let dst_endpoint_json = json_container_or(payload.dst_endpoint.as_ref(), "{}");
-
-    let src_endpoint_ip_lv = match payload.src_endpoint.as_ref() {
-        Some(v) => v.get("ip"),
-        None => None,
-    };
-    let src_endpoint_ip = payload
-        .src_endpoint_ip
-        .as_deref()
-        .or_else(|| src_endpoint_ip_lv.as_ref().and_then(|v| v.as_str()));
-
-    let event_type_lv = match payload.metadata.as_ref() {
-        Some(m) => m.get("event_type"),
-        None => None,
-    };
-    let event_type = payload
-        .event_type
-        .as_deref()
-        .or_else(|| event_type_lv.as_ref().and_then(|v| v.as_str()));
+    let log_name = payload.log_name;
+    let raw_data = payload.raw_data;
+    let metadata_json = payload.metadata.and_then(|v| container(v, json)).unwrap_or("{}");
+    let unmapped_json = payload.unmapped.and_then(|v| container(v, json)).unwrap_or("{}");
+    let device_json = payload.device.and_then(|v| container(v, json)).unwrap_or("{}");
+    let observables_json = payload.observables.and_then(|v| container(v, json)).unwrap_or("[]");
+    let actor_json = payload.actor.and_then(|v| container(v, json)).unwrap_or("{}");
+    let src_endpoint_json = payload.src_endpoint.and_then(|v| container(v, json)).unwrap_or("{}");
+    let dst_endpoint_json = payload.dst_endpoint.and_then(|v| container(v, json)).unwrap_or("{}");
+    let src_endpoint_ip = payload.src_endpoint_ip
+        .or_else(|| payload.src_endpoint?.get("ip")?.as_str());
+    let event_type = payload.event_type
+        .or_else(|| payload.metadata?.get("event_type")?.as_str());
 
     let row = EventRowFields {
         id: id_bytes,
@@ -335,26 +267,26 @@ pub fn transform_events(
         activity_id,
         severity_id,
         severity: Some(severity),
-        source: as_str_opt(&payload.source),
+        source: payload.source,
         src_endpoint_ip,
-        firewall_rule_name: as_str_opt(&payload.firewall_rule_name),
-        source_type: as_str_opt(&payload.source_type),
-        message: as_str_opt(&payload.message),
-        activity_name: as_str_opt(&payload.activity_name),
-        status: as_str_opt(&payload.status),
+        firewall_rule_name: payload.firewall_rule_name,
+        source_type: payload.source_type,
+        message: payload.message,
+        activity_name: payload.activity_name,
+        status: payload.status,
         status_id: payload.status_id,
         log_name,
-        log_provider: as_str_opt(&payload.log_provider),
-        trace_id: as_str_opt(&payload.trace_id),
-        span_id: as_str_opt(&payload.span_id),
-        log_level: as_str_opt(&payload.log_level),
+        log_provider: payload.log_provider,
+        trace_id: payload.trace_id,
+        span_id: payload.span_id,
+        log_level: payload.log_level,
         metadata_json,
         unmapped_json,
         device_json,
         observables_json,
-        status_code: as_str_opt(&payload.status_code),
-        status_detail: as_str_opt(&payload.status_detail),
-        log_version: as_str_opt(&payload.log_version),
+        status_code: payload.status_code,
+        status_detail: payload.status_detail,
+        log_version: payload.log_version,
         actor_json,
         src_endpoint_json,
         dst_endpoint_json,
@@ -371,7 +303,7 @@ pub fn transform_events(
 
     // Fail-open Horizon projection when `log_name` starts with `"horizon."`.
     if let Some(ln) = log_name
-        && payload.unmapped.is_some()
+        && payload.unmapped.is_some_and(|v| !v.is_null())
         && ln.starts_with("horizon.")
         && let Ok(unmapped_val) = serde_json::from_str::<serde_json::Value>(unmapped_json)
         && let Err(err) = project_horizon_event(

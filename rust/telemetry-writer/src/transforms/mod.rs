@@ -231,7 +231,7 @@ pub(crate) fn push_candidate_with_limit(
     outputs: &mut TransformOutputs,
     mut candidate: Candidate,
     max_inline_bytes: usize,
-    borrowed: Option<(&serde_json::Value, &[String])>,
+    borrowed: Option<(serviceradar_rule_index::Node<'_>, &[String])>,
 ) {
     if candidate.seasonal_disposition == "pending" {
         if outputs.deferred_candidates.is_empty() {

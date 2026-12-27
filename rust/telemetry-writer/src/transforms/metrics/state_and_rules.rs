@@ -287,19 +287,19 @@ pub(super) fn evaluate_metric_rules(
         dst.push_str(metadata_json);
         dst.push('}');
     });
-    let view = RecordView::from_metric(&scratch.value);
+    let view = RecordView::from_metric(scratch.value.root());
     let matched = loaded
         && snap.index.visit_matches(serviceradar_rule_index::Signal::Metric, &view,
             &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
                 emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
                     "metric", group, rec_id, timestamp_us,
-                    &scratch.value, &scratch.json);
+                    scratch.value.root(), &scratch.json);
             });
     outputs.rule_records[slot] = scratch;
     if matched {
         return;
     }
-    let Ok(rec_val) = serde_json::from_str(&outputs.rule_records[slot].json) else { return };
+    let Ok(rec_val) = serde_json::from_str::<serde_json::Value>(&outputs.rule_records[slot].json) else { return };
     let view = RecordView::from_metric(&rec_val);
     let matches = snap.index.match_metric(&view);
     if matches.is_empty() {
@@ -308,7 +308,7 @@ pub(super) fn evaluate_metric_rules(
 
     let max_inline_bytes = ctx.candidate_inline_max_bytes();
     let mut reference = String::new();
-    crate::transforms::candidates::metric_reference(&mut reference, &rec_val, timestamp_us);
+    crate::transforms::candidates::metric_reference(&mut reference, (&rec_val).into(), timestamp_us);
     let inline_payload_json = serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
     for cand in matches {
         let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
@@ -341,7 +341,7 @@ pub(super) fn evaluate_metric_rules(
                 seasonal_disposition: String::new(),
             },
             max_inline_bytes,
-            Some((&rec_val, &cand.rule_read_fields)),
+            Some(((&rec_val).into(), &cand.rule_read_fields)),
         );
     }
 }

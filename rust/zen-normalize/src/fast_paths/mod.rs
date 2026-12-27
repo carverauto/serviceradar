@@ -191,9 +191,6 @@ pub(crate) fn is_passthrough_jdm(raw_json: &Value) -> bool {
 /// Automatically infers a conservative skip guard for known bundled rules.
 pub(crate) fn infer_bundled_guard(digest: &str) -> Option<RuleGuard> {
     match digest {
-        DIGEST_STRIP_FULL_MESSAGE => Some(RuleGuard::Exists {
-            field: "full_message".to_owned(),
-        }),
         DIGEST_CEF_SEVERITY => Some(RuleGuard::AnyOf {
             guards: vec![
                 RuleGuard::Contains {

@@ -1,16 +1,17 @@
 //! Metric predicate matching and threshold/baseline condition evaluation.
 
+use crate::Node;
 use serde_json::{Map, Value};
 
 use super::CompiledPredicates;
 use super::predicates::{match_regex_fields, match_map, match_value};
 
 pub fn metric_matches(metric: &Value, match_clause: &Map<String, Value>) -> bool {
-    metric_matches_with(metric, match_clause, None)
+    metric_matches_with(metric.into(), match_clause, None)
 }
 
 pub(crate) fn metric_matches_with(
-    metric: &Value,
+    metric: Node<'_>,
     match_clause: &Map<String, Value>,
     compiled: Option<&CompiledPredicates>,
 ) -> bool {
@@ -30,9 +31,9 @@ pub(crate) fn metric_matches_with(
         return false;
     }
 
-    let empty = Map::new();
+    let empty = Node::empty();
     if let Some(expected_tags) = match_clause.get("tag_equals") {
-        let tags = obj.get("tags").and_then(Value::as_object).unwrap_or(&empty);
+        let tags = obj.get("tags").and_then(Node::as_object).unwrap_or(empty);
         if !match_map(tags, Some(expected_tags)) {
             return false;
         }
@@ -40,8 +41,8 @@ pub(crate) fn metric_matches_with(
     if let Some(expected_meta) = match_clause.get("metadata_equals") {
         let metadata = obj
             .get("metadata")
-            .and_then(Value::as_object)
-            .unwrap_or(&empty);
+            .and_then(Node::as_object)
+            .unwrap_or(empty);
         if !match_map(metadata, Some(expected_meta)) {
             return false;
         }
@@ -55,7 +56,7 @@ pub(crate) fn metric_matches_with(
     }
     if let Some(predicates) = compiled {
         if !predicates.attribute_regex.iter().all(|(key, re)| {
-            metric_field(obj, key).and_then(Value::as_str).is_some_and(|s| re.is_match(s))
+            metric_field(obj, key).and_then(Node::as_str).is_some_and(|s| re.is_match(s))
         }) {
             return false;
         }
@@ -73,7 +74,7 @@ pub(crate) fn metric_matches_with(
     true
 }
 
-pub(super) fn resource_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(super) fn resource_field<'a>(obj: Node<'a>, key: &str) -> Option<Node<'a>> {
     let field = match key {
         "serviceradar.metric" | "serviceradar.metric_name" => Some("metric_name"),
         "serviceradar.metric_type" | "serviceradar.device_id" | "serviceradar.agent_id"
@@ -83,13 +84,12 @@ pub(super) fn resource_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Opti
     field.and_then(|name| obj.get(name))
 }
 
-pub(super) fn metric_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(super) fn metric_field<'a>(obj: Node<'a>, key: &str) -> Option<Node<'a>> {
     match key {
         "metric_name" | "metric_type" | "unit" | "value" | "device_id" | "agent_id"
         | "gateway_id" | "partition" | "series_key" => obj.get(key),
         "tags" | "metadata" => {
-            static EMPTY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Object(Map::new()));
-            Some(obj.get(key).filter(|v| v.is_object()).unwrap_or(&EMPTY))
+            Some(obj.get(key).filter(|v| v.is_object()).unwrap_or_else(Node::empty))
         }
         _ => {
             let (root, path) = key.split_once('.')?;
@@ -105,7 +105,7 @@ pub(super) fn metric_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option
     }
 }
 
-fn match_metric_field(obj: &Map<String, Value>, field: &str, expected: Option<&Value>) -> bool {
+fn match_metric_field(obj: Node<'_>, field: &str, expected: Option<&Value>) -> bool {
     match expected {
         None | Some(Value::Null) => true,
         Some(exp) => match_value(obj.get(field), exp),
@@ -115,15 +115,15 @@ fn match_metric_field(obj: &Map<String, Value>, field: &str, expected: Option<&V
 /// Evaluates a metric rule's threshold/baseline condition.
 ///
 /// Exact parity with `MetricCondition.metric_condition_result/2`.
-pub fn metric_condition_result(
-    metric: &Value,
+pub fn metric_condition_result<'a>(
+    metric: impl Into<Node<'a>>,
     match_clause: &Map<String, Value>,
 ) -> (bool, Map<String, Value>) {
-    evaluate_condition(metric, match_clause, true)
+    evaluate_condition(metric.into(), match_clause, true)
 }
 
 pub(crate) fn evaluate_condition(
-    metric: &Value,
+    metric: Node<'_>,
     match_clause: &Map<String, Value>,
     include_details: bool,
 ) -> (bool, Map<String, Value>) {
@@ -149,7 +149,7 @@ pub(crate) fn evaluate_condition(
     }
 
     let obj = metric.as_object();
-    let value = obj.and_then(|m| m.get("value")).and_then(metric_number);
+    let value = obj.and_then(|m| m.get("value")).and_then(Node::scalar).and_then(metric_number);
     let baseline = metric_baseline(obj, condition);
     let multiplier = condition_number(condition, "baseline_multiplier").unwrap_or(1.0);
     let offset = condition_number(condition, "baseline_offset").unwrap_or(0.0);
@@ -195,7 +195,7 @@ pub(crate) fn evaluate_condition(
 }
 
 fn metric_baseline(
-    metric: Option<&Map<String, Value>>,
+    metric: Option<Node<'_>>,
     condition: &Map<String, Value>,
 ) -> Option<f64> {
     condition_number(condition, "baseline_value")
@@ -203,7 +203,7 @@ fn metric_baseline(
         .or_else(|| {
             let path = condition.get("baseline_path").and_then(Value::as_str)?;
             let obj = metric?;
-            metric_field(obj, path).and_then(metric_number)
+            metric_field(obj, path).and_then(Node::scalar).and_then(metric_number)
         })
 }
 

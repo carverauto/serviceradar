@@ -18,6 +18,7 @@
 use std::cell::RefCell;
 
 use serde_json::{Map, Value};
+use serviceradar_rule_index::Node;
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
     Candidate, CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
@@ -206,7 +207,7 @@ pub(super) fn evaluate_log_rules(
                 seasonal_disposition: String::new(),
             },
             max_inline_bytes,
-            Some((&rec_val, &cand.rule_read_fields)),
+            Some(((&rec_val).into(), &cand.rule_read_fields)),
         );
     }
 
@@ -227,7 +228,7 @@ pub(super) fn evaluate_log_rules(
             trace_id,
             span_id,
             device_uid,
-            &rec_val,
+            Node::from(&rec_val),
             original,
         )?;
     }
@@ -252,7 +253,7 @@ pub(super) fn emit_promoted_event(
     trace_id: Option<&str>,
     span_id: Option<&str>,
     device_uid: Option<&str>,
-    log_val: &Value,
+    log_val: Node<'_>,
     (attrs, resource): (&str, &str),
 ) -> Result<(), RowError> {
     let ts_ms = timestamp_ms_from_micros(timestamp_us);
@@ -287,16 +288,16 @@ pub(super) fn emit_promoted_event(
         _ => "Unknown",
     };
     let message = text("message").or(body).unwrap_or("Log promotion event");
-    let attributes = log_val.get("attributes").unwrap_or(&Value::Null);
+    let attributes = log_val.get("attributes").unwrap_or_else(|| Node::from(&Value::Null));
     let event_type = text("event_type").or_else(|| attributes.get("event_type")?.as_str());
-    let device_override = ov.get("device").or_else(|| attributes.get("device")).filter(|v| v.is_object());
+    let device_override = ov.get("device").map(Node::from).or_else(|| attributes.get("device")).filter(|v| v.is_object());
     let device_uid = device_override.and_then(|v| v.get("uid")?.as_str())
         .or_else(|| attributes.get("device_uid")?.as_str())
         .or_else(|| attributes.get("device.uid")?.as_str()).or(device_uid);
     let device_json = &mut outputs.promotion_device;
     device_json.clear();
     if let Some(device) = device_override {
-        write!(device_json, "{device}").unwrap();
+        device.write_json(device_json);
     } else {
         device_json.push('{');
         if let Some(uid) = device_uid {
@@ -338,16 +339,21 @@ pub(super) fn emit_promoted_event(
         *meta_json = meta.to_string();
     }
     let mut source_ip = ov.get("src_endpoint").and_then(|v| v.get("ip")?.as_str()).or(source_ip);
-    if attributes.get("event_type").and_then(Value::as_str) == Some("waf.finding") {
+    if attributes.get("event_type").and_then(Node::as_str) == Some("waf.finding") {
         use serde_json::json;
-        let mut waf = attributes.get("waf").and_then(Value::as_object).cloned().unwrap_or_default();
-        if let Some(map) = attributes.as_object() {
-            for (k, v) in map {
-                if let Some(key) = k.strip_prefix("waf.") { waf.insert(key.to_owned(), v.clone()); }
-            }
-        }
         source_ip = attributes.get("waf").and_then(|w| w.get("client_ip"))
-            .or_else(|| attributes.get("waf.client_ip")).and_then(Value::as_str);
+            .or_else(|| attributes.get("waf.client_ip")).and_then(Node::as_str);
+        let mut waf = Map::new();
+        if let Some(nested) = attributes.get("waf") {
+            nested.for_each_field(|key, value| {
+                waf.insert(key.to_owned(), serde_json::to_value(value).unwrap());
+            });
+        }
+        attributes.for_each_field(|key, value| {
+            if let Some(key) = key.strip_prefix("waf.") {
+                waf.insert(key.to_owned(), serde_json::to_value(value).unwrap());
+            }
+        });
         *src = source_ip.map_or_else(|| "{}".into(), |ip| json!({"ip":ip}).to_string());
         let mut obs = Vec::new();
         for (key, kind, id) in [("client_ip","IP Address",2), ("rule_id","WAF Rule ID",99), ("request_path","URL Path",99)] {
@@ -357,9 +363,9 @@ pub(super) fn emit_promoted_event(
         }
         *observables = Value::Array(obs).to_string();
         let mut signal = json!({"kind":"waf"});
-        for (k, value) in [("source", waf.get("source").or_else(|| attributes.get("security.signal.source"))),
-            ("request_id", waf.get("request_id"))] {
-            if let Some(v) = value.filter(|v| !v.is_null() && *v != "") { signal[k] = v.clone(); }
+        for (k, value) in [("source", waf.get("source").map(Node::from).or_else(|| attributes.get("security.signal.source"))),
+            ("request_id", waf.get("request_id").map(Node::from))] {
+            if let Some(v) = value.filter(|v| !v.is_null() && v.as_str() != Some("")) { signal[k] = json!(v); }
         }
         let mut meta: Value = serde_json::from_str(meta_json).unwrap();
         meta["security_signal"] = signal;

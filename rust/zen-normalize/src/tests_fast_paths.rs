@@ -254,7 +254,7 @@ fn bundled_rule_plans_match_digests_and_inferred_guards() {
         RuleExecutionKind::NativeFastPath(NativeFastPath::StripFullMessage)
     );
     assert_eq!(plan[1].digest, DIGEST_STRIP_FULL_MESSAGE);
-    assert!(plan[1].guard.is_some());
+    assert_eq!(plan[1].guard, None);
 
     assert_eq!(
         plan[2].kind,
@@ -364,18 +364,20 @@ fn netflow_fast_path_matches_zen_engine_exactly() {
 proptest! {
     #[test]
     fn strip_full_message_matches_zen(
-        has_full in any::<bool>(),
         body in "[a-z0-9 ]{0,20}",
     ) {
         let set = RuleSet::compile(&[("strip", STRIP_FULL_MESSAGE_JDM)]).unwrap();
-        let mut input = json!({"body": body});
-        if has_full {
-            input.as_object_mut().unwrap().insert("full_message".to_owned(), json!("raw"));
+        for input in [
+            json!({"body": body}),
+            json!({"body": body, "full_message": null}),
+            json!({"body": body, "full_message": "raw"}),
+        ] {
+            let expected = eval_zen_only("strip", STRIP_FULL_MESSAGE_JDM, &input);
+            let mut actual = input.clone();
+            set.normalize_value(&mut actual).unwrap();
+            prop_assert_eq!(&actual, &expected);
+            prop_assert_eq!(set.normalize(record_from_json(input)).unwrap().to_value(), expected);
         }
-        let expected = eval_zen_only("strip", STRIP_FULL_MESSAGE_JDM, &input);
-        let mut actual = input.clone();
-        set.normalize_value(&mut actual).unwrap();
-        prop_assert_eq!(actual, expected);
     }
 
     #[test]

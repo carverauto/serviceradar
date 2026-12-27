@@ -1,5 +1,6 @@
 //! Compiled and uncompiled predicate matching helpers and field collection.
 
+use crate::Node;
 use std::collections::BTreeSet;
 
 use regex::{Regex, RegexBuilder};
@@ -132,7 +133,7 @@ impl CompiledPredicates {
 
     pub(crate) fn matches_body(
         &self,
-        body: Option<&Value>,
+        body: Option<Node<'_>>,
         match_clause: &Map<String, Value>,
     ) -> bool {
         if let Some(expected) = match_clause.get("body_contains")
@@ -141,7 +142,7 @@ impl CompiledPredicates {
             if !expected.is_string() {
                 return false;
             }
-            let text = body.and_then(Value::as_str).unwrap_or("");
+            let text = body.and_then(Node::as_str).unwrap_or("");
             if let Some(compiled) = &self.body_contains {
                 if !compiled.is_match(text) {
                     return false;
@@ -152,7 +153,7 @@ impl CompiledPredicates {
         }
 
         if let Some(re) = &self.body_regex {
-            let text = body.and_then(Value::as_str).unwrap_or("");
+            let text = body.and_then(Node::as_str).unwrap_or("");
             if !re.is_match(text) {
                 return false;
             }
@@ -161,9 +162,9 @@ impl CompiledPredicates {
         true
     }
 
-    pub(crate) fn matches_attr_regex(&self, attrs: &Map<String, Value>) -> bool {
+    pub(crate) fn matches_attr_regex(&self, attrs: Node<'_>) -> bool {
         for (key, re) in &self.attribute_regex {
-            let Some(val) = get_nested_value(attrs, key).and_then(Value::as_str) else {
+            let Some(val) = get_nested_value(attrs, key).and_then(Node::as_str) else {
                 return false;
             };
             if !re.is_match(val) {
@@ -195,7 +196,7 @@ pub fn unknown_match_keys(match_clause: &Map<String, Value>) -> Vec<String> {
 }
 
 pub(crate) fn match_attr_regex_uncompiled(
-    attrs: &Map<String, Value>,
+    attrs: Node<'_>,
     match_clause: &Map<String, Value>,
 ) -> bool {
     match_regex_fields(match_clause, |key| get_nested_value(attrs, key))
@@ -203,7 +204,7 @@ pub(crate) fn match_attr_regex_uncompiled(
 
 pub(super) fn match_regex_fields<'a>(
     match_clause: &Map<String, Value>,
-    get: impl Fn(&str) -> Option<&'a Value>,
+    get: impl Fn(&str) -> Option<Node<'a>>,
 ) -> bool {
     let map = match match_clause.get("attribute_regex") {
         None | Some(Value::Null) => return true,
@@ -217,7 +218,7 @@ pub(super) fn match_regex_fields<'a>(
         let Ok(re) = Regex::new(pattern) else {
             return false;
         };
-        let Some(actual) = get(key).and_then(Value::as_str) else {
+        let Some(actual) = get(key).and_then(Node::as_str) else {
             return false;
         };
         if !re.is_match(actual) {
@@ -242,7 +243,7 @@ pub(crate) fn match_subject_prefix(
 }
 
 pub(crate) fn match_service_name_value(
-    value: Option<&Value>,
+    value: Option<Node<'_>>,
     match_clause: &Map<String, Value>,
 ) -> bool {
     match match_clause.get("service_name") {
@@ -252,8 +253,8 @@ pub(crate) fn match_service_name_value(
 }
 
 pub(crate) fn match_severity_values(
-    severity_number: Option<&Value>,
-    severity_text: Option<&Value>,
+    severity_number: Option<Node<'_>>,
+    severity_text: Option<Node<'_>>,
     match_clause: &Map<String, Value>,
 ) -> bool {
     let min = match_clause
@@ -262,7 +263,7 @@ pub(crate) fn match_severity_values(
     let max = match_clause
         .get("severity_number_max")
         .and_then(Value::as_f64);
-    let actual_num = severity_number.and_then(Value::as_f64);
+    let actual_num = severity_number.and_then(Node::as_f64);
 
     // Exact Elixir parity: absent/non-numeric severity_number passes min/max bounds.
     let matches_min = match (min, actual_num) {
@@ -281,11 +282,11 @@ pub(crate) fn match_severity_values(
     matches_min && matches_max && matches_text
 }
 
-pub(crate) fn match_body_value(body: Option<&Value>, match_clause: &Map<String, Value>) -> bool {
+pub(crate) fn match_body_value(body: Option<Node<'_>>, match_clause: &Map<String, Value>) -> bool {
     let contains_ok = match match_clause.get("body_contains") {
         None | Some(Value::Null) => true,
         Some(Value::String(needle)) => {
-            let text = body.and_then(Value::as_str).unwrap_or("");
+            let text = body.and_then(Node::as_str).unwrap_or("");
             if needle.is_ascii() {
                 contains_ascii_case_insensitive(text, &needle.to_ascii_lowercase())
             } else {
@@ -303,12 +304,12 @@ pub(crate) fn match_body_value(body: Option<&Value>, match_clause: &Map<String, 
         None | Some(Value::Null) => true,
         Some(Value::String(pattern)) => Regex::new(pattern)
             .ok()
-            .is_some_and(|re| re.is_match(body.and_then(Value::as_str).unwrap_or(""))),
+            .is_some_and(|re| re.is_match(body.and_then(Node::as_str).unwrap_or(""))),
         Some(_) => false,
     }
 }
 
-pub(crate) fn match_map(source: &Map<String, Value>, expected: Option<&Value>) -> bool {
+pub(crate) fn match_map(source: Node<'_>, expected: Option<&Value>) -> bool {
     match expected {
         None | Some(Value::Null) => true,
         Some(Value::Object(map)) if map.is_empty() => true,
@@ -319,12 +320,15 @@ pub(crate) fn match_map(source: &Map<String, Value>, expected: Option<&Value>) -
     }
 }
 
-pub(crate) fn match_value(actual: Option<&Value>, expected: &Value) -> bool {
+pub(crate) fn match_value(actual: Option<Node<'_>>, expected: &Value) -> bool {
     if let Value::Array(items) = expected {
         return items.iter().any(|item| match_value(actual, item));
     }
 
-    match (actual, expected) {
+    if let Some(value) = actual && value.scalar().is_none() {
+        return value.eq(expected);
+    }
+    match (actual.and_then(Node::scalar), expected) {
         (Some(Value::String(a)), Value::String(e)) => {
             if a.is_ascii() && e.is_ascii() {
                 a.eq_ignore_ascii_case(e)
@@ -341,20 +345,20 @@ pub(crate) fn match_value(actual: Option<&Value>, expected: &Value) -> bool {
 }
 
 /// Resolves a possibly dotted key path within nested maps (matches `Helpers.get_nested_value/2`).
-pub(crate) fn get_nested_value<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(crate) fn get_nested_value<'a>(map: Node<'a>, key: &str) -> Option<Node<'a>> {
     if let Some(direct) = map.get(key)
         && !direct.is_null()
     {
         return Some(direct);
     }
-    let mut cur: Option<&'a Value> = None;
+    let mut cur: Option<Node<'a>> = None;
     let mut first = true;
     for segment in key.split('.') {
         if first {
             cur = map.get(segment);
             first = false;
         } else {
-            cur = cur.and_then(Value::as_object).and_then(|m| m.get(segment));
+            cur = cur.and_then(Node::as_object).and_then(|m| m.get(segment));
         }
         cur?;
     }

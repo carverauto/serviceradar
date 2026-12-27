@@ -16,7 +16,6 @@ defmodule ServiceRadar.Observability.RuleIndexNif do
     env: [{"CARGO_PROFILE_RELEASE_PANIC", "unwind"}]
 
   @type index_ref :: reference()
-  @type signal :: String.t()
 
   @doc """
   Compiles a JSON-encoded `RuleSetSnapshot` into an immutable native index resource.
@@ -41,14 +40,6 @@ defmodule ServiceRadar.Observability.RuleIndexNif do
   """
   @spec match_log(index_ref(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def match_log(_index, _record_json), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  Stateless one-shot helper for UI rule preview: compiles `snapshot_json` and
-  matches `record_json` for `signal` (`"event"`, `"metric"`, or `"log"`).
-  """
-  @spec preview_match(String.t(), signal(), String.t()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  def preview_match(_snapshot_json, _signal, _record_json), do: :erlang.nif_error(:nif_not_loaded)
 
   def preview_logs(clause, rows) do
     snapshot =

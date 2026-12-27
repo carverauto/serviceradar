@@ -176,8 +176,8 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
     rule = %{rule_id: name, signal: seed.signal, match: seed.match, group_by: seed.group_by}
     snapshot = ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_rule_set_snapshot(%{event_rules: [rule]})
 
-    assert {:ok, matches} =
-             ServiceRadar.Observability.RuleIndexNif.preview_match(snapshot, "event", Jason.encode!(event))
+    assert {:ok, index} = ServiceRadar.Observability.RuleIndexNif.compile_index(snapshot)
+    assert {:ok, matches} = ServiceRadar.Observability.RuleIndexNif.match_event(index, Jason.encode!(event))
 
     assert [%{"rule_id" => ^name, "recovery_match" => ^recovery, "group_key" => ^group}] =
              Jason.decode!(matches)
