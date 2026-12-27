@@ -234,6 +234,31 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
     refute_receive {:secure_launch, _, _}
   end
 
+  test "a review is stale when a membership's AWX host or generation changed under the same ID" do
+    opts = [resolver_adapter: FakeAdapter, launcher: FakeLauncher, now: @now]
+    targets = ["sr:one", "sr:two"]
+    assert {:ok, review} = SecureLaunchService.prepare(actor(), targets, @playbook_id, opts)
+
+    for overrides <- [[source_generation: 4], [awx_host_id: 70]] do
+      put_memberships("sr:one", [membership(@membership_one, "sr:one", 7, overrides)])
+
+      assert {:ok, current} = SecureLaunchService.prepare(actor(), targets, @playbook_id, opts)
+      assert current.membership_ids == review.membership_ids
+      assert current.device_uids == review.device_uids
+
+      assert {:error, :review_changed} =
+               SecureLaunchService.launch(
+                 actor(),
+                 targets,
+                 @playbook_id,
+                 %{"environment" => "prod"},
+                 Keyword.put(opts, :reviewed_resolution, review)
+               )
+    end
+
+    refute_receive {:secure_launch, _, _}
+  end
+
   test "launches only canonical binding-declared typed inputs with the human actor" do
     assert {:ok, %{operation: %{id: _id}}} =
              SecureLaunchService.launch(

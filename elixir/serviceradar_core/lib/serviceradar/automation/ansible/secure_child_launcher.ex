@@ -165,7 +165,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
          :ok <- validate_controller(controller, scope.controller_id),
          {:ok, controller_security_snapshot} <- ControllerSecuritySnapshot.capture(controller),
          {:ok, binding} <- adapter.load_binding(scope.controller_id, normalized.job_template_id),
-         :ok <- check_review(normalized.review, scope, binding),
+         :ok <- check_review(normalized.review, scope, memberships, binding),
          {:ok, launch_binding, callback_contract} <-
            validate_binding(
              binding,
@@ -250,11 +250,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
     end
   end
 
-  defp check_review(nil, _scope, _binding), do: :ok
+  defp check_review(nil, _scope, _memberships, _binding), do: :ok
 
-  defp check_review(review, scope, binding) do
+  defp check_review(review, scope, memberships, binding) do
     if review.controller_id == scope.controller_id and review.inventory_id == scope.inventory_id and
          Enum.sort(review.device_uids) == Enum.sort(scope.device_uids) and
+         review.memberships == SecureLaunchResolver.membership_identities(memberships) and
          review.binding_version == value(binding, :binding_version) and
          review.approval_expires_at == value(binding, :approval_expires_at) do
       :ok

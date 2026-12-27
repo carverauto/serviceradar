@@ -53,17 +53,20 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.OperationsShow do
 
   def handle_info({:refresh_operation, _old}, socket), do: {:noreply, socket}
 
-  defp schedule_refresh(socket, state) when state in [:planned, :dispatching, :running] do
-    if socket.assigns[:poll_ref] do
-      socket
-    else
-      ref = make_ref()
-      Process.send_after(self(), {:refresh_operation, ref}, 15_000)
-      assign(socket, :poll_ref, ref)
+  defp schedule_refresh(socket, state) do
+    cond do
+      not AutomationHistoryComponents.auto_refresh?(state) ->
+        assign(socket, :poll_ref, nil)
+
+      socket.assigns[:poll_ref] ->
+        socket
+
+      true ->
+        ref = make_ref()
+        Process.send_after(self(), {:refresh_operation, ref}, 15_000)
+        assign(socket, :poll_ref, ref)
     end
   end
-
-  defp schedule_refresh(socket, _state), do: assign(socket, :poll_ref, nil)
 
   @impl true
   def render(assigns) do

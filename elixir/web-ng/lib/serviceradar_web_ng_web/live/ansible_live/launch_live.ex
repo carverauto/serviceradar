@@ -150,8 +150,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
 
         {:noreply,
          socket
+         |> reset_selection()
          |> assign(:launch_in_progress, false)
-         |> assign(:launch_ready, false)
          |> assign(:launch_readiness, launch_error_message(reason))
          |> put_flash(:error, launch_error_message(reason))}
     end

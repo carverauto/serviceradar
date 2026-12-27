@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponents do
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-lg font-semibold">Device progress</h2>
           <span
-            :if={@bundle.operation.state in [:planned, :dispatching, :running]}
+            :if={auto_refresh?(@bundle.operation.state)}
             class="text-sm text-sr-muted"
           >
             Refreshes every 15 seconds
@@ -161,6 +161,9 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponents do
     </div>
     """
   end
+
+  @doc "Whether an operation in this state is still progressing and refreshes automatically."
+  def auto_refresh?(state), do: state in [:planned, :dispatching, :running]
 
   # Only use a deployment-approved browser origin. The agent API address
   # and any URLs returned in job data stay outside the browser.

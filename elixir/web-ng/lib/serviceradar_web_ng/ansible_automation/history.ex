@@ -230,19 +230,25 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.History do
   end
 
   defp load_targets_with_holds(rows, scope) do
-    rows
-    |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-      case AutomationTargetHold.get_active_history_for_device(
-             target.canonical_device_uid,
-             scope: scope
-           ) do
-        {:ok, hold} -> {:cont, {:ok, [target_view(target, hold) | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, targets} -> {:ok, Enum.reverse(targets)}
-      error -> error
+    case active_holds_by_device(rows, scope) do
+      {:ok, holds} ->
+        {:ok, Enum.map(rows, &target_view(&1, Map.get(holds, &1.canonical_device_uid)))}
+
+      error ->
+        error
+    end
+  end
+
+  defp active_holds_by_device(rows, scope) do
+    case ids(rows, :canonical_device_uid) do
+      [] ->
+        {:ok, %{}}
+
+      device_uids ->
+        with {:ok, holds} <-
+               AutomationTargetHold.list_active_history_for_devices(device_uids, scope: scope) do
+          {:ok, Map.new(holds, &{&1.canonical_device_uid, &1})}
+        end
     end
   end
 

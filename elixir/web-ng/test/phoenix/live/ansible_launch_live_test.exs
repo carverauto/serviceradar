@@ -91,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
   end
 
   test "a launch-only role can resolve a real reviewed playbook and exact target", %{conn: conn} do
-    {device_uid, playbook} = seed_secure_launch_fixture()
+    {device_uid, playbook, _membership} = seed_secure_launch_fixture()
 
     user =
       %{role: :viewer}
@@ -121,6 +121,32 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
 
     assert render_submit(view, "launch", %{"playbook_id" => Ash.UUID.generate(), "mode" => "run"}) =~
              "choose Check or Run"
+  end
+
+  test "a launch rejected for a changed membership lets the operator review the playbook again",
+       %{conn: conn} do
+    {device_uid, playbook, membership} = seed_secure_launch_fixture()
+
+    user =
+      %{role: :viewer}
+      |> AccountsFixtures.user_fixture()
+      |> grant_permissions(["ansible.runs.launch"])
+
+    {:ok, view, _html} = live(log_in_user(conn, user), ~p"/ansible/launch?devices=#{device_uid}")
+
+    render_change(view, "validate", %{"playbook_id" => playbook.id})
+    assert has_element?(view, "#secure-ansible-launch-submit:not([disabled])")
+
+    Seed.update!(membership, %{source_generation: 2})
+
+    html = render_submit(view, "launch", %{"playbook_id" => playbook.id, "mode" => "run"})
+    assert html =~ "Approval or devices changed. Select the playbook again."
+    assert has_element?(view, "#secure-ansible-launch-submit[disabled]")
+    assert has_element?(view, "#secure-ansible-playbook option[value=''][selected]")
+
+    html = render_change(view, "validate", %{"playbook_id" => playbook.id})
+    assert html =~ "Reviewed binding and exact target memberships are ready."
+    assert has_element?(view, "#secure-ansible-launch-submit:not([disabled])")
   end
 
   defp seed_secure_launch_fixture do
@@ -190,7 +216,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
       reviewed_at: now
     })
 
-    Seed.seed!(AwxHostMembership, %{
+    membership =
+      Seed.seed!(AwxHostMembership, %{
       controller_id: controller.id,
       inventory_id: inventory_id,
       awx_host_id: 62_000 + rem(suffix, 10_000),
@@ -204,7 +231,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
       source_fingerprint: String.duplicate("c", 64)
     })
 
-    {device_uid, playbook}
+    {device_uid, playbook, membership}
   end
 
   # The controller's credential reference is a real foreign key, so the fixture

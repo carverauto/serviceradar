@@ -67,6 +67,10 @@ defmodule ServiceRadar.Automation.Ansible.AutomationTargetHold do
       args: [:canonical_device_uid],
       not_found_error?: false
 
+    define :list_active_history_for_devices,
+      action: :active_history_for_devices,
+      args: [:canonical_device_uids]
+
     define :list_for_device, action: :for_device, args: [:canonical_device_uid]
     define :place_hold, action: :place_hold
 
@@ -97,6 +101,13 @@ defmodule ServiceRadar.Automation.Ansible.AutomationTargetHold do
       argument :canonical_device_uid, :string, allow_nil?: false
       get? true
       filter expr(canonical_device_uid == ^arg(:canonical_device_uid) and active == true)
+      prepare build(select: @history_read_fields)
+    end
+
+    read :active_history_for_devices do
+      description "Secret-safe active hold evidence for several devices on a history surface"
+      argument :canonical_device_uids, {:array, :string}, allow_nil?: false
+      filter expr(canonical_device_uid in ^arg(:canonical_device_uids) and active == true)
       prepare build(select: @history_read_fields)
     end
 
@@ -147,7 +158,14 @@ defmodule ServiceRadar.Automation.Ansible.AutomationTargetHold do
     system_bypass()
 
     action_with_permission(
-      [:read, :by_id, :active_for_device, :active_history_for_device, :for_device],
+      [
+        :read,
+        :by_id,
+        :active_for_device,
+        :active_history_for_device,
+        :active_history_for_devices,
+        :for_device
+      ],
       @view_check
     )
 
