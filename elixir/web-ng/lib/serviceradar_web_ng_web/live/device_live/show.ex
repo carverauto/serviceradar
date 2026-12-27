@@ -1190,6 +1190,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   # the shell while the new batch is in flight.
   defp reset_supplemental_defaults(socket) do
     socket
+    |> assign(:deletion_sightings, nil)
     |> assign(:network_interfaces, [])
     |> assign(:interfaces_error, nil)
     |> assign(:has_ifaces, false)

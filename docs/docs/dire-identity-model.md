@@ -335,14 +335,14 @@ the MACs identify.
   operator restores it. No poll, sweep, integration sync or agent check-in
   revives it, and its source ids, MACs and address get no other record while no
   live device holds them. The deletion outlives the retention purge, which
-  removes the device's data but keeps its name, hostname, address and
-  identifiers. An
-  agent whose id only the deleted device holds stays connected, but its check-in
-  does not restore the device. The purge keeps that agent and its checks. A
+  removes the device's data but keeps its name, hostname, address, identifiers
+  and sightings. An agent linked only to the deleted device stays connected.
+  Its check-in does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
-  own.
-- Evidence that is only an address goes to a live device holding it, whatever
-  tombstones share it. With no live holder, the most recently deleted record at
+  own. The devices found again are listed under
+  [Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
+- Automatic ingestion sends address-only evidence to the live holder, even if
+  tombstones share the address. With no live holder, the most recently deleted record at
   that address decides: when an operator deleted it, nothing is created or
   restored there; when it was a later automatic deletion, such as an expiry, the
   usual rules apply, so an older operator deletion does not keep a device that
@@ -654,8 +654,8 @@ for dry-run review, execution gates, and device/source allowlists.
   `live_devices`, and a raised pass `:failed`, which never stops the purge. A returning device
   is restored with a revival audit row: a sweep that finds its address answering restores it
   whatever its discovery sources, and so does a sync that reports it again; a sweep that finds
-  the address down leaves it deleted. A sweep never writes its sighting to a tombstone it does
-  not restore.
+  the address down leaves it deleted. A sweep leaves the device record unchanged if it
+  does not restore it. Sightings of operator-deleted devices are stored separately.
 - Scheduled duplicate reconciliation (`Identity.DuplicateSweep`) is
   bounded (all five candidate scans pushed down into SQL, optional
   `:query_timeout_ms`, capped merges per run) and obeys the same merge policy

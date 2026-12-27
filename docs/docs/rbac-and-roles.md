@@ -378,8 +378,9 @@ live video the user may also see. The Cameras page and SRQL
 `in:cameras` queries use [live camera access](#live-camera-video) for
 inventory, counts and pagination.
 
-A grant never confers deleting, restoring or bulk-deleting devices, and never
-confers changing group membership. Those stay fleet-wide permissions.
+A grant never confers deleting, restoring or bulk-deleting devices, keeping a
+deleted device deleted, or changing group membership. Those stay fleet-wide
+permissions.
 
 Grants only **widen** access. Someone whose role profile already holds a
 permission keeps it for every device; a grant cannot take it away. Device

@@ -24,6 +24,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   alias ServiceRadar.Inventory.SourceFacts.Reconciler, as: SourceFactReconciler
   alias ServiceRadar.Inventory.Sync.Aliases
   alias ServiceRadar.Inventory.Sync.BatchExecutor
+  alias ServiceRadar.Inventory.Sync.DeletedDeviceReports
   alias ServiceRadar.Inventory.Sync.DeviceRecords
   alias ServiceRadar.Inventory.Sync.DeviceWrites
   alias ServiceRadar.Inventory.Sync.IdentifierRecords
@@ -168,6 +169,10 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     run_test_hook(:sync_ingestor_after_pin)
 
     {pins, retained} = Fence.take_retained(pins, :sync_ingestor)
+
+    DeletedDeviceReports.record(
+      for {_update, uid} = report <- elem(resolved, 0), MapSet.member?(retained, uid), do: report
+    )
 
     {resolved_updates, strong_uids, device_records, identifier_records, interface_records} =
       withhold_retained(resolved, retained)

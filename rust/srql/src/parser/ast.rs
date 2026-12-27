@@ -97,6 +97,8 @@ pub enum Entity {
     SourceFactDisagreements,
     MergeAudit,
     DeviceRevivalAudit,
+    /// What still finds a device an operator deleted (`deleted_device_sightings`).
+    DeletedDeviceSightings,
     /// Merged device availability history (`device_availability_transitions`).
     DeviceAvailabilityHistory,
     /// Boomerang Real User Monitoring (RUM) telemetry beacons (`rum_beacons`).
