@@ -96,6 +96,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Duration _nativeHlsPosition = Duration.zero;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
+  bool _isInlineHlsResumeDeferred = false;
   int? _dartHlsHeldPausedGeneration;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
@@ -287,8 +288,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
-      if (_pendingDartHlsPosition != null ||
-          (_isRecordingMode && _hlsPlayer == null)) {
+      if (_isInlineHlsResumeDeferred) {
+        _isInlineHlsResumeDeferred = false;
         _resumeInlineHls();
       }
       if (_pausedByLifecycle) {
@@ -414,7 +415,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _resumeInlineHls() {
-    if (_isInlineHlsDeferred || !_isRecordingMode) return;
+    if (!_isRecordingMode) return;
+    if (_isInlineHlsDeferred) {
+      _isInlineHlsResumeDeferred = true;
+      return;
+    }
     final player = _hlsPlayer;
     final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
     if (uri == null) return;
@@ -791,7 +796,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _activePlaylistUri = playlistUri;
     _pendingDartHlsPosition = resumeAt;
     if (isNewPlaylist) _nativeHlsPosition = Duration.zero;
-    if (_isInlineHlsDeferred) return;
+    if (_isInlineHlsDeferred) {
+      _isInlineHlsResumeDeferred = true;
+      return;
+    }
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
     player.onStateChanged = () => _handleHlsStateChanged(player);
@@ -812,7 +820,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
-    if (_isInlineHlsDeferred) return;
+    if (_isInlineHlsDeferred) {
+      _isInlineHlsResumeDeferred = true;
+      return;
+    }
     try {
       final resumeAt = _pendingDartHlsPosition;
       if (resumeAt != null && resumeAt != player.position) {

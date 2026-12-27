@@ -2006,6 +2006,66 @@ void main() {
     );
 
     testWidgets(
+      'an Android replacement player that finishes initializing between PiP restore and resume starts playing on resume',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        final hlsFactory = h.hlsFactory;
+        final calls = h.calls;
+        final pipController = h.pipController;
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+
+        // Dart playback reaches the end of the 10-minute window before the
+        // next window was prefetched: the single end-of-media callback fetches
+        // and then promotes it, and the replacement initializes slowly.
+        hlsFactory.holdInitialization = true;
+        player
+          ..totalDuration = const Duration(minutes: 10)
+          ..currentPosition = const Duration(minutes: 10)
+          ..playing = false;
+        player.onStateChanged!();
+        await tester.pump();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+        expect(hlsFactory.created, hasLength(2));
+        final nextPlayer = hlsFactory.created.last;
+        expect(nextPlayer.isInitialized, isFalse);
+        expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+        expect(pipController.isPipActive, isTrue);
+
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        nextPlayer.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(nextPlayer.isInitialized, isTrue);
+        expect(nextPlayer.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(nextPlayer.isInitialized, isTrue);
+        expect(nextPlayer.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
       'disposing CameraDetailScreen while PiP is active exits PiP and restores background AppLock',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);

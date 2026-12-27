@@ -83,6 +83,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var hlsEndObserver: NSObjectProtocol?
     private var hlsFailObserver: NSObjectProtocol?
     private var hlsFailureReportedItem: ObjectIdentifier?
+    private var hlsEndedItem: ObjectIdentifier?
     private var hlsEventBeforeStart: (event: String, extra: [String: Any])?
     private var hlsItemStatusObservation: NSKeyValueObservation?
     private var hlsResumeOnReplace = false
@@ -436,6 +437,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         hlsItemStatusObservation?.invalidate()
         hlsItemStatusObservation = nil
         hlsFailureReportedItem = nil
+        hlsEndedItem = nil
         hlsEventBeforeStart = nil
         guard let item else { return }
         let itemId = ObjectIdentifier(item)
@@ -447,6 +449,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isCurrentHlsItem(itemId) else { return }
+                self.hlsEndedItem = itemId
                 self.hlsResumeOnReplace = true
                 self.emitHlsPlaybackEvent("ended")
             }
@@ -526,9 +529,11 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         }
         let seconds = CMTimeGetSeconds(player.currentTime())
         let positionMs = seconds.isFinite && seconds >= 0 ? Int(seconds * 1000.0) : 0
+        let currentItem = player.currentItem.map(ObjectIdentifier.init)
         let awaitingRenewal =
             hlsResumeOnReplace
-            && player.currentItem.map(ObjectIdentifier.init) == hlsFailureReportedItem
+            && currentItem != nil
+            && (currentItem == hlsFailureReportedItem || currentItem == hlsEndedItem)
         let isPlaying =
             awaitingRenewal ? hlsPlayIntent : player.timeControlStatus != .paused && player.rate > 0
         return [
