@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Pure zero-copy StarRocks-only transforms for `flows.raw.*`,
-//! `flow.attributed.*`, `flows.attribution.observations`, and
+//! `flows.attribution.observations`, and
 //! `events.flow.attribution`.
 //!
 //! When `!ctx.starrocks_enabled`, every transform returns
@@ -33,11 +33,10 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-pub(super) const ATTRIBUTED_SUBJECT_PREFIX: &str = "flow.attributed.";
 pub(super) const ATTRIBUTED_EVENT_TYPE: &str = "attributed_flow";
 
 // ---------------------------------------------------------------------------
-// flows.raw.* & flow.attributed.*
+// flows.raw.*
 // ---------------------------------------------------------------------------
 
 pub fn transform_flows(

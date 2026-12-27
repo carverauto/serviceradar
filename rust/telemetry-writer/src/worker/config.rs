@@ -271,7 +271,6 @@ fn all_datasets() -> Vec<DatasetId> {
         DatasetId::AvailabilityTransitions,
         DatasetId::Mtr,
         DatasetId::AdhocScan,
-        DatasetId::Telemetry,
         DatasetId::ExposureTransitions,
         DatasetId::ExposureDimensions,
         DatasetId::ExposureSnapshots,

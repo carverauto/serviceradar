@@ -10,6 +10,17 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   alias ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler
 
   describe "Settings" do
+    test "flush overrides require a coalesced dataset" do
+      settings = Settings.defaults()
+      excluded = ~w(k8s_nodes k8s_public_endpoints bmp_router_state exposure_transitions exposure_dimensions
+                    exposure_snapshots edge_record_audit edge_record_quarantine edge_record_dlq default telemetry)
+      for dataset <- excluded ++ ~w(metrics logs flows edge_record), field <- ~w(rows bytes age_ms) do
+        attrs = %{dataset_flush: %{dataset => %{"max_#{field}" => 1}}}
+        assert Settings.to_snapshot_map(attrs)["flush_#{field}"][dataset] == if(dataset in excluded, do: nil, else: 1)
+        assert Settings.changeset(settings, attrs).valid? == (dataset not in excluded)
+      end
+    end
+
     test "rejects unsupported tuning and isolates invalid legacy entries" do
       counts = %{"logs" => 1025, "events" => 8}
       flush = %{"logs" => %{"max_rows" => 4_294_967_296, "max_bytes" => 4096}}
@@ -485,11 +496,5 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
     end
   end
 
-  defp errors_on(changeset) do
-    Ecto.Changeset.traverse_errors(changeset, fn {message, opts} ->
-      Regex.replace(~r"%{(\w+)}", message, fn _, key ->
-        opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
-      end)
-    end)
-  end
+  defp errors_on(changeset), do: Ecto.Changeset.traverse_errors(changeset, & &1)
 end

@@ -148,7 +148,6 @@ pub fn parse_dataset(raw: &str) -> DatasetId {
         "availability_transitions" => DatasetId::AvailabilityTransitions,
         "mtr" => DatasetId::Mtr,
         "adhoc_scan" => DatasetId::AdhocScan,
-        "telemetry" => DatasetId::Telemetry,
         "exposure_transitions" => DatasetId::ExposureTransitions,
         "exposure_dimensions" => DatasetId::ExposureDimensions,
         "exposure_snapshots" => DatasetId::ExposureSnapshots,

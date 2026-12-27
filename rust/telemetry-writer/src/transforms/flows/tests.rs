@@ -109,6 +109,27 @@ fn reason(res: &TransformOutcome) -> &str {
 }
 
 #[test]
+fn raw_flow_uses_partition_and_agent_from_attributed_envelope() {
+    use crate::transforms::logs::tests::pb;
+    let mut flow = Vec::new();
+    pb::uint(1, 3, &mut flow);
+    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
+    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
+    pb::uint(110, 1_750_000_000_000_000_000, &mut flow);
+    let mut envelope = Vec::new();
+    pb::str(1, "attributed_flow", &mut envelope);
+    pb::bytes(2, &flow, &mut envelope);
+    pb::str(4, "agent.example.com", &mut envelope);
+    pb::str(5, "example", &mut envelope);
+    let (result, mut sinks) = run(transform_flows, "flows.raw.netflow", &envelope);
+    assert_eq!(result, TransformOutcome::Stored);
+    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    assert_eq!(row["partition"], "example");
+    assert_eq!(row["agent_id"], "agent.example.com");
+    assert_eq!(row["event_type"], "attributed_flow");
+}
+
+#[test]
 fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
     for (port, expected) in [(443, "https"), (65979, "unknown")] {
         let data = serde_json::to_vec(&serde_json::json!({

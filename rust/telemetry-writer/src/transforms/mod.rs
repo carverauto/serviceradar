@@ -305,9 +305,7 @@ pub fn dispatch_dataset(
 ) -> Result<TransformOutcome, TransformError> {
     match dataset {
         DatasetId::Logs | DatasetId::SnmpTraps => logs::transform(msg, ctx, arena, sinks, outputs),
-        DatasetId::Metrics | DatasetId::Telemetry => {
-            metrics::transform(msg, ctx, arena, sinks, outputs)
-        }
+        DatasetId::Metrics => metrics::transform(msg, ctx, arena, sinks, outputs),
         DatasetId::OtelMetrics => otel::transform_metrics(msg, ctx, arena, sinks, outputs),
         DatasetId::OtelTraces => otel::transform_traces(msg, ctx, arena, sinks, outputs),
         DatasetId::Flows => flows::transform_flows(msg, ctx, arena, sinks, outputs),

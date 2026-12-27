@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Pure zero-copy transform for `metrics.>` and `telemetry.*` carrying
+//! Pure zero-copy transform for `metrics.>` carrying
 //! `serviceradar.metric.v1.MetricBatch` protobuf envelopes.
 
 mod series_key;

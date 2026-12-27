@@ -128,7 +128,7 @@ impl TableId {
     }
 }
 
-/// All 31 logical ingestion datasets consumed by `serviceradar-telemetry-writer`.
+/// Logical ingestion datasets consumed by `serviceradar-telemetry-writer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DatasetId {
     Logs,
@@ -147,7 +147,6 @@ pub enum DatasetId {
     AvailabilityTransitions,
     Mtr,
     AdhocScan,
-    Telemetry,
     ExposureTransitions,
     ExposureDimensions,
     ExposureSnapshots,
@@ -185,7 +184,6 @@ impl DatasetId {
             Self::AvailabilityTransitions => "availability_transitions",
             Self::Mtr => "mtr",
             Self::AdhocScan => "adhoc_scan",
-            Self::Telemetry => "telemetry",
             Self::ExposureTransitions => "exposure_transitions",
             Self::ExposureDimensions => "exposure_dimensions",
             Self::ExposureSnapshots => "exposure_snapshots",
@@ -208,7 +206,7 @@ impl DatasetId {
     pub const fn snapshot_key(self) -> &'static str {
         match self {
             Self::Logs | Self::SnmpTraps => "logs",
-            Self::Metrics | Self::Telemetry => "metrics",
+            Self::Metrics => "metrics",
             Self::OtelMetrics => "otel_metrics",
             Self::OtelTraces => "otel_traces",
             Self::Flows | Self::FlowAttributionObservations | Self::FlowAttributionUpdates => {
@@ -243,7 +241,6 @@ impl DatasetId {
                 | Self::Falco
                 | Self::Trivy
                 | Self::AnalyticsSignals
-                | Self::Telemetry
         )
     }
 

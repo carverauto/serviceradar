@@ -281,30 +281,22 @@ fn logical_dataset(subject: &str) -> DatasetId {
         DatasetId::Events
     } else if is("mqtt.events") {
         DatasetId::AxisMqtt
-    } else if starts("telemetry.") {
-        telemetry_dataset(subject)
+    } else if subject == "telemetry.edge-record-recovery.v1" {
+        DatasetId::EdgeRecordRecovery
+    } else if starts("telemetry.edge-record.") {
+        DatasetId::EdgeRecord
+    } else if starts("telemetry.edge-record-audit.") {
+        DatasetId::EdgeRecordAudit
+    } else if starts("telemetry.edge-record-security-quarantine.") {
+        DatasetId::EdgeRecordQuarantine
+    } else if starts("telemetry.edge-record-dlq.") {
+        DatasetId::EdgeRecordDlq
     } else if starts("flows.raw.") {
         DatasetId::Flows
     } else if starts("flows.attribution.observations") {
         DatasetId::FlowAttributionObservations
     } else {
         DatasetId::Default
-    }
-}
-
-fn telemetry_dataset(subject: &str) -> DatasetId {
-    if subject == "telemetry.edge-record-recovery.v1" {
-        DatasetId::EdgeRecordRecovery
-    } else if subject.starts_with("telemetry.edge-record.") {
-        DatasetId::EdgeRecord
-    } else if subject.starts_with("telemetry.edge-record-audit.") {
-        DatasetId::EdgeRecordAudit
-    } else if subject.starts_with("telemetry.edge-record-security-quarantine.") {
-        DatasetId::EdgeRecordQuarantine
-    } else if subject.starts_with("telemetry.edge-record-dlq.") {
-        DatasetId::EdgeRecordDlq
-    } else {
-        DatasetId::Telemetry
     }
 }
 
@@ -392,6 +384,7 @@ mod tests {
     fn subjects_route_like_the_event_writer_pipeline() {
         assert_eq!(partition("logs.v1.b017.example"), Some(("logs", "example")));
         assert_eq!(partition("logs.custom.v1.b017.example"), None);
+        assert_eq!(logical_dataset("telemetry.sysmon"), DatasetId::Default);
         use DatasetId::*;
         let cases = [
             ("events.syslog.processed", Events, Default),
@@ -409,7 +402,7 @@ mod tests {
             ("exposure.snapshot.page", ExposureSnapshots, ExposureSnapshots),
             ("telemetry.edge-record-recovery.v1", EdgeRecordRecovery, EdgeRecordRecovery),
             ("telemetry.edge-record.v1.bulk.p01.metrics.v1", EdgeRecord, EdgeRecord),
-            ("telemetry.sysmon", Telemetry, Telemetry),
+            ("metrics.sysmon", Metrics, Metrics),
             ("arancini.routers.r1", BmpRouterState, BmpRouterState),
             ("falcon.logs", Falco, Default),
             ("falco.logs", Falco, Falco),

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Protobuf flow transform (`flows.raw.*` and `flow.attributed.*`).
+//! Protobuf flow transform (`flows.raw.*`).
 
 use std::fmt::Write as _;
 
@@ -31,7 +31,7 @@ use crate::transforms::{
 use super::identity::{ExDateTime, Part, hash_observation, parse_epoch};
 use super::proto_scan::{scan_flow_message, try_scan_attributed, write_packed_u32_field_json};
 use super::{
-    ATTRIBUTED_SUBJECT_PREFIX, bgp_origin, counter_i64, flow_source_label, infer_direction_label,
+    bgp_origin, counter_i64, flow_source_label, infer_direction_label,
     non_empty, ocsf_protocol_name, out_of_range, well_known_service, write_str_slice_json,
 };
 
@@ -42,24 +42,7 @@ pub(super) fn transform_flow_protobuf(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let is_attr_subject = msg.subject.starts_with(ATTRIBUTED_SUBJECT_PREFIX);
-    let (flow, attr) = if is_attr_subject {
-        match try_scan_attributed(msg.payload) {
-            Ok(Some(pair)) => (pair.0, Some(pair.1)),
-            Ok(None) => {
-                return Ok(TransformOutcome::DeadLetter {
-                    reason: "attributed_flow_event_type_mismatch".to_owned(),
-                    detail: format!("subject {} expected attributed_flow", msg.subject),
-                });
-            }
-            Err(e) => {
-                return Ok(TransformOutcome::DeadLetter {
-                    reason: "invalid_attributed_flow_protobuf".to_owned(),
-                    detail: e.msg().to_owned(),
-                });
-            }
-        }
-    } else if msg.payload.first() == Some(&0x0a)
+    let (flow, attr) = if msg.payload.first() == Some(&0x0a)
         && let Ok(Some(pair)) = try_scan_attributed(msg.payload)
     {
         (pair.0, Some(pair.1))
@@ -75,14 +58,7 @@ pub(super) fn transform_flow_protobuf(
         }
     };
 
-    let subject_partition = msg
-        .subject
-        .strip_prefix(ATTRIBUTED_SUBJECT_PREFIX)
-        .and_then(|rest| rest.split('.').next())
-        .filter(|s| !s.is_empty());
-    let partition = subject_partition
-        .or_else(|| attr.as_ref().map(|a| a.partition).filter(|s| !s.is_empty()))
-        .unwrap_or("default");
+    let partition = attr.as_ref().and_then(|a| non_empty(a.partition)).unwrap_or("default");
 
     let mut src_ip_buf = wire::StackStr::<64>::new();
     let src_ip = wire::format_ip_bytes(flow.src_addr, &mut src_ip_buf);

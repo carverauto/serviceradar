@@ -72,13 +72,14 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     :read_time_redaction_extra_keys
   ]
 
-  @writer_datasets ~w(
+  @flush_datasets ~w(
     logs snmp_traps metrics otel_metrics otel_traces flows flow_attribution_observations
     flow_attribution_updates events powerdns axis_mqtt falco rum_beacons
-    availability_transitions mtr adhoc_scan telemetry exposure_transitions
-    exposure_dimensions exposure_snapshots trivy k8s_nodes k8s_public_endpoints
-    bmp_router_state analytics_signals edge_record edge_record_audit edge_record_recovery
-    edge_record_quarantine edge_record_dlq default
+    availability_transitions mtr adhoc_scan trivy analytics_signals edge_record edge_record_recovery
+  )
+  @writer_datasets @flush_datasets ++ ~w(
+    exposure_transitions exposure_dimensions exposure_snapshots k8s_nodes k8s_public_endpoints
+    bmp_router_state edge_record_audit edge_record_quarantine edge_record_dlq default
   )
 
   @snapshot_scalar_fields [
@@ -333,8 +334,8 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
 
   The keys of `TelemetryWriterSettingsSnapshot` in
   `rust/snapshot-client/src/snapshots/settings_rules.rs` are per-dataset maps
-  with no fallback entry, so the defaults are materialized for every writer
-  dataset and overridden by `dataset_flush`. Every remaining
+  with no fallback entry. Flush defaults and `dataset_flush` overrides apply
+  only to datasets that buffer rows. Every remaining
   `TelemetryWriterSettings` runtime field is published under its own name.
   """
   @spec to_snapshot_map(%__MODULE__{} | map()) :: map()
@@ -343,7 +344,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     dataset_flush = Map.get(settings, :dataset_flush) || %{}
 
     flush = fn field, default ->
-      Map.new(@writer_datasets, fn dataset ->
+      Map.new(@flush_datasets, fn dataset ->
         entry = Map.get(dataset_flush, dataset) || find_atom_key(dataset_flush, dataset)
         {dataset, fetch_entry(entry, field, default)}
       end)
@@ -414,7 +415,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
       else
         [
           dataset_flush:
-            "entries must map dataset names to positive max_rows/max_bytes/max_age_ms"
+            "entries must map coalesced datasets to valid max_rows/max_bytes/max_age_ms"
         ]
       end
     end)
@@ -422,7 +423,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
 
   defp valid_dataset_flush_entry?({dataset, entry})
        when (is_binary(dataset) or is_atom(dataset)) and is_map(entry) do
-    to_string(dataset) in @writer_datasets and
+    to_string(dataset) in @flush_datasets and
       Enum.all?(entry, fn {field, value} ->
         (is_binary(field) or is_atom(field)) and valid_limit?(to_string(field), value)
       end)
