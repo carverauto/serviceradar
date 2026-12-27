@@ -358,9 +358,8 @@ verify_one_spec() {
         digest="$(oci_registry_digest "${subject}")"
       fi
       echo "checking ${subject}"
-      # Multiple release tags (e.g. latest, sha-..., vX.Y.Z) point to the same
-      # immutable digest. Verify every tag resolves, then run the full shape,
-      # config, accessory, legacy-tag, and Cosign checks once per unique digest.
+      # Tags can share a digest. Only reuse a digest that passed every pinned
+      # check. The extra Cosign check after a tag moves covers only the signature.
       if [[ "${verified_list}" == *"|${digest}|"* ]]; then
         echo "digest ${digest} already verified for ${ref}; tag ${tag} matches"
         continue
