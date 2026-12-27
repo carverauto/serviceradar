@@ -4773,3 +4773,36 @@ fn plain_renewal_keeps_a_later_initial_observation_ordered() {
     }
     assert_accounting(&shard);
 }
+
+#[test]
+fn older_open_never_replaces_owner_inserted_by_a_later_observation() {
+    // Oracle: design.md keeps the metadata of the latest observation. B was
+    // observed at 40 by the SNAPSHOT or RENEW that created the lease, so A
+    // observed at 10 is older and must not replace it.
+    let a = owner(b"agent-inserted", 1, b"ctr-a", b"");
+    let b = owner(b"agent-inserted", 1, b"ctr-b", b"");
+    let sock = EndpointKey::new(1, 6, ip6(243), 443);
+    let key = EventKey::Endpoint(sock);
+    for op in [LeaseOp::Snapshot, LeaseOp::Renew] {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            horizon_secs: 100,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        let later = socket_ev(op, key, 1, 0, 40, 60, false);
+        assert_eq!(shard.apply_event(&b, &later), Ok(true));
+        let older = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+        assert_eq!(shard.apply_event(&a, &older), Ok(true));
+        match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 30, 0) {
+            LookupOutcome::Found { owner_id, .. } => {
+                assert_eq!(
+                    shard.owner(owner_id).unwrap().container_id,
+                    b"ctr-b",
+                    "op={op:?}"
+                );
+            }
+            other => panic!("expected owner, got {other:?}"),
+        }
+        assert_accounting(&shard);
+    }
+}

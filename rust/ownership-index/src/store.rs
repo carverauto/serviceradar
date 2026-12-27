@@ -1501,6 +1501,7 @@ impl OwnershipShard {
                 && finish > old_finish
                 && at.is_none_or(|t| t == i64::MIN)
                 && !node.unordered(flag)
+                && implied_seen <= first
         };
         let owner_unordered = unorders(
             ev.op == LeaseOp::Open,
@@ -1512,7 +1513,6 @@ impl OwnershipShard {
             remote_at,
             INTERVAL_FLAG_REMOTE_UNORDERED,
         );
-        let pins = (owner_unordered || remote_unordered) && implied_seen > first;
         let reactivate =
             was_expired && !close_now && self.wheel.last_now.is_none_or(|now| new_finish > now);
         let enrichment = if owner_fresh && ev.op == LeaseOp::Open {
@@ -1547,15 +1547,14 @@ impl OwnershipShard {
                 growth += self.presence_growth(&ev.key);
             }
             if cap.is_none()
+                && ev.last_seen > first
                 && !self.enrichment_times.contains_key(&idx)
-                && (pins
-                    || (ev.last_seen > first
-                        && (new_remote.is_some()
-                            || owner_late
-                            || remote_late
-                            || enrichment
-                                .as_ref()
-                                .is_some_and(|l| l.id != Some(existing_owner)))))
+                && (new_remote.is_some()
+                    || owner_late
+                    || remote_late
+                    || enrichment
+                        .as_ref()
+                        .is_some_and(|l| l.id != Some(existing_owner)))
             {
                 growth += self.enrichment_times.insert_growth_bytes();
             }
@@ -1592,17 +1591,6 @@ impl OwnershipShard {
                 at.1 = ev.last_seen;
             }
         }
-        if pins {
-            let at = self
-                .enrichment_times
-                .get_or_insert_with(idx, || (i64::MIN, i64::MIN));
-            if owner_unordered {
-                at.0 = implied_seen;
-            }
-            if remote_unordered {
-                at.1 = implied_seen;
-            }
-        }
         for (flag, seen, unordered) in [
             (INTERVAL_FLAG_OWNER_UNORDERED, owner_seen, owner_unordered),
             (
@@ -1612,10 +1600,7 @@ impl OwnershipShard {
             ),
         ] {
             let ordered = seen && finish >= old_finish;
-            node.set_unordered(
-                flag,
-                !ordered && (node.unordered(flag) || (unordered && !pins)),
-            );
+            node.set_unordered(flag, !ordered && (node.unordered(flag) || unordered));
         }
         if extends_close {
             if new_finish > old_finish {
@@ -1864,9 +1849,6 @@ impl OwnershipShard {
         if ev.connected {
             owner_meta |= INTERVAL_FLAG_CONNECTED;
         }
-        if ev.op != LeaseOp::Open {
-            owner_meta |= INTERVAL_FLAG_OWNER_UNORDERED;
-        }
         let remote = ev.remote.map_or(EMPTY, |r| self.remotes.acquire(r));
         let (first_i32, finish_i32, is_wide) = self.pack_times(ev.first_seen, finish);
         let old_head = self.key_head(kr);
@@ -1887,9 +1869,7 @@ impl OwnershipShard {
             && self.record_omission_cap(idx, snapshot_time)
             && let Some((_, owner_at, remote_at, _)) = self.omission_caps.get_mut(&idx)
         {
-            if ev.op == LeaseOp::Open {
-                *owner_at = ev.last_seen;
-            }
+            *owner_at = ev.last_seen;
             if ev.remote.is_some() {
                 *remote_at = ev.last_seen;
             }
