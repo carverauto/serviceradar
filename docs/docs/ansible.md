@@ -46,7 +46,7 @@ AWX usually lives in the customer's private network. ServiceRadar core cannot re
 | Entrypoint | Mode | Purpose |
 |---|---|---|
 | `run_check` | On-demand via `CommandRequest` | AWX health, catalog, launch, status, and cancellation verbs |
-| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses — DIRE marks admitted devices with `Device.ansible_managed = true` |
+| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses; DIRE adds `awx` to admitted devices' `discovery_sources` and records the AWX host under `metadata.awx` and `metadata.awx_memberships` |
 
 **Two playbook sources**, both surfaced as `Playbook` rows with a `source_type` discriminator:
 
@@ -95,8 +95,8 @@ ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
 verification against the release key for plugin imports; see the [WASM Plugins](./wasm-plugins.md)
 guide for the publishing flow. Then assign both plugin manifests to the agent(s)
-that reach your AWX network. The `inventory_sync` assignment is what drives the
-`Device.ansible_managed` flag — without it, no devices flip to ansible-managed.
+that reach your AWX network. The `inventory_sync` assignment is what records AWX membership on devices.
+Without it, no device gains the `awx` discovery source or AWX membership evidence.
 A complete sync can retire missing memberships. See the
 [DIRE identity model](./dire-identity-model.md) for when a device loses its AWX source.
 
@@ -284,7 +284,7 @@ Whenever the worker writes no row, any earlier entry keeps its previous content.
 
 ### 4. Watch inventory flow in automatically
 
-If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory flipping to `ansible_managed: true` with `ansible_inventory_ref` populated. This is driven by:
+If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory gain `awx` in `discovery_sources`, with the AWX host recorded under `metadata.awx` and `metadata.awx_memberships` (keyed by `<controller_id>:<inventory_id>:<host_id>`). This is driven by:
 
 1. Plugin runs on schedule.
 2. Plugin calls AWX inventory API.
@@ -293,7 +293,7 @@ If the `inventory_sync` plugin assignment is wired up on the controller's agent,
    - Within the partition, DIRE looks for a single active owner of the scoped ID. Only a shared universally administered unicast MAC can link the host to a different device. A Proxmox guest NIC can supply that match, but a guest claim cannot take over an agent-managed device. When the merge checks pass, merges keep the MAC holder and are audited as `awx_host_network_match` or `awx_proxmox_network_match`.
    - DIRE ignores locally administered MACs. If MAC ownership is ambiguous, a claim or merge is blocked, or different devices claim the same new MAC in one batch, DIRE discards the entire incoming MAC set. A valid scoped ID still admits the host. Without one, an unclaimed admissible MAC can seed a device.
    - Neither a name nor an address links devices. If another active device holds the reported address, DIRE records a conflict and keeps `metadata.awx.ansible_host` without adding the address as an alias. Matching first DNS labels (ignoring case) open an `awx_host_name` review. An address inferred from a guest cannot trigger that review.
-5. Admitted devices get `ansible_managed = true`. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
+5. Admitted devices gain the `awx` discovery source and AWX membership metadata. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
 
 No manual "mark Ansible-managed" toggle exists — the state is fully derived.
 
@@ -481,7 +481,7 @@ Services page keeps the last failed card are in
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
 - **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows the last consecutive group of `fatal:` or `error:` lines, falling back to the last nonblank line or the command and exit status if Git prints nothing. It redacts credentials in HTTP(S) URLs and replaces the configured address with `<repository>` when recognized. Messages over 200 characters retain the final 197 characters after a leading `...`. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
-### Devices don't flip to `ansible_managed: true`
+### Devices don't gain the `awx` discovery source
 
 - Confirm the `inventory_sync` plugin manifest is assigned (separate from the on-demand manifest).
 - Confirm the agent can reach AWX (same constraint as health).
