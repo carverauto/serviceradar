@@ -102,14 +102,37 @@ note_chown() {
     done
 }
 
+# note_target NAME ARGUMENT...
+# Before a chown or chmod runs, records each file it names: for "." the directory the
+# command is in, otherwise the operand, marked recursive when it changes everything
+# below the operand too.
+note_target() {
+    local name="$1" arg recursive="" skipped=""
+    shift
+    for arg; do
+        [[ "$arg" != -*R* ]] || recursive=recursive
+    done
+    for arg; do
+        [[ "$arg" != -* ]] || continue
+        if [[ -z "$skipped" ]]; then
+            skipped=1
+            continue
+        fi
+        [[ "$arg" != . ]] || arg="$(env pwd -P)"
+        echo "$name ${arg%/} $recursive" >> "$test_root/changes.log"
+    done
+}
+
 # Puts a stand-in for chown or chmod in the scratch root that notes where each
-# change lands, and for chown the owner it names, before it makes the change.
+# change lands, the file it names, and for chown the owner it names, before it makes
+# the change.
 write_landing_guard() {
     {
         echo '#!/usr/bin/env bash'
         printf 'test_root=%q\n' "$test_root"
-        declare -f landing_target note_landing note_chown
+        declare -f landing_target note_landing note_target note_chown
         printf 'note_landing %q "$@"\n' "$1"
+        printf 'note_target %q "$@"\n' "$1"
         if [[ "$1" == chown ]]; then
             echo 'note_chown "$@"'
         fi
