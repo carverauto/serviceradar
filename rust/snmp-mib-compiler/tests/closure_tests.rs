@@ -210,35 +210,59 @@ fn another_vendor_does_not_decide_about_names_that_need_no_import() {
     assert_eq!(files, ["other/1.mib"], "{copies:?}");
 }
 
-/// Only another vendor has the module that replaced RFC-1213, and MIDDLE-MIB brings it.
+/// Only another vendor has the module that replaced RFC-1213, and MIDDLE-MIB brings it. A
+/// symbol that the old module has does not come from there.
 #[test]
 fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
-    let foreign = reader("FOREIGN-MIB", "foreign", "newer", "RFC1213-MIB");
-    let text = "ACME-MIB DEFINITIONS ::= BEGIN IMPORTS older, newer FROM RFC-1213;\n\
-        b OBJECT IDENTIFIER ::= { newer 5 }\nEND\n";
-    let compiled = compile(&[
+    let acme = |imports: &str, oid: &str| {
+        format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN IMPORTS {imports};\n\
+             a OBJECT IDENTIFIER ::= {{ {oid} }}\nEND\n"
+        )
+    };
+    let enterprises = "enterprises FROM RFC1155-SMI";
+    for (text, number, line) in [
         (
-            "other",
-            "vendor",
-            [
-                node("RFC1213-MIB", "newer", "enterprises 99002"),
-                foreign,
-                String::new(),
-            ],
+            acme("older, newer FROM RFC-1213", "newer 6"),
+            99002,
+            Some(1),
         ),
-        (
-            "acme",
-            "vendor",
-            [
-                node("RFC-1213", "older", "enterprises 99001"),
-                text.to_string(),
-                reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB"),
-            ],
-        ),
-    ]);
-    let findings = compiled.findings("import_from_other_pack");
-    let files: Vec<&str> = findings.iter().map(|finding| finding.0).collect();
-    assert_eq!(files, ["acme/1.mib", "acme/2.mib"], "{findings:?}");
+        (acme("older FROM RFC-1213", "older 6"), 99001, None),
+        (acme(enterprises, "RFC-1213.newer 6"), 99002, Some(2)),
+        (acme(enterprises, "RFC-1213.older 6"), 99001, None),
+    ] {
+        let compiled = compile(&[
+            (
+                "other",
+                "vendor",
+                [
+                    node("RFC1213-MIB", "newer", "enterprises 99002"),
+                    reader("FOREIGN-MIB", "foreign", "newer", "RFC1213-MIB"),
+                    String::new(),
+                ],
+            ),
+            (
+                "acme",
+                "vendor",
+                [
+                    node("RFC-1213", "older", "enterprises 99001"),
+                    text.clone(),
+                    reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB"),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            compiled.name(&enterprise(&[number, 6])),
+            "ACME-MIB::a",
+            "{text}"
+        );
+        let findings = compiled.findings("import_from_other_pack");
+        let about_acme = findings.iter().filter(|it| it.0 == "acme/1.mib");
+        let reasons: Vec<&str> = about_acme.map(|it| it.3).collect();
+        let taken =
+            "newer is not in it and is taken from RFC1213-MIB in pack other, file other/0.mib";
+        assert_eq!(reasons, Vec::from_iter(line.map(|_| taken)), "{text}");
+    }
 }
 
 /// ACOM-MIB has the same text in two packs, but means another SHARED-MIB in each.

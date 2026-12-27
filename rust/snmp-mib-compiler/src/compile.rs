@@ -45,8 +45,9 @@ pub fn compile(manifest: &Manifest) -> Result<Output, CompileError> {
         if library.pack(pack).import_only {
             continue;
         }
-        let closure = closure::closure(&mut library, pack, &mut findings)?;
-        let extracted: Extracted = resolve::resolve(&library, pack, closure, &mut findings)?;
+        let (closure, replaced) = closure::closure(&mut library, pack, &mut findings)?;
+        let extracted: Extracted =
+            resolve::resolve(&library, pack, closure, &replaced, &mut findings)?;
         for candidate in extracted.candidates {
             names.add(&library, candidate);
         }

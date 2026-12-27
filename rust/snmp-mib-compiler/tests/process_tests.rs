@@ -143,15 +143,16 @@ fn too_much_cpu_time_is_a_clear_error() {
 /// Reading all lines that are left at each line would take minutes.
 #[test]
 fn a_text_with_many_comment_lines_is_read_in_time() {
-    for line in ["--\n", "#\n"] {
+    // The text can quote a clause behind the comments.
+    for (line, behind) in [("--\n", ""), ("#\n", ""), ("--\n", "STATUS current\n")] {
         let text = format!(
             "x OBJECT-TYPE\nSYNTAX INTEGER\nACCESS read-only\nSTATUS mandatory\n\
-             DESCRIPTION \"text\n{}\"\n::= {{ enterprises 99999 }}",
+             DESCRIPTION \"text\n{}{behind}\"\n::= {{ enterprises 99999 }}",
             line.repeat(200_000)
         );
         let collection = Collection::single(&module_text("ACME-MIB", &text));
         let output = run(&collection, &["--cpu-seconds", "10"]);
-        assert!(output.status.success(), "{line:?}: {output:?}");
+        assert!(output.status.success(), "{line:?} {behind:?}: {output:?}");
     }
 }
 

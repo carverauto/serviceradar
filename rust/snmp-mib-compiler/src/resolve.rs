@@ -2,10 +2,11 @@
 
 use crate::CompileError;
 use crate::candidates::{Extracted, extract};
-use crate::closure::Closure;
+use crate::closure::{Closure, Replaced, place};
 use crate::library::{Library, ModuleId};
 use crate::parsed::{diagnostic_config, is_syntax, line_of};
 use crate::report::{Finding, FindingKind};
+use mib_rs::compile::base_module_import_alias;
 use mib_rs::{DiagCode, LoadError, Loader, Mib, ResolverStrictness, SourceCandidate, SourceOrigin};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -42,6 +43,7 @@ pub(crate) fn resolve(
     library: &Library,
     pack: usize,
     mut closure: Closure,
+    replaced: &Replaced,
     findings: &mut Vec<Finding>,
 ) -> Result<Extracted, CompileError> {
     let mib = loop {
@@ -70,6 +72,7 @@ pub(crate) fn resolve(
         }
     };
 
+    report_replacements(library, &closure, replaced, &mib, findings);
     closure.retain(|_, id| library.modules[*id].pack == pack);
     let extracted = extract(library, &closure, &mib);
     let oid_problems = report_diagnostics(library, &closure, &mib, findings);
@@ -77,6 +80,46 @@ pub(crate) fn resolve(
         report_module(library, id, &extracted, &oid_problems, findings);
     }
     Ok(extracted)
+}
+
+/// Reports each symbol that the resolver did not find in an old module, and took from the
+/// module of another vendor that replaced it.
+fn report_replacements(
+    library: &Library,
+    closure: &Closure,
+    replaced: &Replaced,
+    mib: &Mib,
+    findings: &mut Vec<Finding>,
+) {
+    for (writer, old) in replaced {
+        let parsed = &library.modules[*writer].parsed;
+        let Some(new) = base_module_import_alias(old) else {
+            continue;
+        };
+        let (Some(&id), Some(module), Some(reader)) =
+            (closure.get(new), mib.module(new), mib.module(&parsed.name))
+        else {
+            continue;
+        };
+        for wanted in parsed.from_old_names.iter().filter(|it| it.module == *old) {
+            let symbol = &wanted.symbol;
+            let is_taken = if wanted.imported {
+                let import = reader.import_resolution(symbol);
+                import.is_some_and(|import| import.selected_path.first() == Some(&module.id()))
+            } else {
+                let in_old = mib.module(old).and_then(|old| old.node(symbol));
+                in_old.is_none() && module.node(symbol).is_some()
+            };
+            if is_taken {
+                let kind = FindingKind::ImportFromOtherPack;
+                let mut finding = library.finding(kind, *writer, wanted.line);
+                finding.name = old.as_str().into();
+                let place = place(library, Some(id));
+                finding.reason = format!("{symbol} is not in it and is taken from {new} {place}");
+                findings.push(finding);
+            }
+        }
+    }
 }
 
 fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {

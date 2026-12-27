@@ -677,7 +677,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.advance(); // consume opening quote
         // Looked up once, at the first line that looks like code.
         let mut is_closed = None;
-        // Lines in front of this place are comments, which say nothing about the code behind.
+        // Lines in front of this place are comments. What is behind them was looked at.
         let mut comments_end = 0;
 
         loop {
@@ -689,12 +689,13 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                     if self.is_fork || self.pos < comments_end {
                         continue;
                     }
-                    if !self.at_code_line() {
-                        comments_end = self.look_ahead().next_significant().span.byte_range().start;
-                    } else if !*is_closed.get_or_insert_with(|| self.string_is_closed()) {
+                    if self.at_code_line()
+                        && !*is_closed.get_or_insert_with(|| self.string_is_closed())
+                    {
                         self.pos = line_end;
                         return self.unterminated_string(start);
                     }
+                    comments_end = self.look_ahead().next_significant().span.byte_range().start;
                 }
                 Some(b'"') => {
                     if self.peek_at(1) == Some(b'"') {

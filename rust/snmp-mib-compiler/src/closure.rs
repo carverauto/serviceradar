@@ -13,6 +13,10 @@ use std::sync::Arc;
 /// One module for each name, because `mib-rs` knows modules by name only.
 pub(crate) type Closure = BTreeMap<Arc<str>, ModuleId>;
 
+/// The modules that write an old name, and that name, when neither their pack nor the standard
+/// modules have the module that replaced it. Another vendor can still have brought that.
+pub(crate) type Replaced = BTreeSet<(ModuleId, String)>;
+
 /// The module that a name stands for. There is none when `mib-rs` brings the module itself,
 /// or when an old name stands only for the module that replaced it.
 type Meaning = Option<ModuleId>;
@@ -21,14 +25,14 @@ type Meaning = Option<ModuleId>;
 #[derive(Clone, Default)]
 struct Found {
     meanings: Vec<(Arc<str>, Meaning)>,
-    /// The module that replaced an old one, when only the old one is here.
-    absent: Option<Arc<str>>,
+    /// Only the old module is here, and not the one that replaced it.
+    replaced: bool,
     /// The modules are in an unrelated pack.
     foreign: bool,
 }
 
 /// A module name that a module writes.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Wanted {
     module: String,
     line: usize,
@@ -49,7 +53,7 @@ pub(crate) fn closure(
     library: &mut Library,
     pack: usize,
     findings: &mut Vec<Finding>,
-) -> Result<Closure, CompileError> {
+) -> Result<(Closure, Replaced), CompileError> {
     let own: Vec<ModuleId> = library.modules_of(pack).collect();
     let mut decided: BTreeMap<Arc<str>, Meaning> = own
         .iter()
@@ -58,7 +62,7 @@ pub(crate) fn closure(
     let mut pending: BTreeSet<_> = own.iter().map(|&id| turn(library, pack, id)).collect();
     let mut found: HashMap<(usize, String), Found> = HashMap::new();
     let mut same_text = Vec::new();
-    let mut absent = Vec::new();
+    let mut replaced = Replaced::new();
     while let Some((.., writer)) = pending.pop_first() {
         for wanted in names_in(library, writer) {
             let found = look_up(library, &mut found, writer, &wanted)?.clone();
@@ -68,7 +72,9 @@ pub(crate) fn closure(
                 let kind = FindingKind::MissingImport;
                 findings.push(finding(library, kind, writer, &wanted, reason));
             }
-            absent.extend(found.absent.map(|module| (writer, wanted.clone(), module)));
+            if found.replaced {
+                replaced.insert((writer, wanted.module.clone()));
+            }
             for (module, meaning) in &found.meanings {
                 let used = match decided.get(module) {
                     Some(&used) => used,
@@ -97,17 +103,6 @@ pub(crate) fn closure(
         }
     }
 
-    // The resolver looks for a symbol that the old module does not have in the new one, also
-    // when only another vendor brought that.
-    for (writer, wanted, module) in absent {
-        if let Some(&Some(id)) = decided.get(&module) {
-            let place = place(library, Some(id));
-            let reason = format!("a symbol that is not in it is taken from {module} {place}");
-            let kind = FindingKind::ImportFromOtherPack;
-            findings.push(finding(library, kind, writer, &wanted, reason));
-        }
-    }
-
     // A copy with the text of the one that is used can still name other modules.
     let mut seen = HashSet::new();
     while let Some(copy) = same_text.pop() {
@@ -130,7 +125,8 @@ pub(crate) fn closure(
         }
     }
     let modules = decided.into_iter();
-    Ok(modules.filter_map(|(name, id)| Some((name, id?))).collect())
+    let closure = modules.filter_map(|(name, id)| Some((name, id?))).collect();
+    Ok((closure, replaced))
 }
 
 /// The place of a module in the order in which modules decide what names mean.
@@ -200,15 +196,13 @@ fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, Compile
         || names.iter().any(|name| is_base_module(name))
     {
         // Another pack still decides about the replacement when only the old module is here.
-        let (meanings, absent): (Vec<(Arc<str>, _)>, Vec<_>) =
-            meanings
-                .into_iter()
-                .partition(|(other, meaning): &(Arc<str>, Meaning)| {
-                    meaning.is_some() || **other == *name || is_base_module(other)
-                });
+        let all = meanings.len();
+        meanings.retain(|(other, meaning): &(Arc<str>, Meaning)| {
+            meaning.is_some() || **other == *name || is_base_module(other)
+        });
         return Ok(Found {
+            replaced: meanings.len() < all,
             meanings,
-            absent: absent.into_iter().map(|(other, _)| other).next(),
             foreign: false,
         });
     }
@@ -228,7 +222,7 @@ fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, Compile
             }
             return Ok(Found {
                 meanings,
-                absent: None,
+                replaced: false,
                 foreign: true,
             });
         }
@@ -253,7 +247,7 @@ fn other_copy(library: &Library, name: &str, used: Meaning, meant: Meaning) -> O
     ))
 }
 
-fn place(library: &Library, id: Meaning) -> String {
+pub(crate) fn place(library: &Library, id: Meaning) -> String {
     let Some(id) = id else {
         return "in the compiler".to_string();
     };
