@@ -1619,7 +1619,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       {:ok, host_b} =
         create_dedup_device(actor, %{
-          uid: "sr:prio-host-b-#{unique}",
+          uid: "sr:" <> Ecto.UUID.generate(),
           hostname: "prio-host-b-#{unique}.example.com",
           ip: "203.0.113.200",
           tags: %{"prio_host" => tag_val}
@@ -2582,7 +2582,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       {:ok, device} =
         create_dedup_device(actor, %{
-          uid: "sr:devprofile-#{unique}",
+          uid: "sr:" <> Ecto.UUID.generate(),
           hostname: "devprofile-#{unique}.example.com",
           ip: "198.51.100.181",
           agent_id: agent_b,

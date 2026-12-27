@@ -252,13 +252,35 @@ in:devices hostname:%core% type:Switch
 
 The profile with the highest priority that matches a device is used. If no targeting profile matches, the default profile (if one exists) is applied.
 
+### Polling Across Agents
+
+Within a partition, agents using the same profile divide the work. Core
+assigns each polling host to one agent, keeping explicit targets and query
+results that use the same management address together. Different profiles
+make independent assignments, so avoid overlapping their targets.
+
+Core normally chooses among online agents that advertise SNMP support.
+Pinning a profile restricts the pool to the listed agents. Core considers
+agent-scoped credential rules and prefers the device's assigned agent when
+eligible. If there is no shared eligible preference, core uses a stable
+hash to select the owner.
+
+When agents connect or disconnect, core refreshes SNMP configuration in
+the affected partition. Make sure potential replacement agents can reach
+the targets. If the online list is empty or unavailable, core uses the
+pinned list or, for an unpinned profile, the requesting agent alone.
+
+The duplicate polling warning applies only when core compiles without an
+agent ID and the profile has targets with IDs and multiple pinned agents.
+
 ### Target Limit Per Profile
 
-One SNMP profile may give one agent at most 10,000 targets. The count is the
-devices the profile's target query matches plus its explicit targets that have
-at least one OID; it is not the number of targets a compile would build from
-them. An explicit target without an OID is kept but not polled, so it does not
-count.
+Before dividing the work, core checks the full profile against each agent's
+limit (10,000 targets by default). Adding agents does not raise the limit.
+Core counts every device the target query matches plus each explicit target
+with at least one OID, even if fewer targets make it into the final config.
+Core keeps explicit targets without OIDs but excludes them from polling and
+the count.
 
 A profile over the limit is refused, not cut down to the limit:
 

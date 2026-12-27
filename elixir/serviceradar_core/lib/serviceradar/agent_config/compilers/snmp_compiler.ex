@@ -10,8 +10,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   SNMP profiles now use SRQL queries to dynamically target devices from inventory:
   1. Execute target_query (SRQL) to find matching interfaces/devices
   2. Load OIDs from profile's oid_template_ids
-  3. For each device, resolve credentials (device override → profile fallback)
-  4. Build target config for each device
+  3. For agent-specific compiles, group query and explicit targets by polling
+     host and select an owner with `target_owner_agent/3`.
+  4. Resolve credentials and build configs for the selected targets.
 
   ## Resolution Order
 

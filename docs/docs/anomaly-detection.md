@@ -203,8 +203,8 @@ new finding row.
 
 Core folds independent producers for the same finding into one canonical episode.
 The episode stays open while any fresh producer reports it open; a clear is
-emitted only after every producer is clean or stale. SNMP profiles that assign
-the same targets to multiple pinned agents emit a config-hygiene warning.
+emitted only after every producer is clean or stale. For SNMP target assignment,
+see [Polling Across Agents](./snmp.md#polling-across-agents).
 
 This lifecycle bounds volume. A benign regime change should cost one open and
 one clear, not a finding every poll cycle.
