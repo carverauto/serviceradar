@@ -287,6 +287,22 @@ defmodule ServiceRadarWebNG.Homepage do
   def encode_choice(%{"kind" => kind}), do: kind
   def encode_choice(_homepage), do: ""
 
+  @doc """
+  The message of a homepage choice rejection: a `decode_choice/1` error or an
+  Ash error on the `:homepage` field. `nil` for any other error.
+  """
+  @spec choice_error_message(term()) :: String.t() | nil
+  def choice_error_message(message) when is_binary(message), do: message
+
+  def choice_error_message(%Ash.Error.Invalid{errors: errors}) do
+    Enum.find_value(errors, fn
+      %{field: :homepage, message: message} when is_binary(message) -> message
+      _error -> nil
+    end)
+  end
+
+  def choice_error_message(_error), do: nil
+
   @doc "Decodes `encode_choice/1` output; anything else is an error, never a path."
   @spec decode_choice(term()) :: {:ok, Homepage.t() | nil} | {:error, String.t()}
   def decode_choice(value) when value in [nil, ""], do: {:ok, nil}

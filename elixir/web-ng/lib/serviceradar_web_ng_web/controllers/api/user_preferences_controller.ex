@@ -58,13 +58,16 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
              apply_preference_updates(user, user_scope, tz_changeset, hp_value, has_homepage?) do
         json(conn, preferences_to_json(updated_user, %{user_scope | user: updated_user}))
       else
-        {:error, message} when is_binary(message) ->
-          conn
-          |> put_status(:unprocessable_entity)
-          |> json(%{error: "validation_error", details: [%{field: "homepage_choice", message: message}]})
-
         {:error, error} ->
-          {:error, error}
+          case Homepage.choice_error_message(error) do
+            nil ->
+              {:error, error}
+
+            message ->
+              conn
+              |> put_status(:unprocessable_entity)
+              |> json(%{error: "validation_error", details: [%{field: "homepage_choice", message: message}]})
+          end
       end
     end
   end

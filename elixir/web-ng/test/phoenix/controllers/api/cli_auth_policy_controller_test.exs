@@ -72,7 +72,8 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
           %{"cli_allowed_scopes" => ["dashboard.publish edge.manage"]},
           %{"cli_allowed_scopes" => [nil]},
           %{"cli_allowed_scopes" => ["dashboard.publsh"]},
-          %{"cli_allowed_scopes" => ["mobile"]}
+          %{"cli_allowed_scopes" => ["mobile"]},
+          %{"cli_allowed_scopes" => ["settings.restore"]}
         ] do
       assert conn |> put(~p"/api/admin/cli-auth-policy", body) |> json_response(422)
     end

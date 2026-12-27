@@ -111,6 +111,11 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
 
     assert %{"details" => [%{"field" => "choice"}]} =
              conn
+             |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"choice" => "authored:#{Ecto.UUID.generate()}"})
+             |> json_response(422)
+
+    assert %{"details" => [%{"field" => "choice"}]} =
+             conn
              |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"homepage" => %{"kind" => "overview"}})
              |> json_response(422)
 

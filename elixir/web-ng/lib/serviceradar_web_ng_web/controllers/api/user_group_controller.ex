@@ -235,11 +235,11 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
       {:error, :invalid_priority} ->
         unprocessable(conn, "priority", "must be an integer between 0 and 10000")
 
-      {:error, message} when is_binary(message) ->
-        unprocessable(conn, "choice", message)
-
       {:error, error} ->
-        {:error, error}
+        case Homepage.choice_error_message(error) do
+          nil -> {:error, error}
+          message -> unprocessable(conn, "choice", message)
+        end
     end
   end
 

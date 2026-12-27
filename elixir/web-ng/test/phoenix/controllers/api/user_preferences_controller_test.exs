@@ -67,6 +67,14 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
              })
              |> json_response(422)
 
+    assert %{"details" => [%{"field" => "homepage_choice"}]} =
+             conn
+             |> patch(~p"/api/v1/user/preferences", %{
+               "timezone" => "America/Los_Angeles",
+               "homepage_choice" => "authored:#{Ecto.UUID.generate()}"
+             })
+             |> json_response(422)
+
     persisted = conn |> get(~p"/api/v1/user/preferences") |> json_response(200)
     assert persisted["timezone"] == "America/Chicago"
     assert persisted["homepage_choice"] == "dashboards_index"
