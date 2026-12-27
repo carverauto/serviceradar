@@ -248,16 +248,47 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
 
       step1_id = step1["data"]["id"]
       step2_id = step2["data"]["id"]
+      reorder_path = ~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/reorder"
+
+      decreasing =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(reorder_path, %{"ordered_step_ids" => [step2_id, step1_id]})
+
+      assert json_response(decreasing, 422)["error"] == "non_monotonic_delay"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
+               "step_number" => 3,
+               "delay_seconds" => 120
+             })
+             |> json_response(422)
+             |> Map.fetch!("error") == "non_monotonic_delay"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> patch(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}", %{
+               "delay_seconds" => 600
+             })
+             |> json_response(422)
+             |> Map.fetch!("error") == "non_monotonic_delay"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> patch(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step2_id}", %{
+               "delay_seconds" => 0
+             })
+             |> json_response(200)
+             |> get_in(["data", "delay_seconds"]) == 0
 
       reordered =
         conn
         |> ApiHelpers.key_conn(key)
-        |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/reorder", %{
-          "ordered_step_ids" => [step2_id, step1_id]
-        })
+        |> post(reorder_path, %{"ordered_step_ids" => [step2_id, step1_id]})
         |> json_response(200)
 
-      assert Enum.map(reordered["data"], & &1["id"]) == [step2_id, step1_id]
+      assert Enum.map(reordered["data"], &{&1["id"], &1["step_number"]}) == [{step2_id, 1}, {step1_id, 2}]
 
       other_policy = NotificationsFixtures.escalation_policy_fixture()
 

@@ -193,7 +193,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           "data" => schema_ref("NotificationDelivery"),
           "failover_chain" =>
             object(%{
-              "origin" => %{"nullable" => true, "allOf" => [schema_ref("NotificationDelivery")]},
+              "origin" => Map.put(delivery_schema(), "nullable", true),
               "successors" => %{"type" => "array", "items" => schema_ref("NotificationDelivery")}
             }),
           "members" => %{"type" => "array", "items" => schema_ref("NotificationDeliveryMember")}
@@ -258,7 +258,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           op("Upload or replace a declarative notification provider", "NotificationProvider",
             body: "NotificationProviderUpload",
             status: "201",
-            responses: %{"200" => data_response("Replaced an existing declarative provider", "NotificationProvider")}
+            responses: %{
+              "200" => data_response("Replaced an existing declarative provider", "NotificationProvider"),
+              "409" => error_response("The provider definition changed while this upload was being applied")
+            }
           )
       },
       (@base <> "/providers/{id}") => %{
@@ -277,7 +280,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" =>
           op("Rollback a declarative notification provider to a prior version", "NotificationProvider",
             parameters: [id_param()],
-            body: "NotificationProviderRollback"
+            body: "NotificationProviderRollback",
+            responses: %{
+              "409" => error_response("The provider definition changed while this rollback was being applied")
+            }
           )
       }
     }

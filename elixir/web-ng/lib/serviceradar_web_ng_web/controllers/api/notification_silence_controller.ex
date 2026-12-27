@@ -28,9 +28,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, state} <-
            NotificationsSupport.parse_optional_enum(params["state"], @states, "state"),
-         {:ok, silences} <- list_silences(scope, state) do
-      summary = Data.suppression_summary(scope, DateTime.shift(DateTime.utc_now(), week: -1))
-
+         {:ok, silences} <- list_silences(scope, state),
+         {:ok, summary} <- Data.read_suppression_summary(scope, DateTime.shift(DateTime.utc_now(), week: -1)) do
       json(conn, %{
         data: Enum.map(silences, &NotificationsSupport.silence_to_json/1),
         meta: %{

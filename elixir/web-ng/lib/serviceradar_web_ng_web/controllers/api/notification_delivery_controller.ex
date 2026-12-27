@@ -19,20 +19,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.deliveries_view()),
-         {:ok, limit} <- parse_limit(params["limit"]) do
-      now = DateTime.utc_now()
-      filters = DeliveryFilters.parse(params)
-
-      deliveries =
-        scope
-        |> Data.list_deliveries(filters, now)
-        |> Enum.take(limit)
-        |> Enum.map(&NotificationsSupport.delivery_to_json/1)
-
-      summary = Data.suppression_summary(scope, DeliveryFilters.since(filters, now))
-
+         {:ok, limit} <- parse_limit(params["limit"]),
+         now = DateTime.utc_now(),
+         filters = DeliveryFilters.parse(params),
+         {:ok, deliveries} <- Data.read_deliveries(scope, filters, now),
+         {:ok, summary} <- Data.read_suppression_summary(scope, DeliveryFilters.since(filters, now)) do
       json(conn, %{
-        data: deliveries,
+        data: deliveries |> Enum.take(limit) |> Enum.map(&NotificationsSupport.delivery_to_json/1),
         filters: DeliveryFilters.to_params(filters),
         limit: limit,
         suppression_summary: serialize_suppression_summary(summary)
@@ -52,9 +45,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.deliveries_view()),
          {:ok, delivery} <-
            NotificationsSupport.fetch_by_id(NotificationDelivery, id, scope),
-         {:ok, members} <- fetch_members(delivery.id, scope) do
-      chain = Data.failover_chain(scope, delivery)
-
+         {:ok, members} <- fetch_members(delivery.id, scope),
+         {:ok, chain} <- Data.read_failover_chain(scope, delivery) do
       json(conn, %{
         data: NotificationsSupport.delivery_to_json(delivery),
         failover_chain: %{

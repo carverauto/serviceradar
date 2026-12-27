@@ -1087,7 +1087,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api/admin/notifications", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_key_auth, :configuration_api, :large_json_body])
+    pipe_through([:api_key_auth, :configuration_api])
 
     get("/channels", NotificationChannelController, :index)
     post("/channels/test-send", NotificationChannelController, :test_send_unsaved)

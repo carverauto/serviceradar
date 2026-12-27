@@ -96,12 +96,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   def versions(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
          {:ok, provider} <- fetch_declarative_provider(id, scope),
-         {:ok, channels} <- channels_for_provider(scope, provider.id) do
-      entries =
-        scope
-        |> Data.list_provider_versions(provider.id)
-        |> ProviderVersions.history(provider.definition_version)
-
+         {:ok, channels} <- channels_for_provider(scope, provider.id),
+         {:ok, entries} <- provider_history(scope, provider) do
       json(conn, %{
         data: %{
           provider: NotificationsSupport.provider_to_json(provider),
@@ -126,13 +122,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
          {:ok, entry} <- find_version_entry(scope, provider, version_number),
          {:ok, definition} <- parse_definition(entry.definition),
          :ok <- validate_literal_url(definition),
-         attrs = ProviderUpload.update_attrs(definition, provider.definition_version),
-         {:ok, updated} <-
-           provider
-           |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-           |> ConfigurationRequest.constrain(mutation_opts)
-           |> Ash.update(scope: scope)
-           |> ConfigurationRequest.normalize_result() do
+         {:ok, updated} <- replace_definition(provider, definition, scope, mutation_opts) do
       conn
       |> ConfigurationRequest.put_etag(updated)
       |> json(%{
@@ -219,16 +209,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   end
 
   defp find_version_entry(scope, provider, version_number) do
-    entries =
-      scope
-      |> Data.list_provider_versions(provider.id)
-      |> ProviderVersions.history(provider.definition_version)
-
-    case ProviderVersions.find(entries, version_number) do
-      nil -> {:error, :version_not_found}
-      entry -> {:ok, entry}
+    with {:ok, entries} <- provider_history(scope, provider) do
+      case ProviderVersions.find(entries, version_number) do
+        nil -> {:error, :version_not_found}
+        entry -> {:ok, entry}
+      end
     end
   end
+
+  defp provider_history(scope, provider) do
+    with {:ok, rows} <- Data.read_provider_history(scope, provider.id) do
+      {:ok, ProviderVersions.history(rows, provider.definition_version)}
+    end
+  end
+
+  defp replace_definition(provider, definition, scope, mutation_opts) do
+    provider
+    |> Ash.Changeset.for_update(:update, ProviderUpload.update_attrs(definition, provider.definition_version),
+      scope: scope
+    )
+    |> Ash.Changeset.filter(definition_version_filter(provider.definition_version))
+    |> ConfigurationRequest.constrain(mutation_opts)
+    |> Ash.update(scope: scope)
+    |> ConfigurationRequest.normalize_result()
+  end
+
+  defp definition_version_filter(nil), do: [definition_version: [is_nil: true]]
+  defp definition_version_filter(version), do: [definition_version: version]
 
   # --- upload parsing & persistence ------------------------------------------
 
@@ -313,11 +320,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   end
 
   defp update_declarative_provider(conn, scope, existing, definition, preview) do
-    attrs = ProviderUpload.update_attrs(definition, existing.definition_version)
-
     existing
-    |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-    |> Ash.update(scope: scope)
+    |> replace_definition(definition, scope, [])
     |> case do
       {:ok, updated} ->
         conn

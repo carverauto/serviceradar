@@ -128,7 +128,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, policy} <-
            NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
-         {:ok, step_attrs} <- build_step_create_attrs(scope, policy.id, params),
+         {:ok, steps} <- list_steps_for_policy(scope, policy.id),
+         {:ok, step_attrs} <- build_step_create_attrs(policy.id, steps, params),
+         :ok <- ensure_monotonic_delays(ladder_delays([step_attrs | steps])),
          {:ok, created} <-
            NotificationEscalationStep
            |> Ash.Changeset.for_create(:create, step_attrs, scope: scope)
@@ -140,6 +142,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
       |> json(%{data: NotificationsSupport.step_to_json(loaded)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
+      {:error, :non_monotonic_delay, message} -> non_monotonic(conn, message)
       other -> other
     end
   end
@@ -149,6 +152,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
          {:ok, step_attrs} <- build_step_update_attrs(params),
+         {:ok, steps} <- list_steps_for_policy(scope, step.policy_id),
+         :ok <- ensure_monotonic_delays(ladder_delays(Enum.map(steps, &apply_step_change(&1, step, step_attrs)))),
          {:ok, updated} <-
            step
            |> Ash.Changeset.for_update(:update, step_attrs, scope: scope)
@@ -161,6 +166,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
       |> json(%{data: NotificationsSupport.step_to_json(loaded)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
+      {:error, :non_monotonic_delay, message} -> non_monotonic(conn, message)
       other -> other
     end
   end
@@ -181,6 +187,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, ordered_ids} <- parse_ordered_step_ids(params),
          {:ok, steps} <- list_steps_for_policy(scope, policy.id),
          :ok <- validate_step_permutation(steps, ordered_ids),
+         :ok <- ensure_monotonic_delays(reordered_delays(steps, ordered_ids)),
          :ok <- apply_step_reorder(scope, steps, ordered_ids),
          {:ok, reordered} <- list_steps_for_policy(scope, policy.id) do
       json(conn, %{data: Enum.map(reordered, &NotificationsSupport.step_to_json/1)})
@@ -190,6 +197,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
       {:error, :step_mismatch, message} ->
         NotificationsSupport.unprocessable(conn, "step_reorder_mismatch", message)
+
+      {:error, :non_monotonic_delay, message} ->
+        non_monotonic(conn, message)
 
       other ->
         other
@@ -511,14 +521,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp build_step_create_attrs(scope, policy_id, params) do
+  defp build_step_create_attrs(policy_id, steps, params) do
     with {:ok, step_number} <-
            NotificationsSupport.parse_optional_integer(params["step_number"], "step_number"),
          {:ok, delay_seconds} <-
            NotificationsSupport.parse_optional_integer(params["delay_seconds"], "delay_seconds"),
          {:ok, condition} <-
            NotificationsSupport.parse_optional_enum(params["condition"], @conditions, "condition"),
-         {:ok, next_number} <- resolve_step_number(scope, policy_id, step_number) do
+         {:ok, next_number} <- resolve_step_number(steps, step_number) do
       {:ok,
        %{
          policy_id: policy_id,
@@ -546,18 +556,41 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp resolve_step_number(_scope, _policy_id, step_number) when is_integer(step_number), do: {:ok, step_number}
+  defp resolve_step_number(_steps, step_number) when is_integer(step_number), do: {:ok, step_number}
 
-  defp resolve_step_number(scope, policy_id, nil) do
-    with {:ok, steps} <- list_steps_for_policy(scope, policy_id) do
-      max_num =
-        steps
-        |> Enum.map(& &1.step_number)
-        |> Enum.max(fn -> 0 end)
+  defp resolve_step_number(steps, nil) do
+    max_num =
+      steps
+      |> Enum.map(& &1.step_number)
+      |> Enum.max(fn -> 0 end)
 
-      {:ok, max_num + 1}
+    {:ok, max_num + 1}
+  end
+
+  defp apply_step_change(%{id: id} = candidate, %{id: id}, attrs), do: Map.merge(candidate, attrs)
+  defp apply_step_change(candidate, _step, _attrs), do: candidate
+
+  defp ladder_delays(steps) do
+    steps
+    |> Enum.sort_by(& &1.step_number)
+    |> Enum.map(& &1.delay_seconds)
+  end
+
+  defp reordered_delays(steps, ordered_ids) do
+    by_id = Map.new(steps, &{to_string(&1.id), &1.delay_seconds})
+    Enum.map(ordered_ids, &Map.fetch!(by_id, &1))
+  end
+
+  defp ensure_monotonic_delays(delays) do
+    if delays == Enum.sort(delays) do
+      :ok
+    else
+      {:error, :non_monotonic_delay,
+       "escalation step delay_seconds must not decrease as step_number increases, because steps fire by absolute delay"}
     end
   end
+
+  defp non_monotonic(conn, message), do: NotificationsSupport.unprocessable(conn, "non_monotonic_delay", message)
 
   defp parse_ordered_step_ids(%{"ordered_step_ids" => ids}) when is_list(ids) and ids != [] do
     with {:ok, uuids} <- parse_uuid_array(ids, "ordered_step_ids") do

@@ -160,6 +160,38 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert json_response(shape_resp, 400)["error"] == "invalid_request"
 
+      email = NotificationsFixtures.provider_fixture("email")
+      bcc_name = "Bcc Shape #{System.unique_integer([:positive])}"
+      bcc_config = %{"to" => ["oncall@example.com"], "bcc" => %{"audit" => "audit@example.com"}}
+
+      bcc_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => bcc_name,
+          "provider_id" => email.id,
+          "config" => bcc_config
+        })
+
+      assert json_response(bcc_resp, 400)["message"] =~ "config.bcc"
+
+      listed =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/channels")
+        |> json_response(200)
+
+      refute Enum.any?(listed["data"], &(&1["name"] == bcc_name))
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> post(~p"/api/admin/notifications/channels/test-send", %{
+               "provider_id" => email.id,
+               "config" => bcc_config
+             })
+             |> json_response(400)
+             |> Map.fetch!("message") =~ "config.bcc"
+
       stored =
         NotificationsFixtures.channel_fixture(%{
           provider: webhook,

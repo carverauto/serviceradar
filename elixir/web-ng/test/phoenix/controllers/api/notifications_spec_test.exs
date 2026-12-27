@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
   import Plug.Conn
 
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.OpenAPI.AdminSpec
@@ -159,6 +160,75 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
   test "no notifications schema places keywords beside a $ref, which OpenAPI 3.0 ignores" do
     assert [] == ref_siblings(NotificationsSpec.schemas(), [])
+  end
+
+  test "a delivery without a failover predecessor validates against the emitted detail schema" do
+    spec = OpenApiSpex.OpenApi.Decode.decode(AdminSpec.document())
+    schema = Map.fetch!(spec.components.schemas, "NotificationDeliveryDetail")
+
+    delivery = %NotificationDelivery{
+      id: Ecto.UUID.generate(),
+      state: :sent,
+      occurrence_count: 1,
+      attempt_count: 1,
+      is_test: false
+    }
+
+    detail =
+      %{
+        data: NotificationsSupport.delivery_to_json(delivery),
+        failover_chain: %{origin: nil, successors: []},
+        members: []
+      }
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    assert {:ok, cast} = OpenApiSpex.cast_value(detail, schema, spec)
+    assert get_in(cast, [:failover_chain, :origin]) == nil
+
+    with_origin = put_in(detail, ["failover_chain", "origin"], detail["data"])
+    assert {:ok, _cast} = OpenApiSpex.cast_value(with_origin, schema, spec)
+
+    mistyped = put_in(detail, ["failover_chain", "origin"], "not-a-delivery")
+    assert {:error, _errors} = OpenApiSpex.cast_value(mistyped, schema, spec)
+  end
+
+  test "channel config values must carry the JSON type their provider schema declares" do
+    schema = %{
+      "type" => "object",
+      "properties" => %{
+        "to" => %{"type" => "array", "items" => %{"type" => "string"}},
+        "bcc" => %{"type" => "array", "items" => %{"type" => "string"}},
+        "port" => %{"type" => "integer"},
+        "ratio" => %{"type" => "number"},
+        "include_payload" => %{"type" => "boolean"},
+        "headers" => %{"type" => "object", "properties" => %{"X-Team" => %{"type" => "string"}}}
+      }
+    }
+
+    valid = %{
+      "to" => ["oncall@example.com"],
+      "bcc" => nil,
+      "port" => 8443,
+      "ratio" => 0.5,
+      "include_payload" => true,
+      "headers" => %{"X-Team" => "ops"}
+    }
+
+    assert :ok = NotificationsSupport.validate_config_shapes(schema, valid)
+
+    for {path, config} <- [
+          {"config.bcc", %{valid | "bcc" => %{"audit" => "audit@example.com"}}},
+          {"config.to[1]", %{valid | "to" => ["oncall@example.com", ["nested"]]}},
+          {"config.port", %{valid | "port" => "8443"}},
+          {"config.ratio", %{valid | "ratio" => "half"}},
+          {"config.include_payload", %{valid | "include_payload" => "yes"}},
+          {"config.headers", %{valid | "headers" => ["X-Team"]}},
+          {"config.headers.X-Team", %{valid | "headers" => %{"X-Team" => 7}}}
+        ] do
+      assert {:error, :invalid_request, message} = NotificationsSupport.validate_config_shapes(schema, config)
+      assert message =~ path
+    end
   end
 
   test "request timestamps must carry a UTC offset" do
