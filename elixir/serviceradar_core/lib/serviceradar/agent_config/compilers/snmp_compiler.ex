@@ -1378,6 +1378,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
       {self_id, pool} ->
         with {:ok, explicit} <- canonical_target_endpoints(targets, scope[:partition], actor),
+             emitting = emitting_explicit(explicit),
              {:ok, rules} <-
                CredentialResolver.load_rule_metadata(
                  scope[:partition],
@@ -1393,6 +1394,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              partition: scope[:partition],
              query_oids?: query_oids?,
              explicit: explicit,
+             emitting: emitting,
+             links: explicit_links(emitting),
              rules: rules
            }}
         end
@@ -1615,7 +1618,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       hosts
       |> Enum.reject(&is_nil/1)
       |> MapSet.new()
-      |> linked_hosts(explicit_links(ownership.explicit))
+      |> linked_hosts(ownership.links)
       |> MapSet.to_list()
 
     if hosts == [] do
@@ -1647,8 +1650,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # Hosts an explicit target joins: the one it is owned on and the one it
   # emits. Every host joined to a loaded host is loaded too, so the targets
   # emitting one host string are decided together.
-  defp explicit_links(explicit) do
-    for %{host: host, target: target} <- emitting_explicit(explicit),
+  defp explicit_links(emitting) do
+    for %{host: host, target: target} <- emitting,
         emitted = endpoint_host(target.host),
         is_binary(host) and is_binary(emitted) and host != emitted,
         uniq: true,
@@ -1756,7 +1759,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     host_set = MapSet.new(hosts)
 
     explicit =
-      for %{host: host} = entry <- emitting_explicit(ownership.explicit),
+      for %{host: host} = entry <- ownership.emitting,
           MapSet.member?(host_set, host),
           do: entry
 
