@@ -49,6 +49,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # A host in brackets is captured whole and without them, the form a transfer error names.
   @printed_host ~r/(?:<credentials>@|:\/\/)(?|\[([^\]\/?# \t\n'"]+)\]|([^\/:?# \t\n'"\[]+))/
 
+  # The host at the start of what follows an address's last @, or its scheme.
+  @leading_host ~r/\A(?|\[([^\]\/?#]+)\]|([^\/:?#\[]+))/
+
   # A refused proxy value, which only a quote before the cause ends; on a line git cut, the
   # rest of the line.
   @proxy_value ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'(?=: )|.*)/
@@ -258,7 +261,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
       |> Enum.sort_by(fn {path, _clone} -> byte_size(path) end, :desc)
       |> Enum.map_join("|", fn {path, clone} -> Regex.escape(path) <> clone end)
 
-    [{~r/(?<![^\s'"(=])(?:#{forms})/, "<cache>"}]
+    # A form is a whole path: a character that can continue a path component cannot follow.
+    [{~r/(?<![^\s'"(=])(?:#{forms})(?=[\/\s'":)\]]|\z)/, "<cache>"}]
   end
 
   # Each part is taken in the order the file system takes it, so a .. after a link leaves
@@ -323,11 +327,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   end
 
   # The @ that ends the credentials can be in the part git left out of a line it cut, so
-  # nothing after the start of an address is kept, nor anything past git's own limit.
+  # nothing after the start of an address is kept.
   defp hide_userinfo(line, true = _cut) do
-    if String.contains?(line, ["://", "@"]),
-      do: line |> binary_part(0, min(byte_size(line), @cut_line_bytes)) |> replace_address(),
-      else: line
+    if String.contains?(line, ["://", "@"]), do: replace_address(line), else: line
   end
 
   # A user name or password can hold any character that also ends an address, so nothing
@@ -348,22 +350,31 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     do: String.replace(text, @address_onward, "\\1<credentials>", global: false)
 
   # Git and its transfer library disagree on where credentials with a /, ? or # end, so
-  # the host a transfer error names can be a part of them. One that no address shows, such
-  # as a proxy, is kept only when no address in use has credentials.
+  # the host a transfer error names can be a part of them. A host is kept when an address
+  # in the message or the address git uses shows it. One that none shows, such as a proxy,
+  # is kept only when no address in use has credentials.
   defp hide_tried_hosts(message, clone, cd) do
     shown = captures(@printed_host, "#{message}\n#{clone.url}")
+    tried = captures(@tried_host, message)
 
-    cond do
-      MapSet.subset?(captures(@tried_host, message), shown) ->
-        message
+    if MapSet.subset?(tried, shown) do
+      message
+    else
+      {plain, used_host} = used_address(clone, cd)
+      shown = if used_host, do: MapSet.put(shown, used_host), else: shown
 
-      not String.contains?(message, "<credentials>") and plain_address?(clone, cd) ->
-        message
+      cond do
+        MapSet.subset?(tried, shown) ->
+          message
 
-      true ->
-        Regex.replace(@tried_host, message, fn tried, host ->
-          if host in shown, do: tried, else: "<host>"
-        end)
+        plain and not String.contains?(message, "<credentials>") ->
+          message
+
+        true ->
+          Regex.replace(@tried_host, message, fn tried, host ->
+            if host in shown, do: tried, else: "<host>"
+          end)
+      end
     end
   end
 
@@ -371,17 +382,22 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     do: pattern |> Regex.scan(text, capture: :all_but_first) |> MapSet.new(&hd/1)
 
   # Git's configuration can rewrite the repository's address to one with credentials. Git
-  # removes them from most messages, so it is asked which address it uses. The accepted
-  # address has none, though its path can hold an @.
-  defp plain_address?(%{url: nil}, _cd), do: false
+  # removes them from most messages, so it is asked which address it uses: whether that
+  # has none, and its host. The accepted address has none, though its path can hold an @.
+  # A host cannot hold an @, so it follows the last one, or else the scheme.
+  defp used_address(%{url: nil}, _cd), do: {false, nil}
 
-  defp plain_address?(clone, cd) do
+  defp used_address(clone, cd) do
     case run(clone, ["ls-remote", "--get-url", "--end-of-options", clone.url], cd) do
       {answer, 0} ->
         address = String.replace_suffix(answer, "\n", "")
-        address == clone.url or not String.contains?(address, "@")
+        authority = address |> String.split("://", parts: 2) |> List.last()
+        host = Regex.run(@leading_host, authority |> String.split("@") |> List.last())
+        plain = address == clone.url or not String.contains?(address, "@")
+        {plain, host && List.last(host)}
 
-      {_output, _code} -> false
+      {_output, _code} ->
+        {false, nil}
     end
   end
 end

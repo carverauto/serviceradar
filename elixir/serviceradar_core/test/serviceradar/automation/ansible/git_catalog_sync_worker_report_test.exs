@@ -269,6 +269,50 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     end
   end
 
+  test "a host is named when the address git uses for the repository shows it", %{base: base} do
+    # Git's configuration moves the repository to a mirror, with credentials, and the
+    # transfer error names a host without an address.
+    mirror = "https://deploy:Sec/ret@mirror.example.invalid/"
+    rewrite = ["-c", "url.#{mirror}.insteadOf=https://git.example.com/"]
+
+    for {output, expected} <- [
+          {"error: RPC failed; curl 6 Could not resolve host: mirror.example.invalid",
+           "error: RPC failed; curl 6 Could not resolve host: mirror.example.invalid"},
+          {"error: RPC failed; curl 6 Could not resolve host: deploy",
+           "error: RPC failed; curl 6 Could not resolve host: <host>"}
+        ] do
+      runner = fn "git", args, opts ->
+        if "--get-url" in args, do: run_git(rewrite ++ args, opts), else: {output, 128}
+      end
+
+      assert failure_reason(base, output, git_runner: runner) == expected
+    end
+  end
+
+  test "a relative cache directory is replaced only as a whole path" do
+    # ExUnit keeps the temporary directories of this module under tmp in the working
+    # directory, so tmp exists and nothing is created.
+    assert File.dir?("tmp")
+    refused = "Failed to connect to tmp-proxy.example.invalid port 3128 after 0 ms"
+
+    for {output, expected} <- [
+          {"fatal: unable to access 'https://git.example.com/playbooks.git/': #{refused}\n" <>
+             "error: could not write to tmpfs",
+           "fatal: unable to access '<repository>': #{refused}\n" <>
+             "error: could not write to tmpfs"},
+          {"fatal: could not read 'tmp/notes.txt': No such file or directory",
+           "fatal: could not read '<cache>/notes.txt': No such file or directory"},
+          {"fatal: could not read '#{Path.expand("tmp")}/notes.txt': No such file or directory",
+           "fatal: could not read '<cache>/notes.txt': No such file or directory"}
+        ] do
+      runner = fn "git", args, opts ->
+        if "--get-url" in args, do: run_git(args, opts), else: {output, 128}
+      end
+
+      assert failure_reason("tmp", output, git_runner: runner) == expected
+    end
+  end
+
   test "credentials longer than the recorded text are replaced before it is cut", %{base: base} do
     # The last 200 characters of each message begin inside the token.
     token = String.duplicate("example-token-", 25)
