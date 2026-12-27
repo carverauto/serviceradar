@@ -214,7 +214,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       send_resp(conn, :no_content, "")
     else
       {:error, %Ash.Error.Invalid{errors: errors}} = err ->
-        if Enum.any?(errors, &foreign_key_constraint?/1) do
+        if Enum.any?(errors, &profile_in_use?/1) do
           conn
           |> put_status(:conflict)
           |> json(%{"error" => "profile_in_use", "message" => "Profile is referenced by one or more policies"})
@@ -627,11 +627,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     if Map.has_key?(params, param_key), do: Map.put(map, attr_key, value), else: map
   end
 
-  defp foreign_key_constraint?(%{message: msg}) when is_binary(msg) do
-    String.contains?(msg, "foreign key") or String.contains?(msg, "referenced")
+  defp profile_in_use?(%Ash.Error.Changes.InvalidAttribute{private_vars: vars}) when is_list(vars) do
+    Keyword.get(vars, :constraint) == "netperf_policies_profile_id_fkey"
   end
 
-  defp foreign_key_constraint?(_), do: false
+  defp profile_in_use?(_), do: false
 
   defp bad_request(conn, message) do
     conn
