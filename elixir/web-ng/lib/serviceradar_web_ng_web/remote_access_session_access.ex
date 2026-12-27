@@ -5,20 +5,33 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
   A caller may see a session they requested, if they hold the permission for its
   protocol. Every other id gives `{:error, :not_found}`: one that matches no session,
   one of another user's session, and one of a session whose protocol the caller has no
-  permission for. A caller the session read policy refuses, because they hold no protocol
-  permission at all, may see no session, so every id is `{:error, :not_found}` for them too.
-  An endpoint calls `fetch/2` before it looks at anything else about the session, so its
+  permission for. An endpoint calls `fetch/2` before it looks at anything else about the session, so its
   answer does not tell these cases apart.
+
+  `protocol_permission?/1` mirrors the read policies of `RemoteAccessSession` and
+  `RemoteAccessRecording`, which accept the SSH or the RDP open permission. A caller who
+  holds neither can see no session and no recording, so `fetch/2` answers
+  `{:error, :not_found}` for them without reading.
   """
 
-  alias Ash.Error.Forbidden
   alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
 
+  @ssh_open_permission "devices.remote_access.ssh.open"
+  @rdp_open_permission "devices.remote_access.rdp.open"
+  @protocol_permissions [@ssh_open_permission, @rdp_open_permission]
+
+  @spec protocol_permission?(Scope.t() | nil) :: boolean()
+  def protocol_permission?(scope), do: RBAC.can_any?(scope, @protocol_permissions)
+
   @spec fetch(String.t(), Scope.t()) :: {:ok, RemoteAccessSession.t()} | {:error, term()}
   def fetch(session_id, scope) do
+    if protocol_permission?(scope), do: read(session_id, scope), else: {:error, :not_found}
+  end
+
+  defp read(session_id, scope) do
     case session_fetcher().(session_id, scope: scope) do
       {:ok, %RemoteAccessSession{} = session} ->
         if visible?(session, scope), do: {:ok, session}, else: {:error, :not_found}
@@ -27,9 +40,7 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
         {:error, :not_found}
 
       {:error, error} ->
-        if Errors.not_found?(error) or read_policy_refused?(error),
-          do: {:error, :not_found},
-          else: {:error, error}
+        if Errors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
     end
   end
 
@@ -44,15 +55,10 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
 
   defp requested_by?(_session, _scope), do: false
 
-  defp permission(:rdp), do: "devices.remote_access.rdp.open"
+  defp permission(:rdp), do: @rdp_open_permission
   defp permission(:app), do: "devices.remote_access.app.open"
   defp permission(:tcp), do: "devices.remote_access.tcp.open"
-  defp permission(_protocol), do: "devices.remote_access.ssh.open"
-
-  defp read_policy_refused?(%Forbidden{errors: [_ | _] = errors}),
-    do: Enum.all?(errors, &match?(%Forbidden.Policy{}, &1))
-
-  defp read_policy_refused?(_error), do: false
+  defp permission(_protocol), do: @ssh_open_permission
 
   defp session_fetcher do
     Application.get_env(

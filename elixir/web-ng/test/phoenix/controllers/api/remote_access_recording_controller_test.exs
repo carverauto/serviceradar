@@ -224,6 +224,57 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
     end
   end
 
+  test "view-all, export and delete without a protocol permission see no recording", %{
+    conn: conn,
+    user: user
+  } do
+    grant_permissions(user, [
+      "devices.remote_access.recordings.view_all",
+      "devices.remote_access.recordings.export",
+      "devices.remote_access.recordings.delete"
+    ])
+
+    owner = AccountsFixtures.user_fixture(%{role: :viewer})
+    recording = recording_fixture(owner, :rdp)
+    not_found = %{"error" => "remote_access_recording_not_found", "message" => "remote-access recording was not found"}
+
+    for request <- recording_requests(conn), id <- [recording.id, Ecto.UUID.generate()] do
+      assert id |> request.() |> json_response(404) == not_found
+    end
+
+    assert {:ok, %RemoteAccessRecording{status: :completed}} =
+             RemoteAccessRecording.get_by_id(recording.id, actor: system_actor())
+  end
+
+  test "a caller with no remote-access permission gets 403 from every recording action", %{conn: conn} do
+    owner = AccountsFixtures.user_fixture(%{role: :viewer})
+    recording = recording_fixture(owner, :rdp)
+    stranger = AccountsFixtures.user_fixture(%{role: :viewer})
+    {:ok, token, _claims} = Guardian.create_access_token(stranger)
+    stranger_conn = Plug.Conn.put_req_header(conn, "authorization", "Bearer #{token}")
+
+    expected = [
+      %{"error" => "forbidden", "message" => "remote access permission is required"},
+      %{"error" => "forbidden", "message" => "remote access permission is required"},
+      %{"error" => "forbidden", "message" => "devices.remote_access.recordings.export permission is required"},
+      %{"error" => "forbidden", "message" => "devices.remote_access.recordings.delete permission is required"}
+    ]
+
+    for {request, body} <- Enum.zip(recording_requests(stranger_conn), expected),
+        id <- [recording.id, Ecto.UUID.generate()] do
+      assert id |> request.() |> json_response(403) == body
+    end
+  end
+
+  defp recording_requests(conn) do
+    [
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}"),
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}/events"),
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}/export"),
+      &delete(conn, ~p"/api/remote-access/recordings/#{&1}")
+    ]
+  end
+
   defp recording_fixture(user, protocol) do
     {:ok, recording} =
       user

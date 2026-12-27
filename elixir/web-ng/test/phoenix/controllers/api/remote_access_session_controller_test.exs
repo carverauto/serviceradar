@@ -1331,7 +1331,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
         denied = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
         assert json_response(denied, 404)["error"] == "remote_access_session_not_found"
 
-        put_test_permissions(user, ["devices.remote_access.#{protocol}.open"])
+        put_test_permissions(user, ["devices.remote_access.ssh.open", "devices.remote_access.#{protocol}.open"])
         allowed = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
         assert json_response(allowed, 200)["data"]["id"] == session_id
       end
@@ -1428,6 +1428,33 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
 
       visible = get(conn, ~p"/api/remote-access/sessions/#{own_session.id}")
       assert json_response(visible, 200)["data"]["id"] == own_session.id
+    end
+
+    test "show and close answer 403 for every id to a caller without a protocol permission", %{
+      conn: conn,
+      user: user,
+      hidden_sessions: hidden_sessions
+    } do
+      forbidden = %{"error" => "forbidden", "message" => "Remote access permission is required"}
+      viewer = viewer_user_fixture()
+      {:ok, token, _claims} = Guardian.create_access_token(viewer)
+      viewer_conn = Plug.Conn.put_req_header(build_conn(), "authorization", "Bearer #{token}")
+
+      requests = [
+        &get(viewer_conn, "/api/remote-access/sessions/#{&1}"),
+        &post(viewer_conn, "/api/remote-access/sessions/#{&1}/close", %{})
+      ]
+
+      ids = [hd(hidden_sessions).id, Ecto.UUID.generate(), "not-a-uuid"]
+
+      for request <- requests, id <- ids do
+        assert id |> request.() |> json_response(403) == forbidden
+      end
+
+      assert RemoteAccessSession.get_by_id!(hd(hidden_sessions).id, actor: system_actor()).status == :requested
+
+      put_test_permissions(user, ["devices.remote_access.files.list"])
+      assert conn |> get("/api/remote-access/sessions/#{Ecto.UUID.generate()}") |> json_response(403) == forbidden
     end
 
     test "the websocket upgrade answers as for an id that does not exist", %{

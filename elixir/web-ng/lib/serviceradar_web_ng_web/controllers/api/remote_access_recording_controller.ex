@@ -12,15 +12,16 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   @ssh_open_permission "devices.remote_access.ssh.open"
   @rdp_open_permission "devices.remote_access.rdp.open"
-  @view_permissions [@ssh_open_permission, @rdp_open_permission]
   @export_permission "devices.remote_access.recordings.export"
   @delete_permission "devices.remote_access.recordings.delete"
   @view_all_permission "devices.remote_access.recordings.view_all"
+  @view_permissions [@ssh_open_permission, @rdp_open_permission, @view_all_permission]
 
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
@@ -100,6 +101,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
 
   defp fetch_recording(id, conn) do
     with {:ok, normalized_id} <- normalize_uuid(id),
+         :ok <- require_protocol_permission(conn),
          {:ok, %RemoteAccessRecording{} = recording} <-
            RemoteAccessRecording.get_by_id(normalized_id, scope: get_scope(conn)),
          {:ok, %RemoteAccessRecording{} = recording} <-
@@ -220,6 +222,10 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
   defp require_permission(conn, permission) when is_binary(permission) do
     scope = conn.assigns[:current_scope]
     if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
+  end
+
+  defp require_protocol_permission(conn) do
+    if RemoteAccessSessionAccess.protocol_permission?(get_scope(conn)), do: :ok, else: {:error, :not_found}
   end
 
   defp require_any_permission(conn, permissions) when is_list(permissions) do

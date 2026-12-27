@@ -353,6 +353,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
 
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
+         :ok <- require_protocol_permission(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
          {:ok, session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)) do
       json(conn, %{data: session_json(session)})
@@ -361,6 +362,11 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         conn
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
+
+      {:error, :forbidden} ->
+        conn
+        |> put_status(:forbidden)
+        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, :not_found} ->
         conn
@@ -374,6 +380,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
 
   def close(conn, %{"id" => id} = params) do
     with :ok <- require_authenticated(conn),
+         :ok <- require_protocol_permission(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
          {:ok, authorized_session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)),
          {:ok, %RemoteAccessSession{} = session} <-
@@ -393,6 +400,11 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         conn
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
+
+      {:error, :forbidden} ->
+        conn
+        |> put_status(:forbidden)
+        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, :not_found} ->
         conn
@@ -1106,6 +1118,10 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
       %Scope{user: user} when not is_nil(user) -> :ok
       _ -> {:error, :unauthorized}
     end
+  end
+
+  defp require_protocol_permission(conn) do
+    if RemoteAccessSessionAccess.protocol_permission?(get_scope(conn)), do: :ok, else: {:error, :forbidden}
   end
 
   defp require_permission(conn, permission) when is_binary(permission) do

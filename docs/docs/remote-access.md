@@ -53,17 +53,32 @@ Recordings follow the same rule with the error
 `devices.remote_access.recordings.view_all` can also open other users'
 recordings, but only for protocols that user has permission for.
 
-Viewing and closing a session need no other permission. They answer HTTP 400 for
-an ID that is not a UUID, whatever permissions the caller holds. The other
-endpoints need a permission of their own, such as
-`devices.remote_access.files.list` for file-transfer history. A caller without
-it gets HTTP 403 for every UUID, whether or not it names a session or recording.
-A caller with it gets HTTP 400 for an ID that is not a UUID.
+Each endpoint also needs a permission of its own:
+
+- Viewing, closing and streaming a session: `devices.remote_access.ssh.open` or
+  `devices.remote_access.rdp.open`.
+- Viewing a recording and its events: one of those two, or
+  `devices.remote_access.recordings.view_all`.
+- Exporting a recording: `devices.remote_access.recordings.export`.
+- Deleting a recording: `devices.remote_access.recordings.delete`.
+- File-transfer history: `devices.remote_access.files.list`.
+- Requesting a file transfer: `devices.remote_access.ssh.open`, then the
+  permission for the operation, such as `devices.remote_access.files.download`.
+- Desktop WebRTC signaling: `devices.remote_access.rdp.open`.
+
+A caller without it gets HTTP 403 for every ID, whether or not it names a
+session or recording, and whether or not it is a UUID. A caller with it gets
+HTTP 400 for an ID that is not a UUID.
 
 The checks run in this order: sign-in (HTTP 401), the endpoint's own permission
-if it has one (HTTP 403), the ID format (HTTP 400), and then whether the caller
-may use the session (HTTP 404). Only a caller who may use the session learns
+(HTTP 403), the ID format (HTTP 400), and then whether the caller may use the
+session or recording (HTTP 404). Only a caller who may use the session learns
 that its protocol is disabled or that the session does not support the request.
+
+The stream endpoint, `/v1/remote-access/sessions/:id/stream`, is the one
+exception to the first step. It authenticates the browser session, so a request
+that is not signed in is redirected (HTTP 302) to the sign-in page instead of
+receiving HTTP 401.
 
 ### Connection Address
 
