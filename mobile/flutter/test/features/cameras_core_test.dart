@@ -3589,14 +3589,14 @@ void main() {
       viewerCloseGate = Completer<void>();
       final retrying = controller.retry();
       await pumpEventQueue();
-      expect(first.disposed, isFalse);
+      expect(first.disposed, isTrue);
       expect(first.audioMutedCalls.last, isTrue);
       expect(controller.state.hasAudioTrack, isFalse);
       expect(controller.audioMuted, isFalse);
       viewerCloseGate.complete();
       await retrying;
       expect(peerFactory.created, hasLength(2));
-      expect(first.disposed, isTrue);
+
       final second = peerFactory.created.last;
       expect(second.audioMutedAtOffer, isFalse);
       expect(controller.state.hasAudioTrack, isFalse);

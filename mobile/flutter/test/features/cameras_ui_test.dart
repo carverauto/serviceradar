@@ -613,6 +613,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
@@ -817,6 +818,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               camera: makeTwoProfileCamera(),
               api: api,
               snapshotQueue: queue,
@@ -891,6 +893,7 @@ void main() {
       _FakeHlsPlayerFactory hlsFactory,
     ) => _host(
       CameraDetailScreen(
+        pipController: CameraPipController(),
         camera: makeTwoProfileCamera(),
         api: api,
         snapshotQueue: queue,
@@ -1287,6 +1290,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               key: ValueKey<bool>(metered),
               camera: makeTwoProfileCamera(),
               api: api,
@@ -1344,6 +1348,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
@@ -1413,6 +1418,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            pipController: CameraPipController(),
             isMeteredNetwork: () => false,
             camera: makeCamera(),
             api: api,
@@ -1501,6 +1507,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: camera,
               api: api,
@@ -1624,6 +1631,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: CameraSource.fromJson({
                 ..._camJson(_cam1Id, 'North entrance'),
@@ -1775,6 +1783,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: ptzCamera,
               api: api,
@@ -1832,6 +1841,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: ptzCamera,
               api: api,
@@ -1916,6 +1926,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: fixedCam,
               api: api,
@@ -2026,6 +2037,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: cachedCam,
               api: api,
@@ -2142,6 +2154,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: explicitFixedCam,
               api: api,
@@ -2188,6 +2201,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            pipController: CameraPipController(),
             isMeteredNetwork: () => false,
             camera: cam,
             api: api,
@@ -2276,6 +2290,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            pipController: CameraPipController(),
             isMeteredNetwork: () => false,
             camera: makeCamera(),
             api: api,
@@ -2376,7 +2391,7 @@ void main() {
         var viewerCloseGate = fixture.viewerCloseGate = Completer<void>();
         await selectQuality('camera_quality_option_prof-$_cam1Id');
         expect(fixture.viewerCloseRequests, 1);
-        expect(firstPeer.disposed, isFalse);
+        expect(firstPeer.disposed, isTrue);
         expect(firstPeer.audioMutedCalls.last, isTrue);
         expect(audioButton().onPressed, isNull);
         expect(audioButton().icon, Icons.volume_off_rounded);
@@ -2493,6 +2508,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: CameraPipController(),
               isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
@@ -3290,10 +3306,13 @@ void main() {
         final api = _makeApi(client);
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
 
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: pipController,
               camera: CameraSource.fromJson(
                 _camJson(_cam1Id, 'North entrance', site: 'North campus'),
               ),
@@ -3556,10 +3575,13 @@ void main() {
         final api = _makeApi(client);
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
 
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: pipController,
               camera: CameraSource.fromJson(
                 _camJson(_cam1Id, 'North entrance', site: 'North campus'),
               ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,10 +8,6 @@ import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
-
-/// Privacy policy URL required by App Store / Play Store disclosures.
-const String serviceRadarPrivacyPolicyUrl =
-    'https://serviceradar.cloud/privacy';
 
 /// Supported app-lock timeout options.
 class LockTimeoutOption {
@@ -114,14 +111,42 @@ class SettingsScreen extends ConsumerWidget {
       onOpenPrivacyPolicy!();
       return;
     }
+    await openServiceRadarPrivacyPolicy(context);
+  }
+
+  Future<void> _showAttributions(BuildContext context) async {
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Privacy Policy'),
-        content: const SelectableText(serviceRadarPrivacyPolicyUrl),
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Licenses & Attributions'),
+        content: const SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('• Phosphor Icons — MIT License'),
+              SizedBox(height: 6),
+              Text('• Roboto Typography — SIL Open Font License 1.1'),
+              SizedBox(height: 6),
+              Text('• Natural Earth 1:110m map outlines — Public Domain'),
+              SizedBox(height: 6),
+              Text('• ServiceRadar device glyphs — Carver Automation'),
+            ],
+          ),
+        ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              showLicensePage(
+                context: context,
+                applicationName: 'ServiceRadar',
+              );
+            },
+            child: const Text('Package licenses'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Close'),
           ),
         ],
@@ -347,7 +372,20 @@ class SettingsScreen extends ConsumerWidget {
                     color: palette.colors.ink,
                   ),
                   trailing: ShiftTrailing.chevron,
-                  onTap: () => _showPrivacySheet(context),
+                  onTap: () => unawaited(_showPrivacySheet(context)),
+                ),
+                const ShiftHairlineDivider(indent: 56),
+                ShiftRow(
+                  key: const ValueKey<String>('settings_licenses_row'),
+                  title: 'Licenses & attributions',
+                  subtitle: 'Phosphor, Roboto, Natural Earth, and packages',
+                  leading: Icon(
+                    Icons.description_outlined,
+                    size: 24,
+                    color: palette.colors.ink,
+                  ),
+                  trailing: ShiftTrailing.chevron,
+                  onTap: () => unawaited(_showAttributions(context)),
                 ),
                 const ShiftHairlineDivider(),
                 const SizedBox(height: ShiftSpacing.small),

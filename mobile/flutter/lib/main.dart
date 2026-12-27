@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/features/auth/app_lock_screen.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_pip_controller.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 
 void main() {
@@ -34,28 +35,108 @@ class ServiceRadarRouterView extends ConsumerStatefulWidget {
 
 class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     with WidgetsBindingObserver {
+  late final CameraPipController _pipController;
+  bool _restoringFromPip = false;
+  bool _wasPipActiveOrEntering = false;
+  AppLifecycleState? _lastLifecycleState;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     ref.read(appLockControllerProvider).beginHydration();
     unawaited(ref.read(appLockStateProvider.notifier).loadPersistedTimeout());
+    final pip = ref.read(cameraPipControllerProvider);
+    _pipController = pip;
+    _wasPipActiveOrEntering = pip.isPipActiveOrEntering;
+    pip
+      ..addListener(_onPipChanged)
+      ..addEventListener(_onPipEvent);
   }
 
   @override
   void dispose() {
+    _pipController
+      ..removeListener(_onPipChanged)
+      ..removeEventListener(_onPipEvent);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  void _onPipChanged() {
+    if (!mounted) return;
+    final activeOrEntering = _pipController.isPipActiveOrEntering;
+    if (activeOrEntering == _wasPipActiveOrEntering) return;
+    final previousPhase = _wasPipActiveOrEntering;
+    _wasPipActiveOrEntering = activeOrEntering;
+
+    final notifier = ref.read(appLockStateProvider.notifier);
+    if (activeOrEntering) {
+      _restoringFromPip = false;
+      notifier.setPipActive(true);
+    } else if (previousPhase &&
+        _pipController.lastEvent?.type != CameraPipEventType.restored) {
+      final state = _lastLifecycleState;
+      notifier.setPipActive(
+        false,
+        isAppInBackground: state != null && state != AppLifecycleState.resumed,
+      );
+    }
+  }
+
+  void _onPipEvent(CameraPipEvent event) {
+    if (!mounted) return;
+    final notifier = ref.read(appLockStateProvider.notifier);
+    switch (event.type) {
+      case CameraPipEventType.active:
+        _restoringFromPip = false;
+        if (event.inPipWindow) notifier.onBackground();
+      case CameraPipEventType.restored:
+        _wasPipActiveOrEntering = false;
+        _restoringFromPip =
+            _lastLifecycleState != null &&
+            _lastLifecycleState != AppLifecycleState.resumed;
+        notifier.setPipActive(false, isAppInBackground: false);
+      case CameraPipEventType.stopped:
+        _restoringFromPip = false;
+      case CameraPipEventType.progress:
+      case CameraPipEventType.ended:
+      case CameraPipEventType.failed:
+        break;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final previousState = _lastLifecycleState;
+    _lastLifecycleState = state;
     final notifier = ref.read(appLockStateProvider.notifier);
+    final pipActive = _pipController.isPipActiveOrEntering;
     switch (state) {
       case AppLifecycleState.paused:
-      case AppLifecycleState.hidden:
+        _restoringFromPip = false;
+        if (!pipActive) {
+          _wasPipActiveOrEntering = false;
+          if (ref.read(appLockControllerProvider).isPipActive) {
+            notifier.setPipActive(false, isAppInBackground: true);
+          }
+        }
         notifier.onBackground();
+      case AppLifecycleState.hidden:
+        // `paused -> hidden` is part of returning to foreground; only
+        // `inactive -> hidden` (or initial hidden) is backgrounding.
+        final isResumingFromPaused = previousState == AppLifecycleState.paused;
+        if (!isResumingFromPaused && !_restoringFromPip) {
+          if (!pipActive) {
+            _wasPipActiveOrEntering = false;
+            if (ref.read(appLockControllerProvider).isPipActive) {
+              notifier.setPipActive(false, isAppInBackground: true);
+            }
+          }
+          notifier.onBackground();
+        }
       case AppLifecycleState.resumed:
+        _restoringFromPip = false;
         notifier.onForeground();
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
