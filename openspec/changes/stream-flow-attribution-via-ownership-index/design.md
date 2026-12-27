@@ -225,7 +225,7 @@ same layout and simply places every shard on its one flow node; there is no sepa
 mode.
 
 **Memory bound**: each shard has an entry budget and a byte budget. Expired leases are evicted
-in expiry order (a timer wheel, not a scan). When the budget is still exceeded, new `RENEW`
+in expiry order. When the budget is still exceeded, new `RENEW`
 and `OPEN` entries for outbound `connected` leases are refused before `bound` leases, and every
 refusal is counted. A shard never grows past its budget.
 
@@ -256,9 +256,9 @@ interned owner byte arena, address presence derived from active socket keys and
 renewable per-agent address leases (an address close that arrives before its open is retained
 as a terminal tombstone, each tracked address-lease key counts against `max_entries`, and each
 address retains at most `history_cap` leases with counted in-horizon evictions), a
-16,384-slot lazy hashed timing wheel whose doubly-linked per-key links live in the key entries
-(each key is queued at most once, moves to an earlier deadline by an in-place relink, and keeps
-its exact deadline at any timestamp), natural TTL expiry tracked apart from explicit closure (a
+16,384-slot lazy hashed timing wheel for socket keys (one link per key, with intermediate
+wakeups for distant deadlines), a separate expiry heap for address leases,
+natural TTL expiry tracked apart from explicit closure (a
 delayed renewal or close after expiry reconciles to the same history as a replay, and the
 earliest terminal close or omission wins whatever the arrival order), per-agent tracking of
 every key holding a retained interval of that agent and per-lease membership for `SNAPSHOT`
@@ -529,7 +529,8 @@ pid, cmdline or partition labels):
 
 - Index: entries and bytes per shard, budget refusals, evictions (history evictions inside
   the horizon separately), ownership consumer lag,
-  shard state (`warming`, `ready`, `standby`), rebuild duration, ambiguous count, and `late_conflict` (a claim overlapping another owner's lease on a key).
+  shard state (`warming`, `ready`, `standby`), rebuild duration, ambiguous count, and
+  [`late_conflict`](#known-edge-cases-and-deferred-decisions).
 - Enrichment: flows by outcome (`attributed` by strategy, `held`, `late_stamped`,
   `unmonitored`, `no_owner`, `ambiguous`, `index_warming`, `error`), hold buffer depth and
   overflow, decision state count and bytes, early finalizations (`decision_finalized_early`), unreconciled closes (`decision_closed_unreconciled`), evictions, applied

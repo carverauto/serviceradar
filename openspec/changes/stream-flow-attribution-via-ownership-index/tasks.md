@@ -30,8 +30,8 @@
 
 ## 3. Ownership index
 - [ ] 3.1 Shard store: endpoint keys, exact (5-tuple) and relaxed peer keys, address presence, a time-bounded validity history with a per-key cap and counted in-horizon evictions, an interned owner table, and workload identity resolved per owner record from the CNPG cache.
-- [ ] 3.2 Time-T lookup with skew tolerance and the deterministic owner-order tie-break with ambiguous counting; and count `late_conflict` when a lease overlaps another owner's on a key after the affected flows' late windows closed.
-- [ ] 3.3 Expiry through a timer wheel; history horizon for closed and expired leases; `SNAPSHOT` closes the agent's omitted leases at the snapshot time without deleting them.
+- [ ] 3.2 Implement time-T lookup with skew tolerance, deterministic owner ordering and ambiguity counting. Count `late_conflict` for [late claims and validity shrinks](design.md#known-edge-cases-and-deferred-decisions).
+- [ ] 3.3 Implement [Decision 2 expiry scheduling](design.md#2-a-central-endpoint-ownership-index-sharded-by-key) and retain closed and expired leases through the history horizon. A complete `SNAPSHOT` closes the agent's omitted leases at the snapshot time without deleting them.
 - [ ] 3.4 Entry and byte budgets per shard, with ordered refusal and counters.
 - [ ] 3.5 Shard ownership and placement on top of the existing lease and coordinator machinery: active owner, optional warm standby, bucket-range rebalancing; single-node and small installs place every shard on one node.
 - [ ] 3.6 Rebuild by replay, restoring every lease within its TTL and every closed lease inside the horizon; `index_warming` until caught up.

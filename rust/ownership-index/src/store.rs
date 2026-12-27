@@ -11,20 +11,19 @@
 //!   `Vec` headers or malloc metadata, and no monolithic doubling reallocs).
 //!   Connected remotes are interned and reference-counted, so an interval
 //!   carries only a `u32` remote index.
-//! - Slab free lists are intrusive, so closing, expiring and evicting never
-//!   allocate.
+//! - Intrusive free lists reclaim slab slots without allocating. Retaining
+//!   terminal evidence can grow separate, budgeted maps.
 //! - Owners are interned once into a contiguous byte arena; `agent_id` strings
 //!   are interned separately for deterministic tie-breaking and snapshots.
 //! - A lazy hashed timing wheel links each key at most once through
 //!   doubly-linked fields in its key entry, so moving a deadline earlier is an
-//!   in-place relink. It handles both TTL expiry and history-horizon eviction;
-//!   only the first clock advance scans the index.
+//!   in-place relink. See [`OwnershipShard::advance_time`] for rescan conditions.
 //! - Natural TTL expiry is tracked apart from explicit closure, so a delayed
 //!   renewal or close reconciles to the same history as a replay.
 //! - Address leases are tracked per `(agent, partition, ip, lease_id)` and feed
 //!   the same address-presence entries as active socket keys.
-//! - Every event's allocation growth is projected before any mutation, so a
-//!   budget refusal leaves the shard unchanged.
+//! - Admission checks projected growth against the shard budget. A refusal
+//!   can invalidate snapshot coverage or raise the floor for stale opens.
 
 use crate::slab::{
     ChunkSlab, EMPTY, PeakMap, SlabItem, map_alloc_bytes, map_growth_bytes, vec_growth_bytes,

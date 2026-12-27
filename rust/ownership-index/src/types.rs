@@ -267,7 +267,7 @@ pub struct ShardConfig {
     pub history_cap: usize,
     /// Hard cap on tracked keys per shard.
     pub max_entries: usize,
-    /// Hard cap on allocated bytes per shard.
+    /// Admission limit for shard growth as accounted by [`MemoryStats`].
     pub max_bytes: usize,
     /// Fraction of entry/byte budget reserved for `bound` leases (basis points, default 1000 = 10%).
     pub bound_reserve_bps: u32,
@@ -275,7 +275,7 @@ pub struct ShardConfig {
     pub epoch_secs: i64,
     /// Optional lower cutoff for pruning already-expired intervals during replay.
     pub prune_before: Option<i64>,
-    /// Optional late-window cutoff for counting overlapping `late_conflict` mutations.
+    /// Inclusive cutoff in seconds for [`ShardStats::late_conflicts`].
     pub late_cutoff_secs: Option<i64>,
 }
 
@@ -335,6 +335,7 @@ pub struct ShardStats {
     pub expired_leases: u64,
     pub expired_keys: u64,
     pub ambiguous_lookups: u64,
+    /// Late validity shrinks, plus new or extended claims overlapping another owner.
     pub late_conflicts: u64,
     pub budget_refusals_connected: u64,
     pub budget_refusals_bound: u64,
@@ -364,7 +365,7 @@ impl AtomicLookupStats {
     }
 }
 
-/// Exact allocated-byte breakdown across every shard container.
+/// Accounted shard allocations, including bucket estimates for hash tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryStats {
     pub key_entries_bytes: usize,
