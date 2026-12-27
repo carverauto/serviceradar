@@ -187,13 +187,13 @@ note_change() {
 # the entry can be exchanged before such a command starts. It can also fail, or send
 # TERM to the installer, at a chosen operand.
 path_command() {
-    local name="$1" real="$2" arg path="" owner="" recursive="" nofollow="" next=""
+    local name="$1" real="$2" arg path="" owner="" recursive="" nofollow="" next="" watched
     local -a args=() operands=()
     shift 2
     echo "$name $*" >> "$test_root/commands.log"
-    if [[ -n "${watched_dir:-}" ]]; then
-        echo "$(last_owner "$watched_dir") $(stat -c '%a' "$watched_dir")" >> "$test_root/watched.log"
-    fi
+    for watched in ${watched_dirs:-}; do
+        echo "$watched $(last_owner "$watched") $(stat -c '%a' "$watched")" >> "$test_root/watched.log"
+    done
     for arg; do
         [[ "$arg" != -*R* ]] || recursive=recursive
         [[ "$arg" != -*h* ]] || nofollow=1
@@ -507,19 +507,25 @@ check_linked_parent() {
 # check_exchanged_while_entered INSTALLER PATH
 # The entry at PATH is exchanged for a link after the shell entered the directory and
 # just before /bin/pwd answers. The installer must see that it is not in the directory
-# at PATH any more and stop. This exercises the comparison with the answer of the
-# program, in each shell. It does not reproduce how the builtin of bash answers: an
-# installer that asks the builtin never calls the stand-in, and fails here for that.
+# at PATH any more and stop, with neither that directory nor the target of the link
+# changed. tree_walk=1 allows a recursive chown by path to change the owner. This
+# exercises the comparison with the answer of the program, in each shell. It does not
+# reproduce how the builtin of bash answers: an installer that asks the builtin never
+# calls the stand-in, and fails here for that.
 check_exchanged_while_entered() {
-    local installer="$1" path="$test_root$2" run_shell
+    local installer="$1" path="$test_root$2" run_shell before format='%u:%g:%a'
+    [[ -z "${tree_walk:-}" ]] || format='%a'
     for run_shell in "${sh_shells[@]}"; do
         prepare_root
         mkdir -p "$path"
         write_entered_pwd "$path"
+        before="$(stat -c "$format" "$path")"
         if run_installer "$installer"; then
             fail "$installer went on after $path was exchanged"
         fi
         [[ -L "$path" ]] || fail "$installer never asked /bin/pwd inside $path"
+        [[ "$(stat -c "$format" "$test_root/moved")" == "$before" ]] ||
+            fail "$installer changed $path to $(describe "$test_root/moved") before it knew where it was"
         grep -q -F "refusing symlinked $path" "$test_root/install.log" ||
             fail "$installer failed for another reason after $path was exchanged"
         outside_unchanged || fail "$installer followed the link that replaced $path"
