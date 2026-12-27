@@ -88,7 +88,9 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             assert_eq!(c.group_key, "health.entity_id=check-a");
             assert_eq!(c.kind_enum(), kind);
             let event: Value = serde_json::from_str(&c.inline_payload_json).unwrap();
-            assert_eq!(event["unmapped"]["log_resource_attributes"]["service.name"], "svc-swapped");
+            assert_eq!(stored["unmapped"]["log_resource_attributes"]["service.name"], "svc-swapped");
+            assert_eq!(event["attributes.health.new_state"], state);
+            assert!(event.get("unmapped").is_none());
         }
     }
 }

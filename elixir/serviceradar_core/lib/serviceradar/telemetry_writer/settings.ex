@@ -22,6 +22,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   @primary_key {:id, :binary_id, autogenerate: false}
   @default_redaction_replacement "[REDACTED]"
 
+  @max_candidate_bytes 524_288
   @default_values %{
     singleton: true,
     version: 1,
@@ -35,7 +36,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     in_flight_budget_messages: 4_096,
     in_flight_budget_bytes: 33_554_432,
     bucket_counts: %{},
-    candidate_inline_max_bytes: 524_288,
+    candidate_inline_max_bytes: @max_candidate_bytes,
     ack_wait_ms: 15_000,
     progress_interval_ms: 5_000,
     pull_batch_size: 256,
@@ -275,6 +276,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     settings
     |> cast(attrs, @editable_fields)
     |> validate_positive_integers(@positive_integer_fields)
+    |> validate_number(:candidate_inline_max_bytes, less_than_or_equal_to: @max_candidate_bytes)
     |> validate_number(:state_stream_max_bytes, greater_than_or_equal_to: 1)
     |> validate_concurrency_bounds()
     |> validate_number(:default_flush_max_rows, less_than_or_equal_to: 2_147_483_647)
@@ -342,6 +344,12 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   @spec to_snapshot_map(%__MODULE__{} | map()) :: map()
   def to_snapshot_map(%{} = settings) do
     value = fn key -> settings |> Map.get(key) |> default_if_nil(key) end
+    limit = value.(:candidate_inline_max_bytes)
+
+    unless limit in 1..@max_candidate_bytes do
+      raise ArgumentError, "invalid candidate_inline_max_bytes"
+    end
+
     dataset_flush = Map.get(settings, :dataset_flush) || %{}
 
     flush = fn field, default ->
@@ -366,7 +374,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
       "max_ack_pending" => value.(:in_flight_budget_messages),
       "max_in_flight_messages" => value.(:in_flight_budget_messages),
       "max_in_flight_bytes" => value.(:in_flight_budget_bytes),
-      "candidate_inline_max_bytes" => value.(:candidate_inline_max_bytes),
+      "candidate_inline_max_bytes" => limit,
       "bucket_counts" => bucket_counts
     })
   end

@@ -313,7 +313,7 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
             "match": {
                 "metric_name": "cpu",
                 "unit": "bytes",
-                "gateway_id": "gateway-a", "tag_equals": {"host":"node-01.example.com"},
+                "gateway_id": "gateway-a", "tag_equals": {"host":"node-01.example.com","extra":"x".repeat(600)},
                 "condition": { "comparison": "gte", "threshold": 1.0 }
             },
             "group_by": ["unit", "gateway_id"]
@@ -453,7 +453,7 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
         {"rule_id":"cpu","signal":"metric","match":{"metric_name":"cpu"},"group_by":[]}
     ]}"#);
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
-    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":400}"#);
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":300}"#);
     for tags in [&[][..], &[("metric_name", "cpu")][..]] {
         let mut sinks = ndjson_sinks();
         let mut out = TransformOutputs::default();

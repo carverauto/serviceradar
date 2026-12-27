@@ -36,7 +36,7 @@ use crate::worker::nats::prost_encode_into;
 pub(in crate::worker::core_worker) enum PubKind {
     Candidate,
     Deferred,
-    Ledger { waiting_store: bool },
+    DeferredState { waiting_store: bool },
     StateInput,
     Republish,
     Horizon(i64),
@@ -189,8 +189,8 @@ impl PendingPublishQueue {
 
     pub fn enqueue_state(&mut self, id: u32, input: &StateInput, waiting_store: bool, now: Instant) {
         let family = StateFamily::try_from(input.family).expect("validated state family");
-        let kind = if family == StateFamily::EdgeRecordLedger {
-            PubKind::Ledger { waiting_store }
+        let kind = if matches!(family, StateFamily::EdgeRecordLedger | StateFamily::TraceSummaryRefresh) {
+            PubKind::DeferredState { waiting_store }
         } else {
             PubKind::StateInput
         };
@@ -214,7 +214,7 @@ impl PendingPublishQueue {
 
     pub fn complete(&mut self, item: PendingPublish) {
         self.schedule.complete(&item);
-        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::Ledger { .. }) {
+        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. }) {
             self.free.push(item);
         }
     }
@@ -254,7 +254,7 @@ impl PendingPublishQueue {
             PubKind::Republish | PubKind::Horizon(_) => {
                 report.completed_republishes.push(item.msg_idx);
             }
-            PubKind::StateInput | PubKind::Ledger { .. } => {
+            PubKind::StateInput | PubKind::DeferredState { .. } => {
                 report.state_inputs_published += 1;
                 report.acked_state_inputs.push(item.msg_idx);
                 self.seen.ack(item.msg_idx);

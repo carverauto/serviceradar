@@ -453,7 +453,7 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
 
     let rule_json = serde_json::json!({
         "event_rules": [{
-            "rule_id": "evt-rule-1",
+            "rule_id": "evt-rule-1", "alert":{"title":"{attributes.detail}"},
             "rule_revision": 1,
             "name": "evt-rule-1",
             "enabled": true,
@@ -472,7 +472,7 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     let ctx = ctx_for(&reg);
     let mut out = TransformOutputs::default();
     let mut sinks = make_sinks();
-    let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down","body":"inner"}}}"#;
+    let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down","body":"inner","detail":"example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail "}}}"#;
     let mut arena = ScratchArena::with_defaults();
     let msg = base_msg("events.ocsf", payload);
     assert_eq!(transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap(),

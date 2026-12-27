@@ -293,7 +293,7 @@ pub(super) fn evaluate_metric_rules(
             &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
                 emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
                     "metric", group, rec_id, timestamp_us,
-                    scratch.value.root(), &scratch.json);
+                    scratch.value.root());
             });
     outputs.rule_records[slot] = scratch;
     if !matched {

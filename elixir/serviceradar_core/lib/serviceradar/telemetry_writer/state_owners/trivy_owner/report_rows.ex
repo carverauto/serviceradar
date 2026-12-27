@@ -412,17 +412,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
 
   def log_uuid(observation_id, observed_ts_ms)
       when is_binary(observation_id) and is_integer(observed_ts_ms) do
-    ts_ms = clamp_ts_ms(observed_ts_ms)
-
-    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, "#{String.downcase(observation_id)}:log")
-
-    Ecto.UUID.load!(<<ts_ms::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
+    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(observed_ts_ms, "#{String.downcase(observation_id)}:log")
   end
-
-  defp clamp_ts_ms(ts) when ts < 0, do: 0
-  defp clamp_ts_ms(ts) when ts > 0xFFFF_FFFF_FFFF, do: 0xFFFF_FFFF_FFFF
-  defp clamp_ts_ms(ts), do: ts
 
   defp decode_report(json) when is_binary(json) do
     case Jason.decode(json) do

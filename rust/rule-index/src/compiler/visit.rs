@@ -51,6 +51,10 @@ impl CompiledRuleIndex {
         &self, signal: Signal, record: &RecordView<'_>, scratch: &mut Vec<usize>,
         mut emit: impl for<'k, 'v> FnMut(&str, u64, &[String], &mut dyn Iterator<Item = (&'k str, crate::GroupValue<'v>)>, bool, bool),
     ) -> bool {
+        if signal == Signal::Event && record.engine_generated() {
+            scratch.clear();
+            return true;
+        }
         let (rules, buckets) = match signal {
             Signal::Log => (&self.log_rules, &self.log_buckets),
             Signal::Event => (&self.event_rules, &self.event_buckets),

@@ -70,7 +70,7 @@ impl Schedule {
     pub(super) fn push(&mut self, item: PendingPublish) {
         self.pending += 1;
         match item.kind {
-            PubKind::Deferred | PubKind::Ledger { waiting_store: true } => {
+            PubKind::Deferred | PubKind::DeferredState { waiting_store: true } => {
                 self.stores.insert(item.msg_idx);
             }
             PubKind::Republish => *self.republishes.entry(item.msg_idx).or_default() += 1,
@@ -93,12 +93,12 @@ impl Schedule {
         let id = item.msg_idx;
         match item.kind {
             PubKind::Deferred if !self.stores.contains(&id) => item.kind = PubKind::Candidate,
-            PubKind::Ledger { .. } if !self.stores.contains(&id)
+            PubKind::DeferredState { .. } if !self.stores.contains(&id)
                 && !self.republishes.contains_key(&id) =>
             {
-                item.kind = PubKind::Ledger { waiting_store: false };
+                item.kind = PubKind::DeferredState { waiting_store: false };
             }
-            PubKind::Ledger { .. } | PubKind::Deferred => {
+            PubKind::DeferredState { .. } | PubKind::Deferred => {
                 match self.waiting.entry(id) {
                     Entry::Occupied(mut entry) => {
                         let rest = &mut entry.get_mut().1;

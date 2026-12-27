@@ -233,3 +233,25 @@ fn body_contains_uses_lowercase_substrings_in_routing_and_preview() {
         assert_eq!(!index.match_event(&RecordView::from_event(&event)).is_empty(), expected);
     }
 }
+
+#[test]
+fn engine_output_cannot_reenter_broad_event_rules() {
+    let idx = CompiledRuleIndex::compile(RuleSetSnapshot {
+        event_rules: vec![event_rule("all", "all", json!({"always":true}), &[])],
+        ..Default::default()
+    }).unwrap();
+    let mut arena = crate::RecordArena::default();
+    for (row, count) in [
+        (json!({"metadata":{"serviceradar":{"stateful_rule":true}}}), 0),
+        (json!({"log_name":"alert.rule.threshold","log_provider":"serviceradar.core"}), 0),
+        (json!({"log_name":"alert.rule.threshold","log_provider":"other"}), 1),
+        (json!({"metadata":{"serviceradar":{"stateful_rule":false}}}), 1),
+    ] {
+        assert_eq!(idx.match_event(&RecordView::from_event(&row)).len(), count);
+        assert!(arena.decode(&row.to_string()));
+        let mut hits = 0;
+        assert!(idx.visit_matches(crate::Signal::Event, &RecordView::from_event(arena.root()),
+            &mut Vec::new(), |_, _, _, _, _, _| hits += 1));
+        assert_eq!(hits, count);
+    }
+}

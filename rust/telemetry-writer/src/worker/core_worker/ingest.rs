@@ -161,7 +161,7 @@ impl CoreWorker {
                     let limit = Duration::from_millis(500);
                     let deadline = Instant::now() + self.leases.remaining().unwrap_or(limit).min(limit);
                     let lookup = super::seasonal::resolve(
-                        &mut self.outputs, &io.client, ctx.candidate_inline_max_bytes(), deadline,
+                        &mut self.outputs, &io.client, deadline,
                     );
                     super::acks::broker_wait(
                         &mut self.bindings, &mut self.shutdown_rx, false, deadline, lookup,

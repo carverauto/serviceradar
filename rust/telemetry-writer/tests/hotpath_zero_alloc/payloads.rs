@@ -312,7 +312,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
         {"rule_id":"019b1000-0000-7000-8000-000000000016","enabled":true,"signal":"log",
          "match":{"attribute_equals":{"event_type":"other"}}},
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
-         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["s\u00fdslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
+         "alert":{"title":"{subject}"},"match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["s\u00fdslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
          "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":["1",null],
                   "attribute_equals":{"tags.host":"host01.example.com"},

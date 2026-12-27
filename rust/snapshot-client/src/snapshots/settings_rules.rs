@@ -35,12 +35,30 @@ pub struct TelemetryWriterSettingsSnapshot {
     pub max_in_flight_messages: Option<usize>,
     #[serde(default)]
     pub max_in_flight_bytes: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "candidate_limit")]
     pub candidate_inline_max_bytes: Option<usize>,
     #[serde(default)]
     pub publish_retry_backoff_max_ms: Option<u64>,
     #[serde(default, deserialize_with = "bucket_counts")]
     pub bucket_counts: BTreeMap<String, u32>,
+}
+
+pub const MAX_CANDIDATE_BYTES: usize = 524_288;
+
+fn candidate_limit<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<usize>, D::Error> {
+    match Option::<usize>::deserialize(decoder)? {
+        Some(n @ 1..=MAX_CANDIDATE_BYTES) => Ok(Some(n)),
+        None => Ok(None),
+        _ => Err(serde::de::Error::custom("invalid candidate_inline_max_bytes")),
+    }
+}
+
+#[test]
+fn candidate_limits_reject_out_of_range_snapshots() {
+    for (limit, valid) in [(0, false), (1, true), (524_288, true), (524_289, false)] {
+        let json = serde_json::json!({"candidate_inline_max_bytes": limit});
+        assert_eq!(serde_json::from_value::<TelemetryWriterSettingsSnapshot>(json).is_ok(), valid);
+    }
 }
 
 fn positive_limits<'de, D, T>(decoder: D) -> Result<BTreeMap<String, T>, D::Error>

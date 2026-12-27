@@ -69,18 +69,11 @@ pub(crate) fn seen_key_for(key: &str) -> u64 {
 /// MUST call [`commit_seen_keys`] only after the state input receives a PubAck.
 pub(crate) fn mark_state_input_seen(key: &str, outputs: &mut TransformOutputs) -> bool {
     let key_hash = seen_key_for(key);
-    if outputs.pending_seen_keys.contains(&key_hash) {
-        return false;
-    }
     let already_committed = STATE_INPUT_SEEN.with(|cell| {
         let guard = cell.borrow();
         guard.as_ref().is_some_and(|seen| seen.contains(key_hash))
     });
-    if already_committed {
-        return false;
-    }
-    outputs.pending_seen_keys.push(key_hash);
-    true
+    !already_committed && outputs.pending_seen_keys.insert(key_hash)
 }
 
 /// Commits staged `SeenSet` deduplication keys into the thread-local

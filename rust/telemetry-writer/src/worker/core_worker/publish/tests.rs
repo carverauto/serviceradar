@@ -181,7 +181,7 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
             queue.push(addon);
         }
         let mut ledger = state_pub(4, "state.v1.edge_record_ledger.b000", now);
-        ledger.kind = PubKind::Ledger { waiting_store: true };
+        ledger.kind = PubKind::DeferredState { waiting_store: true };
         queue.push(ledger);
         let first = queue.pop_due(now).unwrap();
         let second = queue.pop_due(now).unwrap();
@@ -200,7 +200,7 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
             queue.release_deferred_publications(4);
         }
         let ledger = queue.pop_due(now).unwrap();
-        assert_eq!(ledger.kind, PubKind::Ledger { waiting_store: false });
+        assert_eq!(ledger.kind, PubKind::DeferredState { waiting_store: false });
         queue.record_acked(ledger, &mut report);
         assert!(queue.is_empty());
     }
@@ -267,4 +267,38 @@ fn missing_stream_completes_only_optional_status_delivery() {
     let retry = queue.pop_due(now + Duration::from_secs(1)).unwrap();
     assert_eq!(retry.subject, "addons.records.example.v1");
     assert!(!queue.has_due(now + Duration::from_secs(1)));
+}
+
+#[test]
+fn trace_refresh_requires_store_commit_then_puback() {
+    use crate::transforms::{TransformOutputs, logs::rules_promo::mark_state_input_seen};
+    use serviceradar_telemetry_proto::{StateFamily, StateInput};
+    let mut queue = PendingPublishQueue::with_limits(2, 8, Duration::from_secs(1), Duration::from_secs(1));
+    let mut out = TransformOutputs::default();
+    let now = Instant::now();
+    let key = "trace-refresh-example-minute";
+    for id in [1, 2] {
+        assert!(mark_state_input_seen(key, &mut out));
+        assert!(!mark_state_input_seen(key, &mut out));
+        out.state_inputs.push(StateInput {
+            family: StateFamily::TraceSummaryRefresh as i32,
+            idempotency_key: key.into(),
+            ..Default::default()
+        });
+        queue.stage_outputs(id, true, &mut out);
+        queue.fill(&mut out, now);
+        assert!(queue.pop_due(now).is_none());
+        if id == 1 {
+            queue.cancel_message(id);
+            queue.release_deferred_publications(id);
+            assert!(queue.is_empty());
+        }
+    }
+    queue.release_deferred_publications(2);
+    let refresh = queue.pop_due(now).unwrap();
+    assert_eq!(refresh.msg_idx, 2);
+    assert!(mark_state_input_seen(key, &mut out));
+    out.clear();
+    queue.record_acked(refresh, &mut ReapReport::default());
+    assert!(!mark_state_input_seen(key, &mut out));
 }

@@ -5,7 +5,7 @@ fn plugin_gauge_defaults_match_explicit_metric_envelope_and_keep_group_source() 
     let reg = SnapshotRegistry::new();
     apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":640}"#);
     apply_test_snapshot(&reg, "rule_set", br#"{"metric_rules":[{
-        "rule_id":"plugin-gauge","signal":"metric","group_by":["metric_name"],
+        "rule_id":"plugin-gauge","signal":"metric","alert":{"title":"{tags.extra}"},"group_by":["metric_name"],
         "match":{"metric_name":"altitude","metric_type":"gauge","gateway_id":"unknown",
                  "attribute_equals":{"metric_name":"altitude"},
                  "tag_equals":{"metric_name":"tagged"}}

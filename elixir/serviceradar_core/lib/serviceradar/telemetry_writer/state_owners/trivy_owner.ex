@@ -62,10 +62,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     ts_ms = iso8601_to_ts_ms(observed_at_iso8601)
     source = "#{report_key}:trivy:transition:#{digest || "resolved"}:#{observed_at_iso8601}"
 
-    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, source)
-
-    format_uuid(<<ts_ms::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
+    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, source)
   end
 
   @doc """
@@ -357,19 +354,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
 
   defp iso8601_to_ts_ms(iso8601) do
     case DateTime.from_iso8601(iso8601) do
-      {:ok, dt, _offset} -> dt |> DateTime.to_unix(:millisecond) |> clamp_ts_ms()
+      {:ok, dt, _offset} -> DateTime.to_unix(dt, :millisecond)
       _ -> 0
     end
-  end
-
-  defp clamp_ts_ms(ts) when ts < 0, do: 0
-  defp clamp_ts_ms(ts) when ts > 0xFFFF_FFFF_FFFF, do: 0xFFFF_FFFF_FFFF
-  defp clamp_ts_ms(ts), do: ts
-
-  defp format_uuid(
-         <<a::binary-size(4), b::binary-size(2), c::binary-size(2), d::binary-size(2),
-           e::binary-size(6)>>
-       ) do
-    Enum.map_join([a, b, c, d, e], "-", &Base.encode16(&1, case: :lower))
   end
 end

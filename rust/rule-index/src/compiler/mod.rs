@@ -122,7 +122,7 @@ impl CompiledRuleIndex {
 
     /// Matches an event record against active stateful event rules.
     pub fn match_event(&self, record: &RecordView<'_>) -> Vec<CandidateMatch> {
-        if self.event_rules.is_empty() {
+        if self.event_rules.is_empty() || record.engine_generated() {
             return Vec::new();
         }
         let mut candidate_idxs = Vec::new();

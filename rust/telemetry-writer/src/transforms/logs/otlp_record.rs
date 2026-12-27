@@ -306,7 +306,7 @@ pub(super) fn process_otlp_log_record(
             serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
             |rule, rev, fields, group, violated, recovery| {
                     emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
-                        "log", group, id, timestamp_us, scratch.value.root(), &scratch.json);
+                        "log", group, id, timestamp_us, scratch.value.root());
             });
         let result = if let Some(pm) = promotion {
             super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,

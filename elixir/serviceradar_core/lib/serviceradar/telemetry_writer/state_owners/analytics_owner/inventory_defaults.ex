@@ -152,14 +152,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
   @doc false
   @spec deterministic_uuid_v7(integer(), binary()) :: String.t()
-  def deterministic_uuid_v7(ts_ms, seed) when is_integer(ts_ms) and is_binary(seed) do
-    clamped = ts_ms |> max(0) |> min(0xFFFF_FFFF_FFFF)
-
-    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, seed)
-
-    Ecto.UUID.load!(<<clamped::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
-  end
+  def deterministic_uuid_v7(ts_ms, seed) when is_integer(ts_ms) and is_binary(seed),
+    do: ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, seed)
 
   def unmapped(%{"unmapped" => fields} = meta) when is_map(fields),
     do: Map.merge(Map.delete(meta, "unmapped"), fields)

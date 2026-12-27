@@ -83,6 +83,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   describe "Settings snapshot" do
+    test "candidate envelopes are limited to 512 KiB" do
+      for n <- [0, 1, 524_288, 524_289] do
+        assert Settings.changeset(Settings.defaults(), %{candidate_inline_max_bytes: n}).valid? == (n in [1, 524_288])
+      end
+    end
+
     test "publishes every key the writer reads, per dataset, with overrides applied" do
       snapshot =
         Settings.defaults()

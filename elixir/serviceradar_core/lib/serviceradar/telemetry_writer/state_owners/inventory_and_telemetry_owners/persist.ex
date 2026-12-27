@@ -237,7 +237,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             [
               %{
                 id:
-                  deterministic_uuid_v7(
+                  ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(
                     dt_to_ms(collected_at),
                     "device-snmp-fact:#{device_uid}:#{oid}:#{oid_index}"
                   ),
@@ -337,12 +337,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             {:error, {:interface_host_observation_failed, count, errors}}
         end
     end
-  end
-
-  defp deterministic_uuid_v7(ts_ms, source) when is_integer(ts_ms) and is_binary(source) do
-    clamped = ts_ms |> max(0) |> min(0xFFFF_FFFF_FFFF)
-    <<_::4, rand_a::12, _::2, rand_b::62, _::bitstring>> = :crypto.hash(:sha256, source)
-    Ecto.UUID.load!(<<clamped::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
   end
 
   defp dt_to_ms(%DateTime{} = dt), do: dt |> DateTime.to_unix(:millisecond) |> max(0)

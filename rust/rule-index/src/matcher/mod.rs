@@ -108,7 +108,21 @@ pub fn anomaly_open_rule(rule: &StatefulRule) -> bool {
 }
 
 /// Exact parity with `RuleMatcher.event_candidate?/2`.
+impl RecordView<'_> {
+    pub(crate) fn engine_generated(&self) -> bool {
+        (self.subject == Some("alert.rule.threshold") && self.service_name == Some("serviceradar.core"))
+            || self.raw.get("metadata")
+                .and_then(|m| m.get("serviceradar"))
+                .and_then(|m| m.get("stateful_rule"))
+                .and_then(Node::scalar)
+                .and_then(Value::as_bool) == Some(true)
+    }
+}
+
 pub fn event_candidate(event: &Value, rule: &StatefulRule) -> bool {
+    if RecordView::from_event(event).engine_generated() {
+        return false;
+    }
     rule_matches_event(event, rule)
         || rule_recovers_event(event, rule)
         || (anomaly_open_rule(rule)

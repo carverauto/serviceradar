@@ -29,7 +29,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
                                0x37, 0xFA, 0x0D, 0xC4, 0xDB>>
 
   @lock_prefix "serviceradar:promotion-alert-fire-key:"
-  @max_uuid_v7_ts_ms 0xFFFF_FFFF_FFFF
 
   @type outcome :: :created | :duplicate | :skipped
   @type result :: {:ok, outcome(), map()} | {:error, term()}
@@ -60,7 +59,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
     ts_ms =
       case uuid_v7_timestamp_ms(event_id) do
         {:ok, embedded} -> embedded
-        :error -> clamp_ts_ms(fallback_ts_ms)
+        :error -> fallback_ts_ms
       end
 
     name = [
@@ -70,10 +69,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
       event_id
     ]
 
-    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, [@promotion_alert_namespace | name])
-
-    format_uuid(<<ts_ms::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
+    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, [@promotion_alert_namespace | name])
   end
 
   @doc """
@@ -233,13 +229,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
     end
   end
 
-  defp format_uuid(
-         <<a::binary-size(4), b::binary-size(2), c::binary-size(2), d::binary-size(2),
-           e::binary-size(6)>>
-       ) do
-    Enum.map_join([a, b, c, d, e], "-", &Base.encode16(&1, case: :lower))
-  end
-
   defp fetch_required_string(map, key) do
     case get_field(map, key) do
       value when is_binary(value) ->
@@ -274,10 +263,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
 
   defp ns_to_ms(ns) when is_integer(ns) and ns > 0, do: div(ns, 1_000_000)
   defp ns_to_ms(_), do: 0
-
-  defp clamp_ts_ms(ts) when ts < 0, do: 0
-  defp clamp_ts_ms(ts) when ts > @max_uuid_v7_ts_ms, do: @max_uuid_v7_ts_ms
-  defp clamp_ts_ms(ts), do: ts
 
   defp ns_to_datetime(ns) when is_integer(ns) and ns > 0 do
     DateTime.from_unix!(ns, :nanosecond)

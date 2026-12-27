@@ -1,4 +1,37 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub struct StagedKeys {
+    keys: Vec<u64>,
+    index: HashSet<u64>,
+}
+
+impl StagedKeys {
+    pub(super) fn with_capacity(cap: usize) -> Self {
+        Self { keys: Vec::with_capacity(cap), index: HashSet::with_capacity(cap) }
+    }
+
+    pub(super) fn insert(&mut self, key: u64) -> bool {
+        if !self.index.insert(key) {
+            return false;
+        }
+        self.keys.push(key);
+        true
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.keys.clear();
+        self.index.clear();
+    }
+}
+
+impl std::ops::Deref for StagedKeys {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        &self.keys
+    }
+}
 
 #[derive(Default)]
 pub struct PendingSeenKeys {
@@ -7,14 +40,15 @@ pub struct PendingSeenKeys {
 }
 
 impl PendingSeenKeys {
-    pub fn stage(&mut self, id: u32, count: u32, keys: &mut Vec<u64>) {
+    pub fn stage(&mut self, id: u32, count: u32, keys: &mut StagedKeys) {
         if count == 0 || keys.is_empty() {
             keys.clear();
             return;
         }
-        let mut slot = self.free.pop().unwrap_or_else(|| Vec::with_capacity(keys.capacity()));
+        let mut slot = self.free.pop().unwrap_or_else(|| Vec::with_capacity(keys.keys.capacity()));
         slot.clear();
-        std::mem::swap(keys, &mut slot);
+        std::mem::swap(&mut keys.keys, &mut slot);
+        keys.index.clear();
         self.pending.insert(id, (count, slot));
     }
 

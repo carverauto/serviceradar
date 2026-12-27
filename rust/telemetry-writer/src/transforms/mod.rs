@@ -22,7 +22,7 @@ mod candidates;
 #[cfg(test)]
 pub(crate) use candidates::{emit_json, seasonal_target};
 mod seen;
-pub use seen::PendingSeenKeys;
+pub use seen::{PendingSeenKeys, StagedKeys};
 mod rule_record;
 pub mod control_signals;
 pub mod edge_record;
@@ -44,7 +44,7 @@ pub use logs::rules_promo::commit_seen_keys;
 
 use bytes::Bytes;
 use serviceradar_telemetry_proto::{Candidate, StateInput};
-use snapshot_client::SnapshotRegistry;
+use snapshot_client::{SnapshotRegistry, snapshots::MAX_CANDIDATE_BYTES};
 use thiserror::Error;
 
 use crate::arena::{ArenaError, ScratchArena, TableRowSink};
@@ -116,6 +116,7 @@ pub struct TransformOutputs {
     promotion_metadata: String,
     candidate_pool: Vec<Candidate>,
     projection: Vec<u8>,
+    pub(crate) seasonal_order: Vec<(usize, &'static str)>,
     pub(crate) event_rows: Vec<String>,
     pub(crate) event_count: usize,
     pub(crate) availability_uid: String,
@@ -133,7 +134,7 @@ pub struct TransformOutputs {
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
     pub unstored_records: u64,
-    pub pending_seen_keys: Vec<u64>,
+    pub pending_seen_keys: StagedKeys,
 }
 
 pub(crate) const MAX_POOLED_OUTPUTS: usize = 4_096;
@@ -147,6 +148,7 @@ impl TransformOutputs {
             promotion_device: String::new(),
             promotion_metadata: String::new(),
             projection: Vec::new(),
+            seasonal_order: Vec::new(),
             candidate_pool: Vec::with_capacity(cap.min(MAX_POOLED_OUTPUTS)),
             event_rows: Vec::new(),
             event_count: 0,
@@ -165,7 +167,7 @@ impl TransformOutputs {
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
             unstored_records: 0,
-            pending_seen_keys: Vec::with_capacity(cap),
+            pending_seen_keys: StagedKeys::with_capacity(cap),
         }
     }
 
@@ -220,7 +222,7 @@ impl TransformOutputs {
                 &mut candidate.stored_record_ref, &mut candidate.record_id,
                 &mut candidate.rule_id, &mut candidate.seasonal_disposition,
             ] {
-                if field.capacity() > 524_288 {
+                if field.capacity() > MAX_CANDIDATE_BYTES {
                     *field = String::new();
                 }
             }
@@ -262,6 +264,7 @@ impl TransformOutputs {
         self.availability_uid.clear();
         self.mtr = None;
         self.pending_seen_keys.clear();
+        self.seasonal_order.clear();
     }
 
     #[inline]
@@ -272,40 +275,6 @@ impl TransformOutputs {
             && self.republishes.is_empty()
             && self.pending_seen_keys.is_empty()
     }
-}
-
-/// Applies `candidate_inline_max_bytes` to a candidate payload and routes
-/// oversized reference-only candidates to `outputs.deferred_candidates` so
-/// they are published only after the source row commits to storage.
-#[inline]
-pub(crate) fn push_candidate_with_limit<'a>(
-    outputs: &'a mut TransformOutputs,
-    mut candidate: Candidate,
-    max_inline_bytes: usize,
-    borrowed: Option<(serviceradar_rule_index::Node<'_>, &[String], &str)>,
-) -> &'a mut Candidate {
-    let limit = max_inline_bytes.min(524_288);
-    let payload = borrowed.map_or("", |(_, _, payload)| payload);
-    let extra = if payload.is_empty() {
-        0
-    } else {
-        candidate.inline_payload_json.reserve_exact(4096.min(limit));
-        prost::encoding::key_len(14) + prost::length_delimiter_len(payload.len()) + payload.len()
-    };
-    if prost::Message::encoded_len(&candidate) + extra > limit {
-        candidate.truncated_to_reference = true;
-        candidates::bound_reference(&mut candidate, limit, &mut outputs.projection, borrowed.map(|(node, fields, _)| (node, fields)));
-    } else if !payload.is_empty() {
-        candidate.inline_payload_json.reserve_exact(payload.len());
-        candidate.inline_payload_json.push_str(payload);
-    }
-    let queue = if candidate.truncated_to_reference || !outputs.deferred_candidates.is_empty() {
-        &mut outputs.deferred_candidates
-    } else {
-        &mut outputs.candidates
-    };
-    queue.push(candidate);
-    queue.last_mut().unwrap()
 }
 
 /// Error returned by a transform when decoding or encoding fails unexpectedly.
@@ -336,8 +305,7 @@ impl<'a> TransformContext<'a> {
             .settings
             .load()
             .and_then(|s| s.value.candidate_inline_max_bytes)
-            .unwrap_or(524_288)
-            .max(1)
+            .unwrap_or(MAX_CANDIDATE_BYTES)
     }
 }
 

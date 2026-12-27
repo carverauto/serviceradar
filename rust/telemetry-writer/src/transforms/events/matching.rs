@@ -59,7 +59,7 @@ pub(crate) fn match_row(
         serviceradar_rule_index::Signal::Event, &RecordView::from_event(scratch.value.root()),
         &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
             emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
-                "event", group, id, r.time_us, scratch.value.root(), &scratch.json);
+                "event", group, id, r.time_us, scratch.value.root());
         });
     if !matched {
         if let Ok(event) = serde_json::from_str(&scratch.json) {
