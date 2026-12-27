@@ -182,14 +182,14 @@ impl LoadError {
     pub fn class(&self) -> LoadErrorClass {
         match self {
             Self::Overload { .. } => LoadErrorClass::Overload,
-            Self::Transient { .. } | Self::LabelAborted { .. } | Self::UnresolvedLabel { .. } => {
-                LoadErrorClass::Transient
-            }
-            Self::DataError { .. }
+            Self::DataError { .. } => LoadErrorClass::DataError,
+            Self::Transient { .. }
+            | Self::LabelAborted { .. }
+            | Self::UnresolvedLabel { .. }
             | Self::RowCountMismatch { .. }
             | Self::InvalidResponse { .. }
             | Self::InvalidUrl(_)
-            | Self::InvalidHeader(_) => LoadErrorClass::DataError,
+            | Self::InvalidHeader(_) => LoadErrorClass::Transient,
             Self::Admission(err) => classify_admission_error(*err),
         }
     }

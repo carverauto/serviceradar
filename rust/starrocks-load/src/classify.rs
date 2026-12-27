@@ -89,8 +89,7 @@ pub fn is_transport_message(message: &str) -> bool {
 pub fn classify_http_status(status: u16) -> LoadErrorClass {
     match status {
         429 | 503 => LoadErrorClass::Overload,
-        408 | 500 | 502 | 504 => LoadErrorClass::Transient,
-        _ => LoadErrorClass::DataError,
+        _ => LoadErrorClass::Transient,
     }
 }
 
@@ -119,9 +118,20 @@ pub fn classify_load_status(status: &str, message: &str) -> LoadErrorClass {
 
     if is_overload_message(message) {
         LoadErrorClass::Overload
-    } else if is_transport_message(message) {
-        LoadErrorClass::Transient
+    } else if status_upper == "FAIL" && !is_transport_message(message) {
+        let lower = message.to_ascii_lowercase();
+        if [
+            "too many filtered rows",
+            "quality not good enough to show",
+            "value out of range for column",
+            "parse error: invalid row",
+            "strict mode violation",
+        ].iter().any(|fragment| lower.contains(fragment)) {
+            LoadErrorClass::DataError
+        } else {
+            LoadErrorClass::Transient
+        }
     } else {
-        LoadErrorClass::DataError
+        LoadErrorClass::Transient
     }
 }

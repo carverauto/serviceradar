@@ -165,3 +165,64 @@ fn matching_metric_batch_reuses_buffers_through_queue_handoff() {
         }
     });
 }
+
+#[test]
+fn mtr_broadcast_handoff_reuses_summary_slots() {
+    use super::{DatasetId, MessageView, ScratchArena, SinkFormat, TableCoalescer, TableId,
+        TransformContext, TransformOutcome, TransformOutputs, SYNTHETIC_TS_MICROS,
+        build_synthetic_snapshots, dispatch_dataset, handoff_sinks_to_coalescers, prealloc_sinks};
+
+    let msg = MessageView {
+        subject: "mtr.results.icmp",
+        payload: br#"{
+            "payload":{"target":"example.com","trace":{"target_ip":"192.0.2.1",
+                "timestamp":"2025-05-01T12:00:00Z","target_reached":true,"hops":[]}},
+            "broadcast":{"command_id":"example-command","target":"example.com","agent_id":"example-agent"},
+            "status":{"agent_id":"example-agent","partition":"default"}
+        }"#,
+        nats_msg_id: None,
+        stream: "MTR",
+        stream_seq: 1,
+        ingest_identity: "example-agent",
+        ingest_agent_id: "example-agent",
+        ingest_partition: "default",
+        log_schema: None,
+        content_type: None,
+        otlp_signal: None,
+        leaf_source: None,
+        late_admission_grant: None,
+        edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
+        received_at_us: SYNTHETIC_TS_MICROS,
+    };
+    let snapshots = build_synthetic_snapshots();
+    let mut arena = ScratchArena::with_defaults();
+    let mut outputs = TransformOutputs::default();
+    for format in [SinkFormat::StarRocksCsv, SinkFormat::CnpgBinaryCopy] {
+        let ctx = TransformContext {
+            snapshots: &snapshots,
+            starrocks_enabled: format == SinkFormat::StarRocksCsv,
+            msg_idx: 1,
+        };
+        let mut sinks = prealloc_sinks(format);
+        let mut tables: Vec<_> = TableId::ALL.iter()
+            .map(|&t| TableCoalescer::with_capacity(t, format, 16384, 16)).collect();
+        for idx in 0..16 {
+            let outcome = dispatch_dataset(DatasetId::Mtr, &msg, &ctx, &mut arena,
+                &mut sinks, &mut outputs).unwrap();
+            assert_eq!(outcome, TransformOutcome::Stored);
+            assert!(outputs.state_inputs.iter().any(|input| matches!(&input.payload,
+                Some(serviceradar_telemetry_proto::state_input::Payload::MtrPathObservation(_)))));
+            sealed(|| handoff_sinks_to_coalescers(DatasetId::Mtr, idx, &mut sinks,
+                &mut tables, &mut outputs, Instant::now()));
+            outputs.clear();
+            arena.reset_scratch();
+        }
+        let batch = tables[TableId::MtrTraces.index()].take_batch().unwrap();
+        let json = batch.summary.to_json(16, None, None);
+        let summary: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(summary["commands"].as_array().unwrap().len(), 16);
+        assert_eq!(summary["commands"][15]["command_id"], "example-command");
+    }
+}

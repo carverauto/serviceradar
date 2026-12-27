@@ -102,8 +102,9 @@ pub async fn bind_and_pull(
 }
 
 pub enum FakeResponse {
+    InvalidJson,
     Stall,
-    Success { loaded_rows: u64 },
+    Success,
     Filtered {
         total_rows: u64,
         filtered_rows: u64,
@@ -208,11 +209,13 @@ where
                 let req_idx = count_c.fetch_add(1, Ordering::SeqCst);
 
                 let (http_status, json_body) = match handler_c(req_idx, &label, &body_str) {
+                    FakeResponse::InvalidJson => (200, "<html>unavailable</html>".into()),
                     FakeResponse::Stall => {
                         let _ = reader.read_u8().await;
                         return;
                     }
-                    FakeResponse::Success { loaded_rows } => {
+                    FakeResponse::Success => {
+                        let loaded_rows = body_str.matches('\x1e').count() as u64;
                         bodies_c.lock().unwrap().push(body_str);
                         let j = serde_json::json!({
                             "TxnId": (req_idx + 1) as i64,

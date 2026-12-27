@@ -25,7 +25,7 @@ use bytes::Bytes;
 use jetstream_pull::{AckHandle, DlqPubAckProof};
 
 use super::{
-    BatchSummary, BisectionPlan, BisectionRange, MessageBatchTracker, SeenSet, TableCoalescer,
+    BisectionPlan, BisectionRange, MessageBatchTracker, SeenSet, TableCoalescer,
     handoff_sinks_to_coalescers,
 };
 use crate::arena::{SinkFormat, TableRowSink};
@@ -246,21 +246,18 @@ fn batch_summary_filters_out_poison_messages() {
     let rendered = batch.summary.to_json(1, Some(&healthy), None);
     assert_eq!(rendered, r#"{"device_uids":["sr:dev-ok"]}"#);
 
-    let mtr = BatchSummary::Mtr {
-        entries: vec![super::MtrSummaryEntry {
-            trace_ids: vec!["trace-8".into()],
-            msg_idx: 8, command_id: Some("skip".into()), target: None, agent_id: None,
-        }, super::MtrSummaryEntry {
-            trace_ids: vec!["trace-7".into()],
-            msg_idx: 7, command_id: Some("cmd-2".into()), target: None, agent_id: None,
-        }, super::MtrSummaryEntry {
-            trace_ids: vec!["trace-9".into()],
-            msg_idx: 9,
-            command_id: Some("cmd-1".to_owned()),
-            target: Some("192.0.2.10".to_owned()),
-            agent_id: Some("agent-01".to_owned()),
-        }],
-    };
+    let mut traces = TableCoalescer::new(TableId::MtrTraces);
+    for (idx, command) in [(8, "skip"), (7, "cmd-2"), (9, "cmd-1")] {
+        traces.push(idx, 1, Bytes::from_static(b"trace"), Instant::now());
+        let broadcast = crate::transforms::misc::MtrBroadcast {
+            command_id: Some(command.into()),
+            target: (idx == 9).then(|| "192.0.2.10".into()),
+            agent_id: (idx == 9).then(|| "agent-01".into()),
+        };
+        let trace = format!("trace-{idx}");
+        traces.record_mtr_summary(idx, std::iter::once(trace.as_str()), &broadcast);
+    }
+    let mtr = traces.take_batch().unwrap().summary;
     let mut mtr_ok = HashSet::new();
     mtr_ok.insert(9);
     mtr_ok.insert(7);

@@ -35,16 +35,6 @@ pub const MAX_AVAILABILITY_SUMMARY_UIDS: usize = 512;
 /// Maximum event rows carried in one events flush notification.
 pub const MAX_EVENT_SUMMARY_ROWS: usize = 16;
 
-/// One MTR trace's `NotifyRelay` metadata tagged with its source `msg_idx`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MtrSummaryEntry {
-    pub msg_idx: u32,
-    pub trace_ids: Vec<String>,
-    pub command_id: Option<String>,
-    pub target: Option<String>,
-    pub agent_id: Option<String>,
-}
-
 /// Bounded per-batch summary metadata serialized into `FlushNotification.summary_json`.
 ///
 /// Unused tables stay on [`BatchSummary::None`] with zero allocation.
@@ -52,9 +42,6 @@ pub struct MtrSummaryEntry {
 pub enum BatchSummary {
     #[default]
     None,
-    Mtr {
-        entries: Vec<MtrSummaryEntry>,
-    },
     Text {
         table: TableId,
         data: String,
@@ -72,16 +59,18 @@ impl BatchSummary {
         let allowed = |id: u32| healthy_ids.is_none_or(|set| set.contains(&id));
         match self {
             Self::None => String::new(),
-            Self::Mtr { entries } => {
-                let commands: Vec<_> = entries.iter().filter(|e| allowed(e.msg_idx))
-                    .filter(|e| inserted.is_none() || e.trace_ids.iter().fold(false, |any, id| take(id) || any))
-                    .map(|e| serde_json::json!({"command_id":e.command_id,"target":e.target,"agent_id":e.agent_id}))
-                    .collect();
-                serde_json::json!({"commands": commands}).to_string()
-            }
             Self::Text { table, data, slots } => {
                 let values = slots.iter().filter(|(id, _)| allowed(*id))
                     .map(|(_, range)| &data[range.clone()]);
+                if *table == TableId::MtrTraces {
+                    let commands: Vec<_> = values.filter_map(|row| {
+                        let (command, ids): (serde_json::Value, Vec<String>) =
+                            serde_json::from_str(row).expect("encoded MTR summary");
+                        let keep = inserted.is_none() || ids.iter().fold(false, |any, id| take(id) || any);
+                        keep.then_some(command)
+                    }).collect();
+                    return serde_json::json!({"commands": commands}).to_string();
+                }
                 if *table == TableId::DeviceAvailabilityTransitions {
                     let mut seen = HashSet::new();
                     let uids: Vec<_> = values.filter(|uid| take(uid) && seen.insert(*uid))
@@ -204,7 +193,6 @@ pub struct TableCoalescer {
     row_count: usize,
     byte_len: usize,
     first_enqueued_at: Option<Instant>,
-    summary: BatchSummary,
     slots: Vec<(u32, std::ops::Range<usize>)>,
     text: String,
 }
@@ -233,7 +221,7 @@ impl TableCoalescer {
         byte_capacity: usize,
         contribution_capacity: usize,
     ) -> Self {
-        let summarize = matches!(table, TableId::Events | TableId::DeviceAvailabilityTransitions);
+        let summarize = matches!(table, TableId::Events | TableId::DeviceAvailabilityTransitions | TableId::MtrTraces);
         Self {
             table,
             format,
@@ -244,7 +232,6 @@ impl TableCoalescer {
             row_count: 0,
             byte_len: 0,
             first_enqueued_at: None,
-            summary: BatchSummary::None,
             slots: Vec::with_capacity(if summarize { contribution_capacity } else { 0 }),
             text: String::with_capacity(if summarize { byte_capacity } else { 0 }),
         }
@@ -308,34 +295,39 @@ impl TableCoalescer {
     }
 
     /// Records MTR notification metadata for the current batch (poison-safe via `msg_idx`).
-    pub fn record_mtr_summary(
+    pub(crate) fn record_mtr_summary<'a>(
         &mut self,
         msg_idx: u32,
-        trace_ids: Vec<String>,
-        command_id: Option<String>,
-        target: Option<String>,
-        agent_id: Option<String>,
+        trace_ids: impl Iterator<Item = &'a str>,
+        broadcast: &crate::transforms::misc::MtrBroadcast,
     ) {
-        if command_id.is_none() && target.is_none() && agent_id.is_none() {
+        use crate::transforms::logs::wire::push_json_str;
+        let fields = [
+            ("command_id", &broadcast.command_id),
+            ("target", &broadcast.target),
+            ("agent_id", &broadcast.agent_id),
+        ];
+        if fields.iter().all(|(_, value)| value.is_none()) {
             return;
         }
-        let entry = MtrSummaryEntry {
-            msg_idx,
-            trace_ids,
-            command_id,
-            target,
-            agent_id,
-        };
-        match &mut self.summary {
-            BatchSummary::Mtr { entries } => {
-                entries.push(entry);
-            }
-            _ => {
-                self.summary = BatchSummary::Mtr {
-                    entries: vec![entry],
-                }
+        let start = self.text.len();
+        self.text.push_str("[{");
+        for (index, (name, value)) in fields.into_iter().enumerate() {
+            if index > 0 { self.text.push(','); }
+            push_json_str(&mut self.text, name);
+            self.text.push(':');
+            match value {
+                Some(text) => push_json_str(&mut self.text, text),
+                None => self.text.push_str("null"),
             }
         }
+        self.text.push_str("},[");
+        for (index, id) in trace_ids.enumerate() {
+            if index > 0 { self.text.push(','); }
+            push_json_str(&mut self.text, id);
+        }
+        self.text.push_str("]]");
+        self.slots.push((msg_idx, start..self.text.len()));
     }
 
     pub(crate) fn record_text(&mut self, msg_idx: u32, text: &str) {
@@ -377,7 +369,7 @@ impl TableCoalescer {
             Vec::with_capacity(self.contribution_capacity),
         );
         let summary = if self.slots.is_empty() {
-            std::mem::take(&mut self.summary)
+            BatchSummary::None
         } else {
             BatchSummary::Text {
                 table: self.table,
@@ -411,7 +403,6 @@ impl TableCoalescer {
         self.row_count = 0;
         self.byte_len = 0;
         self.first_enqueued_at = None;
-        self.summary = BatchSummary::None;
         self.text.clear();
         self.slots.clear();
     }
@@ -444,13 +435,13 @@ pub fn handoff_sinks_to_coalescers(
                         coalescer.record_text(msg_idx, &outputs.availability_uid);
                     }
                     TableId::MtrTraces => {
-                        if let Some(m) = outputs.mtr.take() {
+                        if let Some(m) = outputs.mtr.as_ref() {
                             use serviceradar_telemetry_proto::state_input::Payload;
                             let ids = outputs.state_inputs.iter().filter_map(|s| match &s.payload {
-                                Some(Payload::MtrPathObservation(obs)) => Some(obs.trace_id.clone()),
+                                Some(Payload::MtrPathObservation(obs)) => Some(obs.trace_id.as_str()),
                                 _ => None,
-                            }).collect();
-                            coalescer.record_mtr_summary(msg_idx, ids, m.command_id, m.target, m.agent_id);
+                            });
+                            coalescer.record_mtr_summary(msg_idx, ids, m);
                         }
                     }
                     _ => {}

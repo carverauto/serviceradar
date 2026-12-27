@@ -19,6 +19,8 @@
 //! snapshot references, and reusable [`TransformOutputs`].
 
 mod candidates;
+#[cfg(test)]
+pub(crate) use candidates::{emit_json, seasonal_target};
 mod seen;
 pub use seen::PendingSeenKeys;
 mod rule_record;
@@ -208,8 +210,18 @@ impl TransformOutputs {
         self.state_inputs.push(input);
     }
 
-    pub(crate) fn recycle_candidate(&mut self, candidate: Candidate) {
+    pub(crate) fn recycle_candidate(&mut self, mut candidate: Candidate) {
         if self.candidate_pool.len() < MAX_POOLED_OUTPUTS {
+            for field in [
+                &mut candidate.inline_payload_json, &mut candidate.rule_read_fields_json,
+                &mut candidate.group_values_json, &mut candidate.group_key,
+                &mut candidate.stored_record_ref, &mut candidate.record_id,
+                &mut candidate.rule_id, &mut candidate.seasonal_disposition,
+            ] {
+                if field.capacity() > 524_288 {
+                    *field = String::new();
+                }
+            }
             self.candidate_pool.push(candidate);
         }
     }
@@ -264,33 +276,34 @@ impl TransformOutputs {
 /// oversized reference-only candidates to `outputs.deferred_candidates` so
 /// they are published only after the source row commits to storage.
 #[inline]
-pub(crate) fn push_candidate_with_limit(
-    outputs: &mut TransformOutputs,
+pub(crate) fn push_candidate_with_limit<'a>(
+    outputs: &'a mut TransformOutputs,
     mut candidate: Candidate,
     max_inline_bytes: usize,
-    borrowed: Option<(serviceradar_rule_index::Node<'_>, &[String])>,
-) {
-    if candidate.seasonal_disposition == "pending" {
-        if outputs.deferred_candidates.is_empty() {
-            outputs.candidates.push(candidate);
-        } else {
-            outputs.deferred_candidates.push(candidate);
-        }
-        return;
-    }
+    borrowed: Option<(serviceradar_rule_index::Node<'_>, &[String], &str)>,
+) -> &'a mut Candidate {
     let limit = max_inline_bytes.min(524_288);
-    if prost::Message::encoded_len(&candidate) > limit {
-        candidate.truncated_to_reference = true;
-        candidates::bound_reference(&mut candidate, limit, borrowed);
-        outputs.deferred_candidates.push(candidate);
+    let payload = borrowed.map_or("", |(_, _, payload)| payload);
+    let extra = if payload.is_empty() {
+        0
     } else {
-        candidate.truncated_to_reference = false;
-        if outputs.deferred_candidates.is_empty() {
-            outputs.candidates.push(candidate);
-        } else {
-            outputs.deferred_candidates.push(candidate);
-        }
+        candidate.inline_payload_json.reserve_exact(4096.min(limit));
+        prost::encoding::key_len(14) + prost::length_delimiter_len(payload.len()) + payload.len()
+    };
+    if prost::Message::encoded_len(&candidate) + extra > limit {
+        candidate.truncated_to_reference = true;
+        candidates::bound_reference(&mut candidate, limit, borrowed.map(|(node, fields, _)| (node, fields)));
+    } else if !payload.is_empty() {
+        candidate.inline_payload_json.reserve_exact(payload.len());
+        candidate.inline_payload_json.push_str(payload);
     }
+    let queue = if candidate.truncated_to_reference || !outputs.deferred_candidates.is_empty() {
+        &mut outputs.deferred_candidates
+    } else {
+        &mut outputs.candidates
+    };
+    queue.push(candidate);
+    queue.last_mut().unwrap()
 }
 
 /// Error returned by a transform when decoding or encoding fails unexpectedly.

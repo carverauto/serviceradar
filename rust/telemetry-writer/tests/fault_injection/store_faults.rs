@@ -55,7 +55,7 @@ async fn overload_responses_halve_aimd_and_recover_after_streak() {
             status_text: "Fail",
             message: "exceed http cuncurrent limit".to_owned(),
         },
-        _ => FakeResponse::Success { loaded_rows: 1 },
+        _ => FakeResponse::Success,
     })
     .await;
 
@@ -117,19 +117,46 @@ async fn overload_responses_halve_aimd_and_recover_after_streak() {
 }
 
 
+#[tokio::test]
+async fn operational_responses_never_request_row_isolation() {
+    let sr = start_fake_starrocks(|idx, _, _| match idx {
+        0 => FakeResponse::InvalidJson,
+        1..=3 => FakeResponse::Fail {
+            status: [401, 403, 200][idx - 1],
+            status_text: "Fail",
+            message: "unknown coordinator failure".into(),
+        },
+        _ => FakeResponse::Success,
+    }).await;
+    let mut store = starrocks_store(&sr.url);
+    let body = Bytes::from_static(b"example\x1e");
+    for _ in 0..4 {
+        let result = store.store(TableId::Logs, body.clone(), 1).await;
+        assert!(matches!(result, Err(StoreFailure::Transient(_))));
+    }
+    assert_eq!(store.store(TableId::Logs, body, 1).await.unwrap().rows, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
     let nats = start_nats().await;
     let down = Arc::new(AtomicBool::new(true));
     let outage = Arc::clone(&down);
-    let sr = start_fake_starrocks(move |_, _, body| {
+    let sr = start_fake_starrocks(move |attempt, _, body| {
         let rows = body.matches('\x1e').count() as u64;
         if outage.load(Ordering::SeqCst) {
-            FakeResponse::Fail { status: 503, status_text: "Fail", message: "unavailable".into() }
+            match attempt % 5 {
+                0 => FakeResponse::InvalidJson,
+                i => FakeResponse::Fail {
+                    status: [200, 401, 403, 200, 503][i],
+                    status_text: "Fail",
+                    message: "coordinator unavailable".into(),
+                },
+            }
         } else if body.contains("fixture-37") {
             FakeResponse::Filtered { total_rows: rows, filtered_rows: 1 }
         } else {
-            FakeResponse::Success { loaded_rows: rows }
+            FakeResponse::Success
         }
     }).await;
     let worker = run_worker(&nats, &sr.url, DatasetId::AvailabilityTransitions).await;
@@ -209,7 +236,7 @@ async fn crash_mid_flush_redelivers_to_new_worker() {
         if idx == 0 {
             FakeResponse::Stall
         } else {
-            FakeResponse::Success { loaded_rows: 1 }
+            FakeResponse::Success
         }
     }).await;
     publish_and_ack(&nats.js, "availability.transitions.default", serde_json::json!({
@@ -242,7 +269,7 @@ async fn successful_lease_renewal_keeps_the_original_load_alive() {
     let nats = start_nats().await;
     let sr = start_fake_starrocks(|_, _, _| {
         tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(3)));
-        FakeResponse::Success { loaded_rows: 1 }
+        FakeResponse::Success
     }).await;
     let worker = run_worker(&nats, &sr.url, DatasetId::Logs).await;
     publish_and_ack(&nats.js, "logs.example", serde_json::json!({

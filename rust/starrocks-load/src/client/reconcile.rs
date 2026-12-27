@@ -174,16 +174,23 @@ impl StreamLoadClient {
         let message = payload.message.clone().unwrap_or_default();
         let status_upper = payload.status.trim().to_ascii_uppercase();
 
+        if status_upper != "SUCCESS" && needs_reconcile(&status_upper, &message) {
+            return self
+                .reconcile_label(table, label, expected_rows, deadline)
+                .await;
+        }
+
+        if matches!(status_upper.as_str(), "SUCCESS" | "FAIL") && payload.number_filtered_rows > 0 {
+            return Ok(LoadOutcome::DataRejected {
+                label: label.to_owned(),
+                filtered_rows: payload.number_filtered_rows,
+                loaded_rows: payload.number_loaded_rows,
+                message,
+                error_url: payload.error_url,
+            });
+        }
+
         if status_upper == "SUCCESS" {
-            if payload.number_filtered_rows > 0 {
-                return Ok(LoadOutcome::DataRejected {
-                    label: label.to_owned(),
-                    filtered_rows: payload.number_filtered_rows,
-                    loaded_rows: payload.number_loaded_rows,
-                    message,
-                    error_url: payload.error_url,
-                });
-            }
             if payload.number_loaded_rows != expected_rows {
                 return Err(LoadError::RowCountMismatch {
                     label: label.to_owned(),
@@ -199,23 +206,7 @@ impl StreamLoadClient {
             });
         }
 
-        if needs_reconcile(&status_upper, &message) {
-            return self
-                .reconcile_label(table, label, expected_rows, deadline)
-                .await;
-        }
-
         let class = classify_load_status(&payload.status, &message);
-        if class == LoadErrorClass::DataError && payload.number_filtered_rows > 0 {
-            return Ok(LoadOutcome::DataRejected {
-                label: label.to_owned(),
-                filtered_rows: payload.number_filtered_rows,
-                loaded_rows: payload.number_loaded_rows,
-                message,
-                error_url: payload.error_url,
-            });
-        }
-
         Err(match class {
             LoadErrorClass::Overload => LoadError::Overload {
                 label: label.to_owned(),
@@ -340,11 +331,7 @@ pub(super) fn http_status_err(label: &str, status: u16, message: String) -> Load
             status: Some(status),
             message,
         },
-        LoadErrorClass::Transient => LoadError::Transient {
-            label: label.to_owned(),
-            message: format!("HTTP {status}: {message}"),
-        },
-        LoadErrorClass::DataError => LoadError::DataError {
+        _ => LoadError::Transient {
             label: label.to_owned(),
             message: format!("HTTP {status}: {message}"),
         },

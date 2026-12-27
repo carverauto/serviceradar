@@ -100,7 +100,7 @@ async fn partial_pull_64_with_3_initial_then_5_more_immediate() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_state_publish_preserves_recovery_order_and_pending_sources() {
     let nats = start_nats().await;
-    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success).await;
     let state = nats.js.create_stream(stream::Config {
         name: "STATE_V1".into(),
         subjects: vec!["state.v1.>".into()],
@@ -295,7 +295,7 @@ async fn refused_ordered_delivery_precedes_buffered_recovery() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoked_retry_is_redelivered_before_the_next_record() {
     let nats = start_nats().await;
-    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success).await;
     let worker = run_worker(&nats, &sr.url, DatasetId::EdgeRecordRecovery).await;
     let subject = "telemetry.edge-record-recovery.v1";
     publish_and_ack(&nats.js, subject, "open").await;
@@ -341,7 +341,7 @@ async fn balance_workers(total: u16, disjoint: bool) {
     use crate::harness::{launch, seeded_pool};
     use serviceradar_telemetry_writer::worker::WriterConfig;
     let nats = start_nats().await;
-    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success).await;
     nats.js.create_key_value(async_nats::jetstream::kv::Config {
         bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
     }).await.unwrap();
@@ -419,7 +419,7 @@ async fn renews_during_initial_ordered_binding() {
     use serviceradar_telemetry_writer::worker::WriterConfig;
 
     let nats = start_nats().await;
-    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success).await;
     let mut cfg = WriterConfig::default_with_nats(&nats.url);
     cfg.worker_count = 1;
     cfg.require_cutover_marker = false;

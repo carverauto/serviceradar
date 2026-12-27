@@ -51,13 +51,6 @@ impl AckBatcher {
         self.ledger.push(handle.planned_ack());
     }
 
-    /// Queues a batch of positive `+ACK`s.
-    pub fn queue_acks(&mut self, handles: impl IntoIterator<Item = AckHandle>) {
-        for handle in handles {
-            self.queue_ack(handle);
-        }
-    }
-
     /// Queues an immediate `-NAK` (`AckKind::Nak(None)`).
     ///
     /// Used for planned shutdown hand-back (D11) and immediate-retry streams

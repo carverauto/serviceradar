@@ -1,6 +1,7 @@
 use super::TransformOutputs;
 use crate::transforms::push_candidate_with_limit;
-use serde_json::Value;
+#[cfg(test)]
+use crate::transforms::seasonal_target as target;
 use std::time::Instant;
 
 pub(super) trait Lookup {
@@ -21,56 +22,22 @@ impl Lookup for async_nats::Client {
     }
 }
 
-fn target(event: &Value) -> Option<(&'static str, &str)> {
-    let unmapped = &event["unmapped"];
-    let nonempty = |v: &&Value| v.as_object().is_some_and(|m| !m.is_empty());
-    let attrs = unmapped.get("log_attributes").filter(nonempty).unwrap_or(unmapped);
-    let resource = unmapped.get("log_resource_attributes").filter(nonempty).unwrap_or(&event["metadata"]);
-    let anomaly = &attrs["anomaly"];
-    let event_type = attrs.get("event_type").or_else(|| resource.get("event_type"))?.as_str()?;
-    let state = anomaly.get("state").or_else(|| attrs.get("anomaly.state"))?.as_str()?;
-    let verdict = [
-        &attrs["verdict_source"], &anomaly["verdict_source"],
-        &resource["service_radar.verdict_source"], &resource["service_radar"]["verdict_source"],
-        &resource["serviceradar.verdict_source"], &resource["serviceradar"]["verdict_source"],
-    ].into_iter().find(|v| !v.is_null() && v.as_bool() != Some(false))?;
-    let matches = |value: &str, options: &[&str]| options.iter().any(|s| value.eq_ignore_ascii_case(s));
-    if verdict != "edge-spike" || !matches(event_type, &["anomaly", "anomaly_detection"])
-        || !matches(state, &["open", "anomaly_open", "anomalous"]) {
-        return None;
-    }
-    let class = anomaly.get("metric_class").or_else(|| attrs.get("anomaly.metric_class"))?.as_str()?;
-    let source = if matches(class, &["cpu", "sysmon.cpu"]) {
-        "cpu_seasonal"
-    } else if matches(class, &["memory", "mem", "sysmon.memory", "sysmon.mem"]) {
-        "memory_seasonal"
-    } else {
-        return None;
-    };
-    let series = anomaly.get("series_key").or_else(|| attrs.get("anomaly.series_key"))?.as_str()?;
-    (!series.is_empty()).then_some((source, series))
-}
-
 pub(super) fn needed(out: &TransformOutputs) -> bool {
-    out.candidates.iter().chain(&out.deferred_candidates).any(|c| c.seasonal_disposition == "pending")
+    out.candidates.iter().chain(&out.deferred_candidates).any(|c| c.seasonal_disposition.contains(':'))
 }
 
 pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize, deadline: Instant) -> Result<(), ()> {
     let inline = std::mem::take(&mut out.candidates);
     let deferred = std::mem::take(&mut out.deferred_candidates);
     for mut c in inline.into_iter().chain(deferred) {
-        if c.seasonal_disposition == "pending" {
-            let event: Value = serde_json::from_str(&c.inline_payload_json).map_err(|_| ())?;
-            c.seasonal_disposition = "pass".into();
-            if let Some((source, series)) = target(&event) {
-                if Instant::now() >= deadline { return Err(()); }
-                let action = tokio::time::timeout_at(deadline.into(),
-                    lookup.window(source, series, c.record_timestamp_ns)).await.map_err(|_| ())??;
-                if action == "suppress" {
-                    continue;
-                }
-                c.seasonal_disposition = action.into();
+        if let Some((source, series)) = c.seasonal_disposition.split_once(':') {
+            if Instant::now() >= deadline { return Err(()); }
+            let action = tokio::time::timeout_at(deadline.into(),
+                lookup.window(source, series, c.record_timestamp_ns)).await.map_err(|_| ())??;
+            if action == "suppress" {
+                continue;
             }
+            action.clone_into(&mut c.seasonal_disposition);
         }
         if c.truncated_to_reference {
             out.deferred_candidates.push(c);
@@ -106,7 +73,7 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
     struct Window(&'static str);
     impl Lookup for Window {
         async fn window(&self, source: &str, series: &str, ns: i64) -> Result<&'static str, ()> {
-            assert_eq!((source, series, ns), ("cpu_seasonal", "cpu-a", 42));
+            assert_eq!((source, series, ns), ("cpu_seasonal", "cpu-a", 42_000));
             if self.0 == "slow" {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 return Ok("pass");
@@ -116,12 +83,17 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
     }
     for (action, expected) in [("suppress", None), ("escalate", Some("escalate")), ("pass", Some("pass")), ("error", None), ("slow", None)] {
         let mut out = TransformOutputs::default();
-        out.candidates.push(serviceradar_telemetry_proto::Candidate {
-            seasonal_disposition: "pending".into(), record_timestamp_ns: 42, kind: 1,
-            inline_payload_json: serde_json::json!({"metadata":{"service_radar":{"verdict_source":"edge-spike"}},
-                "unmapped":{"event_type":"ANOMALY", "anomaly":{"state":"OPEN","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
-            ..Default::default()
-        });
+        let event = serde_json::json!({"metadata":{"service_radar":{"verdict_source":"edge-spike"}},
+            "unmapped":{"event_type":"ANOMALY", "anomaly":{"state":"OPEN","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}});
+        let rule = serviceradar_rule_index::CandidateMatch {
+            rule_id: "example".into(), rule_revision: 1, group_key: "global".into(),
+            group_values: Default::default(), metric_violation_increment: None,
+            metric_condition_details: None, recovery_match: false,
+            requires_seasonal_disposition: true, rule_read_fields: Default::default(),
+        };
+        crate::transforms::emit_json(&mut out, 10, vec![rule], "event", "row", 42, &event);
+        assert!(needed(&out));
+        assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
         let deadline = Instant::now() + Duration::from_millis(20);
         assert_eq!(resolve(&mut out, &Window(action), 10, deadline).await.is_err(),
             matches!(action, "error" | "slow"));

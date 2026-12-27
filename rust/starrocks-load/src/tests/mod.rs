@@ -98,6 +98,9 @@ fn error_classification_matches_stream_load() {
         classify_load_status("PREPARE", ""),
         LoadErrorClass::Transient
     );
+    for status in [400, 401, 403, 404, 413] {
+        assert_eq!(classify_http_status(status), LoadErrorClass::Transient);
+    }
     assert_eq!(classify_http_status(500), LoadErrorClass::Transient);
     assert_eq!(classify_http_status(502), LoadErrorClass::Transient);
     assert_eq!(classify_http_status(504), LoadErrorClass::Transient);
@@ -108,7 +111,7 @@ fn error_classification_matches_stream_load() {
     );
     assert_eq!(
         classify_load_status("Fail", "failed to prepare column schema"),
-        LoadErrorClass::DataError
+        LoadErrorClass::Transient
     );
     assert!(!LoadErrorClass::DataError.is_retryable());
     assert!(LoadErrorClass::Overload.is_retryable());
