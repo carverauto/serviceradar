@@ -8,8 +8,8 @@ Install the signed `awx` WASM plugin on a ServiceRadar agent that can reach your
 
 ## Quick start
 
-1. [Assign the plugin](#deploy-the-awx-wasm-plugin) for on-demand commands and scheduled inventory sync. One agent with access to AWX can serve many managed hosts.
-2. [Store the AWX tokens](#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker) and [register the controller](#2-register-an-awx-controller). Check controller health and wait for the inventory and template catalog to sync.
+1. [Import the signed plugin packages](#deploy-the-awx-wasm-plugin) (`awx` and `awx-inventory-sync`) and assign the **AWX / AAP Bridge** (`awx`) to an agent that can reach AWX. One agent with access to AWX can serve many managed hosts. Do not assign inventory sync yourself.
+2. [Store the AWX tokens](#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker) and [register the controller](#2-register-an-awx-controller). Registration creates the scheduled inventory-sync assignment on the controller's agent. Check controller health and wait for the inventory and template catalog to sync.
 3. [Verify the device-to-host mapping](#5-approve-awx-memberships) and [approve the template](#6-review-template-bindings). These are separate decisions about where a job may run and what it can execute.
 4. Dry-run on one known host first if the template supports check mode. The [UI launch flow](#launch-against-a-single-device) always runs in `run` mode and applies changes, so submit the dry run through the [operations API](./ansible-provisioning-api.md#prepare-launch-and-observe-operations) with `"mode": "check"`. Inspect the operation and AWX recap before running changes or adding hosts.
 
@@ -73,9 +73,12 @@ The AWX integration runs as a WASM plugin that exposes two manifests:
 ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
 verification against the release key for plugin imports; see the [WASM Plugins](./wasm-plugins.md)
-guide for the publishing flow. Then assign both plugin manifests to the agent(s)
-that reach your AWX network. The `inventory_sync` assignment is what drives the
-`Device.ansible_managed` flag — without it, no devices flip to ansible-managed.
+guide for the publishing flow. Import both manifests, then assign the **AWX / AAP
+Bridge** (`awx`) to the agent(s) that reach your AWX network. Do not assign
+**AWX Inventory Sync** manually: registering a controller creates one
+`awx-inventory-sync` assignment per controller agent, carrying every controller
+that agent reaches, and ServiceRadar disables manual duplicates. That generated
+`inventory_sync` assignment is what drives the `Device.ansible_managed` flag.
 It also retires devices: once a complete sync of a controller no longer reports a
 host, and the host has gone unreported for `source_retirement_min_absence_hours`,
 the device loses its AWX source. A device only AWX reported, and otherwise
@@ -166,7 +169,7 @@ Navigate to **Settings → Ansible → Controllers** and click **+ Add controlle
 | Field | Notes |
 |---|---|
 | Name | Operator-facing label, unique. Used in run logs, OCSF events, audit trails. |
-| Agent ID | The ServiceRadar agent that reaches this AWX. Must have both plugin assignments. |
+| Agent ID | The ServiceRadar agent that reaches this AWX. It needs the AWX / AAP Bridge assignment; saving the controller adds its inventory-sync assignment. |
 | Description | Optional. |
 | Base URL | `https://awx.internal.example.com` — must include scheme. |
 | Sync credential | Required. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
@@ -267,7 +270,7 @@ Whenever the worker writes no row, any earlier entry keeps its previous content.
 
 ### 4. Watch inventory flow in automatically
 
-If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory flipping to `ansible_managed: true` with `ansible_inventory_ref` populated. This is driven by:
+Once the controller is registered, its generated `inventory_sync` assignment runs on the controller's agent. Within `inventory_sync_interval_seconds` you should see devices in your inventory flipping to `ansible_managed: true` with `ansible_inventory_ref` populated. This is driven by:
 
 1. Plugin runs on schedule.
 2. Plugin calls AWX inventory API.
@@ -302,10 +305,11 @@ A launch also needs a current approved binding for the AWX job template. Binding
 
 1. Open **Settings → Ansible → Template bindings** (requires `ansible.controllers.manage`; listing also requires `ansible.catalog.view`, and choosing memberships requires `ansible.runs.view`).
 2. Choose the controller and a job template, or enter its ID. Check the catalog name, project and inventory. The table shows saved approvals. It will be empty the first time you review a template.
-3. Click **Review a binding**. Verify the project and inventory, then enter the machine credential ID and execution environment ID. For templates with multiple credentials, also list all credential IDs, including the machine credential. Use IDs only. Select the relevant approved memberships and set the approval duration. Leave **Optional launch inputs** closed unless the playbook needs them.
-4. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml > reviewed-playbook.yml && shasum -a 256 reviewed-playbook.yml`, substituting the pinned commit and file path. If `git show` fails, fix the revision or path; do not hash empty output. Click **Prepare review**. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests.
-5. Click **Create approved binding** in the dialog. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. If AWX changed in between, nothing is created and the page shows the refreshed review for you to inspect before creating again.
-6. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
+3. Before reviewing, configure the AWX job template for ServiceRadar dispatch. Leave **Prompt on launch** for variables disabled, so AWX rejects arbitrary extra variables. Enable a survey that declares exactly these two reserved fields, which ServiceRadar fills at launch: `serviceradar_dispatch_id` (text, required, minimum and maximum length 36) and `serviceradar_snapshot_digest` (text, required, minimum and maximum length 64). Any other survey field must match the binding's reviewed input schema. Do not declare the reserved names as launch inputs.
+4. Click **Review a binding**. Verify the project and inventory, then enter the machine credential ID and execution environment ID. For templates with multiple credentials, also list all credential IDs, including the machine credential. Use IDs only. Select the relevant approved memberships and set the approval duration. Leave **Optional launch inputs** closed unless the playbook needs them.
+5. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml > reviewed-playbook.yml && shasum -a 256 reviewed-playbook.yml`, substituting the pinned commit and file path. If `git show` fails, fix the revision or path; do not hash empty output. Click **Prepare review**. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests. While AWX is read, a status line below **Prepare review** says so; if preparation fails, the error stays there until you prepare again.
+6. Click **Create approved binding**. The prepared review is marked **Not saved** until then. Closing the dialog keeps the review: use **Show review inline** or **Open review dialog** below **Prepare review** to return to it without reading AWX again. **Discard**, cancelling the form, editing a field or choosing another template drops it. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. If AWX changed in between, nothing is created and the page shows the refreshed review for you to inspect before creating again. A saved binding is confirmed above the version table.
+7. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
 
 The same steps are available to scripts through the [provisioning API](./ansible-provisioning-api.md#exact-membership-and-binding-review); both paths use the same services, permissions, and human-principal requirement.
 
@@ -478,7 +482,7 @@ A membership quarantine is not a target hold. A target hold blocks a device afte
 
 ### AWX configuration could not be verified
 
-If **Prepare review** fails, check the controller agent and verify the execution account can read the template, project, inventory, credentials and execution environment. A successful catalog sync uses a separate account and cannot establish execution access. Check the IDs against AWX and prepare the review again.
+If **Prepare review** fails, check the controller agent and verify the execution account can read the template, project, inventory, credentials and execution environment. Also verify the sync account can read the inventory's groups; binding review lists them with that account. A successful catalog sync cannot establish execution access, because it uses only the sync account. Check the IDs against AWX and prepare the review again.
 
 ### Operation stuck in `:planned` or `:dispatching`
 
