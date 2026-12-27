@@ -424,10 +424,10 @@ use_repo(toolchains, "default_rust_toolchains")
 
 register_toolchains("@default_rust_toolchains//...")
 
-# Custom Prost toolchain
+# Custom Prost toolchain (proto_toolchain itself uses @com_google_protobuf's
+# built-in prebuilt protoc toolchains so macOS/Linux don't compile protoc from source).
 register_toolchains(
     "//build/rust/prost_toolchain",
-    "//build/rust/proto_toolchain",
 )
 
 # Every exec and target triple that can take part in a build.
