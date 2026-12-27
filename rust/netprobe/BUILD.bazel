@@ -119,7 +119,7 @@ NETPROBE_RUSTC_FLAGS = select({
     "//conditions:default": [],
 })
 
-NETPROBE_VERSION = "0.2.87"
+NETPROBE_VERSION = "0.2.88"
 
 cargo_build_script(
     name = "build_script",
