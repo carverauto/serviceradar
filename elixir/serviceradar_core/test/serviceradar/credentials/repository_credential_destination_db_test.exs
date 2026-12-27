@@ -194,8 +194,8 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
       assert Enum.map(refused, & &1.message) == [refusal]
 
       assert {:error, %Invalid{errors: invalid}} = submit.(@credential_manager)
-      assert field in Enum.map(invalid, & &1.field)
-      refute refusal in Enum.map(invalid, & &1.message)
+      assert field in Enum.flat_map(invalid, &error_fields/1)
+      refute refusal in Enum.map(invalid, &Map.get(&1, :message))
     end
   end
 
@@ -233,6 +233,8 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
   end
 
   defp moves(PluginRepository), do: [repo_url: attrs(PluginRepository).repo_url]
+
+  defp error_fields(error), do: List.wrap(Map.get(error, :field)) ++ Map.get(error, :fields, [])
 
   defp submission(resource, :create, fault),
     do: &create(resource, Map.merge(attrs(resource), fault), &1)
