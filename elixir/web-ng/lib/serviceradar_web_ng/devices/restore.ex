@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.Devices.Restore do
   """
 
   alias Ash.Error.Invalid
+  alias Ash.Error.Query.InvalidArgument
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Camera.Lifecycle, as: CameraLifecycle
   alias ServiceRadar.Inventory.Device
@@ -16,24 +17,31 @@ defmodule ServiceRadarWebNG.Devices.Restore do
 
   require Ash.Query
 
+  @doc """
+  Restores the device and reactivates its retired cameras in one transaction: both commit or
+  neither does.
+  """
   @spec restore(map(), String.t()) :: :ok | {:error, term()}
   def restore(scope, device_uid) do
-    with :ok <- restore_device(scope, device_uid),
-         {:ok, _reactivated} <- CameraLifecycle.reactivate_device_cameras(device_uid, scope: scope) do
-      :ok
-    end
-  end
+    [Device]
+    |> NotificationQueue.transact(fn ->
+      with {:ok, _device} <- load(scope, device_uid),
+           :ok <- restore_device(scope, device_uid),
+           {:ok, _reactivated} <- CameraLifecycle.reactivate_device_cameras(device_uid, scope: scope) do
+        :ok
+      else
+        {:error, reason} when is_atom(reason) ->
+          {:error, InvalidArgument.exception(field: :restore, value: reason, message: "restore refused")}
 
-  defp restore_device(scope, device_uid) do
-    with {:ok, device} <- load(scope, device_uid),
-         {:ok, _} <- Device.restore(device, %{allow_retained: true}, scope: scope) do
-      :ok
-    else
-      {:error, %Invalid{} = error} ->
-        if stale_record_error?(error), do: force_restore(scope, device_uid), else: {:error, error}
-
-      {:error, reason} ->
-        {:error, reason}
+        {:error, _reason} = error ->
+          error
+      end
+    end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, %InvalidArgument{field: :restore, value: reason}} -> {:error, reason}
+      {:error, %Invalid{errors: [%InvalidArgument{field: :restore, value: reason}]}} -> {:error, reason}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -44,13 +52,7 @@ defmodule ServiceRadarWebNG.Devices.Restore do
     end
   end
 
-  defp stale_record_error?(%Invalid{errors: errors}) when is_list(errors) do
-    Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
-  end
-
-  defp stale_record_error?(_), do: false
-
-  defp force_restore(scope, device_uid) do
+  defp restore_device(scope, device_uid) do
     query =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})

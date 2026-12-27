@@ -364,6 +364,93 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
 
       assert [%{hostname: "new01.example.com", seen_count: 1}] = sightings(ctx, device.uid)
     end
+
+    test "a hostname reported in a delivery older than the row replaces an older hostname", ctx do
+      device = deleted_an_hour_ago!(ctx)
+      ref = Ash.UUID.generate()
+
+      record = fn fields ->
+        DeletedDeviceSightings.record(:mapper, [report(device, ref, fields)])
+      end
+
+      assert :ok = record.(hostname: "host01.example.com", observed_at: ago(minute: -50))
+      assert [sighting] = sightings(ctx, device.uid)
+      assert {:ok, _} = DeletedDeviceSighting.acknowledge(sighting, actor: ctx.actor)
+
+      # The interface report of a discovery run arrives before its device report.
+      interface_at = ago(minute: -30)
+      assert :ok = record.(observed_at: interface_at)
+      assert [%{hostname: "host01.example.com", acknowledged: true}] = sightings(ctx, device.uid)
+
+      assert :ok = record.(hostname: "host02.example.com", observed_at: ago(minute: -31))
+
+      assert [returned] = sightings(ctx, device.uid)
+
+      assert {returned.hostname, returned.acknowledged, returned.seen_count} ==
+               {"host02.example.com", false, 3}
+
+      assert DateTime.compare(returned.last_seen_at, interface_at) == :eq
+    end
+
+    test "each reported field keeps the newest value reported for it", ctx do
+      device = deleted_an_hour_ago!(ctx)
+      ref = Ash.UUID.generate()
+
+      record = fn fields ->
+        DeletedDeviceSightings.record(:mapper, [report(device, ref, fields)])
+      end
+
+      assert :ok =
+               record.(
+                 hostname: "host01.example.com",
+                 mac: "00:00:5E:00:01:01",
+                 observed_at: ago(minute: -50)
+               )
+
+      assert :ok = record.(mac: "00:00:5E:00:01:03", observed_at: ago(minute: -20))
+      assert [%{hostname: "host01.example.com", mac: "00005E000103"}] = sightings(ctx, device.uid)
+
+      # Older than the MAC, newer than the hostname.
+      assert :ok =
+               record.(
+                 hostname: "host02.example.com",
+                 mac: "00:00:5E:00:01:02",
+                 observed_at: ago(minute: -40)
+               )
+
+      assert [updated] = sightings(ctx, device.uid)
+
+      assert {updated.hostname, updated.mac, updated.address, updated.seen_count} ==
+               {"host02.example.com", "00005E000103", ctx.ip, 3}
+    end
+
+    test "one call keeps each field with the time of the report that carried it", ctx do
+      device = deleted_an_hour_ago!(ctx)
+      ref = Ash.UUID.generate()
+      interface_at = ago(minute: -30)
+
+      assert :ok =
+               DeletedDeviceSightings.record(:mapper, [
+                 report(device, ref,
+                   hostname: "host01.example.com",
+                   observed_at: ago(minute: -31)
+                 ),
+                 report(device, ref, observed_at: interface_at)
+               ])
+
+      # Older than the row, newer than its hostname.
+      assert :ok =
+               DeletedDeviceSightings.record(:mapper, [
+                 report(device, ref,
+                   hostname: "host02.example.com",
+                   observed_at: ago(minute: -31, second: 30)
+                 )
+               ])
+
+      assert [sighting] = sightings(ctx, device.uid)
+      assert {sighting.hostname, sighting.seen_count} == {"host02.example.com", 2}
+      assert DateTime.compare(sighting.last_seen_at, interface_at) == :eq
+    end
   end
 
   test "restoring devices removes their rows", ctx do
@@ -474,6 +561,23 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
     device = device!(ctx)
     delete!(ctx, device, reason)
     device
+  end
+
+  defp deleted_an_hour_ago!(ctx) do
+    device = deleted_device!(ctx)
+
+    Repo.query!(
+      "UPDATE platform.ocsf_devices SET deleted_at = deleted_at - interval '1 hour' WHERE uid = $1",
+      [device.uid]
+    )
+
+    device
+  end
+
+  defp ago(shift), do: DateTime.shift(DateTime.utc_now(), shift)
+
+  defp report(device, ref, fields) do
+    Map.merge(%{device_uid: device.uid, observer_ref: ref, address: device.ip}, Map.new(fields))
   end
 
   defp delete!(ctx, device, reason \\ "ui_delete") do
