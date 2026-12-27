@@ -18,9 +18,9 @@ pub(crate) enum FindingKind {
     /// `LAST-UPDATED` is not a date, so the module counts as having no revision.
     InvalidRevision,
     MissingImport,
-    /// The import, or a module named in an OID, was found, but only in an unrelated pack.
-    /// A module or name in a conformance clause does not count, because the output has nothing
-    /// of these clauses.
+    /// An import or OID qualifier needed a module from an unrelated pack. This also covers
+    /// symbols that an import, OID or conformance clause took from an unrelated pack's
+    /// replacement for the named module.
     ImportFromOtherPack,
     /// The import was resolved against another copy of the module than the pack of the
     /// importing module has, because one compile holds one copy of each module. The

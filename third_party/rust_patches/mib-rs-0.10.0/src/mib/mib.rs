@@ -50,7 +50,7 @@ pub struct OidLabel {
 /// in the module that replaced it.
 #[derive(Debug, Clone)]
 pub struct ReplacedSymbol {
-    /// The module that imports the symbol, or uses it in an OID.
+    /// The module that imports the symbol or uses it in an OID or conformance clause.
     pub module: ModuleId,
     /// The old module name as written.
     pub old_module: String,
@@ -1111,7 +1111,7 @@ impl Mib {
         &self.oid_labels
     }
 
-    /// Return the symbols that imports and OIDs take from the module that replaced an old one.
+    /// Return the symbols that imports, OIDs and conformance clauses take from the module that replaced an old one.
     pub fn replaced_symbols(&self) -> &[ReplacedSymbol] {
         &self.replaced_symbols
     }

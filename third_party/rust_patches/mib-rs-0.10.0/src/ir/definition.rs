@@ -387,6 +387,8 @@ pub struct ComplianceModule {
     pub module_name: String,
     /// Names of mandatory conformance groups.
     pub mandatory_groups: Vec<String>,
+    /// Source ranges in the same order as the mandatory group names.
+    pub mandatory_group_ranges: Vec<SourceRange>,
     /// Conditionally required `GROUP` clauses.
     pub groups: Vec<ComplianceGroup>,
     /// `OBJECT` refinement clauses.

@@ -491,6 +491,22 @@ impl ResolverContext {
         None
     }
 
+    /// Only the named module and its alias count, never an unrelated global match.
+    pub(super) fn record_conformance_alias(
+        &mut self,
+        writer: IrModuleId,
+        module: &str,
+        name: &str,
+        range: SourceRange,
+    ) {
+        if let Some(alias) = self.module_names(module).nth(1)
+            && let Some(target) = self.lookup_conformance_node(writer, module, name)
+            && self.modules[target.module.index()].name == alias
+        {
+            self.record_replaced_symbol(writer, [module, alias], name, range);
+        }
+    }
+
     /// Retain a SUPPORTS-scoped reference with exact selected-version
     /// provenance when it resolves.
     pub(super) fn supports_oid_ref(
@@ -500,6 +516,7 @@ impl ResolverContext {
         name: &str,
         range: SourceRange,
     ) -> OidRef {
+        self.record_conformance_alias(mod_id, supports_module, name, range);
         let target = self.lookup_conformance_node(mod_id, supports_module, name);
         if target.is_some_and(|target| target.used_import) {
             self.mark_import_used(mod_id, name);

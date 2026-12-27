@@ -364,6 +364,68 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
     }
 }
 
+/// Conformance references report the selected alias at each use. Neither the local
+/// older symbol nor the unrelated global symbol comes from the replacement.
+#[test]
+fn conformance_reports_only_symbols_taken_from_the_replacement() {
+    let new = module_text(
+        "RFC1213-MIB",
+        r#"
+newer OBJECT-TYPE SYNTAX Integer32 MAX-ACCESS read-only STATUS current DESCRIPTION "x" ::= { enterprises 99002 }
+items OBJECT-GROUP OBJECTS { newer } STATUS current DESCRIPTION "x" ::= { enterprises 99003 }"#,
+    );
+    let body = r#"ACME-MIB DEFINITIONS ::= BEGIN
+IMPORTS enterprises FROM SNMPv2-SMI AGENT-CAPABILITIES, MODULE-COMPLIANCE FROM SNMPv2-CONF;
+agent AGENT-CAPABILITIES PRODUCT-RELEASE "1" STATUS current DESCRIPTION "a"
+SUPPORTS RFC-1213 INCLUDES { items }
+VARIATION newer ACCESS read-only
+CREATION-REQUIRES { newer, older, unrelated } DESCRIPTION "v" ::= { enterprises 99005 }
+all MODULE-COMPLIANCE STATUS current DESCRIPTION "a" MODULE RFC-1213
+MANDATORY-GROUPS { items }
+GROUP items DESCRIPTION "g"
+OBJECT newer MIN-ACCESS read-only DESCRIPTION "o" ::= { enterprises 99006 }
+END"#;
+    let middle = reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB")
+        .replace("IMPORTS", "IMPORTS unrelated FROM GLOBAL-MIB");
+    let compiled = compile(&[
+        (
+            "other",
+            "vendor",
+            [
+                new,
+                reader("FOREIGN-MIB", "foreign", "enterprises", "RFC1213-MIB"),
+                node("GLOBAL-MIB", "unrelated", "enterprises 99009"),
+            ],
+        ),
+        (
+            "acme",
+            "vendor",
+            [
+                node("RFC-1213", "older", "enterprises 99001"),
+                body.to_string(),
+                middle,
+            ],
+        ),
+    ]);
+    let reported: Vec<_> = compiled
+        .findings("import_from_other_pack")
+        .into_iter()
+        .filter(|it| it.0 == "acme/1.mib" && it.2 == "RFC-1213")
+        .map(|it| (it.1, it.3.split_whitespace().next().unwrap()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (4, "items"),
+            (5, "newer"),
+            (6, "newer"),
+            (8, "items"),
+            (9, "items"),
+            (10, "newer"),
+        ]
+    );
+}
+
 /// ACOM-MIB has the same text in two packs, but means another SHARED-MIB in each.
 #[test]
 fn a_copy_with_the_same_text_is_reported_when_its_imports_differ() {

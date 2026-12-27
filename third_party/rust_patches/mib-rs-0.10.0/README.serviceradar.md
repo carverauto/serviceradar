@@ -13,7 +13,8 @@ Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`
 `mib_rs_clause_tests.rs`, `label_tests.rs`,
 `oid_step_tests.rs`, `standard_name_tests.rs`, `trap_oid_tests.rs`, `type_tests.rs`, `import_tests.rs`,
 `object_tests.rs` and `report_tests.rs`, or for trap OIDs in
-`compile_tests.rs` and for import and type chains in `limit_tests.rs`.
+`compile_tests.rs`, for import and type chains in `limit_tests.rs` and for
+comment runs in quoted text in `process_tests.rs`.
 The date that is read once has no test, because it changes only the time a compile takes:
 
 | Fix | File |
@@ -79,8 +80,9 @@ resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, and the choice between definitions of one name,
 `definitions_that_count`, so that the compiler follows the same rules
 (`src/lib.rs`, `src/mib/resolver/`); `Mib::replaced_symbols` lists the symbols that an
-import or an OID with an old module name takes from the module that replaced it, so that the
-compiler can say when another vendor brought that (`src/mib/`); and `Mib::oid_labels` lists every label
+import, OID or conformance clause with an old module name takes from its replacement.
+Mandatory group names keep their source ranges for this report, so the compiler can say
+where another vendor supplied a symbol (`src/mib/`, `src/ir/definition.rs`, `src/lower/mod.rs`); and `Mib::oid_labels` lists every label
 `name(number)` of an OID and the roots `iso`, `ccitt` and `joint-iso-ccitt`, because a
 node keeps only one name and the compiler ranks all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
 

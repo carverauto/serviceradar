@@ -39,10 +39,10 @@ struct Wanted {
 /// are a name that has to mean another copy than its own pack has and an import from a
 /// module that no pack has.
 ///
-/// The first module that uses a name decides what it means. The modules of the pack come
-/// first, then the standard modules and then the others, so that no other vendor decides
-/// what a name of this pack means. A module that the compiler brings has names that need no
-/// import, so it always means what it means to this pack.
+/// Base modules supply names even without imports. Every module in a compile uses the
+/// pack's copy, then a standard copy, then the compiler's built-in copy in order of
+/// preference. For other names the first module to use the name decides what it means.
+/// Modules of the pack come first, then standard modules and then the others.
 pub(crate) fn closure(
     library: &mut Library,
     pack: usize,
@@ -172,8 +172,8 @@ fn related(library: &mut Library, pack: usize, name: &str) -> Result<Meaning, Co
 }
 
 /// An old name stands for itself and for the module that replaced it, symbol by symbol, so
-/// both are looked up in the pack and in the standard modules. A module of an unrelated pack
-/// counts only when neither is there.
+/// both are looked up in the pack and in the standard modules. This lookup searches
+/// unrelated packs only when neither is there and neither is a base module.
 fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, CompileError> {
     let names = [Some(name), base_module_import_alias(name)];
     let names: Vec<&str> = names.into_iter().flatten().collect();
