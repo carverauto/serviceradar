@@ -2290,6 +2290,114 @@ void main() {
     );
 
     testWidgets(
+      'a profile switch pending across pause does not reopen live until resume',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final peerFactory = _FakeWebRtcPeerFactory();
+        var relayOpens = 0;
+        Completer<void>? viewerCloseGate;
+
+        final client = _FakeHttpClient((req) async {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            relayOpens++;
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path.endsWith('/webrtc/session') && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {'ice_gathering_state': 'complete'},
+            });
+          }
+          if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            await viewerCloseGate?.future;
+            return _json(200, {'data': {}});
+          }
+          if (path.endsWith('/close')) {
+            return _json(200, {'data': {}});
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, makeTimelineJson(empty: true));
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              isMeteredNetwork: () => false,
+              camera: makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 1);
+        expect(peerFactory.created, hasLength(1));
+
+        viewerCloseGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_quality_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('camera_quality_option_prof-$_cam1Id'),
+          ),
+        );
+        await tester.pump();
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        viewerCloseGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 1);
+        expect(peerFactory.created, hasLength(1));
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 2);
+        expect(peerFactory.created, hasLength(2));
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'timeline prefers entry_id over id and never uses recording_block_id',
       (tester) async {
         _usePhoneViewport(tester);
