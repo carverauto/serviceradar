@@ -2260,15 +2260,26 @@ void main() {
         final h = await _RecordingHarness.mount(
           tester,
           platform: TargetPlatform.iOS,
+          overlayDetectionOffset: const Duration(seconds: 15),
         );
         final pipButton = find.byKey(
           const ValueKey<String>('camera_pip_button'),
         );
+        final inlineVideo = find.byKey(const ValueKey('pip_fake_hls'));
+        final overlay = find.byKey(
+          const ValueKey<String>('camera_detection_overlay'),
+        );
+        Duration scrubberPosition() => tester
+            .widget<CameraPlaybackScrubber>(find.byType(CameraPlaybackScrubber))
+            .position;
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         final player = h.hlsFactory.created.single;
         player.currentPosition = const Duration(seconds: 15);
+        await tester.pump();
+        expect(overlay, findsOneWidget);
+        expect(find.text('Boxes (1)'), findsOneWidget);
         await tester.tap(pipButton);
         await tester.pump();
         await h.emitNativeEvent(tester, {
@@ -2286,6 +2297,11 @@ void main() {
         });
         await tester.pump();
         expect(pipButton, findsNothing);
+        expect(player.position, const Duration(seconds: 15));
+        expect(scrubberPosition(), const Duration(seconds: 95));
+        expect(inlineVideo, findsNothing);
+        expect(overlay, findsNothing);
+        expect(find.text('Boxes'), findsOneWidget);
 
         final playsBefore = player.playCount;
         await tester.tap(find.byIcon(Icons.forward_10_rounded));
@@ -2299,6 +2315,8 @@ void main() {
         await tester.pump();
         expect(player.seeks, [const Duration(seconds: 95)]);
         expect(player.isPlaying, isTrue);
+        expect(inlineVideo, findsOneWidget);
+        expect(scrubberPosition(), const Duration(seconds: 95));
         await tester.tap(pipButton);
         await tester.pump();
         final reentry =

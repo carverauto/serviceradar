@@ -431,7 +431,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Duration get _recordingPosition => _isNativeExternalPipActive
       ? _nativeHlsPosition
-      : _hlsPlayer?.position ?? Duration.zero;
+      : _pendingDartHlsPosition ?? _hlsPlayer?.position ?? Duration.zero;
 
   bool get _isRecordingPlaying => _isNativeExternalPipActive
       ? _nativeHlsPlaying
@@ -1470,12 +1470,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     Widget? activeVideo;
     var showVideo = false;
     final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
+    final hideInlineRecording =
+        showNativePip || _pendingDartHlsPosition != null;
     final showPipIndicator = _isRecordingMode
         ? showNativePip && !_isActiveRecordingFailed
         : _pipController.isPipActive && !_pipController.isInPipWindow;
     if (_isRecordingMode) {
       final player = _hlsPlayer;
-      if (!showNativePip && player != null && player.isInitialized) {
+      if (!hideInlineRecording && player != null && player.isInitialized) {
         activeVideo = player.buildView(fit: BoxFit.contain);
         showVideo = true;
       }
@@ -1511,7 +1513,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               duration: fadeDuration,
               child: activeVideo,
             ),
-          if (!showNativePip &&
+          if (!hideInlineRecording &&
               _isRecordingMode &&
               _recordingsController.state.showOverlays)
             Builder(
