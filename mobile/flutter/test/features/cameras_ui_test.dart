@@ -747,6 +747,9 @@ void main() {
         if (path == '/api/cameras/$_cam1Id/timeline') {
           return _json(200, makeTimelineJson());
         }
+        if (path == '/api/cameras/$_cam1Id/timeline/clips') {
+          return _json(404, {'error': 'route_not_found'});
+        }
         if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
           final body = decodeBody(req);
           final fromUs = body['from_us']! as int;
@@ -933,7 +936,16 @@ void main() {
       final first = hlsFactory.created.first;
       expect(first.isPlaying, isTrue);
 
-      await tester.ensureVisible(find.text('Recorded, 5 min'));
+      await tester.scrollUntilVisible(
+        find.text('Recorded, 5 min'),
+        120,
+        scrollable: find
+            .descendant(
+              of: find.byType(CameraRecordingsTimeline),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.pump(const Duration(milliseconds: 50));
       await tester.tap(find.text('Recorded, 5 min'));
       await tester.pump(const Duration(milliseconds: 50));
@@ -990,6 +1002,8 @@ void main() {
         expect(find.text('Recorded, 10 min'), findsNothing);
         expect(find.text('Could not load recordings'), findsOneWidget);
 
+        await tester.ensureVisible(find.text('Try again'));
+        await tester.pump();
         await tester.tap(find.text('Try again'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
@@ -1035,7 +1049,16 @@ void main() {
         );
 
         // Tap clip B while clip A is still awaiting teardown.
-        await tester.ensureVisible(find.text('Recorded, 5 min'));
+        await tester.scrollUntilVisible(
+          find.text('Recorded, 5 min'),
+          120,
+          scrollable: find
+              .descendant(
+                of: find.byType(CameraRecordingsTimeline),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
         await tester.pump(const Duration(milliseconds: 20));
         await tester.tap(find.text('Recorded, 5 min'));
         await tester.pump(const Duration(milliseconds: 20));
@@ -3155,10 +3178,22 @@ void main() {
           find.byKey(const ValueKey<String>('camera_clips_category_vehicle')),
           findsOneWidget,
         );
+        expect(
+          find.byKey(
+            const ValueKey<String>('camera_recordings_tab_detections'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_recordings_tab_timeline')),
+          findsOneWidget,
+        );
+        // Raw recording blocks are NOT shown below Detections tab.
+        expect(find.text('Recorded, 10 min'), findsNothing);
         expect(find.text('Detections & Clips'), findsOneWidget);
         expect(find.text('Person walking near gate'), findsOneWidget);
 
-        // Tap the detection clip card to start recorded playback with overlay.
+        // Tap the detection clip card to start recorded playback with overlay + scrubber.
         final clipCard = find.byKey(
           const ValueKey<String>('camera_event_clip_clip-person-1'),
         );
@@ -3173,6 +3208,10 @@ void main() {
         await tester.pump();
 
         expect(find.byKey(const ValueKey('fake_hls_video')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('camera_playback_scrubber')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('camera_detection_overlay')),
           findsOneWidget,
@@ -3557,6 +3596,367 @@ void main() {
         await tester.pump();
         expect(openedHit?.cameraSourceId, _cam2Id);
         expect(openedHit?.scorePercent, 93);
+      },
+    );
+
+    testWidgets(
+      'CameraPlaybackScrubber renders smart markers and seeks on tap and quick-jump chip',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final winStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final winStartUs = winStart.microsecondsSinceEpoch;
+        final winEndUs = _fixedNow.microsecondsSinceEpoch;
+        final smartPeakUs =
+            winStartUs + const Duration(minutes: 2).inMicroseconds;
+        final sought = <Duration>[];
+        CameraEventMarker? tappedMarker;
+
+        final window = CameraPlaybackWindow(
+          playlistPath: '/api/mobile/v1/hls/synthetic-scrub/index.m3u8',
+          expiresAt: _fixedNow.add(const Duration(minutes: 10)),
+          fromUs: winStartUs,
+          toUs: winEndUs,
+        );
+        final smartMarker = CameraEventMarker(
+          id: 'sm-1',
+          category: CameraDetectionCategory.person,
+          smartType: 'smart',
+          label: 'Person',
+          confidence: 0.92,
+          startUs: smartPeakUs - 2000000,
+          endUs: smartPeakUs + 3000000,
+          peakTsUs: smartPeakUs,
+        );
+        final motionMarker = CameraEventMarker(
+          id: 'mo-1',
+          category: CameraDetectionCategory.motion,
+          smartType: 'basic',
+          label: 'Motion',
+          startUs: winStartUs + 30000000,
+          endUs: winStartUs + 45000000,
+          peakTsUs: winStartUs + 35000000,
+        );
+
+        await tester.pumpWidget(
+          _host(
+            Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.only(top: 60),
+                child: CameraPlaybackScrubber(
+                  window: window,
+                  position: const Duration(minutes: 1),
+                  duration: const Duration(minutes: 10),
+                  markers: [motionMarker, smartMarker],
+                  onSeek: sought.add,
+                  onTapMarker: (m) => tappedMarker = m,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Tap track midpoint -> seeks to ~5 min.
+        final track = find.byKey(
+          const ValueKey<String>('camera_playback_scrubber_track'),
+        );
+        await tester.tap(track);
+        await tester.pump();
+        expect(sought, hasLength(1));
+        expect(
+          sought.last.inSeconds,
+          closeTo(const Duration(minutes: 5).inSeconds, 2),
+        );
+
+        // Quick-jump chip seeks to peak - 2s pre-roll.
+        final chip = find.byKey(
+          const ValueKey<String>('camera_scrubber_chip_sm-1'),
+        );
+        expect(chip, findsOneWidget);
+        expect(find.textContaining('Person 92%'), findsOneWidget);
+        await tester.tap(chip);
+        await tester.pump();
+        expect(sought.last, const Duration(minutes: 1, seconds: 58));
+        expect(tappedMarker?.id, 'sm-1');
+      },
+    );
+
+    testWidgets(
+      'CameraRecordingsTimeline handles Smart empty state, Sources sheet, Timeline quick strip, and unsupported server banner',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final blockStart = _fixedNow.subtract(const Duration(minutes: 20));
+        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+        final client = _FakeHttpClient((req) => _png(_fixedNow));
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        CameraDetectionMode? selectedMode;
+        String? toggledSource;
+        String? toggledLabel;
+        int? selectedSeverity;
+        var resetCalled = false;
+        CameraEventClip? selectedClip;
+
+        final coverage = CameraTimelineCoverage(
+          cameraSourceId: _cam1Id,
+          fromUs: _fixedNow
+              .subtract(const Duration(hours: 1))
+              .microsecondsSinceEpoch,
+          toUs: _fixedNow.microsecondsSinceEpoch,
+          blocks: [
+            CameraTimelineBlock(
+              id: 'blk-t1',
+              cameraSourceId: _cam1Id,
+              timelineStartUs: blockStart.microsecondsSinceEpoch,
+              timelineEndUs: blockEnd.microsecondsSinceEpoch,
+              playable: true,
+            ),
+          ],
+          gaps: const [],
+          buckets: const [],
+        );
+
+        // 1. Smart mode empty state offers 1-tap switch to All + Sources sheet works.
+        final emptySmartState = CameraRecordingsState(
+          selectedDay: DateTime(_fixedNow.year, _fixedNow.month, _fixedNow.day),
+          coverage: coverage,
+          clipsSupported: true,
+          clipsMode: CameraDetectionMode.smart,
+          clipsPage: CameraEventClipsPage(
+            cameraSourceId: _cam1Id,
+            fromUs: coverage.fromUs,
+            toUs: coverage.toUs,
+            counts: const {'smart': 0, 'basic': 2, 'all': 2},
+            sourceCounts: const {'visual_ai': 0, 'mqtt': 2},
+            labelCounts: const [
+              CameraLabelFacet(
+                labelKey: 'tree_sway',
+                label: 'Tree sway',
+                count: 2,
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          _host(
+            Scaffold(
+              body: CameraRecordingsTimeline(
+                cameraId: _cam1Id,
+                state: emptySmartState,
+                snapshotQueue: queue,
+                now: _fixedNow,
+                onSelectDay: (_) {},
+                onSelectBlock: (_) {},
+                onJumpToNextAfter: (_) {},
+                onRetry: () {},
+                onSelectMode: (m) => selectedMode = m,
+                onToggleMutedSource: (s) => toggledSource = s,
+                onToggleMutedLabel: (l) => toggledLabel = l,
+                onChangeMinSeverity: (v) => selectedSeverity = v,
+                onResetVisibilityFilters: () => resetCalled = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('No smart object detections for this day'),
+          findsOneWidget,
+        );
+        // Basic category chips are hidden while in Smart mode.
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_category_motion')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_clips_show_all_button')),
+        );
+        await tester.pump();
+        expect(selectedMode, CameraDetectionMode.all);
+
+        // Open Sources & Noise Control sheet and toggle source, label, severity, reset.
+        final sourcesButton = find.byKey(
+          const ValueKey<String>('camera_clips_sources_button'),
+        );
+        await tester.ensureVisible(sourcesButton);
+        await tester.tap(sourcesButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Sources & Noise Control'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_source_toggle_mqtt')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_label_toggle_tree_sway')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_severity_option_3')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_sources_reset_button')),
+        );
+        await tester.pump();
+        expect(toggledSource, 'mqtt');
+        expect(toggledLabel, 'tree_sway');
+        expect(selectedSeverity, 3);
+        expect(resetCalled, isTrue);
+
+        // Dismiss sheet.
+        Navigator.of(tester.element(find.text('Sources & Noise Control')))
+            .pop();
+        await tester.pumpAndSettle();
+
+        // 2. Timeline tab shows Smart Detections strip and sorts smart badges before basic.
+        final smartClip = CameraEventClip(
+          id: 'sc-1',
+          category: CameraDetectionCategory.package,
+          smartType: 'smart',
+          label: 'Package',
+          confidence: 0.88,
+          startUs: blockStart
+              .add(const Duration(minutes: 2))
+              .microsecondsSinceEpoch,
+          endUs: blockStart
+              .add(const Duration(minutes: 3))
+              .microsecondsSinceEpoch,
+          peakTsUs: blockStart
+              .add(const Duration(minutes: 2, seconds: 10))
+              .microsecondsSinceEpoch,
+        );
+        final smartTimelineState = CameraRecordingsState(
+          selectedDay: DateTime(_fixedNow.year, _fixedNow.month, _fixedNow.day),
+          coverage: coverage,
+          clipsSupported: true,
+          clipsMode: CameraDetectionMode.smart,
+          clipsPage: CameraEventClipsPage(
+            cameraSourceId: _cam1Id,
+            fromUs: coverage.fromUs,
+            toUs: coverage.toUs,
+            clips: [smartClip],
+            markers: [
+              CameraEventMarker(
+                id: 'mm-1',
+                category: CameraDetectionCategory.motion,
+                smartType: 'basic',
+                startUs: blockStart
+                    .add(const Duration(minutes: 1))
+                    .microsecondsSinceEpoch,
+                endUs: blockStart
+                    .add(const Duration(minutes: 2))
+                    .microsecondsSinceEpoch,
+                peakTsUs: blockStart
+                    .add(const Duration(minutes: 1))
+                    .microsecondsSinceEpoch,
+              ),
+              CameraEventMarker(
+                id: 'mm-2',
+                category: CameraDetectionCategory.motion,
+                smartType: 'basic',
+                startUs: blockStart
+                    .add(const Duration(minutes: 4))
+                    .microsecondsSinceEpoch,
+                endUs: blockStart
+                    .add(const Duration(minutes: 5))
+                    .microsecondsSinceEpoch,
+                peakTsUs: blockStart
+                    .add(const Duration(minutes: 4))
+                    .microsecondsSinceEpoch,
+              ),
+              CameraEventMarker(
+                id: 'sm-p1',
+                category: CameraDetectionCategory.package,
+                smartType: 'smart',
+                startUs: smartClip.startUs,
+                endUs: smartClip.endUs,
+                peakTsUs: smartClip.peakTsUs,
+              ),
+            ],
+            counts: const {'smart': 1, 'basic': 2, 'all': 3},
+          ),
+        );
+
+        await tester.pumpWidget(
+          _host(
+            Scaffold(
+              body: CameraRecordingsTimeline(
+                cameraId: _cam1Id,
+                state: smartTimelineState,
+                snapshotQueue: queue,
+                now: _fixedNow,
+                onSelectDay: (_) {},
+                onSelectBlock: (_) {},
+                onJumpToNextAfter: (_) {},
+                onRetry: () {},
+                onSelectClip: (c) => selectedClip = c,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_recordings_tab_timeline')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_timeline_smart_strip')),
+          findsOneWidget,
+        );
+        expect(find.text('Smart Detections'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_smart_strip_item_sc-1')),
+        );
+        await tester.pump();
+        expect(selectedClip?.id, 'sc-1');
+
+        // Smart badge ("Package") appears before basic badge ("Motion ×2") in reading order.
+        final pkgPos = tester.getTopLeft(find.text('Package').last);
+        final motPos = tester.getTopLeft(find.text('Motion ×2'));
+        expect(
+          pkgPos.dy < motPos.dy ||
+              (pkgPos.dy == motPos.dy && pkgPos.dx < motPos.dx),
+          isTrue,
+        );
+
+        // 3. Unsupported server falls back to Timeline with calm notice banner.
+        final unsupportedState = CameraRecordingsState(
+          selectedDay: DateTime(_fixedNow.year, _fixedNow.month, _fixedNow.day),
+          coverage: coverage,
+          clipsSupported: false,
+        );
+        await tester.pumpWidget(
+          _host(
+            Scaffold(
+              body: CameraRecordingsTimeline(
+                cameraId: _cam1Id,
+                state: unsupportedState,
+                snapshotQueue: queue,
+                now: _fixedNow,
+                onSelectDay: (_) {},
+                onSelectBlock: (_) {},
+                onJumpToNextAfter: (_) {},
+                onRetry: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_unsupported_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Object detections & smart clips require the latest server update — showing raw recordings.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Recorded, 15 min'), findsOneWidget);
       },
     );
   });

@@ -17,6 +17,7 @@ import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
 import 'camera_models.dart';
 import 'camera_network_metering.dart';
+import 'camera_playback_scrubber.dart';
 import 'camera_ptz_controller.dart';
 import 'camera_recordings_controller.dart';
 import 'camera_recordings_timeline.dart';
@@ -357,6 +358,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             onBackToLive: () => unawaited(_backToLive()),
             showOverlays: () => _recordingsController.state.showOverlays,
             onToggleOverlays: _recordingsController.toggleOverlays,
+            activeWindow: () => _recordingsController.state.activeWindow,
+            playbackPosition: () => _hlsPlayer?.position ?? Duration.zero,
+            playbackDuration: () => _hlsPlayer?.duration,
+            activeWindowMarkers: () =>
+                _recordingsController.activeWindowMarkers,
+            onSeek: (pos) => unawaited(_seekTo(pos)),
             initialPtzVisible: _ptzPanelOpen,
           ),
         ),
@@ -604,6 +611,28 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _notifyDetailChanged();
   }
 
+  Future<void> _seekTo(Duration position) async {
+    final player = _hlsPlayer;
+    if (player == null) return;
+    final active = _recordingsController.state.activeWindow;
+    final maxDuration = player.duration > Duration.zero
+        ? player.duration
+        : (active?.duration ?? Duration.zero);
+    final clamped = position < Duration.zero
+        ? Duration.zero
+        : (maxDuration > Duration.zero && position > maxDuration
+              ? maxDuration
+              : position);
+    await player.seekTo(clamped);
+    if (!mounted || _hlsPlayer != player) return;
+    if (player.isInitialized) {
+      unawaited(
+        _recordingsController.prefetchNextWindowIfNeeded(player.position),
+      );
+    }
+    _notifyDetailChanged();
+  }
+
   Future<void> _stepPrevious() async {
     final transitionGen = ++_recordingTransitionGeneration;
     final window = await _recordingsController.stepPreviousBlock();
@@ -767,6 +796,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                   ),
                 ),
                 _buildStatusRow(palette, liveState),
+                if (_isRecordingMode && recState.activeWindow != null)
+                  CameraPlaybackScrubber(
+                    window: recState.activeWindow!,
+                    position: _hlsPlayer?.position ?? Duration.zero,
+                    duration: _hlsPlayer?.duration,
+                    markers: _recordingsController.activeWindowMarkers,
+                    onSeek: (pos) => unawaited(_seekTo(pos)),
+                  ),
                 if (!_isRecordingMode &&
                     !liveDisabled &&
                     _effectiveSupportsPtz &&
@@ -796,6 +833,17 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       ),
                       onChangeClipsPage: (page) =>
                           unawaited(_recordingsController.loadClipsPage(page)),
+                      onToggleMutedSource: (source) => unawaited(
+                        _recordingsController.toggleMutedSource(source),
+                      ),
+                      onToggleMutedLabel: (label) => unawaited(
+                        _recordingsController.toggleMutedLabel(label),
+                      ),
+                      onChangeMinSeverity: (sev) =>
+                          unawaited(_recordingsController.setMinSeverity(sev)),
+                      onResetVisibilityFilters: () => unawaited(
+                        _recordingsController.resetVisibilityFilters(),
+                      ),
                       onSemanticSearch: (query, objectClass) => unawaited(
                         _recordingsController.runSemanticSearch(
                           query,
