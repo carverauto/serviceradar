@@ -373,4 +373,3 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     )
   end
 end
-
