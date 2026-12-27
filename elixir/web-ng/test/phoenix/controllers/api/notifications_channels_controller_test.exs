@@ -98,7 +98,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
           "name" => "PagerDuty Primary",
           "provider_id" => pagerduty.id,
           "config" => %{"routing_key" => "secretref:pd-routing"},
-          "secrets" => %{"routing_key" => "plaintext-pd-routing-secret"}
+          "secrets" => %{"routing_key" => "plaintext-pd-routing-secret"},
+          "secret_refs" => %{"undeclared_token" => "plaintext-undeclared-secret"}
         })
 
       created = json_response(create_resp, 201)["data"]
@@ -106,6 +107,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       assert created["name"] == "PagerDuty Primary"
       assert "routing_key" in created["configured_secret_fields"]
       refute inspect(created) =~ "plaintext-pd-routing-secret"
+      refute inspect(created) =~ "plaintext-undeclared-secret"
+      refute "undeclared_token" in created["configured_secret_fields"]
 
       list_resp =
         conn
@@ -122,6 +125,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         |> json_response(200)
 
       assert show_resp["data"]["id"] == channel_id
+      refute inspect(show_resp) =~ "plaintext-undeclared-secret"
     end
 
     test "updates, toggles enabled state, and deletes channels", %{
@@ -208,7 +212,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       assert json_response(invalid_resp, 422)["error"] == "invalid_configuration"
     end
 
-    test "saved test-send validates SSRF and requires notifications.test.send", %{
+    test "saved test-send uses the saved configuration, validates SSRF, and requires notifications.test.send", %{
       conn: conn,
       admin_write_key: key,
       op_write_key: op_write_key
@@ -227,6 +231,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{
+          "config" => %{"url" => "https://hooks.example.com/override"},
           "secrets" => %{"auth_token" => "saved-secret-token"}
         })
 

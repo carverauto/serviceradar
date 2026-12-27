@@ -1094,7 +1094,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/channels/:id", NotificationChannelController, :show)
     post("/channels", NotificationChannelController, :create)
     patch("/channels/:id", NotificationChannelController, :update)
-    put("/channels/:id", NotificationChannelController, :update)
     post("/channels/:id/enable", NotificationChannelController, :enable)
     post("/channels/:id/disable", NotificationChannelController, :disable)
     post("/channels/:id/test-send", NotificationChannelController, :test_send)
@@ -1104,7 +1103,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/silences/:id", NotificationSilenceController, :show)
     post("/silences", NotificationSilenceController, :create)
     patch("/silences/:id", NotificationSilenceController, :update)
-    put("/silences/:id", NotificationSilenceController, :update)
     post("/silences/:id/cancel", NotificationSilenceController, :cancel)
     delete("/silences/:id", NotificationSilenceController, :delete)
 
@@ -1118,12 +1116,10 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     get("/routes", NotificationRouteController, :index)
     post("/routes/reorder", NotificationRouteController, :reorder)
-    get("/routes/preview", NotificationRouteController, :preview)
     post("/routes/preview", NotificationRouteController, :preview)
     get("/routes/:id", NotificationRouteController, :show)
     post("/routes", NotificationRouteController, :create)
     patch("/routes/:id", NotificationRouteController, :update)
-    put("/routes/:id", NotificationRouteController, :update)
     post("/routes/:id/enable", NotificationRouteController, :enable)
     post("/routes/:id/disable", NotificationRouteController, :disable)
     delete("/routes/:id", NotificationRouteController, :delete)
@@ -1132,27 +1128,14 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/escalation-policies/:id", NotificationEscalationController, :show_policy)
     post("/escalation-policies", NotificationEscalationController, :create_policy)
     patch("/escalation-policies/:id", NotificationEscalationController, :update_policy)
-    put("/escalation-policies/:id", NotificationEscalationController, :update_policy)
     post("/escalation-policies/:id/enable", NotificationEscalationController, :enable_policy)
     post("/escalation-policies/:id/disable", NotificationEscalationController, :disable_policy)
     delete("/escalation-policies/:id", NotificationEscalationController, :delete_policy)
-
-    get(
-      "/escalation-policies/:policy_id/steps",
-      NotificationEscalationController,
-      :index_steps
-    )
 
     post(
       "/escalation-policies/:policy_id/steps/reorder",
       NotificationEscalationController,
       :reorder_steps
-    )
-
-    get(
-      "/escalation-policies/:policy_id/steps/:id",
-      NotificationEscalationController,
-      :show_step
     )
 
     post(
@@ -1162,12 +1145,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
 
     patch(
-      "/escalation-policies/:policy_id/steps/:id",
-      NotificationEscalationController,
-      :update_step
-    )
-
-    put(
       "/escalation-policies/:policy_id/steps/:id",
       NotificationEscalationController,
       :update_step

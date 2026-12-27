@@ -2,12 +2,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Notifications.Declarative.Definition
   alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadar.Notifications.NotificationDeliveryMember
   alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.NotificationsFixtures
   alias ServiceRadarWebNGWeb.NotificationsApiTestHelpers, as: ApiHelpers
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -159,7 +161,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
   end
 
   describe "providers and declarative versioning API" do
-    test "enforces notifications.providers.manage, supports dry_run upload, versions, and append-only rollback", %{
+    test "enforces notifications.providers.manage, creates then replaces an uploaded provider", %{
       conn: conn,
       admin_key: key,
       operator_key: operator_key
@@ -168,17 +170,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
              |> ApiHelpers.key_conn(operator_key)
              |> post(~p"/api/admin/notifications/providers/upload", %{"document" => @declarative_v1})
              |> response(403)
-
-      dry =
-        conn
-        |> ApiHelpers.key_conn(key)
-        |> post(~p"/api/admin/notifications/providers/upload", %{
-          "document" => @declarative_v1,
-          "dry_run" => true
-        })
-        |> json_response(200)
-
-      assert dry["meta"]["dry_run"] == true
 
       refute Enum.any?(
                NotificationsFixtures.read_all(NotificationProvider),
@@ -254,6 +245,45 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
         |> json_response(200)
 
       assert enabled["data"]["status"] == "active"
+    end
+
+    test "refuses to roll back to a historical definition targeting a literal loopback host", %{
+      conn: conn,
+      admin_key: key
+    } do
+      {:ok, unsafe} =
+        @declarative_v1
+        |> String.replace(~s(url: "{{ config.webhook_url }}"), ~s(url: "https://127.0.0.1/hook"))
+        |> Definition.parse()
+
+      provider =
+        NotificationProvider
+        |> Ash.Changeset.for_create(:create, ProviderUpload.create_attrs(unsafe),
+          actor: SystemActor.system(:notifications_api_test)
+        )
+        |> Ash.create!()
+
+      _v2 =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/providers/upload", %{"document" => @declarative_v2})
+        |> json_response(200)
+
+      refused =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/providers/#{provider.id}/rollback", %{"version" => 1})
+        |> json_response(422)
+
+      assert refused["error"] == "invalid_definition"
+
+      current =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/providers/#{provider.id}")
+        |> json_response(200)
+
+      assert current["data"]["definition_version"] == 2
     end
   end
 
@@ -339,6 +369,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
 
       assert detail["failover_chain"]["origin"]["id"] == origin.id
       assert Enum.map(detail["members"], & &1["alert_id"]) == [alert_id]
+      assert [%{"outcome" => %{"state" => "pending", "attempt_count" => 0}}] = detail["members"]
     end
   end
 end

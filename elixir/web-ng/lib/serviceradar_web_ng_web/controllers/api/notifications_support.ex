@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   alias ServiceRadar.Plugins.SecretRefs
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
 
@@ -220,7 +221,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   @doc "Serializes a `NotificationChannel` without ever leaking `_secret_material`."
   @spec channel_to_json(struct(), map()) :: map()
   def channel_to_json(channel, channel_index \\ %{}) do
-    public_refs = SecretRefs.public_params(channel.secret_refs || %{})
+    provider = loaded(Map.get(channel, :provider))
+    public_refs = declared_public_refs(channel.secret_refs, provider)
 
     base = %{
       id: channel.id,
@@ -248,20 +250,29 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
       updated_at: format_datetime(channel.updated_at)
     }
 
-    case Map.get(channel, :provider) do
-      %_{} = provider ->
-        Map.put(base, :provider, %{
-          id: provider.id,
-          provider_key: provider.provider_key,
-          provider_type: provider.provider_type,
-          display_name: provider.display_name,
-          status: provider.status
-        })
-
-      _other ->
-        base
-    end
+    maybe_put_assoc(base, :provider, provider, fn provider ->
+      %{
+        id: provider.id,
+        provider_key: provider.provider_key,
+        provider_type: provider.provider_type,
+        display_name: provider.display_name,
+        status: provider.status
+      }
+    end)
   end
+
+  defp declared_public_refs(secret_refs, nil) when is_map(secret_refs), do: %{}
+
+  defp declared_public_refs(secret_refs, provider) when is_map(secret_refs) do
+    secret_fields = provider |> Contracts.config_schema() |> SecretRefs.secret_ref_fields()
+    select_keys = Enum.map(secret_fields, &SecretRefs.credential_select_key/1)
+
+    secret_refs
+    |> SecretRefs.public_params()
+    |> Map.take(secret_fields ++ select_keys)
+  end
+
+  defp declared_public_refs(_secret_refs, _provider), do: %{}
 
   @doc "Serializes a `NotificationProvider`."
   @spec provider_to_json(struct()) :: map()
@@ -326,17 +337,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   @doc "Serializes a `NotificationEscalationPolicy` with loaded steps and channel links."
   @spec policy_to_json(struct(), map()) :: map()
   def policy_to_json(policy, channel_index \\ %{}) do
-    steps =
-      case Map.get(policy, :steps) do
-        list when is_list(list) -> Enum.sort_by(list, & &1.step_number)
-        _other -> []
-      end
+    steps = policy |> loaded_list(:steps) |> Enum.sort_by(& &1.step_number)
 
     channel_sets =
       Enum.map(steps, fn step ->
         step
-        |> Map.get(:step_channels, [])
-        |> List.wrap()
+        |> loaded_list(:step_channels)
         |> Enum.map(&to_string(&1.channel_id))
       end)
 
@@ -358,11 +364,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   @doc "Serializes a `NotificationEscalationStep`."
   @spec step_to_json(struct()) :: map()
   def step_to_json(step) do
-    step_channels =
-      case Map.get(step, :step_channels) do
-        list when is_list(list) -> list
-        _other -> []
-      end
+    step_channels = loaded_list(step, :step_channels)
 
     %{
       id: step.id,
@@ -452,20 +454,46 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     }
   end
 
-  @doc "Serializes a `NotificationDeliveryMember`."
-  @spec delivery_member_to_json(struct()) :: map()
-  def delivery_member_to_json(member) do
+  @doc """
+  Serializes a `NotificationDeliveryMember` with the outcome of the grouped
+  delivery it belongs to; members share one transport attempt.
+  """
+  @spec delivery_member_to_json(struct(), struct()) :: map()
+  def delivery_member_to_json(member, delivery) do
     %{
       id: member.id,
       delivery_id: member.delivery_id,
       alert_id: member.alert_id,
       source_due_at: format_datetime(member.source_due_at),
       alert_snapshot: member.alert_snapshot || %{},
+      outcome: %{
+        state: delivery.state,
+        suppression_reason: delivery.suppression_reason,
+        error_class: delivery.error_class,
+        error_message: delivery.error_message,
+        attempt_count: delivery.attempt_count,
+        finished_at: format_datetime(delivery.finished_at)
+      },
       inserted_at: format_datetime(member.inserted_at),
       updated_at: format_datetime(member.updated_at)
     }
   end
 
-  defp maybe_put_assoc(map, key, %_{} = assoc, mapper), do: Map.put(map, key, mapper.(assoc))
-  defp maybe_put_assoc(map, _key, _other, _mapper), do: map
+  defp maybe_put_assoc(map, key, assoc, mapper) do
+    case loaded(assoc) do
+      nil -> map
+      record -> Map.put(map, key, mapper.(record))
+    end
+  end
+
+  defp loaded(%Ash.NotLoaded{}), do: nil
+  defp loaded(%_{} = record), do: record
+  defp loaded(_other), do: nil
+
+  defp loaded_list(record, key) do
+    case Map.get(record, key) do
+      list when is_list(list) -> list
+      _other -> []
+    end
+  end
 end

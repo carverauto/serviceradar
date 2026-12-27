@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.NotificationsFixtures
   alias ServiceRadarWebNGWeb.NotificationsApiTestHelpers, as: ApiHelpers
 
@@ -114,14 +115,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
       conn: conn,
       admin_key: key
     } do
+      baseline_ids = route_ids(conn, key)
       route_a = NotificationsFixtures.route_fixture(%{name: "Route A", priority: 20})
-      route_b = NotificationsFixtures.route_fixture(%{name: "Route B", priority: 30})
+      route_b = NotificationsFixtures.route_fixture(%{name: "Route B", priority: 30, continue: true})
 
       reordered =
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/routes/reorder", %{
-          "route_ids" => [route_b.id, route_a.id]
+          "route_ids" => [route_b.id, route_a.id | baseline_ids]
         })
         |> json_response(200)
 
@@ -132,20 +134,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
       preview =
         conn
         |> ApiHelpers.key_conn(key)
-        |> post(~p"/api/admin/notifications/routes/preview", %{"severity" => "critical"})
+        |> post(~p"/api/admin/notifications/routes/preview", %{"alert" => %{"severity" => "critical"}})
         |> json_response(200)
 
-      matched_ids = Enum.map(preview["data"]["matched"], & &1["route_id"])
-      assert route_a.id in matched_ids
-      assert route_b.id in matched_ids
+      assert Enum.map(preview["data"]["matched"], & &1["route_id"]) == [route_b.id, route_a.id]
+      assert preview["data"]["halted_by"] == route_a.id
     end
 
-    test "reorders with ordered_ids alias and rejects partial route lists with 422", %{
-      conn: conn,
-      admin_key: key
-    } do
-      route_a = NotificationsFixtures.route_fixture(%{name: "Alias A", priority: 20})
-      route_b = NotificationsFixtures.route_fixture(%{name: "Alias B", priority: 30})
+    test "rejects a reorder that omits existing routes with 422", %{conn: conn, admin_key: key} do
+      route_a = NotificationsFixtures.route_fixture(%{name: "Partial A", priority: 20})
+      _route_b = NotificationsFixtures.route_fixture(%{name: "Partial B", priority: 30})
 
       partial =
         conn
@@ -153,18 +151,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         |> post(~p"/api/admin/notifications/routes/reorder", %{"route_ids" => [route_a.id]})
 
       assert json_response(partial, 422)["error"] == "route_reorder_mismatch"
+    end
 
-      reordered =
+    test "previews a persisted alert against routes matching fields beyond the summary", %{
+      conn: conn,
+      admin_key: key
+    } do
+      unique = System.unique_integer([:positive])
+      metric = "api_preview_metric_#{unique}"
+
+      route =
+        NotificationsFixtures.route_fixture(%{
+          name: "Metric Route #{unique}",
+          priority: 0,
+          continue: true,
+          match_expression: %{"all" => [%{"field" => "alert.metric_name", "equals" => metric}]}
+        })
+
+      alert = AshTestHelpers.alert_fixture(%{metric_name: metric})
+
+      preview =
         conn
         |> ApiHelpers.key_conn(key)
-        |> post(~p"/api/admin/notifications/routes/reorder", %{
-          "ordered_ids" => [route_a.id, route_b.id]
-        })
+        |> post(~p"/api/admin/notifications/routes/preview", %{"alert_id" => alert.id})
         |> json_response(200)
 
-      priorities_by_id = Map.new(reordered["data"], &{&1["id"], &1["priority"]})
-      assert priorities_by_id[route_a.id] == 10
-      assert priorities_by_id[route_b.id] == 20
+      assert preview["data"]["alert"]["id"] == alert.id
+      assert route.id in Enum.map(preview["data"]["matched"], & &1["route_id"])
     end
   end
 
@@ -178,7 +191,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/escalation-policies", %{
           "name" => "On-Call Primary",
-          "repeat_count" => 1
+          "repeat_count" => 1,
+          "repeat_interval_seconds" => 600
         })
         |> json_response(201)
 
@@ -249,7 +263,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
 
       assert conn
              |> ApiHelpers.key_conn(key)
-             |> get(~p"/api/admin/notifications/escalation-policies/#{other_policy.id}/steps/#{step1_id}")
+             |> patch(
+               ~p"/api/admin/notifications/escalation-policies/#{other_policy.id}/steps/#{step1_id}",
+               %{"delay_seconds" => 60}
+             )
              |> response(404)
 
       assert conn
@@ -274,6 +291,28 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
                ~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}/channels/#{channel.id}"
              )
              |> response(204)
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}")
+             |> response(204)
+
+      shown =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/escalation-policies/#{policy.id}")
+        |> json_response(200)
+
+      assert Enum.map(shown["data"]["steps"], &{&1["id"], &1["step_number"]}) == [{step2_id, 1}]
     end
+  end
+
+  defp route_ids(conn, key) do
+    conn
+    |> ApiHelpers.key_conn(key)
+    |> get(~p"/api/admin/notifications/routes")
+    |> json_response(200)
+    |> Map.fetch!("data")
+    |> Enum.map(& &1["id"])
   end
 end

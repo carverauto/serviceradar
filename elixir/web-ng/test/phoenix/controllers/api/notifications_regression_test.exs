@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
     |> assign(:params, params)
   end
 
-  test "declarative provider upload dry_run rejects literal loopback/link-local hosts even with template paths" do
+  test "declarative provider upload rejects literal loopback/link-local hosts even with template paths" do
     for url <- [
           "https://127.0.0.1/{{ config.path }}",
           "https://169.254.169.254/{{ config.path }}",
@@ -51,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
         "failure" => %{"retryable_status" => [500]}
       }
 
-      params = %{"document" => doc, "dry_run" => true}
+      params = %{"document" => Jason.encode!(doc)}
 
       conn =
         :post

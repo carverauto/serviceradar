@@ -10,7 +10,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
-  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Predicate
 
   require Ash.Query
 
@@ -198,24 +197,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
       Map.has_key?(params, "matchers") ->
         {:error, :invalid_request, "matchers must be a JSON object"}
 
-      Map.has_key?(params, "rows") ->
-        combinator = Map.get(params, "combinator", "all")
-
-        case Predicate.to_document(combinator, params["rows"]) do
-          {:ok, doc} -> {:ok, doc}
-          {:error, reason} -> {:error, :invalid_request, format_predicate_error(reason)}
-        end
-
       true ->
         {:ok, Keyword.fetch!(opts, :default)}
     end
   end
-
-  defp format_predicate_error({:unknown_field, field}), do: "#{field} is not a matchable field"
-
-  defp format_predicate_error({:unknown_operator, op}), do: "#{op} is not a supported operator"
-
-  defp format_predicate_error(reason), do: "invalid matchers (#{inspect(reason)})"
 
   defp maybe_put_param(attrs, params, key, attr, transform) do
     if Map.has_key?(params, key),

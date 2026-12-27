@@ -149,16 +149,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  def test_send(conn, %{"id" => id} = params) do
+  def test_send(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.test_send()),
          {:ok, channel} <-
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
-         {:ok, config, secrets} <- build_saved_test_payload(channel, params) do
+         {:ok, config, secrets} <- build_saved_test_payload(channel) do
       render_test_send(conn, channel.provider, config, secrets)
     else
-      {:error, :invalid_request, message} ->
-        NotificationsSupport.invalid_request(conn, message)
-
       {:error, :secret_unavailable, message} ->
         NotificationsSupport.unprocessable(conn, "secret_unavailable", message)
 
@@ -355,6 +352,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       |> Map.merge(inline_secrets)
       |> Map.merge(stringify_keys(secret_refs_map || %{}))
       |> Map.merge(stringify_keys(secrets_map || %{}))
+      |> Map.take(secret_keys)
 
     normalized_config =
       if is_map(config_map) and map_size(schema) > 0 do
@@ -390,25 +388,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  defp build_saved_test_payload(channel, params) do
+  defp build_saved_test_payload(channel) do
     provider = channel.provider
     schema = Contracts.config_schema(provider)
 
-    with {:ok, resolved_stored} <- resolve_saved_secrets(channel, provider, schema),
-         {:ok, override_config, override_secrets} <- extract_raw_test_payload(params, schema) do
-      base_config = stringify_keys(channel.config || %{})
-
-      merged_config =
-        if Map.has_key?(params, "config"),
-          do: Map.merge(base_config, override_config),
-          else: base_config
-
-      secrets =
-        resolved_stored
-        |> expand_secret_field_keys(schema)
-        |> Map.merge(override_secrets)
-
-      {:ok, normalize_test_config(schema, merged_config), secrets}
+    with {:ok, resolved_stored} <- resolve_saved_secrets(channel, provider, schema) do
+      config = stringify_keys(channel.config || %{})
+      {:ok, normalize_test_config(schema, config), expand_secret_field_keys(resolved_stored, schema)}
     end
   end
 

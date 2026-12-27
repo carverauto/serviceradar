@@ -61,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
           origin: chain.origin && NotificationsSupport.delivery_to_json(chain.origin),
           successors: Enum.map(chain.successors, &NotificationsSupport.delivery_to_json/1)
         },
-        members: Enum.map(members, &NotificationsSupport.delivery_member_to_json/1)
+        members: Enum.map(members, &NotificationsSupport.delivery_member_to_json(&1, delivery))
       })
     end
   end
@@ -69,7 +69,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
   defp fetch_members(delivery_id, scope) do
     NotificationDeliveryMember
     |> Ash.Query.for_read(:for_delivery, %{delivery_id: delivery_id}, scope: scope)
-    |> Ash.Query.limit(200)
     |> Ash.read(scope: scope)
   end
 

@@ -44,20 +44,20 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     end
   end
 
-  test "NotificationsSpec schemas resolve within AdminSpec components" do
+  test "every local reference emitted for notifications operations resolves in the AdminSpec document" do
     spec = AdminSpec.document()
-    schemas = spec["components"]["schemas"]
 
-    refs =
-      NotificationsSpec.paths()
-      |> inspect()
-      |> then(&Regex.scan(~r{#/components/schemas/([A-Za-z0-9_]+)}, &1))
-      |> Enum.map(fn [_full, name] -> name end)
-      |> Enum.uniq()
+    notification_paths =
+      Map.filter(spec["paths"], fn {path, _ops} -> String.starts_with?(path, "/api/admin/notifications") end)
 
-    for schema_name <- refs do
-      assert Map.has_key?(schemas, schema_name), "missing component schema #{schema_name}"
-    end
+    assert map_size(notification_paths) > 0
+
+    unresolved =
+      notification_paths
+      |> resolve_refs_transitively(spec, MapSet.new())
+      |> Enum.reject(&resolves?(spec, &1))
+
+    assert unresolved == []
   end
 
   test "NotificationsSupport.authorize enforces authenticated user and RBAC permissions" do
@@ -143,4 +143,44 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert Map.has_key?(schemas["NotificationRoute"]["properties"], "continue")
     assert Map.has_key?(schemas["NotificationEscalationPolicy"]["properties"], "repeat_count")
   end
+
+  defp resolve_refs_transitively(node, spec, seen) do
+    node
+    |> collect_refs()
+    |> Enum.reduce(seen, fn ref, acc ->
+      if MapSet.member?(acc, ref) do
+        acc
+      else
+        acc = MapSet.put(acc, ref)
+
+        case pointer_target(spec, ref) do
+          {:ok, target} -> resolve_refs_transitively(target, spec, acc)
+          :error -> acc
+        end
+      end
+    end)
+  end
+
+  defp collect_refs(%{"$ref" => ref} = map) when is_binary(ref) do
+    [ref | map |> Map.delete("$ref") |> collect_refs()]
+  end
+
+  defp collect_refs(map) when is_map(map), do: map |> Map.values() |> Enum.flat_map(&collect_refs/1)
+  defp collect_refs(list) when is_list(list), do: Enum.flat_map(list, &collect_refs/1)
+  defp collect_refs(_other), do: []
+
+  defp resolves?(spec, ref), do: match?({:ok, _}, pointer_target(spec, ref))
+
+  defp pointer_target(spec, "#/" <> pointer) do
+    pointer
+    |> String.split("/")
+    |> Enum.reduce_while({:ok, spec}, fn segment, {:ok, node} ->
+      case node do
+        %{^segment => child} -> {:cont, {:ok, child}}
+        _other -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp pointer_target(_spec, _ref), do: :error
 end

@@ -69,23 +69,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
 
   def upload(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
-         {:ok, dry_run} <-
-           NotificationsSupport.parse_optional_boolean(params["dry_run"], "dry_run"),
          {:ok, document} <- extract_document(params),
          {:ok, definition} <- parse_definition(document),
          :ok <- validate_literal_url(definition),
          {:ok, preview} <- render_preview(definition) do
-      if dry_run == true do
-        json(conn, %{
-          data: %{
-            definition: Definition.to_map(definition),
-            preview: serialize_preview(preview)
-          },
-          meta: %{dry_run: true}
-        })
-      else
-        persist_definition(conn, scope, definition, preview)
-      end
+      persist_definition(conn, scope, definition, preview)
     else
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
@@ -138,6 +126,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
          {:ok, provider} <- fetch_declarative_provider(id, scope),
          {:ok, entry} <- find_version_entry(scope, provider, version_number),
          {:ok, definition} <- parse_definition(entry.definition),
+         :ok <- validate_literal_url(definition),
          attrs = ProviderUpload.update_attrs(definition, provider.definition_version),
          {:ok, updated} <-
            provider
@@ -257,12 +246,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     end
   end
 
-  defp extract_document(%{"document" => document}) when is_map(document) and not is_struct(document) do
-    {:ok, document}
-  end
-
   defp extract_document(_params) do
-    {:error, :invalid_request, "document is required (YAML/JSON string or JSON object)"}
+    {:error, :invalid_request, "document is required (YAML/JSON string)"}
   end
 
   defp parse_definition(document) do
@@ -304,7 +289,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
         if String.starts_with?(trimmed, "{{") do
           :ok
         else
-          {:error, :validation_errors, [%{path: "request.url", message: "refused by outbound URL policy (invalid_url)"}]}
+          {:error, :validation_errors,
+           [%{path: "request.url", message: "refused by outbound URL policy (invalid_url)"}]}
         end
     end
   end
