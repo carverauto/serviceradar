@@ -11,6 +11,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Credentials.CredentialRedactor
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.RemoteAccessFileTransfer
@@ -429,20 +430,12 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   defp fetch_session(session_id, opts) do
     case session_resource(opts).get_by_id(session_id, ash_opts(opts)) do
       {:error, error} ->
-        if not_found_error?(error), do: {:error, :not_found}, else: {:error, error}
+        if Errors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
 
       result ->
         result
     end
   end
-
-  # A read by id reports a missing row as an invalid request that holds the NotFound error.
-  defp not_found_error?(%NotFound{}), do: true
-
-  defp not_found_error?(%{errors: errors}) when is_list(errors),
-    do: Enum.any?(errors, &not_found_error?/1)
-
-  defp not_found_error?(_error), do: false
 
   defp ensure_transferable_session(%RemoteAccessSession{status: status})
        when status in @active_session_statuses, do: :ok

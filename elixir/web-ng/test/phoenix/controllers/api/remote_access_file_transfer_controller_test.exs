@@ -97,13 +97,18 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferControllerTest do
 
       history = &get(conn, ~p"/api/remote-access/file-transfers", %{"session_id" => &1})
 
+      put_test_permissions(user, ["devices.remote_access.files.list"])
+
+      missing = Ecto.UUID.generate() |> history.() |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+      assert session.id |> history.() |> json_response(404) == missing
+
       put_test_permissions(user, [
         "devices.remote_access.files.list",
         "devices.remote_access.rdp.open"
       ])
 
-      missing = Ecto.UUID.generate() |> history.() |> json_response(404)
-      assert missing["error"] == "remote_access_session_not_found"
+      assert Ecto.UUID.generate() |> history.() |> json_response(404) == missing
       assert session.id |> history.() |> json_response(404) == missing
 
       put_test_permissions(user, [

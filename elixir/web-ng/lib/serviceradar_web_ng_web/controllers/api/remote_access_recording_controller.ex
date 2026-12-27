@@ -5,7 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias Ash.Error.Query.NotFound
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordingEvent
   alias ServiceRadar.Edge.RemoteAccessRecordings
@@ -108,14 +108,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
     else
       {:ok, nil} -> {:error, :not_found}
       :error -> {:error, :invalid_id}
-      {:error, error} -> if not_found?(error), do: {:error, :not_found}, else: {:error, error}
+      {:error, error} -> if Errors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
     end
   end
-
-  # A read by id reports a missing row as an invalid request that holds the NotFound error.
-  defp not_found?(%NotFound{}), do: true
-  defp not_found?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &not_found?/1)
-  defp not_found?(_error), do: false
 
   defp recording_json(%RemoteAccessRecording{} = recording) do
     %{

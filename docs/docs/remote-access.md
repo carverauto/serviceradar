@@ -60,6 +60,11 @@ endpoints need a permission of their own, such as
 it gets HTTP 403 for every UUID, whether or not it names a session or recording.
 A caller with it gets HTTP 400 for an ID that is not a UUID.
 
+The checks run in this order: sign-in (HTTP 401), the endpoint's own permission
+if it has one (HTTP 403), the ID format (HTTP 400), and then whether the caller
+may use the session (HTTP 404). Only a caller who may use the session learns
+that its protocol is disabled or that the session does not support the request.
+
 ### Connection Address
 
 For inventory-device SSH sessions, ServiceRadar prefers the inventory IP address over the hostname. Hostnames reported by devices, such as SNMP `sysName` values or Proxmox node names, may not resolve from the selected edge agent. If no IP is recorded, selection falls back to the hostname or name, then the device UID; those fallback values must be resolvable to connect. An inventory IP avoids that DNS dependency but does not guarantee that the selected agent can reach the SSH service.

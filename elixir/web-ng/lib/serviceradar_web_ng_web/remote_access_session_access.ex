@@ -5,11 +5,14 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
   A caller may see a session they requested, if they hold the permission for its
   protocol. Every other id gives `{:error, :not_found}`: one that matches no session,
   one of another user's session, and one of a session whose protocol the caller has no
-  permission for. An endpoint calls `fetch/2` before it looks at anything else about the
-  session, so its answer does not tell these cases apart.
+  permission for. A caller the session read policy refuses, because they hold no protocol
+  permission at all, may see no session, so every id is `{:error, :not_found}` for them too.
+  An endpoint calls `fetch/2` before it looks at anything else about the session, so its
+  answer does not tell these cases apart.
   """
 
-  alias Ash.Error.Query.NotFound
+  alias Ash.Error.Forbidden
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
@@ -24,7 +27,9 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
         {:error, :not_found}
 
       {:error, error} ->
-        if not_found?(error), do: {:error, :not_found}, else: {:error, error}
+        if Errors.not_found?(error) or read_policy_refused?(error),
+          do: {:error, :not_found},
+          else: {:error, error}
     end
   end
 
@@ -44,10 +49,10 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessSessionAccess do
   defp permission(:tcp), do: "devices.remote_access.tcp.open"
   defp permission(_protocol), do: "devices.remote_access.ssh.open"
 
-  # A read by id reports a missing row as an invalid request that holds the NotFound error.
-  defp not_found?(%NotFound{}), do: true
-  defp not_found?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &not_found?/1)
-  defp not_found?(_error), do: false
+  defp read_policy_refused?(%Forbidden{errors: [_ | _] = errors}),
+    do: Enum.all?(errors, &match?(%Forbidden.Policy{}, &1))
+
+  defp read_policy_refused?(_error), do: false
 
   defp session_fetcher do
     Application.get_env(

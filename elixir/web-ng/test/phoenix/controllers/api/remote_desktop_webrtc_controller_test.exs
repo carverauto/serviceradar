@@ -318,17 +318,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCControllerTest do
     other_user = viewer_user_fixture()
     desktop_session = remote_access_session_fixture(other_user, :rdp)
     ssh_session = remote_access_session_fixture(other_user, :ssh)
-    viewer_path = "/webrtc/session/#{Ecto.UUID.generate()}"
 
-    operations = [
-      {:post, "/webrtc/session", %{}},
-      {:post, viewer_path <> "/answer", %{"sdp" => "v=0\r\nanswer"}},
-      {:post, viewer_path <> "/candidates", %{"candidate" => "candidate:1 1 UDP 1234 203.0.113.10 4000 typ host"}},
-      {:get, viewer_path, %{}},
-      {:delete, viewer_path, %{}}
-    ]
-
-    for {method, path, params} <- operations do
+    for {method, path, params} <- signaling_operations() do
       [missing, desktop, ssh] =
         for id <- [Ecto.UUID.generate(), desktop_session.id, ssh_session.id] do
           build_conn()
@@ -347,6 +338,57 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCControllerTest do
     refute_receive {:desktop_webrtc_add_candidate, _session_id, _viewer_id, _candidate, _opts}
     refute_receive {:desktop_webrtc_get_session, _session_id, _viewer_id, _opts}
     refute_receive {:desktop_webrtc_close_session, _session_id, _viewer_id, _opts}
+  end
+
+  test "with RDP disabled, every signaling operation checks permission and visibility before the switch", %{
+    token: token,
+    user: user
+  } do
+    Application.put_env(:serviceradar_web_ng, :remote_access_desktop_rdp_enabled, false)
+    # The sessions are stored rows, so the controller reads them as it does in production.
+    Application.delete_env(:serviceradar_web_ng, :remote_access_session_fetcher)
+
+    other_user = viewer_user_fixture()
+    {:ok, other_token, _claims} = Guardian.create_access_token(other_user)
+    own_session = remote_access_session_fixture(user, :rdp)
+    hidden_session = remote_access_session_fixture(other_user, :rdp)
+
+    for {method, path, params} <- signaling_operations() do
+      request = fn bearer, id ->
+        build_conn()
+        |> Plug.Conn.put_req_header("authorization", "Bearer #{bearer}")
+        |> dispatch_request(method, "/api/remote-access/sessions/#{id}#{path}", params)
+      end
+
+      assert other_token |> request.(own_session.id) |> json_response(403)
+
+      missing = token |> request.(Ecto.UUID.generate()) |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+      assert token |> request.(hidden_session.id) |> json_response(404) == missing
+
+      assert token |> request.(own_session.id) |> json_response(404) == %{
+               "error" => "not_found",
+               "message" => "RDP remote access is not enabled"
+             }
+    end
+
+    refute_receive {:desktop_webrtc_create_session, _session_id, _opts}
+    refute_receive {:desktop_webrtc_submit_answer, _session_id, _viewer_id, _sdp, _opts}
+    refute_receive {:desktop_webrtc_add_candidate, _session_id, _viewer_id, _candidate, _opts}
+    refute_receive {:desktop_webrtc_get_session, _session_id, _viewer_id, _opts}
+    refute_receive {:desktop_webrtc_close_session, _session_id, _viewer_id, _opts}
+  end
+
+  defp signaling_operations do
+    viewer_path = "/webrtc/session/#{Ecto.UUID.generate()}"
+
+    [
+      {:post, "/webrtc/session", %{}},
+      {:post, viewer_path <> "/answer", %{"sdp" => "v=0\r\nanswer"}},
+      {:post, viewer_path <> "/candidates", %{"candidate" => "candidate:1 1 UDP 1234 203.0.113.10 4000 typ host"}},
+      {:get, viewer_path, %{}},
+      {:delete, viewer_path, %{}}
+    ]
   end
 
   defp desktop_session(session_id, overrides) do
