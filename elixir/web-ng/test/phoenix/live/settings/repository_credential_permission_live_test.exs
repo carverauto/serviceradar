@@ -11,10 +11,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Catalog.CatalogRepository
+  alias ServiceRadar.Catalog.RepositoryCredentials, as: CatalogCredentials
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Plugins.PluginRepository
+  alias ServiceRadar.Plugins.RepositoryCredentials, as: PluginCredentials
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.AccountsFixtures
 
@@ -52,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
 
       assert html =~ @refusal
       assert reload(repository).repo_url == repository.repo_url
+      assert stored_token(repository) == {:ok, "example-token"}
     end
 
     test "a repository manager can rename a repository, which keeps its token", %{conn: conn, user: user} do
@@ -63,6 +66,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
 
       assert %{name: ^name, credential_secret_id: kept} = reload(repository)
       assert kept == repository.credential_secret_id
+      assert stored_token(repository) == {:ok, "example-token"}
     end
 
     test "an administrator can move and rename a repository with a token", %{conn: conn, user: user} do
@@ -75,6 +79,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
       stored = reload(repository)
       assert %{"name" => stored.name, "repo_url" => stored.repo_url} == changes
       assert stored.credential_secret_id == repository.credential_secret_id
+      assert stored_token(repository) == {:ok, "example-token"}
     end
   end
 
@@ -87,6 +92,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
 
       assert plugin_form_errors(lv) == [@refusal]
       assert reload(repository).repo_url == repository.repo_url
+      assert stored_token(repository) == {:ok, "example-token"}
     end
 
     test "a repository manager can rename a repository and remove its token", %{conn: conn, user: user} do
@@ -98,11 +104,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
 
       assert %{name: ^name, credential_secret_id: kept} = reload(repository)
       assert kept == repository.credential_secret_id
+      assert stored_token(repository) == {:ok, "example-token"}
 
       open_plugin_form(lv, repository)
       lv |> element(~s(button[phx-click="clear_repository_token"])) |> render_click()
 
       assert reload(repository).credential_secret_id == nil
+      assert stored_token(repository) == {:ok, nil}
     end
 
     test "a repository manager's pasted token is refused and nothing is saved", %{conn: conn, user: user} do
@@ -115,6 +123,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
       stored = reload(repository)
       assert stored.name == repository.name
       assert stored.credential_secret_id == repository.credential_secret_id
+      assert stored_token(repository) == {:ok, "example-token"}
       assert pasted_secrets(repository.repo_url) == []
 
       url = plugin_url()
@@ -139,12 +148,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
         |> Enum.find(&(&1.repo_url == url))
 
       assert repository.credential_secret_id == secret.id
+      assert stored_token(repository) == {:ok, "example-token"}
 
       moved = plugin_url()
       edit_plugin(lv, repository, %{"repo_url" => moved})
 
       assert %{repo_url: ^moved, credential_secret_id: kept} = reload(repository)
       assert kept == secret.id
+      assert stored_token(repository) == {:ok, "example-token"}
     end
 
     test "an administrator's move with a new token stores both together", %{conn: conn, user: user} do
@@ -157,6 +168,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
       assert [secret] = pasted_secrets(moved)
       assert %{repo_url: ^moved, credential_secret_id: stored} = reload(repository)
       assert stored == secret.id
+      assert stored_token(repository) == {:ok, "example-token-2"}
     end
 
     test "an administrator's move with a new token stores neither when the usage lookup fails", %{
@@ -176,6 +188,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
       stored = reload(repository)
       assert stored.repo_url == repository.repo_url
       assert stored.credential_secret_id == repository.credential_secret_id
+      assert stored_token(repository) == {:ok, "example-token"}
       assert pasted_secrets(moved) == []
     end
   end
@@ -293,6 +306,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
   end
 
   defp reload(%resource{id: id}), do: Ash.get!(resource, id, actor: system_actor())
+
+  defp stored_token(%CatalogRepository{} = repository),
+    do: CatalogCredentials.fetch_token(reload(repository), actor: system_actor())
+
+  defp stored_token(%PluginRepository{} = repository),
+    do: PluginCredentials.fetch_token(reload(repository), actor: system_actor())
 
   defp catalog_url, do: "https://git.example.com/example/packs-#{System.unique_integer([:positive])}"
   defp plugin_url, do: "https://github.com/example/plugins-#{System.unique_integer([:positive])}"
