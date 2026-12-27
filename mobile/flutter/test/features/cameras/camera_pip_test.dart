@@ -1044,15 +1044,38 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final clipStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final hit = CameraSemanticSearchHit(
+          cameraSourceId: _camId,
+          cameraDisplayName: 'North gate',
+          visualFrameId: 'frame-synthetic-previous-account',
+          clipStartUs: clipStart.microsecondsSinceEpoch,
+          clipEndUs: clipStart
+              .add(const Duration(seconds: 6))
+              .microsecondsSinceEpoch,
+          bestTimelineTsUs: clipStart
+              .add(const Duration(seconds: 1))
+              .microsecondsSinceEpoch,
+          score: 0.9,
+          objectClass: 'person',
+          bbox: const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8),
+        );
         unawaited(
           container
               .read(appRouterProvider)
-              .push('/cameras/$_camId', extra: _makeCamera()),
+              .push(
+                '/cameras/$_camId',
+                extra: CameraDetailRouteArgs(
+                  camera: _makeCamera(),
+                  initialSearchHit: hit,
+                ),
+              ),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         final screen = find.byType(CameraDetailScreen, skipOffstage: false);
-        final original = tester.state(screen);
+        final original = tester.state<State<CameraDetailScreen>>(screen);
+        expect(original.widget.initialSearchHit, same(hit));
         expect(find.text('North gate', skipOffstage: false), findsWidgets);
         final originalApi = container.read(cameraApiProvider);
         final originalQueue = container.read(cameraSnapshotQueueProvider);
@@ -1076,6 +1099,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(original.mounted, isTrue);
         expect(tester.state(screen), same(original));
+        expect(original.widget.initialSearchHit, same(hit));
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
         expect(container.read(cameraApiProvider), same(originalApi));
         expect(
