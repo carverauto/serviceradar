@@ -216,7 +216,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
   @doc """
   POST /api/admin/users/:id/password
 
-  Sets a temporary local password for a user account and ends all existing sessions.
+  Sets the user's local password and ends all existing sessions.
+  The password remains valid until changed. This action does not enable local login.
   """
   def set_password(conn, %{"id" => id} = params) do
     scope = conn.assigns.current_scope
