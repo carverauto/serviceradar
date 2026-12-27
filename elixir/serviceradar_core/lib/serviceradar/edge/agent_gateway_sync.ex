@@ -2159,7 +2159,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
 
   defp credential_material(resolved, grant) do
     secret = Map.get(resolved, :secret)
-    value = resolved |> Map.get(:value) |> string_value() |> format_credential_value(secret)
+    value = resolved |> Map.get(:value) |> material_value(grant) |> format_credential_value(secret)
     fields = credential_material_fields(value, secret)
 
     %{
@@ -2170,6 +2170,13 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
       cache_status: string_value(Map.get(resolved, :cache_status))
     }
   end
+
+  # An HMAC key is the exact stored bytes, so the agent verifies with the same
+  # key central ingress resolves.
+  defp material_value(value, %CredentialBrokerGrant{purpose: "webhook_signing"}) when is_binary(value),
+    do: value
+
+  defp material_value(value, _grant), do: string_value(value)
 
   # The lease is the latest moment the agent may still use this material: the
   # provider lease or the grant's expiry, whichever comes first. A local CNPG

@@ -11,6 +11,14 @@ defmodule ServiceRadar.Webhooks.Ingress do
   alias ServiceRadar.Webhooks.GitHub
 
   @actor SystemActor.system(:webhook_ingress)
+  @budget_ms 8_000
+  @publish_ms 3_000
+
+  @doc "A monotonic deadline that keeps a GitHub response inside its ten-second timeout."
+  def deadline, do: System.monotonic_time(:millisecond) + @budget_ms
+
+  @doc "Milliseconds left before `deadline`, never negative."
+  def remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   def lookup(id) do
     case Ash.get(Endpoint, id, actor: @actor) do
@@ -19,10 +27,10 @@ defmodule ServiceRadar.Webhooks.Ingress do
     end
   end
 
-  def receive_github(endpoint, delivery, kind, signature, body) do
+  def receive_github(endpoint, delivery, kind, signature, body, deadline \\ deadline()) do
     with :ok <- verify(endpoint, signature, body),
          {:ok, payload} <- Jason.decode(body) do
-      deliver(endpoint, delivery, kind, payload)
+      deliver(endpoint, delivery, kind, payload, nil, deadline)
     else
       {:error, %Jason.DecodeError{}} -> :invalid
       other -> other
@@ -59,15 +67,28 @@ defmodule ServiceRadar.Webhooks.Ingress do
   # Serialize attempts by delivery. The first attempt's time is the event time
   # for events like pushes with no provider timestamp, so every retry publishes
   # the same event. Acceptance restarts the retention clock for the identity.
-  # Only verified requests get rows.
-  def deliver(endpoint, delivery, kind, payload, source_time \\ nil) do
+  # An unresolved identity may already be stored behind a lost PubAck, so it is
+  # kept for 30 days and never removed by its own retry. Lock waits and the
+  # PubAck share one deadline, so a stalled attempt returns :unavailable in time
+  # for the sender to retry. Only verified requests get rows.
+  def deliver(endpoint, delivery, kind, payload, source_time \\ nil, deadline \\ deadline()) do
     ids = [Ecto.UUID.dump!(endpoint.id), Ecto.UUID.dump!(delivery)]
 
-    {:ok, result} =
-      Repo.transaction(fn ->
+    Repo.transaction(
+      fn ->
+        lock_budget!(deadline)
+
         Repo.query!(
-          "DELETE FROM platform.webhook_receipts WHERE endpoint_id=$1 AND received_at < now() - interval '8 days'",
-          [hd(ids)]
+          """
+          DELETE FROM platform.webhook_receipts WHERE (endpoint_id, delivery_id) IN (
+            SELECT endpoint_id, delivery_id FROM platform.webhook_receipts
+            WHERE endpoint_id=$1
+              AND NOT (delivery_id=$2 AND result IN ('pending','unavailable'))
+              AND received_at < now() - CASE WHEN result IN ('pending','unavailable')
+                THEN interval '30 days' ELSE interval '8 days' END
+            FOR UPDATE SKIP LOCKED)
+          """,
+          ids
         )
 
         %{rows: [[state, time]]} =
@@ -89,7 +110,7 @@ defmodule ServiceRadar.Webhooks.Ingress do
           result =
             endpoint
             |> GitHub.normalize(delivery, kind, payload, received)
-            |> publish()
+            |> publish(deadline)
 
           Repo.query!(
             """
@@ -109,16 +130,39 @@ defmodule ServiceRadar.Webhooks.Ingress do
 
           result
         end
-      end)
+      end,
+      timeout: max(remaining(deadline), 1)
+    )
+    |> case do
+      {:ok, result} -> result
+      {:error, :deadline} -> :unavailable
+    end
+  rescue
+    error in [Postgrex.Error, DBConnection.ConnectionError] ->
+      if timed_out?(error), do: :unavailable, else: reraise(error, __STACKTRACE__)
+  end
 
-    result
+  defp timed_out?(%Postgrex.Error{postgres: %{code: code}}), do: code in [:lock_not_available, :query_canceled]
+  defp timed_out?(%DBConnection.ConnectionError{}), do: true
+  defp timed_out?(_), do: false
+
+  defp lock_budget!(deadline) do
+    case remaining(deadline) do
+      0 ->
+        Repo.rollback(:deadline)
+
+      ms ->
+        Repo.query!("SELECT set_config('lock_timeout', $1, true)", ["#{ms}ms"])
+        ms
+    end
   end
 
   @terminal ~w(failure success)
 
   defp publish(
          {:ok,
-          %{unmapped: %{"log_attributes" => %{"current" => "true", "outcome" => outcome}}} = event}
+          %{unmapped: %{"log_attributes" => %{"current" => "true", "outcome" => outcome}}} = event},
+         deadline
        )
        when outcome in @terminal do
     attrs = event.unmapped["log_attributes"]
@@ -130,6 +174,8 @@ defmodule ServiceRadar.Webhooks.Ingress do
       key
     )
 
+    lock_budget!(deadline)
+
     %{rows: [[latest]]} =
       Repo.query!(
         "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2 FOR UPDATE",
@@ -139,7 +185,7 @@ defmodule ServiceRadar.Webhooks.Ingress do
     occurred = DateTime.to_naive(event.time)
     current = NaiveDateTime.after?(occurred, latest)
     event = put_in(event.unmapped["log_attributes"]["current"], to_string(current))
-    result = send_event(event)
+    result = send_event(event, deadline)
 
     if current and result == :accepted do
       Repo.query!(
@@ -151,8 +197,8 @@ defmodule ServiceRadar.Webhooks.Ingress do
     result
   end
 
-  defp publish({:ok, event}), do: send_event(event)
-  defp publish(other), do: other
+  defp publish({:ok, event}, deadline), do: send_event(event, deadline)
+  defp publish(other, _deadline), do: other
 
   @doc """
   Advances each terminal GitHub row's group watermark from consumption and
@@ -193,13 +239,19 @@ defmodule ServiceRadar.Webhooks.Ingress do
     [Ecto.UUID.dump!(attrs["endpoint_id"]), StableId.uuid(Jason.encode!(group))]
   end
 
-  defp send_event(event) do
-    case JetStreamPublish.publish("events.internal.webhooks.github", Jason.encode!(event),
-           msg_id: event.id,
-           timeout: 3000
-         ) do
-      :ok -> :accepted
-      {:error, _} -> :unavailable
+  defp send_event(event, deadline) do
+    case min(remaining(deadline), @publish_ms) do
+      0 ->
+        :unavailable
+
+      timeout ->
+        case JetStreamPublish.publish("events.internal.webhooks.github", Jason.encode!(event),
+               msg_id: event.id,
+               timeout: timeout
+             ) do
+          :ok -> :accepted
+          {:error, _} -> :unavailable
+        end
     end
   end
 end

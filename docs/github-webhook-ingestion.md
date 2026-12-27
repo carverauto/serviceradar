@@ -54,7 +54,11 @@ for repository, endpoint and workflow filters.
 A central receiver returns 202 after JetStream acknowledges publication,
 200 for a verified ping or an already accepted delivery, and 204 for a
 filtered delivery. The hub deduplicates accepted deliveries by endpoint and
-GitHub delivery ID for eight days from acceptance. Check Recent deliveries
+GitHub delivery ID for eight days from acceptance. A delivery whose
+publication was not confirmed keeps its identity and first event time for 30
+days, so a redelivery publishes the same event. The receiver answers within
+eight seconds, including database lock waits, and returns 503 when that budget
+runs out so GitHub can redeliver. Check Recent deliveries
 for the last 25 receipts at the hub. An agent receiver acknowledges local
 storage as described below.
 

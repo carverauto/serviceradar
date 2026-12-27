@@ -76,6 +76,15 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointControllerTest do
     end
   end
 
+  test "a null source restriction is rejected instead of clearing it" do
+    endpoint = %Endpoint{id: "00000000-0000-4000-8000-000000000031", organizations: ["example"]}
+    manager = scope([@manage, @keys])
+
+    for key <- ~w(organizations repositories cidrs) do
+      assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{key => nil})
+    end
+  end
+
   test "rejected mutations by id stop at the shared permission check" do
     viewer = scope(["settings.webhooks.view"])
     id = "00000000-0000-4000-8000-000000000031"

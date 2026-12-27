@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ import (
 var (
 	errFirstExit  = errors.New("first exit")
 	errSecondExit = errors.New("second exit")
+	errBrokerDown = errors.New("synthetic broker outage")
 )
 
 // sampleAddonBinEnv names the compiled reference add-on used across the e2e
@@ -842,6 +844,54 @@ func TestRecordRelayApprovalIsARestartBoundary(t *testing.T) {
 
 // A disconnected upstream must not require restarting the receiver to drain
 // an accepted push, even when health probes observe the pending delivery.
+type flakyResolver struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *flakyResolver) ResolveCredentialGrant(context.Context, coreaddon.CredentialBrokerGrant) (coreaddon.CredentialBrokerMaterial, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls == 1 {
+		return coreaddon.CredentialBrokerMaterial{}, errBrokerDown
+	}
+	return coreaddon.CredentialBrokerMaterial{Value: "synthetic-key", LeaseExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+// A renewed grant that fails to resolve once must still be applied: the
+// supervisor retries the pending configuration instead of waiting for a
+// different spec that may never come.
+func TestSupervisorRetriesReconfigureAfterResolverFailure(t *testing.T) {
+	requireSampleAddon(t)
+
+	resolver := &flakyResolver{}
+	cfg := testConfig(t)
+	cfg.CredentialResolver = resolver
+	mgr := NewManager(cfg)
+	t.Cleanup(func() { stopManager(t, mgr) })
+
+	spec := Spec{ID: "sample", Version: "0.1.0", BinaryPath: sampleAddonBin(), ConfigJSON: []byte(`{"message":"hi"}`), Capabilities: []string{"sample"}}
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	initial := waitForState(t, mgr, "sample", 15*time.Second)
+
+	spec.ConfigJSON = []byte(`{"message":"renewed","credential_brokers":[{"grant_id":"grant-2"}]}`)
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply renewal: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := statusByID(mgr, "sample"); ok && s.ConfigHash != initial.ConfigHash && s.PID == initial.PID {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("renewed configuration never applied after a transient resolver failure: %+v", mgr.Status())
+}
+
 func TestWebhookSupervisorProbe(t *testing.T) {
 	bin := resolveBinPath(os.Getenv("SERVICERADAR_WEBHOOK_ADDON_BIN"))
 	if bin == "" {

@@ -1004,21 +1004,25 @@ func readStreamDiagnostic(diagnostics <-chan coreaddon.StreamDiagnostic) coreadd
 
 // supervise polls health and applies reconfiguration until the add-on exits or
 // the context is cancelled. The relays are stopped while the
-// add-on is degraded/unhealthy and restarted when it recovers.
+// add-on is degraded/unhealthy and restarted when it recovers. A failed
+// reconfiguration stays pending and is retried on each health tick, because
+// redelivering the identical spec signals nothing.
 func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac coreaddon.Addon, pid int, relays relayLifecycles) error {
 	ticker := time.NewTicker(r.cfg.HealthInterval)
 	defer ticker.Stop()
 
 	failures := 0
+	pending := false
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-r.reconfigure:
-			if err := r.configure(ctx, ac); err != nil {
-				r.cfg.Logger.Warn().Err(err).Str("addon", r.id).Msg("addon reconfigure failed")
-			}
+			pending = r.reconfigureFailed(ctx, ac)
 		case <-ticker.C:
+			if pending {
+				pending = r.reconfigureFailed(ctx, ac)
+			}
 			if client.Exited() {
 				r.setExited("plugin process exited")
 				return fmt.Errorf("%w: %s", ErrAddonExited, r.id)
@@ -1057,6 +1061,14 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 			}
 		}
 	}
+}
+
+func (r *runner) reconfigureFailed(ctx context.Context, ac coreaddon.Addon) bool {
+	if err := r.configure(ctx, ac); err != nil {
+		r.cfg.Logger.Warn().Err(err).Str("addon", r.id).Msg("addon reconfigure failed")
+		return true
+	}
+	return false
 }
 
 func unresponsiveRestartThreshold(cfg Config) int {

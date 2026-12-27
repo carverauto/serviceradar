@@ -20,6 +20,20 @@ defmodule ServiceRadar.Webhooks.Edge do
 
   def relay_approved?(_), do: false
 
+  @doc """
+  The queued-record count a healthy webhook receiver reports in its status, or
+  nil. The receiver reports its backlog while healthy so the supervisor keeps
+  draining it; that report is not a degradation.
+  """
+  def backlog(%{addon_id: "webhook", degradation_reason: "queued records: " <> count}) do
+    case Integer.parse(count) do
+      {n, ""} when n >= 0 -> n
+      _ -> nil
+    end
+  end
+
+  def backlog(_), do: nil
+
   @doc "The receiver port an assignment's params select."
   def port(params) when is_map(params), do: Map.get(params, "port", @port)
   def port(_), do: @port

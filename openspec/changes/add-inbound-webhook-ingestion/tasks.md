@@ -84,6 +84,15 @@ restart on the same spool and ordered drain, and reject non-JSON media types.
 acknowledgements with injected credential material; it does not cover
 credential replacement, restart or revocation under the supervisor.
 
+Later fixes keep webhook signing keys byte-for-byte on the agent grant path,
+retry a failed add-on reconfiguration on each health tick, keep unresolved
+receipts for 30 days without letting their own retry remove them, bound central
+ingress lock waits and PubAck by one eight second deadline, treat a healthy
+webhook backlog report as healthy in the add-on fleet and agent views, reject
+null source restrictions, and let Event detail find an older event by id. The
+Go supervisor retry test and the database-free web-ng tests run remotely; the
+database-backed tests for these cases need the shared CI fixture.
+
 The new Elixir and Go tests in this round have not yet run, because they need
 the shared fixture database lifecycle and remote Bazel execution that CI runs.
 

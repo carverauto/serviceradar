@@ -129,15 +129,8 @@ defmodule ServiceRadarWebNG.Webhooks do
 
   defp revoked, do: %{state: :revoked, desired: nil, status: nil, backlog: nil}
 
-  defp backlog(%{degradation_reason: "queued records: " <> count}) do
-    case Integer.parse(count) do
-      {n, _} when n >= 0 -> n
-      _ -> nil
-    end
-  end
-
-  defp backlog(%{state: "running"}), do: 0
-  defp backlog(_), do: nil
+  defp backlog(%{state: "running", degradation_reason: nil}), do: 0
+  defp backlog(status), do: Edge.backlog(status)
 
   def create_endpoint(scope, params) do
     audited(scope, :create, "new", fn ->
@@ -253,7 +246,7 @@ defmodule ServiceRadarWebNG.Webhooks do
       not (is_nil(params["external_base"]) or is_binary(params["external_base"])) ->
         {:error, {:invalid, "Enter the external HTTPS origin as text."}}
 
-      Enum.any?(@lists, &(params |> Map.get(&1) |> invalid_list?())) ->
+      Enum.any?(@lists, &(Map.has_key?(params, &1) and invalid_list?(params[&1]))) ->
         {:error, {:invalid, "Organizations, repositories and source CIDRs must be text or lists of text."}}
 
       not Enum.all?(Map.get(attrs, :cidrs, []), &valid_cidr?/1) ->
@@ -271,10 +264,8 @@ defmodule ServiceRadarWebNG.Webhooks do
   defp boolean(_), do: :invalid
 
   defp cast_value(nil, "subscriptions", _), do: []
-  defp cast_value(nil, key, _) when key in @lists, do: []
   defp cast_value(value, _, cast), do: cast.(value)
 
-  defp invalid_list?(nil), do: false
   defp invalid_list?(value) when is_binary(value), do: false
   defp invalid_list?(values) when is_list(values), do: not Enum.all?(values, &is_binary/1)
   defp invalid_list?(_), do: true

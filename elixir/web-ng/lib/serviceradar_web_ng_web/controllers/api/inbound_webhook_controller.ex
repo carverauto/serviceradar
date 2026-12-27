@@ -27,6 +27,8 @@ defmodule ServiceRadarWebNGWeb.Api.InboundWebhookController do
   end
 
   defp handle(conn) do
+    deadline = Ingress.deadline()
+
     with true <- secure?(conn) || :forbidden,
          {:ok, id} <- Ecto.UUID.cast(conn.path_params["id"]),
          {:ok, endpoint} <- Ingress.lookup(id),
@@ -39,12 +41,14 @@ defmodule ServiceRadarWebNGWeb.Api.InboundWebhookController do
          [delivery] <- get_req_header(conn, "x-github-delivery"),
          {:ok, uuid} <- Ecto.UUID.cast(delivery),
          ["sha256=" <> _ = signature] <- get_req_header(conn, "x-hub-signature-256"),
-         {:ok, body, _} <- read_body(conn, length: endpoint.max_bytes, read_timeout: 3000),
+         read_ms when read_ms > 0 <- min(Ingress.remaining(deadline), 3000),
+         {:ok, body, _} <- read_body(conn, length: endpoint.max_bytes, read_timeout: read_ms),
          true <- byte_size(body) <= endpoint.max_bytes || :too_large do
-      Ingress.receive_github(endpoint, uuid, kind, signature, body)
+      Ingress.receive_github(endpoint, uuid, kind, signature, body, deadline)
     else
       {:more, _, _} -> :too_large
       {:error, _} -> :unavailable
+      0 -> :unavailable
       result when is_map_key(@status, result) -> result
       _ -> :invalid
     end

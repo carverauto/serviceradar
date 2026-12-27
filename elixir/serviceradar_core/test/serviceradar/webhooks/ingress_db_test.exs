@@ -5,6 +5,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   alias ServiceRadar.Catalog.BuiltinPacks
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadar.Catalog.Reconciler
+  alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.WebhookRecords
   alias ServiceRadar.Infrastructure.Agent
@@ -184,6 +185,43 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
     put_receipt(ep, expired, "accepted", 9)
     assert :ping = deliver(ep, expired, "ping", ping(), key)
     assert results(ep, expired) == ["ping"]
+
+    # An unresolved identity may already be stored behind a lost PubAck, so
+    # cleanup keeps it past the resolved retention and never drops it under its
+    # own retry, which must reuse the first attempt's time.
+    unresolved = Ecto.UUID.generate()
+    put_receipt(ep, unresolved, "unavailable", 9)
+    resolved = Ecto.UUID.generate()
+    put_receipt(ep, resolved, "filtered", 9)
+    abandoned = Ecto.UUID.generate()
+    put_receipt(ep, abandoned, "unavailable", 31)
+    retried = Ecto.UUID.generate()
+    put_receipt(ep, retried, "unavailable", 31)
+
+    assert :ping = deliver(ep, retried, "ping", ping(), key)
+    assert results(ep, unresolved) == ["unavailable"]
+    assert results(ep, resolved) == []
+    assert results(ep, abandoned) == []
+    assert results(ep, retried) == ["ping"]
+
+    %{rows: [[first_seen]]} =
+      Repo.query!(
+        "SELECT received_at FROM platform.webhook_receipts WHERE endpoint_id=$1 AND delivery_id=$2",
+        [Ecto.UUID.dump!(ep.id), Ecto.UUID.dump!(retried)]
+      )
+
+    assert NaiveDateTime.diff(NaiveDateTime.utc_now(), first_seen, :day) >= 30
+
+    # A request whose response budget is spent gets the retryable disposition
+    # and leaves no receipt behind.
+    late = Ecto.UUID.generate()
+    {:ok, ep} = Ingress.lookup(ep.id)
+    spent = System.monotonic_time(:millisecond) - 1
+
+    assert :unavailable =
+             Ingress.receive_github(ep, late, "ping", signature(ping(), key), ping(), spent)
+
+    assert results(ep, late) == []
   end
 
   test "rotation accepts both keys until the previous key is released", %{system: system} do
@@ -249,7 +287,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   test "agent relay renews scoped leases and stops publishing after revocation", %{system: system} do
     unique = System.unique_integer([:positive])
     agent_uid = "webhook-agent-#{unique}"
-    key = "synthetic-signing-key-#{unique}"
+    key = "  synthetic-signing-key-#{unique}\n"
 
     {:ok, package} =
       AddonPackage
@@ -329,6 +367,13 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
     assert config["revision"] =~ ~r/\A[0-9a-f]{64}\z/
     renewed = Edge.configure(assigned, agent_uid, %{})
     assert [%{grant: ^grant}] = renewed["endpoints"]
+
+    # The agent verifies with the exact stored key bytes, as central ingress does.
+    assert {:ok, %{value: ^key}} =
+             AgentGatewaySync.resolve_credential_broker_grant(%{
+               grant_id: grant,
+               agent_id: agent_uid
+             })
     moved = Edge.configure(assigned, agent_uid, %{"port" => 9900})
     assert moved["revision"] != config["revision"]
 
