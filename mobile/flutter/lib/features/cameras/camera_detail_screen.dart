@@ -1112,13 +1112,23 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
-    if (player == null || _dartHlsControlsLocked) return;
+    if (player == null) return;
     final base = _isSeekPending ? _seekTarget : player.position;
-    var target = base + delta;
-    if (target < Duration.zero) target = Duration.zero;
-    if (player.duration > Duration.zero && target > player.duration) {
-      target = player.duration;
-    }
+    await _seekTo(base + delta);
+  }
+
+  Future<void> _seekTo(Duration position) async {
+    final player = _hlsPlayer;
+    if (player == null || _dartHlsControlsLocked) return;
+    final active = _recordingsController.state.activeWindow;
+    final maxDuration = player.duration > Duration.zero
+        ? player.duration
+        : (active?.duration ?? Duration.zero);
+    final target = position < Duration.zero
+        ? Duration.zero
+        : (maxDuration > Duration.zero && position > maxDuration
+              ? maxDuration
+              : position);
     if (!identical(_seekingPlayer, player)) {
       _seekingPlayer = player;
       _pendingSeeks = 0;
@@ -1162,28 +1172,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       return;
     }
     _handleHlsStateChanged(player);
-  }
-
-  Future<void> _seekTo(Duration position) async {
-    final player = _hlsPlayer;
-    if (player == null) return;
-    final active = _recordingsController.state.activeWindow;
-    final maxDuration = player.duration > Duration.zero
-        ? player.duration
-        : (active?.duration ?? Duration.zero);
-    final clamped = position < Duration.zero
-        ? Duration.zero
-        : (maxDuration > Duration.zero && position > maxDuration
-              ? maxDuration
-              : position);
-    await player.seekTo(clamped);
-    if (!mounted || _hlsPlayer != player) return;
-    if (player.isInitialized) {
-      unawaited(
-        _recordingsController.prefetchNextWindowIfNeeded(player.position),
-      );
-    }
-    _notifyDetailChanged();
   }
 
   Future<void> _stepPrevious() async {

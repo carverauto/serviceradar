@@ -2290,6 +2290,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            pipController: CameraPipController(),
             isMeteredNetwork: () => false,
             camera: makeCamera(),
             api: api,
@@ -2390,7 +2391,7 @@ void main() {
         var viewerCloseGate = fixture.viewerCloseGate = Completer<void>();
         await selectQuality('camera_quality_option_prof-$_cam1Id');
         expect(fixture.viewerCloseRequests, 1);
-        expect(firstPeer.disposed, isFalse);
+        expect(firstPeer.disposed, isTrue);
         expect(firstPeer.audioMutedCalls.last, isTrue);
         expect(audioButton().onPressed, isNull);
         expect(audioButton().icon, Icons.volume_off_rounded);

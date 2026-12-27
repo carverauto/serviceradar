@@ -85,6 +85,7 @@ jobs:
             exit 1
           fi
           grep -q "Release builds require signing credentials" build/unsigned-release.log
+          (cd android && ./gradlew --stop)
 
       - name: Build release Android APK with an ephemeral CI keystore
         run: |
@@ -108,19 +109,23 @@ jobs:
             | openssl x509 -noout -fingerprint -sha256 \
             | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           rm -rf "$keystore_dir"
-          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner \( -type f -o -type l \) | sort -V | tail -n 1)"
+          test -x "$apksigner"
           signer_digest() {
-            "$apksigner" verify --print-certs "$1" \
-              | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+            "$apksigner" verify --print-certs "build/app/outputs/flutter-apk/app-$1.apk" \
+              | tee "build/$1-certs.txt" | tr -d '\r' \
+              | awk '/^[[:space:]]*Signer #1[[:space:]].*certificate .*SHA-256 digest:/ {print tolower($NF)}'
           }
-          release_digest="$(signer_digest build/app/outputs/flutter-apk/app-release.apk)"
-          debug_digest="$(signer_digest build/app/outputs/flutter-apk/app-debug.apk)"
+          release_digest="$(signer_digest release)"
+          debug_digest="$(signer_digest debug)"
           if [ -z "$expected_digest" ] || [ "$release_digest" != "$expected_digest" ]; then
+            cat build/release-certs.txt >&2
             echo "Release APK signer ${release_digest:-<none>} does not match the CI keystore ${expected_digest:-<none>}" >&2
             exit 1
           fi
           if [ -z "$debug_digest" ] || [ "$release_digest" = "$debug_digest" ]; then
-            echo "Release APK is signed with the debug certificate" >&2
+            cat build/release-certs.txt build/debug-certs.txt >&2
+            echo "Debug signer is missing or matches the release certificate" >&2
             exit 1
           fi
 
@@ -191,6 +196,16 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
+
+      - name: Select Xcode 26 for video_player_avfoundation
+        run: |
+          set -euo pipefail
+          xcode=/Applications/Xcode_26.3.app
+          if [ ! -d "$xcode" ]; then
+            xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          fi
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
 
       - name: Build iOS app without codesigning
         run: flutter build ios --no-codesign

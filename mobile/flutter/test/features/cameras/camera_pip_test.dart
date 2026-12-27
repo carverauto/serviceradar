@@ -93,6 +93,7 @@ class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
     this.onConnectionState = onConnectionState;
     this.onFirstFrame = onFirstFrame;
@@ -101,6 +102,9 @@ class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
 
   @override
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
+
+  @override
+  Future<void> setAudioMuted(bool muted) async {}
 
   @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
@@ -342,6 +346,10 @@ class _RecordingHarness {
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
+    await tester.tap(
+      find.byKey(const ValueKey('camera_recordings_tab_timeline')),
+    );
+    await tester.pump();
     return h;
   }
 
@@ -4153,10 +4161,15 @@ void main() {
 
         // Selecting a clip starts a new recording with its own renewal
         // budget.
+        await tester.tap(
+          find.byKey(const ValueKey('camera_recordings_tab_detections')),
+        );
+        await tester.pump();
         final clipCard = find.byKey(
           const ValueKey<String>('camera_event_clip_clip-synthetic-1'),
         );
         await tester.ensureVisible(clipCard);
+        await tester.pump();
         await tester.tap(clipCard);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
