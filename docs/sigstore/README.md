@@ -276,7 +276,7 @@ released or immutable tag with the public key in
 ```bash
 cosign verify \
   --key docs/cosign.pub \
-  registry.carverauto.dev/serviceradar/serviceradar-core-elx:v<version>
+  ghcr.io/carverauto/serviceradar-core-elx:v<version>
 ```
 
 For an exact build, prefer the immutable `sha-<commit>` tag:
@@ -284,11 +284,11 @@ For an exact build, prefer the immutable `sha-<commit>` tag:
 ```bash
 cosign verify \
   --key docs/cosign.pub \
-  registry.carverauto.dev/serviceradar/serviceradar-core-elx:sha-<commit>
+  ghcr.io/carverauto/serviceradar-core-elx:sha-<commit>
 ```
 
 Successful verification proves the image was signed with the ServiceRadar
-release key and that the signature published in Harbor matches the requested
+release key and that the signature published with the image matches the requested
 image. A sigstore-bundle (OCI referrer) signature without the classic `.sig` is
 not a valid ServiceRadar signature: cluster admission reads only the classic
 `.sig` and rejects such an image.
@@ -302,5 +302,5 @@ cosign verify \
   --trusted-root docs/sigstore/trusted-root.json \
   --certificate-identity-regexp '<issuer-specific SAN regex>' \
   --certificate-oidc-issuer https://issuer.example.com \
-  registry.carverauto.dev/serviceradar/serviceradar-core-elx:sha-<commit>
+  ghcr.io/carverauto/serviceradar-core-elx:sha-<commit>
 ```

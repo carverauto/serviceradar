@@ -45,7 +45,7 @@ below) that includes the MCP env block in `templates/web.yaml`; its
 
 ```bash
 helm get values serviceradar -n <namespace> | grep -E 'imageTag|expectedVersion'
-helm upgrade serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   -n <namespace> \
   --reset-then-reuse-values \

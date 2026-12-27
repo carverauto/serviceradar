@@ -237,7 +237,7 @@ LIMIT 20;
 ```
 
 Set the slow-query log threshold in your own values file or with `--set`;
-`helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`
+`helm show values oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version>`
 shows the default. Set `cnpg.postgresqlParameters.log_min_duration_statement`.
 
 A reasonable starting value is `500ms`; raise it to reduce log noise or lower it
