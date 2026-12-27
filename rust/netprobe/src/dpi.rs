@@ -237,6 +237,9 @@ impl DpiPipeline {
                 }
                 (5355, _) | (_, 5355) => {
                     let obs = llmnr::parse_llmnr(payload)?;
+                    if !obs.is_response {
+                        return None;
+                    }
                     return Some((
                         ip_anchor(flow.source_ip)?,
                         EvidenceFamily::Llmnr,
@@ -892,6 +895,28 @@ mod tests {
             DpiPipeline::observe_classification_packet(&udp_packet(137, 137, &wins_answer), flags)
                 .is_none()
         );
+
+        let mut llmnr_query = vec![0xaa, 0xbb, 0x00, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        llmnr_query.push(6);
+        llmnr_query.extend_from_slice(b"host01");
+        llmnr_query.push(0);
+        llmnr_query.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        assert!(
+            DpiPipeline::observe_classification_packet(
+                &udp_packet(49152, 5355, &llmnr_query),
+                flags
+            )
+            .is_none()
+        );
+        let mut llmnr_response = llmnr_query.clone();
+        llmnr_response[2] = 0x80;
+        let (anchor, _, signals) = DpiPipeline::observe_classification_packet(
+            &udp_packet(5355, 49152, &llmnr_response),
+            flags,
+        )
+        .expect("LLMNR response attributed to responder");
+        assert_eq!(anchor.ip_string().as_deref(), Some("192.0.2.10"));
+        assert!(signals.llmnr_responder);
 
         let mut offer = dhcp_discover();
         offer[242] = 2;

@@ -51,50 +51,43 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     })
 }
 
-/// Keep only product/version tokens: drop any token carrying a URI, `@`, or
-/// seven or more digits, and any run of numeric tokens that together form a
-/// phone number.
+/// Keep only product/version tokens: drop any token carrying a URI scheme
+/// (`:`), `@`, or seven or more digits, and any run of letterless numeric
+/// tokens that together hold seven or more digits (a split phone number).
 fn product_tokens(banner: &str) -> Option<String> {
     let mut kept: Vec<&str> = Vec::new();
     let mut numeric_run: Vec<&str> = Vec::new();
     let mut run_digits = 0usize;
     for token in banner.split_whitespace() {
-        let trimmed = token.trim_matches(|c| matches!(c, '<' | '>' | ',' | ';' | '"'));
-        if is_phone_chars(trimmed) {
-            run_digits += trimmed.chars().filter(char::is_ascii_digit).count();
+        let digits = digit_count(token);
+        if digits > 0 && !token.chars().any(|c| c.is_alphabetic()) {
+            run_digits += digits;
             numeric_run.push(token);
             continue;
         }
-        if run_digits < MIN_PHONE_DIGITS {
-            kept.append(&mut numeric_run);
-        }
-        numeric_run.clear();
-        run_digits = 0;
-        if !is_identifying(trimmed) {
+        flush_numeric_run(&mut kept, &mut numeric_run, &mut run_digits);
+        if !is_identifying(token) {
             kept.push(token);
         }
     }
-    if run_digits < MIN_PHONE_DIGITS {
-        kept.append(&mut numeric_run);
-    }
+    flush_numeric_run(&mut kept, &mut numeric_run, &mut run_digits);
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
-fn is_phone_chars(token: &str) -> bool {
-    token.chars().any(|c| c.is_ascii_digit())
-        && token
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '/'))
+fn flush_numeric_run<'a>(kept: &mut Vec<&'a str>, run: &mut Vec<&'a str>, run_digits: &mut usize) {
+    if *run_digits < MIN_PHONE_DIGITS {
+        kept.extend(run.iter().copied().filter(|token| !is_identifying(token)));
+    }
+    run.clear();
+    *run_digits = 0;
+}
+
+fn digit_count(token: &str) -> usize {
+    token.chars().filter(char::is_ascii_digit).count()
 }
 
 fn is_identifying(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    token.contains('@')
-        || token.contains("://")
-        || token.chars().filter(char::is_ascii_digit).count() >= MIN_PHONE_DIGITS
-        || ["sip:", "sips:", "tel:"]
-            .iter()
-            .any(|scheme| lower.contains(scheme))
+    token.contains(':') || token.contains('@') || digit_count(token) >= MIN_PHONE_DIGITS
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -165,6 +158,11 @@ User-Agent: ExamplePhone\r\n\r\n";
 Server: ExamplePBX https://example.com/contact 555.010.1234 ext=5550101234 2.4.1\r\n\r\n";
         let obs = parse_sip(separated).expect("SIP response parses");
         assert_eq!(obs.banner.as_deref(), Some("ExamplePBX 2.4.1"));
+
+        let urn_and_split_number = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+User-Agent: ExamplePhone urn:example:alice 555.010 1234 T54W 2.4\r\n\r\n";
+        let obs = parse_sip(urn_and_split_number).expect("SIP request parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W 2.4"));
     }
 
     #[test]

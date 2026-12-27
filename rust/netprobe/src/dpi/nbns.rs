@@ -80,58 +80,62 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
     }
     let qdcount = usize::from(u16::from_be_bytes([payload[4], payload[5]]));
     let ancount = usize::from(u16::from_be_bytes([payload[6], payload[7]]));
+    let nscount = usize::from(u16::from_be_bytes([payload[8], payload[9]]));
+    let arcount = usize::from(u16::from_be_bytes([payload[10], payload[11]]));
+    let sender_v4 = match sender {
+        IpAddr::V4(v4) => Some(v4.octets()),
+        IpAddr::V6(_) => None,
+    };
 
     let mut offset = NBNS_HEADER_LEN;
     let mut roles = Vec::new();
 
-    for _ in 0..qdcount.min(MAX_RECORDS) {
-        let (suffix, next) = read_nbns_name(payload, offset)?;
-        if registration {
-            push_role(&mut roles, suffix);
-        }
-        offset = next.checked_add(4)?;
-        if offset > payload.len() {
+    if registration {
+        if qdcount != 1 || ancount != 0 || nscount != 0 || arcount == 0 {
             return None;
         }
-    }
-
-    if query_response {
-        let sender_v4 = match sender {
-            IpAddr::V4(v4) => Some(v4.octets()),
-            IpAddr::V6(_) => None,
-        };
+        let (qname, next) = read_nbns_name(payload, offset)?;
+        let qhdr = payload.get(next..next.checked_add(4)?)?;
+        if u16::from_be_bytes([qhdr[0], qhdr[1]]) != RR_TYPE_NB
+            || u16::from_be_bytes([qhdr[2], qhdr[3]]) != RR_CLASS_IN
+        {
+            return None;
+        }
+        let record = read_record(payload, next.checked_add(4)?)?;
+        if record.name == qname
+            && record.rr_type == RR_TYPE_NB
+            && record.rr_class == RR_CLASS_IN
+            && nb_owned_by(record.rdata, sender_v4)
+        {
+            push_role(&mut roles, suffix_of(qname));
+        }
+    } else {
+        for _ in 0..qdcount.min(MAX_RECORDS) {
+            let (_, next) = read_nbns_name(payload, offset)?;
+            offset = next.checked_add(4)?;
+            if offset > payload.len() {
+                return None;
+            }
+        }
         for _ in 0..ancount.min(MAX_RECORDS) {
-            let (suffix, next) = read_nbns_name(payload, offset)?;
-            let rr_hdr = payload.get(next..next.checked_add(10)?)?;
-            let rr_type = u16::from_be_bytes([rr_hdr[0], rr_hdr[1]]);
-            let rr_class = u16::from_be_bytes([rr_hdr[2], rr_hdr[3]]);
-            let rdlen = usize::from(u16::from_be_bytes([rr_hdr[8], rr_hdr[9]]));
-            let rdata_start = next.checked_add(10)?;
-            let rdata_end = rdata_start.checked_add(rdlen)?;
-            let rdata = payload.get(rdata_start..rdata_end)?;
-            match (rr_type, rr_class) {
+            let record = read_record(payload, offset)?;
+            match (record.rr_type, record.rr_class) {
                 (RR_TYPE_NB, RR_CLASS_IN) => {
-                    let owned_by_sender = !rdata.is_empty()
-                        && rdata.len() % NB_ENTRY_LEN == 0
-                        && rdata
-                            .chunks_exact(NB_ENTRY_LEN)
-                            .take(MAX_RECORDS)
-                            .any(|entry| sender_v4.is_some_and(|ip| entry[2..6] == ip));
-                    if owned_by_sender {
-                        push_role(&mut roles, suffix);
+                    if nb_owned_by(record.rdata, sender_v4) {
+                        push_role(&mut roles, suffix_of(record.name));
                     }
                 }
                 (RR_TYPE_NBSTAT, RR_CLASS_IN) => {
-                    let count = usize::from(*rdata.first()?).min(MAX_RECORDS);
+                    let count = usize::from(*record.rdata.first()?).min(MAX_RECORDS);
                     for idx in 0..count {
                         let start = 1 + idx * NODE_STATUS_ENTRY_LEN;
-                        let entry = rdata.get(start..start + NODE_STATUS_ENTRY_LEN)?;
+                        let entry = record.rdata.get(start..start + NODE_STATUS_ENTRY_LEN)?;
                         push_role(&mut roles, entry[15]);
                     }
                 }
                 _ => {}
             }
-            offset = rdata_end;
+            offset = record.end;
         }
     }
 
@@ -147,6 +151,45 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
     })
 }
 
+struct ResourceRecord<'a> {
+    name: &'a [u8],
+    rr_type: u16,
+    rr_class: u16,
+    rdata: &'a [u8],
+    end: usize,
+}
+
+fn read_record(payload: &[u8], offset: usize) -> Option<ResourceRecord<'_>> {
+    let (name, next) = read_nbns_name(payload, offset)?;
+    let rr_hdr = payload.get(next..next.checked_add(10)?)?;
+    let rdlen = usize::from(u16::from_be_bytes([rr_hdr[8], rr_hdr[9]]));
+    let rdata_start = next.checked_add(10)?;
+    let end = rdata_start.checked_add(rdlen)?;
+    Some(ResourceRecord {
+        name,
+        rr_type: u16::from_be_bytes([rr_hdr[0], rr_hdr[1]]),
+        rr_class: u16::from_be_bytes([rr_hdr[2], rr_hdr[3]]),
+        rdata: payload.get(rdata_start..end)?,
+        end,
+    })
+}
+
+/// True when the NB RDATA holds whole 6-byte entries and one names `sender`.
+fn nb_owned_by(rdata: &[u8], sender_v4: Option<[u8; 4]>) -> bool {
+    !rdata.is_empty()
+        && rdata.len() % NB_ENTRY_LEN == 0
+        && rdata
+            .chunks_exact(NB_ENTRY_LEN)
+            .take(MAX_RECORDS)
+            .any(|entry| sender_v4.is_some_and(|ip| entry[2..6] == ip))
+}
+
+fn suffix_of(encoded: &[u8]) -> u8 {
+    let hi = encoded[NBNS_ENCODED_NAME_LEN - 2] - b'A';
+    let lo = encoded[NBNS_ENCODED_NAME_LEN - 1] - b'A';
+    (hi << 4) | lo
+}
+
 fn push_role(roles: &mut Vec<NbnsRole>, suffix: u8) {
     if let Some(role) = NbnsRole::from_suffix(suffix)
         && !roles.contains(&role)
@@ -156,8 +199,8 @@ fn push_role(roles: &mut Vec<NbnsRole>, suffix: u8) {
 }
 
 /// Iteratively follow bounded backward compression pointers, returning the
-/// name's NetBIOS suffix and the offset just past the name at `start`.
-fn read_nbns_name(payload: &[u8], start: usize) -> Option<(u8, usize)> {
+/// validated 32-byte encoded name and the offset just past the name at `start`.
+fn read_nbns_name(payload: &[u8], start: usize) -> Option<(&[u8], usize)> {
     let mut current = start;
     let mut return_next: Option<usize> = None;
     for _ in 0..8 {
@@ -180,11 +223,11 @@ fn read_nbns_name(payload: &[u8], start: usize) -> Option<(u8, usize)> {
     if first & 0xc0 == 0xc0 {
         return None;
     }
-    let (suffix, next) = read_nbns_name_at(payload, current)?;
-    Some((suffix, return_next.unwrap_or(next)))
+    let (encoded, next) = read_nbns_name_at(payload, current)?;
+    Some((encoded, return_next.unwrap_or(next)))
 }
 
-fn read_nbns_name_at(payload: &[u8], start: usize) -> Option<(u8, usize)> {
+fn read_nbns_name_at(payload: &[u8], start: usize) -> Option<(&[u8], usize)> {
     let first = *payload.get(start)?;
     if usize::from(first) != NBNS_ENCODED_NAME_LEN {
         return None;
@@ -192,26 +235,20 @@ fn read_nbns_name_at(payload: &[u8], start: usize) -> Option<(u8, usize)> {
     let encoded_start = start.checked_add(1)?;
     let encoded_end = encoded_start.checked_add(NBNS_ENCODED_NAME_LEN)?;
     let encoded = payload.get(encoded_start..encoded_end)?;
-    let mut suffix = 0u8;
-    for chunk in encoded.as_chunks::<2>().0 {
-        let hi = chunk[0].checked_sub(b'A')?;
-        let lo = chunk[1].checked_sub(b'A')?;
-        if hi > 15 || lo > 15 {
-            return None;
-        }
-        suffix = (hi << 4) | lo;
+    if !encoded.iter().all(|byte| (b'A'..=b'P').contains(byte)) {
+        return None;
     }
     let mut next = encoded_end;
     while next < payload.len() {
         let len = payload[next];
         if len == 0 {
-            return Some((suffix, next + 1));
+            return Some((encoded, next + 1));
         }
         if len & 0xc0 == 0xc0 {
             if next + 2 > payload.len() {
                 return None;
             }
-            return Some((suffix, next + 2));
+            return Some((encoded, next + 2));
         }
         if len > 63 {
             return None;
@@ -260,11 +297,20 @@ mod tests {
         pkt
     }
 
-    #[test]
-    fn parses_nbns_registration_role_without_retaining_name() {
-        let mut pkt = vec![0x12, 0x34, 0x29, 0x10, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+    fn registration(owner: [u8; 4]) -> Vec<u8> {
+        let mut pkt = vec![0x12, 0x34, 0x29, 0x10, 0x00, 0x01, 0, 0, 0, 0, 0, 1];
         pkt.extend_from_slice(&encode_nbns_name("FILESRV01", 0x20));
         pkt.extend_from_slice(&[0x00, 0x20, 0x00, 0x01]);
+        pkt.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x20, 0x00, 0x01, 0, 0, 0x0e, 0x10]);
+        pkt.extend_from_slice(&6u16.to_be_bytes());
+        pkt.extend_from_slice(&[0x00, 0x00]);
+        pkt.extend_from_slice(&owner);
+        pkt
+    }
+
+    #[test]
+    fn parses_nbns_registration_role_without_retaining_name() {
+        let pkt = registration([192, 0, 2, 10]);
 
         let obs = parse_nbns(&pkt, sender()).expect("valid NBNS registration parses");
         assert_eq!(obs.opcode, 5);
@@ -274,6 +320,19 @@ mod tests {
         for prefix_len in 0..pkt.len() {
             let _ = parse_nbns(&pkt[..prefix_len], sender());
         }
+    }
+
+    #[test]
+    fn registration_needs_a_complete_sender_owned_nb_record() {
+        let full = registration([192, 0, 2, 10]);
+        let question_end = 12 + 34 + 4;
+        assert!(parse_nbns(&full[..question_end], sender()).is_none());
+        assert!(parse_nbns(&full[..full.len() - 1], sender()).is_none());
+        assert!(parse_nbns(&registration([198, 51, 100, 7]), sender()).is_none());
+
+        let mut wrong_type = full.clone();
+        wrong_type[12 + 34 + 1] = 0x21;
+        assert!(parse_nbns(&wrong_type, sender()).is_none());
     }
 
     #[test]
@@ -323,7 +382,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_or_non_nbns_bytes() {
-        let mut bad = vec![0x12, 0x34, 0x28, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        let mut bad = vec![0x12, 0x34, 0x28, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 1];
         bad.push(32);
         bad.extend_from_slice(&[b'Z'; 32]);
         bad.push(0);

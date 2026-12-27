@@ -149,7 +149,7 @@ pub struct HostSignals {
     pub ipp_model_hint: Option<String>,
     pub rtsp_server: Option<String>,
     pub onvif_types: Vec<String>,
-    pub onvif_hardware: Option<String>,
+    pub onvif_hardware: Vec<String>,
     pub sip_banner: Option<String>,
     pub sip_has_audio: bool,
     pub sip_has_video: bool,
@@ -536,12 +536,19 @@ struct FamilyState {
     observed_at_unix_nano: i64,
 }
 
+/// Packet-derived model and firmware hints, kept with the evidence family that
+/// reported them so incompatible evidence cannot lend metadata to the winner.
+#[derive(Default)]
+struct FamilyHints {
+    models: BTreeSet<String>,
+    firmware_version: Option<String>,
+}
+
 #[derive(Default)]
 struct CachedHost {
     families: BTreeMap<EvidenceFamily, FamilyState>,
+    hints: BTreeMap<EvidenceFamily, FamilyHints>,
     observed_protocols: BTreeSet<String>,
-    models: BTreeSet<String>,
-    firmware_version: Option<String>,
     captured_hostname: Option<String>,
     captured_vendor_class: Option<String>,
 }
@@ -580,24 +587,23 @@ impl HostSignalCache {
         {
             host.observed_protocols.insert(proto.to_ascii_lowercase());
         }
-        for model in [
-            signals.mdns_model.as_deref(),
-            signals.onvif_hardware.as_deref(),
-            signals.ipp_model_hint.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
+        let hints = host.hints.entry(family).or_default();
+        for model in signals
+            .mdns_model
+            .iter()
+            .chain(signals.onvif_hardware.iter())
+            .chain(signals.ipp_model_hint.iter())
         {
             let trimmed = model.trim();
-            if !trimmed.is_empty() && host.models.len() < 8 {
-                host.models.insert(trimmed.to_owned());
+            if !trimmed.is_empty() && hints.models.len() < 8 {
+                hints.models.insert(trimmed.to_owned());
             }
         }
-        if host.firmware_version.is_none()
+        if hints.firmware_version.is_none()
             && let Some(fw) = signals.firmware_version.as_deref()
             && !fw.trim().is_empty()
         {
-            host.firmware_version = Some(fw.trim().to_owned());
+            hints.firmware_version = Some(fw.trim().to_owned());
         }
         if capture_flags.dhcp_hostname
             && let Some(hostname) = signals.dhcp_hostname.as_deref()
@@ -751,12 +757,20 @@ impl ClassifierEngine {
 
         // Model ambiguity rule: omit `model` whenever observed model hints and
         // compatible rule outcomes name more than one distinct model.
+        let compatible_hints: Vec<&FamilyHints> = compatible
+            .iter()
+            .filter_map(|rule| host.hints.get(&rule.family))
+            .collect();
         let mut models: BTreeMap<String, &str> = BTreeMap::new();
-        for candidate in host.models.iter().map(String::as_str).chain(
-            compatible
-                .iter()
-                .filter_map(|rule| rule.set.model.as_deref()),
-        ) {
+        for candidate in compatible_hints
+            .iter()
+            .flat_map(|hints| hints.models.iter().map(String::as_str))
+            .chain(
+                compatible
+                    .iter()
+                    .filter_map(|rule| rule.set.model.as_deref()),
+            )
+        {
             let trimmed = candidate.trim();
             if !trimmed.is_empty() {
                 models
@@ -815,9 +829,9 @@ impl ClassifierEngine {
             vendor_name,
             model,
             os_family,
-            firmware_version: host
-                .firmware_version
-                .clone()
+            firmware_version: compatible_hints
+                .iter()
+                .find_map(|hints| hints.firmware_version.clone())
                 .or_else(|| winner.set.firmware_version.clone()),
             purdue_level,
             role,
@@ -1081,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn disagreement_caps_confidence_and_conflicting_models_omit_model() {
+    fn disagreement_caps_confidence_and_keeps_only_the_winners_model() {
         let mut engine = test_engine(CaptureFlags::default());
         let anchor = AnchorKey::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x22]);
 
@@ -1104,7 +1118,7 @@ mod tests {
                 HostSignals {
                     protocol: Some("onvif".to_owned()),
                     onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
-                    onvif_hardware: Some("Model-B".to_owned()),
+                    onvif_hardware: vec!["Model-B".to_owned()],
                     ..Default::default()
                 },
                 2_000,
@@ -1113,7 +1127,7 @@ mod tests {
 
         assert!(obs.disagreement);
         assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
-        assert_eq!(obs.model, None);
+        assert_eq!(obs.model.as_deref(), Some("Model-B"));
         assert_eq!(obs.evidence_sources.len(), 2);
         assert!(obs.evidence_sources.iter().any(|e| e.disagreement));
     }
@@ -1314,6 +1328,62 @@ mod tests {
         assert_eq!(obs.vendor_name, None);
         assert!(obs.disagreement);
         assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
+    }
+
+    #[test]
+    fn incompatible_evidence_lends_no_packet_model_or_firmware() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.95".parse().unwrap());
+        engine.observe(
+            1,
+            anchor,
+            EvidenceFamily::IppJetdirect,
+            HostSignals {
+                protocol: Some("jetdirect".to_owned()),
+                ipp_model_hint: Some("ExampleLaser".to_owned()),
+                firmware_version: Some("1.0".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        let obs = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("onvif".to_owned()),
+                    onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        assert_eq!(obs.asset_class, "ip_camera");
+        assert_eq!(obs.model, None);
+        assert_eq!(obs.firmware_version, None);
+    }
+
+    #[test]
+    fn conflicting_hardware_scopes_in_one_announcement_omit_model() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.96".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("onvif".to_owned()),
+                    onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
+                    onvif_hardware: vec!["CAM-A".to_owned(), "CAM-B".to_owned()],
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(obs.asset_class, "ip_camera");
+        assert_eq!(obs.model, None);
     }
 
     #[test]

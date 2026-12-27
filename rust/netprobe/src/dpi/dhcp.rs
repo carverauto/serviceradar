@@ -201,7 +201,11 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                 summary.parameter_request_list.extend(
                     value
                         .iter()
-                        .take(bounds.max_prl_len)
+                        .take(
+                            bounds
+                                .max_prl_len
+                                .saturating_sub(summary.parameter_request_list.len()),
+                        )
                         .copied()
                         .map(u16::from),
                 );
@@ -293,7 +297,10 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                 }
             }
             DHCPV6_OPTION_ORO => {
-                for chunk in value.as_chunks::<2>().0.iter().take(bounds.max_prl_len) {
+                let remaining = bounds
+                    .max_prl_len
+                    .saturating_sub(summary.parameter_request_list.len());
+                for chunk in value.as_chunks::<2>().0.iter().take(remaining) {
                     summary
                         .parameter_request_list
                         .push(u16::from_be_bytes(*chunk));
@@ -491,6 +498,54 @@ mod tests {
         let summary = parse_dhcpv6(&v6).expect("public parser accepts any message code");
         assert_eq!(summary.message_type, Some(DhcpMessageType::Other(99)));
         assert!(parse_dhcpv6_internal(&v6).is_none());
+    }
+
+    #[test]
+    fn classification_prl_budget_spans_repeated_options() {
+        let mut v4 = vec![0u8; 240];
+        v4[0] = 1;
+        v4[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        v4.extend_from_slice(&[53, 1, 1]);
+        for fragment in [1u8..=40, 41u8..=80] {
+            v4.extend_from_slice(&[55, 40]);
+            v4.extend(fragment);
+        }
+        v4.push(255);
+        assert_eq!(
+            parse_dhcpv4_internal(&v4)
+                .expect("parses")
+                .summary
+                .parameter_request_list
+                .len(),
+            64
+        );
+        assert_eq!(
+            parse_dhcpv4(&v4)
+                .expect("parses")
+                .parameter_request_list
+                .len(),
+            80
+        );
+
+        let oro: Vec<u8> = (1u16..=40).flat_map(u16::to_be_bytes).collect();
+        let mut v6 = vec![1u8, 0xaa, 0xbb, 0xcc];
+        v6.extend_from_slice(&dhcpv6_option(6, &[&oro]));
+        v6.extend_from_slice(&dhcpv6_option(6, &[&oro]));
+        assert_eq!(
+            parse_dhcpv6_internal(&v6)
+                .expect("parses")
+                .summary
+                .parameter_request_list
+                .len(),
+            64
+        );
+        assert_eq!(
+            parse_dhcpv6(&v6)
+                .expect("parses")
+                .parameter_request_list
+                .len(),
+            80
+        );
     }
 
     fn dhcpv6_option(code: u16, parts: &[&[u8]]) -> Vec<u8> {

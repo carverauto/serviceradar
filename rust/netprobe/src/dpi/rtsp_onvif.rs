@@ -20,7 +20,7 @@ pub struct CameraObservation {
     pub protocol: CameraProtocol,
     pub server: Option<String>,
     pub device_types: Vec<String>,
-    pub hardware: Option<String>,
+    pub hardware: Vec<String>,
 }
 
 const RTSP_METHODS: &[&str] = &[
@@ -61,7 +61,7 @@ fn parse_rtsp(slice: &[u8]) -> Option<CameraObservation> {
         protocol: CameraProtocol::Rtsp,
         server: header_token(headers, "server"),
         device_types: Vec::new(),
-        hardware: None,
+        hardware: Vec::new(),
     })
 }
 
@@ -86,16 +86,21 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
         }
     }
 
-    let mut hardware = None;
+    let mut hardware: Vec<String> = Vec::new();
     if let Some(scopes_raw) = extract_xml_element_text(text, "Scopes") {
         for scope in scopes_raw.split_whitespace().take(32) {
             if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/") {
-                hardware = sanitize_scope_value(value);
+                if let Some(value) = sanitize_scope_value(value)
+                    && !hardware.contains(&value)
+                    && hardware.len() < 8
+                {
+                    hardware.push(value);
+                }
             }
         }
     }
 
-    if device_types.is_empty() && hardware.is_none() {
+    if device_types.is_empty() && hardware.is_empty() {
         return None;
     }
 
@@ -159,7 +164,7 @@ mod tests {
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.protocol, CameraProtocol::OnvifWsDiscovery);
         assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter", "Device"]);
-        assert_eq!(obs.hardware.as_deref(), Some("CAM-100"));
+        assert_eq!(obs.hardware, vec!["CAM-100"]);
         assert!(!format!("{obs:?}").contains("Lobby"));
         assert!(!format!("{obs:?}").contains("secret-site"));
         assert!(!format!("{obs:?}").contains("token=abc"));
@@ -167,6 +172,14 @@ mod tests {
         for prefix_len in 0..onvif.len() {
             let _ = parse_rtsp_or_onvif(&onvif[..prefix_len]);
         }
+    }
+
+    #[test]
+    fn keeps_every_distinct_hardware_scope_in_one_announcement() {
+        let onvif = br#"<d:ProbeMatches><d:Types>dn:NetworkVideoTransmitter</d:Types>
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatches>"#;
+        let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
     }
 
     #[test]
