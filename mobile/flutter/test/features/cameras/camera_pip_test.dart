@@ -1736,6 +1736,19 @@ void main() {
               (lastWindow - const Duration(seconds: 30)).inMilliseconds,
           'isPlaying': true,
         });
+        await tester.pump();
+        bool transportPlaying() => tester
+            .widget<CameraRecordedTransportBar>(
+              find.byType(CameraRecordedTransportBar),
+            )
+            .isPlaying;
+        String shownTimestamp() => tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data ?? '')
+            .firstWhere((t) => t.startsWith('Recorded today, '));
+        expect(transportPlaying(), isTrue);
+        final lastSampleTimestamp = shownTimestamp();
+
         await _emitNativePipEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
@@ -1744,6 +1757,18 @@ void main() {
         });
         await tester.pump();
         expect(h.playbackRequests, 2);
+        expect(transportPlaying(), isFalse);
+        expect(shownTimestamp(), isNot(lastSampleTimestamp));
+
+        // Native keeps reporting the ended item as stopped.
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': lastWindow.inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        expect(transportPlaying(), isFalse);
 
         await _emitNativePipEvent(tester, {
           'event': 'restored',

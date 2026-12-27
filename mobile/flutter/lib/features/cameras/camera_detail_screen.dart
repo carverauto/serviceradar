@@ -373,7 +373,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           _nativeHlsPosition = event.position ?? _nativeHlsPosition;
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
         }
-        return;
       case CameraPipEventType.failed:
         if (followsNativeHls) {
           final position = event.position;

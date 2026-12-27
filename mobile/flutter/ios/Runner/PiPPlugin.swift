@@ -496,12 +496,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         }
         var error = error
         while let current = error {
-            let text = current.localizedDescription.lowercased()
-            if authStatusCodes.contains(current.code)
-                || ["401", "403", "forbidden", "unauthorized", "expired"].contains(where: text.contains)
-            {
-                return true
-            }
+            if authStatusCodes.contains(current.code) { return true }
             error = current.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return false
@@ -517,13 +512,13 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         for (k, v) in extra {
             payload[k] = v
         }
-        for (k, v) in currentHlsPlaybackPayload() {
+        for (k, v) in currentHlsPlaybackPayload(reportPlayIntent: false) {
             payload[k] = v
         }
         channel.invokeMethod("onPipEvent", arguments: payload)
     }
 
-    private func currentHlsPlaybackPayload() -> [String: Any] {
+    private func currentHlsPlaybackPayload(reportPlayIntent: Bool = true) -> [String: Any] {
         guard currentMode == "hls", let player = hlsPlayer else {
             return [:]
         }
@@ -531,7 +526,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         let positionMs = seconds.isFinite && seconds >= 0 ? Int(seconds * 1000.0) : 0
         let currentItem = player.currentItem.map(ObjectIdentifier.init)
         let awaitingRenewal =
-            hlsResumeOnReplace
+            reportPlayIntent
+            && hlsResumeOnReplace
             && currentItem != nil
             && (currentItem == hlsFailureReportedItem || currentItem == hlsEndedItem)
         let isPlaying =
