@@ -37,13 +37,16 @@ var (
 	errManagedDistPath         = errors.New("managed peer policy path must be absolute without whitespace, quotes, backslashes or control characters")
 )
 
-// managedDistFiles must each name a regular file before OTP starts in managed
-// mode, the same check the evaluated option file made before OTP 29.2.1.
-var managedDistFiles = []string{
-	"SERVICERADAR_DIST_CERT_FILE",
-	"SERVICERADAR_DIST_KEY_FILE",
-	"SERVICERADAR_DIST_CA_FILE",
-	"SERVICERADAR_CERT_POLICY_KEY_FILE",
+// managedDistFiles lists the settings that must each name a regular file
+// before OTP starts in managed mode, the same check the evaluated option file
+// made before OTP 29.2.1.
+func managedDistFiles() []string {
+	return []string{
+		"SERVICERADAR_DIST_CERT_FILE",
+		"SERVICERADAR_DIST_KEY_FILE",
+		"SERVICERADAR_DIST_CA_FILE",
+		"SERVICERADAR_CERT_POLICY_KEY_FILE",
+	}
 }
 
 type envMap map[string]string
@@ -188,7 +191,7 @@ func applyManagedPeerPolicy(e envMap, releaseRoot string) error {
 	// OTP reads the packaged file as data, so the certificate paths reach OTP
 	// as -ssl_dist_opt values. The file's own options take precedence over
 	// them, which keeps its verification policy fixed.
-	for _, name := range managedDistFiles {
+	for _, name := range managedDistFiles() {
 		if !isRegularFile(e.get(name)) {
 			return fmt.Errorf("%w: %s", errManagedDistFile, name)
 		}

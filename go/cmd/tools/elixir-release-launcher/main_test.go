@@ -521,7 +521,7 @@ func TestManagedPeerPolicyRefusesMissingFiles(t *testing.T) {
 	t.Parallel()
 
 	for _, service := range []string{appWebNG, appCoreELX, appAgentGateway} {
-		for _, name := range managedDistFiles {
+		for _, name := range managedDistFiles() {
 			for _, tc := range []struct {
 				state string
 				value func(root string) string
