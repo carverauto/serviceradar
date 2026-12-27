@@ -297,7 +297,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   def record_operation(%{request_source: "weekly:" <> id} = operation, targets) do
-    devices = targets |> Enum.map(& &1.canonical_device_uid) |> Enum.sort()
+    devices = Enum.map(targets, & &1.canonical_device_uid)
 
     query =
       WeeklySchedule
@@ -307,7 +307,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       |> Ash.Query.lock(:for_update)
 
     with {:ok, %WeeklySchedule{} = row} <- Ash.read_one(query, actor: @actor),
-         true <- reserve_devices?(row, devices),
+         true <- devices_available?(row, devices),
          :ok <- eligible(id),
          attrs = %{operation_id: operation.id, next_at: DateTime.shift(row.next_at, week: 1)},
          {:ok, _} <- Ash.update(row, attrs, action: :reserve, actor: @actor) do
@@ -319,18 +319,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
 
   def record_operation(_operation, _targets), do: :ok
 
-  defp reserve_devices?(row, devices) do
-    locks =
-      Ash.Query.filter(
-        WeeklySchedule,
-        id == ^row.id and
-          fragment(
-            "(SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(?::text || ':' || uid, 0))) FROM unnest(?::text[]) AS device(uid))",
-            playbook_id,
-            ^devices
-          )
-      )
-
+  defp devices_available?(row, devices) do
     conflicts =
       Ash.Query.filter(
         WeeklySchedule,
@@ -343,7 +332,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
              ))
       )
 
-    Ash.exists?(locks, actor: @actor) and not Ash.exists?(conflicts, actor: @actor)
+    not Ash.exists?(conflicts, actor: @actor)
   end
 
   defp armed(id, operation_id, owner) do

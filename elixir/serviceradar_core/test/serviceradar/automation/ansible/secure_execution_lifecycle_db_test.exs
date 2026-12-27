@@ -8,6 +8,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
+  alias ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions
   alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction, as: Contraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher, as: Dispatcher
@@ -174,42 +175,65 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   end
 
   @tag sandbox: :unboxed
-  test "competing weekly transactions exclude only intersecting devices for the same playbook" do
-    playbook = Ecto.UUID.bingenerate()
+  test "weekly persistence waits for the device fence before rejecting an active overlap" do
+    uid = "sr:weekly-#{Ash.UUID.generate()}"
+    Repo.query!("INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [uid])
+    on_exit(fn -> Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid=$1", [uid]) end)
+
     parent = self()
     supervisor = start_supervised!(Task.Supervisor)
 
-    first =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Repo.transaction(fn ->
-          assert :ok = reserve(playbook, ["sr:example-a", "sr:example-b"])
-          send(parent, :reserved)
+    assert {:error, :released} =
+             Repo.transaction(fn ->
+               {uuid, fixture, _, _} = weekly_launch(uid)
 
-          receive do
-            :release -> Repo.rollback(:released)
-          after
-            10_000 -> Repo.rollback(:timeout)
-          end
-        end)
+               %{rows: [[playbook, backend]]} =
+                 Repo.query!(
+                   "SELECT playbook_id, pg_backend_pid() FROM platform.ansible_weekly_delegations WHERE id=$1",
+                   [uuid]
+                 )
+
+               {id, owner} = claim_schedule(playbook)
+               operation = operation_attrs(fixture.target.membership_id, "weekly:" <> id, owner)
+               plan = %{operation: operation, targets: [fixture.target]}
+
+               holder =
+                 Task.Supervisor.async_nolink(supervisor, fn ->
+                   hold_device_until_blocked(uid, parent, backend)
+                 end)
+
+               assert_receive :locked, 5_000
+               assert {:error, :delegation_changed} = AshActions.persist_plan(plan, %{})
+               assert {:ok, true} = Task.await(holder)
+               Repo.rollback(:released)
+             end)
+  end
+
+  defp hold_device_until_blocked(uid, parent, backend) do
+    Repo.transaction(fn ->
+      Repo.query!("SELECT uid FROM platform.ocsf_devices WHERE uid=$1 FOR NO KEY UPDATE", [uid])
+      send(parent, :locked)
+
+      Enum.any?(1..200, fn _ ->
+        Process.sleep(10)
+        Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [backend]).rows == [[true]]
       end)
-
-    try do
-      assert_receive :reserved, 5_000
-
-      assert {:error, :released} =
-               Repo.transaction(fn ->
-                 assert :ok = reserve(playbook, ["sr:example-c"])
-                 assert :ok = reserve(Ecto.UUID.bingenerate(), ["sr:example-b"])
-                 assert {:error, :delegation_changed} = reserve(playbook, ["sr:example-b"])
-                 Repo.rollback(:released)
-               end)
-    after
-      send(first.pid, :release)
-      assert {:error, :released} = Task.await(first)
-    end
+    end)
   end
 
   defp reserve(playbook, devices) do
+    {id, owner} = claim_schedule(playbook)
+
+    operation = %{
+      id: Ash.UUID.generate(),
+      request_source: "weekly:" <> id,
+      initiator_principal_id: owner
+    }
+
+    WeeklyDelegation.record_operation(operation, Enum.map(devices, &%{canonical_device_uid: &1}))
+  end
+
+  defp claim_schedule(playbook) do
     %{rows: [[id, owner]]} =
       Repo.query!(
         """
@@ -223,13 +247,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
         [playbook]
       )
 
-    operation = %{
-      id: Ash.UUID.generate(),
-      request_source: "weekly:" <> id,
-      initiator_principal_id: owner
-    }
-
-    WeeklyDelegation.record_operation(operation, Enum.map(devices, &%{canonical_device_uid: &1}))
+    {id, owner}
   end
 
   test "weekly recovery pauses a launch missing its attestation" do
@@ -497,9 +515,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     leased
   end
 
-  defp weekly_launch do
+  defp weekly_launch(uid \\ nil) do
     id = Ecto.UUID.generate()
-    fixture = fixture(:dispatching, "weekly:" <> id)
+    fixture = fixture(:dispatching, "weekly:" <> id, uid)
     now = DateTime.utc_now()
     {:ok, attempt} = Attempt.create_planned(launch_attrs(fixture, now), actor: @actor)
 
@@ -575,14 +593,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     attrs
   end
 
-  defp fixture(state, source \\ "db_test") do
+  defp fixture(state, source \\ "db_test", uid \\ nil) do
     suffix = System.unique_integer([:positive])
     controller_id = Ash.UUID.generate()
     membership_id = Ash.UUID.generate()
-    device_uid = "sr:secure-execution-db-#{suffix}"
+    device_uid = uid || "sr:secure-execution-db-#{suffix}"
     source_fingerprint = "sha256:" <> String.duplicate("d", 64)
 
-    SQL.query!(Repo, "INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [device_uid])
+    if is_nil(uid) do
+      SQL.query!(Repo, "INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [device_uid])
+    end
 
     SQL.query!(
       Repo,
@@ -617,29 +637,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       [membership_id, controller_id, device_uid, source_fingerprint]
     )
 
-    {:ok, operation} =
-      AutomationOperation.create_operation(
-        %{
-          tenant_id: "platform",
-          action: "ansible.playbook.run",
-          mutating: true,
-          check_mode: false,
-          initiator_principal_type: :human,
-          initiator_principal_id: Ecto.UUID.generate(),
-          authorization_version: String.duplicate("1", 64),
-          authority_ceiling: %{"target_membership_ids" => [membership_id]},
-          approval_snapshot: %{},
-          request_source: source,
-          declared_inputs: %{},
-          input_classifications: %{},
-          input_digest: String.duplicate("2", 64),
-          target_digest: String.duplicate("3", 64),
-          callback_actions: [],
-          run_budget: %{},
-          metadata: %{}
-        },
-        actor: @actor
-      )
+    attrs = operation_attrs(membership_id, source, Ecto.UUID.generate())
+    {:ok, operation} = AutomationOperation.create_operation(attrs, actor: @actor)
 
     {:ok, operation} =
       AutomationOperation.record_state(operation, %{state: state}, actor: @actor)
@@ -693,6 +692,28 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       target: target,
       controller_id: controller_id,
       device_uid: device_uid
+    }
+  end
+
+  defp operation_attrs(membership_id, source, owner) do
+    %{
+      tenant_id: "platform",
+      action: "ansible.playbook.run",
+      mutating: true,
+      check_mode: false,
+      initiator_principal_type: :human,
+      initiator_principal_id: owner,
+      authorization_version: String.duplicate("1", 64),
+      authority_ceiling: %{"target_membership_ids" => [membership_id]},
+      approval_snapshot: %{},
+      request_source: source,
+      declared_inputs: %{},
+      input_classifications: %{},
+      input_digest: String.duplicate("2", 64),
+      target_digest: String.duplicate("3", 64),
+      callback_actions: [],
+      run_budget: %{},
+      metadata: %{}
     }
   end
 end
