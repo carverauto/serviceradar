@@ -4209,3 +4209,113 @@ fn snapshot_member_refused_by_history_cap_keeps_its_membership() {
     assert_eq!(found_pid(&shard, &lookup, 90), Some(1));
     assert_accounting(&shard);
 }
+
+#[test]
+fn lease_displaced_inside_the_snapshot_that_reported_it_keeps_its_membership() {
+    // Oracle: a snapshot only omits leases it did not report (design.md
+    // snapshot reconciliation), whatever order its members arrive in. A and B
+    // are both reported at 70 and B displaces A under history_cap = 1; after B
+    // closes at 80, A's CLOSE at 100 keeps A valid through 100.
+    let a = owner(b"agent-inside", 1, b"", b"");
+    let b = owner(b"agent-inside", 2, b"", b"");
+    let k = EndpointKey::new(1, 6, ip6(210), 443);
+    let key = EventKey::Endpoint(k);
+    let lookup = LookupKey::Endpoint(k);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        ..ShardConfig::default()
+    });
+    assert!(shard.begin_snapshot(b"agent-inside", 70));
+    for (o, ev) in [
+        (&a, socket_ev(LeaseOp::Snapshot, key, 1, 0, 70, 60, false)),
+        (&b, socket_ev(LeaseOp::Snapshot, key, 2, 60, 70, 600, false)),
+    ] {
+        assert_eq!(shard.apply_event(o, &ev), Ok(true));
+    }
+    assert_eq!(shard.complete_snapshot(b"agent-inside"), 0);
+    assert_eq!(found_pid(&shard, &lookup, 75), Some(2));
+    let close_b = socket_ev(LeaseOp::Close, key, 2, 60, 80, 600, true);
+    assert_eq!(shard.apply_event(&b, &close_b), Ok(true));
+    let close_a = socket_ev(LeaseOp::Close, key, 1, 0, 100, 60, true);
+    assert_eq!(shard.apply_event(&a, &close_a), Ok(true));
+    assert_eq!(found_pid(&shard, &lookup, 90), Some(1));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn refused_membership_of_an_outranked_member_leaves_the_snapshot_incomplete() {
+    // Oracle: the byte ceiling set to exactly what B, C and B's report use, so
+    // recording outranked A's membership must be refused, and design.md: a
+    // snapshot missing a member's evidence never closes anything as omitted.
+    // C, unreported, therefore stays open.
+    let a = owner(b"agent-full-member", 1, b"", b"");
+    let b = owner(b"agent-full-member", 2, b"", b"");
+    let k = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(211), 443));
+    let other = EndpointKey::new(1, 6, ip6(212), 443);
+    let other_ev = EventKey::Endpoint(other);
+    let config = |max_bytes| ShardConfig {
+        history_cap: 1,
+        ..budget_config(max_bytes)
+    };
+    let prepare = |shard: &mut OwnershipShard| {
+        for ev in [
+            socket_ev(LeaseOp::Open, k, 2, 60, 60, 600, false),
+            socket_ev(LeaseOp::Open, other_ev, 3, 0, 0, 600, false),
+        ] {
+            assert_eq!(shard.apply_event(&b, &ev), Ok(true));
+        }
+        assert!(shard.begin_snapshot(b"agent-full-member", 70));
+        let report_b = socket_ev(LeaseOp::Snapshot, k, 2, 60, 70, 600, false);
+        assert_eq!(shard.apply_event(&b, &report_b), Ok(true));
+    };
+    let mut probe = OwnershipShard::new(config(usize::MAX));
+    prepare(&mut probe);
+    let mut shard = OwnershipShard::new(config(probe.memory_stats().total_allocated_bytes()));
+    prepare(&mut shard);
+
+    let report_a = socket_ev(LeaseOp::Snapshot, k, 1, 0, 70, 60, false);
+    assert_eq!(shard.apply_event(&a, &report_a), Ok(false));
+    assert_eq!(shard.complete_snapshot(b"agent-full-member"), 0);
+    assert_eq!(shard.stats().incomplete_snapshots, 1);
+    assert!(matches!(
+        shard.lookup_with_skew(&LookupKey::Endpoint(other), 80, 0),
+        LookupOutcome::Found { closed: false, .. }
+    ));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn cache_resolved_workload_counts_like_an_explicit_one() {
+    // Oracle: the workload-cache contract makes a cached workload identity
+    // part of the owner exactly as if the event carried it, so under an
+    // omission cap an OPEN observed at 10 that is no richer cannot replace the
+    // owner the cache-resolved OPEN supplied at 30.
+    let cached = owner(b"agent-rich", 1, b"ctr-rich", b"");
+    let other = owner(b"agent-rich", 1, b"ctr-other", b"wl-other");
+    let k = EndpointKey::new(1, 6, ip6(216), 443);
+    let key = EventKey::Endpoint(k);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    assert!(shard.put_workload_identity(1, b"agent-rich", b"ctr-rich", b"wl-rich"));
+    shard.advance_time(0);
+    let first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    assert_eq!(shard.apply_event(&cached, &first), Ok(true));
+    shard.advance_time(81);
+    assert!(shard.begin_snapshot(b"agent-rich", 90));
+    assert_eq!(shard.complete_snapshot(b"agent-rich"), 0);
+    let reopen = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    assert_eq!(shard.apply_event(&cached, &reopen), Ok(true));
+    let late = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+    assert_eq!(shard.apply_event(&other, &late), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(k), 30, 0) {
+        LookupOutcome::Found { owner_id, .. } => {
+            let found = shard.owner(owner_id).unwrap();
+            assert_eq!(found.container_id, b"ctr-rich");
+            assert_eq!(found.workload_identity, b"wl-rich");
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}

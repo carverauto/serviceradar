@@ -618,7 +618,7 @@ impl OwnerTable {
             0
         } else {
             OWNER_FLAG_HAS_CONTAINER
-        } | (owner_richness(input) << OWNER_RICHNESS_SHIFT);
+        } | (owner_richness(&effective) << OWNER_RICHNESS_SHIFT);
         self.meta.push(OwnerMeta {
             offset,
             len,
@@ -1427,7 +1427,12 @@ impl OwnershipShard {
             Some(at) => ev.last_seen >= at,
         };
         let had = existing.flags >> OWNER_RICHNESS_SHIFT;
-        let has = owner_richness(owner);
+        let has = owner_richness(&OwnerTable::effective(
+            &self.owners.workload_cache,
+            partition,
+            Some(agent_idx),
+            owner,
+        ));
         let owner_fresh = capped_fresh(has > had, has < had, owner_at);
         let remote_fresh = capped_fresh(
             ev.remote.is_some() && node.remote == EMPTY,
@@ -1612,7 +1617,7 @@ impl OwnershipShard {
                     }
                     if in_horizon {
                         self.stats.history_evicted += 1;
-                        self.record_refused_member(owner.agent_id, ev);
+                        return Ok(self.record_refused_member(owner.agent_id, ev));
                     }
                     return Ok(true);
                 }
@@ -1642,12 +1647,18 @@ impl OwnershipShard {
             }
             _ => None,
         };
-        let victim_report = match victim {
-            Some((_, idx, true)) if victim_tombstone.is_none() => {
+        let victim_report = match (key_ref, victim) {
+            (Some(kr), Some((_, idx, true))) if victim_tombstone.is_none() => {
                 let node = *self.intervals.get(idx);
                 let (first, finish) = self.get_times(idx, &node);
                 let agent_idx = self.owners.meta(node.owner_id()).agent_idx;
+                let session = self
+                    .snapshots
+                    .get(&agent_idx)
+                    .filter(|s| s.seen.contains(&(kr, node.lease_id())))
+                    .map(|s| s.snapshot_time);
                 self.reported_snapshot(agent_idx, first, finish, cap_cutoff)
+                    .max(session)
                     .map(|at| ((agent_idx, node.lease_id()), at))
             }
             _ => None,
@@ -1975,7 +1986,7 @@ impl OwnershipShard {
                 _ => {
                     if incoming.0 {
                         self.stats.history_evicted += 1;
-                        self.record_refused_member(owner.agent_id, ev);
+                        return Ok(self.record_refused_member(owner.agent_id, ev));
                     }
                     return Ok(true);
                 }
@@ -2004,12 +2015,18 @@ impl OwnershipShard {
             Some((pos, true)) if evicted_addr_tombstone.is_none() => {
                 self.addr_leases.get(&key).and_then(|set| {
                     let evicted = set.leases[pos];
+                    let session = self
+                        .snapshots
+                        .get(&evicted.agent_idx)
+                        .filter(|s| s.seen_addrs.contains(&(key, evicted.lease_id)))
+                        .map(|s| s.snapshot_time);
                     self.reported_snapshot(
                         evicted.agent_idx,
                         evicted.first,
                         evicted.finish,
                         cap_cutoff,
                     )
+                    .max(session)
                     .map(|at| ((evicted.agent_idx, evicted.lease_id), at))
                 })
             }
@@ -2904,10 +2921,11 @@ impl OwnershipShard {
 
     /// Record the snapshot membership of a non-close event that `history_cap`
     /// refused: the open snapshot session it reports in, or the latest
-    /// completed snapshot it was valid at, within the byte budget.
-    fn record_refused_member(&mut self, agent_id: &[u8], ev: &WireEvent) {
+    /// completed snapshot it was valid at. Returns `false` when the byte
+    /// budget refuses it.
+    fn record_refused_member(&mut self, agent_id: &[u8], ev: &WireEvent) -> bool {
         let Some(agent_idx) = self.owners.find_agent(agent_id) else {
-            return;
+            return true;
         };
         let session = self
             .snapshots
@@ -2922,12 +2940,14 @@ impl OwnershipShard {
             cutoff,
         );
         let Some(at) = completed.max(session) else {
-            return;
+            return true;
         };
         let member = (agent_idx, ev.lease_id);
-        if self.admit(ev.connected, false, self.reported_member_growth(member)) {
-            self.note_reported_member(member, at);
+        if !self.admit(ev.connected, false, self.reported_member_growth(member)) {
+            return false;
         }
+        self.note_reported_member(member, at);
+        true
     }
 
     /// The oldest terminal boundary still inside the horizon of the shard
