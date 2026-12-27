@@ -67,6 +67,10 @@ jobs:
       COSIGN_CERTIFICATE_OIDC_ISSUER: ${{ secrets.COSIGN_CERTIFICATE_OIDC_ISSUER }}
       COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP: ${{ secrets.COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP }}
       BAZELISK_HOME: ${{ github.workspace }}/.cache/bazelisk
+      # --remote_download_outputs=toplevel materializes top-level oci_push
+      # runfiles (index.json and image blobs) on the runner when harbor-publish.py
+      # builds all push targets once and executes the scripts directly.
+      BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=toplevel --stamp
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
