@@ -3406,10 +3406,10 @@ analytics:
     # analytics object store (DuckDB/StarRocks), never the CNPG Barman destination.
     profile: sharedNothing
     operatorChartVersion: "1.11.7"
-    # Fresh installs target 4.1.8. Existing 3.5 clusters must follow
-    # docs/starrocks-upgrade.md through 4.0.17 before applying these pins;
-    # existing 4.1 clusters take the patch roll in the same runbook.
-    imageTag: "4.1.8"
+    # Fresh installs target 4.2.1. Existing 3.5 clusters must follow
+    # docs/starrocks-upgrade.md through 4.0.17 and 4.1.8 before applying
+    # these pins; existing 4.1 clusters hop to 4.2.1 in the same runbook.
+    imageTag: "4.2.1"
     # The warehouse database core and web read, load and retain through. Core
     # creates and migrates it on start: the files under priv/starrocks name
     # `serviceradar`, and the schema migrator retargets them to this name

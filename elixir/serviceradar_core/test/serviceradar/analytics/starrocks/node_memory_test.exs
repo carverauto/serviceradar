@@ -8,12 +8,22 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemoryTest do
   @gib 1_073_741_824
   @mib 1_048_576
 
-  # StarRocks' own defaults, all changeable at runtime.
+  # StarRocks 4.1.x defaults, all changeable at runtime.
   @defaults %{
     "mem_limit" => {"70%", false},
     "datacache_mem_size" => {"20%", true},
     "update_memory_limit_percent" => {"60", true},
     "lake_metadata_cache_limit" => {"2147483648", true}
+  }
+
+  # StarRocks 4.2+ removed lake_metadata_cache_limit and split it into tablet
+  # (default 5%) and segment (default 10%) metadata cache percentages.
+  @defaults_42 %{
+    "mem_limit" => {"70%", false},
+    "datacache_mem_size" => {"20%", true},
+    "update_memory_limit_percent" => {"60", true},
+    "lake_tablet_metadata_cache_limit_percent" => {"5", true},
+    "lake_segment_metadata_cache_limit_percent" => {"10", true}
   }
 
   # A warehouse the way the Frontend answers: node listings with MemLimit as
@@ -123,6 +133,50 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemoryTest do
     assert warning =~ "update_memory_limit_percent is 60, ServiceRadar ships 30"
   end
 
+  test "a StarRocks 4.2 shared-data compute node gets the split metadata cache percents and ignores the removed key" do
+    compute_nodes = [["101", "cn-0.example.com", "true", "6.300GB"]]
+
+    assert {:ok, [applied]} =
+             NodeMemory.converge(warehouse([], compute_nodes, %{101 => @defaults_42}))
+
+    assert Enum.sort(updates()) ==
+             Enum.sort([
+               update("datacache_mem_size", "10%", 101),
+               update("update_memory_limit_percent", "30", 101),
+               update("lake_tablet_metadata_cache_limit_percent", "4", 101),
+               update("lake_segment_metadata_cache_limit_percent", "4", 101)
+             ])
+
+    assert states(applied) == %{
+             "datacache_mem_size" => :applied,
+             "update_memory_limit_percent" => :applied,
+             "lake_tablet_metadata_cache_limit_percent" => :applied,
+             "lake_segment_metadata_cache_limit_percent" => :applied
+           }
+
+    converged_configs = %{
+      101 => %{
+        @defaults_42
+        | "datacache_mem_size" => {"10%", true},
+          "update_memory_limit_percent" => {"30", true},
+          "lake_tablet_metadata_cache_limit_percent" => {"4", true},
+          "lake_segment_metadata_cache_limit_percent" => {"4", true}
+      }
+    }
+
+    assert {:ok, [converged]} =
+             NodeMemory.converge(warehouse([], compute_nodes, converged_configs))
+
+    assert updates() == []
+
+    assert states(converged) == %{
+             "datacache_mem_size" => :converged,
+             "update_memory_limit_percent" => :converged,
+             "lake_tablet_metadata_cache_limit_percent" => :converged,
+             "lake_segment_metadata_cache_limit_percent" => :converged
+           }
+  end
+
   test "shared-nothing backends get no lake metadata cache setting" do
     backends = [["201", "be-0.example.com", "true", "6.300GB"]]
 
@@ -135,6 +189,17 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemoryTest do
              ])
 
     refute Map.has_key?(states(node), "lake_metadata_cache_limit")
+
+    assert {:ok, [node_42]} = NodeMemory.converge(warehouse(backends, [], %{201 => @defaults_42}))
+
+    assert Enum.sort(updates()) ==
+             Enum.sort([
+               update("datacache_mem_size", "10%", 201),
+               update("update_memory_limit_percent", "30", 201)
+             ])
+
+    refute Map.has_key?(states(node_42), "lake_tablet_metadata_cache_limit_percent")
+    refute Map.has_key?(states(node_42), "lake_segment_metadata_cache_limit_percent")
   end
 
   test "the reserve under each node's detected memory is reported, and a small one warned about" do

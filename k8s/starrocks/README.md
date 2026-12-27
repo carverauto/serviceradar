@@ -8,7 +8,7 @@ StarRocks; it connects to a cluster you run, and these files are that cluster:
 | File | What it installs |
 | --- | --- |
 | `values.yaml` | the StarRocks operator, chart/operator **1.11.7** |
-| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.1.8** |
+| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.2.1** |
 | `values-cluster-shared-data.yaml` | an overlay on `values-cluster.yaml` for shared-data: compute nodes (CN) with a local cache over an object-storage bucket |
 | `values-cluster-shared-data-dedicated-cache.yaml` | an opt-in overlay on the shared-data overlay for compute nodes whose cache gets its own fast disk (see [Data cache disk](#data-cache-disk)) |
 | `namespace.yaml`, `network-policy.yaml` | the `starrocks` namespace and the ingress policy ServiceRadar needs |
@@ -36,10 +36,11 @@ sysctl for it belongs with that cluster, not here.
 
 These pins are for fresh installs and clusters that have completed the upgrade.
 For an existing 3.5 cluster, follow [the staged upgrade runbook](../../docs/starrocks-upgrade.md):
-3.5.21 -> 4.0.17 -> 4.1.8, compute nodes before frontends, with the leader
-frontend last. A cluster already on 4.1 takes the patch roll in the same
-runbook. Applying the final values to all components at once skips that
-ordering. After reaching 4.1, rollback is supported only to 4.0.6 or later.
+3.5.21 -> 4.0.17 -> 4.1.8 -> 4.2.1, compute nodes before frontends, with the
+leader frontend last. A cluster already on 4.1 hops directly to 4.2.1 using
+the same runbook. Applying the final values to all components at once skips
+that ordering. After reaching 4.2, rollback is supported only to 4.1.9 or
+later.
 
 Both values files set `enable_online_optimize_table = true` in the frontend
 config. StarRocks 4.1.6 made online optimize opt-in, and without it a bucket
@@ -232,7 +233,13 @@ minutes after that (a node restart puts runtime values back to the file):
 | --- | --- | --- |
 | `datacache_mem_size` | `10%` of the node's process limit (on a BE it also caps the page cache) | `20%` |
 | `update_memory_limit_percent` | `30` (primary-key index) | `60` |
-| `lake_metadata_cache_limit` | shared-data CNs only: 8% of the node's process limit, rounded down to 64 MiB, between 128 MiB and 2 GiB (512 MiB at a 6.3 GiB process limit) | 2 GiB |
+| `lake_tablet_metadata_cache_limit_percent` | shared-data CNs on StarRocks 4.2+: `4` (4% of the node's process limit) | `5` |
+| `lake_segment_metadata_cache_limit_percent` | shared-data CNs on StarRocks 4.2+: `4` (4% of the node's process limit) | `10` |
+| `lake_metadata_cache_limit` | shared-data CNs on StarRocks 4.1.x only (removed in 4.2): 8% of the node's process limit, rounded down to 64 MiB, between 128 MiB and 2 GiB (512 MiB at a 6.3 GiB process limit) | 2 GiB |
+
+StarRocks 4.2 removed `lake_metadata_cache_limit` (ignored in `cn.conf`,
+absent from `information_schema.be_configs`) and replaced it with the two
+percentage keys above. Core selects whichever keys `be_configs` exposes.
 
 It writes a key only when the node's live value differs, and only when
 `be_configs` reports the key `MUTABLE` on that node. StarRocks 4.1.8 can
@@ -1064,7 +1071,7 @@ seccomp) or farm01 `serviceradar`.
 | Operator chart | `starrocks/operator` `1.11.7` |
 | Cluster chart | `starrocks/starrocks` `1.11.7` |
 | Operator image | `starrocks/operator:v1.11.7` |
-| FE/BE/CN image | `starrocks/fe-ubuntu:4.1.8`, `starrocks/be-ubuntu:4.1.8`, `starrocks/cn-ubuntu:4.1.8` |
+| FE/BE/CN image | `starrocks/fe-ubuntu:4.2.1`, `starrocks/be-ubuntu:4.2.1`, `starrocks/cn-ubuntu:4.2.1` |
 | CRD | `starrocksclusters.starrocks.com` from operator tag `v1.11.7` |
 | Namespace | `starrocks`, PSS `baseline` (audit/warn `restricted`) |
 | Profile | farm01: 3 FE + 3 BE shared-nothing; carverauto: 3 FE + 3 CN shared-data |

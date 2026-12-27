@@ -2,7 +2,7 @@
 # Chart: starrocks/starrocks 1.11.7. See README.md.
 # The shared-data (CN + object storage) profile is values-cluster-shared-data.yaml.
 #
-# Pin: StarRocks 4.1.8 (not 4.1-latest / not :latest).
+# Pin: StarRocks 4.2.1 (not 4.2-latest / not :latest).
 # Existing clusters: follow docs/starrocks-upgrade.md; do not apply both
 # FE and BE image changes together during a version upgrade.
 # Namespace: starrocks (baseline). Operator is a separate Helm release.
@@ -50,14 +50,14 @@ starrocksCluster:
   waitForFullRollout: true
   componentValues:
     image:
-      tag: "4.1.8"
+      tag: "4.2.1"
     runAsNonRoot: false
 
 starrocksFESpec:
   replicas: 3
   image:
     repository: starrocks/fe-ubuntu
-    tag: "4.1.8"
+    tag: "4.2.1"
   imagePullPolicy: IfNotPresent
   runAsNonRoot: false
   service:
@@ -135,7 +135,7 @@ starrocksBeSpec:
   replicas: 3
   image:
     repository: starrocks/be-ubuntu
-    tag: "4.1.8"
+    tag: "4.2.1"
   imagePullPolicy: IfNotPresent
   runAsNonRoot: false
   service:
