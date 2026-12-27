@@ -64,26 +64,13 @@ check_exchanged_while_entered "$agent_postinstall" $state/agent/tmp
 check_linked_var_lib "$agent_postinstall" $state/agent/versions/seed-installed:755 \
     $inventory:750
 
-# A unit start can give endpoint-inventory back to its owner while its subdirectories
-# are locked, and an entry there can then be exchanged. Do that after the last lock:
-# what the link points to must not get the saved mode of profile.
-prepare_recorded_root
-mv "$test_root/bin/chmod" "$test_root/bin/recorded-chmod"
-cat > "$test_root/bin/chmod" <<EOF
-#!/usr/bin/env bash
-"$test_root/bin/recorded-chmod" "\$@" || exit
-if [[ "\$1" == go-w && "\$PWD" == "$test_root$inventory/tmp" ]]; then
-    mv "$test_root$inventory/profile" "$test_root/moved"
-    ln -s "$test_root/outside" "$test_root$inventory/profile"
-fi
-EOF
-chmod +x "$test_root/bin/chmod"
-if run_recorded "$agent_postinstall"; then
-    fail "$agent_postinstall went on after endpoint-inventory/profile was exchanged"
-fi
-[[ -L "$test_root$inventory/profile" ]] || fail "endpoint-inventory/profile was never exchanged"
-outside_unchanged || fail "$agent_postinstall followed the link that replaced profile"
+# The mode that was saved for profile must not reach what the link points to.
+check_exchanged_after_lock "$agent_postinstall" $inventory/tmp go-w $inventory/profile
 check_mode $inventory/spool 2770
+# Nor may a directory be created in it, or a file be removed.
+check_exchanged_after_lock "$agent_postinstall" $state/agent/versions 0755 $state/agent/versions
+check_exchanged_after_lock "$agent_postinstall" $state/agent/versions/seed-installed 0755 \
+    $state/agent/versions/seed-installed
 
 # TERM while the subdirectories are locked: they get their modes back.
 for run_shell in "${sh_shells[@]}"; do

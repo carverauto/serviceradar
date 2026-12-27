@@ -92,6 +92,7 @@ prepare_nats_logs() {
             exit 1
         fi
         [ -e "$nats_log" ] || (set -C && : > "$nats_log") || exit 1
+        [ -n "$postinstall_root" ] || chown -h nats:serviceradar "$nats_log" || exit 1
         chmod 640 "$nats_log" || exit 1
     done
 }
@@ -145,11 +146,16 @@ if [ -L "$postinstall_root/var/lib/nats/jetstream" ]; then
     exit 1
 fi
 mkdir -p "$postinstall_root/var/lib/nats/jetstream"
+set_nats_owner nats:serviceradar /var/lib/nats/jetstream
 in_dir /var/lib/nats/jetstream chmod 750
 hold_nats_dir /var/log/nats 750
 in_dir /var/log/nats prepare_nats_logs
+# What the package prepares has its owner by now. The rest is the server's own files,
+# and a server that runs can remove one while chown walks the tree, which makes chown
+# fail. That must not stop an upgrade.
 if [ -z "$postinstall_root" ]; then
-    chown -h -R nats:serviceradar /var/lib/nats /var/log/nats
+    chown -h -R nats:serviceradar /var/lib/nats /var/log/nats ||
+        echo "Warning: could not change the owner of every file of the NATS server" >&2
 fi
 release_nats_dirs
 

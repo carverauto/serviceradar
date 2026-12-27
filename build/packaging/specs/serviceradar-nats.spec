@@ -120,6 +120,7 @@ prepare_nats_logs() {
             exit 1
         fi
         [ -e "$nats_log" ] || (set -C && : > "$nats_log") || exit 1
+        chown -h nats:nats "$nats_log" || exit 1
         chmod 750 "$nats_log" || exit 1
     done
 }
@@ -132,10 +133,15 @@ if [ -L /var/lib/nats/jetstream ]; then
     exit 1
 fi
 mkdir -p /var/lib/nats/jetstream || exit 1
+in_dir /var/lib/nats/jetstream chown nats:nats || exit 1
 in_dir /var/lib/nats/jetstream chmod 750 || exit 1
 hold_nats_dir /var/log/nats 750
 in_dir /var/log/nats prepare_nats_logs || exit 1
-chown -h -R nats:nats /var/lib/nats /var/log/nats || exit 1
+# What the package prepares has its owner by now. The rest is the server's own files,
+# and a server that runs can remove one while chown walks the tree, which makes chown
+# fail. That must not stop an upgrade.
+chown -h -R nats:nats /var/lib/nats /var/log/nats ||
+    echo "Warning: could not change the owner of every file of the NATS server" >&2
 release_nats_dirs || exit 1
 
 if [ $1 -eq 1 ]; then

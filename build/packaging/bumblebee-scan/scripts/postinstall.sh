@@ -78,13 +78,15 @@ trap release_shared_dir EXIT
 trap 'exit 1' HUP INT TERM
 
 # Create a state directory, or take over an existing one, as root. Lock parents
-# before children, and set the final owner and mode children first.
+# before children, and set the final owner and mode children first. A unit start can
+# give a parent back to its owner meanwhile, so each directory is created from inside
+# its parent. The "." that in_dir adds exists already.
 lock_state_dir() {
     if [ -L "$1" ]; then
         echo "Error: refusing symlinked $1" >&2
         exit 1
     fi
-    mkdir -p "$1"
+    in_dir "${1%/*}" mkdir -p "${1##*/}"
     in_dir "$1" chown root:root
     in_dir "$1" chmod go-w
 }

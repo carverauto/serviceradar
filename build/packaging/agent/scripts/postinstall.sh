@@ -63,7 +63,9 @@ trap 'exit 1' HUP INT TERM
 
 # systemd gives a directory that a unit lists in StateDirectory= back to its owner
 # when the unit starts, which can happen while this script runs. A lock on a parent is
-# therefore not enough to rely on a path below it; each change goes through in_dir.
+# therefore not enough to rely on a path below it. Each directory is created from
+# inside its parent and changed from inside itself, through in_dir. Only root can change
+# what holds the two shared directories, so those are created by path.
 lock_runtime_dir() {
     dir="$1"
     mode="${2:-}"
@@ -75,7 +77,11 @@ lock_runtime_dir() {
         echo "Error: expected directory at $dir" >&2
         exit 1
     fi
-    mkdir -p "$dir"
+    case "$dir" in
+        /var/lib/serviceradar | /etc/serviceradar) mkdir -p "$dir" ;;
+        # The "." that in_dir adds exists already.
+        *) in_dir "${dir%/*}" mkdir -p "${dir##*/}" ;;
+    esac
     if [ -z "$mode" ]; then
         saved_mode="$(shared_write_access "$dir")"
         saved_modes="$saved_mode:$dir $saved_modes"
@@ -87,6 +93,11 @@ lock_runtime_dir() {
 own_runtime_dir() {
     in_dir "$1" chown serviceradar:serviceradar
     in_dir "$1" chmod "$2"
+}
+
+# Runs inside versions/seed-installed.
+remove_partial_seed() {
+    rm -f ./serviceradar-agent.new
 }
 
 # Create serviceradar group if it doesn't exist
@@ -115,7 +126,7 @@ lock_runtime_dir /var/lib/serviceradar/agent 0755
 lock_runtime_dir /var/lib/serviceradar/agent/tmp 0755
 lock_runtime_dir /var/lib/serviceradar/agent/versions 0755
 lock_runtime_dir /var/lib/serviceradar/agent/versions/seed-installed 0755
-rm -f /var/lib/serviceradar/agent/versions/seed-installed/serviceradar-agent.new
+in_dir /var/lib/serviceradar/agent/versions/seed-installed remove_partial_seed
 own_runtime_dir /var/lib/serviceradar/agent/versions/seed-installed 0755
 own_runtime_dir /var/lib/serviceradar/agent/versions 0755
 own_runtime_dir /var/lib/serviceradar/agent/tmp 0755

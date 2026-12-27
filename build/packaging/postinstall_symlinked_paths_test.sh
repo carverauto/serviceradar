@@ -144,6 +144,8 @@ check_first_install "$bumblebee_postinstall" "$both_shared" /etc/serviceradar:75
     /var/lib/serviceradar:755 "$bumblebee:770" "$bumblebee/spool/runs:750"
 check_given_back_on_term "$bumblebee_postinstall" /var/lib/serviceradar mkdir "$bumblebee"
 check_linked_var_lib "$bumblebee_postinstall" "$bumblebee:770" "$bumblebee/spool/runs:750"
+check_exchanged_while_entered "$bumblebee_postinstall" "$bumblebee"
+check_exchanged_after_lock "$bumblebee_postinstall" "$bumblebee/spool" go-w "$bumblebee/spool"
 check_linked_parent "$bumblebee_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$bumblebee_postinstall" serviceradar-bumblebee-scan
 check_final_owners "$bumblebee_postinstall" \
@@ -166,6 +168,8 @@ prepare_tree=template_upgrade_tree check_shared_dirs_held "$template_postinstall
 check_first_install "$template_postinstall" "$both_shared" /etc/serviceradar:755 \
     /var/lib/serviceradar:755 "$addon:750" "$addon/spool:750"
 check_given_back_on_term "$template_postinstall" /var/lib/serviceradar mkdir "$addon"
+check_exchanged_while_entered "$template_postinstall" "$addon"
+check_exchanged_after_lock "$template_postinstall" "$addon" go-w "$addon"
 check_linked_parent "$template_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$template_postinstall" serviceradar-addon-example
 check_final_owners "$template_postinstall" \
@@ -178,6 +182,7 @@ check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
 check_shared_dirs_held "$faker_postinstall" untouched saved
 check_first_install "$faker_postinstall" "$both_shared" /etc/serviceradar:755 \
     /var/lib/serviceradar:755 /var/lib/serviceradar/faker:755
+check_exchanged_while_entered "$faker_postinstall" /var/lib/serviceradar/faker
 check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
     service:/var/log/serviceradar
@@ -187,6 +192,7 @@ check_shared_dirs_held "$flow_postinstall" saved service:775
 check_given_back_before_start "$flow_postinstall"
 # The package brings its file in /etc/serviceradar, but not /var/lib/serviceradar.
 check_first_install "$flow_postinstall" /var/lib/serviceradar /var/lib/serviceradar:755
+check_exchanged_while_entered "$flow_postinstall" /etc/serviceradar
 check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
     service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
@@ -195,6 +201,7 @@ check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
 check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
 check_shared_dirs_held "$log_postinstall" saved untouched
 check_given_back_before_start "$log_postinstall"
+check_exchanged_while_entered "$log_postinstall" /etc/serviceradar
 check_linked_parent "$log_postinstall" /etc/serviceradar
 check_final_owners "$log_postinstall" service:/var/log/serviceradar \
     service:/usr/local/bin/serviceradar-log-collector \
@@ -203,12 +210,14 @@ check_final_owners "$log_postinstall" service:/var/log/serviceradar \
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
 check_shared_dirs_held "$profiler_postinstall" saved untouched
 check_given_back_before_start "$profiler_postinstall"
+check_exchanged_while_entered "$profiler_postinstall" /etc/serviceradar
 check_linked_parent "$profiler_postinstall" /etc/serviceradar
 check_final_owners "$profiler_postinstall" service:/etc/serviceradar/profiler.toml
 
 check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
 check_shared_dirs_held "$trapd_postinstall" saved untouched
 check_given_back_before_start "$trapd_postinstall"
+check_exchanged_while_entered "$trapd_postinstall" /etc/serviceradar
 check_linked_parent "$trapd_postinstall" /etc/serviceradar
 check_final_owners "$trapd_postinstall" service:/var/log/serviceradar \
     service:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
@@ -220,6 +229,7 @@ check_first_install "$datasvc_postinstall" "$both_shared" /etc/serviceradar:755 
 check_given_back_on_term "$datasvc_postinstall" /etc/serviceradar find /etc/serviceradar
 check_given_back_when_stopped "$datasvc_postinstall"
 check_directory_lock_failure "$datasvc_postinstall"
+check_exchanged_while_entered "$datasvc_postinstall" /etc/serviceradar
 check_linked_parent "$datasvc_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$datasvc_postinstall" service:/etc/serviceradar \
     service:/etc/serviceradar/trapd.json service:/etc/serviceradar/certs \
@@ -233,6 +243,7 @@ component_dir=dusk check_first_install "$sync_postinstall" "$both_shared" \
 check_given_back_on_term "$sync_postinstall" /etc/serviceradar find /etc/serviceradar
 check_given_back_when_stopped "$sync_postinstall"
 check_directory_lock_failure "$sync_postinstall"
+check_exchanged_while_entered "$sync_postinstall" /etc/serviceradar
 check_linked_parent "$sync_postinstall" /var/lib/serviceradar /etc/serviceradar
 component_dir=dusk check_final_owners "$sync_postinstall" service:/etc/serviceradar \
     service:/etc/serviceradar/trapd.json service:/etc/serviceradar/certs \
