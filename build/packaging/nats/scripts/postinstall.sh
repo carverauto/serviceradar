@@ -52,6 +52,12 @@ set_nats_owner() {
     [ -n "$postinstall_root" ] || in_dir "$2" chown "$1"
 }
 
+# exact_mode MODE .
+# chmod keeps the set-user-ID and set-group-ID bits of a directory for a numeric mode.
+exact_mode() {
+    chmod "$1" "$2" && chmod ug-s "$2"
+}
+
 # hold_nats_dir DIR MODE
 # The nats account owns /var/lib/nats and /var/log/nats, and a server that uses them
 # may be running. Hold each as root while entries in it change, then give it to nats
@@ -66,16 +72,16 @@ hold_nats_dir() {
     fi
     mkdir -p "$postinstall_root$1"
     held_nats_dirs="$1 $held_nats_dirs"
-    in_dir "$1" chmod "$2"
+    in_dir "$1" exact_mode "$2"
     set_nats_owner root:root "$1"
-    in_dir "$1" chmod "$2"
+    in_dir "$1" exact_mode "$2"
 }
 
 release_nats_dirs() {
     release_status=0
     for nats_dir in $held_nats_dirs; do
         set_nats_owner nats:serviceradar "$nats_dir" || release_status=1
-        in_dir "$nats_dir" chmod 750 || release_status=1
+        in_dir "$nats_dir" exact_mode 750 || release_status=1
     done
     held_nats_dirs=""
     return "$release_status"
@@ -89,6 +95,10 @@ prepare_nats_logs() {
     for nats_log in nats.log nats-error.log; do
         if [ -L "$nats_log" ]; then
             echo "Error: refusing symlinked /var/log/nats/$nats_log" >&2
+            exit 1
+        fi
+        if [ -e "$nats_log" ] && [ ! -f "$nats_log" ]; then
+            echo "Error: refusing /var/log/nats/$nats_log, which is not a regular file" >&2
             exit 1
         fi
         [ -e "$nats_log" ] || (set -C && : > "$nats_log") || exit 1
@@ -147,7 +157,7 @@ if [ -L "$postinstall_root/var/lib/nats/jetstream" ]; then
 fi
 mkdir -p "$postinstall_root/var/lib/nats/jetstream"
 set_nats_owner nats:serviceradar /var/lib/nats/jetstream
-in_dir /var/lib/nats/jetstream chmod 750
+in_dir /var/lib/nats/jetstream exact_mode 750
 hold_nats_dir /var/log/nats 750
 in_dir /var/log/nats prepare_nats_logs
 # What the package prepares has its owner by now. The rest is the server's own files,

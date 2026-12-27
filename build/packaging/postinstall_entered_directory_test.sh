@@ -59,48 +59,88 @@ check_link_kinds() {
 }
 
 # The trees of an earlier version, with a server that runs: others cannot search the
-# directories, and one log file does not exist.
+# directories, which hand their group to new entries, and one log file does not exist.
 nats_upgrade_tree() {
+    local dir
     make_open_dirs /var/lib/nats /var/lib/nats/jetstream /var/log/nats
-    chmod 0770 "$test_root/var/lib/nats"
+    for dir in "$test_root/var/lib/nats" "$test_root/var/log/nats"; do
+        chmod 2770 "$dir"
+        [[ "$(stat -c '%a' "$dir")" == 2770 ]] || fail "could not set the setgid bit on $dir"
+    done
     mkdir -m 0700 "$test_root/var/lib/nats/jetstream/stream"
     printf 'earlier line\n' > "$test_root/var/log/nats/nats.log"
     chmod 0666 "$test_root/var/log/nats/nats.log"
 }
 
-# Prints each path that the NATS packages prepare with its recorded owner and mode.
+# Prints each path that the NATS packages prepare with its recorded owner, its mode
+# and its kind.
 nats_paths() {
-    local path
+    local path kind
     for path in lib/nats lib/nats/jetstream log/nats log/nats/nats.log log/nats/nats-error.log; do
-        echo "$path $(last_owner "$test_root/var/$path") $(stat -c '%a' "$test_root/var/$path")"
+        if [[ -L "$test_root/var/$path" ]]; then kind=link
+        elif [[ -d "$test_root/var/$path" ]]; then kind=directory
+        elif [[ -f "$test_root/var/$path" ]]; then kind=file
+        else kind=other
+        fi
+        echo "$path $(last_owner "$test_root/var/$path") $(stat -c '%a' "$test_root/var/$path") $kind"
     done
 }
 
 # prepared_nats_paths OWNER LOGMODE
 # Prints what nats_paths must say when everything is prepared.
 prepared_nats_paths() {
-    printf '%s\n' "lib/nats $1 750" "lib/nats/jetstream $1 750" "log/nats $1 750" \
-        "log/nats/nats.log $1 $2" "log/nats/nats-error.log $1 $2"
+    printf '%s\n' "lib/nats $1 750 directory" "lib/nats/jetstream $1 750 directory" \
+        "log/nats $1 750 directory" "log/nats/nats.log $1 $2 file" \
+        "log/nats/nats-error.log $1 $2 file"
 }
 
 # check_nats_upgrade INSTALLER OWNER LOGMODE
 check_nats_upgrade() {
-    local owner mode store="$test_root/var/lib/nats"
-    held_roots="var/lib/nats var/log/nats" prepare_tree=nats_upgrade_tree watched_dir="$store" \
-        check_held "$1"
+    local dir owner mode want store="$test_root/var/lib/nats" logs="$test_root/var/log/nats"
+    held_roots="var/lib/nats var/log/nats" prepare_tree=nats_upgrade_tree \
+        watched_dirs="$store $logs" check_held "$1"
     [[ "$(nats_paths)" == "$(prepared_nats_paths "$2" "$3")" ]] ||
         fail "$1 ended with:"$'\n'"$(nats_paths)"
     [[ "$(cat "$test_root/var/log/nats/nats.log")" == 'earlier line' ]] ||
         fail "$1 changed the content of nats.log"
     [[ "$(stat -c '%a' "$store/jetstream/stream")" == 700 ]] ||
         fail "$1 changed the mode of a directory that the server made"
-    # Root holds the directory with its own group, so a server that runs meanwhile
-    # can only search it as one of the others.
-    grep -q -F "$root_token " "$test_root/watched.log" || fail "$1 never held $store"
-    while read -r owner mode; do
-        [[ "$owner" != "$root_token" ]] || (( 0$mode & 1 )) ||
-            fail "$1 shut a running server out of $store (mode $mode)"
+    # Root holds the store with its own group and mode 711, so a server that runs
+    # meanwhile can only search it as one of the others, and the logs with mode 750.
+    # The setgid bit they had is gone while root holds them.
+    for dir in "$store" "$logs"; do
+        grep -q -F "$dir $root_token " "$test_root/watched.log" || fail "$1 never held $dir"
+    done
+    while read -r dir owner mode; do
+        want=750
+        [[ "$dir" != "$store" ]] || want=711
+        [[ "$owner" != "$root_token" || "$mode" == "$want" ]] ||
+            fail "$1 held $dir with mode $mode, want $want"
     done < "$test_root/watched.log"
+}
+
+# check_nats_log_not_file INSTALLER
+# A log entry that is not a regular file is refused before its owner or mode changes.
+check_nats_log_not_file() {
+    local log kind path before
+    for log in nats.log nats-error.log; do
+        for kind in directory fifo; do
+            prepare_tree=nats_upgrade_tree prepare_recorded_root
+            path="$test_root/var/log/nats/$log"
+            rm -f "$path"
+            if [[ "$kind" == directory ]]; then mkdir -m 0700 "$path"; else mkfifo -m 0600 "$path"; fi
+            before="$(describe "$path") $(stat -c '%F' "$path")"
+            if run_recorded "$1"; then
+                fail "$1 accepted a $kind at $path"
+            fi
+            grep -q -F -x "Error: refusing $path, which is not a regular file" \
+                "$test_root/install.log" || fail "$1 failed at a $kind at $path for another reason"
+            [[ -z "$(last_owner "$path")" ]] ||
+                fail "$1 gave the $kind at $path to $(last_owner "$path")"
+            [[ "$(describe "$path") $(stat -c '%F' "$path")" == "$before" ]] ||
+                fail "$1 changed the $kind at $path from $before to $(describe "$path")"
+        done
+    done
 }
 
 # check_nats_file_vanishes INSTALLER OWNER LOGMODE
@@ -146,7 +186,7 @@ check_nats_given_back_on_term() {
         held_roots="var/lib/nats var/log/nats" prepare_tree=nats_upgrade_tree \
             run_until_term "$1" chmod /var/log/nats/nats.log
         [[ "$(nats_paths 2> /dev/null | grep -E '^l[a-z]+/nats ')" == \
-            "lib/nats $2 750"$'\n'"log/nats $2 750" ]] ||
+            "lib/nats $2 750 directory"$'\n'"log/nats $2 750 directory" ]] ||
             fail "$1 did not give its directories back:"$'\n'"$(nats_paths 2>&1)"
     done
 }
@@ -159,6 +199,7 @@ for installer in "$nats_spec" "$nats_postinstall"; do
     check_nats_upgrade "$installer" "$owner" "$log_mode"
     check_nats_file_vanishes "$installer" "$owner" "$log_mode"
     check_nats_owner_failure "$installer"
+    check_nats_log_not_file "$installer"
     check_nats_given_back_on_term "$installer" "$owner"
     check_linked_parent "$installer" /var/lib/nats /var/log/nats /etc/serviceradar
     for path in /var/lib/nats/jetstream /var/log/nats/nats.log /var/log/nats/nats-error.log; do
@@ -194,15 +235,29 @@ check_replaced_directory "$nats_spec" "$certs"
 check_exchanged_while_entered "$nats_spec" "$certs"
 check_final_owners "$nats_spec" "none:$certs"
 
-parent_open=1 check_installer "$netprobe_unit" \
-    service:/run/serviceradar/netprobe:750 service:/var/lib/serviceradar/netprobe:750
+# systemd runs the netprobe setup with /bin/sh, which is bash on some distributions.
+# The pwd builtin of bash answers from the path it was given, so the setup must ask
+# /bin/pwd under each of them.
+sh_shells=("$(command -v sh)")
+if command -v bash > /dev/null; then
+    sh_shells+=("$(command -v bash)")
+else
+    echo "bash is not installed; the netprobe setup does not run under it"
+fi
+for run_shell in "${sh_shells[@]}"; do
+    parent_open=1 check_installer "$netprobe_unit" \
+        service:/run/serviceradar/netprobe:750 service:/var/lib/serviceradar/netprobe:750
+    for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
+        check_replaced_directory "$netprobe_unit" "$dir"
+    done
+    check_linked_parent "$netprobe_unit" /var/lib/serviceradar
+    check_linked_var_lib "$netprobe_unit" /var/lib/serviceradar/netprobe:750
+    check_final_owners "$netprobe_unit" service:/run/serviceradar/netprobe \
+        service:/var/lib/serviceradar/netprobe
+    check_setgid_cleared "$netprobe_unit" /run/serviceradar/netprobe:750 \
+        /var/lib/serviceradar/netprobe:750
+done
+unset run_shell
 for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
-    check_replaced_directory "$netprobe_unit" "$dir"
     check_exchanged_while_entered "$netprobe_unit" "$dir"
 done
-check_linked_parent "$netprobe_unit" /var/lib/serviceradar
-check_linked_var_lib "$netprobe_unit" /var/lib/serviceradar/netprobe:750
-check_final_owners "$netprobe_unit" service:/run/serviceradar/netprobe \
-    service:/var/lib/serviceradar/netprobe
-check_setgid_cleared "$netprobe_unit" /run/serviceradar/netprobe:750 \
-    /var/lib/serviceradar/netprobe:750

@@ -182,7 +182,7 @@ check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
 check_shared_dirs_held "$faker_postinstall" untouched saved
 check_first_install "$faker_postinstall" "$both_shared" /etc/serviceradar:755 \
     /var/lib/serviceradar:755 /var/lib/serviceradar/faker:755
-check_exchanged_while_entered "$faker_postinstall" /var/lib/serviceradar/faker
+tree_walk=1 check_exchanged_while_entered "$faker_postinstall" /var/lib/serviceradar/faker
 check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
     service:/var/log/serviceradar
