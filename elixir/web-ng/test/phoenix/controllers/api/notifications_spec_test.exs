@@ -96,6 +96,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert {:error, %{status: :error, headline: "Outbound URL refused", detail: detail}} = ssrf_result
     assert detail =~ "request.url:"
     refute detail =~ "top-secret-token"
+
+    keyed = put_in(provider, [:definition, "request", "url"], "https://127.0.0.1/{{ provider.key }}")
+
+    assert {:error, %{headline: "Outbound URL refused"}} =
+             TestSend.run(keyed, %{"target_url" => "https://hooks.example.com/notify"}, %{"api_token" => "t"},
+               url_policy: [allow_http?: false]
+             )
   end
 
   test "NotificationsSpec schemas reflect controller payloads accurately" do
@@ -398,6 +405,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     upgraded =
       declarative
       |> put_in([:definition, "config_schema", "properties", "team"], %{"type" => "string"})
+      |> put_in([:definition, "config_schema", "required"], ["target_url", "api_token", "team"])
       |> put_in([:definition, "request", "url"], "{{ config.target_url }}/{{ config.team }}")
 
     assert {:error, message} = TestSend.validate_saved_configuration(upgraded, target, token, :control_plane)
@@ -405,6 +413,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
     assert :ok =
              TestSend.validate_saved_configuration(upgraded, Map.put(target, "team", "sre"), token, :control_plane)
+
+    runtime_url =
+      put_in(
+        declarative,
+        [:definition, "request", "url"],
+        "https://hooks.example.com/{{ provider.key }}/{{ delivery.id }}"
+      )
+
+    assert :ok = TestSend.validate_saved_configuration(runtime_url, target, token, :control_plane)
   end
 
   defp native_provider(transport) do

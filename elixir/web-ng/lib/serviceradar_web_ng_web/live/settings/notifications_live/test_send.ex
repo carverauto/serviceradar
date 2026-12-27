@@ -90,10 +90,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     with {:ok, module} <- transport_module(provider),
          :ok <- validate_urls(config, secrets, opts),
          :ok <- validate_config(module, provider, config, secrets),
-         :ok <- validate_declarative_url(provider, config, secrets, opts),
-         {:ok, rendered} <- render(provider) do
-      request = request(provider, config, secrets, rendered)
-
+         {:ok, rendered} <- render(provider),
+         request = request(provider, config, secrets, rendered),
+         :ok <- validate_declarative_url(provider, request, opts) do
       request
       |> module.test(Keyword.get(opts, :transport_opts, []))
       |> outcome(Map.values(secrets))
@@ -179,9 +178,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   configuration when it is created, updated or enabled: its `config`, its stored
   `secret_refs` under their field names, and its execution route. The route must
   be one the provider supports; a native channel must satisfy its transport's
-  rules, and a declarative channel the current definition's `config_schema`,
-  required secret references and request template. A configuration that would
-  always be rejected at send is not stored.
+  rules, and a declarative channel the current definition's `config_schema` and
+  required secret references. A configuration that would always be rejected at
+  send is not stored; template variables only a dispatch supplies, such as
+  `delivery.id`, are left to the send.
 
   Nothing here resolves a credential or the network, so a credential store or
   host that is unavailable right now never reads as invalid configuration. Plain
@@ -235,11 +235,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
           not Map.has_key?(refs, SecretRefs.runtime_field_name(field)),
           do: %{field: "secret_refs.#{field}", message: "is required"}
 
-    if schema_errors == [] and missing_refs == [] do
-      template_errors(definition, config, refs)
-    else
-      schema_errors ++ missing_refs
-    end
+    schema_errors ++ missing_refs
   end
 
   defp required_secret_fields(schema) when is_map(schema) do
@@ -248,20 +244,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   defp required_secret_fields(_schema), do: []
-
-  defp template_errors(definition, config, refs) do
-    context = %{
-      "alert" => sample_alert(),
-      "links" => test_links(),
-      "config" => config,
-      "secrets" => Map.new(refs, fn {field, _ref} -> {field, "stored-credential"} end)
-    }
-
-    case Declarative.render_request(definition, context) do
-      {:ok, _rendered} -> []
-      {:error, errors} -> errors
-    end
-  end
 
   defp saved_rules(GenericWebhook, config), do: GenericWebhook.validate_channel(config)
   defp saved_rules(Email, config), do: Email.validate_config(config, mailer_diagnostic: :ok)
@@ -284,10 +266,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     |> Map.put("execution_route", route && to_string(route))
   end
 
-  defp declarative_destination(%{provider_type: :declarative, definition: raw}, config, secrets) when is_map(raw) do
+  defp declarative_destination(%{provider_type: :declarative, definition: raw} = provider, config, secrets)
+       when is_map(raw) do
     context = %{
       "alert" => sample_alert(),
       "links" => test_links(),
+      "provider" => %{"key" => Map.get(provider, :provider_key)},
       "config" => stringify_keys(config),
       "secrets" => stringify_keys(secrets)
     }
@@ -350,23 +334,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     end
   end
 
-  defp validate_declarative_url(%{provider_type: :declarative, definition: raw}, config, secrets, opts)
-       when is_map(raw) do
-    normalized_config = stringify_keys(config)
-    normalized_secrets = stringify_keys(secrets)
-
-    context = %{
-      "alert" => sample_alert(),
-      "links" => test_links(),
-      "config" => normalized_config,
-      "secrets" => normalized_secrets
-    }
-
+  defp validate_declarative_url(%{provider_type: :declarative, definition: raw}, request, opts) when is_map(raw) do
     url_opts = Keyword.get(opts, :url_policy, [])
 
     case Definition.parse(raw) do
       {:ok, definition} ->
-        case Declarative.render_request(definition, context) do
+        case Declarative.render_request(definition, Declarative.context(request)) do
           {:ok, %{url: url}} ->
             check_declarative_url("request.url", url, url_opts)
 
@@ -383,7 +356,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     end
   end
 
-  defp validate_declarative_url(_provider, _config, _secrets, _opts), do: :ok
+  defp validate_declarative_url(_provider, _request, _opts), do: :ok
 
   defp check_declarative_url(field, url, url_opts) do
     case OutboundURLPolicy.validate_https_public_url(url, url_opts) do
