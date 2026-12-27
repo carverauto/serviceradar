@@ -49,7 +49,7 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     } else {
         None
     };
-    let (has_audio, has_video) = scan_sdp_media(slice);
+    let (has_audio, has_video) = sdp_body(slice, headers).map_or((false, false), scan_sdp_media);
 
     Some(SipObservation {
         is_response,
@@ -165,16 +165,16 @@ fn product_token(token: &str) -> Option<&str> {
     };
     if !name.starts_with(|c: char| c.is_ascii_alphabetic())
         || !is_safe_part(name)
-        || has_embedded_extension(name)
+        || has_extension_segment(name)
         || version
-            .is_some_and(|version| ends_with_extension_prefix(name) && is_number_like(version))
+            .is_some_and(|version| ends_with_extension_prefix(name) && starts_with_digit(version))
     {
         return None;
     }
     match version {
         Some(version)
             if is_safe_part(version)
-                && !has_embedded_extension(version)
+                && !has_extension_segment(version)
                 && digit_count(token) < MIN_PHONE_DIGITS =>
         {
             Some(token)
@@ -195,11 +195,8 @@ fn digit_count(text: &str) -> usize {
     text.bytes().filter(u8::is_ascii_digit).count()
 }
 
-fn is_number_like(text: &str) -> bool {
-    text.bytes().any(|b| b.is_ascii_digit())
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+fn starts_with_digit(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
 }
 
 const EXTENSION_PREFIXES: [&str; 5] = ["extension", "ext", "tel", "dn", "x"];
@@ -213,26 +210,68 @@ fn ends_with_extension_prefix(name: &str) -> bool {
         .any(|prefix| last.eq_ignore_ascii_case(prefix))
 }
 
-fn has_embedded_extension(part: &str) -> bool {
-    std::iter::once(0)
-        .chain(
-            part.match_indices(SEGMENT_SEPARATORS)
-                .map(|(idx, _)| idx + 1),
-        )
-        .any(|start| is_extension_token(&part[start..]))
+/// True when a `-`, `_` or `.` separated segment is an extension marker
+/// followed by digits, either in the same segment (`x12`) or the next (`ext.12`).
+fn has_extension_segment(part: &str) -> bool {
+    let segments: Vec<&str> = part.split(SEGMENT_SEPARATORS).collect();
+    segments.iter().enumerate().any(|(idx, segment)| {
+        EXTENSION_PREFIXES.iter().any(|prefix| {
+            let Some(rest) = segment
+                .get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .and_then(|_| segment.get(prefix.len()..))
+            else {
+                return false;
+            };
+            if rest.is_empty() {
+                segments
+                    .get(idx + 1)
+                    .is_some_and(|next| starts_with_digit(next))
+            } else {
+                starts_with_digit(rest)
+            }
+        })
+    })
 }
 
-fn is_extension_token(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    EXTENSION_PREFIXES
-        .iter()
-        .any(|prefix| lower.strip_prefix(prefix).is_some_and(is_number_like))
-}
-
-fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
-    let Ok(text) = std::str::from_utf8(slice) else {
-        return (false, false);
+/// The first message's body when it is declared `application/sdp`, bounded by
+/// its `Content-Length` (or compact `l`) when present.
+fn sdp_body<'a>(slice: &'a [u8], headers: &str) -> Option<&'a str> {
+    let content_type = unfolded_values(headers, |header| {
+        header.eq_ignore_ascii_case("content-type") || header.eq_ignore_ascii_case("c")
+    })
+    .into_iter()
+    .next()?;
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    if !media_type.eq_ignore_ascii_case("application/sdp") {
+        return None;
+    }
+    let header_end = find_header_end(slice)?;
+    let terminator = if slice[header_end..].starts_with(b"\r\n\r\n") {
+        4
+    } else {
+        2
     };
+    let body = &slice[header_end + terminator..];
+    let declared = unfolded_values(headers, |header| {
+        header.eq_ignore_ascii_case("content-length") || header.eq_ignore_ascii_case("l")
+    })
+    .into_iter()
+    .next();
+    let body = match declared {
+        Some(value) => {
+            let length: usize = value.trim().parse().ok()?;
+            &body[..length.min(body.len())]
+        }
+        None => body,
+    };
+    if body.is_empty() {
+        return None;
+    }
+    std::str::from_utf8(body).ok()
+}
+
+fn scan_sdp_media(text: &str) -> (bool, bool) {
     let mut has_audio = false;
     let mut has_video = false;
     for line in text.lines().take(64) {
@@ -327,6 +366,13 @@ m=video 4002 RTP/AVP 96\r\n";
             ("ExamplePhone-ext/12-34 T54W", Some("T54W")),
             ("ExamplePhone/2.4-ext.12 T54W", Some("ExamplePhone T54W")),
             ("ExamplePhone-T54W/2.4", Some("ExamplePhone-T54W/2.4")),
+            ("ExamplePhone-ext.12-34-Pro T54W", Some("T54W")),
+            (
+                "ExamplePhone/2-ext.12-34-Pro T54W",
+                Some("ExamplePhone T54W"),
+            ),
+            ("ExamplePhone-ext/1234-Pro T54W", Some("T54W")),
+            ("ExamplePhone-x12-Pro/2.4 T54W", Some("T54W")),
             ("ExamplePhone/x1234", Some("ExamplePhone")),
             (
                 "Yealink/2.4.1 ExamplePhone/555-0100-1234",
@@ -414,6 +460,39 @@ User-Agent: ExamplePBX/2.4 (build (Yealink\r\n\
             agent_banner("ExamplePBX (Yealink Polycom").as_deref(),
             Some("ExamplePBX")
         );
+    }
+
+    #[test]
+    fn sdp_media_comes_only_from_the_first_message_sdp_body() {
+        let pipelined = b"OPTIONS sip:pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/TCP 192.0.2.40:5060;branch=z9hG4bK-a\r\n\
+Content-Length: 0\r\n\r\n\
+INVITE sip:pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/TCP 192.0.2.40:5060;branch=z9hG4bK-b\r\n\
+Content-Type: application/sdp\r\n\
+Content-Length: 26\r\n\r\n\
+m=audio 4000 RTP/AVP 0\r\n";
+        let obs = parse_sip(pipelined).expect("first message parses");
+        assert!(!obs.has_audio && !obs.has_video);
+
+        let not_sdp = b"MESSAGE sip:pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-c\r\n\
+Content-Type: text/plain\r\n\r\n\
+m=audio 4000 RTP/AVP 0\r\n";
+        let obs = parse_sip(not_sdp).expect("MESSAGE parses");
+        assert!(!obs.has_audio);
+
+        let compact = b"INVITE sip:pbx.example.com SIP/2.0\r\n\
+v: SIP/2.0/TCP 192.0.2.40:5060;branch=z9hG4bK-d\r\n\
+c: application/sdp\r\n\
+l: 24\r\n\r\n\
+m=audio 4000 RTP/AVP 0\r\n\
+OPTIONS sip:pbx.example.com SIP/2.0\r\n\
+c: application/sdp\r\n\r\n\
+m=video 4002 RTP/AVP 96\r\n";
+        let obs = parse_sip(compact).expect("compact INVITE parses");
+        assert!(obs.has_audio);
+        assert!(!obs.has_video);
     }
 
     #[test]

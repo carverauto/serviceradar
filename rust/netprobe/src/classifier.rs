@@ -146,7 +146,7 @@ pub struct HostSignals {
     pub ssdp_target_type: Option<String>,
     pub nbns_roles: Vec<String>,
     pub llmnr_responder: bool,
-    pub ipp_model_hint: Option<String>,
+    pub ipp_model_hint: ModelState,
     pub rtsp_server: Option<String>,
     pub onvif_types: Vec<String>,
     pub onvif_hardware: ModelState,
@@ -620,11 +620,8 @@ impl FamilyHints {
     fn merge_from(&mut self, signals: &HostSignals, rule_models: &ModelState) {
         self.rule_models.merge(rule_models);
         self.packet_models.merge(&signals.onvif_hardware);
-        for model in signals
-            .mdns_model
-            .iter()
-            .chain(signals.ipp_model_hint.iter())
-        {
+        self.packet_models.merge(&signals.ipp_model_hint);
+        if let Some(model) = signals.mdns_model.as_deref() {
             self.packet_models.add(model);
         }
         if self.firmware_version.is_none()
@@ -1211,7 +1208,7 @@ mod tests {
             EvidenceFamily::IppJetdirect,
             HostSignals {
                 protocol: Some("ipp".to_owned()),
-                ipp_model_hint: Some("Model-A".to_owned()),
+                ipp_model_hint: ModelState::Unique("Model-A".to_owned()),
                 ..Default::default()
             },
             1_000,
@@ -1407,6 +1404,47 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_pjl_model_omits_a_cached_printer_model_in_either_order() {
+        let known = || HostSignals {
+            protocol: Some("jetdirect".to_owned()),
+            ipp_model_hint: ModelState::Unique("Laser-A".to_owned()),
+            ..Default::default()
+        };
+        let overlength = || {
+            let model = format!("@PJL INFO ID\r\n\"{}\"\r\n", "L".repeat(130));
+            let obs = crate::dpi::ipp::parse_ipp_or_jetdirect(model.as_bytes(), false)
+                .expect("PJL parses");
+            HostSignals {
+                protocol: Some("jetdirect".to_owned()),
+                ipp_model_hint: obs.model_hint,
+                ..Default::default()
+            }
+        };
+        for known_first in [true, false] {
+            let mut engine = test_engine(CaptureFlags::default());
+            let anchor = AnchorKey::Ip("192.0.2.95".parse().unwrap());
+            let order = if known_first {
+                [known(), overlength()]
+            } else {
+                [overlength(), known()]
+            };
+            let mut last = None;
+            for (tick, signals) in order.into_iter().enumerate() {
+                last = engine.observe(
+                    1,
+                    anchor,
+                    EvidenceFamily::IppJetdirect,
+                    signals,
+                    tick as i64 + 1,
+                );
+            }
+            let obs = last.expect("printer classified");
+            assert_eq!(obs.asset_class, "printer");
+            assert_eq!(obs.model, None, "known_first={known_first}");
+        }
+    }
+
+    #[test]
     fn unmatched_onvif_display_never_erases_a_printer_model() {
         let mut engine = test_engine(CaptureFlags::default());
         let anchor = AnchorKey::Ip("192.0.2.97".parse().unwrap());
@@ -1416,7 +1454,7 @@ mod tests {
             EvidenceFamily::IppJetdirect,
             HostSignals {
                 protocol: Some("jetdirect".to_owned()),
-                ipp_model_hint: Some("Laser-A".to_owned()),
+                ipp_model_hint: ModelState::Unique("Laser-A".to_owned()),
                 ..Default::default()
             },
             1,
@@ -1750,7 +1788,7 @@ mod tests {
             EvidenceFamily::IppJetdirect,
             HostSignals {
                 protocol: Some("jetdirect".to_owned()),
-                ipp_model_hint: Some("ExampleLaser".to_owned()),
+                ipp_model_hint: ModelState::Unique("ExampleLaser".to_owned()),
                 firmware_version: Some("1.0".to_owned()),
                 ..Default::default()
             },
@@ -1831,7 +1869,7 @@ mod tests {
                 EvidenceFamily::IppJetdirect,
                 HostSignals {
                     protocol: Some("jetdirect".to_owned()),
-                    ipp_model_hint: Some("Model-B".to_owned()),
+                    ipp_model_hint: ModelState::Unique("Model-B".to_owned()),
                     ..Default::default()
                 },
                 2,

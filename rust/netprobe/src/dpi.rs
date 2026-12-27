@@ -974,7 +974,7 @@ mod tests {
         if is_response {
             packet.extend_from_slice(&[0, 0, 0, 0]);
             packet.extend_from_slice(&6u16.to_be_bytes());
-            packet.extend_from_slice(&[0x00, 0x00, 192, 0, 2, 10]);
+            packet.extend_from_slice(&[0x80, 0x00, 192, 0, 2, 10]);
         }
         packet
     }

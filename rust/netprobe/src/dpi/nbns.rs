@@ -17,6 +17,7 @@ const RR_TYPE_NBSTAT: u16 = 0x0021;
 const RR_CLASS_IN: u16 = 0x0001;
 const NB_ENTRY_LEN: usize = 6;
 const NODE_STATUS_ENTRY_LEN: usize = 18;
+const NAME_FLAG_GROUP: u16 = 0x8000;
 const NAME_FLAG_DEREGISTERING: u16 = 0x1000;
 const NAME_FLAG_CONFLICT: u16 = 0x0800;
 const NAME_FLAG_ACTIVE: u16 = 0x0400;
@@ -43,14 +44,14 @@ impl NbnsRole {
         }
     }
 
-    fn from_suffix(suffix: u8) -> Option<Self> {
-        match suffix {
-            0x00 => Some(Self::Workstation),
-            0x03 => Some(Self::Messenger),
-            0x1b => Some(Self::DomainMasterBrowser),
-            0x1c => Some(Self::DomainController),
-            0x1d => Some(Self::LocalMasterBrowser),
-            0x20 => Some(Self::FileServer),
+    fn from_suffix(suffix: u8, is_group: bool) -> Option<Self> {
+        match (suffix, is_group) {
+            (0x00, false) => Some(Self::Workstation),
+            (0x03, false) => Some(Self::Messenger),
+            (0x1b, false) => Some(Self::DomainMasterBrowser),
+            (0x1c, true) => Some(Self::DomainController),
+            (0x1d, false) => Some(Self::LocalMasterBrowser),
+            (0x20, false) => Some(Self::FileServer),
             _ => None,
         }
     }
@@ -108,9 +109,9 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
         if record.name == qname
             && record.rr_type == RR_TYPE_NB
             && record.rr_class == RR_CLASS_IN
-            && nb_owned_by(record.rdata, sender_v4)
+            && let Some(is_group) = nb_owner_group(record.rdata, sender_v4)
         {
-            push_role(&mut roles, suffix_of(qname));
+            push_role(&mut roles, suffix_of(qname), is_group);
         }
     } else {
         for _ in 0..qdcount.min(MAX_RECORDS) {
@@ -124,8 +125,8 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
             let record = read_record(payload, offset)?;
             match (record.rr_type, record.rr_class) {
                 (RR_TYPE_NB, RR_CLASS_IN) => {
-                    if nb_owned_by(record.rdata, sender_v4) {
-                        push_role(&mut roles, suffix_of(record.name));
+                    if let Some(is_group) = nb_owner_group(record.rdata, sender_v4) {
+                        push_role(&mut roles, suffix_of(record.name), is_group);
                     }
                 }
                 (RR_TYPE_NBSTAT, RR_CLASS_IN) => {
@@ -137,7 +138,7 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
                         if flags & NAME_FLAG_ACTIVE != 0
                             && flags & (NAME_FLAG_DEREGISTERING | NAME_FLAG_CONFLICT) == 0
                         {
-                            push_role(&mut roles, entry[15]);
+                            push_role(&mut roles, entry[15], flags & NAME_FLAG_GROUP != 0);
                         }
                     }
                 }
@@ -182,14 +183,18 @@ fn read_record(payload: &[u8], offset: usize) -> Option<ResourceRecord<'_>> {
     })
 }
 
-/// True when the NB RDATA holds whole 6-byte entries and one names `sender`.
-fn nb_owned_by(rdata: &[u8], sender_v4: Option<[u8; 4]>) -> bool {
-    !rdata.is_empty()
-        && rdata.len() % NB_ENTRY_LEN == 0
-        && rdata
-            .chunks_exact(NB_ENTRY_LEN)
-            .take(MAX_RECORDS)
-            .any(|entry| sender_v4.is_some_and(|ip| entry[2..6] == ip))
+/// The group flag of the entry naming `sender` when the NB RDATA holds whole
+/// 6-byte entries and one of them names `sender`.
+fn nb_owner_group(rdata: &[u8], sender_v4: Option<[u8; 4]>) -> Option<bool> {
+    let ip = sender_v4?;
+    if rdata.is_empty() || rdata.len() % NB_ENTRY_LEN != 0 {
+        return None;
+    }
+    rdata
+        .chunks_exact(NB_ENTRY_LEN)
+        .take(MAX_RECORDS)
+        .find(|entry| entry[2..6] == ip)
+        .map(|entry| u16::from_be_bytes([entry[0], entry[1]]) & NAME_FLAG_GROUP != 0)
 }
 
 fn suffix_of(encoded: &[u8]) -> u8 {
@@ -198,8 +203,8 @@ fn suffix_of(encoded: &[u8]) -> u8 {
     (hi << 4) | lo
 }
 
-fn push_role(roles: &mut Vec<NbnsRole>, suffix: u8) {
-    if let Some(role) = NbnsRole::from_suffix(suffix)
+fn push_role(roles: &mut Vec<NbnsRole>, suffix: u8, is_group: bool) {
+    if let Some(role) = NbnsRole::from_suffix(suffix, is_group)
         && !roles.contains(&role)
     {
         roles.push(role);
@@ -390,6 +395,30 @@ mod tests {
         assert_eq!(obs.roles, vec![NbnsRole::FileServer]);
         let obs = parse_nbns(&node_status(0x6400), sender()).expect("M-node permanent parses");
         assert_eq!(obs.roles, vec![NbnsRole::FileServer]);
+    }
+
+    #[test]
+    fn group_names_never_establish_unique_name_roles() {
+        let with_suffix = |flags: u16, suffix: u8| {
+            let mut pkt = node_status(flags);
+            let suffix_at = pkt.len() - 3;
+            pkt[suffix_at] = suffix;
+            pkt
+        };
+        assert!(parse_nbns(&with_suffix(0x8400, 0x00), sender()).is_none());
+        assert!(parse_nbns(&with_suffix(0x8400, 0x20), sender()).is_none());
+        let obs = parse_nbns(&with_suffix(0x0400, 0x00), sender()).expect("unique name parses");
+        assert_eq!(obs.roles, vec![NbnsRole::Workstation]);
+
+        let mut unique_dc = positive_answer(0x8500, 0x1c, [192, 0, 2, 10]);
+        let flags_at = unique_dc.len() - 6;
+        unique_dc[flags_at] = 0x00;
+        assert!(parse_nbns(&unique_dc, sender()).is_none());
+
+        let mut group_registration = registration([192, 0, 2, 10]);
+        let flags_at = group_registration.len() - 6;
+        group_registration[flags_at] = 0x80;
+        assert!(parse_nbns(&group_registration, sender()).is_none());
     }
 
     #[test]

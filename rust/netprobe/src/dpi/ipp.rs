@@ -5,6 +5,7 @@
 //! alone is accepted only under explicit opt-in.
 //! Rejects arbitrary opaque bytes sent on printer ports.
 
+use crate::classifier::ModelState;
 use crate::dpi::text_headers::{
     MAX_TOKEN_LEN, bounded_slice, header_token, sanitize_token, split_header_block,
 };
@@ -20,7 +21,7 @@ pub enum PrintProtocol {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PrinterObservation {
     pub protocol: PrintProtocol,
-    pub model_hint: Option<String>,
+    pub model_hint: ModelState,
 }
 
 pub fn parse_ipp_or_jetdirect(
@@ -42,7 +43,7 @@ fn parse_ipp_http(slice: &[u8]) -> Option<PrinterObservation> {
     }
     Some(PrinterObservation {
         protocol: PrintProtocol::Ipp,
-        model_hint: None,
+        model_hint: ModelState::Unseen,
     })
 }
 
@@ -82,7 +83,7 @@ fn parse_ipp_binary(slice: &[u8]) -> Option<PrinterObservation> {
     }
     Some(PrinterObservation {
         protocol: PrintProtocol::Ipp,
-        model_hint: None,
+        model_hint: ModelState::Unseen,
     })
 }
 
@@ -100,7 +101,11 @@ fn parse_pjl(slice: &[u8]) -> Option<PrinterObservation> {
     let model = lines.next()?.trim();
     let quoted = model.strip_prefix('"')?.strip_suffix('"')?;
     let model = sanitize_token(quoted, usize::MAX)?;
-    let model_hint = (model.len() <= MAX_TOKEN_LEN).then_some(model);
+    let model_hint = if model.len() > MAX_TOKEN_LEN {
+        ModelState::Conflict
+    } else {
+        ModelState::Unique(model)
+    };
     Some(PrinterObservation {
         protocol: PrintProtocol::JetDirectPjl,
         model_hint,
@@ -109,7 +114,7 @@ fn parse_pjl(slice: &[u8]) -> Option<PrinterObservation> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PrintProtocol, parse_ipp_or_jetdirect};
+    use super::{ModelState, PrintProtocol, parse_ipp_or_jetdirect};
 
     #[test]
     fn parses_ipp_binary_and_pjl_info_id_response() {
@@ -128,7 +133,10 @@ mod tests {
         let pjl = b"\x1b%-12345X@PJL INFO ID\r\n\"ExampleLaser 4000\"\r\n\x0c";
         let obs = parse_ipp_or_jetdirect(pjl, false).expect("PJL parses");
         assert_eq!(obs.protocol, PrintProtocol::JetDirectPjl);
-        assert_eq!(obs.model_hint.as_deref(), Some("ExampleLaser 4000"));
+        assert_eq!(
+            obs.model_hint,
+            ModelState::Unique("ExampleLaser 4000".to_owned())
+        );
 
         for prefix_len in 0..pjl.len() {
             let _ = parse_ipp_or_jetdirect(&pjl[..prefix_len], false);
@@ -141,7 +149,7 @@ mod tests {
         assert!(parse_ipp_or_jetdirect(ipp_http, false).is_none());
         let obs = parse_ipp_or_jetdirect(ipp_http, true).expect("opted-in IPP URI parses");
         assert_eq!(obs.protocol, PrintProtocol::Ipp);
-        assert_eq!(obs.model_hint, None);
+        assert_eq!(obs.model_hint, ModelState::Unseen);
 
         for rejected in [
             &b"POST /ippother HTTP/1.1\r\n\r\n"[..],
@@ -175,16 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn overlength_pjl_model_is_omitted_rather_than_truncated() {
+    fn overlength_pjl_model_is_ambiguous_rather_than_truncated() {
         let long = format!("@PJL INFO ID\r\n\"{}-A\"\r\n", "ExampleLaser".repeat(11));
         let obs = parse_ipp_or_jetdirect(long.as_bytes(), false).expect("PJL parses");
         assert_eq!(obs.protocol, PrintProtocol::JetDirectPjl);
-        assert_eq!(obs.model_hint, None);
+        assert_eq!(obs.model_hint, ModelState::Conflict);
 
         let at_limit = "L".repeat(128);
         let fits = format!("@PJL INFO ID\r\n\"{at_limit}\"\r\n");
         let obs = parse_ipp_or_jetdirect(fits.as_bytes(), false).expect("PJL parses");
-        assert_eq!(obs.model_hint.as_deref(), Some(at_limit.as_str()));
+        assert_eq!(obs.model_hint, ModelState::Unique(at_limit));
     }
 
     #[test]
