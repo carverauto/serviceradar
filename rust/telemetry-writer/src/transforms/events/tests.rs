@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::arena::{ScratchArena, SinkFormat, TableRowSink};
-use crate::tables::TableId;
+use crate::tables::{DatasetId, TableId};
 use crate::transforms::{MessageView, TransformContext, TransformOutcome, TransformOutputs};
 use serde_json::Value;
 use snapshot_client::SnapshotRegistry;
@@ -62,12 +62,12 @@ fn events_rejects_metric_payload_and_writes_34_columns() {
         "events.ocsf",
         br#"{"schema":"serviceradar.metric.v1","id":"1"}"#,
     );
-    let res = transform_events(&metric_msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(DatasetId::Events, &metric_msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
 
     let valid = br#"{"id":"evt-1","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"severity_id":3,"message":"hello"}"#;
     let msg = base_msg("events.ocsf", valid);
-    let res = transform_events(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
     assert_eq!(res, TransformOutcome::Stored);
 
     let sink = sink_for(&mut sinks, TableId::Events).unwrap();
@@ -93,18 +93,16 @@ fn pdns_requires_class_4003() {
 
     let wrong =
         br#"{"id":"1","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}"#;
-    let res = transform_events(
-        &base_msg("pdns.ocsf", wrong),
-        &ctx,
-        &mut arena,
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
+    for name in ["pdns.ocsf", "pdns.ocsf.v1.b017.example", "pdns.ocsf.example"] {
+        let res = crate::transforms::dispatch_dataset(
+            DatasetId::PowerDns, &base_msg(name, wrong), &ctx, &mut arena, &mut sinks, &mut out,
+        ).unwrap();
+        assert!(matches!(res, TransformOutcome::DeadLetter { reason, .. } if reason == "non_dns_event_on_pdns"));
+        assert_eq!(sinks[TableId::Events.index()].row_count(), 0);
+    }
 
     let ok = br#"{"id":"1","class_uid":4003,"category_uid":4,"type_uid":400301,"activity_id":1}"#;
-    let res = transform_events(
+    let res = transform_events(DatasetId::PowerDns,
         &base_msg("pdns.ocsf", ok),
         &ctx,
         &mut arena,
@@ -135,7 +133,7 @@ fn horizon_projects_outage_and_republishes_fresh() {
     let mut msg = base_msg("events.horizon", payload);
     msg.received_at_us = parse_timestamp_micros("2025-06-15T10:00:10Z").unwrap();
 
-    let res = transform_events(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
     assert_eq!(res, TransformOutcome::Stored);
     assert_eq!(
         sink_for(&mut sinks, TableId::HorizonOutages)
@@ -227,21 +225,14 @@ fn ctx_for(reg: &SnapshotRegistry) -> TransformContext<'_> {
     }
 }
 
-type TransformFn = fn(
-    &MessageView<'_>,
-    &TransformContext<'_>,
-    &mut ScratchArena,
-    &mut [TableRowSink],
-    &mut TransformOutputs,
-) -> Result<TransformOutcome, crate::transforms::TransformError>;
-
-fn run(f: TransformFn, subject: &str, payload: &[u8]) -> (TransformOutcome, Option<Value>) {
+fn run(dataset: DatasetId, subject: &str, payload: &[u8]) -> (TransformOutcome, Option<Value>) {
     let reg = SnapshotRegistry::new();
     let ctx = ctx_for(&reg);
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let res = f(
+    let res = crate::transforms::dispatch_dataset(
+        dataset,
         &base_msg(subject, payload),
         &ctx,
         &mut arena,
@@ -264,7 +255,7 @@ fn json_col(row: &Value, key: &str) -> Value {
 #[test]
 fn ocsf_normalizes_non_container_fields_and_out_of_range_ints() {
     let payload = br#"{"id":"evt-2","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"severity_id":99999999999,"metadata":"plain","observables":"[{\"name\":\"ip\",\"value\":\"192.0.2.7\"}]","raw_data":42}"#;
-    let (res, row) = run(transform_events, "events.ocsf", payload);
+    let (res, row) = run(DatasetId::Events, "events.ocsf", payload);
     assert_eq!(res, TransformOutcome::Stored);
     let row = row.unwrap();
     assert_eq!(json_col(&row, "metadata"), serde_json::json!({}));
@@ -279,7 +270,7 @@ fn ocsf_normalizes_non_container_fields_and_out_of_range_ints() {
 #[test]
 fn ocsf_out_of_range_class_uid_is_missing_required() {
     let payload = br#"{"id":"evt-3","class_uid":4294967296,"category_uid":1,"type_uid":100801,"activity_id":1}"#;
-    let (res, row) = run(transform_events, "events.ocsf", payload);
+    let (res, row) = run(DatasetId::Events, "events.ocsf", payload);
     assert!(row.is_none());
     match res {
         TransformOutcome::DeadLetter { reason, .. } => {
@@ -291,7 +282,7 @@ fn ocsf_out_of_range_class_uid_is_missing_required() {
 
 #[test]
 fn ocsf_rejects_non_object_payload() {
-    let (res, row) = run(transform_events, "events.ocsf", b"[1,2]");
+    let (res, row) = run(DatasetId::Events, "events.ocsf", b"[1,2]");
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
     assert!(row.is_none());
 }
@@ -300,7 +291,7 @@ fn ocsf_rejects_non_object_payload() {
 fn axis_normalizes_mac_and_records_payload_in_unmapped() {
     let payload = br#"{"topic":"tns1:Device/IO/Port","timestamp":"2026-01-02T03:04:05Z","mac":"00-00-5e-00-53-01","ip":"192.0.2.10","message":{"source":{"port":"1"},"data":{"state":"1"}}}"#;
     let (res, row) = run(
-        transform_axis_mqtt,
+        DatasetId::AxisMqtt,
         "mqtt.events.axis.site01.cam01.io",
         payload,
     );
@@ -325,7 +316,7 @@ fn axis_normalizes_mac_and_records_payload_in_unmapped() {
 fn axis_mac_falls_back_to_serial() {
     let payload = br#"{"topic":"tns1:Device/IO/Port","serial":"00005e0053ba","message":{"data":{"state":"0"}}}"#;
     let (res, row) = run(
-        transform_axis_mqtt,
+        DatasetId::AxisMqtt,
         "mqtt.events.axis.site01.cam02.io",
         payload,
     );
@@ -339,7 +330,7 @@ fn axis_mac_falls_back_to_serial() {
 fn axis_rejects_non_object_source() {
     let payload = br#"{"topic":"tns1:Device/IO/Port","message":{"source":"cam","data":{}}}"#;
     let (res, row) = run(
-        transform_axis_mqtt,
+        DatasetId::AxisMqtt,
         "mqtt.events.axis.site01.cam03.io",
         payload,
     );
@@ -349,12 +340,12 @@ fn axis_rejects_non_object_source() {
 
 #[test]
 fn falco_rejects_array_payload_and_keeps_payload_as_unmapped() {
-    let (res, row) = run(transform_falco, "falco.logs", br#"[{"rule":"x"}]"#);
+    let (res, row) = run(DatasetId::Falco, "falco.logs", br#"[{"rule":"x"}]"#);
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
     assert!(row.is_none());
 
     let payload = br#"{"rule":"Read sensitive file","priority":"Warning","output":"file opened","hostname":"host01.example.com","time":"2026-01-02T03:04:05Z"}"#;
-    let (res, row) = run(transform_falco, "falco.logs", payload);
+    let (res, row) = run(DatasetId::Falco, "falco.logs", payload);
     assert_eq!(res, TransformOutcome::Stored);
     let unmapped = json_col(&row.unwrap(), "unmapped");
     assert_eq!(unmapped["rule"], "Read sensitive file");
@@ -379,7 +370,7 @@ fn ocsf_preserves_valid_uuid_v7_and_converts_legacy_uuid_v4() {
     let v7_payload = format!(
         r#"{{"id":"{v7}","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}}"#
     );
-    let (res, row) = run(transform_events, "events.ocsf", v7_payload.as_bytes());
+    let (res, row) = run(DatasetId::Events, "events.ocsf", v7_payload.as_bytes());
     assert_eq!(res, TransformOutcome::Stored);
     assert_eq!(row.unwrap()["id"].as_str().unwrap(), v7);
 
@@ -394,9 +385,9 @@ fn ocsf_preserves_valid_uuid_v7_and_converts_legacy_uuid_v4() {
     let payload_b = format!(
         r#"{{"id":"{legacy_b}","time":"{ts_str}","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}}"#
     );
-    let (_, row_a1) = run(transform_events, "events.ocsf", payload_a.as_bytes());
-    let (_, row_a2) = run(transform_events, "events.ocsf", payload_a.as_bytes());
-    let (_, row_b) = run(transform_events, "events.ocsf", payload_b.as_bytes());
+    let (_, row_a1) = run(DatasetId::Events, "events.ocsf", payload_a.as_bytes());
+    let (_, row_a2) = run(DatasetId::Events, "events.ocsf", payload_a.as_bytes());
+    let (_, row_b) = run(DatasetId::Events, "events.ocsf", payload_b.as_bytes());
     let id_a1 = row_a1.unwrap()["id"].as_str().unwrap().to_owned();
     let id_a2 = row_a2.unwrap()["id"].as_str().unwrap().to_owned();
     let id_b = row_b.unwrap()["id"].as_str().unwrap().to_owned();
@@ -413,14 +404,14 @@ fn falco_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
     let v7_payload = format!(
         r#"{{"uuid":"{v7}","rule":"Rule A","priority":"Warning","output":"hit","time":"2026-01-02T03:04:05Z"}}"#
     );
-    let (res, row) = run(transform_falco, "falco.logs", v7_payload.as_bytes());
+    let (res, row) = run(DatasetId::Falco, "falco.logs", v7_payload.as_bytes());
     assert_eq!(res, TransformOutcome::Stored);
     assert_eq!(row.unwrap()["id"].as_str().unwrap(), v7);
 
     let legacy = "00000000-0000-4000-8000-000000000123";
     let no_ts_payload = format!(r#"{{"uuid":"{legacy}","rule":"Rule B","priority":"Warning"}}"#);
-    let (_, row_1) = run(transform_falco, "falco.logs", no_ts_payload.as_bytes());
-    let (_, row_2) = run(transform_falco, "falco.logs", no_ts_payload.as_bytes());
+    let (_, row_1) = run(DatasetId::Falco, "falco.logs", no_ts_payload.as_bytes());
+    let (_, row_2) = run(DatasetId::Falco, "falco.logs", no_ts_payload.as_bytes());
     let id_1 = row_1.unwrap()["id"].as_str().unwrap().to_owned();
     let id_2 = row_2.unwrap()["id"].as_str().unwrap().to_owned();
     assert_ne!(id_1, legacy);
@@ -469,7 +460,7 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     let mut out = TransformOutputs::default();
     let mut sinks = make_sinks();
     let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down"}}}"#;
-    let res = transform_events(
+    let res = transform_events(DatasetId::Events,
         &base_msg("events.ocsf", payload),
         &ctx,
         &mut ScratchArena::with_defaults(),
@@ -484,6 +475,6 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     assert!(cand.truncated_to_reference);
     assert!(cand.inline_payload_json.is_empty());
     let read_fields: Value = serde_json::from_str(&cand.rule_read_fields_json).unwrap();
-    assert_eq!(read_fields, serde_json::json!(["link_state", "subject_prefix"]));
+    assert_eq!(read_fields, serde_json::json!({"link_state":"down","subject_prefix":"events.ocsf"}));
     assert!(prost::Message::encoded_len(cand) <= 400);
 }

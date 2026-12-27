@@ -293,7 +293,7 @@ pub(super) fn evaluate_metric_rules(
             &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
                 emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
                     "metric", group, rec_id, timestamp_us,
-                    |dst| dst.push_str(&scratch.json));
+                    &scratch.value, &scratch.json);
             });
     outputs.rule_records[slot] = scratch;
     if matched {
@@ -307,6 +307,8 @@ pub(super) fn evaluate_metric_rules(
     }
 
     let max_inline_bytes = ctx.candidate_inline_max_bytes();
+    let mut reference = String::new();
+    crate::transforms::candidates::metric_reference(&mut reference, &rec_val, timestamp_us);
     let inline_payload_json = serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
     for cand in matches {
         let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
@@ -333,12 +335,13 @@ pub(super) fn evaluate_metric_rules(
                 inline_payload_json: inline_payload_json.clone(),
                 truncated_to_reference: false,
                 stored_table: "timeseries_metrics".to_owned(),
-                stored_record_ref: rec_id.to_owned(),
+                stored_record_ref: reference.clone(),
                 rule_read_fields_json: serde_json::to_string(&cand.rule_read_fields)
                     .unwrap_or_else(|_| "[]".to_owned()),
                 seasonal_disposition: String::new(),
             },
             max_inline_bytes,
+            Some((&rec_val, &cand.rule_read_fields)),
         );
     }
 }

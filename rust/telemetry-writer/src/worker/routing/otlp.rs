@@ -1,7 +1,7 @@
 use super::{DatasetId, logical_dataset};
 use crate::transforms::TransformOutcome;
 
-pub(super) fn otlp_dataset(
+fn otlp_dataset(
     subject: &str,
     settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
 ) -> Option<DatasetId> {

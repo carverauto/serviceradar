@@ -21,7 +21,6 @@
 
 use crate::tables::DatasetId;
 mod otlp;
-use otlp::otlp_dataset;
 pub(super) use otlp::delivery_dataset;
 
 /// Durable consumer base name shared with the Elixir EventWriter.
@@ -215,12 +214,16 @@ pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
     (id < 128).then_some((prefix, tail))
 }
 
-pub fn dataset_for_subject(subject: &str) -> DatasetId {
-    if let Some((prefix, tail)) = partition(subject) {
-        let name = format!("{prefix}.{tail}");
-        return otlp_dataset(&name, None).unwrap_or_else(|| logical_dataset(&name));
+pub(super) fn logical_subject<'a>(
+    raw: &'a str,
+    logical: &'a mut crate::transforms::logs::wire::StackStr<1024>,
+) -> std::borrow::Cow<'a, str> {
+    let Some((prefix, tail)) = partition(raw) else { return raw.into() };
+    if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
+        logical.as_str().into()
+    } else {
+        format!("{prefix}.{tail}").into()
     }
-    otlp_dataset(subject, None).unwrap_or_else(|| logical_dataset(subject))
 }
 
 fn logical_dataset(subject: &str) -> DatasetId {
@@ -345,7 +348,6 @@ mod tests {
     fn concrete_extra_flow_subjects_match_core_durables() {
         let raw = "flows.raw.example, flows.raw.netflow,flows.raw.example,flows.raw.>";
         assert_eq!(flow_durables("example-writer", raw), ["example-writer-flow-example-4a301c4f"]);
-        assert_eq!(dataset_for_subject("flows.raw.example"), DatasetId::Flows);
     }
 
     #[test]
@@ -390,36 +392,37 @@ mod tests {
     fn subjects_route_like_the_event_writer_pipeline() {
         assert_eq!(partition("logs.v1.b017.example"), Some(("logs", "example")));
         assert_eq!(partition("logs.custom.v1.b017.example"), None);
+        use DatasetId::*;
         let cases = [
-            ("events.syslog.processed", DatasetId::Default),
-            ("events.flow.attribution", DatasetId::FlowAttributionUpdates),
-            ("events.ocsf.processed", DatasetId::Events),
-            ("events.otlp.logs", DatasetId::Logs),
-            ("logs.otel.processed", DatasetId::Logs),
-            ("logs.custom.region.example", DatasetId::Logs),
-            ("logs.v1.b017.custom.region.example", DatasetId::Logs),
-            ("metrics.v1.b127.custom.region.example", DatasetId::Metrics),
-            ("pdns.ocsf.v1.b000.example", DatasetId::PowerDns),
-            ("logs.v1.b128.custom", DatasetId::Logs),
-            ("exposure.dimensions.cve", DatasetId::ExposureDimensions),
-            ("exposure.snapshot.page", DatasetId::ExposureSnapshots),
-            (
-                "telemetry.edge-record-recovery.v1",
-                DatasetId::EdgeRecordRecovery,
-            ),
-            (
-                "telemetry.edge-record.v1.bulk.p01.metrics.v1",
-                DatasetId::EdgeRecord,
-            ),
-            ("telemetry.sysmon", DatasetId::Telemetry),
-            ("arancini.routers.r1", DatasetId::BmpRouterState),
-            ("falcon.logs", DatasetId::Default),
-            ("falco.logs", DatasetId::Falco),
-            ("flows.raw.netflow", DatasetId::Flows),
-            ("inventory.k8s.nodes", DatasetId::K8sNodes),
+            ("events.syslog.processed", Events, Default),
+            ("events.flow.attribution", Events, FlowAttributionUpdates),
+            ("events.ocsf.processed", Events, Events),
+            ("events.v1.b017.example", Events, Logs),
+            ("events.otlp.logs", Events, Logs),
+            ("logs.otel.processed", Logs, Logs),
+            ("logs.custom.region.example", Logs, Logs),
+            ("logs.v1.b017.custom.region.example", Logs, Logs),
+            ("metrics.v1.b127.custom.region.example", Metrics, Metrics),
+            ("pdns.ocsf.v1.b000.example", PowerDns, PowerDns),
+            ("logs.v1.b128.custom", Logs, Logs),
+            ("exposure.dimensions.cve", ExposureDimensions, ExposureDimensions),
+            ("exposure.snapshot.page", ExposureSnapshots, ExposureSnapshots),
+            ("telemetry.edge-record-recovery.v1", EdgeRecordRecovery, EdgeRecordRecovery),
+            ("telemetry.edge-record.v1.bulk.p01.metrics.v1", EdgeRecord, EdgeRecord),
+            ("telemetry.sysmon", Telemetry, Telemetry),
+            ("arancini.routers.r1", BmpRouterState, BmpRouterState),
+            ("falcon.logs", Falco, Default),
+            ("falco.logs", Falco, Falco),
+            ("flows.raw.example", Flows, Flows),
+            ("flows.raw.netflow", Flows, Flows),
+            ("inventory.k8s.nodes", K8sNodes, K8sNodes),
         ];
-        for (subject, expected) in cases {
-            assert_eq!(dataset_for_subject(subject), expected, "{subject}");
+        let settings = serde_json::from_str(r#"{"otlp_log_subjects":["events.example"]}"#).unwrap();
+        for (raw, binding, expected) in cases {
+            let mut scratch = crate::transforms::logs::wire::StackStr::new();
+            let subject = logical_subject(raw, &mut scratch);
+            assert_eq!(delivery_dataset(binding, raw, &subject, None, None, 0, Some(&settings)),
+                Ok(expected), "{raw}");
         }
     }
 }

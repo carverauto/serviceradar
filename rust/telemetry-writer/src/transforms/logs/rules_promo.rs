@@ -206,6 +206,7 @@ pub(super) fn evaluate_log_rules(
                 seasonal_disposition: String::new(),
             },
             max_inline_bytes,
+            Some((&rec_val, &cand.rule_read_fields)),
         );
     }
 

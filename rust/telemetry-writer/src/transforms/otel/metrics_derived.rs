@@ -17,7 +17,7 @@
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::parse_timestamp_micros;
-use crate::transforms::ids::length_prefixed_key_id;
+use crate::transforms::ids::metric_row_id;
 use crate::transforms::logs::wire;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
@@ -175,17 +175,18 @@ fn emit_derived_point(
             .unwrap_or(msg.received_at_us)
     };
 
-    let mut key_hex = [0u8; 64];
-    length_prefixed_key_id(
+    let mut key_hex = [0u8; 36];
+    metric_row_id(
+        timestamp_us,
         &[
             Some(span_name.as_bytes()),
             Some(service_name.as_bytes()),
+            trace_id.map(str::as_bytes),
             span_id.map(str::as_bytes),
         ],
         &mut key_hex,
     );
-    // SAFETY: lowercase hex is ASCII.
-    let id = unsafe { std::str::from_utf8_unchecked(&key_hex[..]) };
+    let id = std::str::from_utf8(&key_hex).unwrap();
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelMetrics) {
         sink.begin_row(ctx.msg_idx);

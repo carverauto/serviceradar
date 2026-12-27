@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
-use crate::transforms::ids::{length_prefixed_key_id, otlp_attributes_hash_v2};
+use crate::transforms::ids::{metric_row_id, otlp_attributes_hash_v2};
 use crate::transforms::logs::wire;
 use crate::transforms::{MessageView, TransformContext};
 
@@ -33,15 +33,16 @@ pub(super) struct PointIdentity<'a> {
     pub(super) scope_name: &'a str,
 }
 
-/// Writes `attributes_hash` (hex) and the row `id` (hex) for a data point
+/// Writes `attributes_hash` (hex) and the row `id` (UUIDv7) for a data point
 /// whose attributes live at `attr_field` inside `dp`.
 fn point_keys(
     dp: &[u8],
     attr_field: u32,
+    timestamp_us: i64,
     ident: &PointIdentity<'_>,
     arena: &mut ScratchArena,
     attr_hash_hex: &mut [u8; 32],
-    id_hex: &mut [u8; 64],
+    id_hex: &mut [u8; 36],
 ) -> Result<(), wire::WireError> {
     arena.scratch_bytes.clear();
     wire::write_sorted_kv_fields_canonical(dp, attr_field, &mut arena.scratch_bytes)?;
@@ -51,7 +52,8 @@ fn point_keys(
         ident.scope_name,
         attr_hash_hex,
     );
-    length_prefixed_key_id(
+    metric_row_id(
+        timestamp_us,
         &[
             Some(ident.metric_name.as_bytes()),
             Some(ident.service_name.as_bytes()),
@@ -96,8 +98,8 @@ pub(super) fn emit_number_point(
     };
 
     let mut attr_hash_hex = [0u8; 32];
-    let mut id_hex = [0u8; 64];
-    point_keys(dp, 7, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
+    let mut id_hex = [0u8; 36];
+    point_keys(dp, 7, timestamp_us, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
     let attr_hash = unsafe { std::str::from_utf8_unchecked(&attr_hash_hex[..]) };
     let id = unsafe { std::str::from_utf8_unchecked(&id_hex[..]) };
 
@@ -165,8 +167,8 @@ pub(super) fn emit_histogram_point(
     };
 
     let mut attr_hash_hex = [0u8; 32];
-    let mut id_hex = [0u8; 64];
-    point_keys(dp, 9, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
+    let mut id_hex = [0u8; 36];
+    point_keys(dp, 9, timestamp_us, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
     let attr_hash = unsafe { std::str::from_utf8_unchecked(&attr_hash_hex[..]) };
     let id = unsafe { std::str::from_utf8_unchecked(&id_hex[..]) };
 

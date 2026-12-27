@@ -83,6 +83,19 @@ pub fn deterministic_uuid_v7(timestamp_ms: u64, seed: &[u8], out: &mut [u8; 36])
 /// Elixir `ServiceRadar.Analytics.StarRocks.Rows.key_id/1`:
 /// lowercase hex SHA-256 of `"-"` for `None` and `"+<len>:<bytes>"` for `Some`.
 pub fn length_prefixed_key_id(parts: &[Option<&[u8]>], out: &mut [u8; 64]) {
+    encode_hex_lower(&key_hasher(parts).finalize(), out);
+}
+
+pub(super) fn metric_row_id(timestamp_us: i64, parts: &[Option<&[u8]>], out: &mut [u8; 36]) {
+    let mut hash = key_hasher(parts);
+    hash.update(timestamp_us.to_be_bytes());
+    let id = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
+        timestamp_ms_from_micros(timestamp_us), hash,
+    );
+    format_uuid_bytes_lower(id.as_bytes(), out);
+}
+
+fn key_hasher(parts: &[Option<&[u8]>]) -> Sha256 {
     let mut hasher = Sha256::new();
     let mut len_buf = [0u8; 20];
     for part in parts {
@@ -97,8 +110,7 @@ pub fn length_prefixed_key_id(parts: &[Option<&[u8]>], out: &mut [u8; 64]) {
             }
         }
     }
-    let digest = hasher.finalize();
-    encode_hex_lower(&digest, out);
+    hasher
 }
 
 #[inline]

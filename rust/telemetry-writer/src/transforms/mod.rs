@@ -228,6 +228,7 @@ pub(crate) fn push_candidate_with_limit(
     outputs: &mut TransformOutputs,
     mut candidate: Candidate,
     max_inline_bytes: usize,
+    borrowed: Option<(&serde_json::Value, &[String])>,
 ) {
     if candidate.seasonal_disposition == "pending" {
         if outputs.deferred_candidates.is_empty() {
@@ -239,9 +240,8 @@ pub(crate) fn push_candidate_with_limit(
     }
     let limit = max_inline_bytes.min(524_288);
     if prost::Message::encoded_len(&candidate) > limit {
-        candidate.inline_payload_json.clear();
         candidate.truncated_to_reference = true;
-        candidates::bound_reference(&mut candidate, limit);
+        candidates::bound_reference(&mut candidate, limit, borrowed);
         outputs.deferred_candidates.push(candidate);
     } else {
         candidate.truncated_to_reference = false;
@@ -310,7 +310,7 @@ pub fn dispatch_dataset(
             flows::transform_attribution_updates(msg, ctx, arena, sinks, outputs)
         }
         DatasetId::Events | DatasetId::PowerDns => {
-            events::transform_events(msg, ctx, arena, sinks, outputs)
+            events::transform_events(dataset, msg, ctx, arena, sinks, outputs)
         }
         DatasetId::AxisMqtt => events::transform_axis_mqtt(msg, ctx, arena, sinks, outputs),
         DatasetId::Falco => events::transform_falco(msg, ctx, arena, sinks, outputs),

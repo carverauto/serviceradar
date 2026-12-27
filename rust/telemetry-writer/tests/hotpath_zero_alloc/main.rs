@@ -321,7 +321,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 assert_eq!(outputs.deferred_candidates.len(), 1);
                 let reference = &outputs.deferred_candidates[0];
                 assert!(reference.truncated_to_reference && reference.inline_payload_json.is_empty());
-                assert!(!reference.stored_record_ref.is_empty());
+                assert!(!reference.stored_record_ref.is_empty() && reference.rule_read_fields_json.contains(r#""region":"example""#));
             }
             DatasetId::Metrics => {
                 use serviceradar_telemetry_proto::state_input::Payload;

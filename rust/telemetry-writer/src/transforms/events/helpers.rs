@@ -410,6 +410,7 @@ pub(super) fn emit_event_candidates(
                 seasonal_disposition: disposition.to_owned(),
             },
             max_inline_bytes,
+            Some((event_json, &cand.rule_read_fields)),
         );
     }
 }

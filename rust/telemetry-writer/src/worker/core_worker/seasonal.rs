@@ -70,7 +70,7 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, li
         if c.truncated_to_reference {
             out.deferred_candidates.push(c);
         } else {
-            push_candidate_with_limit(out, c, limit);
+            push_candidate_with_limit(out, c, limit, None);
         }
     }
     Ok(())

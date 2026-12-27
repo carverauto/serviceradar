@@ -30,7 +30,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformOutcome, dispatch_dataset, extract_leaf_source_header,
 };
 use crate::worker::health::unix_now_ns;
-use crate::worker::routing::{delivery_dataset, partition};
+use crate::worker::routing::{delivery_dataset, logical_subject};
 
 /// What the transform asked for, after sinks were inspected.
 enum Disposition {
@@ -51,16 +51,9 @@ impl CoreWorker {
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
         let message = &pulled.message.message;
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
-        let long;
         let raw = message.subject.as_str();
-        let subject = if let Some((prefix, tail)) = partition(raw) {
-            if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
-                logical.as_str()
-            } else {
-                long = format!("{prefix}.{tail}");
-                &long
-            }
-        } else { raw };
+        let normalized = logical_subject(raw, &mut logical);
+        let subject = normalized.as_ref();
         let binding = self.bindings[bi].binding.dataset;
         let content_type = header(message.headers.as_ref(), "Content-Type");
         let otlp_signal = header(message.headers.as_ref(), "Sr-Otlp-Signal");

@@ -77,6 +77,7 @@ fn derived_metrics_normalize_ids_use_metadata_timestamp_and_fill_not_null_column
         &mut point,
     );
     let payload = derived_batch(&point);
+    let mut previous = None;
     for (subject, signal) in [
         ("events.otlp.metrics.derived", None),
         ("edge.example.metrics.derived", None),
@@ -94,7 +95,10 @@ fn derived_metrics_normalize_ids_use_metadata_timestamp_and_fill_not_null_column
             &message, false, &mut sinks, &mut out,
         );
         assert_eq!(result, TransformOutcome::Stored);
-        assert_eq!(rows(&sinks, TableId::OtelMetrics)[0]["trace_id"], "0123456789abcdef0123456789abcdef");
+        let row = &rows(&sinks, TableId::OtelMetrics)[0];
+        let id = check_id(row, 1_767_323_045_000);
+        if let Some(first) = previous.replace(id) { assert_eq!(first, id); }
+        assert_eq!(row["trace_id"], "0123456789abcdef0123456789abcdef");
     }
     let m = msg("otel.metrics.derived.spans", &payload);
 
@@ -180,6 +184,7 @@ fn metric_points_catalog_only_resources_with_points_and_saturate_u64() {
         TransformOutcome::Stored
     );
     let row = &rows(&sinks, TableId::OtelMetricPoints)[0];
+    check_id(row, 1_700_000_000_000);
     assert_eq!(row["count"], i64::MAX);
     assert_eq!(row["start_time_unix_nano"], i64::MAX);
     assert_eq!(row["service_name"], "svc-with-points");
@@ -314,7 +319,18 @@ fn unsupported_metric_points_are_counted_in_mixed_and_unstored_requests() {
         let mut out = TransformOutputs::default();
         let message = msg("otel.metrics.raw", &req);
         assert_eq!(run_with(transform_metrics, &message, true, &mut sinks, &mut out), expected);
+        if gauge {
+            check_id(&rows(&sinks, TableId::OtelMetricPoints)[0], 1_700_000_000_000);
+        }
         assert_eq!(out.unstored_records, 5);
         assert_eq!(sinks[TableId::OtelMetricPoints.index()].row_count(), usize::from(gauge));
     }
+}
+
+fn check_id(row: &serde_json::Value, millis: u64) -> uuid::Uuid {
+    let id = uuid::Uuid::parse_str(row["id"].as_str().unwrap()).unwrap();
+    assert_eq!(id.get_version_num(), 7);
+    assert_eq!(id.get_variant(), uuid::Variant::RFC4122);
+    assert_eq!(id.as_u128() >> 80, u128::from(millis));
+    id
 }

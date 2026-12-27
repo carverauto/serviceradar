@@ -208,6 +208,7 @@ struct OcsfEventPayload<'a> {
 /// Transforms `events.>` and `pdns.ocsf` payloads into `TableId::Events`,
 /// fail-open Horizon projections, and stateful alert `Candidate`s.
 pub fn transform_events(
+    dataset: crate::tables::DatasetId,
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
     _arena: &mut ScratchArena,
@@ -265,7 +266,7 @@ pub fn transform_events(
     };
 
     // `pdns.ocsf` accepts DNS Activity (class_uid == 4003) exclusively.
-    if msg.subject == "pdns.ocsf" && class_uid != OCSF_CLASS_DNS_ACTIVITY {
+    if dataset == crate::tables::DatasetId::PowerDns && class_uid != OCSF_CLASS_DNS_ACTIVITY {
         return Ok(TransformOutcome::DeadLetter {
             reason: "non_dns_event_on_pdns".to_owned(),
             detail: format!("expected class_uid=4003, got {class_uid}"),

@@ -301,7 +301,7 @@ pub(crate) fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u
 #[test]
 fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":550}"#);
     let rule_json = serde_json::json!({
         "metric_rules": [{
             "rule_id": "m-rule-1",
@@ -313,7 +313,7 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
             "match": {
                 "metric_name": "cpu",
                 "unit": "bytes",
-                "gateway_id": "gateway-a",
+                "gateway_id": "gateway-a", "tag_equals": {"host":"node-01.example.com"},
                 "condition": { "comparison": "gte", "threshold": 1.0 }
             },
             "group_by": ["unit", "gateway_id"]
@@ -322,32 +322,24 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
     apply_test_snapshot(&reg, "rule_set", &rule_bytes);
 
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
-    let payload = batch(&[("host", "node-01.example.com")], &[]);
-    let m = msg("metrics.test", &payload);
-    assert_eq!(
-        transform(
-            &m,
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out
-        )
-        .unwrap(),
-        TransformOutcome::Stored
-    );
+    let payload = batch(&[("host", "node-01.example.com")], &[("extra", &"x".repeat(600))]);
+    let result = transform(&msg("metrics.test", &payload), &ctx, &mut ScratchArena::with_defaults(),
+        &mut sinks, &mut out).unwrap();
+    assert_eq!(result, TransformOutcome::Stored);
     assert!(out.candidates.is_empty());
     assert_eq!(out.deferred_candidates.len(), 1);
     let group: serde_json::Value = serde_json::from_str(&out.deferred_candidates[0].group_values_json).unwrap();
     assert_eq!(group, serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"}));
     assert!(out.deferred_candidates[0].truncated_to_reference);
-    assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
+    let c = &out.deferred_candidates[0];
+    assert!(c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 550);
+    let fields: serde_json::Value = serde_json::from_str(&c.rule_read_fields_json).unwrap();
+    assert_eq!(fields["metric_name"], "cpu");
+    assert_eq!(fields["value"], 1.5);
+    assert_eq!(fields["tags.host"], "node-01.example.com");
 }
 
 #[test]
@@ -462,6 +454,7 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
         {"rule_id":"cpu","signal":"metric","match":{"metric_name":"cpu"},"group_by":[]}
     ]}"#);
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":400}"#);
     for tags in [&[][..], &[("metric_name", "cpu")][..]] {
         let mut sinks = ndjson_sinks();
         let mut out = TransformOutputs::default();
@@ -477,9 +470,15 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
         assert_eq!(stored[0]["series_key"], stored[1]["series_key"]);
         assert_eq!(stored[0]["timestamp"], stored[1]["timestamp"]);
         assert_ne!(stored[0]["gateway_id"], stored[1]["gateway_id"]);
-        let [a, b] = out.candidates.as_slice() else { panic!("expected two candidates") };
+        let [a, b] = out.deferred_candidates.as_slice() else { panic!("expected two candidates") };
         assert_ne!(a.record_id, b.record_id);
-        assert_ne!(a.stored_record_ref, b.stored_record_ref);
+        for (candidate, row) in [a, b].into_iter().zip(&stored) {
+            let key: serde_json::Value = serde_json::from_str(&candidate.stored_record_ref).unwrap();
+            assert_eq!(key["timestamp_us"], 1_750_000_000_000_000_i64);
+            for name in ["gateway_id", "series_key", "partition", "metric_name", "device_id"] {
+                assert_eq!(key.get(name), Some(&row[name]));
+            }
+        }
         assert_ne!(a.candidate_id, b.candidate_id);
     }
 }

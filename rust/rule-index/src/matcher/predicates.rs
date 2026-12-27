@@ -394,7 +394,12 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
             | "attribute_regex" => {
                 if let Some(map) = v.as_object() {
                     for attr_key in map.keys() {
-                        out.insert(attr_key.clone());
+                        out.insert(match k.as_str() {
+                            "tag_equals" => format!("tags.{attr_key}"),
+                            "metadata_equals" => format!("metadata.{attr_key}"),
+                            "resource_attribute_equals" => format!("resource_attributes.{attr_key}"),
+                            _ => attr_key.clone(),
+                        });
                     }
                 }
             }
@@ -405,6 +410,9 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
                 {
                     out.insert(path.to_owned());
                 }
+            }
+            "severity_number_min" | "severity_number_max" => {
+                out.insert("severity_number".to_owned());
             }
             "body_contains" | "body_regex" => {
                 out.insert("body".to_owned());
