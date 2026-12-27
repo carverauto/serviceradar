@@ -13,6 +13,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxInventoryObservationFence
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Repo
 
   require Ash.Expr
@@ -817,48 +818,15 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
 
   @doc false
   def ansible_host_from_variables(raw) when is_binary(raw) do
-    trimmed = String.trim(raw)
+    decoded = HypervisorEnrichmentIngestor.parse_awx_variables(raw)
 
-    case Jason.decode(trimmed) do
-      {:ok, decoded} when is_map(decoded) ->
-        bounded_string(
-          value(decoded, "ansible_host") || value(decoded, "ansible_ssh_host"),
-          @max_ansible_host_bytes
-        )
-
-      _ ->
-        yaml_ansible_host(trimmed)
-    end
+    bounded_string(
+      value(decoded, "ansible_host") || value(decoded, "ansible_ssh_host"),
+      @max_ansible_host_bytes
+    )
   end
 
   def ansible_host_from_variables(_raw), do: nil
-
-  defp yaml_ansible_host(raw) do
-    raw
-    |> String.split("\n")
-    |> Enum.find_value(fn line ->
-      line = String.trim(line)
-
-      Enum.find_value(["ansible_host:", "ansible_ssh_host:"], fn prefix ->
-        if String.starts_with?(line, prefix) do
-          line
-          |> String.replace_prefix(prefix, "")
-          |> String.trim()
-          |> yaml_scalar()
-          |> bounded_string(@max_ansible_host_bytes)
-        end
-      end)
-    end)
-  end
-
-  defp yaml_scalar(<<mark, rest::binary>>) when mark in [?", ?'] do
-    case String.split(rest, <<mark>>, parts: 2) do
-      [value, _tail] -> value
-      _ -> nil
-    end
-  end
-
-  defp yaml_scalar(value), do: value |> String.split("#", parts: 2) |> List.first()
 
   defp validate_unique_controllers(aggregates) do
     controllers = Enum.map(aggregates, & &1.controller_id)

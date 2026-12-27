@@ -3043,13 +3043,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           [key, value] ->
             clean_key = String.trim(key)
 
-            clean_val =
-              value
-              |> String.trim()
-              |> String.trim_leading("\"")
-              |> String.trim_trailing("\"")
-              |> String.trim_leading("'")
-              |> String.trim_trailing("'")
+            clean_val = value |> String.trim() |> yaml_scalar() |> String.trim()
 
             if clean_key != "" and clean_val != "" do
               Map.put(acc, clean_key, clean_val)
@@ -3063,6 +3057,15 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       end
     end)
   end
+
+  defp yaml_scalar(<<mark, rest::binary>>) when mark in [?", ?'] do
+    case String.split(rest, <<mark>>, parts: 2) do
+      [value, _tail] -> value
+      _ -> ""
+    end
+  end
+
+  defp yaml_scalar(value), do: value |> String.split(~r/(?:^|\s)#/, parts: 2) |> hd()
 
   defp extract_awx_proxmox_macs(awx, metadata, vars) do
     direct_macs =

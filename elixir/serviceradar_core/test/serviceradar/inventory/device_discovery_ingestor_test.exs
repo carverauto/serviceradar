@@ -1539,6 +1539,53 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert meta["awx_memberships"]["ctrl-1:7:104"]["host_id"] == 104
     end
 
+    test "sanitize_awx_payload reads YAML Proxmox evidence without its inline comments" do
+      variables = """
+      ---
+      ansible_host: 192.0.2.106
+      proxmox_vmid: 106 # guest
+      proxmox_node: pve-01 # node
+      proxmox_vmtype: "qemu" # type
+      proxmox_net0: virtio=00:00:5E:00:53:20,bridge=vmbr0 # was 00:00:5E:00:53:21
+      """
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-106",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:106",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 106,
+                    "host_name" => "guest-106",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["proxmox_vmid"] == 106
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["awx"]["proxmox_vmtype"] == "qemu"
+      assert meta["mac_addresses"] == ["00005E005320"]
+      refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?21/i
+    end
+
     test "sanitize_awx_payload fills blank AWX fields from the raw variables it drops" do
       payload = %{
         "device_discovery" => [
