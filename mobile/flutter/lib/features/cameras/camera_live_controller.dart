@@ -455,7 +455,7 @@ class CameraLiveState {
 ///
 /// Guarantees every opened viewer session and relay session is closed exactly
 /// once (with at most one retry on transient close failure) on stop, error,
-/// backgrounding, late responses, or disposal.
+/// backgrounding without PiP, late responses, or disposal.
 class CameraLiveController extends ChangeNotifier {
   CameraLiveController({
     required this.api,
@@ -571,7 +571,7 @@ class CameraLiveController extends ChangeNotifier {
     preferredProfileId: _lastPreferredProfileId,
   );
 
-  /// Stops live playback when the app is backgrounded.
+  /// Call only when backgrounding without an active or pending PiP session.
   Future<void> onBackground() => stop();
 
   /// Stops live playback and closes any open viewer and relay sessions.

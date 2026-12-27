@@ -11,7 +11,7 @@ Team IDs to git.
 ## Identifiers & Compliance
 
 - **Bundle ID / Application ID**: `com.serviceradar.mobile`
-- **Privacy Policy**: `https://serviceradar.cloud/privacy`
+- [Store privacy policy URL](./metadata/en-US/privacy_url.txt)
 - **iOS Export Compliance**: `ITSAppUsesNonExemptEncryption` is set to `true` in
   `ios/Runner/Info.plist`. The encryption inventory is:
   - OS-provided HTTPS/TLS for API, authentication and HLS requests;
@@ -73,5 +73,5 @@ Team IDs to git.
 
 ## Attributions
 
-See `store/metadata/en-US/attributions.md` for bundled third-party font, icon,
+See [Attributions](./metadata/en-US/attributions.md) for bundled third-party font, icon,
 and map data attributions.

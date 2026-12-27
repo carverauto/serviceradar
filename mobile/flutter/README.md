@@ -13,13 +13,36 @@ Live camera views start muted. If the stream includes audio, tap the speaker
 to unmute or mute it. The view keeps your choice when it reconnects. The
 speaker stays disabled for video-only streams, and recordings play muted.
 
+## Camera playback
+
+On supported devices, Picture-in-Picture (PiP) keeps live video or a recording
+visible while you use another app.
+
+- On iOS, tap **Picture in Picture** in the camera view or in full screen.
+- On Android, go to the Home screen while live video or a recording is
+  playing. PiP opens automatically if the device allows it.
+
+Time away counts toward your App Lock timeout. If the timeout expires,
+the video can keep playing in PiP, but you must unlock when you return.
+
+## Privacy and licenses
+
+Open **Privacy policy** on the connection screen before signing in or in
+**Settings**. If the browser cannot open it, copy the address from the dialog.
+See [Attributions](./store/metadata/en-US/attributions.md) for asset credits
+and how to inspect package licenses in the app.
+
 ## Toolchain and CI
 
 `mobile/flutter/` intentionally uses the standard Flutter/Dart CLI toolchain
 outside the nested `mobile/` Bazel module (no `BUILD.bazel` files live here) so
-server PRs and `BazelCI Mobile` remain unaffected. Pull requests touching this
-tree or the shared fixtures under `contracts/mobile/` are verified by
-`.github/workflows/mobile-flutter.yml`:
+server PRs and `BazelCI Mobile` remain unaffected. The
+[Mobile Flutter workflow](../../.github/workflows/mobile-flutter.yml) defines
+the pull request filters and packaging checks, including Android release
+signing and an unsigned iOS build.
+
+For development through the debug APK build, run these commands from the
+repository root on a Flutter development machine:
 
 ```bash
 cd mobile/flutter
