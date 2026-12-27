@@ -12,6 +12,14 @@ alias Swoosh.Adapters.Local
 
 require Logger
 
+# Browser destinations are independent of private agent controller endpoints.
+if origins = System.get_env("SERVICERADAR_AWX_CONSOLE_ORIGINS") do
+  case Jason.decode(origins) do
+    {:ok, map} when is_map(map) -> config :serviceradar_web_ng, :awx_console_origins, map
+    _ -> raise "SERVICERADAR_AWX_CONSOLE_ORIGINS must be a JSON object"
+  end
+end
+
 for name <- ~w(SPIFFE_MODE DATASVC_SEC_MODE SERVICERADAR_SECURITY_MODE) do
   mode = name |> System.get_env("") |> String.trim() |> String.downcase()
 

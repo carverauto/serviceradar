@@ -51,9 +51,27 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponents do
               do: "AWX job #{child.awx_job_id}",
               else: "Awaiting job evidence"}
           </p>
+          <% output_url =
+            job_output_url(
+              child,
+              Application.get_env(:serviceradar_web_ng, :awx_console_origins, %{})
+            ) %>
+          <a
+            :if={output_url}
+            href={output_url}
+            class="text-sm text-sr-brand hover:underline"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View live output in AWX <.icon name="hero-arrow-top-right-on-square" class="size-4" />
+          </a>
           <div :for={target <- child.targets} class="flex flex-wrap items-center gap-3 py-2">
             <span class="font-medium break-all">{target.host_name}</span>
             <span class={target_badge_classes(target.status)}>{target.status}</span>
+            <% counts = Map.get(target, :task_counts) %>
+            <span :if={counts} class="text-sm text-sr-muted">
+              {counts.ok} OK · {counts.changed} changed · {counts.skipped} skipped · {counts.failures} failed · {counts.dark} unreachable · {counts.ignored} ignored · {counts.rescued} rescued
+            </span>
             <span :if={target.active_hold} class="text-sm font-medium">
               On hold · Verify the device state before retrying
             </span>
@@ -143,6 +161,22 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponents do
     </div>
     """
   end
+
+  # Only use a deployment-approved browser origin. The agent API address
+  # and any URLs returned in job data stay outside the browser.
+  @doc false
+  def job_output_url(%{controller: %{id: id}, awx_job_id: job_id}, origins)
+      when is_binary(id) and is_integer(job_id) and job_id > 0 and is_map(origins) do
+    with origin when is_binary(origin) <- Map.get(origins, id),
+         true <- Regex.match?(~r/\Ahttps:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?\/?\z/, origin),
+         {:ok, %URI{host: host, port: port}} when is_binary(host) and port in 1..65_535 <- URI.new(origin) do
+      String.trim_trailing(origin, "/") <> "/#/jobs/playbook/#{job_id}/output"
+    else
+      _ -> nil
+    end
+  end
+
+  def job_output_url(_, _), do: nil
 
   attr :execution, :map, required: true
   attr :timezone, :string, required: true

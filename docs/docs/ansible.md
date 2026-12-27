@@ -448,6 +448,10 @@ moved a membership, review the surviving device and select it for a new launch.
 
 **Device progress** shows the AWX job, mode, recorded status and holds. While an operation is planned, dispatching or running, the page checks access and reloads every 15 seconds. **Refresh** also works on demand. If a device is on hold after an interrupted run, verify its state before retrying.
 
+When AWX confirms a host recap, **Device progress** shows task counts for that device. A missing recap leaves those counts blank. Changed tasks in check mode are predictions.
+
+For the full task stream, select **View live output in AWX**. AWX checks the viewer's own sign-in and job permissions. The link appears once a job ID is available and the deployment has a trusted browser origin for that controller. To configure this optional link, set the Web-NG environment variable `SERVICERADAR_AWX_CONSOLE_ORIGINS` to a JSON map from ServiceRadar controller UUID to public HTTPS console origin, for example `{"4af95a15-7f68-47fe-b4e2-0b6799628ef1":"https://awx.example.org"}`. ServiceRadar keeps the agent endpoint and controller credentials private.
+
 ### List operations
 
 `/ansible/operations` is the cross-controller operation index. It is filterable by state (all / planned / dispatching / running / succeeded / failed / canceled / dispatch partial / dispatch ambiguous / cancel failed), capped at the 100 most recent matching operations. Each row links to `/ansible/operations/:id`; **Refresh** reloads the active filter.

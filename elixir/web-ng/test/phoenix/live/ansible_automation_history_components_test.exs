@@ -8,6 +8,21 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponentsTest do
 
   @moduletag :db_free
 
+  test "links only to the configured HTTPS console for this job and controller" do
+    child = %{controller: %{id: "site"}, awx_job_id: 72}
+    origins = %{"site" => "https://awx.example.org/"}
+
+    assert AutomationHistoryComponents.job_output_url(child, origins) ==
+             "https://awx.example.org/#/jobs/playbook/72/output"
+
+    refute AutomationHistoryComponents.job_output_url(%{child | awx_job_id: nil}, origins)
+    refute AutomationHistoryComponents.job_output_url(child, %{"other" => origins["site"]})
+
+    for origin <- ["http://example.org", "https://x@y", "https://x?token=1", "https://x/#", "https://x:99999"] do
+      refute AutomationHistoryComponents.job_output_url(child, %{"site" => origin})
+    end
+  end
+
   setup_all do
     if !Process.whereis(ServiceRadarWebNGWeb.Endpoint) do
       case ServiceRadarWebNGWeb.Endpoint.start_link([]) do
