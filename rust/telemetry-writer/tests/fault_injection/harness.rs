@@ -430,6 +430,7 @@ pub async fn run_worker(nats: &TestNats, store_url: &str, dataset: DatasetId) ->
         DatasetId::ExposureSnapshots => "exposure.>",
         DatasetId::AvailabilityTransitions => "availability.transitions.>",
         DatasetId::EdgeRecord => "telemetry.edge-record.v1.>",
+        DatasetId::EdgeRecordRecovery => "telemetry.edge-record-recovery.v1",
         DatasetId::Logs => "logs.>",
         _ => unreachable!(),
     };
@@ -458,7 +459,7 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
     cfg.pin_cores = false;
     if dataset.is_alert_feeding() { cfg.require_cutover_marker = false; }
     cfg.ordered_block_ids = vec![0];
-    if dataset == DatasetId::Logs {
+    if matches!(dataset, DatasetId::Logs | DatasetId::EdgeRecordRecovery) {
         cfg.lease_ttl = Duration::from_secs(2);
         cfg.lease_renew_interval = Duration::from_millis(400);
     }

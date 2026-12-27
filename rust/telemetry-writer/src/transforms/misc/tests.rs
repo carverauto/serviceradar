@@ -232,9 +232,9 @@ fn run_misc(
     (res, out, sinks)
 }
 
-fn rum_proto_minimal() -> Vec<u8> {
+fn rum_proto_minimal(id: &str) -> Vec<u8> {
     let mut buf = Vec::new();
-    encode_str_field(1, "bcn-2", &mut buf);
+    encode_str_field(1, id, &mut buf);
     encode_varint((2 << 3) | u64::from(WIRE_VARINT), &mut buf);
     encode_varint(1_750_000_000_000, &mut buf);
     encode_str_field(3, "prop-2", &mut buf);
@@ -242,11 +242,22 @@ fn rum_proto_minimal() -> Vec<u8> {
 }
 
 #[test]
+fn rum_proto_brace_after_whitespace_bytes_is_stored() {
+    let data = rum_proto_minimal("{123456789");
+    assert_eq!(&data[..3], &[10, 10, 123]);
+    let (res, _, mut sinks) = run_misc(transform_rum_beacons, "rum.beacons.web", &data);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::RumBeacons).unwrap().bytes()).unwrap();
+    assert_eq!(row["beacon_id"], "{123456789");
+}
+
+#[test]
 fn rum_proto_client_ip_anonymized_defaults_to_false() {
     let (res, _, mut sinks) = run_misc(
         transform_rum_beacons,
         "rum.beacons.web",
-        &rum_proto_minimal(),
+        &rum_proto_minimal("bcn-2"),
     );
     assert_eq!(res, TransformOutcome::Stored);
     let row: Value =
@@ -256,7 +267,7 @@ fn rum_proto_client_ip_anonymized_defaults_to_false() {
 
 #[test]
 fn rum_proto_with_truncated_trailing_field_is_dead_lettered() {
-    let mut buf = rum_proto_minimal();
+    let mut buf = rum_proto_minimal("bcn-2");
     encode_varint((6 << 3) | u64::from(WIRE_BYTES), &mut buf);
     encode_varint(40, &mut buf);
     buf.extend_from_slice(b"https://");

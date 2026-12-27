@@ -46,6 +46,13 @@ pub(super) async fn maintain(
 }
 
 impl super::CoreWorker {
+    pub(super) fn discard_batches(&mut self) {
+        for (batch, sources) in self.coalescers.iter_mut().zip(&mut self.buffered_sources) {
+            batch.clear_reuse();
+            sources.clear();
+        }
+    }
+
     pub(super) async fn reset_pending(&mut self, io: &mut super::Io) {
         self.metrics.ready.store(false, Ordering::Release);
         self.stop_pulls();
@@ -57,12 +64,12 @@ impl super::CoreWorker {
         self.dlq_tasks = tokio::task::JoinSet::new();
         self.notifications = tokio::task::JoinSet::new();
         self.pending_dlqs.clear();
-        for c in &mut self.coalescers {
-            c.clear_reuse();
-        }
+        self.discard_batches();
         let deadline = Instant::now() + self.config.shutdown_drain_timeout;
         let mut stop = self.shutdown_rx.clone();
-        maintain(&mut stop, self.hand_back_remaining_with_deadline(io, deadline)).await;
+        if !maintain(&mut stop, self.hand_back_remaining_with_deadline(io, deadline)).await {
+            return;
+        }
         for state in &mut self.bindings {
             state.unbind(Instant::now());
         }

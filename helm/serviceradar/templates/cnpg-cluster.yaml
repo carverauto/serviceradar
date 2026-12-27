@@ -303,7 +303,7 @@ spec:
   {{- end }}
   managed:
     roles:
-      - name: {{ .Values.telemetryWriter.cnpg.role | quote }}
+      - name: "serviceradar_telemetry_writer"
         ensure: present
         login: true
         passwordSecret:

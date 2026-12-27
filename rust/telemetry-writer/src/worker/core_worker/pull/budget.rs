@@ -78,8 +78,11 @@ impl BindingState {
     }
 
     pub(in crate::worker::core_worker) fn unbind(&mut self, now: Instant) {
-        if let Some(mut session) = self.session.take() {
+        if let Some(session) = &mut self.session {
             session.settle_active_pull(PullSettlementReason::Cancelled);
+            if session.buffered_usage().0 == 0 {
+                self.session = None;
+            }
         }
         if let Some(consumer) = self.consumer.as_mut() {
             consumer.mark_unbound();

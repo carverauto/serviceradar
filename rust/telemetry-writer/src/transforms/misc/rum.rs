@@ -32,12 +32,6 @@ use super::rum_proto::{RumBeaconView, decode_rum_beacon_proto};
 
 const MAX_SIGNED_INT: i32 = i32::MAX;
 
-fn looks_like_json_object(data: &[u8]) -> bool {
-    data.iter()
-        .find(|c| !c.is_ascii_whitespace())
-        .is_some_and(|&c| c == b'{')
-}
-
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RumBeaconJson<'a> {
@@ -219,7 +213,9 @@ pub fn transform_rum_beacons(
     sinks: &mut [TableRowSink],
     _outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    if !looks_like_json_object(msg.payload) {
+    if !crate::transforms::logs::wire::looks_like_json(msg.payload)
+        || !msg.payload.trim_ascii_start().starts_with(b"{")
+    {
         let b = match decode_rum_beacon_proto(msg.payload) {
             Ok(b) => b,
             Err(detail) => {

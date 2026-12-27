@@ -9,6 +9,15 @@ templates:
 release:
   namespace: serviceradar-test
 tests:
+  - it: rejects application credentials using the dedicated writer login
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      cnpg.username: serviceradar_telemetry_writer
+    asserts:
+      - failedTemplate:
+          errorMessage: telemetry writer requires its dedicated database role and credentials
+
   - it: renders nothing when disabled by default
     template: templates/telemetry-writer.yaml
     asserts:

@@ -4,13 +4,16 @@ use super::super::CoreWorker;
 
 impl LeaseManager {
     pub(super) fn balance(&mut self, active: &[(String, u128)]) -> Vec<u16> {
-        let union = active.iter().fold(0u128, |bits, (_, mask)| bits | mask);
         self.draining.clear();
         let mut desired = Vec::new();
         for &id in &self.assigned_blocks {
             let bit = 1u128 << id;
             let mut eligible = active.iter().filter(|(_, mask)| mask & bit != 0);
-            let index = (union & (bit - 1)).count_ones() as usize % eligible.clone().count();
+            let group = active.iter().fold(u128::MAX, |bits, (_, mask)| {
+                bits & if mask & bit != 0 { *mask } else { !mask }
+            });
+            let ordinal = (group & (bit - 1)).count_ones() as usize;
+            let index = ordinal * eligible.clone().count() / group.count_ones() as usize;
             if eligible.nth(index).is_some_and(|(owner, _)| owner == &self.replica) {
                 desired.push(id);
             } else if self.held.contains_key(&id) && self.draining.len() < 32 {

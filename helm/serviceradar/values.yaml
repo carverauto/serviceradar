@@ -2511,15 +2511,12 @@ telemetryWriter:
     name: ""
   health:
     port: 9095
-    readinessPath: "/readyz"
-    livenessPath: "/livez"
   nats:
     url: ""
     credsSecretName: ""
     credsKey: "telemetry-writer.creds"
     tlsFirst: false
   cnpg:
-    role: "serviceradar_telemetry_writer"
     credentialsSecretName: "serviceradar-telemetry-writer-db-credentials"
     sslMode: "verify-full"
   resources:

@@ -387,6 +387,11 @@ impl PullSession {
         )
     }
 
+    pub fn drain_buffered_handles(&mut self, handles: &mut Vec<AckHandle>) {
+        self.settle_active_pull(PullSettlementReason::Cancelled);
+        handles.extend(self.buffered.drain(..).map(|pulled| pulled.handle));
+    }
+
     /// Planned shutdown hand-back (design D11):
     /// 1. Cancels any active pull request so no further messages arrive.
     /// 2. Collects every delivery already received but not yet returned by
@@ -395,9 +400,8 @@ impl PullSession {
     /// 4. Sends immediate `-NAK` (`AckKind::Nak(None)`) for every one of them
     ///    in one pipelined flush so another replica receives them right away.
     pub async fn shutdown_handoff(&mut self, held_handles: Vec<AckHandle>) -> Result<FlushReport> {
-        self.settle_active_pull(PullSettlementReason::Cancelled);
         let mut handles = held_handles;
-        handles.extend(self.buffered.drain(..).map(|pulled| pulled.handle));
+        self.drain_buffered_handles(&mut handles);
         for handle in &handles {
             self.mark_settled(handle);
         }

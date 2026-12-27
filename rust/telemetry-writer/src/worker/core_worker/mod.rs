@@ -117,6 +117,7 @@ pub(in crate::worker) struct CoreWorker {
     pending_loads: VecDeque<PendingLoad>,
     in_flight_loads: Vec<InFlightLoad>,
     held: HashMap<HeldKey, HeldSource>,
+    handback: Vec<jetstream_pull::AckHandle>,
     bindings: Vec<BindingState>,
     next_poll_binding: usize,
     leases: LeaseManager,
@@ -207,6 +208,7 @@ impl CoreWorker {
             pending_loads: VecDeque::new(),
             in_flight_loads: Vec::new(),
             held: HashMap::new(),
+            handback: Vec::new(),
             bindings,
             next_poll_binding: 0,
             leases,
@@ -256,7 +258,7 @@ impl CoreWorker {
             let mut stop = self.shutdown_rx.clone();
             let renewed = leases::maintain(&mut stop,
                 self.leases.renew_due(&mut self.bindings, &self.metrics)).await;
-            if self.leases.generation_size() < held {
+            if self.leases.generation_size() < held || !self.handback.is_empty() {
                 self.reset_pending(&mut io).await;
                 continue;
             }

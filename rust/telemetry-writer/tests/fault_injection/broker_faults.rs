@@ -277,8 +277,43 @@ async fn refused_ordered_delivery_precedes_buffered_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoked_retry_is_redelivered_before_the_next_record() {
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let worker = run_worker(&nats, &sr.url, DatasetId::EdgeRecordRecovery).await;
+    let subject = "telemetry.edge-record-recovery.v1";
+    publish_and_ack(&nats.js, subject, "open").await;
+    let mut consumer = worker.stream.get_consumer::<consumer::pull::Config>(&worker.durable).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while consumer.info().await.unwrap().num_ack_pending != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kv = nats.js.get_key_value(jetstream_pull::DEFAULT_LEASE_BUCKET).await.unwrap();
+        let key = jetstream_pull::block_lease_key(0);
+        let data = kv.get(&key).await.unwrap().unwrap();
+        let mut lease: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        lease["owner_id"] = "successor".into();
+        lease["fencing_token"] = 100.into();
+        lease["expires_at_unix_ms"] = u64::MAX.into();
+        kv.put(&key, serde_json::to_vec(&lease).unwrap().into()).await.unwrap();
+        while worker.pool.health_state().totals().messages_naked == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(worker.pool.health_state().totals().active_leases, 0);
+        publish_and_ack(&nats.js, subject, "recovery").await;
+        let mut next = bind_and_pull(&nats.js, "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
+            &worker.durable, PullConfig::default(), 2).await;
+        for payload in ["open", "recovery"] {
+            let delivery = next.next_message().await.unwrap().unwrap();
+            assert_eq!(delivery.message.payload.as_ref(), payload.as_bytes());
+            session_ack(&mut next, delivery.handle).await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordered_workers_share_live_blocks_after_scale_out() {
-    balance_workers(3, false).await;
+    balance_workers(4, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -308,7 +343,7 @@ async fn balance_workers(total: u16, disjoint: bool) {
     let spawn = |id: u16| {
         let mut cfg = WriterConfig::default_with_nats(&nats.url);
         cfg.replica_id = format!("writer-{id}");
-        cfg.worker_count = 1;
+        cfg.worker_count = 2;
         cfg.pin_cores = false;
         cfg.require_cutover_marker = false;
         cfg.enabled_datasets = vec![DatasetId::Logs];
@@ -319,14 +354,16 @@ async fn balance_workers(total: u16, disjoint: bool) {
     };
     let first = spawn(0);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while first.pool.health_state().totals().active_leases != (if disjoint { 64 } else { 3 }) {
+    while first.pool.health_state().totals().active_leases != (if disjoint { 64 } else { 4 }) {
         assert!(Instant::now() < deadline, "initial replica did not acquire all blocks");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut workers = vec![first, spawn(1)];
-    if !disjoint { workers.push(spawn(2)); }
-    let share = if disjoint { 64 } else { 1 };
-    while !workers.iter().all(|worker| worker.pool.health_state().totals().active_leases == share) {
+    let workers = [first, spawn(1)];
+    let share = u64::from(total / 2);
+    while !workers.iter().all(|worker| {
+        let cores = worker.pool.health_state().worker_snapshots();
+        cores.len() == 2 && cores.iter().all(|core| core.active_leases == share / 2)
+    }) {
         assert!(Instant::now() < deadline, "leases did not rebalance");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -236,3 +236,25 @@ pub(super) const fn flush_dataset(table: TableId) -> &'static str {
         }
     }
 }
+
+#[test]
+fn discarded_sources_do_not_constrain_the_next_events_batch() {
+    use crate::worker::{WorkerPool, WriterConfig};
+    let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
+    cfg.worker_count = 1;
+    cfg.initial_settings.default_flush_max_rows = 256;
+    let mut tight = cfg.initial_settings.flush_for(DatasetId::PowerDns.as_str());
+    tight.max_rows = 1;
+    cfg.initial_settings.dataset_flush = vec![tight];
+    let pool = WorkerPool::new(cfg.clone());
+    let mut worker = CoreWorker::new(
+        0, cfg, pool.snapshots(), pool.epochs(), pool.cutover_gate(),
+        pool.health_state(), pool.shutdown_signal(),
+    );
+    let idx = TableId::Events.index();
+    worker.include_source(idx, DatasetId::PowerDns);
+    assert_eq!(worker.flush_settings[idx].max_rows, 1);
+    worker.discard_batches();
+    worker.include_source(idx, DatasetId::Events);
+    assert_eq!(worker.flush_settings[idx].max_rows, 256);
+}

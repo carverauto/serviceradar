@@ -24,7 +24,6 @@ futures = { workspace = true }
 hex = { workspace = true }
 jetstream-pull = { path = "../jetstream-pull" }
 libc = { workspace = true }
-parking_lot = { workspace = true }
 prost = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
 rustls-pemfile = { workspace = true }
@@ -49,7 +48,6 @@ zstd = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 hegeltest = { workspace = true }
-proptest = { workspace = true }
 runfiles = { workspace = true }
 tempfile = { workspace = true }
 

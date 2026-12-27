@@ -18,10 +18,9 @@ mod budget;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use jetstream_pull::{AckHandle, BindOnlyConsumer, PullConfig, PullError, PullSettlementReason};
+use jetstream_pull::{BindOnlyConsumer, PullConfig, PullError, PullSettlementReason};
 use tracing::{debug, info, warn};
 
 pub(super) use self::budget::{BindingState, build_bindings};
@@ -430,67 +429,30 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Instant,
     ) {
-        let mut per_binding: HashMap<usize, Vec<AckHandle>> = HashMap::new();
-        let mut orphans = Vec::new();
-        let held = self.tracker.drain_all_held();
-        for b in &mut self.bindings {
-            orphans.append(&mut b.pending_acks);
-        }
-        for handle in held.into_iter().chain(orphans) {
-            match self.binding_index(&handle.stream, &handle.consumer) {
-                Some(bi) => per_binding.entry(bi).or_default().push(handle),
-                None => orphans_nak(io, handle, deadline).await,
-            }
-        }
-        let mut naked = 0u64;
-        for bi in 0..self.bindings.len() {
-            if Instant::now() >= deadline {
-                warn!("shutdown hand-back deadline reached before completing all bindings");
-                break;
-            }
-            let handles = per_binding.remove(&bi).unwrap_or_default();
-            let count = handles.len() as u64;
-            let state = &mut self.bindings[bi];
-            let fut = async {
-                match state.session.as_mut() {
-                    Some(session) => session.shutdown_handoff(handles).await.map(|_| ()),
-                    None if handles.is_empty() => Ok(()),
-                    None => {
-                        let mut batcher = jetstream_pull::AckBatcher::new(
-                            io.client.clone(),
-                            async_nats::jetstream::consumer::AckPolicy::Explicit,
-                            false,
-                        );
-                        batcher.nack_all_immediate(handles).await.map(|_| ())
-                    }
-                }
-            };
-            match tokio::time::timeout_at(deadline.into(), fut).await {
-                Ok(Ok(())) => naked += count,
-                Ok(Err(err)) => {
-                    warn!(consumer = %state.durable, error = %err, "shutdown hand-back failed")
-                }
-                Err(_) => {
-                    warn!(consumer = %state.durable, "shutdown hand-back timed out")
-                }
+        self.handback.extend(self.tracker.drain_all_held());
+        for binding in &mut self.bindings {
+            self.handback.append(&mut binding.pending_acks);
+            if let Some(session) = &mut binding.session {
+                session.drain_buffered_handles(&mut self.handback);
             }
         }
         self.held.clear();
-        self.metrics
-            .messages_naked
-            .fetch_add(naked, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-async fn orphans_nak(io: &mut Io, handle: AckHandle, deadline: Instant) {
-    let mut batcher = jetstream_pull::AckBatcher::new(
-        io.client.clone(),
-        async_nats::jetstream::consumer::AckPolicy::Explicit,
-        false,
-    );
-    match tokio::time::timeout_at(deadline.into(), batcher.send_immediate_nak(handle)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => warn!(error = %err, "shutdown hand-back failed"),
-        Err(_) => warn!("shutdown orphan hand-back timed out"),
+        self.handback.sort_unstable_by_key(|handle| handle.stream_sequence);
+        let mut batcher = jetstream_pull::AckBatcher::new(
+            io.client.clone(),
+            async_nats::jetstream::consumer::AckPolicy::Explicit,
+            false,
+        );
+        let send = batcher.nack_all_immediate(self.handback.iter().map(super::ingest::clone_handle));
+        match tokio::time::timeout_at(deadline.into(), send).await {
+            Ok(Ok(report)) => {
+                self.handback.clear();
+                self.metrics.messages_naked.fetch_add(
+                    report.naks_sent as u64, std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            Ok(Err(err)) => warn!(error = %err, "shutdown hand-back failed"),
+            Err(_) => warn!("shutdown hand-back timed out"),
+        }
     }
 }

@@ -2,7 +2,7 @@
 {{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
 {{- $cnpgCfg := default (dict) $tw.cnpg -}}
 {{- $cnpgSecretName := required "writer credentials required" $cnpgCfg.credentialsSecretName -}}
-{{- if or (eq $cnpgSecretName (default "cnpg-superuser" $cnpg.superuserSecret)) (eq $cnpgCfg.role (default "serviceradar" $cnpg.username)) (ne $cnpgCfg.role "serviceradar_telemetry_writer") (eq $cnpgSecretName (default "serviceradar-db-credentials" $cnpg.credentialsSecret)) -}}
+{{- if or (eq $cnpgSecretName (default "cnpg-superuser" $cnpg.superuserSecret)) (eq "serviceradar_telemetry_writer" (default "serviceradar" $cnpg.username)) (eq $cnpgSecretName (default "serviceradar-db-credentials" $cnpg.credentialsSecret)) -}}
 {{- fail "telemetry writer requires its dedicated database role and credentials" -}}
 {{- end -}}
 {{- if default false $tw.enabled -}}
@@ -12,8 +12,6 @@
 {{- $createSA := include "serviceradar.boolDefaultTrue" (list $saCfg "create") | eq "true" -}}
 {{- $health := default (dict) $tw.health -}}
 {{- $healthPort := int (default 9095 $health.port) -}}
-{{- $readinessPath := default "/readyz" $health.readinessPath -}}
-{{- $livenessPath := default "/livez" $health.livenessPath -}}
 {{- $natsCfg := default (dict) $tw.nats -}}
 {{- $natsUrl := default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $natsCfg.url -}}
 {{- $natsPort := int (default 4222 (default (dict) $tw.networkPolicy).natsPort) -}}
@@ -173,7 +171,7 @@ spec:
         - name: CNPG_DATABASE
           value: {{ default "serviceradar" $cnpg.database | quote }}
         - name: CNPG_USERNAME
-          value: {{ $cnpgCfg.role | quote }}
+          value: "serviceradar_telemetry_writer"
         - name: CNPG_PASSWORD_FILE
           value: "/etc/serviceradar/cnpg-credentials/password"
         - name: CNPG_SSLMODE
@@ -204,7 +202,7 @@ spec:
         {{- end }}
         livenessProbe:
           httpGet:
-            path: {{ $livenessPath }}
+            path: /livez
             port: health
           initialDelaySeconds: 15
           periodSeconds: 15
@@ -212,7 +210,7 @@ spec:
           failureThreshold: 3
         readinessProbe:
           httpGet:
-            path: {{ $readinessPath }}
+            path: /readyz
             port: health
           initialDelaySeconds: 5
           periodSeconds: 10
