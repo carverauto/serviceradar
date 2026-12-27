@@ -11,10 +11,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
 
   use ServiceRadarWebNGWeb, :html
 
-  ## Memberships -------------------------------------------------------------
   alias Phoenix.HTML.Form
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.MembershipReview
+
+  ## Memberships -------------------------------------------------------------
 
   attr :controllers, :list, required: true
   attr :controller_id, :string, default: nil
@@ -597,9 +598,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       </div>
     </.ui_modal>
     """
-
-    ## Template bindings -------------------------------------------------------
   end
+
+  ## Template bindings -------------------------------------------------------
 
   attr :controllers, :list, required: true
   attr :controller_id, :string, default: nil
@@ -1236,8 +1237,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       </div>
     </div>
     """
-
-    ## Shared ------------------------------------------------------------------
   end
 
   attr :binding, :map, required: true
@@ -1281,6 +1280,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
     </.ui_modal>
     """
   end
+
+  ## Shared ------------------------------------------------------------------
 
   attr :label, :string, required: true
   attr :value, :any, default: nil
