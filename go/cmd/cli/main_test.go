@@ -12,7 +12,7 @@ func TestAnsibleCompanion(t *testing.T) {
 	binary := os.Getenv("SRCTL_BINARY")
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "srctl")
-		if output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 			t.Fatalf("building srctl: %v: %s", err, output)
 		}
 	} else {
@@ -25,7 +25,7 @@ func TestAnsibleCompanion(t *testing.T) {
 	run := func(code int, message string) {
 		t.Helper()
 
-		cmd := exec.Command(binary, "ansible", "launch")
+		cmd := exec.CommandContext(t.Context(), binary, "ansible", "launch")
 		output, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || !strings.Contains(string(output), message) {
 			t.Fatalf("expected status %d and %q, got %v with %q", code, message, err, output)

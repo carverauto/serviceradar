@@ -17,6 +17,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,14 +38,15 @@ func main() {
 func run() error {
 	// Keep one implementation of the target review and confirmation protocol.
 	if len(os.Args) > 1 && os.Args[1] == "ansible" {
-		cmd := exec.Command("serviceradar-cli", os.Args[1:]...)
+		cmd := exec.CommandContext(context.Background(), "serviceradar-cli", os.Args[1:]...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("cannot start the companion serviceradar-cli on PATH: %w", err)
 		}
 
 		err := cmd.Wait()
-		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
 			os.Exit(exit.ExitCode())
 		}
 
