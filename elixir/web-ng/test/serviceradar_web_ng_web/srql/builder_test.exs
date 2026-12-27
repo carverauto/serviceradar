@@ -72,13 +72,46 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert {:ok, ^parsed} = Builder.parse(rebuilt)
   end
 
-  test "a quoted list is parsed only when the builder writes the same values back" do
-    query = ~S|in:logs service_name:("checkout","billing") sort:timestamp:desc limit:50|
-    assert {:ok, state} = Builder.parse(query)
-    assert Builder.build(state) =~ ~S|service_name:("checkout","billing")|
+  test "a list is editable only when the builder writes back the same values" do
+    for prefix <- ["", "!"] do
+      for {list, written} <- [
+            {~S|(Example)|, ~S|Example|},
+            {~S|[Example]|, ~S|Example|},
+            {~S|("Example")|, ~S|"Example"|},
+            {~S|["Example"]|, ~S|"Example"|},
+            {~S|('Example')|, ~S|'Example'|},
+            {~S|['Example']|, ~S|'Example'|},
+            {~S|(Example,Other)|, ~S|(Example,Other)|},
+            {~S|[Example,Other]|, ~S|(Example,Other)|},
+            {~S|("Example","Other")|, ~S|("Example","Other")|},
+            {~S|['Example','Other']|, ~S|('Example','Other')|}
+          ] do
+        query = "in:devices #{prefix}vendor_name:#{list}"
+        assert {:ok, state} = Builder.parse(query), query
 
-    for list <- [~S|("Lab A")|, ~S|("Lab A","Lab B")|, ~S|("80%")|, ~S|("<unknown>")|] do
-      assert Builder.parse("in:logs service_name:#{list}") == {:error, :unsupported_list}
+        assert Builder.build(state) ==
+                 "in:devices #{prefix}vendor_name:#{written} sort:last_seen:desc limit:100"
+      end
+
+      for list <- [
+            ~S|("Lab A")|,
+            ~S|["Lab A"]|,
+            ~S|('Lab A')|,
+            ~S|['Lab A']|,
+            ~S|("Lab A","Lab B")|,
+            ~S|("80%")|,
+            ~S|['80%']|,
+            ~S|('80%')|,
+            ~S|["80%"]|,
+            ~S|("<unknown>")|,
+            ~S|['<unknown>']|,
+            ~S|(">9000")|,
+            ~S|['>9000']|,
+            ~S|("80%","Other")|
+          ] do
+        query = "in:devices #{prefix}vendor_name:#{list}"
+        assert {:error, _} = Builder.parse(query), query
+      end
     end
   end
 

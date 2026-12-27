@@ -993,7 +993,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     value = maybe_unquote(raw_value)
 
     cond do
-      String.starts_with?(raw_value, "(") and String.ends_with?(raw_value, ")") ->
+      list_syntax?(raw_value) ->
         parse_list_value(negated, raw_value)
 
       String.starts_with?(value, ">=") ->
@@ -1039,11 +1039,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp parse_list_value(negated, raw_value) do
     inner =
       raw_value
-      |> String.trim_leading("(")
-      |> String.trim_trailing(")")
+      |> String.slice(1..-2//1)
       |> String.replace("\\ ", " ")
 
-    if String.contains?(inner, "\"") and String.match?(inner, ~r/[\s%<>]/) do
+    if String.contains?(inner, ["\"", "'"]) and String.match?(inner, ~r/[\s%<>]/) do
       {:error, :unsupported_list}
     else
       {:ok, if(negated, do: "not_equals", else: "equals"), inner}
