@@ -58,12 +58,13 @@ Team IDs to git.
      `SERVICERADAR_ANDROID_KEYSTORE_PASSWORD`,
      `SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS`, and
      `SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD`.
-2. Set `SERVICERADAR_REQUIRE_RELEASE_SIGNING=true` when building store artifacts
-   so Gradle fails fast if release credentials are missing:
+2. Build the store bundle. Release builds fail closed when signing credentials
+   are missing; there is no debug-key fallback (debug builds keep the standard
+   debug signing):
    ```bash
    cd mobile/flutter
    flutter pub get --enforce-lockfile
-   SERVICERADAR_REQUIRE_RELEASE_SIGNING=true flutter build appbundle --release
+   flutter build appbundle --release
    ```
 3. Upload `build/app/outputs/bundle/release/app-release.aab` to Google Play
    Console (Internal Testing / Production).

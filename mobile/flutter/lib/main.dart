@@ -118,8 +118,8 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
           if (ref.read(appLockControllerProvider).isPipActive) {
             notifier.setPipActive(false, isAppInBackground: true);
           }
-          notifier.onBackground();
         }
+        notifier.onBackground();
       case AppLifecycleState.hidden:
         // `paused -> hidden` is part of returning to foreground; only
         // `inactive -> hidden` (or initial hidden) is backgrounding.
@@ -131,8 +131,8 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
             if (ref.read(appLockControllerProvider).isPipActive) {
               notifier.setPipActive(false, isAppInBackground: true);
             }
-            notifier.onBackground();
           }
+          notifier.onBackground();
         }
       case AppLifecycleState.resumed:
         _isInBackground = false;

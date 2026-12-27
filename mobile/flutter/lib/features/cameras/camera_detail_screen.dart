@@ -319,6 +319,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void _onPipEvent(CameraPipEvent event) {
     if (!mounted) return;
     final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
+    final eventPlaylist = event.playlistUri;
+    final describesActiveWindow =
+        eventPlaylist == null ||
+        eventPlaylist ==
+            (_activePlaylistUri ?? _recordingsController.state.playlistUri);
+    final nativePosition = describesActiveWindow ? event.position : null;
     switch (event.type) {
       case CameraPipEventType.active:
         _hasPipSession = true;
@@ -339,7 +345,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _hasPipSession = false;
         _nativePipGeneration = null;
         if (followsNativeHls) {
-          _handOffNativeHls(event, play: event.isPlaying ?? false);
+          _handOffNativeHls(nativePosition, play: event.isPlaying ?? false);
         }
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
@@ -353,12 +359,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             stoppedGeneration == _recordingTransitionGeneration) {
           _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
         }
-        if (followsNativeHls) _handOffNativeHls(event, play: false);
+        if (followsNativeHls) _handOffNativeHls(nativePosition, play: false);
         if (_isAppInBackground) {
           _stopPlaybackForBackground();
         }
       case CameraPipEventType.progress:
-        if (!followsNativeHls) return;
+        if (!followsNativeHls || !describesActiveWindow) return;
         final position = event.position;
         _nativeHlsPlaying = event.isPlaying ?? _nativeHlsPlaying;
         if (position != null) {
@@ -367,13 +373,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
         }
       case CameraPipEventType.ended:
-        if (followsNativeHls) {
+        if (followsNativeHls && describesActiveWindow) {
           _nativeHlsPlaying = false;
           _nativeHlsPosition = event.position ?? _nativeHlsPosition;
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
         }
       case CameraPipEventType.failed:
-        if (!followsNativeHls) return;
+        if (!followsNativeHls || !describesActiveWindow) return;
         final position = event.position;
         if (position != null) _nativeHlsPosition = position;
         _nativeHlsPlaying = false;
@@ -434,9 +440,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool get _isDartHlsHeldPaused =>
       _dartHlsHeldPausedGeneration == _recordingTransitionGeneration;
 
-  void _handOffNativeHls(CameraPipEvent event, {required bool play}) {
+  void _handOffNativeHls(Duration? position, {required bool play}) {
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
-    _pendingDartHlsPosition = event.position ?? _nativeHlsPosition;
+    _pendingDartHlsPosition = position ?? _nativeHlsPosition;
     _resumeInlineHls();
   }
 
@@ -741,7 +747,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterClip(CameraEventClip clip) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -766,7 +772,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterSemanticHit(CameraSemanticSearchHit hit) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();

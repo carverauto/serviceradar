@@ -548,10 +548,14 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             && (currentItem == hlsFailureReportedItem || currentItem == hlsEndedItem)
         let isPlaying =
             awaitingRenewal ? hlsPlayIntent : player.timeControlStatus != .paused && player.rate > 0
-        return [
+        var payload: [String: Any] = [
             "positionMs": positionMs,
             "isPlaying": isPlaying,
         ]
+        if let playlistUrl = currentHlsPlaylistUrl {
+            payload["playlistUrl"] = playlistUrl
+        }
+        return payload
     }
 
     private func resolveWebRtcTrack(textureId: NSNumber) -> RTCVideoTrack? {

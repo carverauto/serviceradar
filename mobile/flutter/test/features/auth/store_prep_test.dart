@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -135,5 +136,126 @@ void main() {
         expect(privacyLaunches, 3);
       },
     );
+
+    testWidgets(
+      'Package licenses button opens the license inspection screen and back returns to Settings',
+      (tester) async {
+        const syntheticPackage = 'synthetic_example_pkg';
+        const syntheticLicenseText =
+            'Synthetic license text for example.com test fixture.';
+        LicenseRegistry.addLicense(
+          () => Stream<LicenseEntry>.value(
+            const LicenseEntryWithLineBreaks(<String>[
+              syntheticPackage,
+            ], syntheticLicenseText),
+          ),
+        );
+        addTearDown(LicenseRegistry.reset);
+
+        await _pumpScreen(
+          tester,
+          const SettingsScreen(),
+          platform: TargetPlatform.android,
+        );
+
+        final licensesRow = find.byKey(
+          const ValueKey<String>('settings_licenses_row'),
+        );
+        await tester.ensureVisible(licensesRow);
+        await tester.tap(licensesRow);
+        await tester.pumpAndSettle();
+        expect(find.text('Licenses & Attributions'), findsOneWidget);
+
+        await tester.tap(find.text('Package licenses'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(LicensePage), findsOneWidget);
+        // The attribution dialog is dismissed before navigating.
+        expect(find.text('Licenses & Attributions'), findsNothing);
+        expect(find.text('ServiceRadar'), findsWidgets);
+        expect(find.text(syntheticPackage), findsOneWidget);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(LicensePage), findsNothing);
+        expect(find.byType(SettingsScreen), findsOneWidget);
+        expect(licensesRow, findsOneWidget);
+      },
+    );
+
+    for (final failure in <String, Object? Function()>{
+      'returns false': () => false,
+      'throws PlatformException': () =>
+          throw PlatformException(code: 'no_browser'),
+    }.entries) {
+      testWidgets(
+        'ConnectScreen privacy link shows the privacy URL dialog when the launcher ${failure.key}',
+        (tester) async {
+          var privacyLaunches = 0;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(platformLinksChannel, (call) async {
+                if (call.method == 'openPrivacyPolicy') {
+                  privacyLaunches++;
+                  return failure.value();
+                }
+                return null;
+              });
+          addTearDown(() {
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+                .setMockMethodCallHandler(platformLinksChannel, null);
+          });
+
+          await _pumpScreen(
+            tester,
+            const ConnectScreen(),
+            platform: TargetPlatform.android,
+          );
+
+          final connectPrivacy = find.byKey(
+            const ValueKey<String>('connect_privacy_button'),
+          );
+          await tester.ensureVisible(connectPrivacy);
+          await tester.tap(connectPrivacy);
+          await tester.pumpAndSettle();
+
+          expect(privacyLaunches, 1);
+          expect(find.byType(AlertDialog), findsOneWidget);
+          expect(find.text('Privacy Policy'), findsOneWidget);
+          expect(
+            find.byWidgetPredicate(
+              (w) => w is SelectableText && w.data == _requiredPrivacyUrl,
+            ),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.text('Close'));
+          await tester.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.byType(ConnectScreen), findsOneWidget);
+        },
+      );
+    }
   });
+}
+
+Future<void> _pumpScreen(
+  WidgetTester tester,
+  Widget home, {
+  required TargetPlatform platform,
+}) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        secureKeyValueStoreProvider.overrideWithValue(InMemoryKeyValueStore()),
+        mobileHttpClientProvider.overrideWithValue(_NoopHttpClient()),
+        deviceAuthProvider.overrideWithValue(const _AllowDeviceAuth()),
+      ],
+      child: MaterialApp(
+        theme: buildShiftTheme(Brightness.light, platform),
+        home: home,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
 }

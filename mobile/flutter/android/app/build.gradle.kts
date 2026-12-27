@@ -31,8 +31,6 @@ val resolvedStoreFile = releaseStorePath
 val releaseStorePassword = signingValue("storePassword", "SERVICERADAR_ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = signingValue("keyAlias", "SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD")
-val requireReleaseSigning =
-    System.getenv("SERVICERADAR_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
 val hasReleaseSigning =
     resolvedStoreFile != null &&
         resolvedStoreFile.isFile &&
@@ -41,11 +39,20 @@ val hasReleaseSigning =
         !releaseKeyAlias.isNullOrEmpty() &&
         !releaseKeyPassword.isNullOrEmpty()
 
-if (requireReleaseSigning && !hasReleaseSigning) {
-    throw GradleException(
-        "Release signing is required (SERVICERADAR_REQUIRE_RELEASE_SIGNING=true), " +
-            "but android/key.properties or SERVICERADAR_ANDROID_KEYSTORE_* env vars are missing.",
-    )
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    val signingConfigured = hasReleaseSigning
+    doFirst {
+        if (!signingConfigured) {
+            throw GradleException(
+                "Release builds require signing credentials: provide android/key.properties " +
+                    "or the SERVICERADAR_ANDROID_KEYSTORE_* environment variables.",
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyReleaseSigning)
 }
 
 android {
@@ -79,10 +86,8 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }

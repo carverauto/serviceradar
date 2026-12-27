@@ -109,23 +109,26 @@ class AppLockController {
 
   /// Tracks whether Picture-in-Picture is actively presenting video.
   ///
-  /// While PiP is active, [onBackground] locking is deferred so Android does
-  /// not render [AppLockScreen] inside the shrunk PiP window and active PiP
-  /// viewing does not accumulate background lock timeout.
+  /// While PiP is active, locking is deferred so Android does not render
+  /// [AppLockScreen] inside the shrunk PiP window, but time spent away from
+  /// the app still counts toward the lock timeout.
   ///
-  /// When PiP ends while the app remains backgrounded ([isAppInBackground]),
-  /// background lock timing starts from [at] (and locks immediately when
-  /// [lockAfterSeconds] is `0`).
+  /// When PiP ends, the lock timeout is evaluated against the time away: a
+  /// restore straight into the app ([isAppInBackground] false) locks at once
+  /// when the timeout has lapsed (always when [lockAfterSeconds] is `0`), and
+  /// a dismissal while the app stays backgrounded keeps the background timer
+  /// running from when the app was left.
   void setPipActive(
     bool active, {
     bool isAppInBackground = false,
     DateTime? at,
   }) {
     _isPipActive = active;
-    if (active) {
-      _backgroundedAt = null;
-    } else if (isAppInBackground && !_isLocked) {
+    if (active || _isLocked) return;
+    if (isAppInBackground) {
       _armBackgroundLock(at);
+    } else {
+      onForeground(at);
     }
   }
 
@@ -138,17 +141,14 @@ class AppLockController {
 
   /// Called when the app moves into the background.
   void onBackground([DateTime? at]) {
-    if (_isLocked || _isPipActive) return;
+    if (_isLocked) return;
     _backgroundedAt ??= (at ?? _clock.now()).toUtc();
   }
 
   /// Evaluates background duration on foregrounding and returns whether the app
   /// is now locked.
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {
-    if (_isPipActive) {
-      _backgroundedAt = null;
-      return _isLocked;
-    }
+    if (_isPipActive) return _isLocked;
     final backgroundedAt = _backgroundedAt;
     if (explicitElapsed == null && backgroundedAt == null) return _isLocked;
     final now = (at ?? _clock.now()).toUtc();

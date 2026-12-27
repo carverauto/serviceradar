@@ -9,6 +9,7 @@ import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_controls.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_fullscreen_page.dart';
 import 'package:serviceradar_mobile/features/cameras/cameras.dart';
 import 'package:serviceradar_mobile/main.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
@@ -242,14 +243,16 @@ class _RecordingHarness {
   var playbackRequests = 0;
   var rejectPlayback = false;
   Completer<void>? playbackGate;
+  List<Map<String, Object?>>? clips;
 
   static Future<_RecordingHarness> mount(
     WidgetTester tester, {
     required TargetPlatform platform,
     bool Function()? isAppLocked,
     Future<void> Function()? waitUntilUnlocked,
+    List<Map<String, Object?>>? clips,
   }) async {
-    final h = _RecordingHarness._();
+    final h = _RecordingHarness._()..clips = clips;
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -372,6 +375,25 @@ class _RecordingHarness {
           ],
           'gaps': [],
           'buckets': [],
+        },
+      });
+    }
+    final clipList = clips;
+    if (clipList != null && path == '/api/cameras/$_camId/timeline/clips') {
+      return _json(200, {
+        'data': {
+          'camera_source_id': _camId,
+          'from_us': _fixedNow
+              .subtract(const Duration(hours: 2))
+              .microsecondsSinceEpoch,
+          'to_us': _fixedNow.microsecondsSinceEpoch,
+          'total_count': clipList.length,
+          'counts': {
+            'all': clipList.length,
+            'smart': clipList.length,
+            'basic': 0,
+          },
+          'clips': clipList,
         },
       });
     }
@@ -604,7 +626,7 @@ void main() {
       expect(controller.phase, CameraPipPhase.entering);
     });
 
-    test('AppLockController defers background lock while PiP is active', () {
+    test('AppLockController keeps active PiP unlocked and applies the lock timeout when PiP exits', () async {
       final clock = FakeClock(DateTime.utc(2026, 6, 15, 12, 0));
       final lock = AppLockController(
         authProvider: const _FakeDeviceAuth(),
@@ -612,16 +634,18 @@ void main() {
         initialTimeoutSeconds: 0,
       );
 
-      // Entering PiP suppresses background lock even with immediate timeout (0s).
+      // Active PiP is never covered by the lock, even with an immediate
+      // (0s) timeout and a foreground event while it is still running.
       lock.setPipActive(true);
       lock.onBackground();
       clock.advance(const Duration(minutes: 10));
       expect(lock.isLocked, isFalse);
       expect(lock.onForeground(), isFalse);
 
-      // Restoring PiP directly to foreground stays unlocked.
+      // Restoring the floating player into the app locks it.
       lock.setPipActive(false, isAppInBackground: false);
-      expect(lock.isLocked, isFalse);
+      expect(lock.isLocked, isTrue);
+      expect(await lock.unlock(), isTrue);
 
       // Closing PiP in background with timeout == 0 locks immediately.
       lock.setPipActive(true);
@@ -629,7 +653,7 @@ void main() {
       lock.setPipActive(false, isAppInBackground: true);
       expect(lock.isLocked, isTrue);
 
-      // With timeout > 0, closing PiP in background starts timer from PiP stop.
+      // With a 60s timeout, time spent away in PiP counts toward it.
       final timedLock = AppLockController(
         authProvider: const _FakeDeviceAuth(),
         clock: clock,
@@ -637,18 +661,125 @@ void main() {
       );
       timedLock.setPipActive(true);
       timedLock.onBackground();
-      clock.advance(const Duration(minutes: 5));
-      timedLock.setPipActive(false, isAppInBackground: true);
-      expect(timedLock.isLocked, isFalse);
       clock.advance(const Duration(seconds: 30));
-      expect(timedLock.onForeground(), isFalse);
+      timedLock.setPipActive(false, isAppInBackground: false);
+      expect(timedLock.isLocked, isFalse);
 
       timedLock.setPipActive(true);
       timedLock.onBackground();
-      timedLock.setPipActive(false, isAppInBackground: true);
       clock.advance(const Duration(seconds: 61));
+      timedLock.setPipActive(false, isAppInBackground: false);
+      expect(timedLock.isLocked, isTrue);
+      expect(await timedLock.unlock(), isTrue);
+
+      // Dismissing PiP while backgrounded keeps the timer running from
+      // when the app was left, not from the dismissal.
+      timedLock.setPipActive(true);
+      timedLock.onBackground();
+      clock.advance(const Duration(seconds: 50));
+      timedLock.setPipActive(false, isAppInBackground: true);
+      expect(timedLock.isLocked, isFalse);
+      clock.advance(const Duration(seconds: 11));
       expect(timedLock.onForeground(), isTrue);
     });
+  });
+
+  test('a renewed playback ticket loads detection overlays for the renewed window interval', () async {
+    final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+    final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+    final overlayFromUs = <int>[];
+    var playbackRequests = 0;
+    final httpClient = _FakeHttpClient((req) {
+      final path = req.uri.path;
+      if (path == '/api/cameras/$_camId/timeline') {
+        return _json(200, {
+          'data': {
+            'camera_source_id': _camId,
+            'from_us': _fixedNow
+                .subtract(const Duration(hours: 2))
+                .microsecondsSinceEpoch,
+            'to_us': _fixedNow.microsecondsSinceEpoch,
+            'blocks': [
+              {
+                'id': 'blk-1',
+                'camera_source_id': _camId,
+                'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                'playable?': true,
+              },
+            ],
+            'gaps': [],
+            'buckets': [],
+          },
+        });
+      }
+      if (path == '/api/cameras/$_camId/timeline/overlays') {
+        final fromUs = int.parse(req.uri.queryParameters['from_us']!);
+        overlayFromUs.add(fromUs);
+        return _json(200, {
+          'data': {
+            'vantage_available': true,
+            'detections': [
+              {
+                'visual_frame_id': 'frame-synthetic-${overlayFromUs.length}',
+                'timeline_ts_us':
+                    fromUs + const Duration(minutes: 7).inMicroseconds,
+                'bbox': [0.1, 0.1, 0.4, 0.6],
+                'object_class': 'vehicle',
+                'score': 0.9,
+              },
+            ],
+          },
+        });
+      }
+      if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+        playbackRequests++;
+        final body = jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+        return _json(200, {
+          'data': {
+            'playlist_path':
+                '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
+            'expires_at': _fixedNow
+                .add(const Duration(minutes: 10))
+                .toIso8601String(),
+            'from_us': body['from_us'],
+            'to_us': body['to_us'],
+          },
+        });
+      }
+      return _json(404, {'error': 'not_found'});
+    });
+    final controller = CameraRecordingsController(
+      api: CameraApi(
+        api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+        httpClient: httpClient,
+        baseUri: _baseUri,
+        auth: _FakeAuth(),
+        now: () => _fixedNow,
+      ),
+      cameraSourceId: _camId,
+      baseUri: _baseUri,
+      initialDay: _fixedNow,
+    );
+    addTearDown(controller.dispose);
+    await controller.loadDay(_fixedNow);
+
+    final first = await controller.playFrom(blockStart);
+    await Future<void>.delayed(Duration.zero);
+    expect(first, isNotNull);
+    expect(overlayFromUs, [first!.fromUs]);
+
+    // Renewing five minutes in moves the window to the resume point; its
+    // detections come from the renewed interval.
+    final resumeAt = blockStart.add(const Duration(minutes: 5));
+    final renewed = await controller.renewExpiredTicket(resumeAt);
+    await Future<void>.delayed(Duration.zero);
+    expect(renewed, isNotNull);
+    expect(renewed!.fromUs, resumeAt.microsecondsSinceEpoch);
+    expect(overlayFromUs, [first.fromUs, renewed.fromUs]);
+    final matched = controller.activeOverlaysAt(const Duration(minutes: 7));
+    expect(matched, hasLength(1));
+    expect(matched.single.visualFrameId, 'frame-synthetic-2');
   });
 
   group('CameraDetailScreen + AppLockGate PiP integration', () {
@@ -922,7 +1053,8 @@ void main() {
         expect(closeViewerCalls, 0);
         expect(peerFactory.created.first.disposed, isFalse);
 
-        // Restoring PiP to foreground keeps the existing peer and stays unlocked.
+        // Restoring PiP into the app locks it under the immediate timeout
+        // while the existing peer keeps running behind the lock screen.
         await _emitNativePipEvent(tester, {'event': 'restored'});
         for (final state in const [
           AppLifecycleState.hidden,
@@ -931,7 +1063,18 @@ void main() {
         ]) {
           tester.binding.handleAppLifecycleStateChanged(state);
         }
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+        expect(peerFactory.created, hasLength(1));
+        expect(peerFactory.created.first.disposed, isFalse);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('app_lock_screen')),
           findsNothing,
@@ -3402,6 +3545,248 @@ void main() {
     );
 
     testWidgets(
+      'a native PiP restore that still reports the previous window never seeks the replacement window to that offset',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        final firstPlaylist =
+            (h.calls.lastWhere((c) => c.method == 'enterPiP').arguments
+                    as Map)['playlistUrl']
+                as String;
+        expect(firstPlaylist, contains('synthetic-ticket-1'));
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        _dispatchBackgroundLifecycle(tester);
+        await tester.pump();
+
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        // The first native item ends and the prefetched window becomes the
+        // active recording before AVPlayer has switched items.
+        await _emitNativePipEvent(tester, {
+          'event': 'ended',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        final update = h.calls.lastWhere((c) => c.method == 'updatePiPState');
+        expect(
+          (update.arguments as Map)['playlistUrl'],
+          contains('synthetic-ticket-2'),
+        );
+
+        // Late events from the old item neither advance nor fail the
+        // replacement window.
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 9, seconds: 59).inMilliseconds,
+          'isPlaying': true,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'authError': true,
+        });
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        // The operator restores before AVPlayer processed the replacement:
+        // the old item's end position does not apply to the new window.
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': true,
+        });
+        _dispatchForegroundLifecycle(tester);
+        await tester.pump();
+        await tester.pump();
+
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement.uri.path, contains('synthetic-ticket-2'));
+        expect(replacement.seeks, [Duration.zero]);
+        expect(replacement.isPlaying, isTrue);
+        expect(h.playbackRequests, 2);
+      },
+    );
+
+    testWidgets(
+      'selecting an event clip after a recording exhausted its renewals still renews the clip ticket',
+      (tester) async {
+        final clipStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+          clips: [
+            {
+              'id': 'clip-synthetic-1',
+              'category': 'person',
+              'smart_type': 'smart',
+              'start_us': clipStart.microsecondsSinceEpoch,
+              'end_us': clipStart
+                  .add(const Duration(seconds: 6))
+                  .microsecondsSinceEpoch,
+              'peak_ts_us': clipStart
+                  .add(const Duration(seconds: 2))
+                  .microsecondsSinceEpoch,
+              'visual_frame_id': 'frame-synthetic-1',
+              'confidence': 0.9,
+              'bbox': [0.1, 0.2, 0.4, 0.8],
+            },
+          ],
+        );
+
+        Future<void> expireLatestTicket() async {
+          final player = h.hlsFactory.created.last..ticketExpired = true;
+          player.onStateChanged?.call();
+          await tester.pump();
+          await tester.pump();
+        }
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(h.playbackRequests, 1);
+
+        // Two renewals without playback progress exhaust the budget; the
+        // third expiry marks the recording failed without another request.
+        await expireLatestTicket();
+        expect(h.playbackRequests, 2);
+        await expireLatestTicket();
+        expect(h.playbackRequests, 3);
+        await expireLatestTicket();
+        expect(h.playbackRequests, 3);
+
+        // Selecting a clip starts a new recording with its own renewal
+        // budget.
+        final clipCard = find.byKey(
+          const ValueKey<String>('camera_event_clip_clip-synthetic-1'),
+        );
+        await tester.ensureVisible(clipCard);
+        await tester.tap(clipCard);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(h.playbackRequests, 4);
+
+        await expireLatestTicket();
+        expect(h.playbackRequests, 5);
+      },
+    );
+
+    testWidgets(
+      'fullscreen live view enters iOS PiP from its HUD and offers it again after restore',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final peer = h.peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_fullscreen_button')),
+        );
+        await tester.pumpAndSettle();
+        final fullscreenPip = find.byKey(
+          const ValueKey<String>('camera_fullscreen_pip_button'),
+        );
+        expect(fullscreenPip, findsOneWidget);
+
+        await tester.tap(fullscreenPip);
+        await tester.pump();
+        final enter = h.calls.lastWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['mode'], 'webrtc');
+        expect((enter.arguments as Map)['textureId'], peer.videoTextureId);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(h.pipController.isPipActive, isTrue);
+        expect(fullscreenPip, findsNothing);
+        expect(find.byType(CameraFullscreenPage), findsOneWidget);
+
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await tester.pump();
+        expect(h.pipController.isPipActive, isFalse);
+        expect(find.byType(CameraFullscreenPage), findsOneWidget);
+        expect(fullscreenPip, findsOneWidget);
+        expect(peer.disposed, isFalse);
+      },
+    );
+
+    testWidgets(
+      'fullscreen live view shrinks to the bare video in the Android PiP window and restores its HUD',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        final peer = h.peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_fullscreen_button')),
+        );
+        await tester.pumpAndSettle();
+        final qualityPill = find.byKey(
+          const ValueKey<String>('camera_fullscreen_quality_pill'),
+        );
+        expect(qualityPill, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('camera_fullscreen_pip_button')),
+          findsNothing,
+        );
+
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        await tester.pump();
+        expect(find.byType(CameraFullscreenPage), findsOneWidget);
+        expect(qualityPill, findsNothing);
+        expect(find.byKey(const ValueKey('pip_fake_webrtc')), findsOneWidget);
+
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await tester.pump();
+        expect(find.byType(CameraFullscreenPage), findsOneWidget);
+        expect(qualityPill, findsOneWidget);
+        expect(peer.disposed, isFalse);
+      },
+    );
+
+    testWidgets(
       'a dropped WebRTC connection exits PiP before unreachable viewer and relay close requests finish',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
@@ -3432,11 +3817,28 @@ void main() {
               );
         });
 
-        final hangingClose = Completer<MobileHttpResponse>();
+        final viewerCloseGate = Completer<void>();
+        final viewerCloseRequests = <MobileHttpRequest>[];
+        final relayCloseRequests = <MobileHttpRequest>[];
         final httpClient = _FakeHttpClient((req) {
           final path = req.uri.path;
-          if (req.method == 'DELETE' || path.endsWith('/close')) {
-            return hangingClose.future;
+          if (path ==
+                  '/api/camera-relay-sessions/$_relayId/webrtc/session/$_viewerId' &&
+              req.method == 'DELETE') {
+            viewerCloseRequests.add(req);
+            return viewerCloseGate.future.then((_) => _json(200, {'ok': true}));
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/close' &&
+              req.method == 'POST') {
+            relayCloseRequests.add(req);
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+              },
+            });
           }
           if (path == '/api/cameras/$_camId/snapshot' ||
               path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
@@ -3547,11 +3949,21 @@ void main() {
         peerFactory.created.first.onConnectionState?.call('closed');
         await tester.pump();
 
+        // The viewer DELETE is still unanswered, yet the local peer is
+        // released and PiP has exited; the relay close waits behind it.
+        expect(viewerCloseRequests, hasLength(1));
+        expect(relayCloseRequests, isEmpty);
         expect(peerFactory.created.first.disposed, isTrue);
         expect(pipController.isPipActiveOrEntering, isFalse);
         expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
-        expect(hangingClose.isCompleted, isFalse);
         expect(find.text('Live'), findsNothing);
+
+        // Once the delayed viewer response arrives, the relay is closed too.
+        viewerCloseGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(relayCloseRequests, isNotEmpty);
+        expect(viewerCloseRequests.first.method, 'DELETE');
       },
     );
 

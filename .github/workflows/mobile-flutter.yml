@@ -77,8 +77,31 @@ jobs:
       - name: Build debug Android APK
         run: flutter build apk --debug
 
-      - name: Build release Android APK (debug-signed fallback, no store keys)
-        run: flutter build apk --release
+      - name: Verify release Android build fails without signing credentials
+        run: |
+          set -euo pipefail
+          if flutter build apk --release > build/unsigned-release.log 2>&1; then
+            echo "Release build succeeded without signing credentials" >&2
+            exit 1
+          fi
+          grep -q "Release builds require signing credentials" build/unsigned-release.log
+
+      - name: Build release Android APK with an ephemeral CI keystore
+        run: |
+          set -euo pipefail
+          keystore_dir="$RUNNER_TEMP/ci-release-signing"
+          mkdir -p "$keystore_dir"
+          export SERVICERADAR_ANDROID_KEYSTORE_PATH="$keystore_dir/ci-release.jks"
+          export SERVICERADAR_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          export SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD="$SERVICERADAR_ANDROID_KEYSTORE_PASSWORD"
+          export SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS=ci-release
+          keytool -genkeypair -noprompt -keystore "$SERVICERADAR_ANDROID_KEYSTORE_PATH" \
+            -storetype PKCS12 -alias "$SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS" \
+            -keyalg RSA -keysize 2048 -validity 1 -dname "CN=ServiceRadar CI" \
+            -storepass "$SERVICERADAR_ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD"
+          flutter build apk --release
+          rm -rf "$keystore_dir"
 
       - name: Verify public-repo store config hygiene
         run: |

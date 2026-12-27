@@ -51,6 +51,7 @@ class CameraPipEvent {
     this.position,
     this.isPlaying,
     this.isAuthError = false,
+    this.playlistUri,
   });
 
   final CameraPipEventType type;
@@ -65,6 +66,11 @@ class CameraPipEvent {
   /// For [CameraPipEventType.failed]: true when the native player was refused
   /// by the server (expired or revoked ticket), so the window is renewable.
   final bool isAuthError;
+
+  /// Playlist of the native iOS HLS item that [position], [isPlaying] and the
+  /// event itself describe; null when the event is not tied to a native HLS
+  /// item.
+  final Uri? playlistUri;
 
   static CameraPipEvent? fromChannelArgs(Object? raw) {
     if (raw is! Map) return null;
@@ -85,12 +91,14 @@ class CameraPipEvent {
     final playingRaw = raw['isPlaying'];
     final isPlaying = playingRaw is bool ? playingRaw : null;
     final inPipWindow = raw['inPipWindow'] == true;
+    final playlistRaw = raw['playlistUrl'];
     return CameraPipEvent(
       type: type,
       inPipWindow: inPipWindow,
       position: position,
       isPlaying: isPlaying,
       isAuthError: raw['authError'] == true,
+      playlistUri: playlistRaw is String ? Uri.tryParse(playlistRaw) : null,
     );
   }
 }

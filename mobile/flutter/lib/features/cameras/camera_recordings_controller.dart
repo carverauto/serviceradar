@@ -1082,6 +1082,7 @@ class CameraRecordingsController extends ChangeNotifier {
           clearError: true,
         ),
       );
+      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
       return window;
     } on Object {
       // Silent renewal never replaces active playback state with an error.
