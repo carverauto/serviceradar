@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
 
   alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Catalog
   alias ServiceRadarWebNG.RBAC
@@ -447,9 +448,17 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
   end
 
   defp handle_domain_error(conn, %Invalid{} = error) do
+    refusal = CredentialDestinationAuthorized.refusal_message()
+
+    message =
+      case error.errors do
+        [%{message: ^refusal}] -> refusal
+        _ -> Exception.message(error)
+      end
+
     conn
     |> put_status(:unprocessable_entity)
-    |> json(%{error: Exception.message(error)})
+    |> json(%{error: message})
   end
 
   defp handle_domain_error(conn, {:branch_conflict, details}) do

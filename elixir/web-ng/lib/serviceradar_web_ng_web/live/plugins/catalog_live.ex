@@ -15,8 +15,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   import ServiceRadarWebNGWeb.Plugins.Components
 
   alias Ash.Error.Invalid
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.Manifest
-  alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.RepositoryCredentials
   alias ServiceRadarWebNG.Plugins.Assignments
   alias ServiceRadarWebNG.Plugins.EgressConnectivityCheck
@@ -1779,47 +1779,43 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   defp scope_actor(%{user: user}) when not is_nil(user), do: user
   defp scope_actor(_scope), do: nil
 
-  defp save_repository(nil, params, scope) do
-    attrs = repository_attrs(params)
-
-    with {:ok, repository} <-
-           PluginRepository
-           |> Ash.Changeset.for_create(:create, attrs, actor: scope_actor(scope))
-           |> Ash.create()
-           |> normalize_repository_result() do
-      apply_repository_token(repository, params, scope)
-    end
-  end
-
   defp save_repository(id, params, scope) do
-    attrs = repository_attrs(params)
     actor = scope_actor(scope)
 
-    with {:ok, repository} <- fetch_repository(id, actor),
-         {:ok, repository} <-
-           repository
-           |> Ash.Changeset.for_update(:update, attrs, actor: actor)
-           |> Ash.update()
-           |> normalize_repository_result() do
-      apply_repository_token(repository, params, scope)
+    with :ok <- authorize_repository_token(params, actor) do
+      id
+      |> RepositoryCredentials.save(repository_attrs(params), token_change(params), actor: actor)
+      |> normalize_save_result()
     end
   end
+
+  # A user who may not store a token is refused before anything is written, with
+  # the rule's own sentence.
+  defp authorize_repository_token(params, actor) do
+    if submitted_token(params) == "" or CredentialDestinationAuthorized.permitted?(actor),
+      do: :ok,
+      else: {:error, [CredentialDestinationAuthorized.refusal_message()]}
+  end
+
+  defp submitted_token(params), do: String.trim(Map.get(params, "github_token") || "")
 
   # The token field is write-only: an empty value on an edit means "leave the
   # existing token alone", not "clear it". Clearing is its own explicit action,
   # so a save cannot silently drop a credential the operator did not re-type.
-  defp apply_repository_token(repository, params, scope) do
-    case String.trim(Map.get(params, "github_token") || "") do
-      "" ->
-        {:ok, repository}
-
-      token ->
-        case RepositoryCredentials.put_token(repository, token, actor: scope_actor(scope)) do
-          {:ok, repository} -> {:ok, repository}
-          {:error, reason} -> {:error, ["access token: #{format_error(reason)}"]}
-        end
+  defp token_change(params) do
+    case submitted_token(params) do
+      "" -> :keep
+      token -> {:replace, token}
     end
   end
+
+  defp normalize_save_result({:ok, repository}), do: {:ok, repository}
+
+  defp normalize_save_result({:error, :repository_not_found}), do: {:error, ["That repository no longer exists."]}
+
+  defp normalize_save_result({:error, %_{} = error}), do: normalize_repository_result({:error, error})
+
+  defp normalize_save_result({:error, reason}), do: {:error, ["access token: #{format_error(reason)}"]}
 
   defp repository_attrs(params) do
     %{
@@ -1829,13 +1825,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
       signing_key_id: String.trim(Map.get(params, "signing_key_id") || ""),
       signing_public_key: String.trim(Map.get(params, "signing_public_key") || "")
     }
-  end
-
-  defp fetch_repository(id, actor) do
-    case PluginRepository.get_by_id(id, actor: actor) do
-      {:ok, repository} -> {:ok, repository}
-      {:error, reason} -> {:error, [format_error(reason)]}
-    end
   end
 
   defp update_repository_state(repository, action, scope) do
@@ -1852,14 +1841,14 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     end
   end
 
-  defp normalize_repository_result({:ok, repository}), do: {:ok, repository}
-
   defp normalize_repository_result({:error, %Invalid{errors: errors}}),
     do: {:error, Enum.map(errors, &repository_error_message/1)}
 
   defp normalize_repository_result({:error, reason}), do: {:error, [format_error(reason)]}
 
-  defp repository_error_message(%{field: field, message: message}) when not is_nil(field), do: "#{field}: #{message}"
+  defp repository_error_message(%{field: field, message: message}) when not is_nil(field) do
+    if message == CredentialDestinationAuthorized.refusal_message(), do: message, else: "#{field}: #{message}"
+  end
 
   defp repository_error_message(error), do: format_error(error)
 

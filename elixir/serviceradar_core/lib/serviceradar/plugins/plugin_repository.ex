@@ -30,6 +30,10 @@ defmodule ServiceRadar.Plugins.PluginRepository do
   PAT (`credential_kind: :api_token`). The token is never an attribute here: it
   is resolved at fetch time so it cannot leak through a read, a calculation, or
   an audit record.
+
+  Attaching a token, or changing `repo_url` while one is attached, also requires
+  `settings.credentials.manage`. `index_asset_name` only selects a file from the
+  releases of the same repository, so it does not.
   """
 
   use Ash.Resource,
@@ -38,8 +42,11 @@ defmodule ServiceRadar.Plugins.PluginRepository do
     authorizers: [Ash.Policy.Authorizer],
     notifiers: [ServiceRadar.Plugins.PluginRepositoryNotifier]
 
+  alias ServiceRadar.Credentials.Changes.CredentialDestinationUnchanged
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.Changes.NormalizeRepoUrl
   alias ServiceRadar.Plugins.Changes.RejectBuiltinRepository
+  alias ServiceRadar.Plugins.RepoUrl
   alias ServiceRadar.Plugins.Validations.RepositoryCredentialKind
   alias ServiceRadar.Plugins.Validations.RepositorySource
 
@@ -54,6 +61,11 @@ defmodule ServiceRadar.Plugins.PluginRepository do
   ]
 
   @default_index_asset "serviceradar-wasm-plugin-index.json"
+
+  @credential_rule [
+    reference: :credential_secret_id,
+    destination: [repo_url: {__MODULE__, :normalized_repo_url}]
+  ]
 
   postgres do
     table "plugin_repositories"
@@ -106,19 +118,26 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
     create :create do
       accept @writable_fields
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
 
       change NormalizeRepoUrl
+
+      validate {CredentialDestinationAuthorized, @credential_rule}
+      validate RepositoryCredentialKind, only_when_valid?: true
       validate RepositorySource
-      validate RepositoryCredentialKind
     end
 
     update :update do
       accept @writable_fields
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
 
       change NormalizeRepoUrl
       change RejectBuiltinRepository
+      change {CredentialDestinationUnchanged, @credential_rule}
+
+      validate {CredentialDestinationAuthorized, @credential_rule}
+      validate RepositoryCredentialKind, only_when_valid?: true
       validate RepositorySource
-      validate RepositoryCredentialKind
     end
 
     update :enable do
@@ -296,4 +315,14 @@ defmodule ServiceRadar.Plugins.PluginRepository do
       message "a plugin repository for this URL already exists; edit that one instead"
     end
   end
+
+  @doc """
+  The canonical URL of the repository a record or a proposed change names.
+
+  The rule on moving a stored token compares this, so another spelling of the same
+  repository is not a move. An atomic update carries the URL as it was submitted,
+  not as `NormalizeRepoUrl` rewrote it.
+  """
+  @spec normalized_repo_url(%{repo_url: term()}) :: term()
+  def normalized_repo_url(%{repo_url: repo_url}), do: RepoUrl.normalize(repo_url)
 end

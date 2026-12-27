@@ -783,6 +783,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/networks_live_criteria_test.exs",
         "test/phoenix/live/settings/notifications_editors_test.exs",
         "test/phoenix/live/settings/recording_live_db_test.exs",
+        "test/phoenix/live/settings/repository_credential_permission_live_test.exs",
         "test/phoenix/live/settings/rules_live_test.exs",
         "test/phoenix/live/user_live/api_credentials_test.exs",
         "test/phoenix/router/dev_routes_access_db_test.exs",
