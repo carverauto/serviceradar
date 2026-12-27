@@ -98,7 +98,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Duration _nativeHlsPosition = Duration.zero;
   bool _nativeHlsPlaying = false;
   bool _nativeHlsPlayIntent = false;
-  Uri? _nativeHlsStoppedPlaylist;
+  CameraHlsPlayer? _seekingPlayer;
+  bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
   int? _inlineHlsResumeDeferredGeneration;
@@ -295,6 +296,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _isAppInBackground = false;
       _holdInlineHlsWhileLocked();
       _consumeDeferredInlineHls();
+      _syncPipContext();
       if (_pausedByLifecycle) {
         _pausedByLifecycle = false;
         if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
@@ -328,6 +330,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         eventPlaylist ==
             (_activePlaylistUri ?? _recordingsController.state.playlistUri);
     final nativePosition = describesActiveWindow ? event.position : null;
+    final nativePlayIntent = event.playIntent;
+    if (followsNativeHls && describesActiveWindow && nativePlayIntent != null) {
+      _nativeHlsPlayIntent = nativePlayIntent;
+    }
     switch (event.type) {
       case CameraPipEventType.active:
         _hasPipSession = true;
@@ -341,7 +347,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
           _nativeHlsPlaying = _hlsPlayer?.isPlaying ?? false;
           _nativeHlsPlayIntent = _nativeHlsPlaying;
-          _nativeHlsStoppedPlaylist = null;
           if (_nativeHlsPlaying) {
             unawaited(_hlsPlayer!.pause());
           }
@@ -379,9 +384,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         if (!followsNativeHls || !describesActiveWindow) return;
         final position = event.position;
         _nativeHlsPlaying = event.isPlaying ?? _nativeHlsPlaying;
-        if (eventPlaylist != _nativeHlsStoppedPlaylist) {
-          _nativeHlsPlayIntent = _nativeHlsPlaying;
-        }
         if (position != null) {
           if (event.isPlaying ?? false) _notePlaybackProgress(position);
           _nativeHlsPosition = position;
@@ -389,7 +391,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
       case CameraPipEventType.ended:
         if (followsNativeHls && describesActiveWindow) {
-          _nativeHlsStoppedPlaylist = eventPlaylist;
           _nativeHlsPlaying = false;
           _nativeHlsPosition = event.position ?? _nativeHlsPosition;
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
@@ -399,7 +400,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         final position = event.position;
         if (position != null) _nativeHlsPosition = position;
         _nativeHlsPlaying = false;
-        _nativeHlsStoppedPlaylist = eventPlaylist;
         if (event.isAuthError) {
           unawaited(_renewExpiredTicket());
         } else {
@@ -416,7 +416,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _pipEntryContext() != null;
 
   CameraPipPlaybackContext? _pipEntryContext() =>
-      _isRecordingMode && _pendingDartHlsPosition != null
+      _isRecordingMode &&
+          (_pendingDartHlsPosition != null ||
+              (_seekingPlayer != null && identical(_seekingPlayer, _hlsPlayer)))
       ? null
       : _currentPipContext();
 
@@ -578,12 +580,28 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (uri != null) unawaited(_pipController.updatePlaybackContext(ctx));
       return;
     }
+    final locked = widget.isAppLocked?.call() ?? false;
+    if (locked) _resyncPipAfterUnlock();
     final autoEnter =
-        ctx != null && (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
+        !locked &&
+        ctx != null &&
+        (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
     if (_lastSyncedAutoEnter == autoEnter) return;
     _lastSyncedAutoEnter = autoEnter;
     unawaited(
       _pipController.updatePlaybackContext(null, autoEnterAllowed: autoEnter),
+    );
+  }
+
+  void _resyncPipAfterUnlock() {
+    final waitUntilUnlocked = widget.waitUntilUnlocked;
+    if (waitUntilUnlocked == null || _pipSyncAwaitingUnlock) return;
+    _pipSyncAwaitingUnlock = true;
+    unawaited(
+      waitUntilUnlocked().then((_) {
+        _pipSyncAwaitingUnlock = false;
+        if (mounted) _syncPipContext();
+      }),
     );
   }
 
@@ -1083,8 +1101,18 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
     if (player == null || _dartHlsControlsLocked) return;
-    await player.seekTo(player.position + delta);
-    if (!mounted || _hlsPlayer != player) return;
+    _seekingPlayer = player;
+    _notifyDetailChanged();
+    try {
+      await player.seekTo(player.position + delta);
+    } finally {
+      if (identical(_seekingPlayer, player)) _seekingPlayer = null;
+    }
+    if (!mounted) return;
+    if (_hlsPlayer != player) {
+      _notifyDetailChanged();
+      return;
+    }
     if (player.isInitialized) {
       unawaited(
         _recordingsController.prefetchNextWindowIfNeeded(player.position),

@@ -50,6 +50,7 @@ class CameraPipEvent {
     this.inPipWindow = false,
     this.position,
     this.isPlaying,
+    this.playIntent,
     this.isAuthError = false,
     this.playlistUri,
   });
@@ -62,6 +63,11 @@ class CameraPipEvent {
   final bool inPipWindow;
   final Duration? position;
   final bool? isPlaying;
+
+  /// Native iOS HLS operator play intent, kept apart from [isPlaying]: it
+  /// changes only on an explicit play or pause, never when the player stops
+  /// on its own at the end of an item or on a failure.
+  final bool? playIntent;
 
   /// For [CameraPipEventType.failed]: true when the native player was refused
   /// by the server (expired or revoked ticket), so the window is renewable.
@@ -90,6 +96,7 @@ class CameraPipEvent {
         : null;
     final playingRaw = raw['isPlaying'];
     final isPlaying = playingRaw is bool ? playingRaw : null;
+    final intentRaw = raw['playIntent'];
     final inPipWindow = raw['inPipWindow'] == true;
     final playlistRaw = raw['playlistUrl'];
     return CameraPipEvent(
@@ -97,6 +104,7 @@ class CameraPipEvent {
       inPipWindow: inPipWindow,
       position: position,
       isPlaying: isPlaying,
+      playIntent: intentRaw is bool ? intentRaw : null,
       isAuthError: raw['authError'] == true,
       playlistUri: playlistRaw is String ? Uri.tryParse(playlistRaw) : null,
     );

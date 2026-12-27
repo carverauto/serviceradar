@@ -281,8 +281,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         result: @escaping FlutterResult
     ) {
         pendingStartResult = result
+        let controllerId = ObjectIdentifier(pip)
         if pip.isPictureInPicturePossible {
-            completePendingStart()
+            completePendingStart(controllerId)
             return
         }
 
@@ -293,27 +294,26 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             let possible = change.newValue ?? controller.isPictureInPicturePossible
             guard possible else { return }
             Task { @MainActor [weak self] in
-                self?.completePendingStart()
+                self?.completePendingStart(controllerId)
             }
         }
 
         startTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled else { return }
-            self?.failPendingStart()
+            guard !Task.isCancelled, let self, self.isCurrentController(controllerId) else {
+                return
+            }
+            self.failPendingStart()
         }
     }
 
-    private func completePendingStart() {
+    private func completePendingStart(_ controllerId: ObjectIdentifier) {
+        guard let pip = pipController, ObjectIdentifier(pip) == controllerId else { return }
         pipPossibleObservation?.invalidate()
         pipPossibleObservation = nil
         startTimeoutTask?.cancel()
         startTimeoutTask = nil
 
-        guard let pip = pipController else {
-            failPendingStart()
-            return
-        }
         hasNotifiedStartSuccess = true
         pip.startPictureInPicture()
         if let pending = pendingStartResult {
@@ -401,13 +401,15 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     }
 
     private func observeHlsPlayback(_ player: AVPlayer) {
+        let playerId = ObjectIdentifier(player)
         hlsTimeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 1),
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.clearEndedItemIfRewound()
-                self?.emitHlsPlaybackEvent("progress")
+                guard let self, self.isCurrentHlsPlayer(playerId) else { return }
+                self.clearEndedItemIfRewound()
+                self.emitHlsPlaybackEvent("progress")
             }
         }
         hlsRateObserver = NotificationCenter.default.addObserver(
@@ -420,7 +422,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             guard reason == .setRateCalled else { return }
             let playing = ((notification.object as? AVPlayer)?.rate ?? 0) > 0
             Task { @MainActor [weak self] in
-                self?.hlsPlayIntent = playing
+                guard let self, self.isCurrentHlsPlayer(playerId) else { return }
+                self.hlsPlayIntent = playing
             }
         }
         observeHlsItem(player.currentItem)
@@ -492,6 +495,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         }
     }
 
+    private func isCurrentHlsPlayer(_ playerId: ObjectIdentifier) -> Bool {
+        hlsPlayer.map(ObjectIdentifier.init) == playerId
+    }
+
     private func isCurrentController(_ controllerId: ObjectIdentifier) -> Bool {
         pipController.map(ObjectIdentifier.init) == controllerId
     }
@@ -555,6 +562,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         var payload: [String: Any] = [
             "positionMs": positionMs,
             "isPlaying": isPlaying,
+            "playIntent": hlsPlayIntent,
         ]
         if let playlistUrl = currentHlsPlaylistUrl {
             payload["playlistUrl"] = playlistUrl

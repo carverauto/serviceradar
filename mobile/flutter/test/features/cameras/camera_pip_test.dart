@@ -3728,6 +3728,18 @@ void main() {
         await tester.pump();
         expect(h.playbackRequests, 2);
 
+        // AVPlayer reports its zero rate at the end of the item before the
+        // end callback; the operator never paused.
+        await h.emitNativeEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'playlistUrl': firstPlaylist,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': false,
+          'playIntent': true,
+        });
+        await tester.pump();
+
         // The first native item ends and the prefetched window becomes the
         // active recording before AVPlayer has switched items.
         await h.emitNativeEvent(tester, {
@@ -4079,6 +4091,93 @@ void main() {
           find.byKey(const ValueKey<String>('camera_detection_overlay')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'iOS PiP entry waits for an outstanding inline seek and starts at its target',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.position, const Duration(seconds: 15));
+        final seekGate = Completer<void>();
+        player.seekGate = seekGate;
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        if (pipButton.evaluate().isNotEmpty) {
+          await tester.tap(pipButton, warnIfMissed: false);
+          await tester.pump();
+        }
+        expect(h.calls.where((c) => c.method == 'enterPiP'), isEmpty);
+
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.position, const Duration(seconds: 25));
+        await tester.tap(pipButton);
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['positionMs'], 25000);
+      },
+    );
+
+    testWidgets(
+      'Android live auto-entry is disarmed while App Lock covers a restored camera and re-armed after unlock',
+      (tester) async {
+        final appLock = AppLockController(
+          authProvider: const _FakeDeviceAuth(),
+          initialTimeoutSeconds: 0,
+        );
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+          isAppLocked: () => appLock.isLocked,
+          waitUntilUnlocked: appLock.waitUntilUnlocked,
+        );
+        final peer = h.peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        await tester.pump();
+        Object? autoEnter() =>
+            (h.calls.lastWhere((c) => c.method == 'updatePiPState').arguments
+                as Map)['autoEnterAllowed'];
+        expect(autoEnter(), isTrue);
+
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+
+        // Restoring locks the app; pressing Home now must not shrink the
+        // lock screen into PiP.
+        appLock.lock();
+        await h.emitNativeEvent(tester, {'event': 'restored'});
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(peer.disposed, isFalse);
+        expect(autoEnter(), isFalse);
+
+        expect(await appLock.unlock(), isTrue);
+        await tester.pump();
+        expect(autoEnter(), isTrue);
       },
     );
 
