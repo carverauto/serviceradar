@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
   ]
 
   @raw_body_private_key :serviceradar_raw_body_chunks
+  @body_bytes_private_key :serviceradar_body_bytes_read
   @notification_body_limit NotificationCallbackBody.limit()
   @stream_metadata_body_limit StreamMetadataWebhookBody.limit()
 
@@ -72,10 +73,18 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
       end
 
     case RefusedRequestBody.read_body(conn, opts) do
-      {:ok, body, conn} -> {:ok, body, maybe_store_raw_body(conn, body)}
-      {:more, body, conn} -> {:more, body, maybe_store_raw_body(conn, body)}
+      {:ok, body, conn} -> {:ok, body, conn |> count_body_bytes(body) |> maybe_store_raw_body(body)}
+      {:more, body, conn} -> {:more, body, conn |> count_body_bytes(body) |> maybe_store_raw_body(body)}
       other -> other
     end
+  end
+
+  @doc "Bytes this reader has read from the request body, or nil when it never read it."
+  @spec body_bytes_read(Plug.Conn.t()) :: non_neg_integer() | nil
+  def body_bytes_read(conn), do: Map.get(conn.private, @body_bytes_private_key)
+
+  defp count_body_bytes(conn, body) do
+    Plug.Conn.put_private(conn, @body_bytes_private_key, (body_bytes_read(conn) || 0) + byte_size(body))
   end
 
   def raw_body(conn) do

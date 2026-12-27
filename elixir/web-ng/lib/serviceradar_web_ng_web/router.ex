@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicket
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
+  alias ServiceRadarWebNGWeb.Plugs.RequireInteractiveUserSession
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
@@ -183,6 +184,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_current_scope_for_user)
     plug(:set_ash_actor)
     plug(:require_authenticated_user_api)
+  end
+
+  # Rejects `typ: "api"` OAuth/CLI/mobile bearer tokens and static/Ash API keys,
+  # requiring an interactive user session (`typ: "access"`).
+  pipeline :interactive_user_only do
+    plug(RequireInteractiveUserSession)
   end
 
   # Signed-in API routes that answer in a format other than JSON: the Horizon
@@ -515,6 +522,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
+  pipeline :inbound_webhook do
+    plug(SecurityHeaders)
+    plug(RateLimit, bucket: :inbound_webhook, limit: 600, window_seconds: 60, subject: :ip, response_mode: :json)
+  end
+
   pipeline :stream_metadata_webhook do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
@@ -598,6 +610,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through([:notification_callback, :rate_limit_notification_callback])
 
     post("/:provider", NotificationCallbackController, :create)
+  end
+
+  scope "/api/webhooks/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through(:inbound_webhook)
+    post("/:id", InboundWebhookController, :create)
   end
 
   # Public webhook ingress for external camera stream-metadata integrations.
@@ -726,7 +743,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/addon-fleet", AddonFleetController, :index)
     get("/devices", DeviceController, :index)
     get("/devices/ocsf/export", DeviceController, :ocsf_export)
+    get("/devices/deleted-seen", DeletedDeviceController, :index)
+    get("/devices/deleted-seen/summary", DeletedDeviceController, :summary)
     get("/devices/:uid", DeviceController, :show)
+    post("/devices/:uid/deleted-seen/keep", DeletedDeviceController, :keep)
+    post("/devices/:uid/deleted-seen/add-as-new", DeletedDeviceController, :add_as_new)
+    post("/devices/:uid/deleted-seen/restore", DeletedDeviceController, :restore)
     patch("/devices/metadata/batch", DeviceController, :batch_update_metadata)
     patch("/devices/:uid/metadata", DeviceController, :update_metadata)
     delete("/devices/:uid/metadata/facts/:key", DeviceController, :delete_metadata)
@@ -851,10 +873,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
     get("/dashboards/package/:slug", MobileDashboardController, :show_package)
     post("/dashboards/package/:slug/panels/:panel_id/data", MobileDashboardController, :package_panel_data)
+    post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
+    post("/alerts/bulk/snooze", AlertBulkController, :snooze)
+    post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
     post("/alerts/:id/acknowledge", MobileAlertController, :acknowledge)
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
+    post("/diagnostics/mtr", MtrController, :create)
+    post("/diagnostics/mtr/bulk", MtrController, :bulk)
     post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
     get("/cameras/:camera_source_id/ptz", MobileCameraPtzController, :show)
     post("/cameras/:camera_source_id/ptz/move", MobileCameraPtzController, :move)
@@ -986,6 +1013,24 @@ defmodule ServiceRadarWebNGWeb.Router do
     # had no way to ask for it.
     get("/identity/resolve", IdentityController, :resolve)
     post("/identity/resolve", IdentityController, :resolve_batch)
+
+    # Northbound action catalog read
+    get("/northbound-actions", NorthboundActionController, :index)
+  end
+
+  # User-bound operator actions (P0 Batch 1: reject static API keys and read-only scopes)
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api])
+
+    post("/devices/:uid/endpoint-inventory/query", EndpointInventoryCommandController, :query)
+    post("/endpoint-inventory/cohort-query", EndpointInventoryCommandController, :cohort_query)
+    post("/devices/:uid/endpoint-inventory/scan", EndpointInventoryCommandController, :scan)
+    post("/northbound-actions/launch", NorthboundActionController, :launch)
+    post("/diagnostics/mtr", MtrController, :create)
+    post("/diagnostics/mtr/bulk", MtrController, :bulk)
+    post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
+    post("/alerts/bulk/snooze", AlertBulkController, :snooze)
+    post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
   end
 
   # Edge onboarding admin API (API key or bearer token auth)
@@ -1047,6 +1092,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/network-credential-secrets/:id", NetworkCredentialSecretController, :delete)
     post("/network-credential-secrets/:id/rotate", NetworkCredentialSecretController, :rotate)
 
+    get("/webhook-endpoints", WebhookEndpointController, :index)
+    post("/webhook-endpoints", WebhookEndpointController, :create)
+    get("/webhook-endpoints/:id", WebhookEndpointController, :show)
+    patch("/webhook-endpoints/:id", WebhookEndpointController, :update)
+    delete("/webhook-endpoints/:id", WebhookEndpointController, :delete)
+    post("/webhook-endpoints/:id/rotate", WebhookEndpointController, :rotate)
+    post("/webhook-endpoints/:id/finish-rotation", WebhookEndpointController, :finish_rotation)
+    get("/webhook-endpoints/:id/deliveries", WebhookEndpointController, :deliveries)
+
     get("/network-credential-rules", NetworkCredentialRuleController, :index)
     post("/network-credential-rules", NetworkCredentialRuleController, :create)
     get("/network-credential-rules/:id", NetworkCredentialRuleController, :show)
@@ -1072,6 +1126,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-repositories/:id/sync", AnsibleRepositoryController, :sync)
     get("/ansible-repositories/:id/sync", AnsibleRepositoryController, :sync_status)
 
+    post("/ansible-agent-targets", AnsibleAutomationController, :agent_targets)
+    get("/ansible-groups/:id", AnsibleAutomationController, :group)
+    get("/ansible-weekly", AnsibleAutomationController, :weekly_list)
+    post("/ansible-weekly/prepare", AnsibleAutomationController, :weekly_prepare)
+    post("/ansible-weekly", AnsibleAutomationController, :weekly_create)
+    delete("/ansible-weekly/:id", AnsibleAutomationController, :weekly_revoke)
     get("/ansible-operations", AnsibleAutomationController, :index)
     post("/ansible-operations/prepare", AnsibleAutomationController, :prepare)
     post("/ansible-operations", AnsibleAutomationController, :create)
@@ -1084,6 +1144,91 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-template-bindings/prepare", AnsibleAutomationController, :prepare_binding)
     post("/ansible-template-bindings", AnsibleAutomationController, :create_binding)
     post("/ansible-template-bindings/:id/revoke", AnsibleAutomationController, :revoke_binding)
+
+    # P0 Operator Actions: Oban job triggers, Edge dead-letter replay/purge, Netperf
+    post("/jobs/:id/trigger", AdminJobController, :trigger)
+    post("/edge/dead-letters/replay", DeadLetterController, :replay)
+    post("/edge/dead-letters/purge", DeadLetterController, :purge)
+
+    get("/netperf/policies", NetperfController, :list_policies)
+    post("/netperf/policies", NetperfController, :create_policy)
+    get("/netperf/policies/:id", NetperfController, :show_policy)
+    patch("/netperf/policies/:id", NetperfController, :update_policy)
+    delete("/netperf/policies/:id", NetperfController, :delete_policy)
+    post("/netperf/policies/:id/enable", NetperfController, :enable_policy)
+    post("/netperf/policies/:id/disable", NetperfController, :disable_policy)
+
+    get("/netperf/responders", NetperfController, :list_responders)
+    post("/netperf/responders", NetperfController, :create_responder)
+    get("/netperf/responders/:id", NetperfController, :show_responder)
+    patch("/netperf/responders/:id", NetperfController, :update_responder)
+    delete("/netperf/responders/:id", NetperfController, :delete_responder)
+    post("/netperf/responders/:id/enable", NetperfController, :enable_responder)
+    post("/netperf/responders/:id/disable", NetperfController, :disable_responder)
+    post("/netperf/responders/:id/bump-authority-epoch", NetperfController, :bump_authority_epoch)
+
+    get("/netperf/profiles", NetperfController, :list_profiles)
+    post("/netperf/profiles", NetperfController, :create_profile)
+    get("/netperf/profiles/:id", NetperfController, :show_profile)
+    patch("/netperf/profiles/:id", NetperfController, :update_profile)
+    delete("/netperf/profiles/:id", NetperfController, :delete_profile)
+
+    post("/netperf/runs", NetperfController, :create_run)
+
+    # Sessions & Identity Security admin/RBAC/audit-attributed routes (M3.3).
+    post("/users/:id/password", UserController, :set_password)
+    get("/cli-auth-policy", CliAuthPolicyController, :show)
+    put("/cli-auth-policy", CliAuthPolicyController, :update)
+    get("/auth/lockouts", AuthLockoutController, :index)
+    post("/auth/lockouts/:id/unlock", AuthLockoutController, :unlock)
+    get("/user-groups", UserGroupController, :index)
+    post("/user-groups", UserGroupController, :create)
+    patch("/user-groups/:id", UserGroupController, :update)
+    delete("/user-groups/:id", UserGroupController, :delete)
+    post("/user-groups/:id/members", UserGroupController, :add_member)
+    delete("/user-groups/:id/members/:user_id", UserGroupController, :remove_member)
+    put("/user-groups/:id/homepage", UserGroupController, :update_homepage)
+    put("/user-groups/:id/role-profile", RbacGrantController, :assign_role_profile)
+    delete("/user-groups/:id/role-profile", RbacGrantController, :clear_role_profile)
+    get("/user-groups/:id/dashboard-grants", RbacGrantController, :list_dashboard_grants)
+    post("/user-groups/:id/dashboard-grants", RbacGrantController, :grant_dashboard)
+    delete("/user-groups/:id/dashboard-grants/:target_id", RbacGrantController, :revoke_dashboard)
+  end
+
+  # CLI sessions management requires active user-bound credentials (rejects static API keys).
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api])
+
+    get("/cli-sessions", CliSessionController, :index)
+    delete("/cli-sessions/:jti", CliSessionController, :delete)
+  end
+
+  # Interactive-user-only self-service, MCP session, and mobile device APIs (M3.3).
+  # Explicitly rejects `typ: "api"` OAuth tokens and static API keys.
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
+
+    get("/mcp-sessions", McpSessionController, :index)
+    delete("/mcp-sessions/:id", McpSessionController, :delete)
+
+    get("/mobile-devices", MobileDeviceController, :index)
+    delete("/mobile-devices/:id", MobileDeviceController, :delete)
+
+    get("/user/preferences", UserPreferencesController, :show)
+    patch("/user/preferences", UserPreferencesController, :update)
+    put("/user/email", UserPreferencesController, :update_email)
+    put("/user/password", UserPreferencesController, :update_password)
+
+    get("/user/api-credentials", UserApiCredentialController, :index)
+    post("/user/api-credentials", UserApiCredentialController, :create)
+    post("/user/api-credentials/:id/revoke", UserApiCredentialController, :revoke)
+    delete("/user/api-credentials/:id", UserApiCredentialController, :delete)
+
+    get("/user/docs-search-credentials", UserApiCredentialController, :index_docs_search)
+    post("/user/docs-search-credentials", UserApiCredentialController, :create_docs_search)
+    post("/user/docs-search-credentials/:id/rotate", UserApiCredentialController, :rotate_docs_search)
+    post("/user/docs-search-credentials/:id/revoke", UserApiCredentialController, :revoke_docs_search)
+    delete("/user/docs-search-credentials/:id", UserApiCredentialController, :delete_docs_search)
   end
 
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
@@ -1121,6 +1266,10 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/agents", AdminAgentController, :index)
     get("/agents/edge-pipeline-readiness", AdminAgentController, :edge_pipeline_readiness)
     get("/version", ProductVersionController, :show)
+
+    # Operator job catalog and edge dead-letter inventory reads
+    get("/jobs", AdminJobController, :index)
+    get("/edge/dead-letters", DeadLetterController, :index)
   end
 
   ## CLI plugin publish (stage + bundle upload token).
@@ -1477,6 +1626,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/devices", DeviceLive.Index, :index)
       live("/devices/wifi", DeviceLive.Wifi, :index)
       live("/devices/deduplication", DeduplicationLive.Index, :index)
+      live("/devices/deleted-seen", DeletedDevicesLive.Index, :index)
       live("/devices/:uid", DeviceLive.Show, :show)
       live("/devices/:uid/proxmox-console", ProxmoxConsoleLive.Show, :show)
       live("/devices/:uid/remote-access/ssh", RemoteAccessLive.SSH, :show)
@@ -1637,6 +1787,8 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/data-retention", Settings.DataRetentionLive, :index)
       live("/settings/recording", Settings.RecordingLive, :index)
       live("/settings/cameras/metadata", Settings.CameraMetadataLive.Index, :index)
+
+      live("/settings/integrations/webhooks", Settings.WebhooksLive, :index)
 
       # Integration sources configuration
       live("/settings/networks/integrations", Settings.IntegrationsLive.Index, :index)

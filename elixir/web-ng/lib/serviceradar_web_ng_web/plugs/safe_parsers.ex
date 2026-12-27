@@ -79,6 +79,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   end
 
   @impl true
+  # The receiver bounds the body per endpoint and verifies before decoding.
+  def call(%{method: "POST", path_info: ["api", "webhooks", "v1", _]} = conn, _opts), do: conn
+
   def call(conn, opts) do
     cond do
       raw_field_survey_room_artifact?(conn) -> conn

@@ -201,6 +201,8 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
       conflicts
       |> Enum.map(&conflict_row(&1, now))
       |> Enum.reject(&is_nil/1)
+      |> Enum.sort_by(&{open_conflict_key(&1), &1.current_ip || "", &1.current_mac || ""})
+      |> Enum.uniq_by(&open_conflict_key/1)
 
     case rows do
       [] ->
@@ -248,11 +250,17 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
         partition: "default"
       })
 
-    {identifier_type, identifier_value} = Ids.highest_priority_identifier(ids)
+    {extracted_type, extracted_value} = Ids.highest_priority_identifier(ids)
+    identifier_type = Keyword.get(opts, :source_identifier_type, extracted_type)
+    identifier_value = Keyword.get(opts, :source_identifier_value, extracted_value)
+    resolved_source_type = Keyword.get(opts, :source_type) || source_type(metadata)
+
+    resolved_source_id =
+      Keyword.get(opts, :source_id, normalize_string(metadata["sync_service_id"]))
 
     conflict = %{
-      source_type: source_type(metadata),
-      source_id: normalize_string(metadata["sync_service_id"]),
+      source_type: resolved_source_type,
+      source_id: resolved_source_id,
       source_identifier_type: stringify(identifier_type),
       source_identifier_value: identifier_value,
       device_uid: Map.get(record, :uid),
@@ -993,6 +1001,12 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
     end
   end
 
+  # One row per open conflict (`@open_conflict_target`): a bulk upsert cannot touch one row twice.
+  defp open_conflict_key(row) do
+    {row.source_type, row.source_id || "", row.conflict_category, row.device_uid || "",
+     row.source_identifier_type || "", row.source_identifier_value || ""}
+  end
+
   defp persist_conflict_rows(rows) do
     chunk_size = max_rows_per_insert(rows)
 
@@ -1194,7 +1208,17 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
   defp extract_site(%{"site" => site}) when is_binary(site), do: %{"name" => site}
   defp extract_site(%{"Site" => site}) when is_binary(site), do: %{"name" => site}
   defp extract_site(%{"location" => site}) when is_binary(site), do: %{"name" => site}
+
+  defp extract_site(metadata) when is_map(metadata) do
+    %{}
+    |> maybe_put("code", site_field(metadata["site_code"]))
+    |> maybe_put("name", site_field(metadata["site_name"]))
+  end
+
   defp extract_site(_metadata), do: %{}
+
+  defp site_field(value) when is_binary(value), do: normalize_string(value)
+  defp site_field(_value), do: nil
 
   defp list(nil), do: []
   defp list(values) when is_list(values), do: values

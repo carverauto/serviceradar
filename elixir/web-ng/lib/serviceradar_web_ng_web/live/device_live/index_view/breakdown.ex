@@ -115,13 +115,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Breakdown do
   end
 
   defp breakdown_item_path(filter_field, name) do
-    IndexPath.list_path(query: ~s|in:devices #{filter_field}:"#{escape_srql_string_value(name)}"|)
-  end
-
-  defp escape_srql_string_value(value) do
-    value
-    |> to_string()
-    |> String.replace("\\", "\\\\")
-    |> String.replace("\"", "\\\"")
+    IndexPath.list_path(query: "in:devices #{filter_field}:#{IndexPath.exact_filter_value(name)}")
   end
 end

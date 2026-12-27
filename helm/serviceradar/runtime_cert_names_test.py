@@ -43,6 +43,12 @@ def render(leaf_host="", gateway_host="", media_worker=False):
         text,
         flags=re.DOTALL,
     )
+    text = re.sub(
+        r"\{\{- if default false \(default \(dict\) \.Values\.telemetryWriter\)\.enabled \}\}(.*?)\{\{- end \}\}",
+        r"\1",
+        text,
+        flags=re.DOTALL,
+    )
     if "{{" in text:
         raise AssertionError("generate-certs.sh has a template expression this test does not render")
     return text

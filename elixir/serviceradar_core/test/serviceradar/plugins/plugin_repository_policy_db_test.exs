@@ -14,6 +14,9 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Catalog.CatalogRepository
+  alias ServiceRadar.Catalog.RepositoryCredentials, as: CatalogCredentials
+  alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.PluginRepositoryNotifier
@@ -55,6 +58,69 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
     PluginRepository
     |> Ash.Changeset.for_create(:create, attrs(overrides), actor: actor)
     |> Ash.create()
+  end
+
+  defp issue_live_grant(secret_id) do
+    unique = System.unique_integer([:positive])
+
+    {:ok, _grant} =
+      CredentialBrokerGrant.issue_grant(
+        CredentialBrokerGrant.issue_attrs(%{
+          secret_id: secret_id,
+          grant_type: "integration_test",
+          consumer_kind: :device_task,
+          consumer_id: "task-#{unique}",
+          purpose: "device-task-api-call",
+          target_kind: "device",
+          target_id: "device-#{unique}",
+          agent_id: "agent-#{unique}",
+          resolution_location: :agent,
+          inject: %{"type" => "http_header", "name" => "Authorization", "scheme" => "Bearer"},
+          ttl_seconds: 600
+        }),
+        actor: SystemActor.system(:test)
+      )
+
+    :ok
+  end
+
+  defp rotation_state(secret_id) do
+    {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
+    secret.rotation_state
+  end
+
+  defp repository_secret_ids(repository) do
+    prefix = "plugin-repository-#{repository.id}-"
+
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(contains(name, ^prefix))
+    |> Ash.read!(actor: SystemActor.system(:test))
+    |> Enum.map(& &1.id)
+  end
+
+  defp stored_token(repository) do
+    RepositoryCredentials.fetch_token(reload(repository), actor: SystemActor.system(:test))
+  end
+
+  defp reload(repository) do
+    {:ok, reloaded} = PluginRepository.get_by_id(repository.id, actor: SystemActor.system(:test))
+    reloaded
+  end
+
+  defp bind_disabled_secret(repository) do
+    system = SystemActor.system(:test)
+    {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_retired", actor: system)
+
+    {:ok, secret} =
+      NetworkCredentialSecret.get_by_id(repository.credential_secret_id, actor: system)
+
+    {:ok, %{rotation_state: :disabled}} =
+      secret
+      |> Ash.Changeset.for_update(:disable_rotation, %{}, actor: system)
+      |> Ash.update()
+
+    {:ok, repository}
   end
 
   describe "create" do
@@ -173,6 +239,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                )
 
       assert repository.credential_secret_id
+      assert {:ok, ^token} = stored_token(repository)
 
       # A plain read of the repository must not carry the token in any field.
       {:ok, reloaded} =
@@ -230,8 +297,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert repository.credential_secret_id != first_secret_id
 
-      assert {:ok, "ghp_second"} =
-               RepositoryCredentials.fetch_token(repository, actor: SystemActor.system(:test))
+      assert {:ok, "ghp_second"} = stored_token(repository)
 
       {:ok, retired} =
         NetworkCredentialSecret
@@ -251,6 +317,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(repository, actor: SystemActor.system(:test))
 
       assert is_nil(cleared.credential_secret_id)
+      assert {:ok, nil} = stored_token(repository)
 
       # The resource has no destroy action -- credentials retire through the
       # rotation state machine -- so "removed" means disabled, not absent. What
@@ -261,6 +328,219 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
         |> Ash.read_one(actor: SystemActor.system(:test))
 
       assert retired.rotation_state == :disabled
+    end
+
+    test "the repository manager can remove a token without access to credentials", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_gone", actor: SystemActor.system(:test))
+
+      secret_id = repository.credential_secret_id
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert {:ok, nil} = stored_token(repository)
+
+      {:ok, retired} =
+        NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
+
+      assert retired.rotation_state == :disabled
+    end
+
+    test "clearing leaves a secret active while another record uses it", %{repository: repository} do
+      system = SystemActor.system(:test)
+      {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_shared", actor: system)
+      secret_id = repository.credential_secret_id
+
+      {:ok, catalog} =
+        CatalogRepository
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Example Packs #{Ash.UUID.generate()}",
+            repo_url: "https://github.com/example/packs-#{Ash.UUID.generate()}",
+            signing_key_id: "example-v1",
+            signing_public_key: Base.encode64(:crypto.strong_rand_bytes(32)),
+            credential_secret_id: secret_id
+          },
+          actor: system
+        )
+        |> Ash.create()
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert {:ok, nil} = stored_token(repository)
+      stored_catalog = Ash.get!(CatalogRepository, catalog.id, actor: system)
+      assert stored_catalog.credential_secret_id == secret_id
+      assert CatalogCredentials.fetch_token(stored_catalog, actor: system) == {:ok, "ghp_shared"}
+      assert {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: system)
+      assert secret.rotation_state == :active
+    end
+
+    test "a secret shared by two plugin repositories is retired when the last one drops it", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, first} = RepositoryCredentials.put_token(repository, "ghp_shared", actor: system)
+      secret_id = first.credential_secret_id
+      {:ok, second} = create_as(system, %{credential_secret_id: secret_id})
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(first, actor: repo_admin())
+
+      assert {:ok, nil} = stored_token(first)
+      assert {:ok, "ghp_shared"} = stored_token(second)
+      assert rotation_state(secret_id) == :active
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(second, actor: repo_admin())
+
+      assert {:ok, nil} = stored_token(second)
+      assert rotation_state(secret_id) == :disabled
+    end
+
+    test "clearing leaves a secret active while a live broker grant uses it", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_granted",
+          actor: SystemActor.system(:test)
+        )
+
+      secret_id = repository.credential_secret_id
+      :ok = issue_live_grant(secret_id)
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
+      assert rotation_state(secret_id) == :active
+    end
+
+    test "replacing leaves the previous secret active while a live broker grant uses it", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_granted",
+          actor: SystemActor.system(:test)
+        )
+
+      previous_id = repository.credential_secret_id
+      :ok = issue_live_grant(previous_id)
+
+      assert {:ok, replaced} =
+               RepositoryCredentials.put_token(repository, "ghp_next",
+                 actor: SystemActor.system(:test)
+               )
+
+      assert replaced.credential_secret_id != previous_id
+      assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert {:ok, "ghp_next"} = stored_token(repository)
+      assert rotation_state(previous_id) == :active
+    end
+
+    test "removing from a stale record detaches and retires the stored token", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, with_first} = RepositoryCredentials.put_token(repository, "ghp_first", actor: system)
+      first_id = with_first.credential_secret_id
+      :ok = issue_live_grant(first_id)
+
+      {:ok, with_second} =
+        RepositoryCredentials.put_token(with_first, "ghp_second", actor: system)
+
+      second_id = with_second.credential_secret_id
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(with_first, actor: repo_admin())
+
+      assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
+      assert rotation_state(second_id) == :disabled
+      assert rotation_state(first_id) == :active
+    end
+
+    test "replacing from a stale record replaces and retires the stored token", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, with_first} = RepositoryCredentials.put_token(repository, "ghp_first", actor: system)
+      first_id = with_first.credential_secret_id
+      :ok = issue_live_grant(first_id)
+
+      {:ok, with_second} =
+        RepositoryCredentials.put_token(with_first, "ghp_second", actor: system)
+
+      second_id = with_second.credential_secret_id
+
+      assert {:ok, with_third} =
+               RepositoryCredentials.put_token(with_first, "ghp_third", actor: system)
+
+      assert reload(repository).credential_secret_id == with_third.credential_secret_id
+      assert {:ok, "ghp_third"} = stored_token(repository)
+      assert rotation_state(second_id) == :disabled
+      assert rotation_state(first_id) == :active
+    end
+
+    test "token writes without an actor are refused and change nothing", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
+
+      previous_id = repository.credential_secret_id
+
+      for opts <- [[], [actor: nil]] do
+        assert {:error, :actor_required} =
+                 RepositoryCredentials.put_token(repository, "ghp_refused", opts)
+
+        assert {:error, :actor_required} = RepositoryCredentials.clear_token(repository, opts)
+      end
+
+      assert {:error, :actor_required} =
+               RepositoryCredentials.put_token(repository, "ghp_refused")
+
+      assert {:error, :actor_required} = RepositoryCredentials.clear_token(repository)
+
+      assert reload(repository).credential_secret_id == previous_id
+      assert rotation_state(previous_id) == :active
+      assert repository_secret_ids(repository) == [previous_id]
+    end
+
+    test "clearing a token whose secret is already disabled detaches it", %{
+      repository: repository
+    } do
+      {:ok, repository} = bind_disabled_secret(repository)
+      secret_id = repository.credential_secret_id
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
+      assert rotation_state(secret_id) == :disabled
+    end
+
+    test "replacing a token whose secret is already disabled binds the new one", %{
+      repository: repository
+    } do
+      {:ok, repository} = bind_disabled_secret(repository)
+      previous_id = repository.credential_secret_id
+
+      assert {:ok, replaced} =
+               RepositoryCredentials.put_token(repository, "ghp_next",
+                 actor: SystemActor.system(:test)
+               )
+
+      assert replaced.credential_secret_id != previous_id
+      assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert {:ok, "ghp_next"} = stored_token(repository)
+      assert rotation_state(previous_id) == :disabled
     end
   end
 end

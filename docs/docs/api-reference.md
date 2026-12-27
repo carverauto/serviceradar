@@ -5,21 +5,27 @@ title: API Reference
 # API Reference
 
 ServiceRadar exposes a JSON HTTP API served by the ServiceRadar web
-application. This page explains how to authenticate and how to run queries
-against the API. The full, browsable specification is published at
-[`/api/`](/api/).
+application. This page explains how to authenticate, run queries and
+invoke operator actions against the API. Browse the [API catalog](/api/)
+or see [Operator actions](#operator-actions). For session management,
+account settings, CLI policy, lockouts, user groups, grants and password
+resets, use the OpenAPI document served by your ServiceRadar instance at
+`/api/docs/v1/admin/openapi.json`. It includes admin, self-service and
+operator-action operations.
 
 ## Authentication
 
-Every API request must be authenticated. There are two supported methods:
+Check the operation's security requirements before choosing a credential.
+Most requests use a session or a bearer token.
 
 - **Session** — when the API is called from a logged-in browser session, the
   existing session cookie is used automatically. This is what the
   ServiceRadar UI itself relies on.
-- **API credentials** — for CLI tools, scripts, and external integrations,
-  use a bearer token. Create one in the ServiceRadar UI under **Settings →
-  API Credentials** (`/settings/api-credentials`), then send it on each
-  request:
+- **API credentials** - For scripts and integrations, create an OAuth client
+  under **Settings > API Credentials** (`/settings/api-credentials`) or through
+  the [self-service API](#session-and-account-management). Exchange its client
+  ID and secret at `POST /oauth/token` with `grant_type=client_credentials`.
+  Send the returned access token on each request:
 
   ```
   Authorization: Bearer <your-token>
@@ -29,7 +35,22 @@ Treat API tokens like passwords: store them in a secret manager or
 environment variable, never in source control.
 
 To let an IDE or agent use those credentials over the Model Context
-Protocol, add the `mcp` scope and see [MCP Integration](./mcp-integration.md).
+Protocol, add the `mcp` scope and see the
+[client credentials example](./mcp-integration.md#client-credentials-automation).
+
+### Session and account management
+
+CLI session management and the identity administration endpoints require
+credentials tied to an active user. Both the token scope and the user's
+permissions must allow the operation. Static API keys cannot authorize it.
+
+The MCP session, mobile device and self-service account endpoints
+(`/api/v1/mcp-sessions`, `/api/v1/mobile-devices` and `/api/v1/user/*`)
+require an interactive user session. API keys and OAuth
+API tokens cannot substitute for that session. For cookie-authenticated
+changes, send the session's CSRF token in `x-csrf-token`. To change your
+email, password or personal credentials, first reauthenticate in the same
+browser session to enter sudo mode.
 
 ## Rate limits
 
@@ -38,7 +59,8 @@ minute (`api_user`), kept for each combination of client IP and authenticated
 user, so people behind one office address do not use up each other's budget.
 The budget covers queries, the SRQL catalog, devices, camera and Proxmox console
 sessions, recordings and their playlists, spatial endpoints, `/api/mobile/v1/*`
-mobile app endpoints, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
+mobile app endpoints, MCP session and mobile device management,
+`/api/v1/user/*`, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
 declarative checks and catalog requests, session keepalive, and
 `/api/remote-access/*` session, WebRTC signaling, file-transfer, host-key,
 recording, and desktop-target requests. Changing endpoints or tokens does not
@@ -48,8 +70,8 @@ Content security policy reports and northbound action callbacks carry no
 signed-in user. Together they share 120 requests a minute per client IP
 (`api_default`). Sign-in and token requests have the limits below.
 
-Separately declared scopes such as `/api/admin` are not covered by these
-budgets. [Camera snapshots](./camera-recording.md#camera-snapshots) use a
+These budgets exclude `/api/admin` and `/api/v1/cli-sessions`.
+[Camera snapshots](./camera-recording.md#camera-snapshots) use a
 separate `camera_snapshot` budget shared across cameras for each combination of
 client IP and authenticated user. With more than one web-ng replica, each
 replica counts on its own.
@@ -165,11 +187,14 @@ document made of very many small values can receive the same answer below its by
 limit, because it needs too much memory to decode. Split a large import into
 several requests.
 
-Over HTTP/1.1, if the server refuses the body or responds before it finishes
-reading it, the response carries `connection: close`. Open a new connection
-for the next request. If you are still uploading, your client may see a
-connection reset instead of the response, including a `401`, `403` or `429`.
-HTTP/2 connections stay open.
+Over HTTP/1.1, a response to a body that the server refuses or does not read to
+its end normally carries `connection: close`. The server can also close the
+connection without that header: after the `403` for a missing CSRF token, after a
+`400` for an invalid query string, when a body stops arriving and times out,
+after a redirect from HTTP to HTTPS, and on the socket paths under `/live` and
+`/socket`. Treat any connection that closes after a refusal as final and open a
+new one for the next request. If you are still uploading, your client may see a
+connection reset instead of the response. HTTP/2 connections stay open.
 
 ## Run an SRQL query — `POST /api/query`
 
@@ -342,6 +367,28 @@ fetch `/api/v2/open_api` from your authenticated deployment. For the committed
 schema's generation, path conventions, and drift checks,
 see the [OpenAPI dump task](https://github.com/carverauto/serviceradar/blob/staging/elixir/web-ng/lib/mix/tasks/serviceradar/openapi/dump.ex).
 
+## Operator actions
+
+Use the OpenAPI documents on your deployment to look up paths, request
+fields and responses.
+
+- `GET /api/docs/v1/admin/openapi.json` covers endpoint inventory cache and
+  cohort queries, fresh scans, northbound device actions, single and bulk MTR
+  traces, bulk alert actions, Netperf configuration and runs, background job
+  triggers, and edge dead-letter inspection, replay and purge.
+- `GET /api/v2/open_api` includes the mobile routes under the `mobile` tag.
+  The `mobile` scope allows single and bulk MTR traces and bulk alert
+  acknowledgement, snooze and unsnooze. Resolve alerts individually.
+
+Use a credential tied to an active user. The server checks the user's
+current permissions as well as the token's scope. For non-mobile actions,
+a read-only API token cannot submit a POST, even to query an agent's cache.
+When a request body is required, send a JSON object with
+`Content-Type: application/json`.
+
+A `202 Accepted` response means the work may still be pending. For bulk alert
+actions, check both `succeeded` and `failed` before retrying any alerts.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted
@@ -439,12 +486,16 @@ missing devices before retrying.
 
 ## Other endpoints
 
-The published [API specification](/api/) documents the remaining stable
-endpoints, including:
+Other endpoints include:
 
 - `GET /api/devices` and `GET /api/devices/{uid}` — browse the device
   inventory.
 - `GET /api/devices/ocsf/export` — export devices as OCSF Device objects.
+- `GET /api/devices/deleted-seen`, `GET /api/devices/deleted-seen/summary`
+  and `POST /api/devices/{uid}/deleted-seen/*`:
+  review deleted devices that something still finds, and restore them,
+  keep them deleted or add a separate device. See [Network
+  Sweeps](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
 - `GET` and `POST /api/v1/identity/resolve` — turn an address into a device
   UID without probing it. See [Resolve a Device
   Identity](./identity-resolve.md).
@@ -455,8 +506,8 @@ endpoints, including:
   snapshot emitted by an approved inventory plugin. The `source` and `instance`
   query parameters are required.
 - `GET /health` — unauthenticated readiness probe.
-- `GET /api/admin/*` — administrative endpoints (user management, RBAC role
-  profiles, and more) that require admin privileges.
+- `/api/admin/*` - administrative operations with permissions specific to
+  each action.
 
 ## Learn more
 
@@ -464,4 +515,4 @@ endpoints, including:
   SRQL queries.
 - [SRQL Language Reference](./srql-language-reference.md) — the complete SRQL
   syntax reference.
-- [Full API specification](/api/) — the rendered OpenAPI document.
+- [Published API specification](/api/) - the rendered OpenAPI document.

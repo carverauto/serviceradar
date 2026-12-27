@@ -17,4 +17,12 @@ defmodule ServiceRadar.Credentials.CredentialUsage.Result do
           consumers: [Consumer.t()],
           live_grants: [LiveGrant.t()]
         }
+
+  @doc """
+  Whether the credential has no consumer and no live grant, so nothing would
+  break if it were deleted or retired.
+  """
+  @spec unused?(t()) :: boolean()
+  def unused?(%__MODULE__{consumers: [], live_grants: []}), do: true
+  def unused?(%__MODULE__{}), do: false
 end

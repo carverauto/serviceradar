@@ -34,6 +34,7 @@ func (*DiscoveryEngine) initializeDevice(target string) *DiscoveredDevice {
 // addOrUpdateDeviceToResults adds or updates a device in the job's results.
 func (e *DiscoveryEngine) addOrUpdateDeviceToResults(job *DiscoveryJob, newDevice *DiscoveredDevice) {
 	job.portNames = nil
+	newDevice.Metadata = withJobMetadata(job, newDevice.Metadata)
 	e.applyCanonicalIdentityFromIP(job, newDevice)
 	e.ensureDeviceID(newDevice)
 

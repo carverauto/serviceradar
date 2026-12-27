@@ -32,7 +32,6 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `availability.transitions.>` | `AvailabilityTransitions` | rows to `device_availability_transitions` | none |
 | `mtr.results.>` | `Mtr` | rows to `mtr_traces` and `mtr_hops` | Dgraph `MTR_PATH` edges |
 | `scans.results.>` | `AdhocScan` | decode and validate | `adhoc_scan_results` (CNPG in both modes) |
-| `telemetry.*` (generic) | `Telemetry` | rows to `timeseries_metrics` | none |
 | `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only; not consumed without it) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
 | `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` (StarRocks only; not consumed without it) | delivery lanes 16 and 17, per the delivery protocol (task 0.6) |
 | `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages (StarRocks only; not consumed without it) | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence, bucket delivery lanes, per the delivery protocol (task 0.6) |
@@ -47,6 +46,11 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `telemetry.edge-record-security-quarantine.*` | `EdgeRecordQuarantine` | log and count | none |
 | `telemetry.edge-record-dlq.*` | `EdgeRecordDeadLetter` | none (depth reporting only) | none |
 | unmatched (`events.syslog*`, `events.snmp*`, `snmp.traps*`) | `Default` | acknowledge and count, as today | none |
+
+Generic `telemetry.*` is retired. EventWriter never provisioned a stream or
+durable for it. Producers send `MetricBatch` on `metrics.>` and OpenTelemetry
+metrics on `otel.metrics.>`. The `telemetry.edge-record` subjects retain their
+separate bindings and bulk contracts.
 
 ## Streams defined by pending changes
 

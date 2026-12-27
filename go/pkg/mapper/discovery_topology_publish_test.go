@@ -1,9 +1,14 @@
 package mapper
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
 func TestResolveLocalInterfaceName(t *testing.T) {
@@ -68,5 +73,38 @@ func TestResolveLocalInterfaceNameScopesIndexToDevice(t *testing.T) {
 		link := &TopologyLink{LocalDeviceID: tt.id, LocalDeviceIP: tt.ip, LocalIfIndex: 9}
 		resolveLocalInterfaceName(job, link)
 		assert.Equal(t, tt.want, link.LocalIfName, "device %q at %q", tt.id, tt.ip)
+	}
+}
+
+// The job is named by the engine, so a source that reports nothing about it is attributed
+// all the same, and two jobs on one agent stay apart.
+func TestFindingsNameTheirJobWhateverTheSource(t *testing.T) {
+	for _, jobID := range []string{"mapper-job-a", "mapper-job-b"} {
+		publisher := NewMockPublisher(gomock.NewController(t))
+		engine := &DiscoveryEngine{logger: logger.NewTestLogger(), publisher: publisher}
+		job := &DiscoveryJob{
+			ID:        "run-of-" + jobID,
+			ctx:       t.Context(),
+			Params:    &DiscoveryParams{Options: map[string]string{"mapper_job_id": jobID}},
+			Results:   &DiscoveryResults{},
+			deviceMap: map[string]*DeviceInterfaceMap{},
+		}
+
+		var published []map[string]string
+		publisher.EXPECT().PublishDevice(gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, device *DiscoveredDevice) error {
+				published = append(published, device.Metadata)
+				return nil
+			})
+
+		engine.addOrUpdateDeviceToResults(job, &DiscoveredDevice{IP: "192.0.2.10"})
+		engine.upsertInterface(job, &DiscoveredInterface{DeviceIP: "192.0.2.10", IfIndex: 1})
+		published = append(published, job.Results.Interfaces[0].Metadata)
+
+		require.Len(t, published, 2)
+		for _, metadata := range published {
+			assert.Equal(t, jobID, metadata["mapper_job_id"])
+			assert.Equal(t, job.ID, metadata["discovery_id"])
+		}
 	}
 }

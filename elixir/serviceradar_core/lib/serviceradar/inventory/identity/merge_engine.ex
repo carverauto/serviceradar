@@ -950,6 +950,32 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
                             '{}'::jsonb
                           ) ||
                           COALESCE(survivor.metadata, '{}'::jsonb) ||
+                          (
+                            SELECT CASE WHEN u.memberships = '{}'::jsonb THEN '{}'::jsonb
+                                        ELSE jsonb_build_object('awx_memberships', u.memberships) END
+                            FROM (
+                              SELECT COALESCE(jsonb_object_agg(x.key, x.value ORDER BY x.ord),
+                                              '{}'::jsonb) AS memberships
+                              FROM (VALUES (1, source.metadata), (2, survivor.metadata)) AS side(ord, m)
+                              CROSS JOIN LATERAL (
+                                SELECT side.ord * 2 AS ord, e.key, e.value
+                                FROM jsonb_each(
+                                  CASE WHEN jsonb_typeof(side.m -> 'awx_memberships') = 'object'
+                                       THEN side.m -> 'awx_memberships' ELSE '{}'::jsonb END
+                                ) AS e
+                                UNION ALL
+                                SELECT side.ord * 2 + 1,
+                                       concat_ws(':', btrim(side.m -> 'awx' ->> 'controller_id'),
+                                                 side.m -> 'awx' ->> 'inventory_id',
+                                                 side.m -> 'awx' ->> 'host_id'),
+                                       (side.m -> 'awx') - 'variables'
+                                WHERE jsonb_typeof(side.m -> 'awx') = 'object'
+                                  AND btrim(COALESCE(side.m -> 'awx' ->> 'controller_id', '')) <> ''
+                                  AND COALESCE(side.m -> 'awx' ->> 'inventory_id', '') ~ '^[1-9][0-9]*$'
+                                  AND COALESCE(side.m -> 'awx' ->> 'host_id', '') ~ '^[1-9][0-9]*$'
+                              ) AS x
+                            ) AS u
+                          ) ||
                           jsonb_build_object('type_manually_set',
                         (COALESCE(source.metadata->'type_manually_set' = 'true'::jsonb,
                           'manual' = ANY(COALESCE(source.discovery_sources, ARRAY[]::text[])))

@@ -9,8 +9,9 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
     * change a destination attribute of a record that keeps using a stored
       credential.
 
-  Clearing a reference is allowed, and so is changing the destination of a
-  record that stores its own secret when the same action supplies a new one. A
+  Clearing a reference is allowed unless the record then uses another stored
+  credential in its place (see `:fallback`). Changing the destination of a record
+  that stores its own secret is allowed when the same action supplies a new one. A
   new secret does not lift the rule while the record still references a stored
   credential, because the reference is used in its place.
 
@@ -22,9 +23,14 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
     * `:reference` - the attribute that references the stored credential, or a
       list of them when the record uses several. The destination stays fixed
       while any of them remains set.
+    * `:fallback` - a keyword list of `reference: attribute` pairs. While the
+      reference is nil the record uses the credential in that attribute instead,
+      so clearing the reference is refused when the stored attribute holds a
+      different credential.
     * `:destination` - attributes that decide where the credential is used. An
-      `{attribute, {module, function}}` entry compares only the part of the value
-      that the function returns for a map or record holding the attribute.
+      `{attribute, {module, function}}` entry compares what the function returns
+      for the stored record and for the record with the submitted destination
+      values, so the function can normalize the attribute with the others.
     * `:inline_secret` - the AshCloak attribute holding the record's own secret
   """
 
@@ -59,6 +65,32 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
       ActorHasPermission.match?(actor, [permission: @permission], %{})
   end
 
+  @doc """
+  An action `error_handler` under which a refused submission reports only the
+  refusal: the refusal replaces the errors added before it and no later error
+  is added.
+  """
+  @spec only_refusal(Ash.Changeset.t(), term()) :: :ignore | term()
+  def only_refusal(changeset, error) do
+    cond do
+      refusal?(error) -> {%{changeset | errors: []}, error}
+      Enum.any?(changeset.errors, &refusal?/1) -> :ignore
+      true -> error
+    end
+  end
+
+  defp refusal?(error), do: match?(%{message: @message}, error)
+
+  @doc "The reference and destination attributes named by the rule's options."
+  @spec fields(keyword()) :: [atom()]
+  def fields(opts) do
+    destination = opts |> Keyword.get(:destination, []) |> Enum.map(&attribute/1)
+    List.wrap(Keyword.fetch!(opts, :reference)) ++ destination
+  end
+
+  defp attribute({name, _normalizer}), do: name
+  defp attribute(name), do: name
+
   @doc "The error for a change that needs the permission."
   @spec refusal(atom()) :: {:error, keyword()}
   def refusal(attribute), do: {:error, field: attribute, message: @message}
@@ -69,15 +101,27 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   defp check(changeset, opts) do
     references = opts |> Keyword.fetch!(:reference) |> List.wrap()
+    fallbacks = Keyword.get(opts, :fallback, [])
 
-    case Enum.find(references, &sets?(changeset, &1)) do
+    case Enum.find(references, &sets?(changeset, &1, fallbacks[&1])) do
       nil -> check_destination(changeset, opts, Enum.any?(references, &keeps?(changeset, &1)))
       reference -> refusal(reference)
     end
   end
 
-  defp sets?(changeset, reference) do
-    CredentialReference.changed(changeset, reference) not in [:unchanged, {:changed, nil}]
+  defp sets?(changeset, reference, fallback) do
+    case CredentialReference.changed(changeset, reference) do
+      :unchanged -> false
+      {:changed, nil} -> falls_back?(changeset.data, reference, fallback)
+      _set -> true
+    end
+  end
+
+  # Whether clearing the reference puts a different stored credential into use.
+  defp falls_back?(_stored, _reference, nil), do: false
+
+  defp falls_back?(stored, reference, fallback) do
+    Map.get(stored, fallback) not in [nil, Map.get(stored, reference)]
   end
 
   defp keeps?(changeset, reference) do
@@ -87,22 +131,33 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   defp check_destination(changeset, opts, keeps_reference?) do
     if keeps_reference? or keeps_inline_secret?(changeset, opts[:inline_secret]) do
-      opts
-      |> Keyword.get(:destination, [])
-      |> Enum.find_value(:ok, &moved(changeset, &1))
+      destination = Keyword.get(opts, :destination, [])
+      submitted = submitted_destination(changeset, destination)
+      Enum.find_value(destination, :ok, &moved(changeset, submitted, &1))
     else
       :ok
     end
   end
 
-  defp moved(changeset, {attribute, {module, function}}) do
+  defp submitted_destination(changeset, destination) do
+    Enum.reduce(destination, changeset.data, fn entry, holder ->
+      attribute = attribute(entry)
+
+      case CredentialReference.changed(changeset, attribute) do
+        {:changed, value} -> Map.put(holder, attribute, value)
+        _unchanged_or_not_atomic -> holder
+      end
+    end)
+  end
+
+  defp moved(changeset, submitted, {attribute, {module, function}}) do
     case CredentialReference.changed(changeset, attribute) do
       :unchanged ->
         nil
 
-      {:changed, value} ->
+      {:changed, _value} ->
         [new, stored] =
-          for holder <- [%{attribute => value}, changeset.data],
+          for holder <- [submitted, changeset.data],
               do: apply(module, function, [holder])
 
         if new != stored, do: refusal(attribute)
@@ -112,7 +167,7 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
     end
   end
 
-  defp moved(changeset, attribute) do
+  defp moved(changeset, _submitted, attribute) do
     if CredentialReference.changed(changeset, attribute) != :unchanged, do: refusal(attribute)
   end
 

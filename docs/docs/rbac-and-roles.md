@@ -49,7 +49,7 @@ The catalog covers these areas:
 | **Observability** | Viewing logs, metrics, traces, events, NetFlow, alerts, and optional scoped SRQL cases/recommendations (`observability.cases.view`, `observability.recommendations.view`); creating/updating/deleting observability rules; acknowledging and resolving alerts. |
 | **Settings** | Viewing settings; managing users and auth; changing own local password; managing personal API credentials and MCP access; managing RBAC; managing networks, NetFlow, integrations, credentials, outbound mail (`settings.mail.manage`), camera recording and archive storage (`settings.recording.*`), SNMP/Sysmon profiles, [visibility profiles](./visibility-profiles.md), jobs, plugins, edge packages, remote-access host keys and targets; viewing and managing the audit/security state. See [Outbound Mail](./outbound-mail.md) and [Camera Recording & NVR](./camera-recording.md). |
 | **Plugins** | Viewing, staging, approving, and assigning plugin packages. |
-| **Ansible** | Viewing/managing AWX controllers and playbook repositories; viewing canonical operation history; launching reviewed playbooks; authorizing operation cancellation. Reserved schedule keys expose no workflow. |
+| **Ansible** | Viewing/managing AWX controllers and playbook repositories; viewing canonical operation history; launching reviewed playbooks; authorizing operation cancellation. See the [Ansible RBAC reference](./ansible.md#rbac-reference) for weekly delegation permissions. |
 | **Northbound Actions** | Viewing, managing, launching, and cancelling provider-neutral northbound actions; managing event handlers. |
 | **Network Ops** | Triggering on-demand sweeps and discovery jobs. |
 | **CLI Sessions** | Approving CLI device authorizations; viewing and revoking your own (or any) CLI sessions; managing CLI auth policy. |
@@ -220,7 +220,7 @@ dedicated permissions in `ServiceRadar.Identity.RBAC.Catalog` (see
 | `catalog.view` | Browse built-in, signed release, and GitOps solution packs and inspect installed pack status. | `viewer`, `helpdesk`, `operator`, `admin` |
 | `catalog.packs.install` | Install, upgrade, detach, and uninstall solution packs and bind pack `credential_slots`. | `operator`, `admin` |
 | `catalog.packs.export` | Export secret-free `.srpack` archives and directory trees from authored checks, rules, and dashboards. | `operator`, `admin` |
-| `catalog.repositories.manage` | Add, edit, enable, disable, and remove signed release catalog (`:release_catalog`) and private GitOps (`:gitops_tree`) repository sources. | `admin` |
+| `catalog.repositories.manage` | Add, edit, enable, disable, and remove signed release catalog (`:release_catalog`) and private GitOps (`:gitops_tree`) repository sources. See [repository credentials](./credentials.md#repository-credentials) for changes that also require `settings.credentials.manage`. | `admin` |
 | `catalog.gitops.sync` | Push secret-free solution pack trees to connected Git repositories and pull environment promotions (`dev -> staging -> prod`). | `operator`, `admin` |
 
 For both inline and saved checks, **Test Run** checks each `srql_query` against
@@ -378,8 +378,9 @@ live video the user may also see. The Cameras page and SRQL
 `in:cameras` queries use [live camera access](#live-camera-video) for
 inventory, counts and pagination.
 
-A grant never confers deleting, restoring or bulk-deleting devices, and never
-confers changing group membership. Those stay fleet-wide permissions.
+A grant never confers deleting, restoring or bulk-deleting devices, keeping a
+deleted device deleted, or changing group membership. Those stay fleet-wide
+permissions.
 
 Grants only **widen** access. Someone whose role profile already holds a
 permission keeps it for every device; a grant cannot take it away. Device

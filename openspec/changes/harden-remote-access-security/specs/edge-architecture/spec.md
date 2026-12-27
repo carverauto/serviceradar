@@ -97,8 +97,8 @@ Session recordings SHALL be append-only, hash-chained, and tamper-evident. Manif
 Read access to a recording or its events SHALL be scoped to the actor's permission for *that specific recording's* session and target. Holding a protocol-wide permission (e.g. `remote-access.ssh.open`) MUST NOT grant read access to recordings the actor was not a party to, unless an explicit broad-view permission is held.
 
 #### Scenario: Cross-session recording read denied
-- **WHEN** an operator who was not the session actor (and lacks `recordings.view_all`) attempts to read or export a recording
-- **THEN** the request MUST be refused with a 403-equivalent and audited
+- **WHEN** an operator with the endpoint permission but without `recordings.view_all` attempts to read or export another user's recording
+- **THEN** the service MUST audit the denial and return the [same response as for a missing recording](../../../../../docs/docs/remote-access.md#who-can-use-a-session)
 
 #### Scenario: Export requires view permission
 - **WHEN** a recording export is requested

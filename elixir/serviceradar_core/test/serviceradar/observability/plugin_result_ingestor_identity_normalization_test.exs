@@ -78,4 +78,67 @@ defmodule ServiceRadar.Observability.PluginResultIngestorIdentityNormalizationTe
     assert [[true, _message, _last_observed_at]] = current_state_rows(normalized_status)
     assert [] = current_state_rows(padded_status)
   end
+
+  test "ingest and ingest_durable strip raw AWX variables before persisting status details" do
+    Application.put_env(:serviceradar_core, :plugin_result_handlers, [])
+
+    for mode <- [:ingest, :ingest_durable] do
+      {base_payload, status, observed_at} = plugin_result_fixture()
+      status = %{status | service_name: "awx-#{mode}-#{System.unique_integer([:positive])}"}
+      expected_service_id = ServiceIdentity.service_id(%{status | partition: "default"})
+
+      payload =
+        Map.put(base_payload, "device_discovery", [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "awx-san-#{mode}",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:55",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 3,
+                    "host_id" => 55,
+                    "host_name" => "awx-san-#{mode}",
+                    "variables" =>
+                      ~s({"ansible_host":"192.0.2.55","ansible_password":"synthetic-secret"})
+                  }
+                }
+              }
+            ]
+          }
+        ])
+
+      result =
+        case mode do
+          :ingest -> PluginResultIngestor.ingest(payload, status)
+          :ingest_durable -> PluginResultIngestor.ingest_durable(payload, status)
+        end
+
+      assert result == :ok
+
+      lower_bound =
+        DateTime.add(
+          observed_at,
+          -PluginResultSlot.allocation_window_microseconds(),
+          :microsecond
+        )
+
+      [[details]] =
+        Repo.query!(
+          """
+          SELECT details FROM platform.service_status
+          WHERE timestamp >= $1 AND timestamp <= $2 AND service_id::text = $3
+          ORDER BY timestamp DESC LIMIT 1
+          """,
+          [lower_bound, observed_at, expected_service_id]
+        ).rows
+
+      refute details =~ "synthetic-secret"
+      refute details =~ "\"variables\""
+      assert details =~ "192.0.2.55"
+    end
+  end
 end

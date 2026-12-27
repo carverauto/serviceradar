@@ -8,6 +8,7 @@ React/JS surface customer dashboards depend on).
 ## Subcommand groups
 
 ```text
+serviceradar-cli ansible   <prepare|launch|upgrade|list|show|schedule|schedules|revoke>
 serviceradar-cli auth      <login|status|logout>
 serviceradar-cli dashboard <init|build|dev|validate|manifest|publish|import|list|status>
 serviceradar-cli devices   <template|import>
@@ -619,3 +620,59 @@ from a working directory with a stale `dist/` silently ships the wrong build.
 
 The canonical Dashboard SDK + CLI reference lives on the developer portal:
 [`developer.serviceradar.cloud/docs/v2/dashboard-sdk`](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk).
+
+## Review and run Ansible maintenance
+
+Use a user-bound ServiceRadar API token through the protected CLI credential
+store or `SERVICERADAR_TOKEN`. Use a write-capable token for queries, prepare,
+launch and scheduling. Default device-code grants do not authorize these
+routes. ServiceRadar checks the active user and RBAC on each request. The
+CLI never connects to AWX. Before using `srctl ansible`, check the
+[companion CLI path](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/cli-reference.md#ansible)
+to avoid the deprecated compatibility symlink.
+
+Set `URL` to the instance's HTTPS origin without a path, query or fragment.
+Set `PLAYBOOK` to the UUID of the reviewed, input-free package maintenance
+playbook in the Ansible catalog. The playbook determines what runs. Start
+with a canary.
+
+```sh
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --devices "$CANARY" --mode check
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --devices "$CANARY" --mode check --confirm "$DIGEST"
+serviceradar-cli ansible show "$OPERATION" --instance "$URL"
+serviceradar-cli ansible prepare "$PLAYBOOK" --instance "$URL" --srql 'in:agents'
+serviceradar-cli ansible launch "$PLAYBOOK" --instance "$URL" --srql 'in:agents' --confirm "$DIGEST"
+serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --group "$GROUP"
+serviceradar-cli ansible list --instance "$URL"
+```
+
+Choose exactly one of `--devices UID,UID`, `--group UUID` or `--srql` with
+`in:devices` or `in:agents`. Both `--srql` and `-srql` page results and reject
+explicit `limit:` clauses. Narrow oversized queries. The CLI rejects partial
+agent mappings. Each agent must link back to a distinct live device. See
+[API permissions and target requirements](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/ansible-provisioning-api.md#authentication-and-permissions).
+
+Inspect each preview and pass its `confirmation` value to `--confirm`.
+`prepare` always previews. `upgrade` previews unless confirmed. The default
+mode is `run`. Preview again after changing mode or targets. The server
+rechecks authority and bindings. If the response already shows a failed
+operation, the CLI prints its details and exits nonzero. A zero exit can still
+mean dispatch is pending or ambiguous.
+Check operation history before retrying. Use separate groups per site and
+separate operations for quorum peers.
+
+Create groups at `/settings/auth/device-groups` and add members from Devices
+using bulk group assignment. A parent includes all descendants. Membership
+does not confer launch rights.
+
+```sh
+serviceradar-cli ansible schedule "$PLAYBOOK" --instance "$URL" --group "$GROUP" --weekly Sun@03:00
+serviceradar-cli ansible schedule "$PLAYBOOK" --instance "$URL" --group "$GROUP" --weekly Sun@03:00 --confirm "$DIGEST"
+serviceradar-cli ansible schedules --instance "$URL"
+serviceradar-cli ansible revoke "$SCHEDULE" --instance "$URL" --yes
+```
+
+The example schedules Sunday at 03:00 UTC. Review the
+[weekly maintenance requirements](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/ansible.md#7-weekly-group-maintenance)
+before confirming. Use the schedule's `operation_id` with `ansible show` to
+check the latest run.

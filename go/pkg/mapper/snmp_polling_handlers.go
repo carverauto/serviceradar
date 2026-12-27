@@ -24,7 +24,7 @@ import (
 func (e *DiscoveryEngine) handleInterfaceDiscoverySNMP(
 	job *DiscoveryJob, client *gosnmp.GoSNMP, target string,
 ) {
-	interfaces, err := e.queryInterfaces(job, client, target, job.ID)
+	interfaces, err := e.queryInterfaces(job, client, target)
 	if err != nil {
 		e.recordSNMPTargetInterfaceFailure(job, target, err)
 		e.logger.Error().Str("job_id", job.ID).Str("target", target).Err(err).

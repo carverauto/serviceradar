@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   import Phoenix.Component, only: [assign: 3, update: 3, to_form: 2]
   import Phoenix.LiveView, only: [start_async: 3]
 
-  alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareData
 
@@ -25,8 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   # Core stores a finished scan a moment after the agent reports it.
   @refresh_after_scan_ms [5_000, 30_000]
 
-  @max_asked_hosts 128
-  @answer_timeout_ms 5_000
+  @source "web-ng-device-detail"
   @ask_ttl_seconds 30
   @scan_ttl_seconds 120
 
@@ -191,19 +190,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   end
 
   defp scan(socket) do
-    payload = %{sources: ["os_packages"], query: nil, metadata: command_metadata()}
+    %{current_scope: scope, device_uid: device_uid} = socket.assigns
 
-    with :ok <- authorize(socket, @scan_permission),
-         {:ok, agent_id} <- agent_id(socket),
-         {:ok, command_id} <-
-           command_bus().dispatch_endpoint_inventory_force_fresh_scan(
-             agent_id,
-             payload,
-             command_opts(socket, @scan_ttl_seconds)
-           ) do
-      expect_answer(command_id, @scan_ttl_seconds)
-      update(socket, :software_commands, &%{&1 | scan: :running, scan_command: to_string(command_id), scan_error: nil})
-    else
+    case EndpointInventoryRunner.force_fresh_scan(scope, device_uid, %{}, source: @source) do
+      {:ok, %{command_id: command_id}} ->
+        expect_answer(command_id, @scan_ttl_seconds)
+        update(socket, :software_commands, &%{&1 | scan: :running, scan_command: command_id, scan_error: nil})
+
       {:error, reason} ->
         update(socket, :software_commands, &%{&1 | scan: :failed, scan_error: reason_text(reason)})
     end
@@ -211,46 +204,60 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
 
   defp ask_host(socket, params) do
     socket = put_question(socket, :host, form: to_form(params, as: :software_ask_host), answer: nil, error: nil)
+    %{current_scope: scope, device_uid: device_uid} = socket.assigns
 
-    opts = command_opts(socket, @ask_ttl_seconds)
+    request = Map.put(package_params(params), "limit", SoftwareData.page_size())
 
-    with :ok <- authorize(socket, @ask_permission),
-         {:ok, agent_id} <- agent_id(socket),
-         {:ok, query} <- package_query(params, "detail"),
-         {:ok, command_id} <- command_bus().dispatch_endpoint_inventory_cache_query(agent_id, query, opts) do
-      expect_answer(command_id, @ask_ttl_seconds)
-      put_question(socket, :host, command: to_string(command_id))
-    else
-      {:error, reason} -> put_question(socket, :host, command: nil, error: reason_text(reason))
+    case EndpointInventoryRunner.query_device(scope, device_uid, request, source: @source) do
+      {:ok, %{command_id: command_id}} ->
+        expect_answer(command_id, @ask_ttl_seconds)
+        put_question(socket, :host, command: command_id)
+
+      {:error, reason} ->
+        put_question(socket, :host, command: nil, error: reason_text(reason))
     end
   end
 
   defp ask_hosts(socket, params) do
     socket = put_question(socket, :hosts, form: to_form(params, as: :software_ask_hosts), answer: nil, error: nil)
+    scope = socket.assigns.current_scope
 
-    with :ok <- authorize(socket, @ask_permission),
-         {:ok, query} <- package_query(params, "count"),
-         {:ok, agent_ids} <- asked_agents(params) do
-      bus = command_bus()
+    request =
+      params
+      |> package_params()
+      |> Map.merge(hosts_params(params))
+      |> Map.put("partition_id", partition_id(socket))
 
-      opts =
-        socket
-        |> command_opts(@ask_ttl_seconds)
-        |> Keyword.update!(:context, &Map.delete(&1, :device_uid))
-        |> Keyword.merge(
-          partition_id: partition_id(socket),
-          agent_ids: agent_ids,
-          cohort_cap: @max_asked_hosts,
-          timeout_ms: @answer_timeout_ms
-        )
-
+    with {:ok, _query} <- EndpointInventoryRunner.package_query(request, "count", @source),
+         {:ok, _agent_ids} <- EndpointInventoryRunner.asked_agents(request) do
       socket
       |> put_question(:hosts, command: :running)
-      |> start_async(:software_ask_hosts, fn -> bus.dispatch_endpoint_inventory_cohort_cache_query(query, opts) end)
+      |> start_async(:software_ask_hosts, fn ->
+        EndpointInventoryRunner.query_cohort(scope, request, source: @source)
+      end)
     else
       {:error, reason} -> put_question(socket, :hosts, command: nil, error: reason_text(reason))
     end
   end
+
+  defp package_params(params) do
+    for {key, value} <- Map.take(params, ~w(name version source)),
+        text = text(value),
+        into: %{},
+        do: {key, text}
+  end
+
+  defp hosts_params(%{"hosts" => "selected"} = params) do
+    agent_ids =
+      params
+      |> Map.get("agent_ids", "")
+      |> to_string()
+      |> String.split([",", "\n", "\r", "\t", " "], trim: true)
+
+    %{"hosts" => "selected", "agent_ids" => agent_ids}
+  end
+
+  defp hosts_params(_params), do: %{}
 
   @doc """
   Takes the answers of the other hosts. Each is the result of a command to one
@@ -316,58 +323,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
     Process.send_after(self(), {:command_result, no_answer}, to_timeout(second: ttl_seconds + 5))
   end
 
-  defp package_query(params, mode) do
-    predicate =
-      for {field, param} <- [name: "name", version: "version", package_manager: "source"],
-          value = text(params[param]),
-          into: %{},
-          do: {field, value}
-
-    if Map.has_key?(predicate, :name),
-      do: {:ok, %{mode: mode, predicate: predicate, limit: SoftwareData.page_size(), metadata: command_metadata()}},
-      else: {:error, "Enter the name of a package."}
-  end
-
-  defp asked_agents(%{"hosts" => "selected"} = params) do
-    case params |> Map.get("agent_ids", "") |> String.split([",", "\n", "\r", "\t", " "], trim: true) |> Enum.uniq() do
-      [] -> {:error, "Enter the id of at least one agent."}
-      agent_ids -> {:ok, agent_ids}
-    end
-  end
-
-  defp asked_agents(_params), do: {:ok, :all}
-
-  defp authorize(socket, permission) do
-    if RBAC.can?(socket.assigns[:current_scope], permission), do: :ok, else: {:error, @denied}
-  end
-
-  # Only the agent of this device is asked, whatever the browser sends.
-  defp agent_id(socket) do
-    scan = socket.assigns.software.scan
-
-    case Enum.find([scan && scan.agent_id, value(socket.assigns[:device_row], :agent_id)], &text/1) do
-      nil -> {:error, "There is no agent on this host."}
-      agent_id -> {:ok, agent_id}
-    end
-  end
-
-  defp command_opts(socket, ttl_seconds) do
-    [
-      actor: socket.assigns.current_scope.user,
-      context: %{
-        device_uid: socket.assigns.device_uid,
-        partition_id: partition_id(socket),
-        source: "web-ng-device-detail"
-      },
-      ttl_seconds: ttl_seconds
-    ]
-  end
-
-  defp command_metadata, do: %{"source" => "web-ng-device-detail", "ui" => "endpoint_inventory"}
-
   defp partition_id(socket), do: value(socket.assigns[:device_row], :partition_id) || "default"
-
-  defp command_bus, do: Application.get_env(:serviceradar_web_ng, :endpoint_inventory_command_bus, AgentCommandBus)
 
   defp page_number(page) do
     case Integer.parse(to_string(page)) do
@@ -389,6 +345,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   defp text(_missing), do: nil
 
   defp reason_text(reason) when is_binary(reason), do: reason
+  defp reason_text(:forbidden), do: @denied
+  defp reason_text(:no_agent_for_device), do: "There is no agent on this host."
+  defp reason_text(:missing_package_name), do: "Enter the name of a package."
+  defp reason_text(:missing_agent_ids), do: "Enter the id of at least one agent."
   defp reason_text({:rate_limited, _bucket, seconds}), do: "A scan was started recently. Try again in #{seconds} seconds."
   defp reason_text(reason) when is_tuple(reason) and tuple_size(reason) > 0, do: reason |> elem(0) |> reason_text()
   defp reason_text(:agent_offline), do: "The agent is not connected."

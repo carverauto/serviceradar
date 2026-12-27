@@ -58,19 +58,23 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     end
 
     def list_binding_templates(_scope, _controller_id) do
-      {:ok,
-       [
-         %{
-           playbook_id: "0190c0de-0000-7000-8000-0000000000a1",
-           name: "Patch hosts",
-           job_template_id: 42,
-           project_id: 11,
-           inventory_id: 7
-         }
-       ]}
+      Agent.get(agent(), &Map.get(&1, :templates, {:ok, catalog()}))
+    end
+
+    defp catalog do
+      [
+        %{
+          playbook_id: "0190c0de-0000-7000-8000-0000000000a1",
+          name: "Patch hosts",
+          job_template_id: 42,
+          project_id: 11,
+          inventory_id: 7
+        }
+      ]
     end
 
     def list_bindings(_scope, %{"job_template_id" => 42}), do: {:ok, get(:bindings)}
+    def list_bindings(_scope, %{"job_template_id" => 43}), do: {:error, :timeout}
 
     def prepare_binding(scope, request) do
       notify({:prepare, scope.user.id, request})
@@ -259,6 +263,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
     select_template(view, controller)
 
+    assert has_element?(view, "#ansible-binding-selection", "Patch hosts")
+    assert has_element?(view, "#ansible-binding-selection", "Inventory 7")
     render_click(view, "create_binding", %{})
     refute_receive {:create, _, _}
 
@@ -296,6 +302,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     assert_receive {:prepare, user_id, ^expected_request}
     assert user_id == user.id
+    assert has_element?(view, "#ansible-binding-review", "CHG-0001")
+    assert has_element?(view, "#ansible-binding-selected-hosts", "host03-renamed.example.com (103)")
+    refute has_element?(view, "#ansible-binding-selected-hosts", "host03.example.com (103)")
+    assert has_element?(view, "#ansible-binding-details:not([open])", "group01")
     assert has_element?(view, "#ansible-binding-review-digest", @review_digest_1)
     refute_receive {:create, _, _}
 
@@ -325,7 +335,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     view
     |> form("#ansible-binding-form",
       binding: %{
-        credential_ids: "5, 6",
+        credential_ids: "",
         machine_credential_id: "5",
         execution_environment_id: "3",
         membership_ids: [@approved_id],
@@ -337,7 +347,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     render_async(view)
 
-    assert_receive {:prepare, _user_id, ^expected_request}
+    single_credential = Map.put(expected_request, "credential_ids", [5])
+    assert_receive {:prepare, _user_id, ^single_credential}
     assert has_element?(view, "#ansible-binding-review-digest", @review_digest_1)
   end
 
@@ -361,6 +372,186 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     assert_receive {:revoke, _user_id, @binding_id, %{}}
     assert has_element?(view, "#flash-info", "Revoked binding version 3")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a failed version listing does not hide the next template's empty approval history", %{
+    conn: conn,
+    controller: controller
+  } do
+    Automation.put(:bindings, [])
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+
+    view
+    |> form("#ansible-binding-scope-form", %{controller_id: controller.id, template_id: "43"})
+    |> render_change()
+
+    assert has_element?(view, "#ansible-binding-versions-notice", "Could not list binding versions")
+    refute has_element?(view, "#ansible-binding-versions-empty", "No saved approvals")
+
+    select_template(view, controller)
+
+    refute has_element?(view, "#ansible-binding-versions-notice")
+    assert has_element?(view, "#ansible-binding-versions-empty", "No saved approvals for template 42")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a catalog failure stays visible without hiding a template's approval history state", %{
+    conn: conn,
+    controller: controller
+  } do
+    Automation.put(:templates, {:error, :timeout})
+    Automation.put(:bindings, [])
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+
+    select_template(view, controller)
+
+    assert has_element?(view, "#ansible-binding-notice", "Could not list AWX templates")
+    assert has_element?(view, "#ansible-binding-versions-empty", "No saved approvals for template 42")
+    refute has_element?(view, "#ansible-binding-versions-notice")
+    refute render(view) =~ "missing from the available catalog"
+
+    view
+    |> form("#ansible-binding-scope-form", %{controller_id: controller.id, template_id: "43"})
+    |> render_change()
+
+    assert has_element?(view, "#ansible-binding-notice", "Could not list AWX templates")
+    assert has_element?(view, "#ansible-binding-versions-notice", "Could not list binding versions")
+    refute has_element?(view, "#ansible-binding-versions-empty", "No saved approvals")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a failed prepare stays beside Prepare until the operator retries", %{conn: conn, controller: controller} do
+    Automation.put(:memberships, [approved(controller.id)])
+
+    Automation.put(:prepare_results, [
+      {:error, :controller_provenance_command_failed},
+      {:ok, %{review: review(), review_digest: @review_digest_1}}
+    ])
+
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+    select_template(view, controller)
+    view |> element("#ansible-binding-new") |> render_click()
+
+    submit_review(view, %{content_sha256: "not-a-digest"})
+    refute_receive {:prepare, _, _}
+    assert has_element?(view, "#ansible-binding-error", "Content SHA-256 must be 64 hexadecimal characters")
+
+    submit_review(view)
+    render_async(view)
+    assert_receive {:prepare, _user_id, _request}
+
+    assert has_element?(view, "#ansible-binding-error", "execution environment")
+    assert has_element?(view, "#ansible-binding-error", "sync account")
+    refute has_element?(view, "#ansible-binding-review")
+    refute has_element?(view, "#ansible-binding-review-ready")
+
+    view |> form("#ansible-binding-form", binding: %{approval_ttl_seconds: "600"}) |> render_change()
+    assert has_element?(view, "#ansible-binding-error", "sync account")
+
+    submit_review(view)
+    render_async(view)
+    assert_receive {:prepare, _user_id, _request}
+
+    refute has_element?(view, "#ansible-binding-error")
+    assert has_element?(view, "#ansible-binding-review", "CHG-0001")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a dismissed review is shown again inline without another AWX read and creates from its digest", %{
+    conn: conn,
+    controller: controller
+  } do
+    Automation.put(:memberships, [approved(controller.id)])
+    Automation.put(:prepare_results, [{:ok, %{review: review(), review_digest: @review_digest_1}}])
+    Automation.put(:create_results, [{:ok, %{current_binding(controller.id) | binding_version: 4}}])
+
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+    select_template(view, controller)
+    view |> element("#ansible-binding-new") |> render_click()
+    submit_review(view)
+    render_async(view)
+    assert_receive {:prepare, _user_id, _request}
+
+    assert has_element?(view, "#ansible-binding-review", "Patch hosts (verified)")
+    assert has_element?(view, "#ansible-binding-review-ready", "Not saved")
+
+    render_click(view, "show_binding_review", %{"display" => "closed"})
+
+    refute has_element?(view, "#ansible-binding-review")
+    refute has_element?(view, "#ansible-binding-create")
+    assert has_element?(view, "#ansible-binding-review-ready", "Not saved")
+
+    view |> element("#ansible-binding-show-inline") |> render_click()
+
+    assert has_element?(view, "#ansible-binding-review-inline", "Patch hosts (verified)")
+
+    assert has_element?(
+             view,
+             "#ansible-binding-review-inline #ansible-binding-selected-hosts",
+             "host03-renamed.example.com (103)"
+           )
+
+    assert has_element?(view, "#ansible-binding-review-inline #ansible-binding-review-digest", @review_digest_1)
+    refute has_element?(view, "#ansible-binding-review")
+    assert view |> render() |> String.split(~s(id="ansible-binding-create")) |> length() == 2
+    refute_receive {:prepare, _, _}
+
+    view |> element("#ansible-binding-create") |> render_click()
+    render_async(view)
+
+    assert_receive {:create, _user_id, %{"expected_review_digest" => @review_digest_1}}
+    assert has_element?(view, "#ansible-binding-saved", "Created binding version 4")
+    refute has_element?(view, "#ansible-binding-review-inline")
+    refute has_element?(view, "#ansible-binding-review-ready")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "editing the request, discarding, or choosing another template drops a prepared review", %{
+    conn: conn,
+    controller: controller
+  } do
+    Automation.put(:memberships, [approved(controller.id)])
+
+    Automation.put(:prepare_results, [
+      {:ok, %{review: review(), review_digest: @review_digest_1}},
+      {:ok, %{review: review(), review_digest: @review_digest_1}},
+      {:ok, %{review: review(), review_digest: @review_digest_1}}
+    ])
+
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+    select_template(view, controller)
+    view |> element("#ansible-binding-new") |> render_click()
+
+    submit_review(view)
+    render_async(view)
+    assert has_element?(view, "#ansible-binding-review-ready")
+
+    view |> form("#ansible-binding-form", binding: %{review_ticket: "CHG-0009"}) |> render_change()
+    refute has_element?(view, "#ansible-binding-review-ready")
+    refute has_element?(view, "#ansible-binding-review")
+
+    render_click(view, "create_binding", %{})
+    refute_receive {:create, _, _}
+    assert has_element?(view, "#ansible-binding-error", "Prepare and inspect a review")
+
+    submit_review(view)
+    render_async(view)
+    view |> element("#ansible-binding-discard") |> render_click()
+    refute has_element?(view, "#ansible-binding-review-ready")
+    refute has_element?(view, "#ansible-binding-review")
+
+    submit_review(view)
+    render_async(view)
+    assert has_element?(view, "#ansible-binding-review-ready")
+
+    view
+    |> form("#ansible-binding-scope-form", %{controller_id: controller.id, template_id: "43"})
+    |> render_change()
+
+    refute has_element?(view, "#ansible-binding-review-ready")
+    refute has_element?(view, "#ansible-binding-review")
+    refute_receive {:create, _, _}
   end
 
   @tag :web_ng_shared_fixture_db
@@ -554,6 +745,25 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     }
   end
 
+  defp submit_review(view, overrides \\ %{}) do
+    view
+    |> form("#ansible-binding-form",
+      binding:
+        Map.merge(
+          %{
+            credential_ids: "",
+            machine_credential_id: "5",
+            execution_environment_id: "3",
+            membership_ids: [@approved_id],
+            content_sha256: @content_sha,
+            review_ticket: "CHG-0001"
+          },
+          overrides
+        )
+    )
+    |> render_submit()
+  end
+
   defp select_template(view, controller) do
     view
     |> form("#ansible-binding-scope-form", %{controller_id: controller.id, template_id: "42"})
@@ -672,9 +882,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
         "inventory_group_names" => ["group01"],
         "input_schema" => %{},
         "content_sha256" => @content_sha,
-        "review_metadata" => %{"review_ticket" => "CHG-0001"}
+        "review_metadata" => %{"review_ticket" => "CHG-0001"},
+        "reviewed_launch_snapshot" => %{"template" => %{"id" => 42, "name" => "Patch hosts (verified)"}}
       },
-      "approval_ttl_seconds" => 3_600
+      "approval_ttl_seconds" => 3_600,
+      "selected_memberships" => [
+        %{"membership_id" => @approved_id, "awx_host_id" => "103", "host_name" => "host03-renamed.example.com"}
+      ]
     }
   end
 

@@ -12,7 +12,6 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
   @permissions ~w(devices.view observability.events.view observability.alerts.view)
 
   defp scope(grants \\ @permissions), do: %Scope{permissions: MapSet.new(grants)}
-  defp deadline, do: System.monotonic_time(:millisecond) + 2000
   defp page(rows, cursor \\ nil), do: {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => cursor}}}
 
   defp alert(id, device) do
@@ -45,7 +44,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
     events = [%{"id" => @event, "time" => @at}, %{"id" => @other}, %{"id" => @event}]
 
     links =
-      OriginatingAlerts.fetch(events, scope, deadline(), fn query, opts ->
+      OriginatingAlerts.fetch(events, scope, :infinity, fn query, opts ->
         send(parent, {:lookup, query, opts})
         page(rows)
       end)
@@ -67,7 +66,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
     row = %{"event_id" => raw.(event), "id" => raw.(alert_id), "triggered_at" => @at}
 
     links =
-      OriginatingAlerts.fetch([%{"id" => raw.(event)}], scope(), deadline(), fn query, _ ->
+      OriginatingAlerts.fetch([%{"id" => raw.(event)}], scope(), :infinity, fn query, _ ->
         send(parent, {:lookup, query})
         page([row])
       end)
@@ -92,13 +91,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
     events = [%{"id" => @event}]
 
     for permission <- @permissions do
-      assert %{} == OriginatingAlerts.fetch(events, scope(List.delete(@permissions, permission)), deadline(), query)
+      assert %{} == OriginatingAlerts.fetch(events, scope(List.delete(@permissions, permission)), :infinity, query)
     end
 
-    assert %{} == OriginatingAlerts.fetch([%{"id" => "invalid"}], scope(), deadline(), query)
+    assert %{} == OriginatingAlerts.fetch([%{"id" => "invalid"}], scope(), :infinity, query)
 
     assert %{@event => %{"reasons" => ["deadline"]}} =
-             OriginatingAlerts.fetch(events, scope(), deadline() - 3000, query)
+             OriginatingAlerts.fetch(events, scope(), System.monotonic_time(:millisecond) - 1, query)
 
     refute_received :lookup
   end
@@ -106,13 +105,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
   test "truncation affects empty groups and reader failures never prove absence" do
     events = [%{"id" => @event}, %{"id" => @other}]
     rows = Enum.map(1..4, fn _ -> alert(Ecto.UUID.generate(), nil) end)
-    links = OriginatingAlerts.fetch(events, scope(), deadline(), fn _, _ -> page(rows, "more") end)
+    links = OriginatingAlerts.fetch(events, scope(), :infinity, fn _, _ -> page(rows, "more") end)
     assert %{"coverage" => "partial", "items" => [], "reasons" => ["candidate_limit"]} = links[@other]
     assert length(links[@event]["items"]) == 3
     assert "item_limit" in links[@event]["reasons"]
 
     for response <- [{:error, :offline}, page([%{}])] do
-      unavailable = OriginatingAlerts.fetch(events, scope(), deadline(), fn _, _ -> response end)
+      unavailable = OriginatingAlerts.fetch(events, scope(), :infinity, fn _, _ -> response end)
       assert %{"coverage" => "unavailable", "items" => []} = unavailable[@event]
     end
   end

@@ -103,6 +103,12 @@ class CameraLiveSessionRegistry {
   }
 }
 
+/// Optional capability implemented by native WebRTC peers exposing their
+/// platform renderer texture ID for Picture-in-Picture frame mirroring.
+abstract interface class PipVideoSource {
+  int? get videoTextureId;
+}
+
 /// Abstract WebRTC peer wrapper so state-machine tests run without native plugins.
 abstract interface class CameraWebRtcPeer {
   Future<String> acceptOfferAndCreateAnswer({
@@ -165,7 +171,7 @@ class FlutterWebRtcPeerFactory implements CameraWebRtcPeerFactory {
   }
 }
 
-class _FlutterWebRtcPeer implements CameraWebRtcPeer {
+class _FlutterWebRtcPeer implements CameraWebRtcPeer, PipVideoSource {
   _FlutterWebRtcPeer(this._renderer);
 
   final RTCVideoRenderer _renderer;
@@ -175,6 +181,9 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   bool _audioMuted = true;
   bool _disposed = false;
   bool _firstFrameFired = false;
+
+  @override
+  int? get videoTextureId => _disposed ? null : _renderer.textureId;
 
   @override
   Future<String> acceptOfferAndCreateAnswer({
@@ -424,7 +433,6 @@ class CameraLiveState {
     bool? hasFirstFrame,
     bool? hasAudioTrack,
     CameraWebRtcPeer? peer,
-    bool clearPeer = false,
   }) {
     return CameraLiveState(
       phase: phase ?? this.phase,
@@ -438,7 +446,7 @@ class CameraLiveState {
       canRetry: canRetry ?? this.canRetry,
       hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
       hasAudioTrack: hasAudioTrack ?? this.hasAudioTrack,
-      peer: clearPeer ? null : (peer ?? this.peer),
+      peer: peer ?? this.peer,
     );
   }
 }
@@ -447,7 +455,7 @@ class CameraLiveState {
 ///
 /// Guarantees every opened viewer session and relay session is closed exactly
 /// once (with at most one retry on transient close failure) on stop, error,
-/// backgrounding, late responses, or disposal.
+/// backgrounding without PiP, late responses, or disposal.
 class CameraLiveController extends ChangeNotifier {
   CameraLiveController({
     required this.api,
@@ -563,7 +571,7 @@ class CameraLiveController extends ChangeNotifier {
     preferredProfileId: _lastPreferredProfileId,
   );
 
-  /// Stops live playback when the app is backgrounded.
+  /// Call only when backgrounding without an active or pending PiP session.
   Future<void> onBackground() => stop();
 
   /// Stops live playback and closes any open viewer and relay sessions.
@@ -1175,11 +1183,19 @@ class CameraLiveController extends ChangeNotifier {
       await peer.setAudioMuted(true);
     }
 
-    await _closeViewer(relayId, viewerId);
-    await _closeRelay(relayId, reason);
     if (peer != null) {
+      if (identical(_state.peer, peer)) {
+        _setState(
+          const CameraLiveState(
+            phase: CameraLivePhase.idle,
+            statusLabel: 'Closing',
+          ),
+        );
+      }
       await peer.dispose();
     }
+    await _closeViewer(relayId, viewerId);
+    await _closeRelay(relayId, reason);
   }
 
   Future<void> _closeViewer(String? relayId, String? viewerId) async {

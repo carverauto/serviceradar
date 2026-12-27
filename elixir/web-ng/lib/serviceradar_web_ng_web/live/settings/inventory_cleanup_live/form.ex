@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive.Form do
             An expired device is restored when a sweep finds it answering or a sync reports it
             again. A sweep restores another deleted device only if it finds the address answering
             and a source other than the sweep also found the device, and never a merged or retired
-            one.
+            one. A device that a person deleted stays deleted until someone restores it.
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive.Form do
             variant="outline"
             size="sm"
             phx-click="run_cleanup_now"
-            phx-confirm="Run cleanup now? This will permanently purge devices past the retention window."
+            data-confirm="Run cleanup now? This will permanently purge devices past the retention window."
           >
             <.icon name="hero-arrow-path" class="size-4" /> Run cleanup now
           </.ui_button>

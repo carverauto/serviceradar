@@ -911,8 +911,9 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         assert {:error, _reason} = Native.translate(query, nil, nil, nil, "starrocks")
       end
 
-      assert {:ok, state} = Builder.parse("in:horizon_bgp !kind:(>foo,bar) limit:5")
-      assert [%{"field" => "kind", "op" => "not_equals", "value" => ">foo,bar"}] = state["filters"]
+      assert {:ok, state} = Builder.parse("in:horizon_bgp !kind:(foo,bar) limit:5")
+      assert [%{"field" => "kind", "op" => "not_equals", "value" => "foo,bar"}] = state["filters"]
+      assert {:error, :unsupported_list} = Builder.parse("in:horizon_bgp !kind:(>foo,bar) limit:5")
     end
 
     test "BUG-O5: Builder.build does not merge multiple pathsense_score filters into unsupported list syntax" do

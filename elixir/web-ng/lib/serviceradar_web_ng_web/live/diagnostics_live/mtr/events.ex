@@ -5,14 +5,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   import Phoenix.LiveView
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Diagnostics.MtrRunner
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Loader
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Params
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
-  @run_permission "scans.execute"
   @run_denied "You do not have permission to run MTR traces"
 
   def handle_event("filter", %{"target" => target, "agent" => agent}, socket) do
@@ -82,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   def handle_event("run_mtr", %{"mtr" => mtr_params}, socket) do
     target = String.trim(mtr_params[Config.payload_target_key()] || "")
     agent_id = mtr_params[Config.payload_agent_id_key()] || ""
-    protocol = Bulk.normalize_protocol(Map.get(mtr_params, Config.payload_protocol_key(), Config.protocol_icmp()))
+    protocol = Map.get(mtr_params, Config.payload_protocol_key())
 
     cond do
       target == "" -> {:noreply, assign(socket, :mtr_error, "Target is required")}
@@ -92,44 +91,27 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   end
 
   def handle_event("run_again", %{"target" => target, "agent_id" => agent_id} = params, socket) do
-    protocol = Bulk.normalize_protocol(Map.get(params, Config.payload_protocol_key(), Config.protocol_icmp()))
+    protocol = Map.get(params, Config.payload_protocol_key())
     dispatch_mtr(socket, agent_id, target, protocol, false)
   end
 
   def handle_event("run_bulk_mtr", %{"bulk_mtr" => params}, socket) do
     socket = assign(socket, :bulk_mtr_form, to_form(Bulk.normalize_form_params(params), as: :bulk_mtr))
-    agent_id = params[Config.payload_agent_id_key()] || ""
-    protocol = Bulk.normalize_protocol(Map.get(params, Config.payload_protocol_key(), Config.protocol_icmp()))
 
-    execution_profile =
-      Bulk.normalize_execution_profile(
-        Map.get(params, Config.payload_execution_profile_key(), Config.execution_profile_fast())
-      )
+    case MtrRunner.run_bulk(socket.assigns.current_scope, params) do
+      {:ok, %{target_count: target_count}} ->
+        {:noreply,
+         socket
+         |> assign(:show_bulk_mtr_modal, false)
+         |> assign(:bulk_mtr_error, nil)
+         |> put_flash(:info, "Bulk MTR job queued for #{target_count} targets")
+         |> Loader.refresh_diagnostics()}
 
-    concurrency = Bulk.parse_positive_integer(Map.get(params, "concurrency"), 64)
-    selector_limit = Bulk.parse_positive_integer(Map.get(params, Config.payload_selector_limit_key()), 100)
+      {:error, :permission_revoked} ->
+        {:noreply, put_flash(socket, :error, @run_denied)}
 
-    with :ok <- Bulk.validate_agent(agent_id),
-         {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, [@run_permission]),
-         {:ok, targets} <- Bulk.targets_from_params(params, selector_limit, scope),
-         {:ok, _command_id} <-
-           AgentCommandBus.dispatch_bulk_mtr(agent_id, targets,
-             protocol: protocol,
-             execution_profile: execution_profile,
-             concurrency: concurrency,
-             target_query: Bulk.target_query(params),
-             selector_limit: selector_limit,
-             actor: scope.user
-           ) do
-      {:noreply,
-       socket
-       |> assign(:show_bulk_mtr_modal, false)
-       |> assign(:bulk_mtr_error, nil)
-       |> put_flash(:info, "Bulk MTR job queued for #{length(targets)} targets")
-       |> Loader.refresh_diagnostics()}
-    else
-      {:error, :permission_revoked} -> {:noreply, put_flash(socket, :error, @run_denied)}
-      {:error, reason} -> {:noreply, assign(socket, :bulk_mtr_error, bulk_error(reason))}
+      {:error, reason} ->
+        {:noreply, assign(socket, :bulk_mtr_error, bulk_error(reason))}
     end
   end
 
@@ -158,16 +140,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp dispatch_mtr(socket, agent_id, target, protocol, modal?) do
-    payload = %{Config.payload_target_key() => target, Config.payload_protocol_key() => protocol}
+    params = %{
+      Config.payload_agent_id_key() => agent_id,
+      Config.payload_target_key() => target,
+      Config.payload_protocol_key() => protocol
+    }
 
-    with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, [@run_permission]),
-         {:ok, command_id} <-
-           AgentCommandBus.dispatch(agent_id, Config.command_type_mtr_run(), payload,
-             required_capability: "mtr",
-             actor: scope.user
-           ) do
-      mtr_dispatched(socket, command_id, modal?)
-    else
+    case MtrRunner.run_single(socket.assigns.current_scope, params) do
+      {:ok, %{command_id: command_id}} ->
+        mtr_dispatched(socket, command_id, modal?)
+
       {:error, :permission_revoked} ->
         {:noreply, put_flash(socket, :error, @run_denied)}
 
@@ -219,6 +201,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
 
   defp bulk_error(:missing_targets), do: "Provide at least one target or an SRQL query"
   defp bulk_error(:missing_agent), do: "Please select an agent"
+  defp bulk_error(:invalid_targets), do: "Provide at most #{MtrRunner.max_manual_targets()} distinct targets"
   defp bulk_error(:empty_srql_targets), do: "SRQL query returned no eligible targets"
   defp bulk_error(:forbidden), do: "You do not have permission to query these SRQL targets"
   defp bulk_error({:srql_query_failed, reason}), do: "SRQL target resolution failed: #{inspect(reason)}"

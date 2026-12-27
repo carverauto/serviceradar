@@ -13,6 +13,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxInventoryObservationFence
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Repo
 
   require Ash.Expr
@@ -123,20 +124,45 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   def device_evidence_index(devices) when is_list(devices) do
     devices
     |> Enum.reduce(%{}, fn device, index ->
-      with uid when is_binary(uid) <- field(device, :uid),
-           metadata when is_map(metadata) <- field(device, :metadata),
-           awx when is_map(awx) <- value(metadata, "awx"),
-           {:ok, controller_id} <- canonical_uuid(value(awx, "controller_id")),
-           {:ok, inventory_id} <- positive_integer(value(awx, "inventory_id")),
-           {:ok, awx_host_id} <- positive_integer(value(awx, "host_id")) do
-        Map.update(index, {controller_id, inventory_id, awx_host_id}, [uid], fn uids ->
-          [uid | uids]
+      uid = field(device, :uid)
+      metadata = field(device, :metadata)
+
+      if is_binary(uid) and is_map(metadata) do
+        metadata
+        |> awx_membership_entries()
+        |> Enum.reduce(index, fn awx, inner ->
+          with {:ok, controller_id} <- canonical_uuid(value(awx, "controller_id")),
+               {:ok, inventory_id} <- positive_integer(value(awx, "inventory_id")),
+               {:ok, awx_host_id} <- positive_integer(value(awx, "host_id")) do
+            Map.update(inner, {controller_id, inventory_id, awx_host_id}, [uid], &[uid | &1])
+          else
+            _ -> inner
+          end
         end)
       else
-        _ -> index
+        index
       end
     end)
     |> Map.new(fn {tuple, uids} -> {tuple, uids |> Enum.uniq() |> Enum.sort()} end)
+  end
+
+  defp awx_membership_entries(metadata) do
+    primary =
+      case value(metadata, "awx") do
+        awx when is_map(awx) -> [awx]
+        _ -> []
+      end
+
+    additional =
+      case value(metadata, "awx_memberships") do
+        memberships when is_map(memberships) ->
+          memberships |> Map.values() |> Enum.filter(&is_map/1)
+
+        _ ->
+          []
+      end
+
+    primary ++ additional
   end
 
   @doc """
@@ -578,10 +604,21 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   end
 
   defp resolve_links(aggregate, actor) do
+    controller_id = aggregate.controller_id
+
     query =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
-      |> Ash.Query.filter(metadata["awx"]["controller_id"] == ^aggregate.controller_id)
+      |> Ash.Query.filter(is_nil(source_retired_at))
+      |> Ash.Query.filter(
+        metadata["awx"]["controller_id"] == ^controller_id or
+          fragment(
+            "jsonb_typeof(? -> 'awx_memberships') = 'object' AND EXISTS (SELECT 1 FROM jsonb_each(? -> 'awx_memberships') AS e WHERE e.value ->> 'controller_id' = ?)",
+            metadata,
+            metadata,
+            ^controller_id
+          )
+      )
 
     # Streams, and detects overflow by taking one row past the ceiling.
     #
@@ -779,42 +816,17 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
       |> bounded_string(@max_ansible_host_bytes)
   end
 
-  defp ansible_host_from_variables(raw) when is_binary(raw) do
-    trimmed = String.trim(raw)
+  @doc false
+  def ansible_host_from_variables(raw) when is_binary(raw) do
+    decoded = HypervisorEnrichmentIngestor.parse_awx_variables(raw)
 
-    case Jason.decode(trimmed) do
-      {:ok, decoded} when is_map(decoded) ->
-        bounded_string(
-          value(decoded, "ansible_host") || value(decoded, "ansible_ssh_host"),
-          @max_ansible_host_bytes
-        )
-
-      _ ->
-        yaml_ansible_host(trimmed)
-    end
+    bounded_string(
+      value(decoded, "ansible_host") || value(decoded, "ansible_ssh_host"),
+      @max_ansible_host_bytes
+    )
   end
 
-  defp ansible_host_from_variables(_raw), do: nil
-
-  defp yaml_ansible_host(raw) do
-    raw
-    |> String.split("\n")
-    |> Enum.find_value(fn line ->
-      line = String.trim(line)
-
-      Enum.find_value(["ansible_host:", "ansible_ssh_host:"], fn prefix ->
-        if String.starts_with?(line, prefix) do
-          line
-          |> String.replace_prefix(prefix, "")
-          |> String.split("#", parts: 2)
-          |> List.first()
-          |> String.trim()
-          |> String.trim("\"'")
-          |> bounded_string(@max_ansible_host_bytes)
-        end
-      end)
-    end)
-  end
+  def ansible_host_from_variables(_raw), do: nil
 
   defp validate_unique_controllers(aggregates) do
     controllers = Enum.map(aggregates, & &1.controller_id)

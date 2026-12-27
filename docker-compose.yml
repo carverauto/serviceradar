@@ -52,6 +52,7 @@ services:
       - cnpg-data:/var/lib/postgresql/18/docker:ro
       - ./docker/compose/bootstrap-db-credentials.sh:/bootstrap-db-credentials.sh:ro
     environment:
+      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
       - CNPG_DATA_DIR=/var/lib/postgresql/18/docker
       - CNPG_SUPERUSER=${CNPG_SUPERUSER:-}
       - CNPG_PASSWORD=${CNPG_PASSWORD:-}
@@ -528,6 +529,17 @@ services:
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
+      # Set TELEMETRY_WRITER_ENABLED=true when running the telemetry-writer profile
+      # so core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
+      # state consumers alongside the Rust writer container.
+      - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
+      - AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT=${AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT:-${OTEL_LOGS_SUBJECT:-logs.otel}}
+      - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-false}
+      - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
+      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
+      - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
+      - SERVICERADAR_NATS_PROFILE=${SERVICERADAR_NATS_PROFILE:-small}
+      - SERVICERADAR_NATS_REPLICAS=${SERVICERADAR_NATS_REPLICAS:-1}
       # StarRocks warehouse. Default off so Compose without --profile starrocks
       # keeps logs on CNPG. Set STARROCKS_ENABLED=true with that profile.
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
@@ -891,6 +903,7 @@ services:
     environment:
       - CONFIG_SOURCE=file
       - CONFIG_PATH=/etc/serviceradar/log-collector.toml
+      - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     cap_add:
       - NET_BIND_SERVICE
@@ -1145,6 +1158,71 @@ services:
     cap_add:
       - NET_BIND_SERVICE
     depends_on:
+      nats:
+        condition: service_started
+    networks:
+      - serviceradar-net
+    restart: unless-stopped
+
+  telemetry-writer:
+    # Enable the matching core-elx supervisor with TELEMETRY_WRITER_ENABLED=true.
+    image: ghcr.io/carverauto/serviceradar-telemetry-writer:${APP_TAG:-latest}
+    container_name: serviceradar-telemetry-writer-mtls
+    # Covers SIGTERM flush, lease handoff, and immediate -NAK of held messages.
+    stop_grace_period: 30s
+    env_file:
+      # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
+      - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env
+    profiles:
+      - telemetry-writer
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - HEALTH_LISTEN_ADDR=0.0.0.0:9095
+      - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
+      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
+      - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
+      - NATS_URL=nats://nats:4222
+      - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
+      - NATS_CERT_FILE=/etc/serviceradar/certs/telemetry-writer.pem
+      - NATS_KEY_FILE=/etc/serviceradar/certs/telemetry-writer-key.pem
+      # Compose NATS runs in operator/JWT mode and nats-bootstrap provisions
+      # platform.creds (not a standalone telemetry-writer.creds); match
+      # core-elx, web-ng, agent-gateway, datasvc, trapd, bmp-collector,
+      # flowgger and otel.
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      - CNPG_HOST=${CNPG_DOCKER_HOST:-cnpg}
+      - CNPG_PORT=${CNPG_DOCKER_PORT:-5432}
+      - CNPG_DATABASE=${CNPG_DATABASE:-serviceradar}
+      - CNPG_USERNAME=serviceradar_telemetry_writer
+      - CNPG_PASSWORD_FILE=/etc/serviceradar/cnpg/telemetry-writer-password
+      - CNPG_SSLMODE=${CNPG_SSL_MODE:-verify-full}
+      - CNPG_TLS_SERVER_NAME=${CNPG_TLS_SERVER_NAME:-cnpg}
+      - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
+      - CNPG_CERT_FILE=/etc/serviceradar/certs/db-client.pem
+      - CNPG_KEY_FILE=/etc/serviceradar/certs/db-client-key.pem
+      - STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
+      - STARROCKS_FE_URL=${STARROCKS_FE_HTTP:-http://starrocks:8030}
+      - STARROCKS_DATABASE=${STARROCKS_DATABASE:-serviceradar}
+      - STARROCKS_USER=${STARROCKS_USER:-root}
+      - STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
+    volumes:
+      - type: volume
+        source: cnpg-credentials
+        target: /etc/serviceradar/cnpg
+        read_only: true
+        volume:
+          subpath: writer
+      - cert-data:/etc/serviceradar/certs:ro
+      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/serviceradar-telemetry-writer", "--check-ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      cnpg-app-bootstrap:
+        condition: service_completed_successfully
       nats:
         condition: service_started
     networks:

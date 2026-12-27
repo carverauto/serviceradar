@@ -43,6 +43,13 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+*.jks
+*.keystore
+
+# iOS local signing & export configs (never commit real Team IDs or certs)
+/ios/ExportOptions.plist
+/ios/Flutter/LocalSigning.xcconfig
+*.p12
 
 # Widget Preview related
 .widget_preview/

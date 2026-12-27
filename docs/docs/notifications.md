@@ -817,8 +817,9 @@ withheld and why.
 
 ## Acknowledgement
 
-Acknowledging an alert is what stops an `if_unacknowledged` ladder. There are two
-ways to do it.
+Acknowledging an alert stops an `if_unacknowledged` ladder. You can acknowledge
+alerts in the web UI, from a notification or in bulk through the
+[operator API](./api-reference.md#operator-actions).
 
 ### From the web UI
 

@@ -13,8 +13,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
 
   use ExUnit.Case, async: true
 
-  import Phoenix.Component, only: [to_form: 2]
   import Phoenix.LiveViewTest, only: [render_component: 2]
+  import ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm, only: [build_preview_query: 1]
 
   alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNGWeb.BrowserClick
@@ -217,7 +217,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
 
       query = build_preview_query(form)
 
-      assert query =~ ~s(body:"*connection error*")
+      assert query =~ ~s(body:"%connection error%")
     end
 
     test "builds query with severity filter" do
@@ -229,19 +229,19 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
 
       query = build_preview_query(form)
 
-      assert query =~ ~s(severity_text:"error")
+      assert query =~ ~s(severity_text:"%error%")
     end
 
-    test "builds query with service name filter" do
+    test "leaves service case matching to the rule index" do
       form =
         build_test_form(%{
           service_name_enabled: true,
-          service_name: "db-event-writer"
+          service_name: "billing"
         })
 
       query = build_preview_query(form)
 
-      assert query =~ ~s(service_name:"db-event-writer")
+      assert query == "in:logs time:last_1h limit:10"
     end
 
     test "escapes special characters in query values" do
@@ -254,7 +254,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
       query = build_preview_query(form)
 
       # Should escape the quotes
-      assert query =~ ~s(body:"*error with \\"quotes\\"*")
+      assert query =~ ~s(body:"%error with \\"quotes\\"%")
     end
 
     test "builds query with multiple filters" do
@@ -271,9 +271,9 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
       query = build_preview_query(form)
 
       assert query =~ "in:logs"
-      assert query =~ ~s(body:"*timeout*")
-      assert query =~ ~s(severity_text:"error")
-      assert query =~ ~s(service_name:"api-gateway")
+      assert query =~ ~s(body:"%timeout%")
+      assert query =~ ~s(severity_text:"%error%")
+      refute query =~ "service_name:"
     end
   end
 
@@ -354,9 +354,6 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
     end
   end
 
-  # Helper functions that mirror the component's private functions for testing
-  # These are simplified implementations for unit testing
-
   defp parse_attributes(nil), do: nil
   defp parse_attributes(""), do: nil
   defp parse_attributes(value) when is_map(value), do: value
@@ -392,6 +389,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
             _ -> Map.put(acc, key, json_value)
           end
 
+        # Helper functions that mirror the component's private functions for testing
+        # These are simplified implementations for unit testing
         [_full, key, plain_value], acc ->
           Map.put(acc, key, String.trim(plain_value))
       end)
@@ -460,72 +459,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
   end
 
   defp build_test_form(overrides) do
-    defaults = %{
-      "name" => "test-rule",
-      "body_contains" => "",
-      "body_contains_enabled" => false,
-      "severity_text" => "",
-      "severity_enabled" => false,
-      "service_name" => "",
-      "service_name_enabled" => false,
-      "attribute_key" => "",
-      "attribute_value" => "",
-      "attribute_enabled" => false,
-      "auto_alert" => false,
-      "parsed_attributes" => %{}
-    }
-
-    overrides = stringify_keys(overrides)
-    data = Map.merge(defaults, overrides)
-    to_form(data, as: :rule)
+    overrides
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    |> PromotionRuleBuilder.RuleForm.build_form()
   end
-
-  defp stringify_keys(map) when is_map(map) do
-    Map.new(map, fn {k, v} -> {to_string(k), v} end)
-  end
-
-  defp stringify_keys(other), do: other
-
-  defp build_preview_query(form) do
-    filters = []
-
-    filters =
-      if form[:body_contains_enabled].value and
-           String.trim(form[:body_contains].value || "") != "" do
-        escaped = escape_srql_value(form[:body_contains].value)
-        ["body:\"*#{escaped}*\"" | filters]
-      else
-        filters
-      end
-
-    filters =
-      if form[:severity_enabled].value and String.trim(form[:severity_text].value || "") != "" do
-        ["severity_text:\"#{form[:severity_text].value}\"" | filters]
-      else
-        filters
-      end
-
-    filters =
-      if form[:service_name_enabled].value and String.trim(form[:service_name].value || "") != "" do
-        escaped = escape_srql_value(form[:service_name].value)
-        ["service_name:\"#{escaped}\"" | filters]
-      else
-        filters
-      end
-
-    base = "in:logs"
-    time_filter = "time:last_1h"
-
-    [base, time_filter | filters]
-    |> Enum.join(" ")
-    |> Kernel.<>(" limit:10")
-  end
-
-  defp escape_srql_value(value) when is_binary(value) do
-    value
-    |> String.replace("\\", "\\\\")
-    |> String.replace("\"", "\\\"")
-  end
-
-  defp escape_srql_value(other), do: to_string(other)
 end

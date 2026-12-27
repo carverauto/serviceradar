@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
       entity: "events",
       scope: %Scope{permissions: MapSet.new(permissions)},
       checked: ~U[2025-01-05 12:11:00Z],
-      deadline: System.monotonic_time(:millisecond) + 2000,
+      deadline: :infinity,
       query: fn query, opts ->
         send(parent, {:read, query, opts})
 

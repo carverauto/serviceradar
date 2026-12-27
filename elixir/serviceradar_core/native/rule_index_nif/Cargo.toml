@@ -1,0 +1,14 @@
+[package]
+name = "rule_index_nif"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rule_index_nif"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = { workspace = true, features = ["nif_version_2_15"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-rule-index = { path = "../../../../rust/rule-index" }

@@ -37,6 +37,19 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     end
   end
 
+  test "release config consumes agent-relayed webhook records without owning ADDON_RECORDS" do
+    entry =
+      event_writer_config()
+      |> provisioned_entries()
+      |> Enum.find(&(&1[:subject] == "addons.records.webhook.v1"))
+
+    assert entry, "release config must consume addons.records.webhook.v1"
+    assert entry[:stream_name] == "ADDON_RECORDS"
+    assert entry[:processor] == ServiceRadar.EventWriter.Processors.WebhookRecords
+    assert entry[:ensure_stream] == false
+    assert entry[:allow_stream_fallback] == false
+  end
+
   defp provisioned_entries(event_writer) do
     Enum.flat_map([:streams, :flow_streams], fn key ->
       entries = event_writer[key]
@@ -59,8 +72,23 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     "SERVICERADAR_ASH_OBAN_SCHEDULER_ENABLED" => "false"
   }
 
-  defp event_writer_config do
-    env = @base_env
+  test "writer-only release supplies Core coordinator connection and shared durable settings" do
+    config =
+      event_writer_config(%{
+        "EVENT_WRITER_ENABLED" => "false",
+        "TELEMETRY_WRITER_ENABLED" => "true",
+        "EVENT_WRITER_CONSUMER_NAME" => "example-writer",
+        "NATS_URL" => "nats://broker.example.com:4222"
+      })
+
+    assert config[:enabled] == false
+    assert config[:consumer_name] == "example-writer"
+    assert config[:nats][:host] == "broker.example.com"
+    assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
+  end
+
+  defp event_writer_config(overrides \\ %{}) do
+    env = Map.merge(@base_env, overrides)
     previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
 
     Enum.each(env, fn {key, value} -> System.put_env(key, value) end)

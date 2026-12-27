@@ -46,12 +46,25 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
 
   @spec eligible_device_actions(term(), keyword()) :: [action_summary()]
   def eligible_device_actions(scope, opts \\ []) do
-    descriptor_actions(scope, "device", opts)
+    scope |> list_device_actions(opts) |> actions_or_empty()
   end
 
   @spec eligible_interface_actions(term(), keyword()) :: [action_summary()]
   def eligible_interface_actions(scope, opts \\ []) do
-    descriptor_actions(scope, "interface", opts)
+    scope |> descriptor_actions("interface", opts) |> actions_or_empty()
+  end
+
+  @doc """
+  Lists device-scoped actions, preserving read failures so callers can tell an
+  empty catalog from an unavailable one.
+
+  With `access: :view`, lists active non-Ansible actions for callers holding
+  `northbound.actions.view`; dispatch still requires `northbound.actions.launch`.
+  Otherwise lists the actions the caller may launch.
+  """
+  @spec list_device_actions(term(), keyword()) :: {:ok, [action_summary()]} | {:error, term()}
+  def list_device_actions(scope, opts \\ []) do
+    descriptor_actions(scope, "device", opts)
   end
 
   @spec launchable_device_actions?(term()) :: boolean()
@@ -60,37 +73,49 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
   @spec launchable_interface_actions?(term()) :: boolean()
   def launchable_interface_actions?(scope), do: eligible_interface_actions(scope) != []
 
-  defp descriptor_actions(scope, action_scope, opts) do
-    ActionDescriptor
-    |> Ash.Query.for_read(:launchable_for_scope, %{scope: action_scope})
-    |> Ash.read(scope: scope)
-    |> case do
-      {:ok, descriptors} ->
-        descriptor_actions_with_providers(descriptors, scope, action_scope, opts)
+  defp actions_or_empty({:ok, actions}), do: actions
+  defp actions_or_empty({:error, _reason}), do: []
 
-      {:error, _reason} ->
-        []
+  defp descriptor_actions(scope, action_scope, opts) do
+    read_action =
+      if Keyword.get(opts, :access) == :view, do: :enabled_for_scope, else: :launchable_for_scope
+
+    with {:ok, descriptors} <-
+           ActionDescriptor
+           |> Ash.Query.for_read(read_action, %{scope: action_scope})
+           |> Ash.read(scope: scope),
+         {:ok, pairs} <- descriptor_providers(descriptors, scope, Keyword.get(opts, :access)) do
+      {:ok,
+       Enum.map(pairs, fn {descriptor, provider} ->
+         descriptor_summary(descriptor, provider, scope, action_scope, opts)
+       end)}
     end
   end
 
-  defp descriptor_actions_with_providers([], _scope, _action_scope, _opts), do: []
+  defp descriptor_providers([], _scope, _access), do: {:ok, []}
 
-  defp descriptor_actions_with_providers(descriptors, scope, action_scope, opts) do
+  defp descriptor_providers(descriptors, _scope, :view) do
+    {:ok,
+     for %{provider: %ActionProvider{status: :active, provider_type: type} = provider} =
+           descriptor <- descriptors,
+         type != :ansible do
+       {descriptor, provider}
+     end}
+  end
+
+  defp descriptor_providers(descriptors, scope, _access) do
     provider_ids = descriptors |> Enum.map(& &1.provider_id) |> Enum.uniq()
 
-    case ActionProvider.list_launch_candidates_by_ids(provider_ids, scope: scope) do
-      {:ok, providers} ->
-        providers_by_id = Map.new(providers, &{&1.id, &1})
+    with {:ok, providers} <-
+           ActionProvider.list_launch_candidates_by_ids(provider_ids, scope: scope) do
+      providers_by_id = Map.new(providers, &{&1.id, &1})
 
-        Enum.flat_map(descriptors, fn descriptor ->
-          case Map.get(providers_by_id, descriptor.provider_id) do
-            nil -> []
-            provider -> [descriptor_summary(descriptor, provider, scope, action_scope, opts)]
-          end
-        end)
-
-      {:error, _reason} ->
-        []
+      {:ok,
+       for descriptor <- descriptors,
+           provider = Map.get(providers_by_id, descriptor.provider_id),
+           not is_nil(provider) do
+         {descriptor, provider}
+       end}
     end
   end
 

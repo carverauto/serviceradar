@@ -1,4 +1,5 @@
 alias ServiceRadar.Analytics.StarRocks
+alias ServiceRadar.TelemetryWriter.Settings
 alias ServiceRadarWebNGWeb.Endpoint
 alias ServiceRadarWebNGWeb.MobileContract
 
@@ -11,6 +12,13 @@ Application.put_env(:serviceradar_web_ng, Endpoint,
 
 # An installation without the warehouse, so the example has a feature that is missing here.
 Application.put_env(:serviceradar_core, StarRocks, enabled: false)
+
+# Offline fixture rendering has no running Repo; use the default (disabled) read-time redaction policy.
+Application.put_env(
+  :serviceradar_web_ng,
+  :srql_redaction_policy,
+  Settings.redaction_policy(Settings.defaults())
+)
 
 # An installation with live view on.
 Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_enabled, true)

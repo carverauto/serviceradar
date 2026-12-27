@@ -1,14 +1,15 @@
 name: dockerfile-builds
 
-# Builds the Dockerfiles that are kept outside Bazel, so a change that breaks one fails on
-# the pull request instead of in someone's local build. Nothing is pushed. The production
-# images come from Bazel (docker/images); these Dockerfiles serve local docker compose
-# builds, `make -f Makefile.docker docker-build` (scripts/build-images.sh), .deb packaging
+# Builds the Dockerfiles that are kept outside Bazel, so a change that breaks one fails
+# before it breaks local compose builds. Nothing is pushed. The production images come
+# from Bazel (docker/images); these Dockerfiles serve local docker compose builds,
+# `make -f Makefile.docker docker-build` (scripts/build-images.sh), .deb packaging
 # (build/packaging/components.json via scripts/setup-package.sh) and the faker README.
 #
-# The plan job picks the images whose inputs the pull request touched; the IMAGES table in
-# it lists each Dockerfile and the paths it copies. The workflow `paths:` filter below is
-# the union of those inputs, with the shared docs-only tail from
+# On pull requests, only trigger when Dockerfiles, compose configs, or dependency/build
+# manifests change (normal Go/Elixir/Rust source PRs are already compiled and tested by
+# BazelCI). A nightly schedule runs all 14 Dockerfiles to catch rare source-only breakage.
+# The shared docs-only tail comes from
 # `python3 build/ci/detect_docs_only.py --print-github-paths <scope>`.
 #
 # The build job runs on GitHub's ubuntu-24.04 runner, not arc-runner-set: arc-runner-set
@@ -23,65 +24,32 @@ on:
       - '.github/workflows/dockerfile-builds.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '**/Cargo.toml'
       - 'go.mod'
       - 'go.sum'
-      - 'addons/**'
+      - '**/Dockerfile*'
+      - 'docker/compose/**'
+      - 'elixir/*/mix.exs'
+      - 'elixir/*/mix.lock'
       - 'build/packaging/datasvc/config/datasvc.json'
       - 'build/packaging/trapd/config/trapd.json'
-      - 'config/**'
-      - 'demo/**/*.go'
-      - 'docker/compose/**'
-      - 'elixir/**'
-      - 'go/**'
-      - 'integration_tests/**'
-      - 'integrations/**'
-      - 'js/topology-layout/**'
-      - 'proto/**'
-      - 'rust/**'
-      - 'third_party/**/*.go'
       - 'third_party/hex_vendored/**'
       - 'third_party/rust_patches/**'
       - '!**/*.md'
       - 'third_party/hex_vendored/**/*.md'
       - 'third_party/rust_patches/**/*.md'
-      - 'addons/**/vendor/**/*.md'
-      - 'config/**/vendor/**/*.md'
       - 'docker/compose/**/vendor/**/*.md'
-      - 'elixir/**/vendor/**/*.md'
-      - 'go/**/vendor/**/*.md'
-      - 'integration_tests/**/vendor/**/*.md'
-      - 'integrations/**/vendor/**/*.md'
-      - 'js/topology-layout/**/vendor/**/*.md'
-      - 'proto/**/vendor/**/*.md'
-      - 'rust/**/vendor/**/*.md'
       - 'third_party/hex_vendored/**/vendor/**/*.md'
       - 'third_party/rust_patches/**/vendor/**/*.md'
-      - 'addons/**/priv/**/*.md'
-      - 'config/**/priv/**/*.md'
       - 'docker/compose/**/priv/**/*.md'
-      - 'elixir/**/priv/**/*.md'
-      - 'go/**/priv/**/*.md'
-      - 'integration_tests/**/priv/**/*.md'
-      - 'integrations/**/priv/**/*.md'
-      - 'js/topology-layout/**/priv/**/*.md'
-      - 'proto/**/priv/**/*.md'
-      - 'rust/**/priv/**/*.md'
       - 'third_party/hex_vendored/**/priv/**/*.md'
       - 'third_party/rust_patches/**/priv/**/*.md'
-      - 'addons/**/testdata/**/*.md'
-      - 'config/**/testdata/**/*.md'
       - 'docker/compose/**/testdata/**/*.md'
-      - 'elixir/**/testdata/**/*.md'
-      - 'go/**/testdata/**/*.md'
-      - 'integration_tests/**/testdata/**/*.md'
-      - 'integrations/**/testdata/**/*.md'
-      - 'js/topology-layout/**/testdata/**/*.md'
-      - 'proto/**/testdata/**/*.md'
-      - 'rust/**/testdata/**/*.md'
       - 'third_party/hex_vendored/**/testdata/**/*.md'
       - 'third_party/rust_patches/**/testdata/**/*.md'
-      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
-      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
+  # Nightly full sweep of all 14 Dockerfiles to catch source-only breakage.
+  schedule:
+    - cron: '17 7 * * *'
   # Builds every image.
   workflow_dispatch:
 
@@ -104,6 +72,7 @@ jobs:
         with:
           # The pull_request ref is a merge commit; its first parent is the base branch.
           fetch-depth: 2
+          filter: blob:none
           persist-credentials: false
 
       - name: Select the images this change can affect

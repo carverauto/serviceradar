@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers do
 
   alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Error.Changes.Required
+  alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
   alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
 
@@ -89,56 +90,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers do
   def format_transaction_error(reason) when is_exception(reason), do: Exception.message(reason)
   def format_transaction_error(reason), do: inspect(reason)
 
-  @uid_write_batch 200
-
-  @doc """
-  How many device uids one write statement receives.
-
-  The batch is the size of one database call. Callers loop until every uid
-  in the selection has been applied.
-  """
-  def uid_write_batch, do: @uid_write_batch
-
-  @doc """
-  Apply `fun` to every uid, `uid_write_batch/0` at a time.
-
-  `fun` returns `{:ok, count}`, `{:ok, count, extra}`, or `:ok` for a batch.
-  The default is to keep going after a failed batch. Pass `on_error: :halt`
-  only when the operator asked to stop at the first error.
-
-  A finished walk is `{:ok, summary}`. A halted walk is `{:error, summary}`.
-  `summary` carries `:applied`, `:failed`, `:total`, `:errors`, and `:extras`.
-  """
-  def each_uid_batch(uids, fun, opts \\ []) when is_list(uids) and is_function(fun, 1) do
-    on_error = Keyword.get(opts, :on_error, :continue)
-
-    empty = %{applied: 0, failed: 0, total: length(uids), errors: [], extras: []}
-
-    uids
-    |> Enum.chunk_every(@uid_write_batch)
-    |> Enum.reduce_while({:ok, empty}, fn batch, {:ok, acc} ->
-      case fun.(batch) do
-        {:ok, count, extra} when is_integer(count) ->
-          {:cont, {:ok, add_batch(acc, count, extra)}}
-
-        {:ok, count} when is_integer(count) ->
-          {:cont, {:ok, add_batch(acc, count, nil)}}
-
-        :ok ->
-          {:cont, {:ok, add_batch(acc, length(batch), nil)}}
-
-        {:error, reason} ->
-          acc = %{acc | failed: acc.failed + length(batch), errors: [reason | acc.errors]}
-
-          if on_error == :halt do
-            {:halt, {:error, acc}}
-          else
-            {:cont, {:ok, acc}}
-          end
-      end
-    end)
-    |> normalize_batch_summary()
-  end
+  defdelegate each_uid_batch(uids, fun, opts \\ []), to: UidBatches, as: :each
 
   def batch_failure_message({:ok, %{applied: _, failed: _, total: _, errors: _} = summary}) do
     "Updated #{summary.applied} of #{summary.total} device(s). #{summary.failed} failed: #{first_batch_error(summary.errors)}"
@@ -149,16 +101,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers do
   end
 
   def batch_failure_message({:error, reason}), do: format_transaction_error(reason)
-
-  defp add_batch(acc, count, nil), do: %{acc | applied: acc.applied + count}
-
-  defp add_batch(acc, count, extra) do
-    %{acc | applied: acc.applied + count, extras: [extra | acc.extras]}
-  end
-
-  defp normalize_batch_summary({status, acc}) do
-    {status, %{acc | errors: Enum.reverse(acc.errors), extras: Enum.reverse(acc.extras)}}
-  end
 
   defp first_batch_error([reason | _]), do: format_transaction_error(reason)
   defp first_batch_error(_), do: "unknown error"
@@ -196,10 +138,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers do
   end
 
   defp fallback_toggle_include_deleted_query(query) do
-    if String.contains?(query, "include_deleted:true") do
-      query
-      |> String.replace(~r/\s*include_deleted:true\b/, "")
-      |> String.trim()
+    tokens = SRQLBuilder.tokenize(String.trim(query))
+
+    if "include_deleted:true" in tokens do
+      tokens
+      |> Enum.reject(&(&1 == "include_deleted:true"))
+      |> Enum.join(" ")
     else
       query
       |> String.trim()

@@ -7,11 +7,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandsPubSub
-  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Monitoring.NetperfPolicy
   alias ServiceRadar.Monitoring.NetperfProfile
   alias ServiceRadar.Monitoring.NetperfResponder
-  alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.Monitoring.NetperfService
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.NetperfLive.Data
   alias ServiceRadarWebNGWeb.Settings.NetperfLive.Forms
@@ -129,7 +128,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       {attrs, responder_ids} = Forms.build_policy_attrs(params)
 
       result =
-        save_policy_with_responders(
+        NetperfService.save_policy_with_responders(
           fresh_socket.assigns.show_form,
           fresh_socket.assigns.editing_record,
           attrs,
@@ -159,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       scope = fresh_socket.assigns.current_scope
 
       with {:ok, policy} <- NetperfPolicy.get_by_id(id, scope: scope),
-           {:ok, _updated} <- toggle_policy_record(policy, scope) do
+           {:ok, _updated} <- NetperfService.toggle_policy(policy, scope) do
         {:noreply,
          fresh_socket
          |> load_and_assign_data()
@@ -222,7 +221,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
 
           {:edit_responder, %NetperfResponder{} = editing_record} ->
             attrs = Forms.build_responder_attrs(params, false)
-            NetperfResponder.update_responder(editing_record, attrs, scope: scope)
+            NetperfService.update_responder(scope, editing_record, attrs)
 
           _ ->
             {:error, :invalid_form_state}
@@ -253,7 +252,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       scope = fresh_socket.assigns.current_scope
 
       with {:ok, responder} <- NetperfResponder.get_by_id(id, scope: scope),
-           {:ok, _updated} <- toggle_responder_record(responder, scope) do
+           {:ok, _updated} <- NetperfService.toggle_responder(responder, scope) do
         {:noreply,
          fresh_socket
          |> load_and_assign_data()
@@ -501,7 +500,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
 
       with {:ok, run_params} <- Forms.build_run_params(params),
            {:ok, command_id} <-
-             dispatch_netperf_run(sender_agent_id, run_params, actor: scope.user) do
+             NetperfService.dispatch_run(scope, sender_agent_id, run_params) do
         active_run = %{
           command_id: command_id,
           sender_agent_id: sender_agent_id,
@@ -719,41 +718,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
     |> stream(:recent_runs, loaded.recent_runs, reset: true)
   end
 
-  defp save_policy_with_responders(:new_policy, _record, attrs, responder_ids, scope) do
-    Repo.transaction(fn ->
-      with {:ok, policy} <- NetperfPolicy.create_policy(attrs, scope: scope),
-           :ok <- NetperfPolicy.sync_responders(policy.id, responder_ids, scope: scope) do
-        policy
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
-  end
-
-  defp save_policy_with_responders(:edit_policy, %NetperfPolicy{} = policy, attrs, responder_ids, scope) do
-    Repo.transaction(fn ->
-      with {:ok, updated} <- NetperfPolicy.update_policy(policy, attrs, scope: scope),
-           :ok <- NetperfPolicy.sync_responders(updated.id, responder_ids, scope: scope) do
-        updated
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
-  end
-
-  defp save_policy_with_responders(_show_form, _record, _attrs, _responder_ids, _scope) do
-    {:error, :invalid_form_state}
-  end
-
-  defp toggle_policy_record(%{enabled: true} = policy, scope), do: NetperfPolicy.disable_policy(policy, scope: scope)
-
-  defp toggle_policy_record(policy, scope), do: NetperfPolicy.enable_policy(policy, scope: scope)
-
-  defp toggle_responder_record(%{enabled: true} = responder, scope),
-    do: NetperfResponder.disable_responder(responder, scope: scope)
-
-  defp toggle_responder_record(responder, scope), do: NetperfResponder.enable_responder(responder, scope: scope)
-
   defp initial_run_params(assigns) do
     enabled_responder =
       Enum.find(assigns.responders_list, &(&1.enabled != false)) ||
@@ -793,11 +757,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
         |> assign(:recent_runs_count, max(socket.assigns.recent_runs_count, 1))
         |> stream_insert(:recent_runs, command, at: 0)
     end
-  end
-
-  defp dispatch_netperf_run(sender_agent_id, params, opts) do
-    command_bus = Application.get_env(:serviceradar_web_ng, :netperf_command_bus, AgentCommandBus)
-    command_bus.dispatch_netperf_run(sender_agent_id, params, opts)
   end
 
   defp normalize_tab(tab) when tab in @supported_tabs, do: tab

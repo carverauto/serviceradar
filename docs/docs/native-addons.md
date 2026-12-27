@@ -16,7 +16,7 @@ This page is the operator and author overview for the add-on framework. Use it w
 the first-party add-on runbooks:
 
 - [Host Network Visibility](./netprobe.md) covers `serviceradar-netprobe`,
-  including eBPF-backed process attribution and AF_XDP flow capture.
+  including eBPF-backed process attribution and optional packet capture.
 - [Workload Identity](./workload-identity.md) covers the standalone runtime
   metadata collector for Kubernetes, containerd, Docker, and Docker Compose hosts.
 - [PowerDNS Telemetry](#powerdns-telemetry-add-on) covers `serviceradar-powerdns-addon`,
@@ -117,6 +117,7 @@ ServiceRadar currently ships these native add-ons:
 | `netprobe` | `serviceradar-netprobe.service` | Host network visibility and NetFlow-to-process attribution. Policy is [Visibility Profiles](./visibility-profiles.md). | Linux hosts and Kubernetes worker-node agents |
 | `workload-identity` | `serviceradar-workload-identity.service` | Container, pod, namespace, image, and runtime metadata | Kubernetes workers, Docker hosts, and Docker Compose hosts |
 | `powerdns` | `serviceradar-powerdns-addon` | PowerDNS Recursor protobuf ingest and RPZ-to-OCSF DNS Activity mapping | DNS resolver hosts running ServiceRadar Agent |
+| `webhook` | `serviceradar-webhook-addon` | [Receive signed GitHub webhooks](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md#agent-placement) through the [record relay](./data-pipeline.md#native-add-on-record-relay) | Linux agents behind a local HTTPS proxy |
 
 Native add-ons are assigned from **Settings > Agents > Add-ons**, not from the base
 agent release page. The base agent release catalog only rolls the `serviceradar-agent`
@@ -412,7 +413,7 @@ hard runtime dependency of the other:
 | Need | Add-on | Notes |
 | --- | --- | --- |
 | Detect short-term sysmon or SNMP metric spikes on the host that collects them | `anomaly` | Consumes local `metric-feed:v1`; default assignment params subscribe to `sysmon` and `snmp` only. |
-| Attribute NetFlow rows to local host processes | `netprobe` | Uses eBPF socket/process attribution and optional AF_XDP packet capture. |
+| Attribute NetFlow rows to local host processes | `netprobe` | See [Host Network Visibility](./netprobe.md) for capture options. |
 | Show pod, namespace, container name, image, and Compose labels | `workload-identity` | Uses node-local CRI or Docker metadata. |
 | Enrich attributed flows with workload context | Both | Core joins NetFlow, process attribution, and workload identity upstream. |
 | Inventory containers without host flow capture | `workload-identity` only | Useful for asset inventory and future workload-level search. |

@@ -83,7 +83,7 @@ func (e *DiscoveryEngine) querySysInfo(
 	e.enrichSNMPVLANFingerprint(client, device.SNMPFingerprint, extractionErrors)
 
 	// Finalize device setup
-	e.finalizeDevice(job, device, target, job.ID, string(models.DiscoverySourceSNMP))
+	e.finalizeDevice(device, target, string(models.DiscoverySourceSNMP))
 
 	// After getting basic info, try to get MAC if not already set
 	if device.MAC == "" {

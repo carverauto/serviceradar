@@ -27,6 +27,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight do
   @source_fingerprint ~r/\Asha256:[0-9a-f]{64}\z/
   @canonical_positive_id ~r/\A[1-9][0-9]*\z/
   @forbidden_text_codepoints ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+  @max_hosts AwxLaunchContract.max_hosts()
   @max_awx_id 2_147_483_647
   @max_binding_version 2_147_483_647
   @max_dispatch_identity_bytes 255
@@ -354,7 +355,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight do
     inventory_id = reviewed["inventory"]["id"]
 
     case value(context, :memberships) do
-      memberships when is_list(memberships) and length(memberships) in 1..128 ->
+      memberships when is_list(memberships) and length(memberships) in 1..@max_hosts ->
         memberships
         |> Enum.reduce_while({:ok, []}, fn membership, {:ok, acc} ->
           case membership_request_host(membership, controller_id, inventory_id) do

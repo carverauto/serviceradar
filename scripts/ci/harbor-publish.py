@@ -15,6 +15,8 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
+from urllib.parse import unquote, urlparse
 
 REGISTRY = "registry.carverauto.dev"
 TOOL = REGISTRY + "/serviceradar/harbor-lifecycle-tools@sha256:265bd2e73492527fd6a854002fe963c703ad09302dbc45204d0c787ed1ff9993"
@@ -267,6 +269,101 @@ def publish_tool(directory, args):
     print(f"{target}@{digest}")
 
 
+def resolve_bep_executables(bep_path, execution_root, targets):
+    """Map each built Bazel label to its local executable path from BEP JSONL."""
+    file_sets = {}
+    target_sets = {}
+    with Path(bep_path).open(encoding="utf-8") as stream:
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            event = json.loads(line)
+            if "namedSetOfFiles" in event:
+                file_sets[event["id"]["namedSet"]["id"]] = event["namedSetOfFiles"]
+            elif "completed" in event and "targetCompleted" in event.get("id", {}):
+                label = event["id"]["targetCompleted"]["label"]
+                canonical = label.removeprefix("@@").removeprefix("@")
+                default_ids = [
+                    file_set["id"]
+                    for group in event["completed"].get("outputGroup", [])
+                    if group.get("name") == "default"
+                    for file_set in group.get("fileSets", [])
+                ]
+                if default_ids:
+                    target_sets[canonical] = default_ids
+
+    def collect_files(set_ids):
+        collected = []
+        seen = set()
+        stack = list(set_ids)
+        while stack:
+            set_id = stack.pop()
+            if set_id in seen or set_id not in file_sets:
+                continue
+            seen.add(set_id)
+            entry = file_sets[set_id]
+            collected.extend(entry.get("files", []))
+            for nested in entry.get("fileSets", []):
+                stack.append(nested["id"])
+        return collected
+
+    resolved = {}
+    root = Path(execution_root)
+    for target in targets:
+        files = collect_files(target_sets.get(target, []))
+        candidate = None
+        for item in files:
+            path_prefix = item.get("pathPrefix")
+            name = item.get("name")
+            if path_prefix is not None and name:
+                path = root.joinpath(*path_prefix, name)
+            elif item.get("uri", "").startswith("file://"):
+                path = Path(unquote(urlparse(item["uri"]).path))
+            else:
+                continue
+            if candidate is None or path.suffix == ".sh" or os.access(path, os.X_OK):
+                candidate = path
+                if path.suffix == ".sh":
+                    break
+        if candidate is None:
+            raise ValueError(f"missing built executable in BEP for {target}")
+        resolved[target] = candidate
+    return resolved
+
+
+def record_existing_promotion(directory, args):
+    """Record a promotion receipt for already-verified protected tags on retry."""
+    protected = role_environment(directory, "promotion")
+    repositories = inventory(args.kind)
+    if not repositories or not args.tags:
+        raise ValueError("record-existing requires repositories and tags")
+    workers = max(1, min(len(repositories), int(os.environ.get("HARBOR_PUBLISH_CONCURRENCY", "6"))))
+
+    def resolve_protected_entry(item):
+        repository, _entry = item
+        target = f"{REGISTRY}/serviceradar/{repository}"
+        requested = list(dict.fromkeys(args.tags))
+        digest = run("oras", "resolve", f"{target}:{requested[0]}", env=protected)
+        for tag in requested[1:]:
+            if run("oras", "resolve", f"{target}:{tag}", env=protected) != digest:
+                raise ValueError(f"protected tags disagree: {repository}:{tag}")
+        return (
+            {"reference": f"{target}@{digest}"},
+            {"repository": repository, "digest": digest, "tags": requested},
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        resolved = list(pool.map(resolve_protected_entry, repositories))
+    receipt = {
+        "version": 1,
+        "reused_protected": True,
+        "artifacts": [item[0] for item in resolved],
+        "published": [item[1] for item in resolved],
+    }
+    retain_receipt(directory, receipt)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -287,6 +384,9 @@ def main():
     mode.add_argument("--digest")
     mode.add_argument("--unsigned", action="store_true",
                       help="artifacts without a Cosign signature (Helm chart bundles)")
+    existing_parser = commands.add_parser("record-existing")
+    existing_parser.add_argument("--kind", choices=("images", "addons", "wasm"), required=True)
+    existing_parser.add_argument("--tag", dest="tags", action="append", required=True)
     tool = commands.add_parser("publish-tool")
     tool.add_argument("--gitops-commit", required=True)
     tool.add_argument("--source", required=True, help="k8s/harbor/promote-artifacts.py at that commit")
@@ -307,6 +407,9 @@ def main():
         if args.action == "publish-tool":
             publish_tool(directory, args)
             return 0
+        if args.action == "record-existing":
+            record_existing_promotion(directory, args)
+            return 0
         if args.action in ("build", "push-images"):
             subprocess.run([sys.executable, str(directory / "tool/k8s/harbor/promote-artifacts.py"),
                             "--check-capacity-only"], check=True)
@@ -318,13 +421,49 @@ def main():
                         if not args.only or repo in args.only]
             if args.only and {repo for repo, _ in selected} != set(args.only):
                 raise ValueError("unknown image selection")
-            for repository, entry in selected:
-                target = f"//docker/images:{entry['image']}_push" + ("_commit_only" if args.only else "")
-                command = ["bazel", "run", *shlex.split(os.environ.get("BAZEL_BUILD_FLAGS", "-c opt --config=remote --stamp")),
-                           target, "--", "--repository", f"{REGISTRY}/serviceradar-builds/{repository}"]
+            flags = shlex.split(
+                os.environ.get(
+                    "BAZEL_BUILD_FLAGS",
+                    "-c opt --config=remote --remote_download_outputs=toplevel --stamp",
+                )
+            )
+            suffix = "_push_commit_only" if args.only else "_push"
+            targets = [f"//docker/images:{entry['image']}{suffix}" for _, entry in selected]
+            build_env = role_environment(directory, "build")
+            bep_path = directory / "push-images-bep.json"
+            try:
+                subprocess.run(
+                    ["bazel", "build", f"--build_event_json_file={bep_path}", *flags, *targets],
+                    env=build_env,
+                    check=True,
+                )
+                execution_root = run("bazel", "info", *flags, "execution_root", env=build_env)
+                executables = resolve_bep_executables(bep_path, execution_root, targets)
+            finally:
+                bep_path.unlink(missing_ok=True)
+
+            push_workers = max(1, min(len(selected), int(os.environ.get("HARBOR_PUSH_CONCURRENCY", "6"))))
+            max_attempts = max(1, int(os.environ.get("HARBOR_PUSH_RETRIES", "3")))
+            retry_delay = float(os.environ.get("HARBOR_PUSH_RETRY_DELAY_SECONDS", "2"))
+
+            def push_one(item):
+                repository, entry = item
+                target = f"//docker/images:{entry['image']}{suffix}"
+                command = [str(executables[target]), "--repository", f"{REGISTRY}/serviceradar-builds/{repository}"]
                 for tag in args.tag:
                     command.extend(["--tag", tag])
-                subprocess.run(command, env=role_environment(directory, "build"), check=True)
+                for attempt in range(1, max_attempts + 1):
+                    try:
+                        subprocess.run(command, env=build_env, check=True)
+                        return
+                    except subprocess.CalledProcessError:
+                        if attempt >= max_attempts:
+                            raise
+                        if retry_delay > 0:
+                            time.sleep(retry_delay * (2 ** (attempt - 1)))
+
+            with ThreadPoolExecutor(max_workers=push_workers) as pool:
+                list(pool.map(push_one, selected))
         else:
             promote(directory, args)
     except subprocess.CalledProcessError as error:

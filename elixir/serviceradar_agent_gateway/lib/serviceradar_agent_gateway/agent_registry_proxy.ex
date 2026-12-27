@@ -97,7 +97,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     schedule_sweep(sweep_interval_ms)
 
     state = %{
-      # agent_id => %{session_pid => monitor_ref}
+      # agent_id => %{session_pid => {monitor_ref, partition_id}}
       sessions: %{},
       # monitor_ref => {agent_id, session_pid}
       session_refs: %{},
@@ -137,11 +137,11 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     end
   end
 
-  def handle_call({:sync_delivery_capabilities, _partition_id, agent_id, _capabilities}, {session, _tag}, state) do
+  def handle_call({:sync_delivery_capabilities, partition_id, agent_id, _capabilities}, {session, _tag}, state) do
     state =
       state
       |> mark_seen(agent_id)
-      |> track_session(agent_id, session)
+      |> track_session(agent_id, session, partition_id)
 
     {:reply, :ok, state}
   end
@@ -176,8 +176,9 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
 
   # Sessions report on registration, on every hello and from terminate/2. The
   # one dying in terminate/2 is monitored too, and its :DOWN follows promptly.
-  defp track_session(state, agent_id, session) when node(session) == node() do
+  defp track_session(state, agent_id, session, partition_id) when node(session) == node() do
     sessions = Map.get(state.sessions, agent_id, %{})
+    new_partition? = !Map.has_key?(sessions, session) and !partition_tracked?(sessions, partition_id)
 
     state =
       if Map.has_key?(sessions, session) do
@@ -187,7 +188,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
 
         %{
           state
-          | sessions: Map.put(state.sessions, agent_id, Map.put(sessions, session, ref)),
+          | sessions: Map.put(state.sessions, agent_id, Map.put(sessions, session, {ref, partition_id})),
             session_refs: Map.put(state.session_refs, ref, {agent_id, session})
         }
       end
@@ -196,25 +197,65 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     # session's :DOWN that was already handled left the agent disconnected;
     # this marks the live session connected. A :DOWN that arrives afterward
     # sees the new session and does not disconnect it.
-    mark_connected(agent_id)
+    mark_connected(agent_id, partition_id, active_partitions(state, agent_id))
+    if new_partition?, do: broadcast_partition_event(:agent_connected_in_partition, agent_id, partition_id)
     state
   end
 
-  defp track_session(state, _agent_id, _session), do: state
+  defp track_session(state, _agent_id, _session, _partition_id), do: state
 
   defp session_ended(state, agent_id, session) do
-    remaining = state.sessions |> Map.get(agent_id, %{}) |> Map.delete(session)
+    sessions = Map.get(state.sessions, agent_id, %{})
 
-    if map_size(remaining) == 0 do
-      mark_disconnected(agent_id)
-      %{state | sessions: Map.delete(state.sessions, agent_id)}
-    else
-      %{state | sessions: Map.put(state.sessions, agent_id, remaining)}
-    end
+    partition_id =
+      case Map.get(sessions, session) do
+        {_ref, partition_id} -> partition_id
+        nil -> nil
+      end
+
+    remaining = Map.delete(sessions, session)
+
+    state =
+      if map_size(remaining) == 0 do
+        mark_disconnected(agent_id)
+        %{state | sessions: Map.delete(state.sessions, agent_id)}
+      else
+        state = %{state | sessions: Map.put(state.sessions, agent_id, remaining)}
+        active = active_partitions(state, agent_id)
+
+        _ =
+          ProcessRegistry.update_value(
+            {:agent, agent_id, node()},
+            &represent_partition(&1, Enum.min(active, fn -> nil end), active)
+          )
+
+        state
+      end
+
+    if !partition_tracked?(remaining, partition_id),
+      do: broadcast_partition_event(:agent_disconnected_in_partition, agent_id, partition_id)
+
+    state
   end
 
-  defp mark_connected(agent_id) do
-    case ProcessRegistry.update_value({:agent, agent_id, node()}, &Map.put(&1, :status, :connected)) do
+  defp partition_tracked?(sessions, partition_id) do
+    Enum.any?(sessions, fn {_session, {_ref, tracked}} -> tracked == partition_id end)
+  end
+
+  defp active_partitions(state, agent_id) do
+    state.sessions
+    |> Map.get(agent_id, %{})
+    |> Enum.map(fn {_session, {_ref, partition_id}} -> partition_id end)
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  defp mark_connected(agent_id, partition_id, active) do
+    case ProcessRegistry.update_value({:agent, agent_id, node()}, fn existing ->
+           existing
+           |> Map.put(:status, :connected)
+           |> represent_partition(partition_id, active)
+         end) do
       {new_metadata, old_metadata} ->
         maybe_broadcast_reconnected(old_metadata, new_metadata)
 
@@ -222,6 +263,14 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
         :ok
     end
   end
+
+  defp represent_partition(metadata, partition_id, active) when is_binary(partition_id) and partition_id != "" do
+    if Map.get(metadata, :partition_id) in active,
+      do: metadata,
+      else: Map.put(metadata, :partition_id, partition_id)
+  end
+
+  defp represent_partition(metadata, _partition_id, _active), do: metadata
 
   defp mark_disconnected(agent_id) do
     case ProcessRegistry.update_value({:agent, agent_id, node()}, &Map.put(&1, :status, :disconnected)) do
@@ -250,9 +299,10 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
 
   defp forget_agent(agent_id, state) do
     case ProcessRegistry.lookup({:agent, agent_id, node()}) do
-      [{_pid, %{status: :connected}} | _] ->
+      [{_pid, %{status: :connected} = metadata} | _] ->
         ProcessRegistry.unregister_agent(agent_id)
         broadcast({:agent_disconnected, agent_id})
+        broadcast_partition_event(:agent_disconnected_in_partition, agent_id, metadata[:partition_id])
 
       _other ->
         ProcessRegistry.unregister_agent(agent_id)
@@ -268,6 +318,12 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
   end
 
   defp schedule_sweep(interval_ms), do: Process.send_after(self(), :sweep_stale_agents, interval_ms)
+
+  defp broadcast_partition_event(event, agent_id, partition_id) when is_binary(partition_id) and partition_id != "" do
+    broadcast({event, agent_id, partition_id})
+  end
+
+  defp broadcast_partition_event(_event, _agent_id, _partition_id), do: :ok
 
   defp broadcast(message) do
     Phoenix.PubSub.broadcast(ServiceRadar.PubSub, "agent:registrations", message)
@@ -292,7 +348,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     if registry_node == node() and node(pid) == node() and Process.alive?(pid) do
       state
       |> mark_seen(agent_id)
-      |> track_session(agent_id, pid)
+      |> track_session(agent_id, pid, partition_id)
     else
       state
     end
