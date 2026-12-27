@@ -828,14 +828,13 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
   defp create_device(actor, label) do
     uid = synthetic_uid(label)
-    ip = "192.0.2.#{rem(System.unique_integer([:positive]), 250) + 1}"
 
     {:ok, device} =
       Device
       |> Ash.Changeset.for_create(:create, %{
         uid: uid,
         hostname: "repair-#{label}.example.invalid",
-        ip: ip,
+        ip: TestSupport.unique_device_ip(),
         is_available: true
       })
       |> Ash.create(actor: actor)
