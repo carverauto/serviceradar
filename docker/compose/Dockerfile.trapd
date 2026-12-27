@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Copyright 2025 Carver Automation Corporation.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -49,7 +50,12 @@ ARG VERSION=dev
 ARG BUILD_ID=docker
 
 # Build for current architecture (ARM64 or AMD64)
-RUN cargo build -p serviceradar-trapd --locked --release
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-compose-trapd,target=/tmp/cargo-target \
+    CARGO_TARGET_DIR=/tmp/cargo-target cargo build -p serviceradar-trapd --locked --release && \
+    mkdir -p /usr/src/target/release && \
+    cp /tmp/cargo-target/release/serviceradar-trapd /usr/src/target/release/serviceradar-trapd
 
 RUN mkdir -p /runtime-dirs/etc/serviceradar/certs \
         /runtime-dirs/var/lib/serviceradar \

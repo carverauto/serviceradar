@@ -62,7 +62,7 @@ concurrency:
 jobs:
   lint:
     name: Helm Lint
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     env:
       HELM_VERSION: 3.14.4
 

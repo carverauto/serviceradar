@@ -15,9 +15,9 @@
 name: Elixir Quality
 
 # PR / staging-push gate is mix format + mix credo --strict per *touched*
-# Mix project. The original seven job names stay as required checks, so an
-# untouched project still reports success and does not mix deps.compile.
-# serviceradar_ui is an additional job for the shared UI package.
+# Mix project. A single lightweight `plan` job selects only touched projects
+# (ignoring Bazel metadata and docs) so untouched projects do not spin up
+# runners or checkout the repo.
 #
 # The hex/deps audits and Sobelow run daily from //buildbuddy.yaml
 # ("Elixir Quality (daily)") against staging. BazelCI compiles every
@@ -82,98 +82,116 @@ env:
   ImageOS: ubuntu24
 
 jobs:
+  plan:
+    name: Select Elixir checks
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.decide.outputs.matrix }}
+      run_db_checks: ${{ steps.decide.outputs.run_db_checks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # PR checkout is a merge commit. Depth 2 is enough for HEAD^ vs HEAD
+          # so we can select only the Mix projects this change touched.
+          fetch-depth: 2
+
+      - name: Select touched Mix projects and DB checks
+        id: decide
+        run: |
+          set -euo pipefail
+          python3 - >> "${GITHUB_OUTPUT}" <<'PY'
+          import json, os, subprocess
+
+          PROJECTS = [
+              ("datasvc", "elixir/datasvc"),
+              ("palisade", "elixir/palisade"),
+              ("serviceradar_agent_gateway", "elixir/serviceradar_agent_gateway"),
+              ("serviceradar_core", "elixir/serviceradar_core"),
+              ("serviceradar_core_elx", "elixir/serviceradar_core_elx"),
+              ("serviceradar_srql", "elixir/serviceradar_srql"),
+              ("serviceradar_ui", "elixir/serviceradar_ui"),
+              ("web-ng", "elixir/web-ng"),
+          ]
+          SHARED_ANALYZER_FILES = {
+              ".github/workflows/elixir-quality.yml",
+              "scripts/elixir_quality.sh",
+              ".tool-versions",
+              "elixir/.credo.base.exs",
+              "elixir/.credo.ex_dna.exs",
+              "elixir/.credo.ex_slop.exs",
+          }
+
+          diff = subprocess.run(
+              ["git", "diff", "--name-only", "--diff-filter=ACMR", "HEAD^", "HEAD"],
+              capture_output=True, text=True, check=False,
+          )
+          if diff.returncode != 0:
+              # Fail closed: run every project and DB check if diff cannot be determined.
+              selected = [{"name": n, "project": p, "proto": n == "serviceradar_core"} for n, p in PROJECTS]
+              print("matrix=" + json.dumps(selected))
+              print("run_db_checks=true")
+              raise SystemExit(0)
+
+          files = [line for line in diff.stdout.splitlines() if line]
+          all_projects = False
+          proto_changed = False
+          run_db_checks = False
+          touched = set()
+
+          for f in files:
+              base = os.path.basename(f)
+              if base in ("BUILD", "BUILD.bazel") or f.endswith((".bzl", ".md")):
+                  continue
+              if f in SHARED_ANALYZER_FILES:
+                  all_projects = True
+                  proto_changed = True
+              if f.startswith("proto/"):
+                  proto_changed = True
+              if (
+                  f.startswith("scripts/db/")
+                  or f.startswith("elixir/serviceradar_core/priv/repo/migrations/")
+                  or f == ".github/workflows/elixir-quality.yml"
+              ):
+                  run_db_checks = True
+              for name, project in PROJECTS:
+                  if f == project or f.startswith(project + "/"):
+                      touched.add(name)
+
+          if proto_changed:
+              touched.add("serviceradar_core")
+
+          selected = []
+          for name, project in PROJECTS:
+              if all_projects or name in touched:
+                  selected.append({
+                      "name": name,
+                      "project": project,
+                      "proto": (name == "serviceradar_core") and (all_projects or proto_changed or name in touched),
+                  })
+
+          print("matrix=" + json.dumps(selected))
+          print("run_db_checks=" + ("true" if run_db_checks else "false"))
+          PY
+          cat "${GITHUB_OUTPUT}"
+
   quality:
     name: Elixir Quality (${{ matrix.name }})
-    runs-on: arc-runner-set
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    runs-on: ubuntu-24.04
     strategy:
       # One project's lint failure should not hide the other six.
       fail-fast: false
       matrix:
-        include:
-          - name: datasvc
-            project: elixir/datasvc
-          - name: palisade
-            project: elixir/palisade
-          - name: serviceradar_agent_gateway
-            project: elixir/serviceradar_agent_gateway
-          - name: serviceradar_core
-            project: elixir/serviceradar_core
-          - name: serviceradar_core_elx
-            project: elixir/serviceradar_core_elx
-          - name: serviceradar_srql
-            project: elixir/serviceradar_srql
-          - name: serviceradar_ui
-            project: elixir/serviceradar_ui
-          - name: web-ng
-            project: elixir/web-ng
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       ImageOS: ubuntu24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # PR checkout is a merge commit. Depth 2 is enough for HEAD^ vs HEAD
-          # so we can skip Mix for projects the PR did not touch.
-          fetch-depth: 2
-
-      - name: Decide whether this Mix project needs lint
-        id: decide
-        env:
-          PROJECT: ${{ matrix.project }}
-          NAME: ${{ matrix.name }}
-        run: |
-          set -euo pipefail
-          if ! files=$(git diff --name-only --diff-filter=ACMR HEAD^ HEAD 2>/dev/null); then
-            echo "Cannot list changed files; running Mix lint to stay fail-closed."
-            echo "lint=true" >> "$GITHUB_OUTPUT"
-            echo "proto=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          lint=false
-          proto=false
-          project="${PROJECT%/}"
-
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              .github/workflows/elixir-quality.yml|\
-              scripts/elixir_quality.sh|\
-              .tool-versions|\
-              elixir/.credo.base.exs|\
-              elixir/.credo.ex_dna.exs|\
-              elixir/.credo.ex_slop.exs)
-                lint=true
-                proto=true
-                ;;
-              proto/*)
-                proto=true
-                ;;
-            esac
-            case "$f" in
-              "$project"|"$project"/*)
-                lint=true
-                ;;
-            esac
-          done <<< "$files"
-
-          if [ "$NAME" = "serviceradar_core" ] && [ "$proto" = true ]; then
-            lint=true
-          fi
-
-          echo "Changed files:"
-          printf '%s\n' "$files"
-          echo "lint=${lint} proto=${proto} project=${project}"
-          echo "lint=${lint}" >> "$GITHUB_OUTPUT"
-          echo "proto=${proto}" >> "$GITHUB_OUTPUT"
-
-      - name: Skip Mix lint for an untouched project
-        if: ${{ steps.decide.outputs.lint != 'true' }}
-        run: |
-          echo "No changes under ${{ matrix.project }} or shared analyzer inputs."
-          echo "Required check Elixir Quality (${{ matrix.name }}) reports success without mix deps.compile."
+          fetch-depth: 1
 
       - name: Setup Beam
-        if: ${{ steps.decide.outputs.lint == 'true' }}
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
         env:
           ImageOS: ubuntu24
@@ -182,7 +200,6 @@ jobs:
           version-type: strict
 
       - name: Cache Elixir dependencies and build
-        if: ${{ steps.decide.outputs.lint == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -205,7 +222,6 @@ jobs:
       # off-limits for this check (repo rule: everything is a Bazel target,
       # no script extensions), so the workflow owns it.
       - name: Check mix.lock is up to date
-        if: ${{ steps.decide.outputs.lint == 'true' }}
         env:
           HEX_HTTP_CONCURRENCY: '1'
           HEX_HTTP_TIMEOUT: '120'
@@ -215,7 +231,6 @@ jobs:
           mix deps.get --check-locked
 
       - name: Run Elixir format and Credo
-        if: ${{ steps.decide.outputs.lint == 'true' }}
         env:
           HEX_HTTP_CONCURRENCY: '1'
           HEX_HTTP_TIMEOUT: '120'
@@ -230,7 +245,7 @@ jobs:
       # the whole matrix because the other legs never generate protos.
       # Version and checksum are pinned exactly as rust-checks.yml pins them.
       - name: Install protoc
-        if: ${{ matrix.name == 'serviceradar_core' && (steps.decide.outputs.lint == 'true' || steps.decide.outputs.proto == 'true') }}
+        if: ${{ matrix.name == 'serviceradar_core' && matrix.proto == true }}
         env:
           PROTOC_VERSION: '35.1'
           PROTOC_SHA256: '6930ebf62bd4ea607b98fff052596c6ee564b9835b4ce172c75a3f53ae9d91b7'
@@ -263,7 +278,7 @@ jobs:
           "${install_dir}/bin/protoc" --version
 
       - name: Check committed Elixir protobuf bindings are up to date
-        if: ${{ matrix.name == 'serviceradar_core' && (steps.decide.outputs.lint == 'true' || steps.decide.outputs.proto == 'true') }}
+        if: ${{ matrix.name == 'serviceradar_core' && matrix.proto == true }}
         env:
           # make generate-proto-elixir ends with `mix format`, which compiles
           # deps, and serviceradar_srql's Rustler NIF shells out to `cargo`.
@@ -277,43 +292,18 @@ jobs:
         run: make verify-proto-elixir
 
   # Neither script starts a BEAM -- they read files and shell out to jq -- so this needs no
-  # toolchain and no cache, and does not belong behind a seven-way compile matrix.
+  # toolchain and no cache, and does not belong behind a compile matrix.
   db-checks:
     name: Baseline metadata and migration startup safety
-    runs-on: arc-runner-set
+    needs: plan
+    if: ${{ needs.plan.outputs.run_db_checks == 'true' }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
-
-      - name: Decide whether DB baseline scripts need to run
-        id: decide
-        run: |
-          set -euo pipefail
-          if ! files=$(git diff --name-only --diff-filter=ACMR HEAD^ HEAD 2>/dev/null); then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          run=false
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              scripts/db/*|\
-              elixir/serviceradar_core/priv/repo/migrations/*|\
-              .github/workflows/elixir-quality.yml)
-                run=true
-                ;;
-            esac
-          done <<< "$files"
-          echo "run=${run}" >> "$GITHUB_OUTPUT"
-          echo "run=${run}"
-
-      - name: Skip DB baseline checks
-        if: ${{ steps.decide.outputs.run != 'true' }}
-        run: echo "No DB script or migration changes; skipping baseline checks."
+          fetch-depth: 1
 
       - name: Check baseline metadata and migration startup safety
-        if: ${{ steps.decide.outputs.run == 'true' }}
         run: |
           scripts/db/check-baseline-metadata.sh
           scripts/db/check-migration-startup-safety.sh
