@@ -10,12 +10,17 @@ import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'camera_api.dart';
+import 'camera_detection_overlay.dart';
 import 'camera_models.dart';
+import 'camera_recordings_timeline.dart';
 import 'camera_snapshot_queue.dart';
+
+enum _CamerasViewMode { cameras, videoSearch }
 
 /// Shift Cameras inventory screen supporting both small fleets (`<= 25` hero +
 /// photo grid) and large fleets (`> 25` Shift scale overview with true server
 /// counts, pinned cameras, recent motion, and worst-first grouped drill-in).
+/// Also provides fleet-wide natural-language semantic video search.
 class CamerasScreen extends StatefulWidget {
   const CamerasScreen({
     super.key,
@@ -23,6 +28,7 @@ class CamerasScreen extends StatefulWidget {
     required this.snapshotQueue,
     this.bootstrap,
     this.onOpenCamera,
+    this.onOpenSearchHit,
     this.initialCameras,
     this.initialFleet,
     this.initialStarredIds,
@@ -36,6 +42,7 @@ class CamerasScreen extends StatefulWidget {
   final CameraSnapshotQueue snapshotQueue;
   final BootstrapInfo? bootstrap;
   final ValueChanged<CameraSource>? onOpenCamera;
+  final ValueChanged<CameraSemanticSearchHit>? onOpenSearchHit;
   final List<CameraSource>? initialCameras;
   final CameraFleetSnapshot? initialFleet;
   final Set<String>? initialStarredIds;
@@ -52,7 +59,19 @@ class _CamerasScreenState extends State<CamerasScreen> {
   static const Duration _fleetCacheTtl = Duration(seconds: 60);
 
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _semanticSearchController =
+      TextEditingController();
   Timer? _debounce;
+
+  _CamerasViewMode _viewMode = _CamerasViewMode.cameras;
+  String? _semanticObjectClass;
+  String _semanticRange = '24h';
+  List<CameraSemanticSearchHit> _semanticResults = const [];
+  bool _semanticLoading = false;
+  bool _semanticExecuted = false;
+  bool _semanticUnavailable = false;
+  String? _semanticError;
+  int _semanticGeneration = 0;
 
   CameraFleetSnapshot? _fleet;
   ValueListenable<CameraFleetSnapshot?>? _fleetListenable;
@@ -281,7 +300,112 @@ class _CamerasScreenState extends State<CamerasScreen> {
     _fleetListenable?.removeListener(_onFleetListenableChanged);
     _debounce?.cancel();
     _searchController.dispose();
+    _semanticSearchController.dispose();
     super.dispose();
+  }
+
+  static const List<({String wire, String label, Duration duration})>
+  _semanticTimeRanges = [
+    (wire: '1h', label: '1h', duration: Duration(hours: 1)),
+    (wire: '6h', label: '6h', duration: Duration(hours: 6)),
+    (wire: '24h', label: '24h', duration: Duration(hours: 24)),
+    (wire: '7d', label: '7d', duration: Duration(days: 7)),
+    (wire: '30d', label: '30d', duration: Duration(days: 30)),
+  ];
+
+  Duration _semanticDurationFor(String wire) {
+    for (final range in _semanticTimeRanges) {
+      if (range.wire == wire) return range.duration;
+    }
+    return const Duration(hours: 24);
+  }
+
+  Future<void> _runFleetSemanticSearch() async {
+    final query = _semanticSearchController.text.trim();
+    if (query.isEmpty) {
+      _clearFleetSemanticSearch();
+      return;
+    }
+    final gen = ++_semanticGeneration;
+    final to = _now.toUtc();
+    final from = to.subtract(_semanticDurationFor(_semanticRange));
+    setState(() {
+      _semanticLoading = true;
+      _semanticExecuted = true;
+      _semanticUnavailable = false;
+      _semanticError = null;
+    });
+    try {
+      final result = await widget.api.searchClips(
+        query: query,
+        objectClass: _semanticObjectClass,
+        fromUs: from.microsecondsSinceEpoch,
+        toUs: to.microsecondsSinceEpoch,
+        limit: 20,
+      );
+      if (!mounted || gen != _semanticGeneration) return;
+      setState(() {
+        _semanticResults = result.results;
+        _semanticLoading = false;
+        _semanticExecuted = true;
+        _semanticUnavailable = false;
+        _semanticError = null;
+      });
+    } on CameraApiException catch (error) {
+      if (!mounted || gen != _semanticGeneration) return;
+      final unavailable =
+          error.statusCode == 503 ||
+          error.code == 'search_unavailable' ||
+          error.code == 'search_embedder_unavailable' ||
+          error.code == 'semantic_search_unavailable';
+      setState(() {
+        _semanticResults = const [];
+        _semanticLoading = false;
+        _semanticExecuted = true;
+        _semanticUnavailable = unavailable;
+        _semanticError = error.userMessage;
+      });
+    } on Object {
+      if (!mounted || gen != _semanticGeneration) return;
+      setState(() {
+        _semanticResults = const [];
+        _semanticLoading = false;
+        _semanticExecuted = true;
+        _semanticUnavailable = false;
+        _semanticError = 'Search could not be completed. Please try again.';
+      });
+    }
+  }
+
+  void _clearFleetSemanticSearch() {
+    _semanticGeneration++;
+    _semanticSearchController.clear();
+    setState(() {
+      _semanticResults = const [];
+      _semanticLoading = false;
+      _semanticExecuted = false;
+      _semanticUnavailable = false;
+      _semanticError = null;
+    });
+  }
+
+  void _handleOpenSearchHit(CameraSemanticSearchHit hit) {
+    final handler = widget.onOpenSearchHit;
+    if (handler != null) {
+      handler(hit);
+      return;
+    }
+    final openCamera = widget.onOpenCamera;
+    if (openCamera == null) return;
+    final cam =
+        _knownCameras[hit.cameraSourceId] ??
+        CameraSource(
+          id: hit.cameraSourceId,
+          displayName: hit.cameraDisplayName,
+          deviceUid: hit.deviceUid,
+          lifecycleState: hit.cameraRetiredAt != null ? 'retired' : null,
+        );
+    openCamera(cam);
   }
 
   void _indexCameras(Iterable<CameraSource> items) {
@@ -678,14 +802,17 @@ class _CamerasScreenState extends State<CamerasScreen> {
       );
     }
 
-    final showSmallControls = !_isLargeFleetMode;
+    final isVideoSearch = _viewMode == _CamerasViewMode.videoSearch;
+    final showSmallControls = !isVideoSearch && !_isLargeFleetMode;
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: () => _hasActiveQuery
+          onRefresh: () => isVideoSearch
+              ? _runFleetSemanticSearch()
+              : _hasActiveQuery
               ? _fetchFirstPage(isRefresh: true)
               : _loadFleet(silent: _fleet != null, isRefresh: true),
           child: CustomScrollView(
@@ -750,78 +877,382 @@ class _CamerasScreenState extends State<CamerasScreen> {
                       : const <Widget>[],
                 ),
               ),
-              if (showSmallControls)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      ShiftSpacing.side,
-                      0,
-                      ShiftSpacing.side,
-                      ShiftSpacing.small,
-                    ),
-                    child: Text(
-                      _summarySubtitle(),
-                      style: ShiftTypography.detail.toTextStyle(
-                        color: palette.colors.muted,
-                        platform: palette.platform,
-                      ),
-                    ),
-                  ),
-                ),
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
                     ShiftSpacing.side,
-                    0,
+                    ShiftSpacing.xsmall,
                     ShiftSpacing.side,
-                    ShiftSpacing.medium,
+                    ShiftSpacing.small,
                   ),
-                  child: ShiftPillSearchField(
-                    key: const ValueKey<String>('cameras_search_field'),
-                    controller: _searchController,
-                    hintText: 'Search cameras',
-                    onChanged: _onSearchChanged,
-                    onSubmitted: _onSearchSubmitted,
-                    onClear: _clearSearch,
+                  child: _CamerasModeSwitcher(
+                    mode: _viewMode,
+                    onChanged: (next) => setState(() => _viewMode = next),
                   ),
                 ),
               ),
-              if (_refreshingFleet)
-                SliverToBoxAdapter(
-                  child: LinearProgressIndicator(
-                    key: const ValueKey<String>('cameras_refreshing_indicator'),
-                    minHeight: 2,
-                    backgroundColor: palette.colors.line,
-                    color: palette.colors.brand,
+              if (isVideoSearch)
+                ..._buildVideoSearchSlivers(palette)
+              else ...<Widget>[
+                if (showSmallControls)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        ShiftSpacing.side,
+                        0,
+                        ShiftSpacing.side,
+                        ShiftSpacing.small,
+                      ),
+                      child: Text(
+                        _summarySubtitle(),
+                        style: ShiftTypography.detail.toTextStyle(
+                          color: palette.colors.muted,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              if (_staleError != null && _fleet != null && _search.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(
                       ShiftSpacing.side,
                       0,
                       ShiftSpacing.side,
-                      ShiftSpacing.small,
+                      ShiftSpacing.medium,
                     ),
-                    child: Text(
-                      'Showing cached data · $_staleError',
-                      style: ShiftTypography.caption.toTextStyle(
-                        color: palette.colors.muted,
-                        platform: palette.platform,
-                      ),
+                    child: ShiftPillSearchField(
+                      key: const ValueKey<String>('cameras_search_field'),
+                      controller: _searchController,
+                      hintText: 'Search cameras',
+                      onChanged: _onSearchChanged,
+                      onSubmitted: _onSearchSubmitted,
+                      onClear: _clearSearch,
                     ),
                   ),
                 ),
-              ...(_isLargeFleetMode
-                  ? _buildLargeFleetSlivers(palette, _fleet!)
-                  : _buildGridContentSlivers(palette)),
+                if (_refreshingFleet)
+                  SliverToBoxAdapter(
+                    child: LinearProgressIndicator(
+                      key: const ValueKey<String>(
+                        'cameras_refreshing_indicator',
+                      ),
+                      minHeight: 2,
+                      backgroundColor: palette.colors.line,
+                      color: palette.colors.brand,
+                    ),
+                  ),
+                if (_staleError != null && _fleet != null && _search.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        ShiftSpacing.side,
+                        0,
+                        ShiftSpacing.side,
+                        ShiftSpacing.small,
+                      ),
+                      child: Text(
+                        'Showing cached data · $_staleError',
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.colors.muted,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                  ),
+                ...(_isLargeFleetMode
+                    ? _buildLargeFleetSlivers(palette, _fleet!)
+                    : _buildGridContentSlivers(palette)),
+              ],
               SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
             ],
           ),
         ),
       ),
     );
+  }
+
+  List<Widget> _buildVideoSearchSlivers(ShiftPalette palette) {
+    final hasInput =
+        _semanticExecuted || _semanticSearchController.text.trim().isNotEmpty;
+    return <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            ShiftSpacing.side,
+            0,
+            ShiftSpacing.side,
+            ShiftSpacing.small,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                'Search recorded clips across all cameras.',
+                style: ShiftTypography.detail.toTextStyle(
+                  color: palette.colors.muted,
+                  platform: palette.platform,
+                ),
+              ),
+              const SizedBox(height: ShiftSpacing.small),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: SizedBox(
+                      height: 44,
+                      child: TextField(
+                        key: const ValueKey<String>(
+                          'cameras_fleet_semantic_input',
+                        ),
+                        controller: _semanticSearchController,
+                        textInputAction: TextInputAction.search,
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) =>
+                            unawaited(_runFleetSemanticSearch()),
+                        style: ShiftTypography.detail.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        ),
+                        decoration: InputDecoration(
+                          hintText:
+                              'e.g. person in red jacket, white van near gate',
+                          hintStyle: ShiftTypography.caption.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 18,
+                            color: palette.colors.muted,
+                          ),
+                          suffixIcon: hasInput
+                              ? IconButton(
+                                  key: const ValueKey<String>(
+                                    'cameras_fleet_semantic_clear',
+                                  ),
+                                  tooltip: 'Clear search',
+                                  icon: Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                    color: palette.colors.muted,
+                                  ),
+                                  onPressed: _clearFleetSemanticSearch,
+                                )
+                              : null,
+                          filled: true,
+                          fillColor: palette.colors.subtle,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 44,
+                    child: FilledButton(
+                      key: const ValueKey<String>(
+                        'cameras_fleet_semantic_submit',
+                      ),
+                      onPressed: _semanticLoading
+                          ? null
+                          : () => unawaited(_runFleetSemanticSearch()),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.colors.ink,
+                        foregroundColor: palette.colors.surface,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        shape: const StadiumBorder(),
+                      ),
+                      child: const Text('Search'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: ShiftSpacing.small),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    for (final option
+                        in cameraSemanticSubjectOptions) ...<Widget>[
+                      _FleetSearchChip(
+                        key: ValueKey<String>(
+                          'cameras_semantic_subject_${option.wire ?? 'all'}',
+                        ),
+                        label: option.wire == null
+                            ? 'All subjects'
+                            : option.label,
+                        selected: _semanticObjectClass == option.wire,
+                        onTap: () {
+                          setState(() => _semanticObjectClass = option.wire);
+                          if (_semanticExecuted &&
+                              _semanticSearchController.text
+                                  .trim()
+                                  .isNotEmpty) {
+                            unawaited(_runFleetSemanticSearch());
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    for (final range in _semanticTimeRanges) ...<Widget>[
+                      _FleetSearchChip(
+                        key: ValueKey<String>(
+                          'cameras_semantic_range_${range.wire}',
+                        ),
+                        label: range.label,
+                        selected: _semanticRange == range.wire,
+                        onTap: () {
+                          setState(() => _semanticRange = range.wire);
+                          if (_semanticExecuted &&
+                              _semanticSearchController.text
+                                  .trim()
+                                  .isNotEmpty) {
+                            unawaited(_runFleetSemanticSearch());
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                  ],
+                ),
+              ),
+              if (_semanticLoading)
+                const Padding(
+                  padding: EdgeInsets.only(top: ShiftSpacing.small),
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+            ],
+          ),
+        ),
+      ),
+      if (_semanticLoading && _semanticResults.isEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
+          sliver: SliverList.list(
+            children: <Widget>[
+              for (var i = 0; i < 3; i++) ...<Widget>[
+                ShiftSkeleton.block(height: 82, borderRadius: ShiftRadii.small),
+                const SizedBox(height: ShiftSpacing.small),
+              ],
+            ],
+          ),
+        )
+      else if (_semanticUnavailable)
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: ShiftEmptyView(
+            icon: Icons.cloud_off_outlined,
+            title: 'Visual search workers unavailable',
+            message: 'Semantic clip search is temporarily offline. Cameras and recordings remain available.',
+          ),
+        )
+      else if (_semanticError != null)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: ShiftErrorView(
+            title: 'Search failed',
+            message: _semanticError!,
+            onRetry: () => unawaited(_runFleetSemanticSearch()),
+          ),
+        )
+      else if (!_semanticExecuted)
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: ShiftEmptyView(
+            icon: Icons.image_search_rounded,
+            title: 'Search across your cameras',
+            message: 'Describe a person, vehicle, color, or scene to find matching recorded clips.',
+          ),
+        )
+      else if (_semanticResults.isEmpty)
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: ShiftEmptyView(
+            icon: Icons.search_off_rounded,
+            title: 'No matching clips found',
+            message: 'Try broadening the description, subject filter, or time range.',
+          ),
+        )
+      else ...<Widget>[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              ShiftSpacing.side,
+              0,
+              ShiftSpacing.side,
+              ShiftSpacing.small,
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Text(
+                  _semanticResults.length == 1
+                      ? '1 matching clip'
+                      : '${_semanticResults.length} matching clips',
+                  style: ShiftTypography.label
+                      .toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      )
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.colors.subtle,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'Last $_semanticRange',
+                    style: ShiftTypography.caption.toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
+          sliver: SliverList.separated(
+            itemCount: _semanticResults.length,
+            separatorBuilder: (_, _) =>
+                const SizedBox(height: ShiftSpacing.small),
+            itemBuilder: (context, index) {
+              final hit = _semanticResults[index];
+              return _FleetSemanticHitCard(
+                key: ValueKey<String>('cameras_fleet_semantic_hit_$index'),
+                hit: hit,
+                snapshotQueue: widget.snapshotQueue,
+                onTap: () => _handleOpenSearchHit(hit),
+              );
+            },
+          ),
+        ),
+      ],
+    ];
   }
 
   List<Widget> _buildLargeFleetSlivers(
@@ -2311,6 +2742,321 @@ class _CameraFilterSheetState extends State<_CameraFilterSheet> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CamerasModeSwitcher extends StatelessWidget {
+  const _CamerasModeSwitcher({required this.mode, required this.onChanged});
+
+  final _CamerasViewMode mode;
+  final ValueChanged<_CamerasViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: palette.colors.subtle,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: _ModeTabButton(
+              key: const ValueKey<String>('cameras_mode_cameras'),
+              label: 'Live',
+              icon: Icons.videocam_outlined,
+              selected: mode == _CamerasViewMode.cameras,
+              onTap: () => onChanged(_CamerasViewMode.cameras),
+            ),
+          ),
+          Expanded(
+            child: _ModeTabButton(
+              key: const ValueKey<String>('cameras_mode_video_search'),
+              label: 'Video search',
+              icon: Icons.auto_awesome_rounded,
+              selected: mode == _CamerasViewMode.videoSearch,
+              onTap: () => onChanged(_CamerasViewMode.videoSearch),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeTabButton extends StatelessWidget {
+  const _ModeTabButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Material(
+      color: selected ? palette.colors.surface : Colors.transparent,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 36,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 15,
+                  color: selected ? palette.colors.ink : palette.colors.muted,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ShiftTypography.label
+                        .toTextStyle(
+                          color: selected
+                              ? palette.colors.ink
+                              : palette.colors.muted,
+                          platform: palette.platform,
+                        )
+                        .copyWith(
+                          fontSize: 13,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FleetSearchChip extends StatelessWidget {
+  const _FleetSearchChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Material(
+      color: selected ? palette.colors.ink : palette.colors.subtle,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          child: Text(
+            label,
+            style: ShiftTypography.caption
+                .toTextStyle(
+                  color: selected ? palette.colors.surface : palette.colors.ink,
+                  platform: palette.platform,
+                )
+                .copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FleetSemanticHitCard extends StatelessWidget {
+  const _FleetSemanticHitCard({
+    super.key,
+    required this.hit,
+    required this.snapshotQueue,
+    required this.onTap,
+  });
+
+  final CameraSemanticSearchHit hit;
+  final CameraSnapshotQueue snapshotQueue;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final subjectRaw = hit.objectClass ?? hit.regionKind;
+    final subjectLabel = subjectRaw.trim().isEmpty
+        ? 'Scene'
+        : '${subjectRaw.trim()[0].toUpperCase()}${subjectRaw.trim().substring(1).replaceAll('_', ' ')}';
+    final accent = cameraDetectionColor(subjectRaw);
+    final timeLabel = DateFormat('MMM d, HH:mm:ss')
+        .format(hit.bestAt.toLocal());
+
+    return Material(
+      color: palette.colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ShiftRadii.small),
+        side: BorderSide(color: palette.colors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              CameraBlockThumbnail(
+                cameraId: hit.cameraSourceId,
+                blockId: hit.catalogEntryId ?? '',
+                snapshotQueue: snapshotQueue,
+                width: 96,
+                height: 60,
+                fallbackIcon: cameraSubjectIcon(hit.objectClass),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            hit.cameraDisplayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ShiftTypography.label
+                                .toTextStyle(
+                                  color: palette.colors.ink,
+                                  platform: palette.platform,
+                                )
+                                .copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        if (hit.cameraRetiredAt != null) ...<Widget>[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.colors.subtle,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Removed',
+                              style: ShiftTypography.caption
+                                  .toTextStyle(
+                                    color: palette.colors.muted,
+                                    platform: palette.platform,
+                                  )
+                                  .copyWith(fontSize: 10.5),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.colors.ink,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${hit.scorePercent}%',
+                            style: ShiftTypography.caption
+                                .toTextStyle(
+                                  color: palette.colors.surface,
+                                  platform: palette.platform,
+                                )
+                                .copyWith(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            subjectLabel,
+                            style: ShiftTypography.caption
+                                .toTextStyle(
+                                  color: palette.colors.ink,
+                                  platform: palette.platform,
+                                )
+                                .copyWith(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                        Text(
+                          timeLabel,
+                          style: ShiftTypography.caption.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (hit.captionText != null) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        hit.captionText!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

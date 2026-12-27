@@ -13,12 +13,15 @@ defmodule ServiceRadarWebNGWeb.ArchiveStorageRouter do
   alias ServiceRadar.Camera.ArchiveAuthorities
   alias ServiceRadar.Camera.ArchiveUploads
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @impl Plug
   def init(config), do: config
 
   @impl Plug
   def call(conn, config) do
+    conn = RefusedRequestBody.call(conn, [])
+
     with :https <- conn.scheme,
          %{ssl_cert: certificate} when is_binary(certificate) <- get_peer_data(conn),
          true <-

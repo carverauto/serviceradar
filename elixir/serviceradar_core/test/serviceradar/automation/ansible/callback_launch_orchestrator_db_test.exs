@@ -191,6 +191,86 @@ defmodule ServiceRadar.Automation.Ansible.CallbackLaunchOrchestratorDbTest do
     assert resolution_audit_count(fixture) == 1
   end
 
+  test "launch persistence refuses a tombstoned target device and writes nothing" do
+    fixture = fixture()
+    insert_dependencies(fixture)
+
+    SQL.query!(
+      Repo,
+      "UPDATE platform.ocsf_devices SET deleted_at = (now() AT TIME ZONE 'utc') WHERE uid = $1",
+      [fixture.device_uid]
+    )
+
+    assert {:error, {:execution_target_device_not_live, uid}} =
+             AshActions.persist_callback_plan(fixture.plan, fixture.callback)
+
+    assert uid == fixture.device_uid
+    assert row_counts(fixture) == empty_row_counts()
+  end
+
+  test "launch persistence refuses a membership that moved to another device and writes nothing" do
+    fixture = fixture()
+    insert_dependencies(fixture)
+    survivor_uid = fixture.device_uid <> "-survivor"
+
+    SQL.query!(Repo, "INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [survivor_uid])
+
+    SQL.query!(
+      Repo,
+      """
+      UPDATE platform.ansible_awx_host_memberships
+      SET canonical_device_uid = $2
+      WHERE id = ($1::text)::uuid
+      """,
+      [fixture.ids.membership, survivor_uid]
+    )
+
+    assert {:error, {:execution_target_membership_moved, membership_id}} =
+             AshActions.persist_callback_plan(fixture.plan, fixture.callback)
+
+    assert membership_id == fixture.ids.membership
+    assert row_counts(fixture) == empty_row_counts()
+  end
+
+  test "launch persistence refuses a target device with an active quarantine hold" do
+    fixture = fixture()
+    insert_dependencies(fixture)
+
+    assert {:ok, %{targets: [target]}} =
+             AshActions.persist_callback_plan(fixture.plan, fixture.callback)
+
+    SQL.query!(
+      Repo,
+      """
+      INSERT INTO platform.ansible_automation_target_holds
+        (id, canonical_device_uid, trigger_membership_id, trigger_execution_target_id,
+         transaction_id, generation, trigger_phase, reason, policy_digest, evidence_digest,
+         active, held_at)
+      VALUES (($1::text)::uuid, $2, ($3::text)::uuid, ($4::text)::uuid, ($5::text)::uuid, 1,
+              'critical', 'mutation_uncertain', $6, $7, true, (now() AT TIME ZONE 'utc'))
+      """,
+      [
+        Ash.UUID.generate(),
+        fixture.device_uid,
+        fixture.ids.membership,
+        target.id,
+        Ash.UUID.generate(),
+        String.duplicate("e", 64),
+        String.duplicate("f", 64)
+      ]
+    )
+
+    assert {:error, {:execution_target_device_held, uid}} =
+             AshActions.persist_callback_plan(fixture.plan, fixture.callback)
+
+    assert uid == fixture.device_uid
+    assert row_counts(fixture).targets == 1
+  end
+
+  defp empty_row_counts do
+    %{operations: 0, executions: 0, targets: 0, grants: 0, envelopes: 0, attempts: 0}
+  end
+
   defp fixture(opts \\ []) do
     suffix = System.unique_integer([:positive])
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)

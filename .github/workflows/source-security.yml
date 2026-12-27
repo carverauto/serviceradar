@@ -65,7 +65,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          # Only osv-scanner and syft inspect the checked-out working tree; full history is unused.
+          fetch-depth: 1
 
       - name: Install Syft
         run: ./scripts/install-syft.sh

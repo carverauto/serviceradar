@@ -155,6 +155,15 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "redact_value/1 replaces a raw `key` before and after its NUL is replaced" do
+    for value <- ["synthetic-secret" <> <<0>>, "synthetic-secret\uFFFD"] do
+      assert SecretRedaction.redact_value(%{"key" => value}) == %{"key" => "[REDACTED]"}
+    end
+
+    kept = %{"key" => "objects/camera-01.mp4", "note" => "a\uFFFDb"}
+    assert SecretRedaction.redact_value(kept) == kept
+  end
+
   test "redact_value/1 drops the exact bytes of an SNMP varbind whose text it redacts" do
     text = "password=synthetic"
     raw = Base.encode16(text <> <<0>>, case: :lower)

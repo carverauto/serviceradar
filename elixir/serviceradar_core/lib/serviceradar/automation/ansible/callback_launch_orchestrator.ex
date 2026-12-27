@@ -479,6 +479,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackLaunchOrchestrator.AshActions 
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.CallbackCommandContract
   alias ServiceRadar.Automation.Ansible.CallbackCommandDispatcher
+  alias ServiceRadar.Automation.Ansible.ExecutionTargetDeviceFence
   alias ServiceRadar.Automation.CallbackGrants.Lifecycle
   alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
   alias ServiceRadar.Automation.LaunchEnvelopes
@@ -488,7 +489,8 @@ defmodule ServiceRadar.Automation.Ansible.CallbackLaunchOrchestrator.AshActions 
   @impl true
   def persist_callback_plan(plan, callback) do
     ServiceRadar.Repo.transaction(fn ->
-      with {:ok, operation} <- create_operation(plan.operation),
+      with :ok <- ExecutionTargetDeviceFence.lock_and_validate(plan.targets),
+           {:ok, operation} <- create_operation(plan.operation),
            {:ok, execution} <- create_execution(plan.execution, operation.id),
            {:ok, targets} <- create_targets(plan.targets, execution.id),
            {:ok, sealed} <- seal(plan, callback, operation, execution),

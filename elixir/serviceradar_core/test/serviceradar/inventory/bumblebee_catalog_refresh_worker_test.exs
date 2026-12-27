@@ -204,6 +204,16 @@ defmodule ServiceRadar.Inventory.BumblebeeCatalogRefreshWorkerTest do
   end
 
   test "failed refresh preserves last active snapshot", %{actor: actor} do
+    config = Application.get_env(:serviceradar_core, BumblebeeCatalogRefreshWorker, [])
+
+    Application.put_env(
+      :serviceradar_core,
+      BumblebeeCatalogRefreshWorker,
+      Keyword.put(config, :download_source, fn _url, _timeout ->
+        {:error, %Req.TransportError{reason: :econnrefused}}
+      end)
+    )
+
     source = create_source!(actor, enabled: true, url: "https://127.0.0.1:1/bumblebee.json")
     active = actor |> create_snapshot!(source, "candidate") |> promote_snapshot!(actor)
 

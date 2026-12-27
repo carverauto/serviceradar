@@ -182,6 +182,9 @@ class _FakeHlsPlayer implements CameraHlsPlayer {
   Duration get duration => totalDuration;
 
   @override
+  double? get aspectRatio => 16 / 9;
+
+  @override
   bool get isPlaying => playing;
 
   @override
@@ -2938,6 +2941,622 @@ void main() {
           findsOneWidget,
         );
         expect(find.byType(CameraPtzOverlayPad), findsOneWidget);
+      },
+    );
+  });
+
+  group('Detections, overlays, and semantic video search', () {
+    testWidgets(
+      'CameraDetailScreen shows detection clip filters and markers, plays clip with overlay, and toggles boxes',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+        final clipStart = blockStart.add(const Duration(minutes: 2));
+        final clipPeak = clipStart.add(const Duration(seconds: 5));
+        final clipEnd = clipStart.add(const Duration(seconds: 12));
+
+        final peerFactory = _FakeWebRtcPeerFactory();
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot' ||
+              path.startsWith('/api/cameras/$_cam1Id/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relay1Id/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _cam1Id,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 1))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'blk-det-1',
+                    'entry_id': 'entry-det-1',
+                    'camera_source_id': _cam1Id,
+                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline/clips') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _cam1Id,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 1))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'counts': {
+                  'smart': 1,
+                  'basic': 0,
+                  'all': 1,
+                  'person': 1,
+                  'vehicle': 0,
+                },
+                'markers': [
+                  {
+                    'id': 'm-person-1',
+                    'category': 'person',
+                    'smart_type': 'smart',
+                    'label': 'Person',
+                    'confidence': 0.94,
+                    'start_us': clipStart.microsecondsSinceEpoch,
+                    'end_us': clipEnd.microsecondsSinceEpoch,
+                    'peak_ts_us': clipPeak.microsecondsSinceEpoch,
+                  },
+                ],
+                'clips': [
+                  {
+                    'id': 'clip-person-1',
+                    'category': 'person',
+                    'smart_type': 'smart',
+                    'source_kind': 'visual_ai',
+                    'label': 'Person',
+                    'confidence': 0.94,
+                    'start_us': clipStart.microsecondsSinceEpoch,
+                    'end_us': clipEnd.microsecondsSinceEpoch,
+                    'peak_ts_us': clipPeak.microsecondsSinceEpoch,
+                    'catalog_entry_id': 'entry-det-1',
+                    'visual_frame_id': 'vf-1',
+                    'bbox': [0.1, 0.2, 0.4, 0.8],
+                    'caption_text': 'Person walking near gate',
+                  },
+                ],
+                'page': 1,
+                'per_page': 24,
+                'total_count': 1,
+                'total_pages': 1,
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline/overlays') {
+            return _json(200, {
+              'data': {
+                'vantage_available': true,
+                'detections': [
+                  {
+                    'visual_frame_id': 'vf-1',
+                    'timeline_ts_us': clipPeak.microsecondsSinceEpoch,
+                    'start_us': clipStart.microsecondsSinceEpoch,
+                    'end_us': clipEnd.microsecondsSinceEpoch,
+                    'bbox': [0.1, 0.2, 0.4, 0.8],
+                    'object_class': 'person',
+                    'score': 0.94,
+                  },
+                ],
+              },
+            });
+          }
+          if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            final fromUs = body['from_us']! as int;
+            return _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-det-ticket/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': fromUs,
+                'to_us': body['to_us'],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: CameraSource.fromJson(
+                _camJson(_cam1Id, 'North entrance', site: 'North campus'),
+              ),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              hlsPlayerFactory: hlsFactory,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_mode_smart')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_mode_basic')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_mode_all')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_category_person')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_clips_category_vehicle')),
+          findsOneWidget,
+        );
+        expect(find.text('Detections & Clips'), findsOneWidget);
+        expect(find.text('Person walking near gate'), findsOneWidget);
+
+        // Tap the detection clip card to start recorded playback with overlay.
+        final clipCard = find.byKey(
+          const ValueKey<String>('camera_event_clip_clip-person-1'),
+        );
+        await tester.ensureVisible(clipCard);
+        await tester.tap(clipCard);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Position player within clip window so overlay matches.
+        hlsFactory.created.first.currentPosition = const Duration(seconds: 5);
+        hlsFactory.created.first.onStateChanged?.call();
+        await tester.pump();
+
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('camera_detection_overlay')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_overlay_toggle_button')),
+          findsOneWidget,
+        );
+
+        // Toggle boxes off, then back on.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_overlay_toggle_button')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('camera_detection_overlay')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_overlay_toggle_button')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('camera_detection_overlay')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'CameraDetailScreen per-camera semantic search plays hit with overlay and handles 503 calmly',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hitStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final hitPeak = hitStart.add(const Duration(seconds: 4));
+        final hitEnd = hitStart.add(const Duration(seconds: 12));
+        final searchRequests = <Uri>[];
+        var returnUnavailable = false;
+        final hlsFactory = _FakeHlsPlayerFactory();
+
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot' ||
+              path.startsWith('/api/cameras/$_cam1Id/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relay1Id/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _cam1Id,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 1))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'blk-srch-1',
+                    'entry_id': 'entry-srch-1',
+                    'camera_source_id': _cam1Id,
+                    'timeline_start_us': hitStart
+                        .subtract(const Duration(minutes: 2))
+                        .microsecondsSinceEpoch,
+                    'timeline_end_us': hitEnd
+                        .add(const Duration(minutes: 2))
+                        .microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline/clips') {
+            return _json(404, {'error': 'route_not_found'});
+          }
+          if (path == '/api/cameras/search') {
+            searchRequests.add(req.uri);
+            if (returnUnavailable) {
+              return _json(503, {'error': 'search_embedder_unavailable'});
+            }
+            return _json(200, {
+              'data': {
+                'query': 'person in red jacket',
+                'results': [
+                  {
+                    'camera_source_id': _cam1Id,
+                    'camera_display_name': 'North entrance',
+                    'catalog_entry_id': 'entry-srch-1',
+                    'visual_frame_id': 'vf-srch-1',
+                    'clip_start_us': hitStart.microsecondsSinceEpoch,
+                    'clip_end_us': hitEnd.microsecondsSinceEpoch,
+                    'best_timeline_ts_us': hitPeak.microsecondsSinceEpoch,
+                    'score': 0.92,
+                    'object_class': 'person',
+                    'caption_text': 'Red jacket crossing entry',
+                    'dominant_colors': ['red'],
+                    'bbox': [0.2, 0.15, 0.55, 0.85],
+                    'frame_detections': [
+                      {
+                        'visual_frame_id': 'vf-srch-1',
+                        'timeline_ts_us': hitPeak.microsecondsSinceEpoch,
+                        'start_us': hitStart.microsecondsSinceEpoch,
+                        'end_us': hitEnd.microsecondsSinceEpoch,
+                        'bbox': [0.2, 0.15, 0.55, 0.85],
+                        'object_class': 'person',
+                        'score': 0.92,
+                      },
+                    ],
+                  },
+                ],
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline/overlays') {
+            return _json(200, {
+              'data': {
+                'vantage_available': true,
+                'detections': [
+                  {
+                    'visual_frame_id': 'vf-srch-1',
+                    'timeline_ts_us': hitPeak.microsecondsSinceEpoch,
+                    'start_us': hitStart.microsecondsSinceEpoch,
+                    'end_us': hitEnd.microsecondsSinceEpoch,
+                    'bbox': [0.2, 0.15, 0.55, 0.85],
+                    'object_class': 'person',
+                    'score': 0.92,
+                  },
+                ],
+              },
+            });
+          }
+          if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            final fromUs = body['from_us']! as int;
+            return _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-srch-ticket/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': fromUs,
+                'to_us': body['to_us'],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: CameraSource.fromJson(
+                _camJson(_cam1Id, 'North entrance', site: 'North campus'),
+              ),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: _FakeWebRtcPeerFactory(),
+              hlsPlayerFactory: hlsFactory,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('camera_timeline_search_input')),
+          'person in red jacket',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_timeline_search_submit')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(searchRequests, hasLength(1));
+        expect(
+          searchRequests.first.queryParameters['q'],
+          'person in red jacket',
+        );
+        expect(
+          searchRequests.first.queryParameters['camera_source_id'],
+          _cam1Id,
+        );
+        expect(find.text('92%'), findsOneWidget);
+        expect(find.text('Red jacket crossing entry'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_timeline_search_hit_0')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        hlsFactory.created.first.currentPosition = const Duration(seconds: 6);
+        hlsFactory.created.first.onStateChanged?.call();
+        await tester.pump();
+
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('camera_detection_overlay')),
+          findsOneWidget,
+        );
+
+        // 503 unavailable displays calm notice without disrupting playback.
+        returnUnavailable = true;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_timeline_search_submit')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Visual search workers unavailable'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'CamerasScreen fleet semantic search filters by subject and range and opens hit',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final searchRequests = <Uri>[];
+        final hitTs = _fixedNow.subtract(const Duration(hours: 2));
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/query') {
+            return _json(200, {
+              'results': [_camJson(_cam1Id, 'North entrance')],
+              'pagination': <String, Object?>{},
+            });
+          }
+          if (req.uri.path == '/api/cameras/$_cam1Id/snapshot' ||
+              req.uri.path.contains('/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (req.uri.path == '/api/cameras/search') {
+            searchRequests.add(req.uri);
+            return _json(200, {
+              'data': {
+                'query': 'white van',
+                'results': [
+                  {
+                    'camera_source_id': _cam2Id,
+                    'camera_display_name': 'South gate',
+                    'catalog_entry_id': 'entry-fleet-1',
+                    'clip_start_us': hitTs.microsecondsSinceEpoch,
+                    'clip_end_us': hitTs
+                        .add(const Duration(seconds: 8))
+                        .microsecondsSinceEpoch,
+                    'best_timeline_ts_us': hitTs
+                        .add(const Duration(seconds: 3))
+                        .microsecondsSinceEpoch,
+                    'score': 0.93,
+                    'object_class': 'vehicle',
+                    'caption_text': 'White cargo van near gate',
+                  },
+                  {
+                    'camera_source_id': _cam3Id,
+                    'camera_display_name': 'Old lot',
+                    'catalog_entry_id': 'entry-fleet-2',
+                    'clip_start_us': hitTs.microsecondsSinceEpoch,
+                    'clip_end_us': hitTs
+                        .add(const Duration(seconds: 6))
+                        .microsecondsSinceEpoch,
+                    'best_timeline_ts_us': hitTs
+                        .add(const Duration(seconds: 2))
+                        .microsecondsSinceEpoch,
+                    'score': 0.81,
+                    'object_class': 'vehicle',
+                    'camera_retired_at': _fixedNow
+                        .subtract(const Duration(days: 1))
+                        .toIso8601String(),
+                  },
+                ],
+              },
+            });
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        CameraSemanticSearchHit? openedHit;
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: _fixedNow,
+              onOpenSearchHit: (hit) => openedHit = hit,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_mode_video_search')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('cameras_fleet_semantic_input')),
+          'white van',
+        );
+        final vehicleChip = find.byKey(
+          const ValueKey<String>('cameras_semantic_subject_vehicle'),
+        );
+        await tester.ensureVisible(vehicleChip);
+        await tester.tap(vehicleChip);
+        final rangeChip = find.byKey(
+          const ValueKey<String>('cameras_semantic_range_7d'),
+        );
+        await tester.ensureVisible(rangeChip);
+        await tester.tap(rangeChip);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_fleet_semantic_submit')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(searchRequests, hasLength(1));
+        final params = searchRequests.first.queryParameters;
+        expect(params['q'], 'white van');
+        expect(params['object_class'], 'vehicle');
+        expect(params['limit'], '20');
+        final fromUs = int.parse(params['from_us']!);
+        final toUs = int.parse(params['to_us']!);
+        expect(toUs - fromUs, const Duration(days: 7).inMicroseconds);
+
+        expect(find.text('2 matching clips'), findsOneWidget);
+        expect(find.text('South gate'), findsOneWidget);
+        expect(find.text('93%'), findsOneWidget);
+        expect(find.text('White cargo van near gate'), findsOneWidget);
+        expect(find.text('Old lot'), findsOneWidget);
+        expect(find.text('Removed'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_fleet_semantic_hit_0')),
+        );
+        await tester.pump();
+        expect(openedHit?.cameraSourceId, _cam2Id);
+        expect(openedHit?.scorePercent, 93);
       },
     );
   });

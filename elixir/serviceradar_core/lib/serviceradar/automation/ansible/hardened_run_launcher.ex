@@ -128,6 +128,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
   alias ServiceRadar.Automation.Ansible.AutomationExecutionTarget
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
+  alias ServiceRadar.Automation.Ansible.ExecutionTargetDeviceFence
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
 
@@ -136,7 +137,8 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
   @impl true
   def persist_plan(plan, controller) do
     ServiceRadar.Repo.transaction(fn ->
-      with {:ok, operation} <- create_operation(plan.operation),
+      with :ok <- ExecutionTargetDeviceFence.lock_and_validate(plan.targets),
+           {:ok, operation} <- create_operation(plan.operation),
            {:ok, execution} <- create_execution(plan.execution, operation.id),
            {:ok, targets} <- create_targets(plan.targets, execution.id),
            {:ok, attempt} <- create_launch_attempt(operation, execution, controller) do

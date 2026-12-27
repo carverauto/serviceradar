@@ -6,7 +6,7 @@ fixed external resources. The exhaustive disposition inventory therefore produce
 classes:
 
 * one async lane at ``max_cases: 8`` for audited transaction-owned or explicitly async modules;
-* seven serial lanes at ``max_cases: 1`` for audited blockers, with fixed external resources
+* ten serial lanes at ``max_cases: 1`` for audited blockers, with fixed external resources
   confined to ``serial_0``.
 
 Every lane receives a distinct disposable database cloned on ``srql-fixtures``. A 12-connection
@@ -14,12 +14,12 @@ Repo pool gives an eight-case async BEAM four checkout slots of headroom for tes
 processes. Those slots are not reserved for deployed applications: no deployed ServiceRadar
 application, demo, or production workload participates in this test topology.
 
-The fixture currently reports 197 usable client slots (200 max minus three superuser-reserved).
-The checked-in core topology consumes at most 96 configured pool slots. The ordinary wildcard also
-selects three existing SRQL binaries, each with a five-slot pool and one administrator connection,
-so the workflow-wide capacity preflight funds 114 possible connections. The connection observer
-rechecks this live before a workflow run becomes ready and fails closed if the fixture can no
-longer fund the complete selected set with ten-percent headroom.
+The fixture reports at least 197 usable client slots (and 597 live at ``max_connections = 600``).
+The checked-in core topology consumes at most 132 configured pool slots (11 BEAMs x 12). The
+ordinary wildcard also selects three existing SRQL binaries, each with a five-slot pool and one
+administrator connection, so the workflow-wide capacity preflight funds 150 possible connections.
+The connection observer rechecks this live before a workflow run becomes ready and fails closed
+if the fixture can no longer fund the complete selected set with ten-percent headroom.
 
 The source-separated heavy workflow pins its parent test BEAM Repo to 12 connections. Its cold
 bootstrap case temporarily starts a separate two-connection Repo plus one direct Postgrex admin
@@ -37,10 +37,10 @@ load(
 INTEGRATION_ASYNC_MAX_CASES = 8
 INTEGRATION_SERIAL_MAX_CASES = 1
 INTEGRATION_REPO_POOL_SIZE = 12
-INTEGRATION_MAX_BEAMS = 8
-INTEGRATION_MAX_POOL_SLOTS = 96
+INTEGRATION_MAX_BEAMS = 11
+INTEGRATION_MAX_POOL_SLOTS = 132
 INTEGRATION_AUXILIARY_CONNECTION_SLOTS = 18
-INTEGRATION_WORKFLOW_CONNECTION_SLOTS = 114
+INTEGRATION_WORKFLOW_CONNECTION_SLOTS = 150
 FROZEN_FIXTURE_USABLE_CLIENT_SLOTS = 197
 
 # Hermetic source-selection proof: deterministic selected and load-only chunks run concurrently

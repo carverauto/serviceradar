@@ -76,11 +76,12 @@ jobs:
     env:
       PUSH_BEFORE: ${{ github.event.before }}
     steps:
-      # Full history: the gate diffs a base against HEAD, and a shallow clone cannot name one.
+      # Blobless full history: the gate diffs a base against HEAD without downloading historical blobs.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v5.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
 
       # THE BASE DIFFERS BY EVENT, and getting it wrong makes this step vacuous rather than
       # wrong-looking. On a pull request the target branch is the right comparison. On

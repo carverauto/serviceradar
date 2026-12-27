@@ -353,7 +353,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
     horizon!(ctx, 3_600)
     peer = agent_with_device!(ctx.admin, "peer-#{ctx.suffix}", ctx.partition.slug, "192.0.2.13")
     stale = leased_group!(ctx)
-    now = DateTime.utc_now()
+    now = future_now()
 
     assert %{pushed: 1} = LeasePass.reconcile_group(stale, now, ctx.delivery)
     assert_receive {:pushed, _, _, _, _}
@@ -380,15 +380,14 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
   end
 
   test "a refresh that loses a held lock reports busy and revives nothing", ctx do
-    assert_queued_run_keeps_revocation(ctx, fn _group, delivery ->
-      assert {:error, :delivery_in_progress} = LeasePass.refresh_agent(ctx.agent, delivery)
+    assert_queued_run_keeps_revocation(ctx, fn _group, delivery, now ->
+      assert {:error, :delivery_in_progress} = LeasePass.refresh_agent(ctx.agent, delivery, now)
     end)
   end
 
   test "a pass that loses a held lock skips the agent and revives nothing", ctx do
-    assert_queued_run_keeps_revocation(ctx, fn group, delivery ->
-      assert %{pushed: 0, errors: 0} =
-               LeasePass.reconcile_group(group, DateTime.utc_now(), delivery)
+    assert_queued_run_keeps_revocation(ctx, fn group, delivery, now ->
+      assert %{pushed: 0, errors: 0} = LeasePass.reconcile_group(group, now, delivery)
     end)
   end
 
@@ -1262,7 +1261,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
   test "a target update through the group action re-plans, re-signs, and re-delivers", ctx do
     horizon!(ctx, 3_600)
     group = leased_group!(ctx)
-    now = DateTime.utc_now()
+    now = future_now()
 
     assert %{pushed: 1} = LeasePass.reconcile_group(group, now, ctx.delivery)
     assert_receive {:pushed, _, _, first, _}
@@ -1323,7 +1322,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
       agent_with_device!(ctx.admin, "other-#{ctx.suffix}", ctx.partition.slug, "198.51.100.10")
 
     group = leased_group!(ctx, agent_ids: [ctx.agent, other])
-    now = DateTime.utc_now()
+    now = future_now()
 
     assert %{leases: 2, pushed: 2} =
              LeasePass.reconcile_group(group, now, ctx.delivery)
@@ -1481,6 +1480,10 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
     uid
   end
 
+  # Ahead of wall clock so internal ExecutionSlots.drop/drop_unrun calls (which default to
+  # DateTime.utc_now/0) still cover every slot minted for `now` across a 15-minute boundary.
+  defp future_now, do: DateTime.shift(DateTime.utc_now(), minute: 2)
+
   # A one-second horizon contains a fire only in the last second before a 15-minute
   # boundary. Step back from that second so the horizon holds no slot.
   defp clear_now, do: clear_at(DateTime.utc_now())
@@ -1572,7 +1575,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
     peer = agent_with_device!(ctx.admin, "peer-#{ctx.suffix}", ctx.partition.slug, "192.0.2.12")
     group = leased_group!(ctx)
     enable!(group)
-    now = DateTime.utc_now()
+    now = future_now()
     assert %{pushed: 0} = LeasePass.reconcile_group(group, now, nil)
     assignment = assignment!(group, ctx.agent)
     test_pid = self()
@@ -1587,7 +1590,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
 
     holding =
       Task.async(fn ->
-        LeasePass.reconcile_group(group, DateTime.utc_now(), %{ctx.delivery | sender: holder})
+        LeasePass.reconcile_group(group, now, %{ctx.delivery | sender: holder})
       end)
 
     assert_receive {:holding, holder_pid}, 5_000
@@ -1598,7 +1601,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
         :ok
       end
 
-      waiting = Task.async(fn -> queued.(group, %{ctx.delivery | sender: late}) end)
+      waiting = Task.async(fn -> queued.(group, %{ctx.delivery | sender: late}, now) end)
       Task.await(waiting, 5_000)
 
       assert {:ok, _updated} =

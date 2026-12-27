@@ -30,6 +30,8 @@ class CameraFullscreenPage extends StatefulWidget {
     required this.onForward10,
     required this.onNextBlock,
     required this.onBackToLive,
+    this.showOverlays,
+    this.onToggleOverlays,
     this.initialPtzVisible = false,
   });
 
@@ -50,6 +52,8 @@ class CameraFullscreenPage extends StatefulWidget {
   final VoidCallback onForward10;
   final VoidCallback onNextBlock;
   final VoidCallback onBackToLive;
+  final bool Function()? showOverlays;
+  final VoidCallback? onToggleOverlays;
   final bool initialPtzVisible;
 
   @override
@@ -269,32 +273,69 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 16, bottom: 8),
-                          child: TextButton(
-                            key: const ValueKey<String>(
-                              'camera_fullscreen_back_to_live',
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            if (widget.onToggleOverlays != null) ...<Widget>[
+                              TextButton.icon(
+                                key: const ValueKey<String>(
+                                  'camera_fullscreen_overlay_toggle',
+                                ),
+                                onPressed: widget.onToggleOverlays,
+                                icon: Icon(
+                                  (widget.showOverlays?.call() ?? true)
+                                      ? Icons.select_all_rounded
+                                      : Icons.layers_clear_outlined,
+                                  size: 16,
+                                ),
+                                label: const Text('Boxes'),
+                                style: TextButton.styleFrom(
+                                  backgroundColor:
+                                      (widget.showOverlays?.call() ?? true)
+                                      ? Colors.white.withValues(alpha: 0.92)
+                                      : Colors.black.withValues(alpha: 0.68),
+                                  foregroundColor:
+                                      (widget.showOverlays?.call() ?? true)
+                                      ? Colors.black
+                                      : Colors.white,
+                                  side: const BorderSide(
+                                    color: Colors.white24,
+                                    width: 0.75,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            TextButton(
+                              key: const ValueKey<String>(
+                                'camera_fullscreen_back_to_live',
+                              ),
+                              onPressed: widget.onBackToLive,
+                              style: TextButton.styleFrom(
+                                backgroundColor: Colors.black.withValues(
+                                  alpha: 0.68,
+                                ),
+                                foregroundColor: Colors.white,
+                                side: const BorderSide(
+                                  color: Colors.white24,
+                                  width: 0.75,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              child: const Text('Back to live'),
                             ),
-                            onPressed: widget.onBackToLive,
-                            style: TextButton.styleFrom(
-                              backgroundColor: Colors.black.withValues(
-                                alpha: 0.68,
-                              ),
-                              foregroundColor: Colors.white,
-                              side: const BorderSide(
-                                color: Colors.white24,
-                                width: 0.75,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 10,
-                              ),
-                              shape: const StadiumBorder(),
-                            ),
-                            child: const Text('Back to live'),
-                          ),
+                          ],
                         ),
                       ),
                       CameraRecordedTransportBar(

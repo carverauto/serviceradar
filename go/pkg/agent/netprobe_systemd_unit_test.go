@@ -103,9 +103,13 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 	if got := directives["ReadWritePaths"]; len(got) != 1 {
 		t.Fatalf("ReadWritePaths = %v", got)
 	} else {
+		paths := map[string]bool{}
+		for _, field := range strings.Fields(got[0]) {
+			paths[filepath.Clean(strings.TrimLeft(field, "-+"))] = true
+		}
 		wantPaths := []string{"/run/serviceradar", "/run/serviceradar/netprobe", "/var/lib/serviceradar", "/var/lib/serviceradar/netprobe", "/sys/fs/bpf"}
 		for _, path := range wantPaths {
-			if !strings.Contains(" "+got[0]+" ", " "+path+" ") {
+			if !paths[path] {
 				t.Fatalf("ReadWritePaths missing %s: %s", path, got[0])
 			}
 		}
@@ -124,29 +128,104 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 	if !ok || execStart != "/usr/lib/serviceradar/addons/netprobe/current/serviceradar-netprobe" {
 		t.Fatalf("ExecStart command = %q", execStart)
 	}
-	if !strings.Contains(directives["ExecStart"][0], "--drop-user serviceradar") {
-		t.Fatalf("ExecStart missing --drop-user serviceradar: %s", directives["ExecStart"][0])
+	if got := systemdOptionValues(directives["ExecStart"][0], "--drop-user"); !slices.Equal(got, []string{"serviceradar"}) {
+		t.Fatalf("ExecStart --drop-user = %q, want [serviceradar]: %s", got, directives["ExecStart"][0])
 	}
 
-	joinedPre := strings.Join(directives["ExecStartPre"], "\n")
-	for _, pre := range directives["ExecStartPre"] {
+	assertNetprobeExecStartPre(t, directives["ExecStartPre"])
+}
+
+func assertNetprobeExecStartPre(t *testing.T, commands []string) {
+	t.Helper()
+
+	installedDirs := map[string]string{}
+	removedPaths := map[string]bool{}
+	for _, pre := range commands {
 		command, ok := systemdCommandPath(pre)
-		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm") {
-			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install or /usr/bin/rm", command)
+		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm" && command != "/bin/sh") {
+			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install, /usr/bin/rm or /bin/sh", command)
+		}
+		args := strings.Fields(strings.TrimLeft(strings.TrimSpace(pre), "-+@!"))[1:]
+		switch command {
+		case "/usr/bin/install":
+			for path, attrs := range installDirectoryOperands(t, args) {
+				installedDirs[path] = attrs
+			}
+		case "/usr/bin/rm":
+			for _, arg := range args {
+				if !strings.HasPrefix(arg, "-") {
+					removedPaths[arg] = true
+				}
+			}
+		}
+	}
+	for path, want := range map[string]string{
+		"/run/serviceradar":                 "serviceradar:serviceradar:0750",
+		"/sys/fs/bpf/serviceradar/netprobe": "root:root:0700",
+	} {
+		if got := installedDirs[path]; got != want {
+			t.Fatalf("ExecStartPre install -d %s = %q, want %q", path, got, want)
 		}
 	}
 	for _, path := range []string{
-		"/run/serviceradar/netprobe",
-		"/var/lib/serviceradar/netprobe",
 		"/sys/fs/bpf/flow_events",
 		"/sys/fs/bpf/socket_to_pid",
 		"/sys/fs/bpf/serviceradar/netprobe/flow_events",
 		"/sys/fs/bpf/serviceradar/netprobe/socket_to_pid",
 	} {
-		if !strings.Contains(joinedPre, path) {
-			t.Fatalf("installed ExecStartPre missing %s", path)
+		if !removedPaths[path] {
+			t.Fatalf("ExecStartPre rm does not remove %s", path)
 		}
 	}
+}
+
+// systemdOptionValues returns every value given to option in a systemd command
+// line, whether written as "option value" or "option=value".
+func systemdOptionValues(command, option string) []string {
+	fields := strings.Fields(command)
+	var values []string
+	for i, field := range fields {
+		if field == option && i+1 < len(fields) {
+			values = append(values, fields[i+1])
+		} else if value, ok := strings.CutPrefix(field, option+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// installDirectoryOperands maps each directory an `install -d` command creates to
+// the owner, group and mode it sets, as "owner:group:mode".
+func installDirectoryOperands(t *testing.T, args []string) map[string]string {
+	t.Helper()
+	directory := false
+	options := map[string]string{}
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-d":
+			directory = true
+		case "-o", "-g", "-m":
+			if i+1 >= len(args) {
+				t.Fatalf("install option %s has no value: %v", arg, args)
+			}
+			options[arg] = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(arg, "-") {
+				t.Fatalf("unexpected install option %s: %v", arg, args)
+			}
+			operands = append(operands, arg)
+		}
+	}
+	if !directory {
+		t.Fatalf("ExecStartPre install without -d: %v", args)
+	}
+	out := map[string]string{}
+	for _, path := range operands {
+		out[path] = options["-o"] + ":" + options["-g"] + ":" + options["-m"]
+	}
+	return out
 }
 
 func systemdDirectiveValues(unit []byte) map[string][]string {
@@ -284,19 +363,18 @@ func TestHostComponentSystemdUnitsShareSliceWithoutAgentParentage(t *testing.T) 
 		if err != nil {
 			t.Fatalf("read %s unit: %v", name, err)
 		}
-		unit := string(unitBytes)
-
-		if !strings.Contains(unit, "\nSlice=serviceradar.slice\n") {
-			t.Fatalf("%s unit must join serviceradar.slice", name)
+		if got := systemdDirectiveValues(unitBytes)["Slice"]; !slices.Equal(got, []string{"serviceradar.slice"}) {
+			t.Fatalf("%s unit Slice = %q, want [serviceradar.slice]", name, got)
 		}
 
-		for _, forbidden := range []string{
-			"\nPartOf=serviceradar-agent.service\n",
-			"\nBindsTo=serviceradar-agent.service\n",
-			"\nRequires=serviceradar-agent.service\n",
-		} {
-			if strings.Contains(unit, forbidden) {
-				t.Fatalf("%s unit must not make privileged add-ons process children/dependents of serviceradar-agent.service via %q", name, strings.TrimSpace(forbidden))
+		unitSection := systemdSectionDirectiveValues(unitBytes, "[Unit]")
+		for _, key := range []string{"PartOf", "BindsTo", "Requires"} {
+			for _, value := range unitSection[key] {
+				for _, operand := range strings.Fields(value) {
+					if operand == "serviceradar-agent.service" {
+						t.Fatalf("%s unit must not make privileged add-ons process children/dependents of serviceradar-agent.service via %s=", name, key)
+					}
+				}
 			}
 		}
 	}

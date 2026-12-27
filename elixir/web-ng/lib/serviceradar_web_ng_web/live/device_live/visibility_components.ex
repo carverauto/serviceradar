@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
 
   import ServiceRadarWebNGWeb.DeviceLive.IntegrationLogos, only: [wordmark: 1]
   import ServiceRadarWebNGWeb.DeviceLive.ProcessTablePagination, only: [search_bar: 1, paginator: 1]
+  import ServiceRadarWebNGWeb.Helpers.WebAddress, only: [web_address?: 1]
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
@@ -104,6 +105,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
   attr(:time_id, :string, default: nil)
 
   def metadata_kv(assigns) do
+    assigns = assign(assigns, :external_href, if(web_address?(assigns.external_href), do: assigns.external_href))
+
     ~H"""
     <div class="flex items-start justify-between gap-3">
       <span class="shrink-0 text-xs text-sr-muted">{@label}</span>
