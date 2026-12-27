@@ -97,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.Components.DeviceStatsCardsTest do
   end
 
   test "the breakdown browser receives every canonical value and an escaped navigation target" do
-    name = ~s(Example "Quoted" & #1 + 100% Vendor)
+    name = ~s(Example "Quoted", & #1 + 100% Vendor)
     items = [%{name: name, count: 7} | facet_items("Vendor", 60)]
 
     html =
@@ -109,12 +109,40 @@ defmodule ServiceRadarWebNGWeb.Components.DeviceStatsCardsTest do
     values = Jason.decode!(encoded)
     assert length(values) == 61
     assert %{"value" => ^name, "count" => 7, "href" => href} = hd(values)
-    assert %URI{path: "/devices", query: query, fragment: nil} = URI.parse(href)
 
-    assert Plug.Conn.Query.decode(query) ==
-             %{"q" => ~S(in:devices vendor_name:"Example \"Quoted\" & #1 + 100% Vendor")}
+    assert devices_params(href) ==
+             %{"q" => ~S|in:devices vendor_name:("Example \"Quoted\", & #1 + 100% Vendor")|}
 
     assert List.last(values)["value"] == "Vendor 60"
+  end
+
+  test "the breakdown card link matches exactly the value it names" do
+    # As a single value, SRQL reads the first as a comparison and the second as a
+    # pattern. The empty name has to stay a single value: SRQL drops empty list items,
+    # and `vendor_name:""` is how it selects devices without a vendor.
+    for {name, query} <- [
+          {"<unknown>", ~S|in:devices vendor_name:("<unknown>")|},
+          {"80% full", ~S|in:devices vendor_name:("80% full")|},
+          {"", ~S|in:devices vendor_name:""|}
+        ] do
+      html =
+        render_component(&Breakdown.device_breakdown_card/1, %{
+          title: "By Vendor",
+          items: [%{name: name, count: 3}],
+          icon: "hero-building-office",
+          kind: "vendor",
+          filter_field: "vendor_name"
+        })
+
+      [href] = html |> LazyHTML.from_fragment() |> LazyHTML.query("a") |> LazyHTML.attribute("href")
+      assert devices_params(href) == %{"q" => query}
+    end
+  end
+
+  # The parameters the Devices page receives from a link.
+  defp devices_params(href) do
+    assert %URI{path: "/devices", query: query, fragment: nil} = URI.parse(href)
+    Plug.Conn.Query.decode(query)
   end
 
   defp facet_items(prefix, count) do

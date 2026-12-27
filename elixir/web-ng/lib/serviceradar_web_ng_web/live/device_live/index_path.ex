@@ -46,6 +46,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexPath do
     encode_path("/devices/#{device_uid}", params)
   end
 
+  @doc """
+  Writes `value` as an SRQL filter value that matches exactly that text.
+
+  SRQL reads a leading `<` or `>` in a single value as a comparison and a `%` as
+  a wildcard, also when the value is quoted. Items of a list are compared as they
+  are, so the value is written as a list of one. SRQL drops empty list items, so
+  the empty value stays a quoted single value.
+  """
+  def exact_filter_value(value) do
+    case to_string(value) do
+      "" ->
+        ~s("")
+
+      text ->
+        escaped = text |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
+        ~s|("#{escaped}")|
+    end
+  end
+
   def sanitize(value) when is_binary(value) do
     parsed = URI.parse(String.trim(value))
 

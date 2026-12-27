@@ -243,8 +243,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   #
   # Builds a `/devices?q=...` link that runs an SRQL query returning every other
   # device carrying the same `metadata.<key> = <value>`. The Rust SRQL engine
-  # already exposes `metadata.<key>:value` on the devices entity, translating it
-  # to a parameterized `metadata->>'<key>' = $n` JSONB predicate with the key
+  # already exposes `metadata.<key>:("value")` on the devices entity, translating it
+  # to a parameterized `metadata->>'<key>' = ANY($n)` JSONB predicate with the key
   # whitelisted (`[A-Za-z0-9_-]`, ≤64 bytes) and the value bound — so this stays
   # injection-safe. We mirror that whitelist here and only surface the link for
   # searchable scalars: nested (map/list) values and non-whitelisted keys get no
@@ -288,16 +288,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   defp searchable_query_value(_value), do: nil
 
   defp metadata_search_path(key, value) do
-    IndexPath.list_path(query: ~s|in:devices metadata.#{key}:"#{escape_srql_string_value(value)}"|)
-  end
-
-  # Escape backslashes and double-quotes so the value stays inside its quoted
-  # SRQL token (matches the escaping used by the devices breakdown deep-links).
-  defp escape_srql_string_value(value) do
-    value
-    |> to_string()
-    |> String.replace("\\", "\\\\")
-    |> String.replace("\"", "\\\"")
+    IndexPath.list_path(query: "in:devices metadata.#{key}:#{IndexPath.exact_filter_value(value)}")
   end
 
   defp classify(key) do

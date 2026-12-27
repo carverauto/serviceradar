@@ -127,7 +127,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Virtualization do
           Enum.map(datastores, fn datastore ->
             pressure_item(datastore, "Datastore", datastore_label(datastore), datastore_ratio(datastore),
               fallback_href:
-                srql_href("in:virtualization_datastores storage:\"#{escape_query_value(map_value(datastore, "name"))}\"")
+                srql_href(
+                  "in:virtualization_datastores storage:" <>
+                    ServiceRadarWebNGWeb.DeviceLive.IndexPath.exact_filter_value(map_value(datastore, "name"))
+                )
             )
           end)
 
@@ -207,13 +210,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Virtualization do
       end
 
       defp srql_href(query), do: "/devices?" <> URI.encode_query(%{"q" => query})
-
-      defp escape_query_value(value) do
-        value
-        |> to_string()
-        |> String.replace("\\", "\\\\")
-        |> String.replace("\"", "\\\"")
-      end
 
       defp storage_health_summary(storage_systems) when is_list(storage_systems) do
         statuses =
