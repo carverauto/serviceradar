@@ -304,31 +304,91 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
              TestSend.validate_saved_destination(declarative_provider(), %{}, %{"api_token" => "synthetic-token"})
   end
 
-  test "saved webhook configurations must pass the transport's network-free checks" do
-    webhook = %{provider_type: :native, implementation_module: "ServiceRadar.Notifications.Transports.GenericWebhook"}
+  test "saved channel configurations must satisfy their transport's rules" do
+    webhook = native_provider("GenericWebhook")
     url = "https://hooks.example.com/structure"
+    ref = "secretref:synthetic-credential"
 
-    assert :ok = TestSend.validate_saved_structure(webhook, %{"url" => url})
+    assert :ok = TestSend.validate_saved_configuration(webhook, %{"url" => url}, %{}, :control_plane)
 
     assert :ok =
-             TestSend.validate_saved_structure(webhook, %{
-               "url" => url,
-               "auth_mode" => "header",
-               "auth_header_name" => "X-Signature"
-             })
+             TestSend.validate_saved_configuration(
+               webhook,
+               %{"url" => url, "auth_mode" => "header", "auth_header_name" => "X-Signature"},
+               %{"token" => ref},
+               :control_plane
+             )
 
-    assert {:error, message} = TestSend.validate_saved_structure(webhook, %{"url" => url, "auth_mode" => "header"})
-    assert message =~ "auth_header_name"
+    assert :ok =
+             TestSend.validate_saved_configuration(
+               webhook,
+               %{"url" => url, "auth_mode" => "basic", "username" => "relay"},
+               %{"password" => ref},
+               :control_plane
+             )
 
-    assert {:error, message} = TestSend.validate_saved_structure(webhook, %{"url" => url, "auth_mode" => "basic"})
-    assert message =~ "username"
+    for {config, refs, field} <- [
+          {%{"auth_mode" => "header"}, %{"token" => ref}, "auth_header_name"},
+          {%{"auth_mode" => "basic"}, %{"password" => ref}, "username"},
+          {%{"auth_mode" => "bearer"}, %{}, "secret_refs.token"},
+          {%{"auth_mode" => "header", "auth_header_name" => "X-Signature"}, %{}, "secret_refs.token"},
+          {%{"auth_mode" => "basic", "username" => "relay"}, %{"token" => ref}, "secret_refs.password"},
+          {%{"auth_mode" => "bearer"}, %{"token" => "plain-text-token"}, "secret_refs.token"},
+          {%{"headers" => %{"X-Team" => "ops\nX-Evil: 1"}}, %{}, "headers.x-team"}
+        ] do
+      assert {:error, message} =
+               TestSend.validate_saved_configuration(webhook, Map.put(config, "url", url), refs, :control_plane)
 
-    assert {:error, message} =
-             TestSend.validate_saved_structure(webhook, %{"url" => url, "headers" => %{"X-Team" => "ops\nX-Evil: 1"}})
+      assert message =~ field <> ":"
+    end
 
-    assert message =~ "single-line"
+    slack = native_provider("Slack")
 
-    assert :ok = TestSend.validate_saved_structure(declarative_provider(), %{"url" => url, "auth_mode" => "header"})
+    assert :ok =
+             TestSend.validate_saved_configuration(
+               slack,
+               %{"mode" => "incoming_webhook"},
+               %{"webhook_url" => ref},
+               :control_plane
+             )
+
+    for {config, refs, route, field} <- [
+          {%{"mode" => "incoming_webhook"}, %{}, :control_plane, "webhook_url"},
+          {%{"mode" => "incoming_webhook"}, %{"webhook_url" => ref}, :edge_agent, "execution_route"},
+          {%{"mode" => "bot_token", "channel" => "#noc"}, %{}, :control_plane, "bot_token"},
+          {%{"mode" => "bot_token"}, %{"bot_token" => ref}, :control_plane, "channel"},
+          {%{"mode" => "incoming_webhook", "interactive" => true}, %{"webhook_url" => ref}, :control_plane,
+           "api_app_id"}
+        ] do
+      assert {:error, message} = TestSend.validate_saved_configuration(slack, config, refs, route)
+      assert message =~ field <> ":"
+    end
+
+    email = native_provider("Email")
+
+    assert :ok = TestSend.validate_saved_configuration(email, %{"to" => ["noc@example.com"]}, %{}, :control_plane)
+
+    for {field, config} <- [
+          {"to", %{"to" => ["not-an-address"]}},
+          {"cc", %{"to" => ["noc@example.com"], "cc" => ["not-an-address"]}},
+          {"bcc", %{"to" => ["noc@example.com"], "bcc" => ["not-an-address"]}},
+          {"from", %{"to" => ["noc@example.com"], "from" => "not-an-address"}}
+        ] do
+      assert {:error, message} = TestSend.validate_saved_configuration(email, config, %{}, :control_plane)
+      assert message =~ field <> ":"
+    end
+
+    assert :ok =
+             TestSend.validate_saved_configuration(
+               declarative_provider(),
+               %{"url" => url, "auth_mode" => "header"},
+               %{},
+               :control_plane
+             )
+  end
+
+  defp native_provider(transport) do
+    %{provider_type: :native, implementation_module: "ServiceRadar.Notifications.Transports." <> transport}
   end
 
   defp declarative_provider do

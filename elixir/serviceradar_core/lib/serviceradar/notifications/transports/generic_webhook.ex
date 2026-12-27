@@ -91,6 +91,7 @@ defmodule ServiceRadar.Notifications.Transports.GenericWebhook do
   alias ServiceRadar.Notifications.Transport.Request
   alias ServiceRadar.Notifications.Transport.Result
   alias ServiceRadar.Notifications.Transports.HTTP
+  alias ServiceRadar.Plugins.SecretRefs
 
   require Logger
 
@@ -186,18 +187,47 @@ defmodule ServiceRadar.Notifications.Transports.GenericWebhook do
   # DNS blinked. The URL guard still runs before any socket is opened, inside
   # `Transports.HTTP`, where `to_result/2` classifies an unresolvable host as
   # retryable and a scheme/host/port violation as permanent.
-  @doc """
-  The configuration checks that need no network: method, headers, auth mode and
-  timeout. Delivery applies them to every request, and a channel save applies
-  them so a configuration this transport would always reject is not stored.
-  """
-  @spec validate_structure(map()) :: :ok | {:error, [Transport.config_error()]}
-  def validate_structure(config) when is_map(config) do
+  defp validate_structure(config) do
     case structural_errors(config) do
       [] -> :ok
       errors -> {:error, errors}
     end
   end
+
+  @doc """
+  The checks a channel save applies without the network: the structural checks
+  delivery applies to every request, plus the stored credential reference the
+  configured `auth_mode` needs. `config` carries the channel's `secret_refs`
+  under their field names, so a configuration this transport would always
+  reject is not stored.
+  """
+  @spec validate_channel(map()) :: :ok | {:error, [Transport.config_error()]}
+  def validate_channel(config) when is_map(config) do
+    case structural_errors(config) ++ credential_ref_errors(config) do
+      [] -> :ok
+      errors -> {:error, errors}
+    end
+  end
+
+  defp credential_ref_errors(config) do
+    mode = auth_mode(config)
+
+    case auth_secret(mode) do
+      nil ->
+        []
+
+      key ->
+        if SecretRefs.secret_ref?(string(config, key) || "") do
+          []
+        else
+          [%{field: "secret_refs.#{key}", message: "is required when auth_mode is #{mode}"}]
+        end
+    end
+  end
+
+  defp auth_secret("none"), do: nil
+  defp auth_secret("basic"), do: "password"
+  defp auth_secret(_mode), do: "token"
 
   defp structural_errors(config) do
     method_errors(config) ++

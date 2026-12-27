@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   alias ServiceRadar.Notifications.Transport.Request
   alias ServiceRadar.Notifications.Transport.Result
   alias ServiceRadar.Notifications.Transports.Declarative
+  alias ServiceRadar.Notifications.Transports.Email
   alias ServiceRadar.Notifications.Transports.GenericWebhook
   alias ServiceRadar.Notifications.Transports.Registry
   alias ServiceRadar.Plugins.SecretRefs
@@ -174,22 +175,47 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   @doc """
-  The generic webhook transport's network-free configuration checks, applied to
-  a saved channel's configuration so a configuration that transport would always
-  reject is not stored.
+  The transport's own configuration rules, applied to a saved channel's effective
+  configuration when it is created, updated or enabled: its `config`, its stored
+  `secret_refs` under their field names, and its execution route. A configuration
+  the transport would always reject is not stored.
+
+  Plain URLs are left to `validate_saved_destination/3`, which defers a host that
+  cannot be resolved right now, and an email channel is judged without the
+  deployment mailer, whose availability is not part of the channel.
   """
-  @spec validate_saved_structure(term(), map()) :: :ok | {:error, String.t()}
-  def validate_saved_structure(%{provider_type: :native, implementation_module: module}, config)
-      when is_binary(module) and is_map(config) do
-    with {:ok, GenericWebhook} <- Registry.resolve(module),
-         {:error, errors} <- GenericWebhook.validate_structure(stringify_keys(config)) do
+  @spec validate_saved_configuration(term(), map(), map(), term()) :: :ok | {:error, String.t()}
+  def validate_saved_configuration(%{provider_type: :native, implementation_module: module}, config, secret_refs, route)
+      when is_binary(module) and is_map(config) and is_map(secret_refs) do
+    with {:ok, resolved} <- Registry.resolve(module),
+         {:error, errors} <- saved_rules(resolved, effective_config(config, secret_refs, route)) do
       {:error, config_errors(errors)}
     else
       _other -> :ok
     end
   end
 
-  def validate_saved_structure(_provider, _config), do: :ok
+  def validate_saved_configuration(_provider, _config, _secret_refs, _route), do: :ok
+
+  defp saved_rules(GenericWebhook, config), do: GenericWebhook.validate_channel(config)
+  defp saved_rules(Email, config), do: Email.validate_config(config, mailer_diagnostic: :ok)
+
+  defp saved_rules(module, config) do
+    module.validate_config(Map.drop(config, Enum.map(url_values(config), &elem(&1, 0))))
+  end
+
+  defp effective_config(config, secret_refs, route) do
+    refs =
+      for {key, value} <- SecretRefs.public_params(secret_refs),
+          is_binary(value) and SecretRefs.secret_ref?(value),
+          into: %{},
+          do: {SecretRefs.runtime_field_name(key), value}
+
+    config
+    |> stringify_keys()
+    |> Map.merge(refs)
+    |> Map.put("execution_route", route && to_string(route))
+  end
 
   defp declarative_destination(%{provider_type: :declarative, definition: raw}, config, secrets) when is_map(raw) do
     context = %{

@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadar.Notifications.NotificationProvider
+  alias ServiceRadar.Notifications.Renderer
   alias ServiceRadar.Notifications.Transports.ChannelCredentials
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
@@ -159,7 +160,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   def test_send(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.test_send()),
-         {:ok, channel} <- NotificationsSupport.fetch_by_id(NotificationChannel, id, scope),
+         {:ok, channel} <-
+           NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
          {:ok, delivery} <- record_test_delivery(channel, scope) do
       delivery.id
       |> Dispatcher.deliver()
@@ -226,8 +228,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   defp guard_channel_write(provider, write) do
     fn ->
       with {:ok, channel} <- write.(),
-           :ok <- validate_structure(channel, provider),
-           :ok <- validate_destination(channel, provider) do
+           :ok <- validate_destination(channel, provider),
+           :ok <- validate_configuration(channel, provider) do
         channel
       else
         {:error, tag, message} -> Repo.rollback({:rejected, tag, message})
@@ -242,8 +244,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  defp validate_structure(channel, provider) do
-    case TestSend.validate_saved_structure(provider, channel.config || %{}) do
+  defp validate_configuration(channel, provider) do
+    case TestSend.validate_saved_configuration(
+           provider,
+           channel.config || %{},
+           channel.secret_refs || %{},
+           channel.execution_route
+         ) do
       :ok -> :ok
       {:error, message} -> {:error, :invalid_configuration, message}
     end
@@ -279,6 +286,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       %{
         channel_id: channel.id,
         dedupe_key: "test-send:" <> Ecto.UUID.generate(),
+        payload_format: negotiated_format(channel.provider),
+        provider_version: channel.provider.definition_version,
         alert_snapshot: TestSend.sample_alert(),
         execution_route: channel.execution_route,
         agent_uid: channel.agent_uid,
@@ -287,6 +296,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       scope: scope
     )
     |> Ash.create(scope: scope)
+  end
+
+  defp negotiated_format(provider) do
+    case Renderer.negotiate_format(nil, provider.payload_formats) do
+      {:ok, format} -> format
+      {:error, _reason} -> nil
+    end
   end
 
   defp render_saved_test({:retry, at}, conn, delivery) do

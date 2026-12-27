@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
   alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationDelivery
+  alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.RateLimiter
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.NotificationsFixtures
@@ -359,6 +360,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert [%{is_test: true, state: :failed, id: id}] = recorded
       assert id == body["data"]["id"]
+
+      provider = Enum.find(NotificationsFixtures.read_all(NotificationProvider), &(&1.id == channel.provider_id))
+      assert is_integer(provider.definition_version)
+      assert body["data"]["provider_version"] == provider.definition_version
+      assert body["data"]["payload_format"] in Enum.map(provider.payload_formats, &to_string/1)
     end
 
     test "repeated saved test-sends to a disabled channel are each recorded as suppressed", %{
@@ -466,7 +472,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
              |> get_in(["data", "enabled"]) == false
     end
 
-    test "refuses webhook configurations the transport would always reject, on create and enable", %{
+    test "refuses configurations the transport would always reject, on create and enable", %{
       conn: conn,
       admin_write_key: key
     } do
@@ -475,7 +481,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       for config <- [
             %{"url" => "https://hooks.example.com/structure", "auth_mode" => "header"},
-            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "basic"}
+            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "basic"},
+            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "bearer"},
+            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "basic", "username" => "relay"}
           ] do
         resp =
           conn
@@ -489,6 +497,18 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         assert json_response(resp, 422)["error"] == "invalid_configuration"
       end
 
+      email = NotificationsFixtures.provider_fixture("email")
+
+      bad_recipient =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "Unusable email",
+          "provider_id" => email.id,
+          "config" => %{"to" => ["not-an-address"]}
+        })
+
+      assert json_response(bad_recipient, 422)["error"] == "invalid_configuration"
       assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
 
       stored =
