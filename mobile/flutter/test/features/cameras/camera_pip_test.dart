@@ -1914,12 +1914,13 @@ void main() {
         // Dart video_player pauses while native AVPlayer drives iOS PiP.
         expect(player.isPlaying, isFalse);
 
+        hlsFactory.holdInitialization = true;
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(hlsFactory.created, hasLength(2));
         final selected = hlsFactory.created.last;
-        expect(selected.isPlaying, isTrue);
+        expect(selected.isInitialized, isFalse);
 
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
@@ -1927,7 +1928,10 @@ void main() {
           'positionMs': 140000,
           'isPlaying': true,
         });
+        selected.initGate!.complete();
         await tester.pump();
+        await tester.pump();
+        expect(selected.isInitialized, isTrue);
         expect(selected.seeks, isEmpty);
         expect(selected.isPlaying, isTrue);
       },

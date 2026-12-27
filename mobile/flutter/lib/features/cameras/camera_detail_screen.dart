@@ -339,8 +339,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
+        final stoppedGeneration =
+            _nativePipGeneration ?? _recordingTransitionGeneration;
         _nativePipGeneration = null;
-        if (_isRecordingMode) {
+        if (_isRecordingMode &&
+            stoppedGeneration == _recordingTransitionGeneration) {
           _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
         }
         if (followsNativeHls) _handOffNativeHls(event, play: false);
