@@ -34,6 +34,7 @@ pub enum WireError {
     StringTooLong(usize),
     OpFamilyMismatch { op: u8, family: u8 },
     CloseWithoutClosedFlag,
+    UnspecifiedExecState,
 }
 
 impl std::fmt::Display for WireError {
@@ -55,6 +56,9 @@ impl std::fmt::Display for WireError {
                 write!(f, "lease op {op} is not valid for key family {family}")
             }
             Self::CloseWithoutClosedFlag => write!(f, "close event requires the closed flag"),
+            Self::UnspecifiedExecState => {
+                write!(f, "executable ownership requires a non-zero state")
+            }
         }
     }
 }
@@ -400,6 +404,9 @@ pub(crate) fn write_owner_canonical(
     if owner.cmdline.len() > MAX_CMDLINE_BYTES {
         return Err(WireError::CmdlineTooLong(owner.cmdline.len()));
     }
+    if owner.exec_ownership.is_some_and(|exec| exec.state == 0) {
+        return Err(WireError::UnspecifiedExecState);
+    }
     write_bytes(out, owner.agent_id)?;
     out.extend_from_slice(&owner.pid.to_le_bytes());
     out.extend_from_slice(&owner.uid.to_le_bytes());
@@ -410,7 +417,7 @@ pub(crate) fn write_owner_canonical(
     match owner.exec_ownership {
         None => out.push(0),
         Some(exec) => {
-            out.push(exec.state.max(1));
+            out.push(exec.state);
             write_bytes(out, exec.package_name)?;
             write_bytes(out, exec.installed_version)?;
             write_bytes(out, exec.executable_path)?;

@@ -1,29 +1,37 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fixed-chunk arena slab with free-list slot reuse.
+//! Fixed-chunk arena slab with intrusive free-list slot reuse.
 //!
 //! Avoids monolithic `Vec` doubling slack (at most one chunk of headroom) and
-//! avoids relocating existing items during large replays.
+//! avoids relocating existing items during large replays. Freed slots are
+//! chained through a field of the item itself, so freeing never allocates.
 
 use std::mem::size_of;
 
 pub(crate) const EMPTY: u32 = u32::MAX;
 
+/// An item stored in a [`ChunkSlab`]. A freed slot holds `Default::default()`
+/// with one `u32` field reused as the free-list link.
+pub(crate) trait SlabItem: Copy + Default {
+    fn free_link(&self) -> u32;
+    fn set_free_link(&mut self, next: u32);
+}
+
 pub(crate) struct ChunkSlab<T, const SHIFT: usize> {
     chunks: Vec<Vec<T>>,
-    free: Vec<u32>,
+    free_head: u32,
     live: usize,
 }
 
-impl<T: Copy + Default, const SHIFT: usize> ChunkSlab<T, SHIFT> {
+impl<T: SlabItem, const SHIFT: usize> ChunkSlab<T, SHIFT> {
     const CHUNK_LEN: usize = 1 << SHIFT;
     const CHUNK_MASK: usize = Self::CHUNK_LEN - 1;
 
     pub(crate) fn new() -> Self {
         Self {
             chunks: Vec::new(),
-            free: Vec::new(),
+            free_head: EMPTY,
             live: 0,
         }
     }
@@ -42,7 +50,9 @@ impl<T: Copy + Default, const SHIFT: usize> ChunkSlab<T, SHIFT> {
 
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> u32 {
-        if let Some(idx) = self.free.pop() {
+        if self.free_head != EMPTY {
+            let idx = self.free_head;
+            self.free_head = self.get(idx).free_link();
             *self.get_mut(idx) = value;
             self.live += 1;
             return idx;
@@ -76,14 +86,16 @@ impl<T: Copy + Default, const SHIFT: usize> ChunkSlab<T, SHIFT> {
 
     #[inline]
     pub(crate) fn free(&mut self, idx: u32) {
-        *self.get_mut(idx) = T::default();
-        self.free.push(idx);
+        let mut cleared = T::default();
+        cleared.set_free_link(self.free_head);
+        *self.get_mut(idx) = cleared;
+        self.free_head = idx;
         self.live -= 1;
     }
 
     /// Bytes the next `alloc` would add to `allocated_bytes`.
     pub(crate) fn alloc_growth_bytes(&self) -> usize {
-        if !self.free.is_empty() {
+        if self.free_head != EMPTY {
             return 0;
         }
         let needs_chunk = self
@@ -97,11 +109,6 @@ impl<T: Copy + Default, const SHIFT: usize> ChunkSlab<T, SHIFT> {
             + vec_growth_bytes::<Vec<T>>(self.chunks.len(), self.chunks.capacity(), 1)
     }
 
-    /// Bytes the next `free` would add to `allocated_bytes`.
-    pub(crate) fn free_growth_bytes(&self) -> usize {
-        vec_growth_bytes::<u32>(self.free.len(), self.free.capacity(), 1)
-    }
-
     pub(crate) fn allocated_bytes(&self) -> usize {
         let outer = self.chunks.capacity() * size_of::<Vec<T>>();
         let inner: usize = self
@@ -109,7 +116,7 @@ impl<T: Copy + Default, const SHIFT: usize> ChunkSlab<T, SHIFT> {
             .iter()
             .map(|chunk| chunk.capacity() * size_of::<T>())
             .sum();
-        outer + inner + self.free.capacity() * size_of::<u32>()
+        outer + inner
     }
 }
 
@@ -132,9 +139,36 @@ pub(crate) fn vec_growth_bytes<T>(len: usize, cap: usize, additional: usize) -> 
     (new_cap - cap) * elem
 }
 
-/// Accounted bytes a `HashMap`/`HashSet` adds when one new entry is inserted,
-/// measured as `capacity() * entry_bytes` before and after the resize.
-pub(crate) fn map_growth_bytes(len: usize, cap: usize, entry_bytes: usize) -> usize {
+/// Width of a swiss-table control group, which pads the bucket array and
+/// trails the control bytes.
+const MAP_GROUP_BYTES: usize = 16;
+
+/// Bucket count of a std `HashMap`/`HashSet` whose `capacity()` is `cap`.
+fn map_buckets(cap: usize) -> usize {
+    if cap == 0 {
+        0
+    } else if cap < 8 {
+        (cap + 1).next_power_of_two()
+    } else {
+        (cap / 7 * 8).next_power_of_two()
+    }
+}
+
+/// Estimated heap bytes of a std `HashMap`/`HashSet` with `capacity()` `cap`
+/// holding entries of type `T` (`(K, V)` for a map): every bucket, including
+/// unused ones, at `T`'s aligned size, padded to a control group, plus one
+/// control byte per bucket and a trailing control group.
+pub(crate) fn map_alloc_bytes<T>(cap: usize) -> usize {
+    let buckets = map_buckets(cap);
+    if buckets == 0 {
+        return 0;
+    }
+    (buckets * size_of::<T>()).next_multiple_of(MAP_GROUP_BYTES) + buckets + MAP_GROUP_BYTES
+}
+
+/// Bytes `map_alloc_bytes` grows by when one new entry is inserted into a
+/// std `HashMap`/`HashSet` holding `len` entries with `capacity()` `cap`.
+pub(crate) fn map_growth_bytes<T>(len: usize, cap: usize) -> usize {
     if len < cap {
         return 0;
     }
@@ -151,5 +185,5 @@ pub(crate) fn map_growth_bytes(len: usize, cap: usize, entry_bytes: usize) -> us
     } else {
         buckets / 8 * 7
     };
-    new_cap.saturating_sub(cap) * entry_bytes
+    map_alloc_bytes::<T>(new_cap) - map_alloc_bytes::<T>(cap)
 }

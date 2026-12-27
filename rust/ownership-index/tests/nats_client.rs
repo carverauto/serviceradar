@@ -6,17 +6,28 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// A disposable `nats-server` child. `shutdown` stops it gracefully; if the
+/// broker is dropped without that (a panic or early error), `Drop` kills and
+/// reaps the child.
 pub struct DisposableBroker {
     executable: String,
-    child: Child,
+    child: Option<Child>,
     pid: u32,
     pub port: u16,
-    dir: PathBuf,
+}
+
+impl Drop for DisposableBroker {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl DisposableBroker {
@@ -43,6 +54,12 @@ impl DisposableBroker {
             .spawn()
             .expect("spawn nats-server");
         let pid = child.id();
+        let mut broker = Self {
+            executable: executable.to_string(),
+            child: Some(child),
+            pid,
+            port: 0,
+        };
         let ports_file = dir.join(format!("nats-server_{pid}.ports"));
         let deadline = Instant::now() + Duration::from_secs(30);
         let body = loop {
@@ -55,14 +72,8 @@ impl DisposableBroker {
             );
             thread::sleep(Duration::from_millis(50));
         };
-        let port = parse_nats_port(&body);
-        Self {
-            executable: executable.to_string(),
-            child,
-            pid,
-            port,
-            dir: dir.to_path_buf(),
-        }
+        broker.port = parse_nats_port(&body);
+        broker
     }
 
     pub fn connect(&self) -> NatsConn {
@@ -77,9 +88,9 @@ impl DisposableBroker {
             .status()
             .expect("signal nats-server quit");
         assert!(status.success(), "nats-server quit signal failed");
-        let exit = self.child.wait().expect("wait nats-server");
+        let mut child = self.child.take().expect("broker child is running");
+        let exit = child.wait().expect("wait nats-server");
         assert!(exit.success(), "nats-server exited with {exit}");
-        let _ = &self.dir;
     }
 }
 

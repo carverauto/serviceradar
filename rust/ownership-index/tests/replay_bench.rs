@@ -166,7 +166,7 @@ impl BatchBuilder {
         generation: u64,
         first: i64,
         seen: i64,
-        closed: bool,
+        op: LeaseOp,
         count: u64,
         messages: &mut u64,
         total_events: &mut u64,
@@ -187,12 +187,9 @@ impl BatchBuilder {
                 idx
             }
         };
+        let closed = op == LeaseOp::Close;
         self.events.push(WireEvent {
-            op: if closed {
-                LeaseOp::Close
-            } else {
-                LeaseOp::Open
-            },
+            op,
             closed,
             connected: is_connected(id),
             key: synthetic_key(id),
@@ -277,7 +274,11 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                 0,
                 -7200,
                 seen,
-                false,
+                if seen == -7200 {
+                    LeaseOp::Open
+                } else {
+                    LeaseOp::Renew
+                },
                 count,
                 &mut messages,
                 &mut total_events,
@@ -295,7 +296,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                 0,
                 -7200,
                 0,
-                false,
+                LeaseOp::Renew,
                 count,
                 &mut messages,
                 &mut total_events,
@@ -309,7 +310,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                 0,
                 -7200,
                 first_close,
-                true,
+                LeaseOp::Close,
                 count,
                 &mut messages,
                 &mut total_events,
@@ -323,7 +324,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                     generation,
                     first,
                     first,
-                    false,
+                    LeaseOp::Open,
                     count,
                     &mut messages,
                     &mut total_events,
@@ -336,7 +337,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                         generation,
                         first,
                         first + 25,
-                        true,
+                        LeaseOp::Close,
                         count,
                         &mut messages,
                         &mut total_events,
@@ -354,7 +355,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -120,
         -120,
-        false,
+        LeaseOp::Open,
         count,
         &mut messages,
         &mut total_events,
@@ -366,7 +367,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -120,
         -60,
-        true,
+        LeaseOp::Close,
         count,
         &mut messages,
         &mut total_events,
@@ -378,7 +379,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -120,
         -60,
-        true,
+        LeaseOp::Close,
         count,
         &mut messages,
         &mut total_events,
@@ -390,7 +391,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -120,
         -90,
-        false,
+        LeaseOp::Renew,
         count,
         &mut messages,
         &mut total_events,
@@ -402,7 +403,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -4000,
         -3601,
-        false,
+        LeaseOp::Open,
         count,
         &mut messages,
         &mut total_events,
@@ -414,7 +415,7 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
         0,
         -5000,
         -4501,
-        false,
+        LeaseOp::Open,
         count,
         &mut messages,
         &mut total_events,
@@ -437,7 +438,16 @@ fn process_rss_bytes() -> u64 {
     pages * 4096
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
+/// Removes the broker's temporary directory on every exit, including a panic.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(tag: &str) -> TempDir {
     let base = env::var("TEST_TMPDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| env::temp_dir());
@@ -445,10 +455,10 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    base.join(format!(
+    TempDir(base.join(format!(
         "ownership_replay_{tag}_{nanos}_{}",
         std::process::id()
-    ))
+    )))
 }
 
 #[test]
@@ -466,7 +476,7 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
     let dir = temp_dir(profile.as_str());
 
     let seed_start = Instant::now();
-    let broker = DisposableBroker::start(&executable, &dir);
+    let broker = DisposableBroker::start(&executable, &dir.0);
     let (messages, events, payload_bytes) = {
         let mut conn = broker.connect();
         let create = format!(
@@ -495,7 +505,7 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
         load_s
     );
 
-    let broker = DisposableBroker::start(&executable, &dir);
+    let broker = DisposableBroker::start(&executable, &dir.0);
     let mut conn = broker.connect();
     let info = conn.request_json(&format!("$JS.API.STREAM.INFO.{STREAM}"), "{}");
     assert_eq!(json_u64(&info, "messages"), messages);
@@ -750,5 +760,4 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
     conn.unsubscribe(sid);
     drop(conn);
     broker.shutdown();
-    let _ = fs::remove_dir_all(&dir);
 }

@@ -246,11 +246,16 @@ directly by `serviceradar-telemetry-writer` (#7829, PR #7837) instead of Elixir 
 replay time; the pure-Rust store uses three typed flat key slabs (`Endpoint`, `ExactPeer`,
 `RelaxedPeer`), tombstone-free `u32` open-addressing slot tables, 28-byte `IntervalNode` entries in
 fixed 16,384-element chunk slabs (each carrying an index into an interned, reference-counted
-connected-remote table), an interned owner byte arena, address presence derived from active
-socket keys and renewable per-agent address leases, a 16,384-slot lazy hashed timing wheel (one
-live node per key, with per-key deadlines so a key can move to an earlier deadline), per-agent
-active-key tracking and per-lease membership for `SNAPSHOT` omission closure, and byte-budget
-projection of every allocation before an event mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
+connected-remote table) with intrusive free lists so closing, expiring and evicting never
+allocate, an interned owner byte arena, address presence derived from active socket keys and
+renewable per-agent address leases (an address close that arrives before its open is retained
+as a terminal tombstone, and each tracked address-lease key counts against `max_entries`), a
+16,384-slot lazy hashed timing wheel whose doubly-linked per-key links live in the key entries
+(each key is queued at most once and moves to an earlier deadline by an in-place relink),
+natural TTL expiry tracked apart from explicit closure (a delayed renewal or close after expiry
+reconciles to the same history as a replay), per-agent active-key tracking and per-lease
+membership for `SNAPSHOT` omission closure, and byte-budget projection of every allocation,
+including snapshot sessions and workload-identity cache entries, before it mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
 (2026-12-27)" below.
 
 **Where the index lives (recommended):** in-memory shards hosted by the EventWriter flow tier
@@ -906,7 +911,7 @@ is introduced to make an intermediate PR deployable.
 | Order | Scope and tasks | Evidence required before advancing |
 | --- | --- | --- |
 | P0 | This plan and approved Decision 10 | Strict OpenSpec validation; coordinator approval of Decision 10 recorded on 2026-10-22. That approval covers the plan only and is not a deployment authorization |
-| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | 0.2 and 0.3 passed (2026-12-27) via `rust/ownership-index` + `SRO1` (~120-188 B/key exact, ~7-15 s replay at 2.5M keys); 0.10 waived (2026-12-26) with pragmatic lab checks authorized for 0.1 and 0.4; P1 still requires 0.1 (median projected ownership rate <= 5 events/s/host) and 0.4 (full summary-key distribution and cap frequency), with only rounded anonymous lab measurements |
+| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | 0.2 and 0.3 passed (2026-12-27) via `rust/ownership-index` + `SRO1` (~121-190 B/key, ~9-16 s replay at 2.5M keys); 0.10 waived (2026-12-26) with pragmatic lab checks authorized for 0.1 and 0.4; P1 still requires 0.1 (median projected ownership rate <= 5 events/s/host) and 0.4 (full summary-key distribution and cap frequency), with only rounded anonymous lab measurements |
 | P2 | Additive lease, address, snapshot and summary wire messages; regenerated bindings; agent relay support (1.1, transport portion of 2.1, wire portion of 5.3) | Old-producer/new-consumer decoding; complete synthetic batches survive netprobe -> agent -> gateway -> core, including `ExecutableOwnership`; protobuf breaking and generated-artifact checks |
 | P3 | Ownership/summary publishers, streams, NATS permissions, history and summary warehouse processors (2.3-2.5, 5.1-5.2, 5.4-5.5) | Disjoint subjects, retention-bound refusal, whole-unit publish acknowledgement, append-only history/summary rows, retry behavior and StarRocks-required behavior |
 | P4 | Bounded index, time history, owner interning, expiry, placement, replay and batched lookup (3.1-3.8) | Port reuse, duplicate/reordered events, snapshots, history eviction, budget refusal, shard movement and warming tests; measured P1 store representation carried forward |
@@ -1165,40 +1170,43 @@ pinned file-backed NATS 2.14.0 broker, using the identical synthetic `2001:db8::
 as `ownership_replay_spike_test.exs`. In addition, every `connected` endpoint lease carries a
 representative remote endpoint (one of 4,096 synthetic upstream services, varying per
 port-reuse generation) that lookups must return, address presence covers all 2.5M unique
-local IPv6 addresses, and the replay timer and memory measurement include the initial
-`advance_time(0)` wheel drain that reconciles expired leases into a query-ready shard.
-Rounded results:
+local IPv6 addresses, unchanged renewal rounds are sent as `RENEW` (only new leases are
+`OPEN`), and the replay timer and memory measurement include the initial `advance_time(0)`
+wheel drain that reconciles expired leases into a query-ready shard. Accounted allocation is
+exact for slabs and vectors and a bucket-level estimate (every bucket plus control bytes) for
+std hash maps; the OS RSS delta is reported alongside as an independent check. Rounded results:
 
-| Keys / profile | Events | `SRO1` wire | Replay (`<= 120 s`) | Exact alloc B/key (`<= 200 B`) | RSS delta B/key | Lookup rate (1k batches) |
+| Keys / profile | Events | `SRO1` wire | Replay (`<= 120 s`) | Accounted alloc B/key (`<= 200 B`) | RSS delta B/key | Lookup rate (1k batches) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 100k / single | ~0.5M | ~39 MB | ~0.2 s | ~136 B | ~121 B | ~6.0M keys/s |
-| 100k / mixed | ~0.6M | ~52 MB | ~0.3 s | ~154 B | ~142 B | ~7.0M keys/s |
-| 100k / reuse | ~0.9M | ~84 MB | ~0.4 s | ~205 B | ~192 B | ~3.3M keys/s |
-| 2.5M / single | ~12.5M | ~1.0 GB | ~7 s | ~120 B | ~118 B | ~1.3M keys/s |
-| 2.5M / mixed | ~15.2M | ~1.3 GB | ~9 s | ~140 B | ~139 B | ~1.3M keys/s |
-| 2.5M / reuse | ~23.3M | ~2.1 GB | ~15 s | ~188 B | ~189 B | ~1.5M keys/s |
+| 100k / single | ~0.5M | ~39 MB | ~0.2 s | ~134 B | ~122 B | ~4.8M keys/s |
+| 100k / mixed | ~0.6M | ~52 MB | ~0.3 s | ~152 B | ~143 B | ~4.8M keys/s |
+| 100k / reuse | ~0.9M | ~84 MB | ~0.6 s | ~203 B | ~192 B | ~3.0M keys/s |
+| 2.5M / single | ~12.5M | ~1.0 GB | ~9 s | ~121 B | ~118 B | ~1.6M keys/s |
+| 2.5M / mixed | ~15.2M | ~1.3 GB | ~10 s | ~141 B | ~139 B | ~1.8M keys/s |
+| 2.5M / reuse | ~23.3M | ~2.1 GB | ~16 s | ~190 B | ~189 B | ~1.6M keys/s |
 
 The gate applies to the 2.5M-key shard. At 100k keys, fixed 16,384-entry chunk headroom is
 spread over 25x fewer keys, which puts the 100k `reuse` run above 200 B/key.
 
-At 2.5M keys (`reuse`), exact allocated memory was ~471 MB (OS RSS delta ~473 MB, within
+At 2.5M keys (`reuse`), accounted allocated memory was ~474 MB (OS RSS delta ~472 MB, within
 0.5%): `IntervalNode` slab ~231 MB (8.25M x 28 B, including the interned-remote index), key
-slabs ~90 MB (including a 4-byte per-key wheel deadline), key slot tables ~20 MB, address
-presence + slots ~77 MB (30.8 B/key due to 2.5M distinct synthetic IPv6 addresses; < 0.5 B/key
-when 128-2,000 keys share a host IP), per-agent snapshot keys ~21 MB, lazy expiry wheel
-~20 MB, interned owners + agents ~11 MB (19,532 owners with 256-byte cmdline and
-`ExecutableOwnership`), and the interned remote table ~0.1 MB.
+slabs ~111 MB (including a 16-byte per-key block holding the history head, wheel deadline and
+the doubly-linked wheel links, which replaced the separate wheel node slab), key slot tables
+~20 MB, address presence + slots ~77 MB (30.8 B/key due to 2.5M distinct synthetic IPv6
+addresses; < 0.5 B/key when 128-2,000 keys share a host IP), per-agent snapshot keys ~21 MB,
+the 16,384-slot wheel head array ~0.07 MB, interned owners + agents ~14 MB (19,532 owners with
+256-byte cmdline and `ExecutableOwnership`), and the interned remote table ~0.1 MB.
 
 Compared against the key-copy JSON/ETS scale runs in [replay-costs.md](replay-costs.md),
-replay improved by ~23x (`single`), ~28x (`mixed`), and ~29x (`reuse`), while wire payload
-shrank ~8-9x and memory dropped by ~44 B/key (`single`), ~54 B/key (`mixed`), and ~82 B/key
+replay improved by ~17x (`single`), ~25x (`mixed`), and ~27x (`reuse`), while wire payload
+shrank ~8-9x and memory dropped by ~43 B/key (`single`), ~53 B/key (`mixed`), and ~80 B/key
 (`reuse`).
 
 Evidence:
-- 2.5M `single`: [invocation 17f33543](https://carverauto.buildbuddy.io/invocation/17f33543-0f72-4a94-89c9-700ce8ba50df)
-- 2.5M `mixed`: [invocation 2addfef6](https://carverauto.buildbuddy.io/invocation/2addfef6-1b3c-47f6-a5b9-7cc80b40c38a)
-- 2.5M `reuse`: [invocation 09676a99](https://carverauto.buildbuddy.io/invocation/09676a99-9d6b-405a-a9e6-262fabf17535)
-- 100k `single` / `mixed` / `reuse`: [d9992bb4](https://carverauto.buildbuddy.io/invocation/d9992bb4-c46e-42f6-8d15-7a5cf88cbbcb), [e9584b8f](https://carverauto.buildbuddy.io/invocation/e9584b8f-377d-46a5-8daf-965c9884414a), [9d54b581](https://carverauto.buildbuddy.io/invocation/9d54b581-bfcf-4143-a9d2-3cd7fd4b5015)
+- 2.5M `single`: [invocation 2cbc1db9](https://carverauto.buildbuddy.io/invocation/2cbc1db9-5810-4b78-9600-0a7364c089ad)
+- 2.5M `mixed`: [invocation dce9e7bd](https://carverauto.buildbuddy.io/invocation/dce9e7bd-4f25-42f8-8a19-568e7a6aabc7)
+- 2.5M `reuse`: [invocation aa826781](https://carverauto.buildbuddy.io/invocation/aa826781-f081-44ed-a81d-070128373958)
+- 100k `single` / `mixed` / `reuse`: [9f1ea683](https://carverauto.buildbuddy.io/invocation/9f1ea683-a1f1-4dc2-b286-be927d67eb98), [ebcd72f4](https://carverauto.buildbuddy.io/invocation/ebcd72f4-2ac7-4137-99b9-771dd85359b5), [9f3be774](https://carverauto.buildbuddy.io/invocation/9f3be774-dd2c-4033-8c46-a4b5c27ed233)
 
 Still deferred to Phases 3-4 (not part of the shard store spike): cross-shard watch
 registrations, late decision states, distributed shard placement/rebalancing, live CNPG

@@ -302,6 +302,8 @@ pub enum LookupOutcome {
         owner_id: u32,
         first_seen: i64,
         finish: i64,
+        /// Explicitly ended by `CLOSE` or `SNAPSHOT` omission. A lease that
+        /// lapsed by TTL reports `false`; its `finish` is the lapse time.
         closed: bool,
         connected: bool,
         remote: Option<RemoteEndpoint>,

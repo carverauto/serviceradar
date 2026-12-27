@@ -169,37 +169,42 @@ pulls, file-backed NATS 2.14.0 broker, graceful restart, and every reconstructio
 It adds address presence, lazy timing-wheel expiry, per-agent snapshot tracking, and a
 representative remote endpoint on every `connected` endpoint lease (one of 4,096 synthetic
 upstream services, varying per port-reuse generation), which the reconstruction checks
-compare on both the current and the prior owner. The replay timer and memory figures include
-the initial `advance_time(0)` wheel drain that makes the shard query-ready. It reports both
-exact container allocated bytes and Linux `/proc/self/statm` OS RSS delta.
+compare on both the current and the prior owner. Unchanged renewal rounds and the stale
+renewal control are sent as `RENEW`; only new leases are `OPEN`. The replay timer and memory
+figures include the initial `advance_time(0)` wheel drain that makes the shard query-ready.
+It reports both the shard's accounted allocated bytes (exact for slabs and vectors, a
+bucket-level estimate for std hash maps; printed as `bytes_per_key_exact`) and Linux
+`/proc/self/statm` OS RSS delta.
 
-| Keys / profile | Events | `SRO1` payload | Replay | Decode+apply | Wait | Exact alloc / key | RSS delta / key | Lookup rate | Evidence |
+| Keys / profile | Events | `SRO1` payload | Replay | Decode+apply | Wait | Accounted alloc / key | RSS delta / key | Lookup rate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100k / single | 500,006 | 39.0 MB | 0.22 s | 0.15 s | 0.06 s | 136.2 B | 121.1 B | 6.00M/s | [100k single](https://carverauto.buildbuddy.io/invocation/d9992bb4-c46e-42f6-8d15-7a5cf88cbbcb) |
-| 100k / mixed | 606,006 | 52.0 MB | 0.26 s | 0.16 s | 0.06 s | 154.0 B | 142.2 B | 7.02M/s | [100k mixed](https://carverauto.buildbuddy.io/invocation/e9584b8f-377d-46a5-8daf-965c9884414a) |
-| 100k / reuse | 930,006 | 84.5 MB | 0.44 s | 0.32 s | 0.11 s | 204.6 B | 192.4 B | 3.27M/s | [100k reuse](https://carverauto.buildbuddy.io/invocation/9d54b581-bfcf-4143-a9d2-3cd7fd4b5015) |
-| 2.5M / single | 12,500,006 | 975 MB | 6.56 s | 4.91 s | 1.39 s | 119.6 B | 118.4 B | 1.31M/s | [2.5M single](https://carverauto.buildbuddy.io/invocation/17f33543-0f72-4a94-89c9-700ce8ba50df) |
-| 2.5M / mixed | 15,150,006 | 1.30 GB | 8.63 s | 6.55 s | 1.77 s | 139.9 B | 138.8 B | 1.31M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/2addfef6-1b3c-47f6-a5b9-7cc80b40c38a) |
-| 2.5M / reuse | 23,250,006 | 2.12 GB | 14.98 s | 11.14 s | 3.26 s | 188.2 B | 189.1 B | 1.51M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/09676a99-9d6b-405a-a9e6-262fabf17535) |
+| 100k / single | 500,006 | 39.0 MB | 0.21 s | 0.13 s | 0.04 s | 134.1 B | 121.9 B | 4.78M/s | [100k single](https://carverauto.buildbuddy.io/invocation/9f1ea683-a1f1-4dc2-b286-be927d67eb98) |
+| 100k / mixed | 606,006 | 52.0 MB | 0.29 s | 0.17 s | 0.07 s | 151.8 B | 143.3 B | 4.81M/s | [100k mixed](https://carverauto.buildbuddy.io/invocation/ebcd72f4-2ac7-4137-99b9-771dd85359b5) |
+| 100k / reuse | 930,006 | 84.5 MB | 0.61 s | 0.40 s | 0.13 s | 202.5 B | 192.3 B | 2.96M/s | [100k reuse](https://carverauto.buildbuddy.io/invocation/9f3be774-dd2c-4033-8c46-a4b5c27ed233) |
+| 2.5M / single | 12,500,006 | 975 MB | 8.95 s | 6.78 s | 1.49 s | 120.9 B | 118.4 B | 1.62M/s | [2.5M single](https://carverauto.buildbuddy.io/invocation/2cbc1db9-5810-4b78-9600-0a7364c089ad) |
+| 2.5M / mixed | 15,150,006 | 1.30 GB | 9.59 s | 7.01 s | 2.21 s | 141.3 B | 138.8 B | 1.75M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/dce9e7bd-4f25-42f8-8a19-568e7a6aabc7) |
+| 2.5M / reuse | 23,250,006 | 2.12 GB | 15.77 s | 11.48 s | 3.62 s | 189.6 B | 188.8 B | 1.60M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/aa826781-f081-44ed-a81d-070128373958) |
 
 The 200 B/key gate applies at 2.5M keys. The 100k `reuse` run exceeds it because the fixed
 16,384-entry chunk headroom of each slab is spread over 25x fewer keys.
 
-Seeding (outside the replay timer) took `5.44 s`, `7.58 s`, and `21.49 s` at 2.5M keys
+Seeding (outside the replay timer) took `7.16 s`, `8.30 s`, and `13.34 s` at 2.5M keys
 (`single`, `mixed`, `reuse`). Raw test output prints the seed line with the label
 `ownership_nif_seed` from before the pure-Rust crate pivot.
 
-2.5M-key exact memory breakdown (bytes):
+2.5M-key accounted memory breakdown (bytes). Key entries include a 16-byte per-key block
+(history head, wheel deadline and doubly-linked wheel links), so the wheel itself is only its
+16,384-slot head array:
 
 | Profile | Key entries | Key slots | Intervals (28 B) | Owners + slots + agents | Addr presence + slots | Wheel | Agent keys | Remote table | Total alloc | RSS delta |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| single | 90.4 MB | 19.9 MB | 70.2 MB | 11.1 MB | 76.9 MB | 20.1 MB | 10.1 MB | 0.1 MB | 298.9 MB | 295.9 MB |
-| mixed | 90.4 MB | 19.9 MB | 111.0 MB | 11.1 MB | 76.9 MB | 20.1 MB | 20.1 MB | 0.1 MB | 349.7 MB | 347.0 MB |
-| reuse | 90.4 MB | 19.9 MB | 231.2 MB | 11.1 MB | 76.9 MB | 20.1 MB | 20.7 MB | 0.1 MB | 470.6 MB | 472.7 MB |
+| single | 110.6 MB | 19.9 MB | 70.2 MB | 14.4 MB | 76.9 MB | 0.07 MB | 10.1 MB | 0.1 MB | 302.3 MB | 295.9 MB |
+| mixed | 110.6 MB | 19.9 MB | 111.0 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.1 MB | 0.1 MB | 353.2 MB | 347.1 MB |
+| reuse | 110.6 MB | 19.9 MB | 231.2 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.7 MB | 0.1 MB | 474.0 MB | 472.0 MB |
 
 The synthetic corpus assigns 2.5M unique IPv6 addresses (one per key), inflating address
 presence to 30.8 B/key. In realistic deployments where 128-2,000 keys share a host IP, that
-component drops below 0.5 B/key (leaving ~89 B, ~109 B, and ~157 B per key).
+component drops below 0.5 B/key (leaving ~91 B, ~111 B, and ~159 B per key).
 
 Reproduce on remote Bazel:
 
