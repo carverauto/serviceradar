@@ -201,6 +201,8 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
     assigns =
       assigns
       |> assign(:device_fields, device_filter_fields(config))
+      |> assign(:it_iot_dpi_options, Enum.map(it_iot_dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
+      |> assign(:ot_dpi_options, Enum.map(ot_dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
       |> assign(:dpi_protocol_options, Enum.map(dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
       |> assign(:filter_ops, [
         {"contains", "contains"},
@@ -408,13 +410,87 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
             </label>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-            <.dpi_toggle
-              :for={{protocol, label} <- @dpi_protocol_options}
-              name={protocol}
-              label={label}
-              checked={truthy?(@form["dpi"]["protocols"][protocol])}
+          <div class="space-y-3">
+            <div class="text-xs font-semibold uppercase tracking-wide text-sr-muted">
+              Phase 1 IT / IoT Dissectors
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <.dpi_toggle
+                :for={{protocol, label} <- @it_iot_dpi_options}
+                name={protocol}
+                label={label}
+                checked={truthy?(@form["dpi"]["protocols"][protocol])}
+              />
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <div class="text-xs font-semibold uppercase tracking-wide text-sr-muted">
+              Phase 2 OT / ICS / BMS Dissectors (opt-in)
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <.dpi_toggle
+                :for={{protocol, label} <- @ot_dpi_options}
+                name={protocol}
+                label={label}
+                checked={truthy?(@form["dpi"]["protocols"][protocol])}
+              />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-sr-line">
+            <.number_input
+              name="form[dpi][max_events_per_sec]"
+              label="Max events / sec"
+              value={@form["dpi"]["max_events_per_sec"] || "0"}
+              min="0"
             />
+            <.number_input
+              name="form[dpi][cpu_budget_pct]"
+              label="CPU budget (%)"
+              value={@form["dpi"]["cpu_budget_pct"] || "0"}
+              min="0"
+              max="100"
+            />
+            <label class="flex cursor-pointer items-center justify-start gap-3 pt-5">
+              <input type="hidden" name="form[dpi][allow_passive_host_creation]" value="false" />
+              <input
+                type="checkbox"
+                name="form[dpi][allow_passive_host_creation]"
+                value="true"
+                class={ui_toggle_class(size: "sm")}
+                checked={truthy?(@form["dpi"]["allow_passive_host_creation"])}
+              />
+              <span class="text-sm font-medium text-sr-ink">Allow passive host creation</span>
+            </label>
+          </div>
+
+          <div class="space-y-2 pt-2 border-t border-sr-line">
+            <div class="text-xs font-semibold uppercase tracking-wide text-sr-muted">
+              Identifying field capture opt-ins (off by default)
+            </div>
+            <div class="flex flex-wrap gap-4">
+              <label
+                :for={
+                  {flag, label} <- [
+                    {"dhcp_hostname", "DHCP Hostname (Opt 12)"},
+                    {"dhcp_vendor_class", "DHCP Vendor Class (Opt 60)"},
+                    {"http_uri", "HTTP URI (IPP path)"}
+                  ]
+                }
+                class="flex cursor-pointer items-center gap-2 text-xs text-sr-ink"
+              >
+                <input type="hidden" name={"form[dpi][capture][#{flag}]"} value="false" />
+                <input
+                  type="checkbox"
+                  name={"form[dpi][capture][#{flag}]"}
+                  value="true"
+                  class={ui_toggle_class(size: "xs")}
+                  checked={truthy?(get_in(@form, ["dpi", "capture", flag]))}
+                />
+                <span>{label}</span>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -572,6 +648,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
   attr(:label, :string, required: true)
   attr(:value, :any, default: "")
   attr(:min, :string, default: nil)
+  attr(:max, :string, default: nil)
 
   defp number_input(assigns) do
     ~H"""
@@ -582,6 +659,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
         name={@name}
         value={@value}
         min={@min}
+        max={@max}
         class={ui_field_class(size: "sm", class: "w-full")}
       />
     </label>
@@ -605,5 +683,23 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
   defp dpi_protocol_label("quic"), do: "QUIC"
   defp dpi_protocol_label("mqtt"), do: "MQTT"
   defp dpi_protocol_label("bittorrent"), do: "BitTorrent"
+  defp dpi_protocol_label("dhcpv4_asset"), do: "DHCPv4"
+  defp dpi_protocol_label("dhcpv6_asset"), do: "DHCPv6"
+  defp dpi_protocol_label("ssdp_upnp"), do: "SSDP/UPnP"
+  defp dpi_protocol_label("nbns_role"), do: "NBNS"
+  defp dpi_protocol_label("llmnr_header"), do: "LLMNR"
+  defp dpi_protocol_label("ipp_jetdirect"), do: "IPP/JetDirect"
+  defp dpi_protocol_label("rtsp_onvif"), do: "RTSP/ONVIF"
+  defp dpi_protocol_label("sip_sdp"), do: "SIP/SDP"
+  defp dpi_protocol_label("snmp_passive"), do: "SNMP (passive)"
+  defp dpi_protocol_label("modbus_tcp"), do: "Modbus TCP"
+  defp dpi_protocol_label("ethernet_ip_cip"), do: "EtherNet/IP CIP"
+  defp dpi_protocol_label("bacnet_ip"), do: "BACnet/IP"
+  defp dpi_protocol_label("s7comm"), do: "S7comm"
+  defp dpi_protocol_label("opc_ua"), do: "OPC UA"
+  defp dpi_protocol_label("dnp3"), do: "DNP3"
+  defp dpi_protocol_label("iec104"), do: "IEC-104"
+  defp dpi_protocol_label("profinet_dcp"), do: "PROFINET DCP"
+  defp dpi_protocol_label("cea852_lonworks"), do: "CEA-852/LonWorks"
   defp dpi_protocol_label(protocol), do: Phoenix.Naming.humanize(protocol)
 end

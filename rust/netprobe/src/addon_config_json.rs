@@ -67,12 +67,39 @@ impl Default for AddonConfigJson {
     }
 }
 
+/// Parsed-only schema fields from `addons/netprobe/config.schema.json`;
+/// the `DpiConfig` proto does not carry them yet.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CaptureFlagsJson {
+    #[serde(default)]
+    pub dhcp_hostname: bool,
+    #[serde(default)]
+    pub dhcp_vendor_class: bool,
+    #[serde(default)]
+    pub http_uri: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DpiJson {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub protocols: Vec<String>,
+    // Parsed to accept the full `addons/netprobe/config.schema.json` shape;
+    // not yet forwarded through the `DpiConfig` proto.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub max_events_per_sec: u32,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub cpu_budget_pct: u32,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub allow_passive_host_creation: bool,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub capture: CaptureFlagsJson,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -33,7 +33,10 @@ use self::{
     defaults::{apply_active_filter, apply_retired_filter},
     identity::{apply_device_type_filter, apply_mac_filter},
     ip::apply_ip_filter,
-    jsonb::{apply_jsonb_text_filter, apply_tags_filter},
+    jsonb::{
+        apply_jsonb_array_filter, apply_jsonb_int_filter, apply_jsonb_text_filter,
+        apply_tags_filter,
+    },
     seen::{apply_availability_changed_at_filter, apply_first_seen_filter, apply_last_seen_filter},
 };
 use super::DeviceQuery;
@@ -297,6 +300,29 @@ pub(super) fn apply_filter<'a>(
         // Same text-vs-equality bug as vendor_name: `model:%2920%` is a pattern.
         "model" => {
             query = apply_text_filter!(query, filter, col_model)?;
+        }
+        // Passive asset classification fields stored in metadata JSONB.
+        "device_class" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "device_class")?;
+        }
+        "purdue_level" => {
+            query = apply_jsonb_int_filter(query, filter, "metadata", "purdue_level")?;
+        }
+        "firmware_version" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "firmware_version")?;
+        }
+        "observed_protocols" => {
+            query = apply_jsonb_array_filter(query, filter, "metadata", "observed_protocols")?;
+        }
+        "classification_confidence" => {
+            query = apply_jsonb_int_filter(query, filter, "metadata", "classification_confidence")?;
+        }
+        "classification_pack_version" => {
+            query =
+                apply_jsonb_text_filter(query, filter, "metadata", "classification_pack_version")?;
+        }
+        "classification_evidence" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "classification_evidence")?;
         }
         // OCSF risk_level
         "risk_level" => {

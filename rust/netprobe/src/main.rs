@@ -18,6 +18,8 @@ mod capture_plan;
 // `capture` above carries this.
 #[allow(dead_code)]
 mod census;
+#[allow(dead_code)]
+mod classifier;
 mod config;
 mod dpi;
 #[cfg(target_os = "linux")]
@@ -316,6 +318,8 @@ async fn main() -> Result<()> {
             .addon_socket
             .clone()
             .unwrap_or_else(|| default_addon_socket_path(&args.socket));
+        let (asset_classification_tx, _asset_classification_rx) =
+            tokio::sync::broadcast::channel(64);
         let addon = addon_service::NetprobeAddon::new(
             env!("CARGO_PKG_VERSION"),
             addon_service::TelemetryChannels {
@@ -324,6 +328,7 @@ async fn main() -> Result<()> {
                 process: process_snapshot_tx.clone(),
                 fingerprint: fingerprint_event_tx.clone(),
                 dpi: dpi_event_tx.clone(),
+                asset_classification: Some(asset_classification_tx),
             },
             // The SAME RuntimeConfig the IPC server holds, so both channels
             // converge on one VisibilityState rather than two that can disagree

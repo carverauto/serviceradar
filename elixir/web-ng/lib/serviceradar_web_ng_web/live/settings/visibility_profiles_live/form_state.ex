@@ -4,7 +4,17 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
   @default_partition "default"
   @default_sample_interval_ms 60_000
   @default_retention_days 30
-  @dpi_protocols ~w(http1 http2 tls dns ssh ftp quic mqtt bittorrent)
+  @it_iot_dpi_protocols ~w(
+    http1 http2 tls dns ssh ftp quic mqtt bittorrent
+    dhcpv4_asset dhcpv6_asset ssdp_upnp nbns_role llmnr_header
+    ipp_jetdirect rtsp_onvif sip_sdp snmp_passive
+  )
+  @ot_dpi_protocols ~w(
+    modbus_tcp ethernet_ip_cip bacnet_ip s7comm opc_ua
+    dnp3 iec104 profinet_dcp cea852_lonworks
+  )
+  @dpi_protocols @it_iot_dpi_protocols ++ @ot_dpi_protocols
+  @capture_flag_keys ~w(dhcp_hostname dhcp_vendor_class http_uri)
   @flow_protocols ~w(tcp udp quic)
 
   def default_form do
@@ -21,6 +31,10 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       "fingerprint" => %{"tcp" => "true", "tls" => "true", "http" => "true"},
       "dpi" => %{
         "enabled" => "false",
+        "max_events_per_sec" => "0",
+        "cpu_budget_pct" => "0",
+        "allow_passive_host_creation" => "false",
+        "capture" => Map.new(@capture_flag_keys, &{&1, "false"}),
         "protocols" => Map.new(@dpi_protocols, &{&1, "false"})
       },
       "flow_attribution" => Map.new(@flow_protocols, &{&1, "false"}),
@@ -51,6 +65,15 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       },
       "dpi" => %{
         "enabled" => bool_string(map_truthy?(dpi, "enabled") or dpi_protocols != []),
+        "max_events_per_sec" =>
+          to_string(Map.get(dpi, "max_events_per_sec", atom_value(dpi, "max_events_per_sec", 0)) || 0),
+        "cpu_budget_pct" => to_string(Map.get(dpi, "cpu_budget_pct", atom_value(dpi, "cpu_budget_pct", 0)) || 0),
+        "allow_passive_host_creation" => bool_string(map_truthy?(dpi, "allow_passive_host_creation")),
+        "capture" =>
+          Map.new(@capture_flag_keys, fn flag ->
+            capture = Map.get(dpi, "capture", atom_value(dpi, "capture", %{})) || %{}
+            {flag, bool_string(map_truthy?(capture, flag))}
+          end),
         "protocols" =>
           Map.new(@dpi_protocols, fn protocol ->
             {protocol, bool_string(protocol in dpi_protocols or map_truthy?(dpi, protocol))}
@@ -72,6 +95,9 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
 
     dpi = Map.merge(default_form()["dpi"], stringify_params(form["dpi"] || %{}))
 
+    dpi_capture =
+      Map.merge(default_form()["dpi"]["capture"], stringify_params(dpi["capture"] || %{}))
+
     dpi_protocols =
       Map.merge(default_form()["dpi"]["protocols"], stringify_params(dpi["protocols"] || %{}))
 
@@ -83,7 +109,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
 
     form
     |> Map.put("fingerprint", fingerprint)
-    |> Map.put("dpi", Map.put(dpi, "protocols", dpi_protocols))
+    |> Map.put("dpi", dpi |> Map.put("capture", dpi_capture) |> Map.put("protocols", dpi_protocols))
     |> Map.put("flow_attribution", flow_attribution)
   end
 
@@ -107,6 +133,13 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       },
       dpi: %{
         "enabled" => dpi_enabled?,
+        "max_events_per_sec" => max(0, parse_int(form["dpi"]["max_events_per_sec"], 0)),
+        "cpu_budget_pct" => form["dpi"]["cpu_budget_pct"] |> parse_int(0) |> max(0) |> min(100),
+        "allow_passive_host_creation" => truthy?(form["dpi"]["allow_passive_host_creation"]),
+        "capture" =>
+          Map.new(@capture_flag_keys, fn flag ->
+            {flag, truthy?(get_in(form, ["dpi", "capture", flag]))}
+          end),
         "protocols" => if(dpi_enabled?, do: selected_dpi_protocols(form["dpi"]["protocols"]), else: [])
       },
       flow_attribution: selected_flow_attribution(form["flow_attribution"]),
@@ -144,6 +177,9 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
   def target_count_label(count), do: "Targets #{count} devices"
 
   def dpi_protocols, do: @dpi_protocols
+  def it_iot_dpi_protocols, do: @it_iot_dpi_protocols
+  def ot_dpi_protocols, do: @ot_dpi_protocols
+  def capture_flag_keys, do: @capture_flag_keys
   def flow_protocols, do: @flow_protocols
 
   def fingerprint_enabled?(profile, name), do: map_truthy?(profile.fingerprint || %{}, name)
@@ -222,6 +258,13 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
     case key do
       "enabled" -> Map.get(map, :enabled, default)
       "protocols" -> Map.get(map, :protocols, default)
+      "max_events_per_sec" -> Map.get(map, :max_events_per_sec, default)
+      "cpu_budget_pct" -> Map.get(map, :cpu_budget_pct, default)
+      "allow_passive_host_creation" -> Map.get(map, :allow_passive_host_creation, default)
+      "capture" -> Map.get(map, :capture, default)
+      "dhcp_hostname" -> Map.get(map, :dhcp_hostname, default)
+      "dhcp_vendor_class" -> Map.get(map, :dhcp_vendor_class, default)
+      "http_uri" -> Map.get(map, :http_uri, default)
       "tcp" -> Map.get(map, :tcp, default)
       "tls" -> Map.get(map, :tls, default)
       "http" -> Map.get(map, :http, default)
@@ -233,6 +276,24 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       "quic" -> Map.get(map, :quic, default)
       "mqtt" -> Map.get(map, :mqtt, default)
       "bittorrent" -> Map.get(map, :bittorrent, default)
+      "dhcpv4_asset" -> Map.get(map, :dhcpv4_asset, default)
+      "dhcpv6_asset" -> Map.get(map, :dhcpv6_asset, default)
+      "ssdp_upnp" -> Map.get(map, :ssdp_upnp, default)
+      "nbns_role" -> Map.get(map, :nbns_role, default)
+      "llmnr_header" -> Map.get(map, :llmnr_header, default)
+      "ipp_jetdirect" -> Map.get(map, :ipp_jetdirect, default)
+      "rtsp_onvif" -> Map.get(map, :rtsp_onvif, default)
+      "sip_sdp" -> Map.get(map, :sip_sdp, default)
+      "snmp_passive" -> Map.get(map, :snmp_passive, default)
+      "modbus_tcp" -> Map.get(map, :modbus_tcp, default)
+      "ethernet_ip_cip" -> Map.get(map, :ethernet_ip_cip, default)
+      "bacnet_ip" -> Map.get(map, :bacnet_ip, default)
+      "s7comm" -> Map.get(map, :s7comm, default)
+      "opc_ua" -> Map.get(map, :opc_ua, default)
+      "dnp3" -> Map.get(map, :dnp3, default)
+      "iec104" -> Map.get(map, :iec104, default)
+      "profinet_dcp" -> Map.get(map, :profinet_dcp, default)
+      "cea852_lonworks" -> Map.get(map, :cea852_lonworks, default)
       "udp" -> Map.get(map, :udp, default)
       _ -> default
     end

@@ -167,7 +167,8 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
         "netprobe_mdns",
         "netprobe_fingerprint",
         "netprobe_dpi",
-        "netprobe_process"
+        "netprobe_process",
+        "netprobe_asset_classification"
       ]
   end
 

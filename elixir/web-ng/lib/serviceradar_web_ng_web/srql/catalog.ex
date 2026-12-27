@@ -300,6 +300,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "type_id",
         "type",
         "vendor_name",
+        "device_class",
+        "purdue_level",
+        "firmware_version",
+        "observed_protocols",
+        "classification_confidence",
+        "classification_pack_version",
+        "classification_evidence",
         "discovery_sources",
         "awx_managed",
         "tags",
@@ -334,7 +341,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "kev"
       ],
       # Fields backed by array columns - builder will always use list syntax for these
-      array_fields: ["discovery_sources", "tags"],
+      array_fields: ["discovery_sources", "tags", "observed_protocols"],
       # Low-cardinality fields with a stable, curated value set. Editors offer
       # these as completions so users discover the correct spelling/syntax (e.g.
       # `discovery_sources:(awx)`) instead of guessing `%awx%`. Static by design:

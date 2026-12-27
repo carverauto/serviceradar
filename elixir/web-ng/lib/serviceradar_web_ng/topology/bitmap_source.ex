@@ -19,7 +19,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapSource do
   require Ash.Query
 
   @actor SystemActor.system(:topology_bitmap_source)
-  @base_facets ~w(vendor region vlan device_class os_name os_version availability)
+  @base_facets ~w(vendor region vlan device_class asset_class os_name os_version availability)
   @page_size 500
 
   def supported_facets(:device) do
@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapSource do
         "region" => "Region",
         "vlan" => "Inventory VLAN",
         "device_class" => "Device class",
+        "asset_class" => "Asset class",
         "os_name" => "Operating system",
         "os_version" => "OS version",
         "availability" => "Availability"
@@ -157,6 +158,19 @@ defmodule ServiceRadarWebNG.Topology.BitmapSource do
       |> Ash.Query.calculate(:vlan, :string, expr(fragment("left(btrim(?), 257)", vlan_uid)))
       |> Ash.Query.calculate(:device_type, :string, expr(fragment("left(btrim(?), 257)", type)))
       |> Ash.Query.calculate(
+        :asset_class,
+        :string,
+        expr(
+          fragment(
+            "CASE WHEN jsonb_typeof(? -> 'device_class') = 'string' THEN left(btrim(? ->> 'device_class'), 257) WHEN jsonb_typeof(? -> 'passive_classification' -> 'device_class') = 'string' THEN left(btrim(? -> 'passive_classification' ->> 'device_class'), 257) END",
+            metadata,
+            metadata,
+            metadata,
+            metadata
+          )
+        )
+      )
+      |> Ash.Query.calculate(
         :os_name,
         :string,
         expr(fragment("CASE WHEN jsonb_typeof(? -> 'name') = 'string' THEN left(btrim(? ->> 'name'), 257) END", os, os))
@@ -216,6 +230,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapSource do
       {"vlan", device.calculations.vlan},
       {"device_class",
        if(is_nil(device.type_id), do: device.calculations.device_type, else: Integer.to_string(device.type_id))},
+      {"asset_class", device.calculations.asset_class},
       {"os_name", device.calculations.os_name},
       {"os_version", device.calculations.os_version},
       {"availability", availability(device)}

@@ -35,6 +35,50 @@ pub(in crate::query::devices) fn collect_filter_params(
             }
         }
         "model" => collect_text_params(params, filter, true),
+        "device_class"
+        | "firmware_version"
+        | "classification_pack_version"
+        | "classification_evidence" => {
+            collect_jsonb_subkey_params(params, filter, "metadata", filter.field.as_str())
+        }
+        "observed_protocols" => match filter.op {
+            FilterOp::Eq | FilterOp::NotEq => {
+                params.push(BindParam::Text(filter.value.as_scalar()?.to_string()));
+                Ok(())
+            }
+            FilterOp::In | FilterOp::NotIn => {
+                let values = filter.value.as_list()?.to_vec();
+                if values.is_empty() {
+                    return Ok(());
+                }
+                params.push(BindParam::TextArray(values));
+                Ok(())
+            }
+            _ => Err(ServiceError::InvalidRequest(
+                "JSONB array field 'metadata.observed_protocols' only supports equality and list filters".into(),
+            )),
+        },
+        "purdue_level" | "classification_confidence" => {
+            let value: i64 = filter.value.as_scalar()?.parse().map_err(|_| {
+                ServiceError::InvalidRequest(format!("field '{}' must be an integer", filter.field))
+            })?;
+            if !matches!(
+                filter.op,
+                FilterOp::Eq
+                    | FilterOp::NotEq
+                    | FilterOp::Gt
+                    | FilterOp::Gte
+                    | FilterOp::Lt
+                    | FilterOp::Lte
+            ) {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "numeric field '{}' only supports equality and comparison filters",
+                    filter.field
+                )));
+            }
+            params.push(BindParam::Int(value));
+            Ok(())
+        }
         "mac" => collect_mac_params(params, filter),
         "ip" => collect_ip_params(params, filter),
         "gateway_id"

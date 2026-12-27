@@ -77,6 +77,21 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert conn.status == 403
     end
 
+    test "a mobile token can read device classification but cannot override it" do
+      uid = "dev-synthetic-01"
+
+      allowed = run("GET", "/api/devices/#{uid}/classification", "mobile")
+      refute allowed.halted
+
+      denied_write = run("PUT", "/api/devices/#{uid}/classification", "mobile")
+      assert denied_write.halted
+      assert denied_write.status == 403
+
+      denied_other = run("GET", "/api/devices/#{uid}/classification", "plugin.publish")
+      assert denied_other.halted
+      assert denied_other.status == 403
+    end
+
     test "a settings.restore token reaches the four Terraform declarative settings families only" do
       id = Ecto.UUID.generate()
 

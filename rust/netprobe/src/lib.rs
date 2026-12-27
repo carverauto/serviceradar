@@ -11,6 +11,7 @@ pub mod capabilities;
 pub mod capture;
 pub mod capture_plan;
 pub mod census;
+pub mod classifier;
 pub mod config;
 pub mod dpi;
 #[cfg(target_os = "linux")]

@@ -350,7 +350,14 @@ fn check_time(end: Instant) -> Result<(), Error> {
 fn valid_facet(name: &str) -> bool {
     matches!(
         name,
-        "vendor" | "region" | "vlan" | "device_class" | "os_name" | "os_version" | "availability"
+        "vendor"
+            | "region"
+            | "vlan"
+            | "device_class"
+            | "asset_class"
+            | "os_name"
+            | "os_version"
+            | "availability"
     ) || name
         .strip_prefix("tag:")
         .is_some_and(|key| (1..=60).contains(&key.len()))

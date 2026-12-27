@@ -248,3 +248,150 @@ fn page_window<'a>(query: DeviceQuery<'a>, plan: &QueryPlan) -> DeviceQuery<'a> 
         query.offset(plan.offset)
     }
 }
+
+#[cfg(test)]
+mod passive_classification_tests {
+    use super::*;
+    use crate::jsonb::DbJson;
+    use crate::parser::parse;
+    use crate::query::QueryPlan;
+    use chrono::Utc;
+
+    fn sample_device(metadata: Option<DbJson>) -> DeviceRow {
+        let now = Utc::now();
+        DeviceRow {
+            uid: "dev-synthetic-01".to_string(),
+            type_id: 7,
+            device_type: Some("IOT".to_string()),
+            name: Some("plc-01".to_string()),
+            hostname: Some("plc-01.example.com".to_string()),
+            ip: Some("192.0.2.50".to_string()),
+            mac: Some("00:00:5e:00:53:10".to_string()),
+            uid_alt: None,
+            vendor_name: Some("Acme Controls".to_string()),
+            model: Some("PLC-100".to_string()),
+            domain: None,
+            zone: None,
+            subnet_uid: None,
+            vlan_uid: None,
+            region: None,
+            first_seen_time: Some(now),
+            last_seen_time: Some(now),
+            created_time: now,
+            modified_time: now,
+            risk_level_id: None,
+            risk_level: None,
+            risk_score: None,
+            is_managed: Some(false),
+            is_compliant: None,
+            is_trusted: None,
+            os: None,
+            hw_info: None,
+            network_interfaces: None,
+            owner: None,
+            org: None,
+            groups: None,
+            agent_list: None,
+            gateway_id: None,
+            agent_id: None,
+            availability_source_agent_id: None,
+            discovery_sources: Some(vec!["passive-netprobe".to_string()]),
+            is_available: Some(true),
+            availability_state: "available".to_string(),
+            availability_decided_by: None,
+            availability_changed_at: None,
+            availability_conflict: false,
+            availability_agents: None,
+            is_active: Some(true),
+            tags: None,
+            metadata,
+            deleted_at: None,
+            deleted_by: None,
+            deleted_reason: None,
+            source_retired_at: None,
+            partition: "default".to_string(),
+            switch_port_attachment: None,
+        }
+    }
+
+    #[test]
+    fn projects_passive_classification_fields_and_empty_defaults() {
+        let unclassified = sample_device(None).into_json();
+        assert_eq!(unclassified["device_class"], serde_json::Value::Null);
+        assert_eq!(unclassified["purdue_level"], serde_json::Value::Null);
+        assert_eq!(unclassified["firmware_version"], serde_json::Value::Null);
+        assert_eq!(unclassified["observed_protocols"], serde_json::json!([]));
+        assert_eq!(
+            unclassified["classification_confidence"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            unclassified["classification_pack_version"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            unclassified["classification_evidence"],
+            serde_json::json!([])
+        );
+
+        let classified = sample_device(Some(DbJson(serde_json::json!({
+            "device_class": "plc",
+            "purdue_level": 1,
+            "firmware_version": "4.2.1",
+            "observed_protocols": ["ethernet_ip", "modbus_tcp"],
+            "classification_confidence": 88,
+            "classification_pack_version": "2026.12.1",
+            "classification_evidence": [{"family": "ot_identity", "rule_id": "ot-plc"}]
+        }))))
+        .into_json();
+        assert_eq!(classified["device_class"], serde_json::json!("plc"));
+        assert_eq!(classified["purdue_level"], serde_json::json!(1));
+        assert_eq!(classified["firmware_version"], serde_json::json!("4.2.1"));
+        assert_eq!(
+            classified["observed_protocols"],
+            serde_json::json!(["ethernet_ip", "modbus_tcp"])
+        );
+        assert_eq!(
+            classified["classification_confidence"],
+            serde_json::json!(88)
+        );
+        assert_eq!(
+            classified["classification_pack_version"],
+            serde_json::json!("2026.12.1")
+        );
+        assert_eq!(
+            classified["classification_evidence"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn translates_passive_classification_filters_with_matching_binds() {
+        let ast = parse(
+            "in:devices device_class:plc observed_protocols:modbus_tcp classification_confidence:>=70",
+        )
+        .expect("query parses");
+        let plan = QueryPlan {
+            entity: ast.entity,
+            filters: ast.filters,
+            order: ast.order,
+            limit: 50,
+            offset: 0,
+            time_range: None,
+            stats: None,
+            downsample: None,
+            rollup_stats: None,
+            other: false,
+            include_deleted: false,
+            exhaustive_window: false,
+            keyset: None,
+        };
+        let (sql, params) = to_sql_and_params(&plan).expect("sql translates");
+        assert!(sql.contains("metadata->>'device_class'"));
+        assert!(sql.contains("metadata->'observed_protocols'"));
+        assert!(sql.contains("metadata->>'classification_confidence'"));
+        assert!(params.len() >= 3);
+    }
+}

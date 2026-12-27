@@ -1,11 +1,20 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub mod dhcp;
+pub mod ipp;
+pub mod llmnr;
+pub mod nbns;
+pub mod rtsp_onvif;
+pub mod sip;
+pub mod ssdp;
+pub mod text_headers;
 
 use etherparse::{LaxPacketHeaders, LaxPayloadSlice, NetHeaders, TransportHeader};
 
 use crate::{
     af_xdp_classifier::{canonical_flow_key, transport_protocol},
+    census::MacAddress,
+    classifier::{AnchorKey, CaptureFlags, EvidenceFamily, HostSignals},
     fingerprint::{DpiPayloadContext, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator},
     proto::netprobe::DpiEvent,
 };
@@ -169,6 +178,205 @@ impl DpiPipeline {
     }
 }
 
+impl DpiPipeline {
+    /// Extract local classification signals separately from [`Self::analyze_packet`].
+    /// Treat the result as sensitive even with default [`CaptureFlags`].
+    ///
+    /// Attribute DHCP to the client, discovery announcements and SIP to
+    /// the sender, and printing and RTSP to the service endpoint. Ignore
+    /// SSDP searches and LLMNR queries.
+    #[allow(dead_code)]
+    pub fn observe_classification_packet(
+        packet: &[u8],
+        capture_flags: CaptureFlags,
+    ) -> Option<(AnchorKey, EvidenceFamily, HostSignals)> {
+        let (flow, payload) = parse_flow_auto(packet)?;
+        if flow.transport_protocol == "udp" {
+            match (flow.source_port, flow.destination_port) {
+                (68, 67) => {
+                    let obs = dhcp::parse_dhcpv4_internal(payload)?;
+                    let is_client_message = matches!(
+                        obs.summary.message_type,
+                        Some(
+                            dhcp::DhcpMessageType::Discover
+                                | dhcp::DhcpMessageType::Request
+                                | dhcp::DhcpMessageType::Decline
+                                | dhcp::DhcpMessageType::Release
+                                | dhcp::DhcpMessageType::Inform
+                        )
+                    );
+                    if !is_client_message {
+                        return None;
+                    }
+                    let anchor = ip_anchor(flow.source_ip).or_else(|| {
+                        AnchorKey::from_mac_or_ip(obs.chaddr.map(MacAddress::new), None)
+                    })?;
+                    return Some((anchor, EvidenceFamily::Dhcp, dhcp_signals("dhcp", &obs)));
+                }
+                (546, 547) => {
+                    let obs = dhcp::parse_dhcpv6_internal(payload)?;
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::Dhcp,
+                        dhcp_signals("dhcpv6", &obs),
+                    ));
+                }
+                (1900, _) | (_, 1900) => {
+                    let obs = ssdp::parse_ssdp(payload)?;
+                    if obs.kind == ssdp::SsdpKind::MSearch {
+                        return None;
+                    }
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::Ssdp,
+                        HostSignals {
+                            protocol: Some("ssdp".to_owned()),
+                            ssdp_server: obs.server,
+                            ssdp_target_type: obs.target_type,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (137, _) | (_, 137) => {
+                    let obs = nbns::parse_nbns(payload, flow.source_ip)?;
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::Nbns,
+                        HostSignals {
+                            protocol: Some("nbns".to_owned()),
+                            nbns_roles: obs
+                                .roles
+                                .into_iter()
+                                .map(|r| r.as_str().to_owned())
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (5355, _) | (_, 5355) => {
+                    let obs = llmnr::parse_llmnr(payload)?;
+                    if !obs.is_response {
+                        return None;
+                    }
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::Llmnr,
+                        HostSignals {
+                            protocol: Some("llmnr".to_owned()),
+                            llmnr_responder: obs.is_response,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (3702, _) | (_, 3702) => {
+                    let obs = rtsp_onvif::parse_rtsp_or_onvif(payload)?;
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::RtspOnvif,
+                        HostSignals {
+                            protocol: Some("onvif".to_owned()),
+                            onvif_types: obs.device_types,
+                            onvif_hardware: obs.hardware,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (5060, _) | (_, 5060) | (5061, _) | (_, 5061) => {
+                    let obs = sip::parse_sip(payload)?;
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::SipSdp,
+                        sip_signals(obs),
+                    ));
+                }
+                _ => return None,
+            }
+        }
+
+        if flow.transport_protocol == "tcp" {
+            match (flow.source_port, flow.destination_port) {
+                (631, _) | (_, 631) | (9100, _) | (_, 9100) => {
+                    let obs = ipp::parse_ipp_or_jetdirect(payload, capture_flags.http_uri)?;
+                    let proto = match obs.protocol {
+                        ipp::PrintProtocol::Ipp => "ipp",
+                        ipp::PrintProtocol::JetDirectPjl => "jetdirect",
+                    };
+                    return Some((
+                        service_owner(&flow, &[631, 9100])?,
+                        EvidenceFamily::IppJetdirect,
+                        HostSignals {
+                            protocol: Some(proto.to_owned()),
+                            ipp_model_hint: obs.model_hint,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (554, _) | (_, 554) | (8554, _) | (_, 8554) => {
+                    let obs = rtsp_onvif::parse_rtsp_or_onvif(payload)?;
+                    return Some((
+                        service_owner(&flow, &[554, 8554])?,
+                        EvidenceFamily::RtspOnvif,
+                        HostSignals {
+                            protocol: Some("rtsp".to_owned()),
+                            rtsp_server: obs.server,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (5060, _) | (_, 5060) | (5061, _) | (_, 5061) => {
+                    let obs = sip::parse_sip(payload)?;
+                    return Some((
+                        ip_anchor(flow.source_ip)?,
+                        EvidenceFamily::SipSdp,
+                        sip_signals(obs),
+                    ));
+                }
+                _ => return None,
+            }
+        }
+
+        None
+    }
+}
+
+fn ip_anchor(ip: IpAddr) -> Option<AnchorKey> {
+    (!ip.is_unspecified()).then_some(AnchorKey::Ip(ip))
+}
+
+/// The endpoint holding exactly one of `service_ports` owns the evidence;
+/// flows where neither or both endpoints use a service port are ambiguous.
+fn service_owner(flow: &Flow, service_ports: &[u16]) -> Option<AnchorKey> {
+    match (
+        service_ports.contains(&flow.source_port),
+        service_ports.contains(&flow.destination_port),
+    ) {
+        (true, false) => ip_anchor(flow.source_ip),
+        (false, true) => ip_anchor(flow.destination_ip),
+        _ => None,
+    }
+}
+
+fn dhcp_signals(protocol: &str, obs: &dhcp::DhcpInternalObservation) -> HostSignals {
+    HostSignals {
+        protocol: Some(protocol.to_owned()),
+        dhcp_prl_csv: (!obs.summary.parameter_request_list.is_empty())
+            .then(|| obs.summary.parameter_request_list_csv()),
+        dhcp_vendor_class: obs.vendor_class().map(str::to_owned),
+        dhcp_hostname: obs.hostname().map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+fn sip_signals(obs: sip::SipObservation) -> HostSignals {
+    HostSignals {
+        protocol: Some("sip".to_owned()),
+        sip_banner: obs.banner,
+        sip_has_audio: obs.has_audio,
+        sip_has_video: obs.has_video,
+        ..Default::default()
+    }
+}
+
 fn source_endpoint(flow: &Flow, flow_key: &crate::af_xdp_classifier::FlowKey) -> u8 {
     let source_addr = match flow.source_ip {
         IpAddr::V4(addr) => {
@@ -195,11 +403,28 @@ fn flow_key(flow: &Flow) -> Option<crate::af_xdp_classifier::FlowKey> {
     )
 }
 
+/// Decode a captured packet, preferring Ethernet framing whenever it yields
+/// an IP and transport header, so a destination MAC whose first nibble is 4
+/// or 6 is never mistaken for a raw IP version field.
+fn parse_flow_auto(packet: &[u8]) -> Option<(Flow, &[u8])> {
+    let complete =
+        |headers: &LaxPacketHeaders<'_>| headers.net.is_some() && headers.transport.is_some();
+    let headers = LaxPacketHeaders::from_ethernet(packet)
+        .ok()
+        .filter(complete)
+        .or_else(|| LaxPacketHeaders::from_ip(packet).ok().filter(complete))?;
+    flow_from_headers(headers)
+}
+
 fn parse_flow(link_type: LinkType, packet: &[u8]) -> Option<(Flow, &[u8])> {
     let headers = match link_type {
         LinkType::Ethernet => LaxPacketHeaders::from_ethernet(packet).ok()?,
         LinkType::RawIp => LaxPacketHeaders::from_ip(packet).ok()?,
     };
+    flow_from_headers(headers)
+}
+
+fn flow_from_headers(headers: LaxPacketHeaders<'_>) -> Option<(Flow, &[u8])> {
     let (source_ip, destination_ip) = ip_pair(headers.net.as_ref()?)?;
     let payload = match headers.payload {
         LaxPayloadSlice::Tcp { payload, .. } | LaxPayloadSlice::Udp { payload, .. } => payload,
@@ -608,6 +833,208 @@ mod tests {
     }
 
     #[test]
+    fn observe_classification_packet_routes_phase1_protocols_and_rejects_port_only() {
+        use crate::classifier::{AnchorKey, CaptureFlags, EvidenceFamily};
+        let source = AnchorKey::Ip("192.0.2.10".parse().unwrap());
+        let destination = AnchorKey::Ip("198.51.100.20".parse().unwrap());
+        let opted_in = CaptureFlags {
+            http_uri: true,
+            ..Default::default()
+        };
+        let cases = [
+            (udp_packet(68, 67, &dhcp_discover()), source, EvidenceFamily::Dhcp, "dhcp"),
+            (
+                udp_packet(546, 547, &dhcpv6_solicit()),
+                source,
+                EvidenceFamily::Dhcp,
+                "dhcpv6",
+            ),
+            (
+                udp_packet(
+                    1900,
+                    1900,
+                    b"NOTIFY * HTTP/1.1\r\nNT: urn:schemas-upnp-org:device:Printer:1\r\n\r\n",
+                ),
+                source,
+                EvidenceFamily::Ssdp,
+                "ssdp",
+            ),
+            (
+                udp_packet(
+                    3702,
+                    49152,
+                    b"<s:Envelope><d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatch></d:ProbeMatches></s:Envelope>",
+                ),
+                source,
+                EvidenceFamily::RtspOnvif,
+                "onvif",
+            ),
+            (
+                tcp_packet(49152, 631, b"POST /ipp/print HTTP/1.1\r\n\r\n"),
+                destination,
+                EvidenceFamily::IppJetdirect,
+                "ipp",
+            ),
+            (
+                tcp_packet(9100, 49152, b"@PJL INFO ID\r\n\"ExampleLaser\"\r\n"),
+                source,
+                EvidenceFamily::IppJetdirect,
+                "jetdirect",
+            ),
+            (
+                tcp_packet(554, 49152, b"RTSP/1.0 200 OK\r\nServer: ExampleCam\r\n\r\n"),
+                source,
+                EvidenceFamily::RtspOnvif,
+                "rtsp",
+            ),
+            (
+                tcp_packet(49152, 554, b"OPTIONS rtsp://cam RTSP/1.0\r\nCSeq: 1\r\n\r\n"),
+                destination,
+                EvidenceFamily::RtspOnvif,
+                "rtsp",
+            ),
+            (
+                udp_packet(5060, 5060, b"SIP/2.0 200 OK\r\nServer: Asterisk\r\n\r\n"),
+                source,
+                EvidenceFamily::SipSdp,
+                "sip",
+            ),
+        ];
+
+        for (pkt, expected_anchor, expected_family, expected_proto) in cases {
+            let (anchor, family, signals) =
+                DpiPipeline::observe_classification_packet(&pkt, opted_in)
+                    .expect("phase1 packet classified");
+            assert_eq!(anchor, expected_anchor, "{expected_proto}");
+            assert_eq!(family, expected_family);
+            assert_eq!(signals.protocol.as_deref(), Some(expected_proto));
+        }
+
+        // Port-only opaque bytes must never emit classification signals.
+        for opaque in [
+            tcp_packet(631, 49152, b"opaque"),
+            tcp_packet(9100, 49152, b"opaque"),
+            tcp_packet(554, 49152, b"opaque"),
+            udp_packet(1900, 1900, b"opaque"),
+            udp_packet(5060, 5060, b"opaque"),
+        ] {
+            assert!(DpiPipeline::observe_classification_packet(&opaque, opted_in).is_none());
+        }
+    }
+
+    #[test]
+    fn classification_skips_queries_and_server_replies_describing_other_hosts() {
+        use crate::classifier::CaptureFlags;
+        let flags = CaptureFlags::default();
+
+        let m_search = udp_packet(
+            49152,
+            1900,
+            b"M-SEARCH * HTTP/1.1\r\nST: urn:schemas-upnp-org:device:Printer:1\r\n\r\n",
+        );
+        assert!(DpiPipeline::observe_classification_packet(&m_search, flags).is_none());
+
+        let nbns_query = udp_packet(137, 137, &nbns_packet(0x0000, 0x1c));
+        assert!(DpiPipeline::observe_classification_packet(&nbns_query, flags).is_none());
+        let nbns_response = udp_packet(137, 137, &nbns_packet(0x8400, 0x1c));
+        let (anchor, _, signals) =
+            DpiPipeline::observe_classification_packet(&nbns_response, flags)
+                .expect("NBNS response attributed to responder");
+        assert_eq!(anchor.ip_string().as_deref(), Some("192.0.2.10"));
+        assert_eq!(signals.nbns_roles, vec!["domain_controller"]);
+
+        let mut wins_answer = nbns_packet(0x8400, 0x1c);
+        let owner = wins_answer.len() - 4;
+        wins_answer[owner..].copy_from_slice(&[198, 51, 100, 7]);
+        assert!(
+            DpiPipeline::observe_classification_packet(&udp_packet(137, 137, &wins_answer), flags)
+                .is_none()
+        );
+
+        let mut llmnr_query = vec![0xaa, 0xbb, 0x00, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        llmnr_query.push(6);
+        llmnr_query.extend_from_slice(b"host01");
+        llmnr_query.push(0);
+        llmnr_query.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        assert!(
+            DpiPipeline::observe_classification_packet(
+                &udp_packet(49152, 5355, &llmnr_query),
+                flags
+            )
+            .is_none()
+        );
+        let mut llmnr_response = llmnr_query.clone();
+        llmnr_response[2] = 0x80;
+        let (anchor, _, signals) = DpiPipeline::observe_classification_packet(
+            &udp_packet(5355, 49152, &llmnr_response),
+            flags,
+        )
+        .expect("LLMNR response attributed to responder");
+        assert_eq!(anchor.ip_string().as_deref(), Some("192.0.2.10"));
+        assert!(signals.llmnr_responder);
+
+        let mut offer = dhcp_discover();
+        offer[242] = 2;
+        assert!(
+            DpiPipeline::observe_classification_packet(&udp_packet(67, 68, &offer), flags)
+                .is_none()
+        );
+        assert!(
+            DpiPipeline::observe_classification_packet(&udp_packet(68, 67, &offer), flags)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn http_ipp_uri_needs_opt_in_and_dhcp_discover_anchors_on_chaddr() {
+        use crate::classifier::{AnchorKey, CaptureFlags};
+        let flags = CaptureFlags::default();
+        let uri_only = tcp_packet(49152, 631, b"POST /ipp/print HTTP/1.1\r\n\r\n");
+        assert!(DpiPipeline::observe_classification_packet(&uri_only, flags).is_none());
+
+        let mut discover = dhcp_discover();
+        discover[28..34].copy_from_slice(&[0x00, 0x00, 0x5e, 0x00, 0x53, 0x11]);
+        let mut packet = udp_packet(68, 67, &discover);
+        packet[12..16].copy_from_slice(&[0, 0, 0, 0]);
+        let (anchor, _, signals) = DpiPipeline::observe_classification_packet(&packet, flags)
+            .expect("DHCP discover from 0.0.0.0 anchors on chaddr");
+        assert_eq!(anchor, AnchorKey::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x11]));
+        assert_eq!(
+            signals.dhcp_vendor_class.as_deref(),
+            Some("secret-vendor-class")
+        );
+        assert!(!format!("{signals:?}").contains("secret-vendor-class"));
+
+        discover[28..34].copy_from_slice(&[0x02, 0x00, 0x5e, 0x00, 0x53, 0x11]);
+        let mut randomized = udp_packet(68, 67, &discover);
+        randomized[12..16].copy_from_slice(&[0, 0, 0, 0]);
+        assert!(DpiPipeline::observe_classification_packet(&randomized, flags).is_none());
+    }
+
+    fn nbns_packet(flags: u16, suffix: u8) -> Vec<u8> {
+        let mut packet = vec![0x12, 0x34];
+        packet.extend_from_slice(&flags.to_be_bytes());
+        let is_response = flags & 0x8000 != 0;
+        packet.extend_from_slice(&u16::from(!is_response).to_be_bytes());
+        packet.extend_from_slice(&u16::from(is_response).to_be_bytes());
+        packet.extend_from_slice(&[0, 0, 0, 0]);
+        let name = *b"EXAMPLE        ";
+        packet.push(32);
+        for byte in name.iter().copied().chain(std::iter::once(suffix)) {
+            packet.push(b'A' + (byte >> 4));
+            packet.push(b'A' + (byte & 0x0f));
+        }
+        packet.push(0);
+        packet.extend_from_slice(&[0x00, 0x20, 0x00, 0x01]);
+        if is_response {
+            packet.extend_from_slice(&[0, 0, 0, 0]);
+            packet.extend_from_slice(&6u16.to_be_bytes());
+            packet.extend_from_slice(&[0x80, 0x00, 192, 0, 2, 10]);
+        }
+        packet
+    }
+
+    #[test]
     fn rejects_port_only_dpi_false_positives() {
         let pipeline = DpiPipeline::phase2();
         let cases = [
@@ -644,6 +1071,58 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, "dns");
         assert_eq!(events[0].dissector_id, "dns_header");
+    }
+
+    #[test]
+    fn classification_decodes_ethernet_and_raw_ip_framing_alike() {
+        use crate::classifier::CaptureFlags;
+        let notify: &[u8] =
+            b"NOTIFY * HTTP/1.1\r\nNT: urn:schemas-upnp-org:device:Printer:1\r\n\r\n";
+        let build = |builder: etherparse::PacketBuilderStep<etherparse::UdpHeader>| {
+            let mut out = Vec::new();
+            builder.write(&mut out, notify).expect("packet builds");
+            out
+        };
+        let v4_source = [192, 0, 2, 10];
+        let v4_destination = [239, 255, 255, 250];
+        let ethernet = build(
+            etherparse::PacketBuilder::ethernet2(
+                [0x02, 0x00, 0x5e, 0x00, 0x53, 0x02],
+                [0x40, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            )
+            .ipv4(v4_source, v4_destination, 4)
+            .udp(1900, 1900),
+        );
+        let ethernet_six = build(
+            etherparse::PacketBuilder::ethernet2(
+                [0x02, 0x00, 0x5e, 0x00, 0x53, 0x02],
+                [0x60, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            )
+            .ipv4(v4_source, v4_destination, 4)
+            .udp(1900, 1900),
+        );
+        let raw_v4 =
+            build(etherparse::PacketBuilder::ipv4(v4_source, v4_destination, 4).udp(1900, 1900));
+        let v6_source: std::net::Ipv6Addr = "2001:db8::10".parse().unwrap();
+        let v6_destination: std::net::Ipv6Addr = "ff02::c".parse().unwrap();
+        let raw_v6 = build(
+            etherparse::PacketBuilder::ipv6(v6_source.octets(), v6_destination.octets(), 4)
+                .udp(1900, 1900),
+        );
+
+        for (packet, expected_ip) in [
+            (ethernet, "192.0.2.10"),
+            (ethernet_six, "192.0.2.10"),
+            (raw_v4, "192.0.2.10"),
+            (raw_v6, "2001:db8::10"),
+        ] {
+            let (anchor, family, signals) =
+                DpiPipeline::observe_classification_packet(&packet, CaptureFlags::default())
+                    .expect("SSDP NOTIFY is attributed in every framing");
+            assert_eq!(anchor.ip_string().as_deref(), Some(expected_ip));
+            assert_eq!(family, crate::classifier::EvidenceFamily::Ssdp);
+            assert_eq!(signals.protocol.as_deref(), Some("ssdp"));
+        }
     }
 
     #[test]
