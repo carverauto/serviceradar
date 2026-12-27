@@ -369,12 +369,16 @@ fn flow_key(flow: &Flow) -> Option<crate::af_xdp_classifier::FlowKey> {
     )
 }
 
+/// Decode a captured packet, preferring Ethernet framing whenever it yields
+/// an IP and transport header, so a destination MAC whose first nibble is 4
+/// or 6 is never mistaken for a raw IP version field.
 fn parse_flow(packet: &[u8]) -> Option<(Flow, &[u8])> {
-    let headers = if matches!(packet.first().map(|byte| byte >> 4), Some(4 | 6)) {
-        PacketHeaders::from_ip_slice(packet).ok()?
-    } else {
-        PacketHeaders::from_ethernet_slice(packet).ok()?
-    };
+    let complete =
+        |headers: &PacketHeaders<'_>| headers.net.is_some() && headers.transport.is_some();
+    let headers = PacketHeaders::from_ethernet_slice(packet)
+        .ok()
+        .filter(complete)
+        .or_else(|| PacketHeaders::from_ip_slice(packet).ok().filter(complete))?;
     let (source_ip, destination_ip) = ip_pair(headers.net.as_ref()?)?;
 
     match headers.transport.as_ref()? {
@@ -1007,6 +1011,58 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, "dns");
         assert_eq!(events[0].dissector_id, "dns_header");
+    }
+
+    #[test]
+    fn classification_decodes_ethernet_and_raw_ip_framing_alike() {
+        use crate::classifier::CaptureFlags;
+        let notify: &[u8] =
+            b"NOTIFY * HTTP/1.1\r\nNT: urn:schemas-upnp-org:device:Printer:1\r\n\r\n";
+        let build = |builder: etherparse::PacketBuilderStep<etherparse::UdpHeader>| {
+            let mut out = Vec::new();
+            builder.write(&mut out, notify).expect("packet builds");
+            out
+        };
+        let v4_source = [192, 0, 2, 10];
+        let v4_destination = [239, 255, 255, 250];
+        let ethernet = build(
+            etherparse::PacketBuilder::ethernet2(
+                [0x02, 0x00, 0x5e, 0x00, 0x53, 0x02],
+                [0x40, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            )
+            .ipv4(v4_source, v4_destination, 4)
+            .udp(1900, 1900),
+        );
+        let ethernet_six = build(
+            etherparse::PacketBuilder::ethernet2(
+                [0x02, 0x00, 0x5e, 0x00, 0x53, 0x02],
+                [0x60, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            )
+            .ipv4(v4_source, v4_destination, 4)
+            .udp(1900, 1900),
+        );
+        let raw_v4 =
+            build(etherparse::PacketBuilder::ipv4(v4_source, v4_destination, 4).udp(1900, 1900));
+        let v6_source: std::net::Ipv6Addr = "2001:db8::10".parse().unwrap();
+        let v6_destination: std::net::Ipv6Addr = "ff02::c".parse().unwrap();
+        let raw_v6 = build(
+            etherparse::PacketBuilder::ipv6(v6_source.octets(), v6_destination.octets(), 4)
+                .udp(1900, 1900),
+        );
+
+        for (packet, expected_ip) in [
+            (ethernet, "192.0.2.10"),
+            (ethernet_six, "192.0.2.10"),
+            (raw_v4, "192.0.2.10"),
+            (raw_v6, "2001:db8::10"),
+        ] {
+            let (anchor, family, signals) =
+                DpiPipeline::observe_classification_packet(&packet, CaptureFlags::default())
+                    .expect("SSDP NOTIFY is attributed in every framing");
+            assert_eq!(anchor.ip_string().as_deref(), Some(expected_ip));
+            assert_eq!(family, crate::classifier::EvidenceFamily::Ssdp);
+            assert_eq!(signals.protocol.as_deref(), Some("ssdp"));
+        }
     }
 
     fn tcp_packet(source_port: u16, destination_port: u16, payload: &[u8]) -> Vec<u8> {

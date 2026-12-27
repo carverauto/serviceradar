@@ -65,7 +65,7 @@ fn banner_from(headers: &str, name: &str) -> Option<String> {
     let value = unfolded_values(headers, |header| header.eq_ignore_ascii_case(name))
         .into_iter()
         .next()?;
-    let value = sanitize_token(&strip_comments(&value).replace('\t', " "), MAX_TOKEN_LEN)?;
+    let value = sanitize_token(&strip_comments(&value).replace('\t', " "), usize::MAX)?;
     product_tokens(&value)
 }
 
@@ -146,13 +146,22 @@ fn count_hops(value: &str) -> usize {
 /// Keep only RFC 3261 product tokens (`name` or `name/version`, each part
 /// limited to ASCII letters, digits, `.`, `_` and `-`, starting with a letter)
 /// carrying fewer than seven digits, so URIs, `key=value` extensions such as
-/// `ext=1234`, comments, and phone numbers are dropped.
+/// `ext=1234`, comments, and phone numbers are dropped. Whole tokens are
+/// filtered before the `MAX_TOKEN_LEN` cap, and a retained token that would
+/// not fit intact is dropped rather than truncated.
 fn product_tokens(banner: &str) -> Option<String> {
-    let kept: Vec<&str> = banner
-        .split_whitespace()
-        .filter_map(product_token)
-        .collect();
-    (!kept.is_empty()).then(|| kept.join(" "))
+    let mut kept = String::new();
+    for token in banner.split_whitespace().filter_map(product_token) {
+        let separator = usize::from(!kept.is_empty());
+        if kept.len() + separator + token.len() > MAX_TOKEN_LEN {
+            continue;
+        }
+        if separator == 1 {
+            kept.push(' ');
+        }
+        kept.push_str(token);
+    }
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// The retained part of one `name[/version]` token: the whole token when both
@@ -383,12 +392,22 @@ m=video 4002 RTP/AVP 96\r\n";
                 Some("ExamplePBX"),
             ),
         ];
+        let letters = "a".repeat(111);
+        let wide = "b".repeat(120);
+        let cases: Vec<(String, Option<String>)> = cases
+            .into_iter()
+            .map(|(agent, expected)| (agent.to_owned(), expected.map(str::to_owned)))
+            .chain([
+                (
+                    format!("{letters} ExamplePhone/5550100"),
+                    Some(format!("{letters} ExamplePhone")),
+                ),
+                (format!("{wide} ExamplePhone-T54W"), Some(wide.clone())),
+                (format!("{} T54W", "c".repeat(129)), Some("T54W".to_owned())),
+            ])
+            .collect();
         for (user_agent, expected) in cases {
-            assert_eq!(
-                agent_banner(user_agent).as_deref(),
-                expected,
-                "{user_agent}"
-            );
+            assert_eq!(agent_banner(&user_agent), expected, "{user_agent}");
         }
     }
 

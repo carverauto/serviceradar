@@ -656,8 +656,10 @@ impl HostSignalCache {
     /// Record `signals` for one family. `rule_index` is the position of the
     /// strongest matching rule in the pack (lower is stronger) and
     /// `rule_models` the models declared by every matching rule of that family.
-    /// A family slot keeps its stronger evidence when weaker traffic of that
-    /// family arrives; only split mDNS announcements fold unmatched hints in.
+    /// A family slot keeps its stronger rule when weaker traffic of that family
+    /// arrives. Model hints fold across rules that agree on the asset class
+    /// (in either arrival order) and from split mDNS announcements; a rule of a
+    /// different class replaces or is ignored without lending its hints.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
@@ -667,9 +669,15 @@ impl HostSignalCache {
         signals: HostSignals,
         rule_index: Option<usize>,
         rule_models: &ModelState,
+        rules: &[ClassificationRule],
         observed_at_unix_nano: i64,
         capture_flags: CaptureFlags,
     ) {
+        let class_of = |index: Option<usize>| {
+            index
+                .and_then(|idx| rules.get(idx))
+                .map(|rule| rule.set.asset_class.as_deref())
+        };
         let host = self
             .hosts
             .touch((interface_index, anchor), observed_at_unix_nano);
@@ -701,6 +709,17 @@ impl HostSignalCache {
             }
             Some(existing) if rule_index.is_none() => {
                 existing.hints.merge_from(&signals, rule_models);
+            }
+            Some(existing)
+                if class_of(existing.rule_index)
+                    .zip(class_of(rule_index))
+                    .is_some_and(|(held, new)| held.is_none() || new.is_none() || held == new) =>
+            {
+                existing.hints.merge_from(&signals, rule_models);
+                if rule_index < existing.rule_index {
+                    existing.rule_index = rule_index;
+                    existing.observed_at_unix_nano = observed_at_unix_nano;
+                }
             }
             Some(existing)
                 if existing
@@ -793,6 +812,7 @@ impl ClassifierEngine {
             signals,
             rule_index,
             &rule_models,
+            &self.pack.rules,
             observed_at_unix_nano,
             self.capture_flags,
         );
@@ -1401,6 +1421,89 @@ mod tests {
             .expect("printer rule matches");
         assert_eq!(obs.matched_rule_ids, vec!["ipp-model-a-0"]);
         assert_eq!(obs.model, None);
+    }
+
+    #[test]
+    fn same_class_rules_seen_in_separate_packets_omit_conflicting_models() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"ipp-model-a","family":"ipp_jetdirect","priority":20,"confidence":80,
+             "match":{"protocols_contains":["ipp"]},
+             "set":{"asset_class":"printer","model":"Model-A"}},
+            {"id":"jetdirect-model-b","family":"ipp_jetdirect","priority":10,"confidence":70,
+             "match":{"protocols_contains":["jetdirect"]},
+             "set":{"asset_class":"printer","model":"Model-B"}},
+            {"id":"jetdirect-camera","family":"ipp_jetdirect","priority":5,"confidence":60,
+             "match":{"protocols_contains":["onvifcam"]},
+             "set":{"asset_class":"ip_camera","model":"Cam-C"}}]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let packet = |protocol: &str| HostSignals {
+            protocol: Some(protocol.to_owned()),
+            ..Default::default()
+        };
+        for ipp_first in [true, false] {
+            let mut engine = ClassifierEngine::new(
+                pack.clone(),
+                4,
+                Duration::from_secs(60),
+                CaptureFlags::default(),
+            );
+            let anchor = AnchorKey::Ip("192.0.2.94".parse().unwrap());
+            let order = if ipp_first {
+                ["ipp", "jetdirect"]
+            } else {
+                ["jetdirect", "ipp"]
+            };
+            let mut last = None;
+            for (tick, protocol) in order.into_iter().enumerate() {
+                last = engine.observe(
+                    1,
+                    anchor,
+                    EvidenceFamily::IppJetdirect,
+                    packet(protocol),
+                    tick as i64 + 1,
+                );
+            }
+            let obs = last.expect("printer classified");
+            assert_eq!(
+                obs.matched_rule_ids,
+                vec!["ipp-model-a"],
+                "ipp_first={ipp_first}"
+            );
+            assert_eq!(obs.confidence, 80);
+            assert_eq!(obs.model, None, "ipp_first={ipp_first}");
+        }
+
+        for camera_first in [true, false] {
+            let mut engine = ClassifierEngine::new(
+                pack.clone(),
+                4,
+                Duration::from_secs(60),
+                CaptureFlags::default(),
+            );
+            let anchor = AnchorKey::Ip("192.0.2.92".parse().unwrap());
+            let order = if camera_first {
+                ["onvifcam", "ipp"]
+            } else {
+                ["ipp", "onvifcam"]
+            };
+            let mut last = None;
+            for (tick, protocol) in order.into_iter().enumerate() {
+                last = engine.observe(
+                    1,
+                    anchor,
+                    EvidenceFamily::IppJetdirect,
+                    packet(protocol),
+                    tick as i64 + 1,
+                );
+            }
+            let obs = last.expect("printer classified");
+            assert_eq!(obs.asset_class, "printer");
+            assert_eq!(
+                obs.model.as_deref(),
+                Some("Model-A"),
+                "camera_first={camera_first}"
+            );
+        }
     }
 
     #[test]
