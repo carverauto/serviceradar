@@ -37,6 +37,33 @@ func setupSyntheticRelease(t *testing.T, relName string, runtimeConfig bool) (st
 	return root, exePath
 }
 
+// managedFiles writes the certificate, key, CA and policy signing-key files a
+// managed deployment mounts, and returns them keyed by their setting.
+func managedFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(root, "managed")
+	mustMkdirAll(t, dir)
+	files := map[string]string{
+		"SERVICERADAR_DIST_CERT_FILE":       filepath.Join(dir, "node.pem"),
+		"SERVICERADAR_DIST_KEY_FILE":        filepath.Join(dir, "node-key.pem"),
+		"SERVICERADAR_DIST_CA_FILE":         filepath.Join(dir, "roots.pem"),
+		"SERVICERADAR_CERT_POLICY_KEY_FILE": filepath.Join(dir, "policy-key.pub"),
+	}
+	for _, path := range files {
+		mustWriteFile(t, path, "placeholder\n", 0o600)
+	}
+	return files
+}
+
+// managedEnviron is a complete managed-mode environment for files.
+func managedEnviron(files map[string]string, extra ...string) []string {
+	environ := []string{"SERVICERADAR_CERT_POLICY_URL=https://control.test/policy"}
+	for name, path := range files {
+		environ = append(environ, name+"="+path)
+	}
+	return append(environ, extra...)
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {
@@ -170,12 +197,7 @@ func TestWebNGManagedCertPolicyAndCookie(t *testing.T) {
 	spec, err := buildLaunchSpec(
 		exe,
 		[]string{exe, "start"},
-		[]string{
-			"HOSTNAME=web-0",
-			"RELEASE_COOKIE_FILE=" + cookieFile,
-			"SERVICERADAR_CERT_POLICY_URL=https://control.test/policy",
-			"SERVICERADAR_CERT_POLICY_KEY_FILE=/etc/serviceradar/key.pub",
-		},
+		managedEnviron(managedFiles(t, root), "HOSTNAME=web-0", "RELEASE_COOKIE_FILE="+cookieFile),
 		time.Now(),
 		fixedHex,
 		fixedHost,
@@ -421,6 +443,7 @@ func TestWebNGReportsTLSDistributionConfig(t *testing.T) {
 	optFile := filepath.Join(root, "ssl_dist.conf")
 	mustWriteFile(t, optFile, "[{server, []}].\n", 0o644)
 	managedOptFile := filepath.Join(resolvedRoot, "lib", "serviceradar_core-0.1.0", "priv", "managed_ssl_dist.config")
+	managed := managedFiles(t, root)
 
 	tests := []struct {
 		name    string
@@ -434,12 +457,9 @@ func TestWebNGReportsTLSDistributionConfig(t *testing.T) {
 			want:    "TLS distribution enabled with config: " + optFile + "\n",
 		},
 		{
-			name: "managed peer policy",
-			environ: []string{
-				"SERVICERADAR_CERT_POLICY_URL=https://control.test/policy",
-				"SERVICERADAR_CERT_POLICY_KEY_FILE=/etc/serviceradar/key.pub",
-			},
-			want: "TLS distribution enabled with config: " + managedOptFile + "\n",
+			name:    "managed peer policy",
+			environ: managedEnviron(managed),
+			want:    "TLS distribution enabled with config: " + managedOptFile + "\n",
 		},
 	}
 	for _, tc := range tests {
@@ -451,4 +471,125 @@ func TestWebNGReportsTLSDistributionConfig(t *testing.T) {
 			t.Errorf("%s: stdout = %q, want %q", tc.name, stdout.String(), tc.want)
 		}
 	}
+}
+
+func TestManagedPeerPolicyPassesCertificatePathsAsDistOptions(t *testing.T) {
+	t.Parallel()
+
+	for _, service := range []string{appWebNG, appCoreELX, appAgentGateway} {
+		root, exe := setupSyntheticRelease(t, service, false)
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := managedFiles(t, root)
+		cert := files["SERVICERADAR_DIST_CERT_FILE"]
+		key := files["SERVICERADAR_DIST_KEY_FILE"]
+		ca := files["SERVICERADAR_DIST_CA_FILE"]
+		// An operator SSL_DIST_OPTFILE never replaces the packaged policy.
+		operatorOptFile := filepath.Join(root, "operator.conf")
+		mustWriteFile(t, operatorOptFile, "[].\n", 0o644)
+
+		spec, err := buildLaunchSpec(
+			exe,
+			[]string{exe, "start"},
+			managedEnviron(files, "HOSTNAME=node-0", "ERL_FLAGS=+A 8", "SSL_DIST_OPTFILE="+operatorOptFile),
+			time.Now(),
+			fixedHex,
+			fixedHost,
+			io.Discard,
+		)
+		if err != nil {
+			t.Fatalf("%s: %v", service, err)
+		}
+		env := envLookupFromSlice(spec.env)
+		managedOptFile := filepath.Join(resolvedRoot, "lib", "serviceradar_core-0.1.0", "priv", "managed_ssl_dist.config")
+		want := "+A 8 -ssl_dist_opt" +
+			" server_certfile " + cert + " server_keyfile " + key + " server_cacertfile " + ca +
+			" client_certfile " + cert + " client_keyfile " + key + " client_cacertfile " + ca +
+			" -proto_dist inet_tls -ssl_dist_optfile " + managedOptFile
+		if !strings.HasPrefix(env["ERL_FLAGS"], want) {
+			t.Errorf("%s: ERL_FLAGS = %q, want prefix %q", service, env["ERL_FLAGS"], want)
+		}
+		if env["SSL_DIST_OPTFILE"] != managedOptFile || env["ENABLE_TLS_DIST"] != strTrue || env["CLUSTER_TLS_ENABLED"] != strTrue {
+			t.Errorf("%s: managed env = %q/%q/%q", service, env["SSL_DIST_OPTFILE"], env["ENABLE_TLS_DIST"], env["CLUSTER_TLS_ENABLED"])
+		}
+	}
+}
+
+func TestManagedPeerPolicyRefusesMissingFiles(t *testing.T) {
+	t.Parallel()
+
+	for _, service := range []string{appWebNG, appCoreELX, appAgentGateway} {
+		for _, name := range managedDistFiles {
+			for _, tc := range []struct {
+				state string
+				value func(root string) string
+			}{
+				{state: "unset"},
+				{state: "missing", value: func(root string) string { return filepath.Join(root, "absent.pem") }},
+				{state: "directory", value: func(root string) string { return root }},
+			} {
+				root, exe := setupSyntheticRelease(t, service, false)
+				files := managedFiles(t, root)
+				if tc.value == nil {
+					delete(files, name)
+				} else {
+					files[name] = tc.value(root)
+				}
+				environ := managedEnviron(files)
+				if name == "SERVICERADAR_CERT_POLICY_KEY_FILE" && tc.value == nil {
+					// Without the key file the pairing check refuses first.
+					_, err := buildLaunchSpec(exe, []string{exe, "start"}, environ, time.Now(), fixedHex, fixedHost, io.Discard)
+					if !errors.Is(err, errManagedPolicyIncomplete) {
+						t.Errorf("%s %s %s: expected errManagedPolicyIncomplete, got %v", service, name, tc.state, err)
+					}
+					continue
+				}
+				_, err := buildLaunchSpec(exe, []string{exe, "start"}, environ, time.Now(), fixedHex, fixedHost, io.Discard)
+				if !errors.Is(err, errManagedDistFile) || !strings.HasSuffix(err.Error(), ": "+name) {
+					t.Errorf("%s %s %s: expected errManagedDistFile naming the setting, got %v", service, name, tc.state, err)
+				}
+			}
+		}
+	}
+}
+
+func TestManagedPeerPolicyRefusesPathsERLFlagsWouldSplit(t *testing.T) {
+	t.Parallel()
+
+	for _, dir := range []string{"with space", "with\ttab", `with"quote`, "with'quote", `with\backslash`} {
+		root, exe := setupSyntheticRelease(t, appCoreELX, false)
+		files := managedFiles(t, root)
+		odd := filepath.Join(root, dir, "node.pem")
+		mustMkdirAll(t, filepath.Dir(odd))
+		mustWriteFile(t, odd, "placeholder\n", 0o600)
+		files["SERVICERADAR_DIST_CERT_FILE"] = odd
+
+		_, err := buildLaunchSpec(exe, []string{exe, "start"}, managedEnviron(files), time.Now(), fixedHex, fixedHost, io.Discard)
+		if !errors.Is(err, errManagedDistPath) || !strings.HasSuffix(err.Error(), ": SERVICERADAR_DIST_CERT_FILE") {
+			t.Errorf("%q: expected errManagedDistPath, got %v", dir, err)
+		}
+	}
+
+	root, exe := setupSyntheticRelease(t, appCoreELX, false)
+	files := managedFiles(t, root)
+	relative, err := filepath.Rel(mustGetwd(t), files["SERVICERADAR_DIST_CA_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["SERVICERADAR_DIST_CA_FILE"] = relative
+	_, err = buildLaunchSpec(exe, []string{exe, "start"}, managedEnviron(files), time.Now(), fixedHex, fixedHost, io.Discard)
+	if !errors.Is(err, errManagedDistPath) {
+		t.Errorf("relative CA path: expected errManagedDistPath, got %v", err)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }

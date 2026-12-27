@@ -221,8 +221,16 @@ Web-NG, and Agent Gateway. It mounts a read-only OTP options file for each role
 and uses the existing runtime CA and role certificates. TLS 1.3 requires a
 client certificate. With the chart-provided options, both peers verify the
 certificate chain and an exact DNS SAN of `serviceradar-core`,
-`serviceradar-web-ng`, or `serviceradar-agent-gateway`. Erlang also checks
-the cluster cookie. OTP
+`serviceradar-web-ng`, or `serviceradar-agent-gateway`. The options file is a
+literal OTP term, as OTP 29.2.1 and later require, and names
+`ServiceRadar.Security.DistributionIdentity` for that identity check. A custom
+options file must also be a single literal term: OTP no longer evaluates
+expressions or anonymous functions in it, so it can only reference functions
+as `fun Module:Function/Arity`. Because the chart's file names a module that
+ships in the service images, upgrade or roll back the chart and the images
+together: an image from before this change does not contain that module and
+cannot join the cluster with this options file. Erlang also checks the cluster
+cookie. OTP
 negotiates the key exchange group, including `X25519MLKEM768` when both peers
 support it. Certificate signatures follow the configured issuer.
 
