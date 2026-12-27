@@ -1,0 +1,58 @@
+## 0. Prerequisite Alignment and Host Overhead Benchmark Gate
+
+- [ ] 0.1 Confirm #3884 (`netprobe_tc_packet_tap` -> `PacketTapConsumers` -> `AfXdpClassifierRuntime`) interface contract, `TC_ACT_OK` posture, `TAP_SNAPLEN <= 2048` B, atomic per-flow `redirect_budget <= 16`, and fixed `128 KiB/CPU` non-blocking perf ring with per-CPU drop counter
+- [ ] 0.2 Verify bounded per-CPU round-robin poll fairness and clean shutdown drain behavior under synthetic ring flood
+- [ ] 0.3 Extend `rust/netprobe/benches/` with a passive asset-classification microbenchmark covering CPU share, RSS, allocations per packet, and dissector latency across mixed IT/IoT/OT frames
+- [ ] 0.4 Add a reproducible single-NIC Linux host overhead benchmark script/runbook (baseline vs TC tap + Phase 1 dissectors) measuring `iperf3` throughput delta, HTTP p99 latency delta, CPU%, RSS, and kernel/ring drop counters
+- [ ] 0.5 Record passing Phase 0 baseline results before enabling any new dissector by default
+
+## 1. Phase 1 -- High-Signal IT and IoT Passive Dissectors and Classifier
+
+- [ ] 1.1 Add additive protobuf messages (`AssetClassificationBatch`, `AssetClassificationObservation`, `ClassificationEvidence`) and runtime config budget fields (`max_events_per_sec`, `cpu_budget_pct`, `allow_passive_host_creation`, `dpi.capture.*`) in `proto/agent/netprobe/v1/netprobe.proto`; verify `make proto-breaking` and keep `DpiEvent` unchanged
+- [ ] 1.2 Define the versioned classification rule-pack schema (`schema_version`, `pack_version`, `sha256`, bounded match operators, independent evidence families, disagreement cap) and report pack digest in `PingAck`
+- [ ] 1.3 Extend `rust/netprobe/src/dpi/dhcp.rs` with internal-only extraction of DHCPv4/v6 `chaddr`/DUID, Options 55/ORO, 60/16 Vendor Class, 12/39 Hostname, and 61 Client ID while keeping default wire emission privacy-redacted unless `dpi.capture.*` is enabled
+- [ ] 1.4 Implement bounded, zero-panic, payload-validated Phase 1 dissectors in `rust/netprobe/src/dpi/` (independent module toggles):
+  - [ ] 1.4.1 DHCPv4/v6 (`dhcpv4_asset`, `dhcpv6_asset`)
+  - [ ] 1.4.2 SSDP/UPnP (`ssdp_upnp`)
+  - [ ] 1.4.3 NetBIOS/NBNS (`nbns_role`) and LLMNR (`llmnr_header`) reusing `mdns.rs` jump guards
+  - [ ] 1.4.4 IPP/JetDirect (`ipp_jetdirect`)
+  - [ ] 1.4.5 RTSP/ONVIF WS-Discovery (`rtsp_onvif`)
+  - [ ] 1.4.6 SIP/SDP (`sip_sdp`) reusing `fingerprint.rs` banner parsing + Recog/Satori
+  - [ ] 1.4.7 Passive SNMP `sysDescr`/`sysObjectID` (`snmp_passive`) with non-recursive bounded BER TLV parsing (community string never retained or emitted)
+- [ ] 1.5 Implement the bounded LRU host-signal cache and multi-signal classifier in `rust/netprobe/src/classifier/` fusing DHCP, SSDP, NBNS, LLMNR, IPP/JetDirect, RTSP/ONVIF, SIP/SDP, passive SNMP, mDNS, p0f, JA4/JA4S, HASSH, Recog, Satori, and observed L7 protocols (OUI delegated to core `MacVendor`) with disagreement and ambiguity handling
+- [ ] 1.6 Wire Phase 1 protocol toggles, `max_events_per_sec`, `cpu_budget_pct`, and `dpi.capture.*` flags through `runtime_config.rs`, `addons/netprobe/config.schema.json`, `VisibilityProfile`, `VisibilityCompiler`, and `visibility_profiles_live/`
+- [ ] 1.7 Add synthetic unit tests (positive, port-only false-positive rejection, full truncated-prefix sweeps `0..len`, privacy-redaction checks), fuzz targets, stack-frame bounds, and allocation tests for every Phase 1 dissector
+- [ ] 1.8 Emit `serviceradar.netprobe.asset_classification.v1` envelopes over `AddonService` with per-host coalescing/refresh bounds (confirm zero Go changes needed in `go/pkg/agent/netprobe/addon_pump.go`)
+
+## 2. Phase 2 -- Clean-Room OT / ICS / BMS Passive Dissectors
+
+- [ ] 2.1 Implement bounded, zero-panic, clean-room OT dissectors (all opt-in / off by default):
+  - [ ] 2.1.1 Modbus TCP (`modbus_tcp`, `tcp/502`, FC profile + FC 43/MEI 14 Device Identification)
+  - [ ] 2.1.2 EtherNet/IP & CIP (`ethernet_ip_cip`, `tcp/44818`, `udp/44818,2222`, `ListIdentity` & `GetAttributeSingle`)
+  - [ ] 2.1.3 BACnet/IP (`bacnet_ip`, `udp/47808`, `Who-Is` / `I-Am` / `ReadProperty`)
+  - [ ] 2.1.4 Siemens S7comm/S7comm+ (`s7comm`, `tcp/102`, TPKT/COTP + SZL `0x0011`/`0x001C`)
+  - [ ] 2.1.5 OPC UA (`opc_ua`, `tcp/4840`, `GetEndpoints` / `ApplicationDescription`)
+  - [ ] 2.1.6 DNP3 (`dnp3`, `tcp/udp 20000`, CRC-16 header check + master/outstation role)
+  - [ ] 2.1.7 IEC 60870-5-104 (`iec104`, `tcp/2404`, frame/ASDU profile + role)
+  - [ ] 2.1.8 PROFINET DCP (`profinet_dcp`, L2 `0x8892` gated by per-interface eBPF allowlist flag)
+  - [ ] 2.1.9 CEA-852 / LonWorks (`cea852_lonworks`, `udp/1628,1629`, #3452)
+- [ ] 2.2 Extend the classification rule pack with open-spec OT vendor/device-type/Purdue mappings (Modbus/CIP/BACnet/S7/OPC UA/DNP3/IEC-104/PROFINET/LonWorks)
+- [ ] 2.3 Run the offline clean-room public-PCAP validation harness against Netresec, Wireshark SampleCaptures, CISA/INL, and S4x corpora; confirm zero third-party PCAP bytes or real identifiers are committed
+- [ ] 2.4 Add synthetic unit tests, truncated-prefix sweeps, fuzz targets, and privacy/role-classification tests for every Phase 2 dissector
+
+## 3. Phase 3 -- Passive Host Discovery, DIRE-Safe Promotion, API/SRQL, and UI/Atlas
+
+- [ ] 3.1 Add `ServiceRadar.Inventory.Discovery.Decoders.AssetClassification` and register `serviceradar.netprobe.asset_classification.v1` in `DiscoverySchemaRegistry` (`:enrichment_only` default, `SourcePolicy.observer_agent_source?` enforced, consistency tests in `discovery_schema_registry_test.exs`)
+- [ ] 3.2 Update `SourcePolicy` and optional companion presence emission for `allow_passive_host_creation` (default `false`): require on-segment `SegmentScope`, `Address.rank(ip) > 0`, and non-randomized MAC or `AliasPolicy.valid_alias_ip?(ip)`; never match/merge by hostname; never mint from arbitrary routed 5-tuples
+- [ ] 3.3 Keep Phase 1/2 passive vendor writes at `oui` (`strength: 2`) plus structured `metadata.passive_classification`; defer any `AttributeStrength` / `sr_attribute_write_accepted/4` vendor ladder migration unless passive DPI must outrank IEEE OUI in Phase 3
+- [ ] 3.4 Extend `DeviceEnrichmentRules` and `Enrichment.merge_classification_metadata/2` to load the shared rule-pack YAML format, fuse passive DPI with IEEE OUI (`MacVendor`) and SNMP/mDNS/Recog, and persist bounded `device_class`, `purdue_level`, `firmware_version`, `observed_protocols`, `classification_confidence`, `classification_pack_version`, and `classification_evidence`
+- [ ] 3.5 Add shared domain query/override APIs and RBAC-protected HTTP/JSON endpoints (`devices:read` / `devices:write`); register any mobile/CLI routes in `ServiceRadarWebNGWeb.Auth.NarrowScopes` with positive/negative scope tests
+- [ ] 3.6 Update `rust/srql/src/models/inventory.rs` (`DeviceRow`), `rust/srql/src/query/devices.rs`, and supporting DB indexes so `in:devices` projects and filters `device_class`, `vendor_name`, `model`, `firmware_version`, `observed_protocols`, `classification_confidence`, and `classification_evidence`
+- [ ] 3.7 Update Inventory UI, Device Details Network Visibility card (`visibility_components.ex`), and Visibility Profiles settings (`visibility_profiles_live/`) to surface device class, Purdue level, firmware, observed protocols, evidence breakdown, disagreement indicators, and profile resource controls
+- [ ] 3.8 Update Atlas (`bitmap_source.ex` and `god_view_nif/src/bitmap_index.rs`) with an additive semantic `asset_class` facet and node badges/filters while preserving numeric `device_class` (`type_id`) compatibility
+
+## 4. Verification and Rollout Gate
+
+- [ ] 4.1 Run synthetic identity-safety DB tests proving zero hostname merges, collector `agent_id` isolation, randomized-MAC non-anchoring, authoritative-source precedence over passive DPI, and opt-in host-creation gating
+- [ ] 4.2 Run remote Bazel quality/test checks across `//rust/netprobe/...`, `//rust/srql/...`, `//elixir/serviceradar_core/...`, `//elixir/web-ng/...`, and `make proto-breaking`
+- [ ] 4.3 Verify single-NIC Linux host overhead gate passes with Phase 1 enabled and document rollout/rollback procedure and Visibility Profile defaults
