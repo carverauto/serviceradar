@@ -24,6 +24,7 @@ const MAX_LISTED_INTERFACES: usize = 16;
 pub const DETAIL_MISSING: &str = "capture_interfaces.missing";
 pub const DETAIL_PRESENT: &str = "capture_interfaces.present";
 pub const DETAIL_AVAILABLE: &str = "capture_interfaces.available";
+pub const DETAIL_DISABLED: &str = "capture_interfaces.disabled";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CapturePlan {
@@ -33,6 +34,9 @@ pub struct CapturePlan {
     pub missing: Vec<String>,
     /// Every non-loopback interface on this host, sorted.
     pub available: Vec<String>,
+    /// Configured interfaces that exist but whose capture setup failed and was
+    /// disabled at startup.
+    pub disabled: Vec<String>,
 }
 
 impl CapturePlan {
@@ -65,6 +69,7 @@ impl CapturePlan {
             present,
             missing,
             available,
+            ..Self::default()
         }
     }
 
@@ -107,41 +112,68 @@ impl CapturePlan {
         }
     }
 
-    /// The operator-facing explanation, when any configured interface is absent.
+    /// Moves interfaces that exist on this host but whose capture setup failed
+    /// at startup from `present` to `disabled`; they stay in `available`.
+    pub fn mark_disabled(&mut self, names: &[String]) {
+        for name in names {
+            if let Some(index) = self.present.iter().position(|present| present == name) {
+                self.disabled.push(self.present.remove(index));
+            }
+        }
+    }
+
+    /// The operator-facing explanation, when any configured interface is absent
+    /// or its capture was disabled.
     pub fn degradation_reason(&self) -> Option<String> {
-        if self.missing.is_empty() {
+        if self.missing.is_empty() && self.disabled.is_empty() {
             return None;
         }
 
-        let noun = if self.missing.len() == 1 {
-            "capture interface"
-        } else {
-            "capture interfaces"
-        };
         let present = if self.present.is_empty() {
             "none".to_owned()
         } else {
             bounded_list(&self.present)
         };
+        let mut parts = Vec::new();
+        if !self.missing.is_empty() {
+            let noun = if self.missing.len() == 1 {
+                "capture interface"
+            } else {
+                "capture interfaces"
+            };
+            parts.push(format!(
+                "{noun} {} not present on this host (available: {})",
+                self.missing.join(", "),
+                bounded_list(&self.available),
+            ));
+        }
+        if !self.disabled.is_empty() {
+            parts.push(format!(
+                "capture disabled on {} after its setup failed",
+                bounded_list(&self.disabled),
+            ));
+        }
 
-        Some(format!(
-            "{noun} {} not present on this host (available: {}); present: {present}",
-            self.missing.join(", "),
-            bounded_list(&self.available),
-        ))
+        Some(format!("{}; present: {present}", parts.join("; ")))
     }
 
     /// Structured form of the same state for `HealthResponse.details`.
     pub fn health_details(&self) -> BTreeMap<String, String> {
-        if self.missing.is_empty() {
+        if self.missing.is_empty() && self.disabled.is_empty() {
             return BTreeMap::new();
         }
 
-        BTreeMap::from([
-            (DETAIL_MISSING.to_owned(), bounded_list(&self.missing)),
+        let mut details = BTreeMap::from([
             (DETAIL_PRESENT.to_owned(), bounded_list(&self.present)),
             (DETAIL_AVAILABLE.to_owned(), bounded_list(&self.available)),
-        ])
+        ]);
+        if !self.missing.is_empty() {
+            details.insert(DETAIL_MISSING.to_owned(), bounded_list(&self.missing));
+        }
+        if !self.disabled.is_empty() {
+            details.insert(DETAIL_DISABLED.to_owned(), bounded_list(&self.disabled));
+        }
+        details
     }
 }
 
@@ -179,11 +211,32 @@ fn host_interface_names() -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapturePlan, DETAIL_AVAILABLE, DETAIL_MISSING, DETAIL_PRESENT};
+    use super::{CapturePlan, DETAIL_AVAILABLE, DETAIL_DISABLED, DETAIL_MISSING, DETAIL_PRESENT};
     use crate::config::Config;
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_interface_whose_capture_was_disabled_is_degraded_but_still_available() {
+        let host = names(&["eth-test0", "eth-test1"]);
+        let mut plan = CapturePlan::new(&names(&["eth-test0", "eth-test1"]), Some(&host));
+
+        plan.mark_disabled(&names(&["eth-test1"]));
+
+        assert_eq!(plan.present, names(&["eth-test0"]));
+        assert_eq!(plan.disabled, names(&["eth-test1"]));
+        assert!(plan.missing.is_empty());
+        assert_eq!(plan.available, names(&["eth-test0", "eth-test1"]));
+        let details = plan.health_details();
+        assert_eq!(details[DETAIL_DISABLED], "eth-test1");
+        assert_eq!(details[DETAIL_AVAILABLE], "eth-test0, eth-test1");
+        assert!(!details.contains_key(DETAIL_MISSING));
+        assert_eq!(
+            plan.degradation_reason().as_deref(),
+            Some("capture disabled on eth-test1 after its setup failed; present: eth-test0")
+        );
     }
 
     #[test]

@@ -297,6 +297,7 @@ async fn main() -> Result<()> {
                 )?;
                 capture_plan.mark_missing(handles.unopened());
                 capture_plan.mark_missing(runtime.unresolved_interfaces());
+                capture_plan.mark_disabled(runtime.disabled_interfaces());
                 _capture_handles = Some(handles);
                 log::info!(
                     "started eBPF/AF_XDP visibility runtime for {} capture interface(s)",

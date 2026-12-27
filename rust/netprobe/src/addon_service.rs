@@ -880,6 +880,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn health_reports_a_disabled_capture_interface_as_degraded() {
+        let requested = vec!["eth-test0".to_owned(), "eth-test1".to_owned()];
+        let mut capture = CapturePlan::new(&requested, Some(&requested));
+        capture.mark_disabled(&["eth-test1".to_owned()]);
+        let addon = addon_with(StartupSnapshot {
+            capture,
+            capture_interfaces: requested,
+            flow_table_max_entries: 0,
+        });
+
+        let health = addon.health().await.expect("health");
+
+        assert_eq!(health.status, HealthStatus::Degraded);
+        assert_eq!(
+            health
+                .details
+                .get(crate::capture_plan::DETAIL_DISABLED)
+                .map(String::as_str),
+            Some("eth-test1")
+        );
+        assert_eq!(
+            health
+                .details
+                .get(crate::capture_plan::DETAIL_AVAILABLE)
+                .map(String::as_str),
+            Some("eth-test0, eth-test1")
+        );
+    }
+
+    #[tokio::test]
     async fn health_reports_an_absent_capture_interface_as_degraded() {
         let addon = addon_with(startup_missing_eth_test0());
 
