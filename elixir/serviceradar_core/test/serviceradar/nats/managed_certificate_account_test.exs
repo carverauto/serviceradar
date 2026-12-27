@@ -257,24 +257,35 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
 
   # Only core relays recording catalog events, and a downstream receipt consumer
   # records every event it reads from CAMERA_RECORDING_EVENTS. An edge site's
-  # leaf grant (">") or another managed wildcard grant must not reach the
-  # namespace, while core's static block keeps its literal subject.
+  # leaf grant or another managed wildcard grant must not reach the namespace,
+  # while core's static block keeps its literal subject.
   test "only core's grant may publish recording catalog events" do
     Application.put_env(:serviceradar, :nats_account_name, "EDGE")
     event = "camera.recording.blocks.v1"
-    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
 
-    for {type, permissions, kept} <- [
-          {"nats-leaf", leaf, "metrics.example.cpu"},
-          {"agent", %{publish: ["camera.*.blocks.v1", "metrics.example.>"], subscribe: []},
-           "metrics.example.cpu"}
-        ] do
-      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
-      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
-      refute may_publish?(user, event), type
-      refute may_publish?(user, "camera.recording.other.v2"), type
-      assert may_publish?(user, kept), type
-    end
+    leaf =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_type: "nats-leaf",
+        edge_site_id: "00000000-0000-4000-8000-000000000777"
+      })
+
+    leaf_granted = authorize_request("EDGE", component_type: "nats-leaf", permissions: leaf)
+    leaf_user = verify_response(leaf_granted.claims["nats"]["jwt"], leaf_granted.issuer_nkey)
+    refute may_publish?(leaf_user, event)
+    refute may_publish?(leaf_user, "camera.recording.other.v2")
+    refute may_publish?(leaf_user, "metrics.example.cpu")
+
+    assert may_publish?(
+             leaf_user,
+             "$JS.edge_00000000000040008000000000000777.API.STREAM.INFO.events"
+           )
+
+    agent_perms = %{publish: ["camera.*.blocks.v1", "metrics.example.>"], subscribe: []}
+    agent_granted = authorize_request("EDGE", component_type: "agent", permissions: agent_perms)
+    agent_user = verify_response(agent_granted.claims["nats"]["jwt"], agent_granted.issuer_nkey)
+    refute may_publish?(agent_user, event)
+    refute may_publish?(agent_user, "camera.recording.other.v2")
+    assert may_publish?(agent_user, "metrics.example.cpu")
 
     {:ok, static_users} =
       StaticIdentityGrants.parse("""
@@ -318,7 +329,13 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
   # pinned nats-server (`server/jetstream_api.go`).
   test "managed grants cannot operate on the recording event stream through JetStream" do
     Application.put_env(:serviceradar, :nats_account_name, "EDGE")
-    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
+
+    leaf =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_type: "nats-leaf",
+        edge_site_id: "00000000-0000-4000-8000-000000000777"
+      })
+
     js = %{publish: ["$JS.API.>", "$JS.ACK.>", "metrics.example.>"], subscribe: []}
 
     stream_requests = [
@@ -338,16 +355,29 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       "$JS.ACK.CAMERA_RECORDING_EVENTS.example_reader.1.7.7.1700000000000000000.0"
     ]
 
-    for {type, permissions} <- [{"nats-leaf", leaf}, {"agent", js}] do
-      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
-      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
+    leaf_granted = authorize_request("EDGE", component_type: "nats-leaf", permissions: leaf)
+    leaf_user = verify_response(leaf_granted.claims["nats"]["jwt"], leaf_granted.issuer_nkey)
 
-      for subject <- stream_requests,
-          do: refute(may_publish?(user, subject), "#{type} #{subject}")
+    for subject <- stream_requests,
+        do: refute(may_publish?(leaf_user, subject), "nats-leaf #{subject}")
 
-      for subject <- ["$JS.API.STREAM.INFO.events", "$JS.API.CONSUMER.CREATE.events"],
-          do: assert(may_publish?(user, subject), "#{type} #{subject}")
-    end
+    for subject <- ["$JS.API.STREAM.INFO.events", "$JS.API.CONSUMER.CREATE.events"],
+        do: refute(may_publish?(leaf_user, subject), "nats-leaf #{subject}")
+
+    for subject <- [
+          "$JS.edge_00000000000040008000000000000777.API.STREAM.INFO.events",
+          "$JS.edge_00000000000040008000000000000777.API.CONSUMER.CREATE.events"
+        ],
+        do: assert(may_publish?(leaf_user, subject), "nats-leaf #{subject}")
+
+    agent_granted = authorize_request("EDGE", component_type: "agent", permissions: js)
+    agent_user = verify_response(agent_granted.claims["nats"]["jwt"], agent_granted.issuer_nkey)
+
+    for subject <- stream_requests,
+        do: refute(may_publish?(agent_user, subject), "agent #{subject}")
+
+    for subject <- ["$JS.API.STREAM.INFO.events", "$JS.API.CONSUMER.CREATE.events"],
+        do: assert(may_publish?(agent_user, subject), "agent #{subject}")
 
     {:ok, static_users} =
       StaticIdentityGrants.parse("""

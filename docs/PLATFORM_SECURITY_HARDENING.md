@@ -207,7 +207,8 @@ or action (`since` / `until` time-range filtering is supported at the
 `AuditHistory.list_recent/1` module API level, not as page controls);
 select a row to inspect **Changes** and **Action inputs**, each rendered
 as pretty-printed JSON with values over 8 KB replaced by a
-`(N bytes, truncated)` placeholder. For StatefulAlertRule, these show
+`(N bytes, truncated)` placeholder. **Action inputs** is blank when the
+resource does not store inputs. For StatefulAlertRule, these show
 changed attributes and the submitted mutation values respectively,
 alongside actor attribution. StatefulAlertRule (AshEvents) rows are
 gated by the shared `settings.audit.view` policy.
@@ -218,8 +219,10 @@ rules still appear in the resource filter, but selecting either returns
 no rows. New credential secret versions record the actor, action and
 changed public fields. They omit both the plaintext and encrypted payload.
 
-Actor filtering for PaperTrail resources is applied post-merge after the
-per-source reads.
+The actor filter accepts the value shown in the **Actor** column or the
+actor's id. It selects matching rows before the page is cut, for
+StatefulAlertRule events and for every PaperTrail resource on the default
+list. Rows that record no actor show a dash and match no actor filter.
 
 **Origin** shows the recorded source for StatefulAlertRule events and `—`
 for PaperTrail versions. Source classification is defined by

@@ -1,0 +1,17 @@
+suite: OTLP collector subject admission
+templates:
+  - templates/core.yaml
+tests:
+  - it: rejects logs.v1.b128.example as a collector log subject
+    set:
+      logCollector.otlp.logsSubject: logs.v1.b128.example
+    asserts:
+      - failedTemplate:
+          errorMessage: logCollector.otlp.logsSubject must be a concrete logs subject
+
+  - it: rejects logs.normalized.foo as a collector log subject
+    set:
+      logCollector.otlp.logsSubject: logs.normalized.foo
+    asserts:
+      - failedTemplate:
+          errorMessage: logCollector.otlp.logsSubject must be a concrete logs subject

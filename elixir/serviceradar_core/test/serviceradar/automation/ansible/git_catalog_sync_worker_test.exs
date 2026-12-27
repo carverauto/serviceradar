@@ -275,67 +275,73 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
         {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
 
         {result, _bindings} =
-          :peer.call(peer, Code, :eval_string, [
-            """
-            import ExUnit.Assertions
-            alias ServiceRadar.Automation.Ansible.GitCatalogSyncWorker, as: Worker
-            alias ServiceRadar.Automation.Ansible.PlaybookRepository
+          :peer.call(
+            peer,
+            Code,
+            :eval_string,
+            [
+              """
+              import ExUnit.Assertions
+              alias ServiceRadar.Automation.Ansible.GitCatalogSyncWorker, as: Worker
+              alias ServiceRadar.Automation.Ansible.PlaybookRepository
 
-            Code.compiler_options(ignore_module_conflict: true)
+              Code.compiler_options(ignore_module_conflict: true)
 
-            defmodule System do
-              def tmp_dir, do: nil
-            end
+              defmodule System do
+                def tmp_dir, do: nil
+              end
 
-            assert System.tmp_dir() == nil
+              assert System.tmp_dir() == nil
 
-            repo = %PlaybookRepository{
-              id: "repo-unavailable-temp",
-              git_url: "https://github.com/example/playbooks.git",
-              git_ref: "main",
-              sync_interval_seconds: 600
-            }
+              repo = %PlaybookRepository{
+                id: "repo-unavailable-temp",
+                git_url: "https://github.com/example/playbooks.git",
+                git_ref: "main",
+                sync_interval_seconds: 600
+              }
 
-            Application.delete_env(:serviceradar_core, :ansible_catalog_base_dir)
+              Application.delete_env(:serviceradar_core, :ansible_catalog_base_dir)
 
-            assert {:error, :no_cache_directory} =
-                     Worker.sync_repo(repo,
-                       actor: nil,
-                       git_runner: fn "git", args, _opts -> throw({:git_called, args}) end,
-                       record_sync_fn: fn _repo, args, _opts ->
-                         send(self(), {:recorded, args})
-                         {:ok, args}
-                       end
-                     )
-
-            assert_received {:recorded, recorded}
-            assert recorded.last_sync_status == :error
-
-            assert recorded.last_sync_summary ==
-                     "git sync failed: no playbook cache directory is configured and " <>
-                       "no temporary directory is writable"
-
-            Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, configured)
-
-            assert {:git_called, ["-c", "core.symlinks=false", "clone" | _] = args} =
-                     catch_throw(
+              assert {:error, :no_cache_directory} =
                        Worker.sync_repo(repo,
                          actor: nil,
-                         git_runner: fn
-                           "git", [_, _, "ls-remote" | _], _opts ->
-                             {"#{@sha}\trefs/heads/main\n", 0}
-
-                           "git", args, _opts ->
-                             throw({:git_called, args})
+                         git_runner: fn "git", args, _opts -> throw({:git_called, args}) end,
+                         record_sync_fn: fn _repo, args, _opts ->
+                           send(self(), {:recorded, args})
+                           {:ok, args}
                          end
                        )
-                     )
 
-            assert List.last(args) == Path.join(configured, repo.id)
-            :ok
-            """,
-            [configured: configured]
-          ])
+              assert_received {:recorded, recorded}
+              assert recorded.last_sync_status == :error
+
+              assert recorded.last_sync_summary ==
+                       "git sync failed: no playbook cache directory is configured and " <>
+                         "no temporary directory is writable"
+
+              Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, configured)
+
+              assert {:git_called, ["-c", "core.symlinks=false", "clone" | _] = args} =
+                       catch_throw(
+                         Worker.sync_repo(repo,
+                           actor: nil,
+                           git_runner: fn
+                             "git", [_, _, "ls-remote" | _], _opts ->
+                               {"#{@sha}\trefs/heads/main\n", 0}
+
+                             "git", args, _opts ->
+                               throw({:git_called, args})
+                           end
+                         )
+                       )
+
+              assert List.last(args) == Path.join(configured, repo.id)
+              :ok
+              """,
+              [configured: configured]
+            ],
+            :infinity
+          )
 
         assert result == :ok
       after

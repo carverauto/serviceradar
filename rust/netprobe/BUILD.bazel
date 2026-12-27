@@ -81,21 +81,25 @@ NETPROBE_DEPS = [
     "//build/platforms:target_linux_aarch64_musl": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_x86_64_musl": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_arm64": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_x86_64": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//conditions:default": [],
@@ -115,7 +119,7 @@ NETPROBE_RUSTC_FLAGS = select({
     "//conditions:default": [],
 })
 
-NETPROBE_VERSION = "0.2.87"
+NETPROBE_VERSION = "0.2.88"
 
 cargo_build_script(
     name = "build_script",

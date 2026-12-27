@@ -125,6 +125,36 @@ defmodule ServiceRadar.Inventory.Identity.Address do
 
   def key(_value), do: nil
 
+  @doc """
+  The forms Postgres `inet` equality matches every stored spelling of `value` (`key/1`)
+  against, and the common stored spellings themselves: the canonical address, and for IPv4
+  also its IPv4-mapped IPv6 form, dotted and in hex (`::ffff:c000:201`, `::ffff:c000:0201`).
+  Empty when `value` is not an address.
+  """
+  @spec inet_values(term()) :: [String.t()]
+  def inet_values(value) do
+    case key(value) do
+      nil -> []
+      parsed -> parsed |> :inet.ntoa() |> to_string() |> with_mapped_form(parsed)
+    end
+  end
+
+  defp with_mapped_form(text, {a, b, c, d}) do
+    high = a <<< 8 ||| b
+    low = c <<< 8 ||| d
+    hex = &(&1 |> Integer.to_string(16) |> String.downcase())
+    padded = &(&1 |> hex.() |> String.pad_leading(4, "0"))
+
+    Enum.uniq([
+      text,
+      "::ffff:" <> text,
+      "::ffff:#{hex.(high)}:#{hex.(low)}",
+      "::ffff:#{padded.(high)}:#{padded.(low)}"
+    ])
+  end
+
+  defp with_mapped_form(text, _ipv6), do: [text]
+
   @doc "True for a routable IPv4 (rank 40 or higher): the address a device presents when it has one."
   @spec usable_ipv4?(term()) :: boolean()
   def usable_ipv4?(value), do: strength_class(value) == :usable_ipv4

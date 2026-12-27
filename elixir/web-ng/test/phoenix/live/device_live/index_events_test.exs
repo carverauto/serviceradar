@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Northbound
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page
 
@@ -35,6 +36,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
     params = to |> URI.parse() |> Map.get(:query) |> Kernel.||("") |> URI.decode_query()
     assert params["q"] == Builder.build(Builder.default_state("devices", 100))
     refute params["q"] =~ "hostname:"
+  end
+
+  test "including deleted devices keeps the value a breakdown link searches for" do
+    for {link_query, toggled} <- [
+          {~S|in:devices vendor_name:"Example Networks"|,
+           ~S|in:devices include_deleted:true vendor_name:"Example Networks" sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("80% full")|, ~S|in:devices vendor_name:("80% full") include_deleted:true|},
+          {~S|in:devices vendor_name:("<unknown>")|, ~S|in:devices vendor_name:("<unknown>") include_deleted:true|},
+          {~S|in:devices vendor_name:('80%')|, ~S|in:devices vendor_name:('80%') include_deleted:true|},
+          {~S|in:devices vendor_name:["Lab A"]|, ~S|in:devices vendor_name:["Lab A"] include_deleted:true|},
+          {~S|in:devices vendor_name:('Lab limit:10')|, ~S|in:devices vendor_name:('Lab limit:10') include_deleted:true|},
+          {~S|in:devices vendor_name:[80%]|, ~S|in:devices vendor_name:[80%] include_deleted:true|},
+          {~S|in:devices vendor_name:("A,,B")|, ~S|in:devices vendor_name:("A,,B") include_deleted:true|}
+        ] do
+      assert Helpers.toggle_include_deleted_query(link_query) == toggled
+    end
+  end
+
+  test "including deleted devices keeps a list value that holds the filter text intact" do
+    query = ~S|in:devices vendor_name:("80% include_deleted:true")|
+    refute Rows.has_filter?(%{query: query}, "include_deleted", "true")
+
+    on = Helpers.toggle_include_deleted_query(query)
+    assert on == ~S|in:devices vendor_name:("80% include_deleted:true") include_deleted:true|
+    assert Rows.has_filter?(%{query: on}, "include_deleted", "true")
+
+    assert Helpers.toggle_include_deleted_query(on) == query
   end
 
   test "picking an all-matching modal scope then cancelling leaves the toolbar selection untouched" do

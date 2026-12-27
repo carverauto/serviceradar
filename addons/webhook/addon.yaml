@@ -1,0 +1,22 @@
+id: webhook
+name: GitHub Webhook Receiver
+version: 0.1.2
+description: Receives signed GitHub deliveries behind a local HTTPS proxy.
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: go
+capabilities:
+  - record-relay:v1
+requires:
+  base_agent: ">=1.15.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+exec:
+  binary: serviceradar-webhook-addon
+  install_path: /usr/local/lib/serviceradar/bin
+config_schema: config.schema.json

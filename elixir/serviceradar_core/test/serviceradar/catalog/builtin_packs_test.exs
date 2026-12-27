@@ -8,10 +8,15 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   alias ServiceRadar.Catalog.SecretFreeValidator
   alias ServiceRadar.Catalog.SvgSanitizer
   alias ServiceRadar.DeclarativeChecks.SchemaValidator
+  alias ServiceRadar.EventWriter.Processors.Events
+  alias ServiceRadar.Observability.StatefulAlertEngine.Record
+  alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
+  alias ServiceRadar.Webhooks.GitHub
 
   @moduletag :db_free
 
   @expected_pack_slugs [
+    "github-alerts",
     "http-api-and-tls-posture",
     "network-segmentation-and-wan",
     "proxmox-monitoring",
@@ -19,6 +24,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   ]
 
   @expected_pack_ids [
+    "io.serviceradar.github-alerts",
     "io.serviceradar.http-api-and-tls-posture",
     "io.serviceradar.network-segmentation-and-wan",
     "io.serviceradar.proxmox-monitoring",
@@ -48,6 +54,100 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
 
     pid
   end
+
+  test "only the original signed bytes verify" do
+    key = "synthetic-signing-key"
+    body = ~s({"action": "completed"})
+    signature = "sha256=" <> Base.encode16(:crypto.mac(:hmac, :sha256, key, body), case: :lower)
+    assert GitHub.valid_signature?(body, signature, key)
+    refute GitHub.valid_signature?(String.replace(body, " ", ""), signature, key)
+    refute GitHub.valid_signature?(body, signature, "another-key")
+    refute GitHub.valid_signature?(body, nil, key)
+  end
+
+  test "GitHub event projections match the installed failure and recovery templates in separate groups" do
+    {:ok, pack} = BuiltinPacks.get_pack("github-alerts")
+    assert length(pack.rules) == 2
+
+    endpoint = %{
+      id: Ecto.UUID.generate(),
+      subscriptions: GitHub.events(),
+      organizations: ["example"],
+      repositories: ["example/widget"]
+    }
+
+    repo = %{"id" => 42, "full_name" => "example/widget"}
+
+    for {kind, failing, passing, unrelated} <- [
+          {"workflow_run", workflow("failure", "main"), workflow("success", "main"),
+           workflow("success", "next")},
+          {"deployment_status", deployment("error", "blue"), deployment("success", "blue"),
+           deployment("success", "green")}
+        ] do
+      row = fn payload ->
+        payload = Map.put(payload, "repository", repo)
+
+        assert :forbidden =
+                 GitHub.normalize(
+                   %{endpoint | organizations: ["other"]},
+                   Ecto.UUID.generate(),
+                   kind,
+                   payload,
+                   DateTime.utc_now()
+                 )
+
+        assert {:ok, event} =
+                 GitHub.normalize(
+                   endpoint,
+                   Ecto.UUID.generate(),
+                   kind,
+                   payload,
+                   DateTime.utc_now()
+                 )
+
+        Events.parse_message(%{
+          data: Jason.encode!(event),
+          metadata: %{subject: "events.internal.webhooks.github"}
+        })
+      end
+
+      failure = row.(failing)
+      success = row.(passing)
+
+      [template] =
+        Enum.filter(
+          pack.rules,
+          &RuleMatcher.rule_matches_event?(failure, %{match: &1.normalized["match"]})
+        )
+
+      assert %{"install_state" => "paused", "group_by" => keys, "match" => match} =
+               template.normalized
+
+      assert RuleMatcher.rule_recovers_event?(success, %{match: match})
+      refute RuleMatcher.rule_matches_event?(success, %{match: match})
+      assert {:ok, group, _} = Record.build_group(keys, failure)
+      assert {:ok, ^group, _} = Record.build_group(keys, success)
+      refute match?({:ok, ^group, _}, Record.build_group(keys, row.(unrelated)))
+    end
+  end
+
+  defp workflow(result, branch),
+    do: %{
+      "action" => "completed",
+      "workflow_run" => %{
+        "workflow_id" => 5,
+        "head_branch" => branch,
+        "head_sha" => "abc123",
+        "conclusion" => result,
+        "updated_at" => "2026-01-02T03:04:05Z"
+      }
+    }
+
+  defp deployment(state, env),
+    do: %{
+      "deployment" => %{"environment" => env, "sha" => "def456"},
+      "deployment_status" => %{"state" => state, "created_at" => "2026-01-02T03:04:05Z"}
+    }
 
   describe "built-in gallery" do
     test "list_builtin_packs/0 and load_builtin_pack/1 discover and return every built-in pack cleanly" do

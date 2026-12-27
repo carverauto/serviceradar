@@ -270,15 +270,109 @@ pathlib.Path({str(registry)!r}).write_text(json.dumps(state))
                                  "${{ github.run_id }}-${{ github.run_attempt }}")
 
     def test_bazel_upload_overrides_protected_inventory_with_build_repository(self):
-        self.fake("bazel", 'print(json.dumps({"args":sys.argv[1:],"project":os.environ["OCI_PROJECT"]}))\n')
+        execroot = self.root / "execroot"
+        pusher = execroot / "bazel-out/rbe_platform-opt/bin/docker/images/push_example_image_push_commit_only.sh"
+        pusher.parent.mkdir(parents=True)
+        push_log = self.root / "push-log.jsonl"
+        pusher.write_text(
+            f"#!{sys.executable}\nimport json,os,sys\n"
+            f"open({str(push_log)!r}, 'a').write(json.dumps({{'args':sys.argv[1:],'project':os.environ['OCI_PROJECT']}}) + '\\n')\n"
+        )
+        pusher.chmod(0o755)
+        bazel_log = self.root / "bazel-log.jsonl"
+        self.fake(
+            "bazel",
+            f"open({str(bazel_log)!r}, 'a').write(json.dumps({{'args':sys.argv[1:],'project':os.environ['OCI_PROJECT']}}) + '\\n')\n"
+            "if sys.argv[1] == 'build':\n"
+            "  bep = next(a.split('=', 1)[1] for a in sys.argv[2:] if a.startswith('--build_event_json_file='))\n"
+            "  pathlib.Path(bep).write_text('\\n'.join([\n"
+            "    json.dumps({'id':{'namedSet':{'id':'0'}},'namedSetOfFiles':{'files':[{'name':'docker/images/push_example_image_push_commit_only.sh','pathPrefix':['bazel-out','rbe_platform-opt','bin']}]}}),\n"
+            "    json.dumps({'id':{'targetCompleted':{'label':'//docker/images:example_image_push_commit_only'}},'completed':{'outputGroup':[{'name':'default','fileSets':[{'id':'0'}]}]}}),\n"
+            "  ]) + '\\n')\n"
+            f"elif sys.argv[1] == 'info': print({str(execroot)!r})\n",
+        )
         self.env["BAZEL_BUILD_FLAGS"] = "--config=example -c opt --stamp"
         result = self.call("push-images", "--only", "example-worker", "--tag", "sha-example")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {
-            "args": ["run", "--config=example", "-c", "opt", "--stamp",
-                     "//docker/images:example_image_push_commit_only", "--", "--repository",
-                     "registry.carverauto.dev/serviceradar-builds/example-worker", "--tag", "sha-example"],
-            "project": "serviceradar-builds"})
+        bazel_calls = [json.loads(line) for line in bazel_log.read_text().splitlines()]
+        self.assertEqual(len(bazel_calls), 2)
+        self.assertEqual(bazel_calls[0]["project"], "serviceradar-builds")
+        self.assertEqual(bazel_calls[0]["args"][0], "build")
+        self.assertTrue(bazel_calls[0]["args"][1].startswith("--build_event_json_file="))
+        self.assertEqual(
+            bazel_calls[0]["args"][2:],
+            ["--config=example", "-c", "opt", "--stamp", "//docker/images:example_image_push_commit_only"],
+        )
+        self.assertEqual(
+            [json.loads(line) for line in push_log.read_text().splitlines()],
+            [{
+                "args": ["--repository", "registry.carverauto.dev/serviceradar-builds/example-worker", "--tag", "sha-example"],
+                "project": "serviceradar-builds",
+            }],
+        )
+
+    def test_push_images_builds_all_targets_once_and_retries_single_image_failure(self):
+        inventory = self.root / "docker/images/image_inventory.bzl"
+        inventory.write_text(
+            'PUBLISHABLE_IMAGES = [\n'
+            '  {"image":"first_image","repository":"registry.carverauto.dev/serviceradar/first-worker"},\n'
+            '  {"image":"second_image","repository":"registry.carverauto.dev/serviceradar/second-worker"},\n'
+            ']\n\n'
+        )
+        execroot = self.root / "execroot"
+        attempts_dir = self.root / "attempts"
+        attempts_dir.mkdir()
+        for name in ("first_image", "second_image"):
+            script = execroot / f"bazel-out/rbe_platform-opt/bin/docker/images/push_{name}_push.sh"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(
+                f"#!{sys.executable}\nimport pathlib,sys\n"
+                f"counter = pathlib.Path({str(attempts_dir / name)!r})\n"
+                "count = int(counter.read_text()) + 1 if counter.exists() else 1\n"
+                "counter.write_text(str(count))\n"
+                f"if {name!r} == 'second_image' and count == 1: raise SystemExit(1)\n"
+            )
+            script.chmod(0o755)
+        bazel_builds = self.root / "bazel-builds"
+        self.fake(
+            "bazel",
+            "if sys.argv[1] == 'build':\n"
+            f"  open({str(bazel_builds)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "  bep = next(a.split('=', 1)[1] for a in sys.argv[2:] if a.startswith('--build_event_json_file='))\n"
+            "  pathlib.Path(bep).write_text('\\n'.join([\n"
+            "    json.dumps({'id':{'namedSet':{'id':'0'}},'namedSetOfFiles':{'files':[{'name':'docker/images/push_first_image_push.sh','pathPrefix':['bazel-out','rbe_platform-opt','bin']}]}}),\n"
+            "    json.dumps({'id':{'namedSet':{'id':'1'}},'namedSetOfFiles':{'files':[{'name':'docker/images/push_second_image_push.sh','pathPrefix':['bazel-out','rbe_platform-opt','bin']}]}}),\n"
+            "    json.dumps({'id':{'targetCompleted':{'label':'@@//docker/images:first_image_push'}},'completed':{'outputGroup':[{'name':'default','fileSets':[{'id':'0'}]}]}}),\n"
+            "    json.dumps({'id':{'targetCompleted':{'label':'//docker/images:second_image_push'}},'completed':{'outputGroup':[{'name':'default','fileSets':[{'id':'1'}]}]}}),\n"
+            "  ]) + '\\n')\n"
+            f"elif sys.argv[1] == 'info': print({str(execroot)!r})\n",
+        )
+        self.env.update(
+            BAZEL_BUILD_FLAGS="-c opt --config=remote --remote_download_outputs=toplevel",
+            HARBOR_PUSH_CONCURRENCY="2",
+            HARBOR_PUSH_RETRIES="3",
+            HARBOR_PUSH_RETRY_DELAY_SECONDS="0",
+        )
+        result = self.call("push-images", "--tag", "v1.2.3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [json.loads(line) for line in bazel_builds.read_text().splitlines()]
+        self.assertEqual(len(builds), 1)
+        self.assertIn("//docker/images:first_image_push", builds[0])
+        self.assertIn("//docker/images:second_image_push", builds[0])
+        self.assertEqual((attempts_dir / "first_image").read_text(), "1")
+        self.assertEqual((attempts_dir / "second_image").read_text(), "2")
+
+    def test_record_existing_writes_protected_receipt(self):
+        self.fake("oras", f"assert sys.argv[1] == 'resolve'\nprint({SYNTHETIC_DIGEST!r})\n")
+        result = self.call("record-existing", "--kind", "images", "--tag", "sha-example", "--tag", "v1.2.3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads((self.root / "receipt.json").read_text())
+        self.assertTrue(receipt["reused_protected"])
+        self.assertEqual(
+            receipt["published"],
+            [{"repository": "example-worker", "digest": SYNTHETIC_DIGEST, "tags": ["sha-example", "v1.2.3"]}],
+        )
+        self.assertEqual(len(list((self.root / "receipts").glob("*.json"))), 1)
 
     def test_unknown_image_selection_refuses_publication(self):
         result = self.call("push-images", "--only", "not-in-inventory")

@@ -34,6 +34,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxHostMembership do
     :controller_id,
     :inventory_id,
     :awx_host_id,
+    :host_name,
+    :ansible_host,
     :canonical_device_uid,
     :source_generation,
     :enabled,
@@ -63,7 +65,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxHostMembership do
       action: :by_source_identity,
       args: [:controller_id, :inventory_id, :awx_host_id]
 
-    define :list_current_for_device, action: :current_for_device, args: [:canonical_device_uid]
+    define :list_current_for_devices, action: :current_for_devices, args: [:canonical_device_uids]
 
     define :list_current_for_inventory,
       action: :current_for_inventory,
@@ -96,9 +98,9 @@ defmodule ServiceRadar.Automation.Ansible.AwxHostMembership do
              )
     end
 
-    read :current_for_device do
-      argument :canonical_device_uid, :string, allow_nil?: false
-      filter expr(canonical_device_uid == ^arg(:canonical_device_uid) and current == true)
+    read :current_for_devices do
+      argument :canonical_device_uids, {:array, :string}, allow_nil?: false
+      filter expr(canonical_device_uid in ^arg(:canonical_device_uids) and current == true)
 
       prepare build(
                 select: @launch_read_fields,
@@ -256,7 +258,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxHostMembership do
       @view_check
     )
 
-    policy action(:current_for_device) do
+    policy action(:current_for_devices) do
       authorize_if @view_check
       authorize_if @launch_check
     end

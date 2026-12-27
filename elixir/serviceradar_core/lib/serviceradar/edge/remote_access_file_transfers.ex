@@ -11,6 +11,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Credentials.CredentialRedactor
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.RemoteAccessFileTransfer
@@ -57,7 +58,6 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
       {:ok, transfer}
     else
       {:ok, nil} -> {:error, :not_found}
-      {:error, %NotFound{}} -> {:error, :not_found}
       {:error, :invalid_uuid} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
@@ -119,7 +119,6 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
       {:ok, page_results(transfers)}
     else
       {:error, :invalid_uuid} -> {:error, :not_found}
-      {:error, %NotFound{}} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -429,7 +428,13 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   defp normalize_transfer_status(_status), do: nil
 
   defp fetch_session(session_id, opts) do
-    session_resource(opts).get_by_id(session_id, ash_opts(opts))
+    case session_resource(opts).get_by_id(session_id, ash_opts(opts)) do
+      {:error, error} ->
+        if Errors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
+
+      result ->
+        result
+    end
   end
 
   defp ensure_transferable_session(%RemoteAccessSession{status: status})

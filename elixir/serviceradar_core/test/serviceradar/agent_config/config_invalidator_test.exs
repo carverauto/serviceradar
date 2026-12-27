@@ -373,6 +373,69 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     assert_received {:timer, {:fire, :snmp, _ref}}
   end
 
+  test "agent connect and disconnect events schedule partition-scoped :snmp invalidation" do
+    parent = self()
+    attach(parent)
+
+    if !Process.whereis(ServiceRadar.PubSub) do
+      start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    end
+
+    {pid, server} =
+      start_invalidator(parent,
+        partition_cache: fn type, partition, agents ->
+          send(parent, {:cache_partition, type, partition, agents})
+          :ok
+        end,
+        push: fn type, scope -> send(parent, {:scope_pushed, type, scope}) end
+      )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_registered, %{agent_id: "agent-01", partition_id: "part-a"}}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_disconnected, "agent-01"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_disconnected_in_partition, "agent-01", "part-a"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_unregistered, "agent-01"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_status_changed, "agent-01", :disconnected}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_connected_in_partition, "agent-02", "part-b"}
+    )
+
+    fire_when_scheduled(server)
+    assert_receive {:cache_partition, :snmp, "part-a", :all_online}
+    assert_receive {:scope_pushed, :snmp, {:partition, "part-a", :all_online}}
+    assert_receive {:cache_partition, :snmp, "part-b", :all_online}
+    assert_receive {:scope_pushed, :snmp, {:partition, "part-b", :all_online}}
+    assert_receive {:telemetry, _, %{status: :ok}}
+    refute_received {:scope_pushed, :snmp, :all_online}
+    assert Process.alive?(pid)
+  end
+
   defp fire_when_scheduled(server) do
     _ = :sys.get_state(server)
     assert_received {:timer, {:fire, :snmp, ref}}

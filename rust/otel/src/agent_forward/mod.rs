@@ -34,7 +34,6 @@ use addon_sdk::pb::{
 use anyhow::Result;
 use log::{debug, warn};
 use prost::Message;
-use uuid::Uuid;
 
 use crate::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
 use crate::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -93,7 +92,7 @@ impl AgentForwardOutput {
 
     fn make_record(&self, kind: TelemetryPayloadKind, payload: Vec<u8>) -> TelemetryRecord {
         TelemetryRecord {
-            event_id: Uuid::new_v4().to_string(),
+            event_id: crate::uuid_v7::new_uuid_v7().to_string(),
             observed_time_unix_nano: now_unix_nanos(),
             event_time_unix_nano: 0,
             payload_kind: kind as i32,

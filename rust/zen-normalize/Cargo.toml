@@ -15,3 +15,6 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 zen-engine = { workspace = true }
 zen-expression = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

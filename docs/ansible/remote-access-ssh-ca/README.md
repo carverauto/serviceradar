@@ -55,10 +55,10 @@ ServiceRadar's Ansible integration runs playbooks through a registered AWX/AAP c
 3. Attach the AWX inventory that contains the Linux hosts, Proxmox VE hosts, or VMs you want ServiceRadar to enroll.
 4. Configure the exact ServiceRadar dispatch-marker survey and reviewed immutable binding described in the [remote-access guide](../../docs/remote-access.md#ansible-enrollment). Integrated callback mode supplies the CA and target policy through the reviewed callback; do not add them to browser inputs. Put only optional, non-secret operator values such as `serviceradar_sshd_service` in the binding's typed input schema.
 5. Register the AWX controller in ServiceRadar under **Settings -> Ansible**.
-6. Let AWX inventory sync mark the matching devices as `ansible_managed`.
+6. Follow the [AWX membership approval steps](../../docs/ansible.md#5-approve-awx-memberships) for the target devices.
 7. In ServiceRadar, select the target devices from inventory and choose **Launch Playbook**, or open `/ansible/launch?devices=<device-uids>` directly. The separate provider-neutral **Run Action** workflow does not launch Ansible playbooks.
 
-ServiceRadar passes an AWX `limit` built from the selected device inventory refs, so this playbook uses `hosts: all`. AWX narrows execution to the selected hosts at launch time.
+ServiceRadar builds the AWX `limit` from the approved target memberships, so this playbook uses `hosts: all`. AWX narrows execution to the selected hosts at launch time.
 
 The ServiceRadar launch page renders only reviewed typed, non-secret inputs. It does not accept free-form payloads, undeclared variables, password fields, or connection variables. Keep SSH private keys, become passwords, and vault secrets in AWX credentials rather than adding them to the binding or browser form.
 

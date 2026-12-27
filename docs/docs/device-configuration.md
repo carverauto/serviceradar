@@ -50,6 +50,14 @@ before retrying. Keeping the device's own IP is allowed, and the same IP in a
 different partition does not conflict. A soft-deleted device does not reserve
 its former address.
 
+## Deleting a Device
+
+Deleting a device hides it from the inventory. It stays deleted until someone
+restores it, even if a sweep, an integration or an agent finds it again. To see
+deleted devices that are still found, open
+[Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds)
+or **Kept deleted** from the **Devices** page.
+
 ## Bulk Import Cameras
 
 With `devices.import` permission, select **Bulk Import Cameras** on Devices,

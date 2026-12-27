@@ -1,0 +1,63 @@
+load("@aspect_bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "snmp_mib_compiler",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "snmp_mib_compiler",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + ["//rust/snmp-mib:snmp_mib"],
+)
+
+rust_binary(
+    name = "snmp-mib-compile",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [":snmp_mib_compiler"],
+)
+
+# The files that ship: static, so that every image can carry the same program.
+[
+    platform_transition_filegroup(
+        name = "snmp-mib-compile_linux_%s" % cpu,
+        srcs = [":snmp-mib-compile"],
+        target_platform = "//build/platforms:linux_%s_musl" % cpu,
+    )
+    for cpu in [
+        "aarch64",
+        "x86_64",
+    ]
+]
+
+rust_test(
+    name = "lib_tests",
+    srcs = glob(["tests/**/*.rs"]),
+    crate_root = "tests/lib_tests.rs",
+    data = [":snmp-mib-compile_linux_x86_64"],
+    edition = "2024",
+    env = {"SNMP_MIB_COMPILE": "$(rootpath :snmp-mib-compile_linux_x86_64)"},
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        ":snmp_mib_compiler",
+        "//rust/snmp-mib:snmp_mib",
+    ],
+)

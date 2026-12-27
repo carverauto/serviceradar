@@ -1,0 +1,31 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "serviceradar-webhook-addon_lib",
+    srcs = [
+        "main.go",
+        "spool.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/webhook-addon",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//go/pkg/addon",
+        "//go/pkg/addon/sdk",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_binary(
+    name = "serviceradar-webhook-addon",
+    embed = [":serviceradar-webhook-addon_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "serviceradar-webhook-addon_test",
+    srcs = ["receiver_test.go"],
+    embed = [":serviceradar-webhook-addon_lib"],
+    deps = [
+        "//go/pkg/addon",
+    ],
+)

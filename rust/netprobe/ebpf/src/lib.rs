@@ -3,10 +3,13 @@
 
 use aya_ebpf::{
     EbpfContext,
-    bindings::{BPF_ANY, TC_ACT_OK, xdp_action},
+    bindings::{BPF_ANY, BPF_NOEXIST, TC_ACT_OK, xdp_action},
     helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, bpf_probe_read_kernel_buf},
     macros::{classifier, kprobe, kretprobe, map, tracepoint, xdp},
-    maps::{HashMap as BpfHashMap, LruHashMap, PerCpuArray, ProgramArray, RingBuf, XskMap},
+    maps::{
+        HashMap as BpfHashMap, LruHashMap, LruPerCpuHashMap, PerCpuArray, PerfEventArray,
+        ProgramArray, RingBuf, XskMap,
+    },
     programs::{ProbeContext, RetProbeContext, TcContext, TracePointContext, XdpContext},
 };
 use core::{
@@ -58,6 +61,7 @@ pub const L2_FLAG_ARP_PROBE: u16 = 1 << 1;
 pub const L2_FLAG_ARP_GRATUITOUS: u16 = 1 << 2;
 
 const IPV4_MIN_HEADER_LEN: usize = 20;
+const IPV4_FRAGMENT_OFFSET_MASK: u16 = 0x1fff;
 const IPV6_HEADER_LEN: usize = 40;
 const TCP_MIN_HEADER_LEN: usize = 20;
 const UDP_HEADER_LEN: usize = 8;
@@ -75,6 +79,7 @@ const TCP_PAYLOAD_CLASS_EMPTY: u8 = 0;
 const TCP_PAYLOAD_CLASS_NON_EMPTY: u8 = 1;
 
 const FLOW_TABLE_ENTRIES_PER_INTERFACE: u32 = 65_536;
+const PACKET_TAP_BUDGET_MAX_ENTRIES: u32 = 16_384;
 const FLOW_TABLE_DEFAULT_INTERFACE_SLOTS: u32 = 16;
 const FLOW_TABLE_MAX_ENTRIES: u32 =
     FLOW_TABLE_ENTRIES_PER_INTERFACE * FLOW_TABLE_DEFAULT_INTERFACE_SLOTS;
@@ -288,6 +293,14 @@ pub struct ProcessInfoRecord {
     pub comm: [u8; 16],
 }
 
+// InterfaceConfig.flags bits. Dedicated/mirror NICs keep flags=0 (AF_XDP
+// redirect); default-route NICs set INTERFACE_FLAG_TC_TAP so TC
+// ingress/egress taps bounded packet bytes via packet_tap and always returns
+// TC_ACT_OK without attaching XDP redirect.
+pub const INTERFACE_FLAG_TC_TAP: u32 = 1 << 0;
+pub const PACKET_TAP_VERSION: u16 = 1;
+pub const TAP_SNAPLEN: u32 = 2048;
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct InterfaceConfig {
@@ -297,10 +310,23 @@ pub struct InterfaceConfig {
     pub xsk_queue_count: u32,
 }
 
+// Header prepended to every packet sample emitted to `packet_tap`.
+// Explicit 16-byte #[repr(C)] layout with zero implicit padding; mirrored
+// byte-for-byte in rust/netprobe/src/packet_tap.rs.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct PacketTapMeta {
+    pub version: u16,      // @0
+    pub reserved: u16,     // @2
+    pub ifindex: u32,      // @4
+    pub original_len: u32, // @8
+    pub captured_len: u32, // @12
+}
+
 // Raw TCP-SYN observation emitted to userspace. The p0f signature STRING is
 // built in userspace (rust/netprobe/src/p0f_encode.rs) from these fields — the
 // eBPF only parses the SYN, keeping the program cheap for the verifier. The
-// explicit reserved fields give a deterministic #[repr(C)] layout (104 bytes,
+// explicit reserved fields give a deterministic #[repr(C)] layout (112 bytes,
 // no implicit padding) that the userspace parser mirrors byte-for-byte.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -317,11 +343,15 @@ pub struct TcpSynSignatureRecord {
     pub mss: u16,            // @12
     pub reserved1: u16,      // @14
     pub quirks: u32,         // @16
-    pub reserved2: u32,      // @20
+    pub ifindex: u32,        // @20 interface the SYN was observed on
     pub observed_ns: u64,    // @24
     pub flow_key: FlowKey,   // @32..72
     pub options_layout: [u8; TCP_MAX_OPTIONS_LAYOUT], // @72..104
+    pub isn: u32,            // @104 TCP sequence number: identifies the connection
+    pub reserved3: u32,      // @108
 }
+
+const _: () = assert!(size_of::<TcpSynSignatureRecord>() == 112);
 
 // Passive L2 device observation: the (MAC, IP) binding seen on the wire, plus
 // enough context for userspace to decide how much to trust it. 48 bytes,
@@ -483,6 +513,13 @@ pub struct L2SeenKey {
 static FLOW_TABLE: LruHashMap<FlowTableKey, FlowTableEntry> =
     LruHashMap::pinned(FLOW_TABLE_MAX_ENTRIES, 0);
 
+// Kernel-owned per-CPU tap budget counters. Userspace never writes this map, so
+// flow_table classification writes cannot reset a flow's budget, and per-CPU
+// values need no cross-CPU atomics on any supported kernel.
+#[map(name = "packet_tap_budget")]
+static PACKET_TAP_BUDGET: LruPerCpuHashMap<FlowTableKey, u32> =
+    LruPerCpuHashMap::with_max_entries(PACKET_TAP_BUDGET_MAX_ENTRIES, 0);
+
 #[map(name = "flow_to_pid")]
 static FLOW_TO_PID: LruHashMap<FlowKey, FlowPidRecord> =
     LruHashMap::pinned(FLOW_TO_PID_MAX_ENTRIES, 0);
@@ -502,12 +539,27 @@ static INTERFACE_ALLOWLIST: BpfHashMap<u32, InterfaceConfig> =
 #[map(name = "xsk_sockets")]
 static XSK_SOCKETS: XskMap = XskMap::pinned(XSK_MAX_QUEUES, 0);
 
+// First xsk_sockets slot of each AF_XDP interface, so every interface's queues
+// own a disjoint slot range. Unpinned: rebuilt by userspace on every start.
+#[map(name = "xsk_slot_bases")]
+static XSK_SLOT_BASES: BpfHashMap<u32, u32> =
+    BpfHashMap::with_max_entries(INTERFACE_ALLOWLIST_MAX_ENTRIES, 0);
+
+// Unpinned per-CPU perf event array carrying tapped packet samples for
+// default-route interfaces. Unpinned avoids stale map/CPU-count state across
+// daemon restarts; aya sizes max_entries to online/possible CPUs on load.
+#[map(name = "packet_tap")]
+static PACKET_TAP: PerfEventArray<PacketTapMeta> = PerfEventArray::new(0);
+
 // Tail-call jump table. The flow-accounting classifier hands the TCP-SYN
 // observation to netprobe_tc_syn_signature (index TC_TAIL_SYN_SIGNATURE) so the
 // SYN parse path runs with its own fresh 512-byte BPF stack budget — combined
 // with flow accounting in one program the call chain's stack exceeds the limit.
-// The userspace loader populates this with that program's fd.
+// On TC-tap interfaces, netprobe_tc_syn_signature then tail-calls
+// netprobe_tc_packet_tap (index TC_TAIL_PACKET_TAP) so packet tapping also runs
+// with its own fresh 512-byte stack budget.
 const TC_TAIL_SYN_SIGNATURE: u32 = 0;
+const TC_TAIL_PACKET_TAP: u32 = 1;
 
 #[map(name = "tc_tail_calls")]
 static TC_TAIL_CALLS: ProgramArray = ProgramArray::pinned(4, 0);
@@ -546,10 +598,25 @@ pub fn netprobe_tc_egress(ctx: TcContext) -> i32 {
 // to the flow-accounting classifier's frame it exceeds the BPF stack limit).
 #[classifier]
 pub fn netprobe_tc_syn_signature(ctx: TcContext) -> i32 {
-    if interface_config(skb_interface_index(&ctx)).is_none() {
+    let Some(config) = interface_config(skb_interface_index(&ctx)) else {
         return TC_ACT_OK as i32;
-    }
+    };
     emit_tcp_syn_signature_from_tc(&ctx, now_ns());
+    // Every exit path of emit_tcp_syn_signature_from_tc returns here (including
+    // non-SYN TCP, UDP, and VLAN frames), so tap interfaces always reach the
+    // packet tap stage on both ingress and egress.
+    if config.flags & INTERFACE_FLAG_TC_TAP != 0 {
+        let _ = unsafe { TC_TAIL_CALLS.tail_call(&ctx, TC_TAIL_PACKET_TAP) };
+    }
+    TC_ACT_OK as i32
+}
+
+// Tail-call target of netprobe_tc_syn_signature for default-route TC-tap
+// interfaces. Observes L4 payload-bearing packets without redirecting or
+// dropping traffic (always returns TC_ACT_OK).
+#[classifier]
+pub fn netprobe_tc_packet_tap(ctx: TcContext) -> i32 {
+    tap_packet_from_tc(&ctx);
     TC_ACT_OK as i32
 }
 
@@ -561,20 +628,30 @@ pub fn netprobe_xdp_ingress(ctx: XdpContext) -> u32 {
 // AF_XDP/XSKMAP redirect is only legal from an XDP hook: bpf_redirect_map into an
 // XSKMAP is rejected by the verifier for TC/sched_cls ("unknown func
 // bpf_redirect_map#51"). Redirect each frame into the AF_XDP socket bound to the
-// rx queue it arrived on; the userspace loader registers one XSK per rx queue
-// keyed by rx_queue_index, so the redirect key MUST be rx_queue_index (a flow
-// hash cannot pick the kernel's delivery queue).
+// rx queue it arrived on; the userspace loader registers one XSK per rx queue at
+// the interface's slot base plus rx_queue_index, so the redirect key MUST derive
+// from rx_queue_index (a flow hash cannot pick the kernel's delivery queue).
 #[inline(always)]
 fn xdp_redirect_to_af_xdp(ctx: &XdpContext) -> u32 {
     // SAFETY: ingress_ifindex/rx_queue_index are scalar xdp_md metadata valid for
     // the XDP context lifetime. Deny-by-default for interfaces not in the allowlist.
     let interface_index = unsafe { (*ctx.ctx).ingress_ifindex };
-    if interface_config(interface_index).is_none() {
+    let Some(config) = interface_config(interface_index) else {
+        return xdp_action::XDP_PASS;
+    };
+    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
+    if queue_id >= config.xsk_queue_count {
         return xdp_action::XDP_PASS;
     }
-    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
+    // SAFETY: the value is copied out immediately and not retained.
+    let Some(slot_base) = (unsafe { XSK_SLOT_BASES.get(&interface_index) }).copied() else {
+        return xdp_action::XDP_PASS;
+    };
     XSK_SOCKETS
-        .redirect(queue_id, xdp_action::XDP_PASS as u64)
+        .redirect(
+            slot_base.wrapping_add(queue_id),
+            xdp_action::XDP_PASS as u64,
+        )
         .unwrap_or(xdp_action::XDP_PASS)
 }
 
@@ -1734,8 +1811,179 @@ fn update_flow_table(interface_index: u32, flow_key: &FlowKey, now: u64) {
             reserved: 0,
             last_seen_ns: now,
         };
-        let _ = FLOW_TABLE.insert(&flow_table_key, &entry, BPF_ANY as u64);
+        let _ = FLOW_TABLE.insert(&flow_table_key, &entry, BPF_NOEXIST as u64);
     }
+}
+
+// Not inlined: keeps tap locals in their own frame inside netprobe_tc_packet_tap.
+#[inline(never)]
+fn tap_packet_from_tc(ctx: &TcContext) {
+    let interface_index = skb_interface_index(ctx);
+    let Some(config) = interface_config(interface_index) else {
+        return;
+    };
+    if config.flags & INTERFACE_FLAG_TC_TAP == 0 {
+        return;
+    }
+    if !has_l4_payload(ctx) {
+        return;
+    }
+    if !claim_tap_budget(ctx, interface_index, config.redirect_budget) {
+        return;
+    }
+    // SAFETY: TcContext owns `__sk_buff` for the duration of this classifier
+    // invocation; reading scalar `len` is permitted for sched_cls programs.
+    // Bounding capture_len strictly to 1..=min(skb->len, TAP_SNAPLEN) prevents
+    // bpf_skb_event_output from returning -EFAULT when flags>>32 exceeds len.
+    let skb_len = unsafe { (*ctx.skb.skb).len };
+    if skb_len == 0 {
+        return;
+    }
+    let capture_len = if skb_len > TAP_SNAPLEN {
+        TAP_SNAPLEN
+    } else {
+        skb_len
+    };
+    let meta = PacketTapMeta {
+        version: PACKET_TAP_VERSION,
+        reserved: 0,
+        ifindex: interface_index,
+        original_len: skb_len,
+        captured_len: capture_len,
+    };
+    PACKET_TAP.output(ctx, &meta, capture_len);
+}
+
+// Filters out non-IP, non-TCP/UDP, and zero-payload frames (pure ACKs, SYNs,
+// FINs, RSTs) before touching flow_table or perf buffers. Handles TSO/GSO
+// egress skbs where IPv4 total_len or IPv6 payload_len is 0.
+#[inline(never)]
+fn has_l4_payload(ctx: &TcContext) -> bool {
+    let mut offset = ETH_HEADER_LEN;
+    let Some(mut ethertype) = load_be_u16(ctx, 12) else {
+        return false;
+    };
+    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD {
+        let Some(inner) = load_be_u16(ctx, 16) else {
+            return false;
+        };
+        ethertype = inner;
+        offset = offset.saturating_add(VLAN_HEADER_LEN);
+    }
+    // SAFETY: reading scalar `__sk_buff.len` is permitted for TC programs.
+    let skb_len = unsafe { (*ctx.skb.skb).len } as usize;
+    let available = skb_len.saturating_sub(offset);
+
+    match ethertype {
+        ETH_P_IP => {
+            let Some(version_ihl) = load_u8(ctx, offset) else {
+                return false;
+            };
+            if version_ihl >> 4 != 4 {
+                return false;
+            }
+            let ihl = usize::from(version_ihl & 0x0f) * 4;
+            if ihl < IPV4_MIN_HEADER_LEN {
+                return false;
+            }
+            let Some(total_len) = load_be_u16(ctx, offset + 2).map(usize::from) else {
+                return false;
+            };
+            let Some(protocol) = load_u8(ctx, offset + 9) else {
+                return false;
+            };
+            if !ipv4_is_initial_fragment(ctx, offset) {
+                return false;
+            }
+            let ip_len = if total_len == 0 {
+                available
+            } else {
+                total_len.min(available)
+            };
+            let l4_offset = offset.saturating_add(ihl);
+            l4_has_payload(ctx, protocol, l4_offset, ip_len.saturating_sub(ihl))
+        }
+        ETH_P_IPV6 => {
+            let Some(version) = load_u8(ctx, offset) else {
+                return false;
+            };
+            if version >> 4 != 6 {
+                return false;
+            }
+            let Some(payload_len) = load_be_u16(ctx, offset + 4).map(usize::from) else {
+                return false;
+            };
+            let Some(next_header) = load_u8(ctx, offset + 6) else {
+                return false;
+            };
+            let after_ip = available.saturating_sub(IPV6_HEADER_LEN);
+            let l4_len = if payload_len == 0 {
+                after_ip
+            } else {
+                payload_len.min(after_ip)
+            };
+            let l4_offset = offset.saturating_add(IPV6_HEADER_LEN);
+            l4_has_payload(ctx, next_header, l4_offset, l4_len)
+        }
+        _ => false,
+    }
+}
+
+#[inline(always)]
+fn l4_has_payload(ctx: &TcContext, protocol: u8, l4_offset: usize, l4_len: usize) -> bool {
+    if protocol == IPPROTO_TCP as u8 {
+        if l4_len <= TCP_MIN_HEADER_LEN {
+            return false;
+        }
+        let Some(data_offset_word) = load_u8(ctx, l4_offset + 12) else {
+            return false;
+        };
+        let header_len = usize::from(data_offset_word >> 4) * 4;
+        header_len >= TCP_MIN_HEADER_LEN && l4_len > header_len
+    } else if protocol == IPPROTO_UDP as u8 {
+        if l4_len <= UDP_HEADER_LEN {
+            return false;
+        }
+        let Some(udp_len) = load_be_u16(ctx, l4_offset + 4).map(usize::from) else {
+            return false;
+        };
+        udp_len == 0 || udp_len > UDP_HEADER_LEN
+    } else {
+        false
+    }
+}
+
+// Not inlined: keeps parse_flow_key out of tap_packet_from_tc's frame, and
+// delegates the FlowTableKey lookup to allow_flow_tap_packet so the key stays
+// in its own frame (same split as account_flow -> update_flow_table).
+#[inline(never)]
+fn claim_tap_budget(ctx: &TcContext, interface_index: u32, redirect_budget: u32) -> bool {
+    let Some(flow_key) = parse_flow_key(ctx) else {
+        return false;
+    };
+    allow_flow_tap_packet(interface_index, &flow_key, redirect_budget)
+}
+
+#[inline(never)]
+fn allow_flow_tap_packet(interface_index: u32, flow_key: &FlowKey, redirect_budget: u32) -> bool {
+    if redirect_budget == 0 {
+        return false;
+    }
+    let key = flow_table_key(interface_index, *flow_key);
+    if PACKET_TAP_BUDGET.get_ptr_mut(&key).is_none() {
+        let _ = PACKET_TAP_BUDGET.insert(&key, &0, BPF_NOEXIST as u64);
+    }
+    let Some(claimed_ptr) = PACKET_TAP_BUDGET.get_ptr_mut(&key) else {
+        return false;
+    };
+    // SAFETY: kernel-returned pointer to this CPU's slot, valid for this
+    // invocation; no other CPU writes this slot.
+    let claimed = unsafe { &mut *claimed_ptr };
+    if *claimed >= redirect_budget {
+        return false;
+    }
+    *claimed += 1;
+    true
 }
 
 #[inline(always)]
@@ -1843,6 +2091,9 @@ fn emit_ipv4_tcp_syn_signature_from_tc(ctx: &TcContext, ip_offset: usize, observ
     let Some(flags_frag) = load_be_u16(ctx, ip_offset + 6) else {
         return;
     };
+    if flags_frag & IPV4_FRAGMENT_OFFSET_MASK != 0 {
+        return;
+    }
     let mut ip_quirks = 0u32;
     if flags_frag & IPV4_FLAG_DF != 0 {
         ip_quirks |= TCP_SYN_QUIRK_DF;
@@ -1984,6 +2235,9 @@ fn emit_tcp_syn_header_from_tc(
     let Some(window_size) = load_be_u16(ctx, tcp_offset + 14) else {
         return;
     };
+    let Some(isn) = load_bytes::<4>(ctx, tcp_offset + 4).map(u32::from_be_bytes) else {
+        return;
+    };
     let Some(mut entry) = TCP_SYN_SIGNATURES.reserve::<TcpSynSignatureRecord>(0) else {
         return;
     };
@@ -2012,7 +2266,7 @@ fn emit_tcp_syn_header_from_tc(
         // Seed quirks with the IP-level quirks; parse_tcp_options_from_tc ORs in
         // the malformed-options quirk if it sees bad TCP options.
         addr_of_mut!((*record).quirks).write(ip_quirks);
-        addr_of_mut!((*record).reserved2).write(0);
+        addr_of_mut!((*record).ifindex).write(skb_interface_index(ctx));
         addr_of_mut!((*record).observed_ns).write(observed_ns);
         let source_endpoint = write_canonical_flow_key(
             addr_of_mut!((*record).flow_key),
@@ -2025,6 +2279,8 @@ fn emit_tcp_syn_header_from_tc(
         );
         addr_of_mut!((*record).source_endpoint).write(source_endpoint);
         addr_of_mut!((*record).options_layout).write([0; TCP_MAX_OPTIONS_LAYOUT]);
+        addr_of_mut!((*record).isn).write(isn);
+        addr_of_mut!((*record).reserved3).write(0);
 
         parse_tcp_options_from_tc(
             ctx,
@@ -2128,6 +2384,12 @@ fn write_canonical_flow_key(
     }
 }
 
+#[inline(always)]
+fn ipv4_is_initial_fragment(ctx: &TcContext, ip_offset: usize) -> bool {
+    load_be_u16(ctx, ip_offset + 6)
+        .is_some_and(|flags_frag| flags_frag & IPV4_FRAGMENT_OFFSET_MASK == 0)
+}
+
 // Not inlined: keeps the IPv4 parse (and its address buffers) in its own
 // bpf-to-bpf frame instead of being inlined alongside the IPv6 parser into
 // parse_flow_key, which pushed that combined frame past the BPF stack limit.
@@ -2145,6 +2407,9 @@ fn parse_ipv4_flow_key(ctx: &TcContext, ip_offset: usize) -> Option<FlowKey> {
 
     let protocol = load_u8(ctx, ip_offset + 9)?;
     if protocol != IPPROTO_TCP as u8 && protocol != IPPROTO_UDP as u8 {
+        return None;
+    }
+    if !ipv4_is_initial_fragment(ctx, ip_offset) {
         return None;
     }
 

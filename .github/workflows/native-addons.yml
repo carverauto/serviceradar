@@ -237,7 +237,7 @@ jobs:
           # --lockfile_mode=error: a release build consumes the committed MODULE.bazel.lock
           # without rewriting it, so a stale fact fails here instead of publishing signed
           # artifacts from silently regenerated dependency facts.
-          BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=all --lockfile_mode=error
+          BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=toplevel --lockfile_mode=error
           OPENBAO_ADDR: https://openbao-active.openbao-system.svc.cluster.local:8200
           OPENBAO_K8S_ROLE: github-signing-runner
           COSIGN_KEY_REF: hashivault://cosign-release
@@ -262,16 +262,22 @@ jobs:
             verify_tags+=("${EXTRA_TAG}")
           fi
 
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/push_all_native_addons.sh "${push_args[@]}"
-
           export OPENBAO_SIGNING_ALLOWED_REFS_REGEX='^refs/tags/v.*$'
           source ./scripts/ci/prepare-openbao-cosign-env.sh
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/sign-native-addon-publish.sh "${verify_tags[@]}"
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/verify-native-addon-publish.sh "${verify_tags[@]}"
           promotion_args=(--kind addons)
           for tag in "${verify_tags[@]}"; do promotion_args+=(--tag "${tag}"); done
-          python3 "${HARBOR_PUBLISH_TOOL}" promote "${promotion_args[@]}"
-          python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-native-addon-publish.sh "${verify_tags[@]}"
+
+          if python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-native-addon-publish.sh "${verify_tags[@]}"; then
+            echo "All protected native add-on tags (${verify_tags[*]}) are already published and verified; skipping republish."
+            python3 "${HARBOR_PUBLISH_TOOL}" record-existing "${promotion_args[@]}"
+          else
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/push_all_native_addons.sh "${push_args[@]}"
+            source ./scripts/ci/prepare-openbao-cosign-env.sh
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/sign-native-addon-publish.sh "${verify_tags[@]}"
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/verify-native-addon-publish.sh "${verify_tags[@]}"
+            python3 "${HARBOR_PUBLISH_TOOL}" promote "${promotion_args[@]}"
+            python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-native-addon-publish.sh "${verify_tags[@]}"
+          fi
           unset VAULT_TOKEN VAULT_ADDR COSIGN_KEY_REF
 
       - name: Generate import index
@@ -279,8 +285,8 @@ jobs:
           # Same flags as the publish step above -- see the comment there for why. This step
           # runs `bazel build //build/native_addons:all_metadata` inside
           # generate-native-addon-import-index.sh and then READS the metadata.json files out
-          # of bazel-bin, so --remote_download_outputs=all is what puts them on local disk.
-          BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=all --lockfile_mode=error
+          # of bazel-bin, so --remote_download_outputs=toplevel puts them on local disk.
+          BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=toplevel --lockfile_mode=error
         run: |
           set -euo pipefail
           tag="${EXTRA_TAG:-sha-${GITHUB_SHA}}"

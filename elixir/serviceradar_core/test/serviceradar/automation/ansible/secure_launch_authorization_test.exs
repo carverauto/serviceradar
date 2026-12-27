@@ -20,6 +20,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchAuthorizationTest do
 
     assert Ash.can?({AwxTemplateBinding, :current_approved_for_template}, @launch_actor)
 
-    assert Ash.can?({AwxHostMembership, :current_for_device}, @launch_actor)
+    assert Ash.can?({AwxHostMembership, :current_for_devices}, @launch_actor)
   end
 end

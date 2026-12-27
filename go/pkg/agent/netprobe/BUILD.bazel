@@ -13,17 +13,14 @@ go_library(
         "config.go",
         "framing.go",
         "sidecar.go",
-        "translator.go",
     ],
     importpath = "github.com/carverauto/serviceradar/go/pkg/agent/netprobe",
     visibility = ["//visibility:public"],
     deps = [
         "//go/pkg/agent/sidecar",
-        "//go/pkg/models",
         "//proto",
         "//proto/agent/addon/v1:addonpb",
         "//proto/agent/netprobe/v1:netprobepb",
-        "//proto/discovery",
         "@com_github_rs_zerolog//:zerolog",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//credentials/insecure",
@@ -42,22 +39,16 @@ go_test(
         "capture_state_test.go",
         "client_test.go",
         "config_test.go",
-        "enrichment_golden_test.go",
         "framing_test.go",
         "sidecar_test.go",
         "snapshot_size_budget_test.go",
-        "translator_test.go",
     ],
-    data = glob(["testdata/enrichment_golden/*.json"]),
     embed = [":netprobe"],
     deps = [
         "//go/pkg/agent/sidecar",
-        "//go/pkg/devicealias",
-        "//go/pkg/models",
         "//proto",
         "//proto/agent/addon/v1:addonpb",
         "//proto/agent/netprobe/v1:netprobepb",
-        "//proto/discovery",
         "@com_github_rs_zerolog//:zerolog",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
@@ -68,10 +59,10 @@ go_test(
     ],
 )
 
-# Fingerprint/DPI/process fixtures, captured from the translators BEFORE task 5.4
-# deletes them, for the same reason and with the same rule as the census/mDNS set
-# below: once the Go code is gone these files are the only record of the
-# behaviour the Elixir decoders have to reproduce.
+# Fingerprint/DPI/process fixtures, captured from the Go translators before they
+# were deleted, for the same reason and with the same rule as the census/mDNS set
+# below: these files are the only record of the behaviour the Elixir decoders have
+# to reproduce (//elixir/serviceradar_core enrichment_parity_test.exs).
 filegroup(
     name = "enrichment_golden_fixtures",
     srcs = glob(["testdata/enrichment_golden/*.json"]),

@@ -25,6 +25,7 @@ defmodule ServiceRadar.SNMPProfiles.SrqlTargetResolver do
   In this case, we check if the device has any matching interfaces.
   """
 
+  alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLDeviceMatcher
@@ -94,22 +95,20 @@ defmodule ServiceRadar.SNMPProfiles.SrqlTargetResolver do
   # (and the agent_ids GIN index) excludes profiles pinned to other agents.
   # When agent_id is nil, fall back to listing every targeting profile (legacy).
   defp load_targeting_profiles(nil, actor) do
-    query = Ash.Query.for_read(SNMPProfile, :list_targeting_profiles, %{}, actor: actor)
-
-    case Ash.read(query, actor: actor) do
-      {:ok, profiles} -> {:ok, profiles}
-      {:error, reason} -> {:error, reason}
-    end
+    SNMPProfile
+    |> Ash.Query.for_read(:list_targeting_profiles, %{}, actor: actor)
+    |> read_targeting_profiles(actor)
   end
 
   defp load_targeting_profiles(agent_id, actor) when is_binary(agent_id) do
-    query =
-      Ash.Query.for_read(SNMPProfile, :targeting_profiles_for_agent, %{agent_id: agent_id},
-        actor: actor
-      )
+    SNMPProfile
+    |> Ash.Query.for_read(:targeting_profiles_for_agent, %{agent_id: agent_id}, actor: actor)
+    |> read_targeting_profiles(actor)
+  end
 
-    case Ash.read(query, actor: actor) do
-      {:ok, profiles} -> {:ok, profiles}
+  defp read_targeting_profiles(query, actor) do
+    case query |> CredentialResolver.select_credential_presence() |> Ash.read(actor: actor) do
+      {:ok, profiles} -> {:ok, Enum.map(profiles, &CredentialResolver.credential_presence/1)}
       {:error, reason} -> {:error, reason}
     end
   end

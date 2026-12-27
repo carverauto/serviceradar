@@ -1,0 +1,348 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::{Duration, Instant};
+
+use jetstream_pull::PullCapacity;
+
+use super::budget::{PullBudgetUsage, binding_is_eligible, build_bindings, pull_grant_for_binding};
+use crate::tables::DatasetId;
+use crate::worker::routing::DEFAULT_CONSUMER_BASE;
+
+#[test]
+fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_unordered() {
+    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::Logs, DatasetId::K8sNodes], &[2, 7]);
+    let ordered: Vec<_> = bindings
+        .iter()
+        .filter(|b| b.binding.dataset == DatasetId::Logs)
+        .collect();
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].lease_block_id, Some(2));
+    assert_eq!(ordered[0].durable, "serviceradar-event-writer-logs-b002");
+    assert_eq!(ordered[1].lease_block_id, Some(7));
+    assert_eq!(ordered[1].durable, "serviceradar-event-writer-logs-b007");
+
+    let unordered: Vec<_> = bindings
+        .iter()
+        .filter(|b| b.binding.dataset == DatasetId::K8sNodes)
+        .collect();
+    assert_eq!(unordered.len(), 1);
+    assert_eq!(unordered[0].lease_block_id, None);
+    assert_eq!(unordered[0].durable, "serviceradar-event-writer-k8s-nodes");
+
+    let empty_ordered = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::Logs], &[]);
+    assert!(
+        empty_ordered.is_empty(),
+        "must never fabricate substitute block IDs when assigned_blocks is empty"
+    );
+}
+
+#[test]
+fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
+    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
+    for dataset in [DatasetId::EdgeRecord, DatasetId::EdgeRecordRecovery] {
+        let edge = build_bindings(DEFAULT_CONSUMER_BASE, &[dataset], &[0, 1]);
+        assert_eq!(edge.len(), 1);
+        assert_eq!(edge[0].lease_block_id, Some(0));
+        assert!(!binding_is_eligible(&edge[0], false, true));
+        assert!(!binding_is_eligible(&edge[0], true, false));
+        assert!(binding_is_eligible(&edge[0], true, true));
+    }
+    let trap = &bindings[0];
+    let k8s = &bindings[1];
+
+    // Cutover closed blocks ordered alert-feeding stream even when lease is held.
+    assert!(!binding_is_eligible(trap, false, true));
+    // Cutover open without lease still blocks binding/pulling.
+    assert!(!binding_is_eligible(trap, true, false));
+    // Cutover open AND lease held enables the block binding.
+    assert!(binding_is_eligible(trap, true, true));
+
+    // Unordered non-alert-feeding stream ignores leases and cutover.
+    assert!(binding_is_eligible(k8s, false, false));
+}
+
+#[test]
+fn four_bindings_sharing_budget_of_ten_never_exceed_ten_permits() {
+    let worker_max_msgs = 10usize;
+    let worker_max_bytes = 10_000usize;
+    let per_binding_max_msgs = 10usize;
+    let per_binding_max_bytes = 10_000usize;
+    let now = Instant::now();
+
+    let mut caps = [
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+    ];
+
+    let sum_usage = |caps: &[PullCapacity; 4]| {
+        let mut usage = PullBudgetUsage::default();
+        for cap in caps {
+            usage.in_flight_messages += cap.in_flight_messages();
+            usage.in_flight_bytes += cap.in_flight_bytes();
+            if let Some(p) = cap.active_pull() {
+                usage.pending_pull_messages += p.remaining_messages;
+                usage.pending_pull_bytes += p.remaining_bytes;
+            }
+        }
+        usage
+    };
+
+    // Simulate binding 0 requesting 4 messages, binding 1 requesting 4,
+    // binding 2 asking for remaining (must get 2), binding 3 asking (must get 0).
+    let requests = [4usize, 4, 10, 10];
+    let expected_grants = [4usize, 4, 2, 0];
+    for (i, (&want, &expect)) in requests.iter().zip(expected_grants.iter()).enumerate() {
+        let usage = sum_usage(&caps);
+        let (grant_msgs, grant_bytes) = pull_grant_for_binding(
+            worker_max_msgs,
+            worker_max_bytes,
+            usage,
+            per_binding_max_msgs,
+            per_binding_max_bytes,
+            caps[i].in_flight_messages(),
+            caps[i].in_flight_bytes(),
+        );
+        let take = grant_msgs.min(want);
+        assert_eq!(take, expect, "binding {i} grant mismatch");
+        if take > 0 {
+            caps[i]
+                .begin_pull(
+                    take,
+                    grant_bytes.min(take * 500),
+                    Duration::from_secs(5),
+                    Duration::from_secs(1),
+                    now,
+                )
+                .unwrap();
+        }
+    }
+
+    let total = sum_usage(&caps);
+    assert_eq!(total.total_messages(), 10);
+
+    // Deliver 2 messages on binding 0 (now in_flight=2, pending=2) and settle 1 (in_flight=1, pending=2).
+    assert!(caps[0].record_message(100, now).is_none());
+    assert!(caps[0].record_message(100, now).is_none());
+    caps[0].release_in_flight(100);
+
+    // Only 1 slot should now be available to binding 3.
+    let (grant_msgs, _) = pull_grant_for_binding(
+        worker_max_msgs,
+        worker_max_bytes,
+        sum_usage(&caps),
+        per_binding_max_msgs,
+        per_binding_max_bytes,
+        caps[3].in_flight_messages(),
+        caps[3].in_flight_bytes(),
+    );
+    assert_eq!(grant_msgs, 1);
+}
+
+#[test]
+fn settling_one_reservation_frees_only_its_unused_worker_capacity() {
+    let mut usage = PullBudgetUsage {
+        in_flight_messages: 2,
+        in_flight_bytes: 600,
+        ..Default::default()
+    };
+    let pending = PullBudgetUsage {
+        pending_pull_messages: 4,
+        pending_pull_bytes: 1_400,
+        ..Default::default()
+    };
+    usage.replace(Default::default(), pending);
+    assert_eq!(pull_grant_for_binding(6, 2_000, usage, 6, 2_000, 0, 0), (0, 0));
+
+    let delivered = PullBudgetUsage {
+        in_flight_messages: 1,
+        in_flight_bytes: 400,
+        ..Default::default()
+    };
+    usage.replace(pending, delivered);
+    assert_eq!(pull_grant_for_binding(6, 2_000, usage, 6, 2_000, 0, 0), (3, 1_000));
+}
+
+#[test]
+fn four_idle_reservations_leave_room_for_a_fifth_binding() {
+    let mut usage = PullBudgetUsage { reservation_shares: 5, ..Default::default() };
+    let mut idle = std::array::from_fn::<_, 4, _>(|_| PullCapacity::new(1024, 8 << 20));
+    for cap in &mut idle {
+        let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
+        assert!(messages > 0 && bytes > 0);
+        cap.begin_pull(messages, bytes, Duration::from_secs(5), Duration::from_secs(1), Instant::now()).unwrap();
+        let active = cap.active_pull().unwrap();
+        usage.pending_pull_messages += active.remaining_messages;
+        usage.pending_pull_bytes += active.remaining_bytes;
+    }
+    usage.reservation_shares = 1;
+    let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
+    assert!(messages > 0 && bytes >= 1 << 20);
+    assert!(usage.total_bytes() + bytes <= 32 << 20);
+}
+
+#[tokio::test]
+async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
+    use crate::worker::{WorkerPool, WriterConfig};
+    let mut config = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
+    config.worker_count = 2;
+    let pool = WorkerPool::new(config);
+    let health = pool.health_state();
+    health.workers[0].set_readiness(true, true, true, true);
+    let mut channels: Vec<_> = (0..1601).map(|_| tokio::sync::mpsc::channel(1)).collect();
+    channels[0].0.try_send(17).unwrap();
+    assert!(super::poll_ready(&health, &mut channels, 0, |(_, rx)| {
+        std::task::Poll::Ready(rx.try_recv())
+    }).is_pending());
+    assert_eq!(channels[0].1.try_recv().unwrap(), 17);
+    health.workers[1].set_readiness(true, true, true, true);
+    let tx = channels[1600].0.clone();
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tx.send(42).await.unwrap();
+    });
+    let ready = std::future::poll_fn(|cx| {
+        super::poll_ready(&health, &mut channels, 0, |(_, rx)| rx.poll_recv(cx))
+    });
+    assert_eq!(tokio::time::timeout(Duration::from_millis(20), ready).await.unwrap(), (1600, Some(42)));
+}
+
+#[test]
+fn custom_consumer_base_applies_only_to_shared_and_edge_durables() {
+    use DatasetId::{EdgeRecord, Logs, OtelTraces, SnmpTraps};
+    let mut names: Vec<_> = build_bindings(
+        "example-writer", &[EdgeRecord, Logs, OtelTraces, SnmpTraps], &[0],
+    ).into_iter().map(|binding| binding.durable).collect();
+    names.sort();
+    assert_eq!(names, [
+        "example-writer-edge-record",
+        "example-writer-otel-traces",
+        "serviceradar-event-writer-logs-b000",
+        "serviceradar-event-writer-snmp-traps-b000",
+    ]);
+}
+
+#[test]
+fn staggered_idle_expirations_fund_a_large_delivery() {
+    let mut caps: Vec<_> = (0..256).map(|_| PullCapacity::new(1024, 8 << 20)).collect();
+    for cap in &mut caps[1..] {
+        cap.begin_pull(4, 128 << 10, Duration::from_secs(5), Duration::from_secs(1), Instant::now()).unwrap();
+    }
+    caps[0].record_oversize(128 << 10);
+    let grant = |caps: &[PullCapacity], current| {
+        let mut usage = PullBudgetUsage { reservation_shares: caps.len(), ..Default::default() };
+        for (i, cap) in caps.iter().enumerate() {
+            usage.reserve_for_large_pull(cap, i == current);
+            if let Some(active) = cap.active_pull() {
+                usage.pending_pull_messages += active.remaining_messages;
+                usage.pending_pull_bytes += active.remaining_bytes;
+            }
+        }
+        pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0)
+    };
+    for i in 1..=2 {
+        caps[i].settle_active_pull(jetstream_pull::PullSettlementReason::Expired);
+        assert_eq!(grant(&caps, i), (0, 0));
+    }
+    let (messages, bytes) = grant(&caps, 0);
+    assert!(messages > 0 && bytes > 256 << 10);
+    assert_eq!(bytes, 384 << 10);
+    use jetstream_pull::PullSettlementReason::*;
+    for reason in [Cancelled, MissedHeartbeat, MessageSizeExceedsMaxBytes] {
+        caps[0].begin_pull(messages, bytes, Duration::from_secs(1), Duration::ZERO, Instant::now()).unwrap();
+        caps[0].settle_active_pull(reason).unwrap();
+        assert_eq!(grant(&caps, 1), (0, 0));
+    }
+    for reason in [Expired, ServerTimeout, ServerNoMessages] {
+        caps[0].record_oversize(128 << 10);
+        let now = Instant::now();
+        caps[0].begin_pull(messages, bytes, Duration::from_secs(1), Duration::ZERO, now).unwrap();
+        if matches!(reason, Expired) {
+            caps[0].check_timeout(now + Duration::from_secs(1)).unwrap();
+        } else {
+            caps[0].settle_active_pull(reason).unwrap();
+        }
+        assert_eq!(caps[0].oversize_floor(), None);
+        assert!(grant(&caps, 1).1 > 0);
+    }
+}
+
+#[tokio::test]
+async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_turn() {
+    use crate::worker::{WorkerPool, WriterConfig};
+    use async_nats::jetstream;
+    use futures::StreamExt;
+
+    let nats = crate::test_nats::start_nats().await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.ordered_block_ids = vec![0];
+    let pool = WorkerPool::new(cfg.clone());
+    let mut worker = super::CoreWorker::new(
+        0, cfg, pool.snapshots(), pool.epochs(), pool.cutover_gate(),
+        pool.health_state(), pool.shutdown_signal(),
+    );
+    let stream = nats.js.create_stream(jetstream::stream::Config {
+        name: "RECOVERY".into(),
+        subjects: vec!["example.logs".into()],
+        ..Default::default()
+    }).await.unwrap();
+    stream.create_consumer(jetstream::consumer::pull::Config {
+        durable_name: Some("ordered".into()),
+        ack_wait: Duration::from_secs(15),
+        max_deliver: -1,
+        backoff: [15, 15, 30, 60, 300].map(Duration::from_secs).to_vec(),
+        ..Default::default()
+    }).await.unwrap();
+    nats.js.publish("example.logs", "held".into()).await.unwrap().await.unwrap();
+    let bind = |js| jetstream_pull::BindOnlyConsumer::new(
+        js, "RECOVERY", "ordered", Default::default(),
+    ).unwrap().into_session_with_retry(true);
+    let mut first = bind(nats.js.clone()).await.unwrap();
+    first.pull(1, 1 << 20).await.unwrap().unwrap();
+    let delivery = first.next_message().await.unwrap().unwrap();
+    drop(first);
+    nats.js.publish("example.logs", "later".into()).await.unwrap().await.unwrap();
+
+    let client = nats.client.clone();
+    let mut requests = client.subscribe("SLOW.>").await.unwrap();
+    client.flush().await.unwrap();
+    let proxy = tokio::spawn(async move {
+        while let Some(req) = requests.next().await {
+            let tail = req.subject.as_str().strip_prefix("SLOW.").unwrap();
+            if tail.starts_with("CONSUMER.INFO.") {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            client.publish_with_reply(format!("$JS.API.{tail}"), req.reply.unwrap(), req.payload)
+                .await.unwrap();
+        }
+    });
+    let slow = jetstream::with_prefix(nats.client.clone(), "SLOW");
+    let session = tokio::time::timeout(Duration::from_secs(3), bind(slow)).await.unwrap().unwrap();
+    assert_eq!(session.consumer_info().num_ack_pending, 1);
+    assert_eq!(session.consumer_info().config.backoff.last(), Some(&Duration::from_secs(300)));
+    worker.bindings[0].session = Some(session);
+    assert!(worker.issue_pull(0, 1, 1 << 20).await.unwrap().unwrap().is_none());
+    tokio::time::sleep(Duration::from_millis(15_250)).await;
+    let start = Instant::now();
+    worker.issue_pull(0, 1, 1 << 20).await.expect("recovery cancelled").unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(50));
+    let msg = worker.bindings[0].session.as_mut().unwrap()
+        .next_message_timeout(Duration::from_secs(2)).await.unwrap().unwrap();
+    assert_eq!(msg.handle.stream_sequence, delivery.handle.stream_sequence);
+    assert_eq!(msg.handle.delivered, 2);
+    proxy.abort();
+}

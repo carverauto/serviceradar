@@ -20,11 +20,12 @@ defmodule ServiceRadar.Security.AuditHistory do
   Every `ApiEvent` row is adapted into an `ApiEventVersion` struct exposing
   the same field names AshPaperTrail's `<Resource>.Version` modules use
   (`version_inserted_at`, `version_action_type`, `changes`,
-  `version_action_inputs`, `version_source_id`), so the existing History
-  LiveView template and its `extract_actor/1` helper need no changes to
-  render either kind of row. The one addition is `origin` on the merged
-  entry, read from AshEvents `metadata["source"]` (or `"—"` when absent),
-  and `nil` for PaperTrail rows. The adapter maps `changed_attributes` to
+  `version_action_inputs`, `version_source_id`), so the History LiveView
+  template renders either kind of row the same way. `recorded_actor/1` reads
+  who wrote a row; the `:actor_id` filter and the page's Actor column both use
+  it. The one addition is `origin` on the merged entry, read from AshEvents
+  `metadata["source"]` (or `"—"` when absent), and `nil` for PaperTrail rows.
+  The adapter maps `changed_attributes` to
   `changes` and preserves `data` in `version_action_inputs` alongside actor
   attribution.
 
@@ -35,6 +36,8 @@ defmodule ServiceRadar.Security.AuditHistory do
   after the source reads.
   """
 
+  alias Ash.Resource.Info
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Observability.ApiEvent
 
   require Ash.Query
@@ -43,7 +46,8 @@ defmodule ServiceRadar.Security.AuditHistory do
     @moduledoc """
     Adapts an `ApiEvent` row to the field names AshPaperTrail's
     `<Resource>.Version` modules use, so the History LiveView template and
-    `extract_actor/1` can render both kinds of row identically.
+    `ServiceRadar.Security.AuditHistory.recorded_actor/1` can read both kinds
+    of row.
     """
     defstruct [
       :id,
@@ -134,11 +138,15 @@ defmodule ServiceRadar.Security.AuditHistory do
 
     * `:resource_types` — list of resource modules to restrict the
       query to. Defaults to both allow-lists via `all_resources/0`.
-    * `:actor_id` — string identifier to match against
-      `version_action_inputs` (looked up under common shapes:
-      `actor.id`, `actor.email`, or top-level `actor`). For ApiEvent
-      rows, matches `user_id` or the `metadata["actor_id"]` fallback
-      before the event query limit is applied.
+    * `:actor_id` — id or email of the actor who wrote the row. Matches
+      the id or the email in `recorded_actor/1`. The login email of a user
+      that `:actor` may read also matches that user's id, because many rows
+      record only the id. Rows that record no actor never match. The filter
+      runs before the per-source limit for ApiEvent rows and for version
+      resources with `actor` and `actor_id` attributes, which every resource
+      on the default allow-list has. Rows of a configured resource without
+      those attributes are filtered after the read, so they can under-fill
+      a page.
     * `:action_types` — list of strings (e.g. `["create", "update",
       "destroy"]`). Defaults to all.
     * `:since`, `:until` — `DateTime` bounds against
@@ -152,7 +160,7 @@ defmodule ServiceRadar.Security.AuditHistory do
   def list_recent(opts \\ []) do
     actor = Keyword.get(opts, :actor)
     resource_types = Keyword.get(opts, :resource_types, all_resources())
-    actor_id = Keyword.get(opts, :actor_id)
+    actor_filter = opts |> Keyword.get(:actor_id) |> actor_filter() |> resolve_email(actor)
     action_types = Keyword.get(opts, :action_types)
     since = Keyword.get(opts, :since)
     until_ = Keyword.get(opts, :until)
@@ -167,23 +175,57 @@ defmodule ServiceRadar.Security.AuditHistory do
     paper_trail_entries =
       resource_types
       |> Enum.filter(&(&1 in resources()))
-      |> Enum.flat_map(&read_versions(&1, actor, since, until_, action_types, per_source))
+      |> Enum.flat_map(
+        &read_versions(&1, actor, actor_filter, since, until_, action_types, per_source)
+      )
 
     ash_events_entries =
       resource_types
       |> Enum.filter(&(&1 in ash_events_resources()))
-      |> read_ash_events(actor, actor_id, since, until_, action_types, per_source)
+      |> read_ash_events(actor, actor_filter, since, until_, action_types, per_source)
 
     (paper_trail_entries ++ ash_events_entries)
-    |> Enum.filter(&matches_actor?(&1, actor_id))
+    |> Enum.filter(&matches_actor?(&1, actor_filter))
     |> Enum.sort_by(& &1.version.version_inserted_at, {:desc, DateTime})
     |> Enum.drop(offset)
     |> Enum.take(limit)
   end
 
-  ## Per-resource reads
+  @doc """
+  Returns the id and email of the actor who wrote a version row, each `nil`
+  when the row does not record it.
 
-  defp read_versions(resource, actor, since, until_, action_types, n) do
+  Version resources with `actor` and `actor_id` attributes record the actor
+  there. Their `version_action_inputs` are not consulted: an `actor_id` in the
+  inputs of such a row can be an argument of the action, such as the account
+  that `AuthLockout` locks. Any other row records the actor, if at all, in
+  `version_action_inputs`.
+  """
+  @spec recorded_actor(map()) :: %{id: String.t() | nil, email: String.t() | nil}
+  def recorded_actor(%{actor: actor, actor_id: actor_id}) do
+    %{id: present_string(actor_id), email: present_string(actor["email"])}
+  end
+
+  def recorded_actor(version) do
+    inputs = Map.get(version, :version_action_inputs) || %{}
+    input_actor_id = present_string(inputs["actor_id"])
+
+    case inputs["actor"] do
+      %{} = actor ->
+        %{
+          id: present_string(actor["id"]) || input_actor_id,
+          email: present_string(actor["email"])
+        }
+
+      actor ->
+        %{id: present_string(actor) || input_actor_id, email: nil}
+    end
+  end
+
+  defp present_string(value) when is_binary(value) and value != "", do: value
+  defp present_string(_value), do: nil
+
+  defp read_versions(resource, actor, actor_filter, since, until_, action_types, n) do
     version_module = Module.concat(resource, Version)
 
     if Code.ensure_loaded?(version_module) do
@@ -191,6 +233,7 @@ defmodule ServiceRadar.Security.AuditHistory do
       |> Ash.Query.for_read(:read, %{}, actor: actor)
       |> apply_time_filters(since, until_)
       |> apply_action_filter(action_types)
+      |> apply_actor_filter(actor_filter)
       |> Ash.Query.sort(version_inserted_at: :desc)
       |> Ash.Query.limit(n)
       |> Ash.read(actor: actor)
@@ -213,17 +256,15 @@ defmodule ServiceRadar.Security.AuditHistory do
     _ -> []
   end
 
-  ## AshEvents reads (ApiEvent, adapted to the PaperTrail Version shape)
+  defp read_ash_events([], _actor, _actor_filter, _since, _until_, _action_types, _n), do: []
 
-  defp read_ash_events([], _actor, _actor_id, _since, _until_, _action_types, _n), do: []
-
-  defp read_ash_events(wanted_resources, actor, actor_id, since, until_, action_types, n) do
+  defp read_ash_events(wanted_resources, actor, actor_filter, since, until_, action_types, n) do
     ApiEvent
     |> Ash.Query.for_read(:read, %{}, actor: actor)
     |> Ash.Query.filter(resource in ^wanted_resources)
     |> apply_ash_events_time_filters(since, until_)
     |> apply_ash_events_action_filter(action_types)
-    |> apply_ash_events_actor_filter(actor_id)
+    |> apply_ash_events_actor_filter(actor_filter)
     |> Ash.Query.limit(n)
     |> Ash.read(actor: actor)
     |> case do
@@ -271,15 +312,17 @@ defmodule ServiceRadar.Security.AuditHistory do
     end
   end
 
-  defp apply_ash_events_actor_filter(query, actor_id) when actor_id in [nil, ""], do: query
+  defp apply_ash_events_actor_filter(query, nil), do: query
 
-  defp apply_ash_events_actor_filter(query, actor_id) do
-    actor_id = to_string(actor_id)
+  defp apply_ash_events_actor_filter(query, %{ids: [given | _] = ids}) do
+    resolved = List.last(ids)
 
     Ash.Query.filter(
       query,
-      type(user_id, :string) == ^actor_id or
-        (is_nil(user_id) and get_path(metadata, ["actor_id"]) == ^actor_id)
+      type(user_id, :string) in ^ids or
+        (is_nil(user_id) and
+           (get_path(metadata, ["actor_id"]) == ^given or
+              get_path(metadata, ["actor_id"]) == ^resolved))
     )
   end
 
@@ -357,34 +400,50 @@ defmodule ServiceRadar.Security.AuditHistory do
     Ash.Query.filter(query, Ash.Expr.expr(version_action_type in ^types))
   end
 
-  ## Actor filter (post-merge)
+  defp actor_filter(actor_id) when actor_id in [nil, ""], do: nil
 
-  @doc false
-  def __matches_actor__?(entry, actor_id), do: matches_actor?(entry, actor_id)
-
-  defp matches_actor?(_entry, nil), do: true
-  defp matches_actor?(_entry, ""), do: true
-
-  defp matches_actor?(%{version: version}, actor_id) do
-    inputs = version.version_action_inputs || %{}
-    actor_id_str = to_string(actor_id)
-    actor = Map.get(inputs, "actor")
-
-    matches_actor_value?(actor, actor_id_str) or
-      matches_actor_value?(nested(actor, "id"), actor_id_str) or
-      matches_actor_value?(nested(actor, "email"), actor_id_str) or
-      matches_actor_value?(Map.get(inputs, "actor_id"), actor_id_str)
+  defp actor_filter(actor_id) do
+    given = to_string(actor_id)
+    %{ids: [given], email: given}
   end
 
-  defp nested(map, key) when is_map(map), do: Map.get(map, key)
-  defp nested(_, _), do: nil
+  # The History page shows the login email of a user whose id is all the row
+  # records, so an email also matches that user's id, besides the text itself.
+  # A row matches when its recorded id is one of `ids` or its recorded email is
+  # `email`; apply_actor_filter/2 and matches_actor?/2 both apply that rule. The
+  # lookup runs as the caller, like the page's own: an email the caller may not
+  # read is never shown there and stays unresolved here.
+  defp resolve_email(nil, _actor), do: nil
 
-  defp matches_actor_value?(value, actor_id_str) do
-    case value do
-      ^actor_id_str -> true
-      v when is_binary(v) -> v == actor_id_str
-      v when is_atom(v) -> Atom.to_string(v) == actor_id_str
-      _ -> false
+  defp resolve_email(%{email: email} = actor_filter, actor) do
+    User
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(email == ^email)
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, %{id: id}} -> %{actor_filter | ids: [email, to_string(id)]}
+      _ -> actor_filter
     end
+  end
+
+  defp apply_actor_filter(query, nil), do: query
+
+  defp apply_actor_filter(query, %{ids: ids, email: email}) do
+    if Info.attribute(query.resource, :actor) &&
+         Info.attribute(query.resource, :actor_id) do
+      Ash.Query.filter(query, actor_id in ^ids or get_path(actor, ["email"]) == ^email)
+    else
+      query
+    end
+  end
+
+  @doc false
+  def __matches_actor__?(entry, actor_id), do: matches_actor?(entry, actor_filter(actor_id))
+
+  defp matches_actor?(_entry, nil), do: true
+
+  defp matches_actor?(%{version: version}, %{ids: ids, email: email}) do
+    recorded = recorded_actor(version)
+    recorded.id in ids or recorded.email == email
   end
 end

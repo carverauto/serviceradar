@@ -856,6 +856,130 @@ defmodule ServiceRadar.NATS.JetstreamConsumerTest do
     end
   end
 
+  describe "stream_sources reconciliation and source status extraction" do
+    test "normalize_stream_sources sorts deterministically and drops invalid entries" do
+      sources = [
+        %{name: "events", external: %{api: "$JS.edge_b.API"}},
+        %{"name" => "events", "external" => %{"api" => "$JS.edge_a.API"}},
+        %{"name" => ""}
+      ]
+
+      assert JetstreamConsumer.normalize_stream_sources(sources) == [
+               %{"name" => "events", "external" => %{"api" => "$JS.edge_a.API"}},
+               %{"name" => "events", "external" => %{"api" => "$JS.edge_b.API"}}
+             ]
+    end
+
+    test "reconciled_stream_payload sets stream_sources and clears them when explicitly empty" do
+      config = %{"name" => "events", "subjects" => ["events.>"]}
+      source = %{name: "events", external: %{api: "$JS.edge_001.API"}}
+
+      assert {:ok, payload} =
+               JetstreamConsumer.reconciled_stream_payload(config, "events", "events.>",
+                 stream_sources: [source]
+               )
+
+      assert payload["sources"] == [
+               %{"name" => "events", "external" => %{"api" => "$JS.edge_001.API"}}
+             ]
+
+      assert {:ok, cleared} =
+               JetstreamConsumer.reconciled_stream_payload(payload, "events", "events.>",
+                 stream_sources: []
+               )
+
+      assert cleared["sources"] == []
+      assert JetstreamConsumer.describe_shape_change("events", payload, cleared, 0) =~ "sources"
+    end
+
+    test "update_stream_if_changed skips equivalent reordered or empty sources" do
+      parent = self()
+
+      request = fn topic, body ->
+        send(parent, {:js_update, topic, body})
+        {:ok, %{"config" => Jason.decode!(body)}}
+      end
+
+      config = %{
+        "name" => "events",
+        "sources" => [
+          %{"name" => "events", "external" => %{"api" => "$JS.edge_b.API"}},
+          %{"name" => "events", "external" => %{"api" => "$JS.edge_a.API"}}
+        ]
+      }
+
+      reordered = %{
+        "name" => "events",
+        "sources" => Enum.reverse(config["sources"])
+      }
+
+      assert :ok =
+               JetstreamConsumer.update_stream_if_changed(request, "events", config, reordered, 0)
+
+      refute_received {:js_update, _, _}
+
+      no_sources_config = %{"name" => "events"}
+      empty_sources_payload = %{"name" => "events", "sources" => []}
+
+      assert :ok =
+               JetstreamConsumer.update_stream_if_changed(
+                 request,
+                 "events",
+                 no_sources_config,
+                 empty_sources_payload,
+                 0
+               )
+
+      refute_received {:js_update, _, _}
+
+      added = %{"name" => "events", "sources" => [hd(config["sources"])]}
+
+      assert :ok =
+               JetstreamConsumer.update_stream_if_changed(
+                 request,
+                 "events",
+                 no_sources_config,
+                 added,
+                 0
+               )
+
+      assert_received {:js_update, "$JS.API.STREAM.UPDATE.events", _}
+    end
+
+    test "extract_source_statuses and stream_info_with_sources report lag, active, error, and api" do
+      info = %{
+        "config" => %{"name" => "events", "subjects" => ["events.>"]},
+        "state" => %{"bytes" => 512},
+        "sources" => [
+          %{
+            "name" => "events",
+            "lag" => 7,
+            "active" => 123_456,
+            "error" => %{"code" => 503, "description" => "no responders"},
+            "external" => %{"api" => "$JS.edge_001.API", "deliver" => "_INBOX.deliver"}
+          }
+        ]
+      }
+
+      request = fn "$JS.API.STREAM.INFO.events", "" -> {:ok, info} end
+
+      assert {:ok, config, 512, [status]} =
+               JetstreamConsumer.stream_info_with_sources(request, "events")
+
+      assert config["name"] == "events"
+
+      assert status == %{
+               name: "events",
+               lag: 7,
+               active: 123_456,
+               error: %{"code" => 503, "description" => "no responders"},
+               external: %{"api" => "$JS.edge_001.API", "deliver" => "_INBOX.deliver"}
+             }
+
+      assert {:ok, [^status]} = JetstreamConsumer.stream_source_statuses(request, "events")
+    end
+  end
+
   defp start_fake!(legacy) do
     flows = %{"flows" => stream(["flows.attribution.observations"], 0)}
     start_supervised!({FakeJetStream, Map.merge(flows, legacy)})

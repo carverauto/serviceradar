@@ -146,13 +146,25 @@ fn numbers_keep_their_text_until_a_rule_returns_them() {
             vec![("other", sets(&[("a", "1")]))],
             r#"{"a":1,"big":18446744073709551615,"exp":100.0,"float":1.0,"huge":1e+300,"nested":{"float":2.5}}"#,
         ),
-        // Returned numbers take Zen's decimal form. Zen cannot hold `huge`: the
-        // rule reads it as null, and the record keeps the original.
+        // Passthrough is skipped at zero cost, so it preserves original number text.
         (
             vec![
                 ("all", passthrough()),
                 ("probe", sets(&[("unreadable", "huge == null")])),
             ],
+            r#"{"big":18446744073709551615,"exp":100.0,"float":1.0,"huge":1e+300,"nested":{"float":2.5},"unreadable":true}"#,
+        ),
+        // Returned numbers take Zen's decimal form. Zen cannot hold `huge`: the
+        // rule reads it as null, and the record keeps the original.
+        (
+            vec![(
+                "probe",
+                sets(&[
+                    ("exp", "exp"),
+                    ("float", "float"),
+                    ("unreadable", "huge == null"),
+                ]),
+            )],
             r#"{"big":18446744073709551615,"exp":100,"float":1,"huge":1e+300,"nested":{"float":2.5},"unreadable":true}"#,
         ),
     ] {

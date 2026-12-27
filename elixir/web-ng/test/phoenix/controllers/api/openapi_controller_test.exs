@@ -37,7 +37,19 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert get_in(body, ["paths", "/api/v1/northbound-actions/launch", "post"])
       assert get_in(body, ["paths", "/api/v1/alerts/bulk/acknowledge", "post"])
       assert get_in(body, ["paths", "/api/v1/devices/{uid}/endpoint-inventory/scan", "post"])
+      assert get_in(body, ["paths", "/api/v1/cli-sessions", "get"])
+      assert get_in(body, ["paths", "/api/v1/mcp-sessions", "get"])
+      assert get_in(body, ["paths", "/api/v1/mobile-devices", "get"])
+      assert get_in(body, ["paths", "/api/admin/cli-auth-policy", "put"])
+      assert get_in(body, ["paths", "/api/admin/auth/lockouts/{id}/unlock", "post"])
+      assert get_in(body, ["paths", "/api/admin/user-groups/{id}/homepage", "put"])
+      assert get_in(body, ["paths", "/api/admin/user-groups/{id}/dashboard-grants", "post"])
+      assert get_in(body, ["paths", "/api/v1/user/preferences", "patch"])
+      assert get_in(body, ["paths", "/api/v1/user/api-credentials/{id}/revoke", "post"])
+      assert get_in(body, ["paths", "/api/admin/users/{id}/password", "post"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "CliSessionList"])
+      assert get_in(body, ["components", "schemas", "UserPreferences"])
     end
 
     test "returns 403 for viewer", %{conn: conn} do
@@ -65,7 +77,10 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert body["x-serviceradar-doc-source"] == "serviceradar-web-ng"
       assert body["x-serviceradar-doc-artifact-path"] == AdminSpec.portal_artifact_path()
       assert get_in(body, ["paths", "/api/admin/users", "get"])
+      assert get_in(body, ["paths", "/api/admin/users/{id}/password", "post"])
+      assert get_in(body, ["paths", "/api/v1/user/preferences", "get"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "AdminSetPasswordResult"])
     end
   end
 

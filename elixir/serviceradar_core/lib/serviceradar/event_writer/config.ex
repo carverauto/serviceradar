@@ -1306,6 +1306,21 @@ defmodule ServiceRadar.EventWriter.Config do
     }
   end
 
+  @doc "Agent-relayed webhook records on the ADDON_RECORDS stream owned by Edge.AddonRecordsStream."
+  @spec webhook_records_stream() :: stream_config()
+  def webhook_records_stream do
+    %{
+      name: "WEBHOOK_RECORDS",
+      stream_name: "ADDON_RECORDS",
+      subject: "addons.records.webhook.v1",
+      processor: ServiceRadar.EventWriter.Processors.WebhookRecords,
+      ensure_stream: false,
+      allow_stream_fallback: false,
+      batch_size: 10,
+      batch_timeout: 500
+    }
+  end
+
   @doc "Assessment after-images on the stream owned by the transactional outbox relay."
   @spec exposure_transitions_stream() :: stream_config()
   def exposure_transitions_stream do
@@ -1401,6 +1416,7 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_size: 100,
         batch_timeout: 1_000
       },
+      webhook_records_stream(),
       %{
         name: "PDNS_OCSF",
         stream_name: "events",

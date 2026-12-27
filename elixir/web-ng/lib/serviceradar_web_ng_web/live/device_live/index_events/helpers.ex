@@ -138,10 +138,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers do
   end
 
   defp fallback_toggle_include_deleted_query(query) do
-    if String.contains?(query, "include_deleted:true") do
-      query
-      |> String.replace(~r/\s*include_deleted:true\b/, "")
-      |> String.trim()
+    tokens = SRQLBuilder.tokenize(String.trim(query))
+
+    if "include_deleted:true" in tokens do
+      tokens
+      |> Enum.reject(&(&1 == "include_deleted:true"))
+      |> Enum.join(" ")
     else
       query
       |> String.trim()

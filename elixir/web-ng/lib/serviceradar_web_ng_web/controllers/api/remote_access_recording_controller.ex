@@ -5,21 +5,23 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordingEvent
   alias ServiceRadar.Edge.RemoteAccessRecordings
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   @ssh_open_permission "devices.remote_access.ssh.open"
   @rdp_open_permission "devices.remote_access.rdp.open"
-  @view_permissions [@ssh_open_permission, @rdp_open_permission]
   @export_permission "devices.remote_access.recordings.export"
   @delete_permission "devices.remote_access.recordings.delete"
   @view_all_permission "devices.remote_access.recordings.view_all"
+  @view_permissions [@ssh_open_permission, @rdp_open_permission, @view_all_permission]
 
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
@@ -99,6 +101,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
 
   defp fetch_recording(id, conn) do
     with {:ok, normalized_id} <- normalize_uuid(id),
+         :ok <- require_protocol_permission(conn),
          {:ok, %RemoteAccessRecording{} = recording} <-
            RemoteAccessRecording.get_by_id(normalized_id, scope: get_scope(conn)),
          {:ok, %RemoteAccessRecording{} = recording} <-
@@ -106,9 +109,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
       {:ok, recording}
     else
       {:ok, nil} -> {:error, :not_found}
-      {:error, %Ash.Error.Query.NotFound{}} -> {:error, :not_found}
       :error -> {:error, :invalid_id}
-      {:error, other} -> {:error, other}
+      {:error, error} -> if Errors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
     end
   end
 
@@ -222,27 +224,24 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
     if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
   end
 
+  defp require_protocol_permission(conn) do
+    if RemoteAccessSessionAccess.protocol_permission?(get_scope(conn)), do: :ok, else: {:error, :not_found}
+  end
+
   defp require_any_permission(conn, permissions) when is_list(permissions) do
     scope = conn.assigns[:current_scope]
     if RBAC.can_any?(scope, permissions), do: :ok, else: {:error, :forbidden}
   end
 
+  # The answer for a recording the caller may not view is the answer for one that does not exist.
   defp require_recording_view_permission(conn, %RemoteAccessRecording{} = recording) do
     scope = get_scope(conn)
 
-    cond do
-      not RBAC.can?(scope, permission_for_recording(recording)) ->
-        {:error, :forbidden}
+    allowed? =
+      RBAC.can?(scope, permission_for_recording(recording)) and
+        (recording_requested_by_scope_user?(recording, scope) or RBAC.can?(scope, @view_all_permission))
 
-      recording_requested_by_scope_user?(recording, scope) ->
-        :ok
-
-      RBAC.can?(scope, @view_all_permission) ->
-        :ok
-
-      true ->
-        {:error, :not_found}
-    end
+    if allowed?, do: :ok, else: {:error, :not_found}
   end
 
   defp permission_for_recording(%RemoteAccessRecording{} = recording) do

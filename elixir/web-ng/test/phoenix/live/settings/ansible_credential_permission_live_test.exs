@@ -36,7 +36,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     assert reload(controller).base_url == controller.base_url
   end
 
-  for {label, state} <- [{"a controller", :current}, {"an older controller", :legacy}] do
+  for {label, state} <- [
+        {"a controller", :current},
+        {"an older controller", :legacy},
+        {"a controller whose two tokens differ", :differing}
+      ] do
     test "a controller manager can still rename #{label} with a token", %{conn: conn, user: user} do
       controller = controller_in_state!(unquote(state))
       name = unique_name()
@@ -88,6 +92,31 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     assert reload(controller).sync_credential_secret_id == controller.credential_secret_id
   end
 
+  test "an administrator can rename an older controller whose token is not for AWX", %{conn: conn, user: user} do
+    token = secret!("unifi").id
+    controller = store_deprecated_token!(controller!(), token)
+    name = unique_name()
+    {:ok, lv, _html} = conn |> log_in_user(user) |> live(~p"/settings/ansible")
+
+    edit_controller(lv, controller, %{"name" => name})
+
+    assert flash_message(lv, "info") == ~s(Controller "#{name}" updated.)
+
+    assert %{name: ^name, sync_credential_secret_id: ^token, credential_secret_id: ^token} =
+             reload(controller)
+  end
+
+  test "a controller manager cannot add a controller with a stored token", %{conn: conn, user: user} do
+    name = unique_name()
+    token = secret!("awx").id
+    lv = open(conn, user, ["ansible.controllers.manage"])
+
+    add_controller(lv, name, %{"sync_credential_secret_id" => token})
+
+    assert flash_message(lv, "error") == @refusal
+    refute named?(Controller, name)
+  end
+
   test "a controller manager's pasted token is refused and not stored", %{conn: conn, user: user} do
     name = unique_name()
     lv = open(conn, user, ["ansible.controllers.manage"])
@@ -96,6 +125,27 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
 
     assert flash_message(lv, "error") == @refusal
     assert secrets_for(name) == []
+  end
+
+  test "a repository manager cannot add a repository with a stored token", %{conn: conn, user: user} do
+    name = unique_name()
+    token = secret!("git").id
+    lv = open(conn, user, ["ansible.repositories.manage"])
+
+    lv |> element("button", "+ Add repository") |> render_click()
+
+    lv
+    |> form("#ansible-repository-form", %{
+      "repository" => %{
+        "name" => name,
+        "git_url" => "https://git.example.com/playbooks.git",
+        "credential_secret_id" => token
+      }
+    })
+    |> render_submit()
+
+    assert flash_message(lv, "error") == @refusal
+    refute named?(PlaybookRepository, name)
   end
 
   test "a repository manager cannot change the address of a repository with a token", %{conn: conn, user: user} do
@@ -142,18 +192,17 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     lv
   end
 
-  defp add_controller(lv, name) do
+  defp add_controller(lv, name, credential \\ %{"sync_awx_api_token" => "example-token"}) do
     lv |> element("button", "+ Add controller") |> render_click()
 
+    controller =
+      Map.merge(
+        %{"name" => name, "agent_id" => "agent-a", "base_url" => "https://awx.example.com"},
+        credential
+      )
+
     lv
-    |> form("#ansible-controller-form", %{
-      "controller" => %{
-        "name" => name,
-        "agent_id" => "agent-a",
-        "base_url" => "https://awx.example.com",
-        "sync_awx_api_token" => "example-token"
-      }
-    })
+    |> form("#ansible-controller-form", %{"controller" => controller})
     |> render_submit()
   end
 
@@ -207,11 +256,34 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     controller
   end
 
-  # A row from an older release, which writes only the deprecated column.
-  defp clear_sync_column!(controller) do
-    Repo.query!("UPDATE platform.ansible_controllers SET sync_credential_secret_id = NULL WHERE id = $1", [
-      Ecto.UUID.dump!(controller.id)
-    ])
+  defp controller_in_state!(:differing) do
+    controller = controller!()
+    deprecated_id = secret!("awx").id
+
+    Repo.query!(
+      "UPDATE platform.ansible_controllers SET credential_secret_id = $1 WHERE id = $2",
+      [Ecto.UUID.dump!(deprecated_id), Ecto.UUID.dump!(controller.id)]
+    )
+
+    controller = reload(controller)
+    assert controller.sync_credential_secret_id
+    assert controller.credential_secret_id == deprecated_id
+    controller
+  end
+
+  defp clear_sync_column!(controller), do: store_deprecated_token!(controller, controller.credential_secret_id)
+
+  # A row from an older release, which writes only the deprecated column and does
+  # not check the credential's provider.
+  defp store_deprecated_token!(controller, secret_id) do
+    Repo.query!(
+      """
+      UPDATE platform.ansible_controllers
+      SET sync_credential_secret_id = NULL, credential_secret_id = $1
+      WHERE id = $2
+      """,
+      [Ecto.UUID.dump!(secret_id), Ecto.UUID.dump!(controller.id)]
+    )
 
     reload(controller)
   end
@@ -246,6 +318,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
   end
 
   defp reload(controller), do: Controller.get_by_id!(controller.id, actor: system_actor())
+
+  defp named?(resource, name) do
+    resource
+    |> Ash.read!(actor: system_actor())
+    |> Enum.any?(&(&1.name == name))
+  end
 
   # The page puts the controller's name in the name of a pasted token.
   defp secrets_for(controller_name) do

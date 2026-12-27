@@ -38,6 +38,38 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
     assert scheduled.state == "scheduled"
   end
 
+  @tag :tmp_dir
+  test "a cache directory that cannot be created completes the job and schedules one next run",
+       %{tmp_dir: tmp} do
+    occupied = Path.join(tmp, "occupied")
+    File.write!(occupied, "")
+    configured = Application.fetch_env(:serviceradar_core, :ansible_catalog_base_dir)
+
+    on_exit(fn ->
+      File.rm_rf!(tmp)
+
+      case configured do
+        {:ok, dir} -> Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, dir)
+        :error -> Application.delete_env(:serviceradar_core, :ansible_catalog_base_dir)
+      end
+    end)
+
+    unusable = Path.join(occupied, "catalog")
+    Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, unusable)
+    repo = seed_repository!("https://git.example.com/playbooks.git")
+
+    assert :ok = Worker.perform(%Oban.Job{args: %{"repository_id" => repo.id}})
+
+    assert {:ok, stored} = PlaybookRepository.get_by_id(repo.id, actor: actor())
+    assert stored.last_sync_status == :error
+
+    assert stored.last_sync_summary ==
+             "git sync failed: the playbook cache directory could not be created: not a directory"
+
+    assert [scheduled] = scheduled_jobs(repo.id)
+    assert scheduled.state == "scheduled"
+  end
+
   test "a sync whose outcome the database refuses fails the job and schedules the next run" do
     repo = seed_stale_repository!()
     id = Ecto.UUID.cast!(repo.id)

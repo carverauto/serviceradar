@@ -76,6 +76,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
     assert archived?(absent, v2(controller, 11))
     assert retirement_decision?(absent, v2(controller, 11))
 
+    assert decision_evidence(absent, v2(controller, 11))["awx_pruned_memberships"] == [
+             "#{controller.id}:7:11"
+           ]
+
     assert live_unmarked?(kept)
     assert holds_v2?(kept, controller, 10)
   end
@@ -288,6 +292,120 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
     assert source_retired?(retired)
   end
 
+  test "an expired inventory tuple of a reported host is pruned as metadata only",
+       %{controller: controller} do
+    assert :ok = ingest(controller, 10, [10])
+    uid = record_of(controller, 10)
+    long_ago = DateTime.shift(DateTime.utc_now(), day: -90)
+    expired_key = "#{controller.id}:1:10"
+    current_key = "#{controller.id}:7:10"
+
+    Repo.query!(
+      """
+      WITH src AS (
+        SELECT * FROM platform.ansible_awx_host_memberships
+        WHERE controller_id = $1::uuid AND awx_host_id = 10
+      )
+      INSERT INTO platform.ansible_awx_host_memberships
+      SELECT (jsonb_populate_record(
+                NULL::platform.ansible_awx_host_memberships,
+                to_jsonb(src) || jsonb_build_object(
+                  'id', gen_random_uuid(),
+                  'inventory_id', 1,
+                  'current', false,
+                  'last_seen_at', $2::timestamptz,
+                  'expired_at', $2::timestamptz
+                )
+              )).*
+      FROM src
+      """,
+      [Ecto.UUID.dump!(controller.id), long_ago]
+    )
+
+    Repo.query!(
+      """
+      UPDATE platform.ocsf_devices
+      SET metadata =
+            metadata
+            || jsonb_build_object(
+                 'awx_memberships',
+                 COALESCE(metadata -> 'awx_memberships', '{}'::jsonb)
+                   || jsonb_build_object($2::text, $3::jsonb)
+               )
+      WHERE uid = $1
+      """,
+      [
+        uid,
+        expired_key,
+        %{"controller_id" => controller.id, "inventory_id" => 1, "host_id" => 10}
+      ]
+    )
+
+    assert {:ok, %{devices: 1, marked: 0}} = run(controller, hours: 25)
+
+    assert live_unmarked?(uid)
+    assert holds_v2?(uid, controller, 10)
+
+    %{rows: [[metadata]]} =
+      Repo.query!("SELECT metadata FROM platform.ocsf_devices WHERE uid = $1", [uid])
+
+    assert Map.keys(metadata["awx_memberships"]) == [current_key]
+
+    assert %{rows: [[evidence]]} =
+             Repo.query!(
+               """
+               SELECT evidence FROM platform.identity_decisions
+               WHERE decision_kind = 'source_id_retired' AND subject = $2
+                 AND $1 = ANY (device_uids)
+               """,
+               [uid, "awx_membership:" <> expired_key]
+             )
+
+    assert evidence["metadata_only"] == true
+    assert evidence["awx_pruned_memberships"] == [expired_key]
+  end
+
+  test "a current record's tuple of a host another record now holds is pruned, its own kept",
+       %{controller: controller} do
+    assert :ok = ingest(controller, 10, [10, 11])
+    current = record_of(controller, 10)
+    owner = record_of(controller, 11)
+    superseded_key = "#{controller.id}:7:11"
+
+    Repo.query!(
+      """
+      UPDATE platform.ocsf_devices
+      SET metadata =
+            metadata
+            || jsonb_build_object(
+                 'awx_memberships',
+                 COALESCE(metadata -> 'awx_memberships', '{}'::jsonb)
+                   || jsonb_build_object($2::text, $3::jsonb)
+               )
+      WHERE uid = $1
+      """,
+      [
+        current,
+        superseded_key,
+        %{"controller_id" => controller.id, "inventory_id" => 7, "host_id" => 11}
+      ]
+    )
+
+    assert {:ok, %{devices: 1, marked: 0}} = run(controller, hours: 25)
+
+    assert live_unmarked?(current)
+    assert holds_v2?(current, controller, 10)
+    assert live_unmarked?(owner)
+    assert holds_v2?(owner, controller, 11)
+
+    assert Map.keys(memberships(current)) == ["#{controller.id}:7:10"]
+    assert Map.keys(memberships(owner)) == [superseded_key]
+
+    assert decision_evidence(current, v2(controller, 11))["awx_pruned_memberships"] == [
+             superseded_key
+           ]
+  end
+
   test "a complete observation that reports no host is refused by the mass guard",
        %{controller: controller} do
     assert :ok = ingest(controller, 10, [10, 11])
@@ -457,6 +575,23 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
       "SELECT 1 FROM platform.identity_decisions WHERE decision_kind = 'source_id_retired' AND subject = $2 AND $1 = ANY (device_uids)",
       [uid, value]
     ).num_rows == 1
+  end
+
+  defp decision_evidence(uid, subject) do
+    %{rows: [[evidence]]} =
+      Repo.query!(
+        "SELECT evidence FROM platform.identity_decisions WHERE decision_kind = 'source_id_retired' AND subject = $2 AND $1 = ANY (device_uids)",
+        [uid, subject]
+      )
+
+    evidence
+  end
+
+  defp memberships(uid) do
+    %{rows: [[metadata]]} =
+      Repo.query!("SELECT metadata FROM platform.ocsf_devices WHERE uid = $1", [uid])
+
+    Map.get(metadata, "awx_memberships", %{})
   end
 
   defp live_unmarked?(uid) do

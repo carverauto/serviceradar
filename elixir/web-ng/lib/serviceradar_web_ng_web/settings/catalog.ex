@@ -2212,6 +2212,26 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       hidden_from_nav: false
     },
     %{
+      id: :webhooks,
+      category: :network_services,
+      parent_group: :net_services,
+      subgroup: nil,
+      title: "Inbound webhooks",
+      description: "Receive signed GitHub events and inspect delivery status.",
+      icon: "hero-inbox-arrow-down",
+      route: "/settings/integrations/webhooks",
+      live_view: ServiceRadarWebNGWeb.Settings.WebhooksLive,
+      permission: ["settings.webhooks.view", "settings.webhooks.manage"],
+      order: 151,
+      has_own_stats: false,
+      feature_flag: nil,
+      capability: nil,
+      match_prefixes: nil,
+      badge: nil,
+      hidden_from_nav: false,
+      keywords: ["github", "webhooks", "deployments", "workflows"]
+    },
+    %{
       id: :integrations,
       category: :network_services,
       parent_group: :net_services,

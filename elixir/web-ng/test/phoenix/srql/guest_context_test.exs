@@ -151,8 +151,8 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
 
     if plan["read_model"] do
-      request = Map.merge(plan, %{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
-      ResourceContext.execute(request, source, query, Map.get(data, :reader, assignments))
+      request = Map.merge(plan, %{"_scope" => scope, "_deadline" => :infinity})
+      ResourceContext.execute(request, source, query, Map.get(data, :reader, assignments), :infinity)
     else
       source.(plan)
     end

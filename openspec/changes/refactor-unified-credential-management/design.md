@@ -67,7 +67,7 @@ The sanctioned delete operation locks the credential row, rechecks structured us
 
 `network_credential_secret_versions` is owned secret history and can contain encrypted payload ciphertext. Its source foreign key therefore changes to `ON DELETE CASCADE` so permanent deletion removes all ciphertext-bearing versions. A separate append-only deletion audit retains only the credential UUID, safe public identity fields, actor, and timestamp. Resolution and OCSF audit rows may retain redacted historical context with their credential foreign key nilled, but never secret material.
 
-Credential PaperTrail versions do not persist action input maps. Secret-bearing create and rotation actions otherwise risk copying submitted plaintext into `version_action_inputs` even when the virtual secret attribute is excluded from tracked changes. Action names and the explicitly redacted lifecycle/deletion events provide the audit trail instead.
+`NetworkCredentialSecret` PaperTrail versions do not persist action input maps. Secret-bearing create and rotation actions otherwise risk copying submitted plaintext into `version_action_inputs` even when the virtual secret attribute is excluded from tracked changes. Action names and the explicitly redacted lifecycle/deletion events provide the audit trail instead.
 
 ## Migration Strategy
 - Keep existing `network_credential_secrets` and `network_credential_rules` tables.

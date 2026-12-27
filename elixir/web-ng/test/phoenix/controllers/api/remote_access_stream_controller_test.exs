@@ -172,8 +172,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamControllerTest do
     assert_receive {:websock_upgrade, RemoteAccessStreamHandler, _handler_opts, [timeout: 10_000]}
   end
 
-  test "requires the permission matching the session protocol", %{conn: conn} do
+  test "hides a session whose protocol the caller has no permission for", %{conn: conn} do
     session_id = Ecto.UUID.generate()
+    Application.put_env(:serviceradar_web_ng, :remote_access_desktop_rdp_enabled, false)
 
     Application.put_env(
       :serviceradar_web_ng,
@@ -184,9 +185,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamControllerTest do
     )
 
     conn = RemoteAccessStreamController.connect(conn, %{"id" => session_id})
-    body = json_response(conn, 403)
+    body = json_response(conn, 404)
 
-    assert body["error"] == "forbidden"
+    assert body["error"] == "remote_access_session_not_found"
     refute_receive {:websock_upgrade, _handler, _handler_opts, _adapter_opts}
   end
 

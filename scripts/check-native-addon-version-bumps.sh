@@ -118,6 +118,7 @@ version_from_bazel_constant() {
 
 addon_ids() {
   cat <<'EOF'
+webhook
 netprobe
 powerdns
 workload-identity
@@ -131,6 +132,7 @@ EOF
 
 manifest_path() {
   case "$1" in
+    webhook) echo "addons/webhook/addon.yaml" ;;
     sample) echo "addons/sample-addon/addon.yaml" ;;
     rust-sample) echo "addons/rust-sample-addon/addon.yaml" ;;
     netprobe) echo "addons/netprobe/addon.yaml" ;;
@@ -189,6 +191,11 @@ path_belongs_to_addon() {
   esac
 
   case "${addon}" in
+    webhook)
+      case "$path" in
+        addons/webhook/*|go/cmd/webhook-addon/*) return 0 ;;
+      esac
+      ;;
     sample)
       case "${path}" in
         addons/sample-addon/*|go/cmd/serviceradar-sample-addon/*) return 0 ;;

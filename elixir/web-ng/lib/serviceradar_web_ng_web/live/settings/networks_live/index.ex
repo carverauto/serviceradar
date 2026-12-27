@@ -78,6 +78,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:availability_transition_events, availability_transition_events)
         |> assign(:sweep_group_summary_agents, sweep_group_summary_agents)
         |> assign(:sweep_lease_horizons, sweep_lease_horizons)
+        |> assign(:sweep_deleted_devices_found, nil)
         |> assign(:sweep_lease_agents, %{})
         |> assign(:sweep_profiles, load_sweep_profiles(scope))
         |> assign(:running_executions, load_running_executions(scope))

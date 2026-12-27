@@ -30,7 +30,9 @@ fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_buck
     let res = translate_pg(
         r#"in:devices ip:"192.0.2.0/24" vendor:"Acme" stats:"count() as n by network,availability_changed_at""#,
     );
-    assert!(res.sql.contains("pg_input_is_valid"), "{}", res.sql);
+    assert!(!res.sql.contains("pg_input_is_valid"), "{}", res.sql);
+    assert!(res.sql.contains("split_part(ip, ',', 1)"), "{}", res.sql);
+    assert!(res.sql.contains("~ '\\A"), "{}", res.sql);
     assert!(res.sql.contains("<<= $1::text::cidr"), "{}", res.sql);
     assert!(res.sql.contains("vendor_name = $2"), "{}", res.sql);
     assert!(res.sql.contains("network(set_masklen("), "{}", res.sql);
@@ -38,7 +40,7 @@ fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_buck
     assert!(res.sql.contains("64)))"), "{}", res.sql);
     assert!(
         res.sql
-            .contains("availability_changed_at AT TIME ZONE 'UTC'"),
+            .contains("date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC'"),
         "{}",
         res.sql
     );
@@ -175,9 +177,18 @@ fn anomaly_episodes_support_count_and_distinct_device_stats() {
 fn trace_summaries_grouped_sort_matches_group_field_case_insensitively() {
     let query = r#"in:otel_trace_summaries time:last_1h stats:"count() as total by root_service_name" sort:ROOT_SERVICE_NAME:asc limit:10"#;
     let pg = translate_pg(query);
-    assert!(pg.sql.contains("ORDER BY root_service_name ASC NULLS LAST"), "{}", pg.sql);
+    assert!(
+        pg.sql.contains("ORDER BY root_service_name ASC NULLS LAST"),
+        "{}",
+        pg.sql
+    );
     let sr = translate_sr(query);
-    assert!(sr.sql.contains("ORDER BY `root_service_name` ASC NULLS LAST"), "{}", sr.sql);
+    assert!(
+        sr.sql
+            .contains("ORDER BY `root_service_name` ASC NULLS LAST"),
+        "{}",
+        sr.sql
+    );
 }
 
 #[test]
@@ -194,11 +205,14 @@ fn devices_grouped_stats_sort_nullable_group_column_nulls_last() {
     );
     assert!(res.sql.contains("DESC NULLS LAST"), "{}", res.sql);
 
-    let by_count = translate_pg(
-        r#"in:devices stats:"count() as n by availability_changed_at" sort:n:desc"#,
-    );
+    let by_count =
+        translate_pg(r#"in:devices stats:"count() as n by availability_changed_at" sort:n:desc"#);
     assert!(by_count.sql.contains("COUNT(*) DESC"), "{}", by_count.sql);
-    assert!(!by_count.sql.contains("COUNT(*) DESC NULLS LAST"), "{}", by_count.sql);
+    assert!(
+        !by_count.sql.contains("COUNT(*) DESC NULLS LAST"),
+        "{}",
+        by_count.sql
+    );
 }
 
 #[test]
@@ -311,7 +325,8 @@ fn events_grouped_device_sort_and_default_order_match_cnpg() {
         duplicate.sql
     );
 
-    let query = r#"in:events time:last_24h stats:"count() as events by severity_id,device" limit:500"#;
+    let query =
+        r#"in:events time:last_24h stats:"count() as events by severity_id,device" limit:500"#;
     let sr = translate_sr(query);
     assert!(
         sr.sql.contains(
