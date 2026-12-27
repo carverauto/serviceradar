@@ -17,8 +17,8 @@ import sys
 import tempfile
 
 REGISTRY = "registry.carverauto.dev"
-TOOL = REGISTRY + "/serviceradar/harbor-lifecycle-tools@sha256:d8dcac725762787dadd7a5d9e2cc4c8cf4898e41af1757bdbc6584df1ad6a7d8"
-TOOL_SHA = "b1fff35fee054878f23e8e8f21cd9c0ecd4e0ef2c78405cbf62a49915fe88444"
+TOOL = REGISTRY + "/serviceradar/harbor-lifecycle-tools@sha256:265bd2e73492527fd6a854002fe963c703ad09302dbc45204d0c787ed1ff9993"
+TOOL_SHA = "9158a4eb1bbc8e183fad5f9d3b73478123281fe868625d18e2ce0748ab5b35ec"
 ROOT = Path(os.environ.get("SERVICERADAR_REPO_ROOT", os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[2])))
 
 
