@@ -1560,7 +1560,7 @@ fn many_same_agent_closes_compact_tracking_within_a_full_budget() {
         let mut ok = shard.begin_snapshot(b"agent-many", 0);
         shard.complete_snapshot(b"agent-many");
         for n in 0..300u16 {
-            let ev = socket_ev(LeaseOp::Open, key(n), n as u64, 1, 1, 600, false);
+            let ev = socket_ev(LeaseOp::Open, key(n), n as u64, 0, 0, 600, false);
             ok &= shard.apply_event(&o, &ev) == Ok(true);
         }
         ok
@@ -1572,7 +1572,7 @@ fn many_same_agent_closes_compact_tracking_within_a_full_budget() {
     assert!(fill(&mut shard));
 
     for n in 0..250u16 {
-        let ev = socket_ev(LeaseOp::Close, key(n), n as u64, 1, 10, 600, true);
+        let ev = socket_ev(LeaseOp::Close, key(n), n as u64, 0, 10, 600, true);
         assert_eq!(shard.apply_event(&o, &ev), Ok(true));
         assert_accounting(&shard);
         assert!(shard.memory_stats().total_allocated_bytes() <= full);
@@ -3856,6 +3856,122 @@ fn remote_bearing_renewal_does_not_block_older_owner_enrichment() {
                     "renew_first={renew_first}"
                 );
                 assert_eq!(found, Some(remote), "renew_first={renew_first}");
+            }
+            other => panic!("expected owner, got {other:?}"),
+        }
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn renewal_of_a_displaced_reported_lease_ignores_the_snapshot_that_reported_it() {
+    // Oracle: a snapshot only omits leases it did not report (design.md
+    // snapshot reconciliation). A was reported at 70, so after B displaces it
+    // under history_cap = 1 and closes at 80, A's renewal at 90 owns the
+    // socket again rather than being closed at 70.
+    let a = owner(b"agent-shown", 1, b"", b"");
+    let b = owner(b"agent-shown", 2, b"", b"");
+    let k = EndpointKey::new(1, 6, ip6(193), 443);
+    let key = EventKey::Endpoint(k);
+    let lookup = LookupKey::Endpoint(k);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        ..ShardConfig::default()
+    });
+    let open_a = socket_ev(LeaseOp::Open, key, 1, 0, 0, 600, false);
+    assert_eq!(shard.apply_event(&a, &open_a), Ok(true));
+    assert!(shard.begin_snapshot(b"agent-shown", 70));
+    let report_a = socket_ev(LeaseOp::Snapshot, key, 1, 0, 70, 600, false);
+    assert_eq!(shard.apply_event(&a, &report_a), Ok(true));
+    assert_eq!(shard.complete_snapshot(b"agent-shown"), 0);
+    let open_b = socket_ev(LeaseOp::Open, key, 2, 75, 75, 600, false);
+    assert_eq!(shard.apply_event(&b, &open_b), Ok(true));
+    assert_eq!(shard.stats().history_evicted, 1);
+    assert_eq!(found_pid(&shard, &lookup, 76), Some(2));
+    let close_b = socket_ev(LeaseOp::Close, key, 2, 75, 80, 600, true);
+    assert_eq!(shard.apply_event(&b, &close_b), Ok(true));
+    let renew_a = socket_ev(LeaseOp::Renew, key, 1, 0, 90, 600, false);
+    assert_eq!(shard.apply_event(&a, &renew_a), Ok(true));
+    assert_eq!(found_pid(&shard, &lookup, 95), Some(1));
+    assert!(shard.is_address_monitored(1, ip6(193)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn renewal_ending_exactly_at_a_later_omitting_snapshot_is_closed() {
+    // Oracle: the reverse delivery order
+    // (fresh_renewal_ending_exactly_at_its_omitting_snapshot_is_closed): a
+    // renewal at 10 (TTL 60) ending exactly at the omitting snapshot (70) is
+    // closed there with no presence, whichever arrives first.
+    let o = owner(b"agent-eq-first", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(194), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr_ev = EventKey::Address(AddrKey::new(1, ip6(195)));
+    let mut shard = pruned_replay_shard(b"agent-eq-first", &[]);
+    for ev in [
+        socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 10, 60, false),
+        socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 10, 60, false),
+    ] {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+    }
+    assert!(shard.begin_snapshot(b"agent-eq-first", 70));
+    assert_eq!(shard.complete_snapshot(b"agent-eq-first"), 2);
+    assert!(matches!(
+        shard.lookup_with_skew(&LookupKey::Endpoint(sock), 65, 0),
+        LookupOutcome::Found { closed: true, .. }
+    ));
+    assert!(!shard.is_address_monitored(1, ip6(194)));
+    assert!(!shard.is_address_monitored(1, ip6(195)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn shorter_enriched_open_supplies_owner_after_a_clamped_remote_renewal() {
+    // Oracle: owner metadata comes only from an OPEN and is ordered by its own
+    // observation time (update_lease contract), not by projected validity.
+    // Omitted at 70, a remote-bearing renewal at 50 and an enriched OPEN at 5
+    // ending at 65 yield the OPEN's owner and the renewal's newer remote in
+    // either order.
+    let o = owner(b"agent-short", 1, b"", b"");
+    let o_enriched = owner(b"agent-short", 1, b"ctr-short", b"wl-short");
+    let sock = EndpointKey::new(1, 6, ip6(196), 443);
+    let key = EventKey::Endpoint(sock);
+    let newer = RemoteEndpoint {
+        ip: ip6(197),
+        port: 443,
+    };
+    let older = RemoteEndpoint {
+        ip: ip6(198),
+        port: 443,
+    };
+    let mut renew = socket_ev(LeaseOp::Renew, key, 1, 0, 50, 60, false);
+    renew.remote = Some(newer);
+    let mut open = socket_ev(LeaseOp::Open, key, 1, 0, 5, 60, false);
+    open.remote = Some(older);
+    for renew_first in [true, false] {
+        let mut shard = omitted_shard(
+            b"agent-short",
+            &o,
+            &[socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false)],
+        );
+        let order = if renew_first {
+            [(&o, &renew), (&o_enriched, &open)]
+        } else {
+            [(&o_enriched, &open), (&o, &renew)]
+        };
+        for (owner_in, ev) in order {
+            assert_eq!(shard.apply_event(owner_in, ev), Ok(true));
+        }
+        match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 60, 0) {
+            LookupOutcome::Found {
+                owner_id, remote, ..
+            } => {
+                assert_eq!(
+                    shard.owner(owner_id).unwrap().container_id,
+                    b"ctr-short",
+                    "renew_first={renew_first}"
+                );
+                assert_eq!(remote, Some(newer), "renew_first={renew_first}");
             }
             other => panic!("expected owner, got {other:?}"),
         }

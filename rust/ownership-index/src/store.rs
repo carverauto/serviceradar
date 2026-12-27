@@ -1125,7 +1125,7 @@ impl OwnershipShard {
                     tracked = true;
                     if !session.seen.contains(&(key_ref, node.lease_id())) && first <= snapshot_time
                     {
-                        if snapshot_time < finish {
+                        if snapshot_time < finish || (snapshot_time == finish && node.is_active()) {
                             self.note_late_conflict(
                                 key_ref,
                                 node.owner_id(),
@@ -1391,8 +1391,8 @@ impl OwnershipShard {
             old_finish.max(effective_finish)
         };
         let fresh = !ev.closed && effective_finish >= old_finish;
-        let owner_fresh = fresh && owner_at.is_none_or(|at| ev.last_seen >= at);
-        let remote_fresh = fresh && remote_at.is_none_or(|at| ev.last_seen >= at);
+        let owner_fresh = owner_at.map_or(fresh, |at| !ev.closed && ev.last_seen >= at);
+        let remote_fresh = remote_at.map_or(fresh, |at| !ev.closed && ev.last_seen >= at);
         let reactivate =
             was_expired && !close_now && self.wheel.last_now.is_none_or(|now| new_finish > now);
         let enrichment = if owner_fresh && ev.op == LeaseOp::Open {
@@ -2339,7 +2339,9 @@ impl OwnershipShard {
                     agent_idx,
                     lease_id: lease.lease_id,
                 };
-                if snapshot_time < lease.finish {
+                if snapshot_time < lease.finish
+                    || (snapshot_time == lease.finish && lease.is_active())
+                {
                     if !lease.closed {
                         closed += 1;
                     }
@@ -2711,11 +2713,12 @@ impl OwnershipShard {
             .unwrap_or_else(|| -self.config.horizon_secs)
     }
 
-    /// Apply the earliest in-horizon completed snapshot of the agent at or
-    /// after a fresh lease was first seen, which therefore omitted it: a lease
-    /// valid through the snapshot ends there, and an open lease keeps the
-    /// snapshot time as its omission cap. A non-close lease the refusal floor
-    /// refuses is left unchanged.
+    /// Apply the earliest in-horizon completed snapshot of the agent that
+    /// omitted a fresh lease: one after it was last seen, or for a terminal
+    /// event one at or after it was first seen. A lease valid through the
+    /// snapshot ends there, and an open lease keeps the snapshot time as its
+    /// omission cap. A non-close lease the refusal floor refuses is left
+    /// unchanged.
     fn omitted_by_snapshot(
         &self,
         agent_id: &[u8],
@@ -2728,10 +2731,12 @@ impl OwnershipShard {
         {
             return (closed, finish, None);
         }
-        let after = ev
-            .first_seen
-            .max(self.evidence_cutoff(self.prune_cutoff()))
-            .saturating_sub(1);
+        let seen = if closed {
+            ev.first_seen.saturating_sub(1)
+        } else {
+            ev.last_seen
+        };
+        let after = seen.max(self.evidence_cutoff(self.prune_cutoff()).saturating_sub(1));
         let omitted_at = self
             .owners
             .find_agent(agent_id)
