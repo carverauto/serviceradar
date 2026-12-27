@@ -15,8 +15,9 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
-  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody when action in [:launch]
+  plug RequireJsonObjectBody when action in [:launch]
 
   @view_permission "northbound.actions.view"
   @launch_permission "northbound.actions.launch"
@@ -40,8 +41,9 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
   @doc "POST /api/v1/northbound-actions/launch"
   def launch(conn, _params) do
+    body = RequireJsonObjectBody.json_body(conn)
+
     with {:ok, fresh_scope} <- authorize(conn, @launch_permission),
-         {:ok, body} <- body_params(conn),
          {:ok, targets} <- parse_targets(body),
          {:ok, on_error} <- parse_on_error(body),
          {:ok, raw_input} <- parse_raw_input(body),
@@ -220,14 +222,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp descriptor_uuid(_value), do: {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
-
-  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
-
-  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
-    do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
-
-  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
-  defp body_params(_conn), do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
 
   defp parse_input(action, raw_input) do
     case NorthboundActionForm.validate_api_input(action, raw_input) do

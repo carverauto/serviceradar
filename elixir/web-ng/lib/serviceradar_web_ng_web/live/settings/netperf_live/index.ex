@@ -221,7 +221,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
 
           {:edit_responder, %NetperfResponder{} = editing_record} ->
             attrs = Forms.build_responder_attrs(params, false)
-            NetperfService.update_responder(scope, editing_record, attrs, authorize?: false)
+            NetperfService.update_responder(scope, editing_record, attrs)
 
           _ ->
             {:error, :invalid_form_state}
@@ -722,9 +722,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
     NetperfService.save_policy_with_responders(show_form, record, attrs, responder_ids, scope)
   end
 
-  defp toggle_policy_record(policy, scope), do: NetperfService.toggle_policy(policy, scope, authorize?: false)
+  defp toggle_policy_record(policy, scope), do: NetperfService.toggle_policy(policy, scope)
 
-  defp toggle_responder_record(responder, scope), do: NetperfService.toggle_responder(responder, scope, authorize?: false)
+  defp toggle_responder_record(responder, scope), do: NetperfService.toggle_responder(responder, scope)
 
   defp initial_run_params(assigns) do
     enabled_responder =
@@ -768,7 +768,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
   end
 
   defp dispatch_netperf_run(sender_agent_id, params, opts) do
-    NetperfService.dispatch_run(Keyword.fetch!(opts, :scope), sender_agent_id, params, authorize?: false)
+    NetperfService.dispatch_run(Keyword.fetch!(opts, :scope), sender_agent_id, params)
   end
 
   defp normalize_tab(tab) when tab in @supported_tabs, do: tab

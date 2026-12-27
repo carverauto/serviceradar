@@ -105,6 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
     assert build_conn()
            |> log_in_api_user(viewer)
+           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", %{"name" => "curl"})
            |> json_response(403)
 
@@ -113,13 +114,14 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
     assert build_conn()
            |> log_in_api_user(operator)
+           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
            |> json_response(403)
   end
 
   test "operator can query a device and a cohort", %{device: device, agent_id: agent_id} do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    conn = build_conn() |> log_in_api_user(operator) |> put_req_header("content-type", "application/json")
 
     resp =
       conn
@@ -207,7 +209,19 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
     agent_id: agent_id
   } do
     admin = admin_user_fixture()
-    conn = log_in_api_user(build_conn(), admin)
+    base_conn = log_in_api_user(build_conn(), admin)
+    conn = put_req_header(base_conn, "content-type", "application/json")
+
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["dpkg"]})
+
+      assert resp.status in 400..499
+    end
+
+    refute_received {:scan, _, _, _}
 
     resp =
       conn

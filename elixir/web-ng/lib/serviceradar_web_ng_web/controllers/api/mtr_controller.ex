@@ -10,17 +10,16 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Diagnostics.MtrRunner
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
-  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
-
-  @run_permission "scans.execute"
+  plug RequireJsonObjectBody
 
   @doc "POST /api/v1/diagnostics/mtr (and /api/mobile/v1/diagnostics/mtr)"
   def create(conn, _params) do
-    with {:ok, scope} <- authorize_current(conn),
-         {:ok, params} <- body_params(conn),
-         {:ok, result} <- MtrRunner.run_single(scope, params, strict?: true, authorize?: false) do
+    params = RequireJsonObjectBody.json_body(conn)
+
+    with {:ok, scope} <- current_user_scope(conn),
+         {:ok, result} <- MtrRunner.run_single(scope, params, strict?: true) do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -31,9 +30,10 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
 
   @doc "POST /api/v1/diagnostics/mtr/bulk (and /api/mobile/v1/diagnostics/mtr/bulk)"
   def bulk(conn, _params) do
-    with {:ok, scope} <- authorize_current(conn),
-         {:ok, params} <- body_params(conn),
-         {:ok, result} <- MtrRunner.run_bulk(scope, params, strict?: true, authorize?: false) do
+    params = RequireJsonObjectBody.json_body(conn)
+
+    with {:ok, scope} <- current_user_scope(conn),
+         {:ok, result} <- MtrRunner.run_bulk(scope, params, strict?: true) do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -42,26 +42,11 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
     end
   end
 
-  defp authorize_current(conn) do
+  defp current_user_scope(conn) do
     case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [@run_permission]) do
-          {:ok, fresh_scope} -> {:ok, fresh_scope}
-          {:error, _reason} -> {:error, :permission_revoked}
-        end
-
-      _ ->
-        {:error, :unauthorized}
+      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
+      _ -> {:error, :unauthorized}
     end
-  end
-
-  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
-  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}), do: {:error, :invalid_request}
-  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
-  defp body_params(_conn), do: {:error, :invalid_request}
-
-  defp render_error(conn, :invalid_request) do
-    send_error(conn, :bad_request, "invalid_request", "Request body must be a JSON object")
   end
 
   defp render_error(conn, :unauthorized) do

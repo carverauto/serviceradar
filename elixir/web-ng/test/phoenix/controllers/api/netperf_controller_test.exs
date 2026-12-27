@@ -72,7 +72,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
 
   test "full Netperf lifecycle: profiles, responders, authority_epoch, policies, and on-demand run" do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    base_conn = log_in_api_user(build_conn(), operator)
+    conn = put_req_header(base_conn, "content-type", "application/json")
 
     hub_uid = "netperf-hub-#{System.unique_integer([:positive])}"
     spoke_uid = "netperf-spoke-#{System.unique_integer([:positive])}"
@@ -238,6 +239,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
       |> json_response(200)
 
     assert sync_only["data"]["responder_ids"] == [responder_id]
+    assert sync_only["data"]["authority_epoch"] == 2
 
     unchanged = conn |> get(~p"/api/admin/netperf/policies/#{policy_id}") |> json_response(200)
     assert unchanged["data"]["responder_ids"] == [responder_id]
@@ -249,7 +251,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
       |> json_response(200)
 
     assert policy_disable["data"]["enabled"] == false
-    assert policy_disable["data"]["authority_epoch"] == 2
+    assert policy_disable["data"]["authority_epoch"] == 3
 
     policy_enable =
       conn
@@ -369,7 +371,19 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
              |> Map.get("error") == "invalid_request"
     end
 
-    json_conn = put_req_header(conn, "content-type", "application/json")
+    # Non-JSON form / multipart bodies are rejected with 4xx before dispatch
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/admin/netperf/runs", run_body)
+
+      assert resp.status in 400..499
+    end
+
+    refute_received {:netperf_run_dispatched, _, _, _}
+
+    json_conn = conn
 
     for {method, path} <- [
           {:post, ~p"/api/admin/netperf/runs"},

@@ -23,7 +23,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   def run_single(scope, params, opts \\ []) when is_map(params) do
     strict? = Keyword.get(opts, :strict?, false)
 
-    with {:ok, _refreshed_scope, actor} <- authorize_request(scope, opts),
+    with {:ok, _refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, target} <- validate_target(params["target"]),
          {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?) do
@@ -54,7 +54,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   def run_bulk(scope, params, opts \\ []) when is_map(params) do
     strict? = Keyword.get(opts, :strict?, false)
 
-    with {:ok, refreshed_scope, actor} <- authorize_request(scope, opts),
+    with {:ok, refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?),
          {:ok, execution_profile} <-
@@ -152,17 +152,6 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     if normalized in MtrOptions.execution_profiles(), do: normalized, else: MtrOptions.execution_profile_fast()
   rescue
     _ -> MtrOptions.execution_profile_fast()
-  end
-
-  defp authorize_request(scope, opts) do
-    if Keyword.get(opts, :authorize?, true) do
-      authorize(scope)
-    else
-      case scope do
-        %{user: user} when not is_nil(user) -> {:ok, scope, user}
-        _ -> {:error, :permission_revoked}
-      end
-    end
   end
 
   defp authorize(scope) do

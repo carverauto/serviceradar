@@ -11,18 +11,16 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
-  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
-
-  @ask_permission "endpoint_inventory.query"
-  @scan_permission "endpoint_inventory.force_fresh_scan"
+  plug RequireJsonObjectBody
 
   @doc "POST /api/v1/devices/:uid/endpoint-inventory/query"
   def query(conn, %{"uid" => uid}) do
-    with {:ok, scope} <- authorize_current(conn, @ask_permission),
-         {:ok, params} <- body_params(conn),
-         {:ok, result} <- EndpointInventoryRunner.query_device(scope, uid, params, source: "api", authorize?: false) do
+    params = RequireJsonObjectBody.json_body(conn)
+
+    with {:ok, scope} <- current_user_scope(conn),
+         {:ok, result} <- EndpointInventoryRunner.query_device(scope, uid, params, source: "api") do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -33,9 +31,10 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   @doc "POST /api/v1/endpoint-inventory/cohort-query"
   def cohort_query(conn, _params) do
-    with {:ok, scope} <- authorize_current(conn, @ask_permission),
-         {:ok, params} <- body_params(conn),
-         {:ok, answer} <- EndpointInventoryRunner.query_cohort(scope, params, source: "api", authorize?: false) do
+    params = RequireJsonObjectBody.json_body(conn)
+
+    with {:ok, scope} <- current_user_scope(conn),
+         {:ok, answer} <- EndpointInventoryRunner.query_cohort(scope, params, source: "api") do
       json(conn, %{"data" => sanitize_cohort_answer(answer)})
     else
       {:error, reason} -> render_error(conn, reason)
@@ -44,10 +43,10 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   @doc "POST /api/v1/devices/:uid/endpoint-inventory/scan"
   def scan(conn, %{"uid" => uid}) do
-    with {:ok, scope} <- authorize_current(conn, @scan_permission),
-         {:ok, params} <- body_params(conn),
-         {:ok, result} <-
-           EndpointInventoryRunner.force_fresh_scan(scope, uid, params, source: "api", authorize?: false) do
+    params = RequireJsonObjectBody.json_body(conn)
+
+    with {:ok, scope} <- current_user_scope(conn),
+         {:ok, result} <- EndpointInventoryRunner.force_fresh_scan(scope, uid, params, source: "api") do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -56,26 +55,11 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
     end
   end
 
-  defp authorize_current(conn, permission) do
+  defp current_user_scope(conn) do
     case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [permission]) do
-          {:ok, fresh_scope} -> {:ok, fresh_scope}
-          {:error, _reason} -> {:error, :forbidden}
-        end
-
-      _ ->
-        {:error, :unauthorized}
+      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
+      _ -> {:error, :unauthorized}
     end
-  end
-
-  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
-  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}), do: {:error, :invalid_request}
-  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
-  defp body_params(_conn), do: {:error, :invalid_request}
-
-  defp render_error(conn, :invalid_request) do
-    send_error(conn, :bad_request, "invalid_request", "Request body must be a JSON object")
   end
 
   defp render_error(conn, :unauthorized) do

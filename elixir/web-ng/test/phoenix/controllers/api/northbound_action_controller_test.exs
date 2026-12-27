@@ -87,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
 
   test "viewer can list northbound actions but cannot launch them" do
     viewer = viewer_user_fixture()
-    conn = log_in_api_user(build_conn(), viewer)
+    conn = build_conn() |> log_in_api_user(viewer) |> put_req_header("content-type", "application/json")
 
     list_resp = conn |> get(~p"/api/v1/northbound-actions") |> json_response(200)
     assert [%{"descriptor_id" => "00000000-0000-4000-8000-000000000101"}] = list_resp["data"]
@@ -128,7 +128,23 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
 
   test "operator validates schema inputs and launches northbound action" do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    base_conn = log_in_api_user(build_conn(), operator)
+    conn = put_req_header(base_conn, "content-type", "application/json")
+
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/v1/northbound-actions/launch", %{
+          "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+          "device_uids" => ["sr:dev-1"],
+          "input" => %{"reason" => "maintenance"}
+        })
+
+      assert resp.status in 400..499
+    end
+
+    refute_received {:northbound_launch, _, _}
 
     # Missing required field `reason`
     invalid =

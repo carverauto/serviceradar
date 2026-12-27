@@ -104,10 +104,22 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
 
   test "admin inspects dead letters, replays missing-contract groups, purges all, and sees 503 when coordinator unavailable" do
     admin = admin_user_fixture()
-    conn = log_in_api_user(build_conn(), admin)
+    base_conn = log_in_api_user(build_conn(), admin)
+    conn = put_req_header(base_conn, "content-type", "application/json")
 
     inv = conn |> get(~p"/api/admin/edge/dead-letters") |> json_response(200)
     assert inv["data"]["through_sequence"] == 100
+
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/admin/edge/dead-letters/purge", %{"all" => true, "through_sequence" => 100})
+
+      assert resp.status in 400..499
+    end
+
+    refute_received {:purge, _, _}
 
     # Empty selector rejected cleanly
     assert conn |> post(~p"/api/admin/edge/dead-letters/replay", %{}) |> json_response(400)
@@ -129,7 +141,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
     end
 
     assert conn
-           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/admin/edge/dead-letters/purge", "[]")
            |> json_response(400)
            |> Map.get("error") == "invalid_request"

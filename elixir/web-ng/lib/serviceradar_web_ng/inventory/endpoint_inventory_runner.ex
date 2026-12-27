@@ -31,7 +31,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def query_device(scope, device_uid, params, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, refreshed_scope, actor} <- authorize_request(scope, @ask_permission, opts),
+    with {:ok, refreshed_scope, actor} <- authorize(scope, @ask_permission),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, mode} <- parse_mode(Map.get(params, "mode", :absent)),
@@ -59,7 +59,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def query_cohort(scope, params, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, _refreshed_scope, actor} <- authorize_request(scope, @ask_permission, opts),
+    with {:ok, _refreshed_scope, actor} <- authorize(scope, @ask_permission),
          {:ok, query} <- package_query(params, "count", source),
          {:ok, agent_ids} <- asked_agents(params),
          {:ok, partition_id} <- parse_partition_id(Map.get(params, "partition_id", :absent)),
@@ -87,7 +87,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def force_fresh_scan(scope, device_uid, params \\ %{}, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, refreshed_scope, actor} <- authorize_request(scope, @scan_permission, opts),
+    with {:ok, refreshed_scope, actor} <- authorize(scope, @scan_permission),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, sources} <- parse_sources(Map.get(params, "sources", :absent)),
@@ -178,17 +178,6 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   end
 
   defp optional_filter(_value), do: {:error, :invalid_package_filter}
-
-  defp authorize_request(scope, permission, opts) do
-    if Keyword.get(opts, :authorize?, true) do
-      authorize(scope, permission)
-    else
-      case scope do
-        %{user: user} when not is_nil(user) -> {:ok, scope, user}
-        _ -> {:error, :forbidden}
-      end
-    end
-  end
 
   defp authorize(scope, permission) do
     case CurrentUserAuthority.authorize(scope, [permission]) do

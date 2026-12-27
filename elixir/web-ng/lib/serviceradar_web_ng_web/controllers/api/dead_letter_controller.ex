@@ -12,8 +12,9 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Edge.DeadLetters
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
-  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody when action in [:replay, :purge]
+  plug RequireJsonObjectBody when action in [:replay, :purge]
 
   @permission "settings.edge.manage"
 
@@ -34,8 +35,9 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   def purge(conn, _params), do: execute_action(conn, :purge)
 
   defp execute_action(conn, action) do
+    params = RequireJsonObjectBody.json_body(conn)
+
     with {:ok, scope} <- authorize_current(conn),
-         {:ok, params} <- body_params(conn),
          {:ok, group} <- parse_group(params),
          {:ok, summary} <- run_action(action, group, actor_map(scope)) do
       json(conn, %{"data" => serialize_summary(summary)})
@@ -110,14 +112,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
         {:error, {:invalid_request, "#{key} must be a non-blank string or null"}}
     end
   end
-
-  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
-
-  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
-    do: {:error, {:invalid_request, "Request body must be a JSON object"}}
-
-  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
-  defp body_params(_conn), do: {:error, {:invalid_request, "Request body must be a JSON object"}}
 
   defp maybe_put_header(group, _key, :absent), do: group
   defp maybe_put_header(group, key, {:present, value}), do: Map.put(group, key, value)

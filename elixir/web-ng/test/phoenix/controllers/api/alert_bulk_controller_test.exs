@@ -46,6 +46,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
 
     assert build_conn()
            |> log_in_api_user(viewer)
+           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/alerts/bulk/acknowledge", body)
            |> json_response(403)
   end
@@ -53,7 +54,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
   test "operator bulk snoozes, unsnoozes, and acknowledges alerts on /api/v1 with custom snooze and partial failures",
        %{a1: a1, a2: a2} do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    conn = build_conn() |> log_in_api_user(operator) |> put_req_header("content-type", "application/json")
 
     snoozed =
       conn
@@ -110,7 +111,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
 
   test "enforces bulk limit and rejects invalid durations" do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    conn = build_conn() |> log_in_api_user(operator) |> put_req_header("content-type", "application/json")
 
     too_many = Enum.map(1..(AlertActions.bulk_limit() + 1), fn _ -> Ecto.UUID.generate() end)
 
@@ -134,9 +135,11 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> Map.get("error") == "invalid_duration"
   end
 
-  test "rejects the undocumented ids alias, invalid UUIDs, query params, non-object JSON, and non-string note", %{a1: a1} do
+  test "rejects the undocumented ids alias, invalid UUIDs, unsnooze note, query params, non-JSON/non-object bodies, and non-string note",
+       %{a1: a1} do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    base_conn = log_in_api_user(build_conn(), operator)
+    conn = put_req_header(base_conn, "content-type", "application/json")
 
     assert conn
            |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"ids" => [a1.id]})
@@ -152,17 +155,46 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
              |> Map.get("error") == "invalid_alert_ids"
     end
 
-    # Uppercase canonical 36-char UUIDs are canonicalized & deduplicated while missing UUIDs fail per-item
+    # Snooze a dedicated alert first so AlertActions.unsnooze_state accepts it cleanly,
+    # then verify uppercase 36-char UUIDs are canonicalized & deduplicated while missing UUIDs fail per-item.
+    dedup_alert = trigger_alert!("Bulk alert dedup unsnooze")
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/snooze", %{
+             "alert_ids" => [dedup_alert.id],
+             "duration" => "15m"
+           })
+           |> json_response(200)
+           |> Map.get("succeeded") == [dedup_alert.id]
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/unsnooze", %{"alert_ids" => [dedup_alert.id], "note" => "Ignored?"})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_note"
+
     missing_upper = String.upcase(Ecto.UUID.generate())
 
     deduped =
       conn
-      |> post(~p"/api/v1/alerts/bulk/unsnooze", %{"alert_ids" => [String.upcase(a1.id), a1.id, missing_upper]})
+      |> post(~p"/api/v1/alerts/bulk/unsnooze", %{
+        "alert_ids" => [String.upcase(dedup_alert.id), dedup_alert.id, missing_upper]
+      })
       |> json_response(200)
 
-    assert deduped["succeeded"] == [a1.id]
+    assert deduped["succeeded"] == [dedup_alert.id]
     assert [%{"id" => expected_missing, "reason" => _}] = deduped["failed"]
     assert expected_missing == String.downcase(missing_upper)
+    assert stored(dedup_alert).snooze_until == nil
+
+    # Non-JSON form / multipart bodies are rejected with 4xx before action handling
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"alert_ids" => [a1.id]})
+
+      assert resp.status in 400..499
+    end
 
     # Query params do not supply alert_ids; non-object JSON is rejected
     assert conn
@@ -171,7 +203,6 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> Map.get("error") == "invalid_alert_ids"
 
     assert conn
-           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/alerts/bulk/acknowledge", Jason.encode!([a1.id]))
            |> json_response(400)
            |> Map.get("error") == "invalid_request"
@@ -192,6 +223,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
     snoozed =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> put_req_header("content-type", "application/json")
       |> post(~p"/api/mobile/v1/alerts/bulk/snooze", %{
         "alert_ids" => [a1.id],
         "duration" => "custom",
@@ -205,6 +237,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
     snoozed =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> put_req_header("content-type", "application/json")
       |> post(~p"/api/mobile/v1/alerts/bulk/snooze", %{
         "alert_ids" => [a2.id],
         "duration" => "custom",
@@ -214,9 +247,17 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
 
     assert snoozed["succeeded"] == [a2.id]
 
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+           |> put_req_header("content-type", "application/json")
+           |> post(~p"/api/mobile/v1/alerts/bulk/unsnooze", %{"alert_ids" => [a1.id], "note" => "Not allowed"})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_note"
+
     unsnoozed =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> put_req_header("content-type", "application/json")
       |> post(~p"/api/mobile/v1/alerts/bulk/unsnooze", %{"alert_ids" => [a1.id]})
       |> json_response(200)
 
@@ -226,6 +267,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
 
     assert build_conn()
            |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/mobile/v1/alerts/bulk/acknowledge", %{"alert_ids" => [a1.id]})
            |> json_response(403)
            |> Map.get("error") == "forbidden"

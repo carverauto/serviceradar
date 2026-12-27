@@ -69,13 +69,26 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
 
     assert build_conn()
            |> log_in_api_user(viewer)
+           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/diagnostics/mtr", payload)
            |> json_response(403)
   end
 
   test "operator dispatches single and bulk MTR and SRQL targets enforce EntityAccess" do
     operator = operator_user_fixture()
-    conn = log_in_api_user(build_conn(), operator)
+    base_conn = log_in_api_user(build_conn(), operator)
+    conn = put_req_header(base_conn, "content-type", "application/json")
+
+    for ct <- ["application/x-www-form-urlencoded", "multipart/form-data; boundary=xyz"] do
+      resp =
+        base_conn
+        |> put_req_header("content-type", ct)
+        |> post(~p"/api/v1/diagnostics/mtr", %{"agent_id" => "agent-01", "target" => "192.0.2.10"})
+
+      assert resp.status in 400..499
+    end
+
+    refute_received {:mtr_run, _, _, _}
 
     single =
       conn
@@ -150,7 +163,6 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
            |> Map.get("error") == "missing_agent"
 
     assert conn
-           |> put_req_header("content-type", "application/json")
            |> post(~p"/api/v1/diagnostics/mtr", "[1]")
            |> json_response(400)
            |> Map.get("error") == "invalid_request"
@@ -174,6 +186,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
     resp =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> put_req_header("content-type", "application/json")
       |> post(~p"/api/mobile/v1/diagnostics/mtr", %{
         "agent_id" => "agent-01",
         "target" => "192.0.2.10",
@@ -188,6 +201,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
     revoked =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> put_req_header("content-type", "application/json")
       |> post(~p"/api/mobile/v1/diagnostics/mtr/bulk", %{
         "agent_id" => "agent-01",
         "targets" => ["192.0.2.10"]

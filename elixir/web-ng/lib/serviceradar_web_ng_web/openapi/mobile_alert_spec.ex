@@ -34,7 +34,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       },
       "/api/mobile/v1/alerts/bulk/unsnooze" => %PathItem{
         post:
-          bulk_operation(tag, "bulkUnsnoozeMobileAlerts", "End the snooze of alerts in bulk", "MobileAlertBulkRequest")
+          bulk_operation(
+            tag,
+            "bulkUnsnoozeMobileAlerts",
+            "End the snooze of alerts in bulk",
+            "MobileAlertBulkUnsnoozeRequest"
+          )
       }
     }
   end
@@ -45,6 +50,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       "MobileAlertSnoozeRequest" => object(%{duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value))}),
       "MobileAlertBulkRequest" => %{
         object(%{alert_ids: array(canonical_uuid()), note: string()})
+        | required: [:alert_ids]
+      },
+      "MobileAlertBulkUnsnoozeRequest" => %{
+        object(%{alert_ids: array(canonical_uuid())})
         | required: [:alert_ids]
       },
       "MobileAlertBulkSnoozeRequest" => %{

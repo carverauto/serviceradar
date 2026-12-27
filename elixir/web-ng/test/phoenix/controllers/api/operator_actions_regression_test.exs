@@ -119,7 +119,36 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
     end
 
     for body <- ["{}", ~s({"name":"curl"})] do
-      refute parse.(body).halted
+      conn = parse.(body)
+      refute conn.halted
+      assert RequireJsonObjectBody.json_body(conn) == Jason.decode!(body)
+    end
+
+    # +json media types are allowed and stored in json_body
+    plus_json_conn =
+      :post
+      |> Plug.Test.conn("/", ~s({"name":"curl"}))
+      |> Plug.Conn.put_req_header("content-type", "application/problem+json; charset=utf-8")
+      |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
+      |> RequireJsonObjectBody.call([])
+
+    refute plus_json_conn.halted
+    assert RequireJsonObjectBody.json_body(plus_json_conn) == %{"name" => "curl"}
+
+    # Missing content-type or form/multipart bodies are rejected before dispatch
+    for conn <- [
+          Plug.Test.conn(:post, "/", "{}"),
+          :post
+          |> Plug.Test.conn("/", "name=curl")
+          |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+          |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:urlencoded])),
+          :post
+          |> Plug.Test.conn("/", %{"name" => "curl"})
+          |> Plug.Conn.put_req_header("content-type", "multipart/form-data; boundary=xyz")
+        ] do
+      rejected = RequireJsonObjectBody.call(conn, [])
+      assert rejected.halted
+      assert rejected.status == 415
     end
   end
 
@@ -175,5 +204,12 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
     mobile_bulk = MobileAlertSpec.schemas()["MobileAlertBulkRequest"]
     assert mobile_bulk.properties[:alert_ids].items.minLength == 36
     assert mobile_bulk.properties[:alert_ids].items.maxLength == 36
+    assert Map.has_key?(mobile_bulk.properties, :note)
+
+    unsnooze_schema = schemas["AlertBulkUnsnoozeRequest"]
+    refute Map.has_key?(unsnooze_schema["properties"], "note")
+
+    mobile_unsnooze = MobileAlertSpec.schemas()["MobileAlertBulkUnsnoozeRequest"]
+    refute Map.has_key?(mobile_unsnooze.properties, :note)
   end
 end

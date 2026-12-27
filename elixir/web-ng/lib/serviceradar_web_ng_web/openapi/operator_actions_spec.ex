@@ -84,7 +84,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       "/api/v1/alerts/bulk/unsnooze" => %{
         "post" =>
           op("Bulk unsnooze alerts", "Alerts",
-            body: "AlertBulkActionRequest",
+            body: "AlertBulkUnsnoozeRequest",
             response: "AlertBulkResult",
             description: "Requires observability.alerts.manage and an active user-bound credential."
           )
@@ -322,6 +322,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
             "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
           },
           "note" => %{"type" => "string"}
+        }
+      },
+      "AlertBulkUnsnoozeRequest" => %{
+        "type" => "object",
+        "required" => ["alert_ids"],
+        "properties" => %{
+          "alert_ids" => %{
+            "type" => "array",
+            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
+          }
         }
       },
       "AlertBulkSnoozeRequest" => %{
