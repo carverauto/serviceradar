@@ -202,6 +202,7 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
          |> assign(:error, "#{length(missing)} target(s) are not in inventory.")}
 
       {:error, reason} ->
+        _ = ScanRun.fail_undispatched(run, reason, scope: scope)
         {:noreply, assign(socket, :error, "Failed to start scan: #{inspect(reason)}")}
     end
   end

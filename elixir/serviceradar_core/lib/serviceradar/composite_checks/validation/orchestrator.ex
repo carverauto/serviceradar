@@ -678,7 +678,8 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
         _ = ScanRun.discard_refused(scan, actor: actor)
         refused
 
-      {:error, _reason} = error ->
+      {:error, reason} = error ->
+        _ = ScanRun.fail_undispatched(scan, reason, actor: actor)
         error
     end
   end

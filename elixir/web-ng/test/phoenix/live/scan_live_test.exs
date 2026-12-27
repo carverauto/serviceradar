@@ -73,6 +73,20 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
     assert scan_command_targets(agent_id) == [["192.0.2.61"]]
   end
 
+  test "a scan that cannot be dispatched ends its run as failed", %{conn: conn} do
+    agent_id = "agent-scan-undispatched-#{System.unique_integer([:positive])}"
+
+    # A connected agent that does not offer ad-hoc scans.
+    AshTestHelpers.register_control_session!(agent_id, "default")
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    assert run_scan(view, agent_id, "192.0.2.64") =~ "Failed to start scan: {:agent_capability_missing,"
+
+    assert [%{status: :failed, error: error}] = scan_runs(agent_id)
+    assert error == ~s({:agent_capability_missing, "#{agent_id}", "scan.run_adhoc"})
+  end
+
   defp run_scan(view, agent_id, targets) do
     render_submit(view, "run_scan", %{"scan" => %{"targets" => targets, "agent_id" => agent_id}})
   end

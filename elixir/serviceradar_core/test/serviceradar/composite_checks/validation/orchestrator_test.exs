@@ -295,6 +295,28 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     assert Enum.all?(commands, &(&1.payload["targets"] == [ip]))
   end
 
+  test "a probe that cannot be dispatched ends its scan run as failed" do
+    _device = create_device!("192.0.2.71")
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => "192.0.2.71"},
+        actor: actor(),
+        enqueue?: false
+      )
+
+    # Neither agent has a control session.
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    for agent_id <- [agent_a, agent_b] do
+      assert [%{status: :failed, error: error}] = ScanRun.by_agent!(agent_id, actor: actor())
+      assert error == ~s({:agent_offline, "#{agent_id}"})
+    end
+  end
+
   test "a probe refused by an inventory-restricted scan policy leaves no scan run behind" do
     ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
 
