@@ -252,7 +252,9 @@ impl Names {
             let label = self.written_label(ctx, od.ir_mod, *step, &components[*step]);
             label.is_some()
         };
-        let mut used = components.len().min(steps.nodes.len() + 1);
+        // No step is looked up behind the one that makes an OID too long.
+        let failed = usize::from(steps.failure != Some(Failure::TooLong));
+        let mut used = components.len().min(steps.nodes.len() + failed);
         if od.is_superseded() {
             used = (0..used).rfind(is_label).unwrap_or(0);
         }

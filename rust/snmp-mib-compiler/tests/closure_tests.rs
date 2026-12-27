@@ -229,6 +229,7 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
         qualified(&format!("a OBJECT IDENTIFIER ::= {{ {first} }}\n{last}"))
     };
     let newer = "a OBJECT IDENTIFIER ::= { RFC-1213.newer 6 }";
+    let too_long = newer.replace("{ RFC", &format!("{{ enterprises {}RFC", "1 ".repeat(123)));
     // The modules, the number that `a` is below, and the lines that are reported.
     let cases = [
         // Each symbol goes by itself.
@@ -308,6 +309,8 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
             None,
             vec![],
         ),
+        // The OID is too long in front of the symbol, which is not looked up.
+        (old, new, qualified(&too_long), None, vec![]),
         // Only the last `a` counts, but a label of the first one is used.
         (
             old,
