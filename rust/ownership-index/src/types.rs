@@ -67,7 +67,7 @@ pub struct EndpointKey {
 impl EndpointKey {
     pub fn new(partition: u32, proto: u8, ip: [u8; 16], port: u16) -> Self {
         Self {
-            ip: normalize_ip(ip),
+            ip,
             partition,
             port,
             proto,
@@ -106,8 +106,8 @@ impl ExactPeerKey {
         remote_port: u16,
     ) -> Self {
         Self {
-            ip: normalize_ip(ip),
-            remote_ip: normalize_ip(remote_ip),
+            ip,
+            remote_ip,
             partition,
             port,
             remote_port,
@@ -147,8 +147,8 @@ impl RelaxedPeerKey {
         remote_port: u16,
     ) -> Self {
         Self {
-            ip: normalize_ip(ip),
-            remote_ip: normalize_ip(remote_ip),
+            ip,
+            remote_ip,
             partition,
             remote_port,
             proto,
@@ -175,10 +175,7 @@ pub struct AddrKey {
 
 impl AddrKey {
     pub fn new(partition: u32, ip: [u8; 16]) -> Self {
-        Self {
-            ip: normalize_ip(ip),
-            partition,
-        }
+        Self { ip, partition }
     }
 }
 
@@ -392,28 +389,4 @@ impl MemoryStats {
             + self.agent_keys_bytes
             + self.sidecars_bytes
     }
-}
-
-/// Normalize an IPv6 byte representation by clearing any lowercase/canonical
-/// IPv4-mapped prefix (`::ffff:0:0/96`) consistently. Since binary addresses
-/// already store canonical 16-byte network order, this preserves `::ffff:`
-/// bytes unchanged only if normalized consistently across producers and lookups.
-#[inline]
-pub fn normalize_ip(ip: [u8; 16]) -> [u8; 16] {
-    ip
-}
-
-/// Deterministic 256-bucket hash for `(partition, ip)` (FNV-1a 64-bit).
-#[inline]
-pub fn key_bucket(partition: u32, ip: [u8; 16]) -> u8 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in partition.to_le_bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    for byte in normalize_ip(ip) {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    (hash & 0xff) as u8
 }

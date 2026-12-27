@@ -7,14 +7,21 @@
 //! - Three typed flat key slabs (`Endpoint`, `ExactPeer`, `RelaxedPeer`) avoid
 //!   padding smaller keys up to the 5-tuple size.
 //! - Open-addressing `u32` slot tables cap load at 80% with zero tombstones.
-//! - `IntervalNode` is exactly 24 bytes in a fixed-chunk slab (no per-key
+//! - `IntervalNode` is exactly 28 bytes in a fixed-chunk slab (no per-key
 //!   `Vec` headers or malloc metadata, and no monolithic doubling reallocs).
+//!   Connected remotes are interned and reference-counted, so an interval
+//!   carries only a `u32` remote index.
 //! - Owners are interned once into a contiguous byte arena; `agent_id` strings
 //!   are interned separately for deterministic tie-breaking and snapshots.
-//! - A single lazy hashed timing wheel node per key handles both TTL expiry
-//!   and history-horizon eviction without scanning the index.
+//! - A lazy hashed timing wheel holds one live node per key (plus superseded
+//!   nodes when a deadline moves earlier) and handles both TTL expiry and
+//!   history-horizon eviction; only the first clock advance scans the index.
+//! - Address leases are tracked per `(agent, partition, ip, lease_id)` and feed
+//!   the same address-presence entries as active socket keys.
+//! - Every event's allocation growth is projected before any mutation, so a
+//!   budget refusal leaves the shard unchanged.
 
-use crate::slab::{ChunkSlab, EMPTY};
+use crate::slab::{ChunkSlab, EMPTY, map_growth_bytes, vec_growth_bytes};
 use crate::table::{SlotTable, hash_bytes, hash_ip, mix64};
 use crate::types::{
     AddrKey, AtomicLookupStats, BatchSummary, EndpointKey, ExactPeerKey, LeaseOp, LookupKey,
@@ -22,13 +29,15 @@ use crate::types::{
     ShardConfig, ShardStats,
 };
 use crate::wire::{
-    EventKey, Reader, WireError, WireEvent, decode_owner_canonical, write_owner_canonical,
+    EventKey, Reader, WireEvent, canonical_owner_len, decode_owner_canonical, validate_batch,
+    write_owner_canonical,
 };
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::mem::size_of;
 
 const SLAB_SHIFT: usize = 14; // 16,384 entries per chunk
+const REMOTE_SHIFT: usize = 10; // 1,024 interned remotes per chunk
 const WHEEL_SLOTS: usize = 16_384; // 4.55 hours at 1-second resolution
 const WHEEL_MASK: usize = WHEEL_SLOTS - 1;
 
@@ -44,65 +53,113 @@ const KEY_FAM_RELAXED: u32 = 2;
 const OWNER_ID_MASK: u32 = (1 << 29) - 1;
 const INTERVAL_FLAG_CLOSED: u32 = 1 << 29;
 const INTERVAL_FLAG_CONNECTED: u32 = 1 << 30;
-const INTERVAL_FLAG_HAS_REMOTE: u32 = 1 << 31;
 
-const ADDR_SOCKET_MASK: u32 = 0x00ff_ffff;
-const ADDR_LEASE_SHIFT: u32 = 24;
-const ADDR_LEASE_MAX: u32 = 0xff;
+const ADDR_LEASE_FLAG: u32 = 1 << 31;
+const ADDR_SOCKET_MASK: u32 = !ADDR_LEASE_FLAG;
 
-#[derive(Clone, Copy, Default)]
+const AGENT_KEYS_ENTRY_BYTES: usize = size_of::<u32>() + size_of::<AgentKeys>() + 1;
+const SNAPSHOT_ENTRY_BYTES: usize = size_of::<u32>() + size_of::<SnapshotSession>() + 1;
+const SEEN_ENTRY_BYTES: usize = size_of::<(u32, u64)>() + 1;
+const SEEN_ADDR_ENTRY_BYTES: usize = size_of::<(AddrKey, u64)>() + 1;
+const WIDE_ENTRY_BYTES: usize = size_of::<u32>() + size_of::<(i64, i64)>() + 1;
+const ADDR_LEASES_ENTRY_BYTES: usize = size_of::<AddrKey>() + size_of::<AddrLeaseSet>() + 1;
+const AGENT_IDX_ENTRY_BYTES: usize = size_of::<Box<[u8]>>() + size_of::<u32>() + 1;
+
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct EndpointEntry {
     key: EndpointKey,
     hist_head: u32,
+    deadline: i32,
 }
 
-#[derive(Clone, Copy, Default)]
+impl Default for EndpointEntry {
+    fn default() -> Self {
+        Self {
+            key: EndpointKey::default(),
+            hist_head: EMPTY,
+            deadline: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct ExactPeerEntry {
     key: ExactPeerKey,
     hist_head: u32,
+    deadline: i32,
 }
 
-#[derive(Clone, Copy, Default)]
+impl Default for ExactPeerEntry {
+    fn default() -> Self {
+        Self {
+            key: ExactPeerKey::default(),
+            hist_head: EMPTY,
+            deadline: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct RelaxedPeerEntry {
     key: RelaxedPeerKey,
     hist_head: u32,
+    deadline: i32,
+}
+
+impl Default for RelaxedPeerEntry {
+    fn default() -> Self {
+        Self {
+            key: RelaxedPeerKey::default(),
+            hist_head: EMPTY,
+            deadline: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct AddrEntry {
     key: AddrKey,
-    /// High 8 bits: address lease count; low 24 bits: active socket key count.
+    /// Bit 31: an address lease is active; low 31 bits: active socket key count.
     refs: u32,
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct IntervalNode {
-    lease_id: u64,
+    lease_lo: u32,
+    lease_hi: u32,
     first: i32,
     finish: i32,
-    /// Bits 0..28: owner_id; bit 29: closed; bit 30: connected; bit 31: has_remote.
+    /// Bits 0..28: owner_id; bit 29: closed; bit 30: connected.
     owner_meta: u32,
+    remote: u32,
     next: u32,
 }
 
 impl Default for IntervalNode {
     fn default() -> Self {
         Self {
-            lease_id: 0,
+            lease_lo: 0,
+            lease_hi: 0,
             first: 0,
             finish: 0,
             owner_meta: 0,
+            remote: EMPTY,
             next: EMPTY,
         }
     }
 }
 
 impl IntervalNode {
+    #[inline]
+    fn lease_id(&self) -> u64 {
+        ((self.lease_hi as u64) << 32) | self.lease_lo as u64
+    }
+
     #[inline]
     fn owner_id(&self) -> u32 {
         self.owner_meta & OWNER_ID_MASK
@@ -124,8 +181,8 @@ impl IntervalNode {
     }
 
     #[inline]
-    fn has_remote(&self) -> bool {
-        (self.owner_meta & INTERVAL_FLAG_HAS_REMOTE) != 0
+    fn is_wide(&self) -> bool {
+        self.first == i32::MIN && self.finish == i32::MIN
     }
 
     #[inline]
@@ -141,9 +198,12 @@ struct WheelNode {
     next: u32,
 }
 
+/// Hashed timing wheel. Released nodes form an intrusive free list through
+/// their `next` field, so draining never allocates.
 struct ExpiryWheel {
     slots: Vec<u32>,
     nodes: ChunkSlab<WheelNode, SLAB_SHIFT>,
+    free_head: u32,
     last_now: Option<i64>,
 }
 
@@ -152,6 +212,7 @@ impl ExpiryWheel {
         Self {
             slots: vec![EMPTY; WHEEL_SLOTS],
             nodes: ChunkSlab::new(),
+            free_head: EMPTY,
             last_now: None,
         }
     }
@@ -164,27 +225,139 @@ impl ExpiryWheel {
     #[inline]
     fn push(&mut self, key_ref: u32, at: i64) {
         let slot = Self::slot_for(at);
-        let head = self.slots[slot];
-        let node = self.nodes.alloc(WheelNode {
+        let node = WheelNode {
             key_ref,
-            next: head,
-        });
-        self.slots[slot] = node;
+            next: self.slots[slot],
+        };
+        let idx = if self.free_head != EMPTY {
+            let idx = self.free_head;
+            self.free_head = self.nodes.get(idx).next;
+            *self.nodes.get_mut(idx) = node;
+            idx
+        } else {
+            self.nodes.alloc(node)
+        };
+        self.slots[slot] = idx;
     }
 
-    fn drain_slot(&mut self, slot: usize, out: &mut Vec<u32>) {
-        let mut cur = self.slots[slot];
-        self.slots[slot] = EMPTY;
-        while cur != EMPTY {
-            let node = *self.nodes.get(cur);
-            self.nodes.free(cur);
-            out.push(node.key_ref);
-            cur = node.next;
+    #[inline]
+    fn push_growth_bytes(&self) -> usize {
+        if self.free_head != EMPTY {
+            0
+        } else {
+            self.nodes.alloc_growth_bytes()
         }
+    }
+
+    #[inline]
+    fn take_slot(&mut self, slot: usize) -> u32 {
+        std::mem::replace(&mut self.slots[slot], EMPTY)
+    }
+
+    /// Return a detached node to the free list, yielding its contents.
+    #[inline]
+    fn release(&mut self, idx: u32) -> WheelNode {
+        let node = *self.nodes.get(idx);
+        self.nodes.get_mut(idx).next = self.free_head;
+        self.free_head = idx;
+        node
     }
 
     fn allocated_bytes(&self) -> usize {
         self.slots.capacity() * size_of::<u32>() + self.nodes.allocated_bytes()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct RemoteEntry {
+    ip: [u8; 16],
+    port: u16,
+    refs: u32,
+}
+
+/// Interned, reference-counted connected remote endpoints.
+struct RemoteTable {
+    entries: ChunkSlab<RemoteEntry, REMOTE_SHIFT>,
+    idx: SlotTable,
+}
+
+impl RemoteTable {
+    fn new() -> Self {
+        Self {
+            entries: ChunkSlab::new(),
+            idx: SlotTable::new(),
+        }
+    }
+
+    fn find(&self, remote: &RemoteEndpoint) -> Option<u32> {
+        let h = hash_remote(self.idx.seed(), &remote.ip, remote.port);
+        let entries = &self.entries;
+        self.idx.find(h, |slot| {
+            let e = entries.get(slot);
+            e.ip == remote.ip && e.port == remote.port
+        })
+    }
+
+    fn insert_growth(&self, remote: &RemoteEndpoint) -> usize {
+        if self.find(remote).is_some() {
+            0
+        } else {
+            self.entries.alloc_growth_bytes() + self.idx.projected_growth_bytes()
+        }
+    }
+
+    fn acquire(&mut self, remote: RemoteEndpoint) -> u32 {
+        if let Some(slot) = self.find(&remote) {
+            self.entries.get_mut(slot).refs += 1;
+            return slot;
+        }
+        let slot = self.entries.alloc(RemoteEntry {
+            ip: remote.ip,
+            port: remote.port,
+            refs: 1,
+        });
+        let seed = self.idx.seed();
+        let h = hash_remote(seed, &remote.ip, remote.port);
+        let entries = &self.entries;
+        self.idx.insert(h, slot, |s| {
+            let e = entries.get(s);
+            hash_remote(seed, &e.ip, e.port)
+        });
+        slot
+    }
+
+    fn release(&mut self, slot: u32) {
+        let entry = self.entries.get_mut(slot);
+        entry.refs -= 1;
+        if entry.refs != 0 {
+            return;
+        }
+        let seed = self.idx.seed();
+        let h = hash_remote(seed, &entry.ip, entry.port);
+        let entries = &self.entries;
+        self.idx.remove(
+            h,
+            |s| s == slot,
+            |s| {
+                let e = entries.get(s);
+                hash_remote(seed, &e.ip, e.port)
+            },
+        );
+        self.entries.free(slot);
+    }
+
+    #[inline]
+    fn get(&self, slot: u32) -> RemoteEndpoint {
+        let e = self.entries.get(slot);
+        RemoteEndpoint {
+            ip: e.ip,
+            port: e.port,
+        }
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.entries.allocated_bytes() + self.idx.allocated_bytes()
     }
 }
 
@@ -198,6 +371,23 @@ struct OwnerMeta {
 }
 
 const OWNER_FLAG_HAS_CONTAINER: u32 = 1 << 0;
+const OWNER_SCRATCH_BYTES: usize = 512;
+
+/// Result of resolving an owner against the interned table without inserting.
+struct OwnerLookup {
+    id: Option<u32>,
+    hash: u64,
+    len: usize,
+}
+
+/// Batch-local cache of an owner dictionary entry's resolved id.
+#[derive(Clone, Copy)]
+struct OwnerSlot {
+    id: u32,
+    partition: u32,
+}
+
+type WorkloadCache = HashMap<(u32, u32, Box<[u8]>), Box<[u8]>>;
 
 struct OwnerTable {
     arena: Vec<u8>,
@@ -205,7 +395,7 @@ struct OwnerTable {
     idx: SlotTable,
     agents: Vec<Box<[u8]>>,
     agent_idx: HashMap<Box<[u8]>, u32>,
-    workload_cache: HashMap<(u32, u32, Box<[u8]>), Box<[u8]>>,
+    workload_cache: WorkloadCache,
     scratch: Vec<u8>,
 }
 
@@ -218,12 +408,17 @@ impl OwnerTable {
             agents: Vec::new(),
             agent_idx: HashMap::new(),
             workload_cache: HashMap::new(),
-            scratch: Vec::with_capacity(512),
+            scratch: Vec::with_capacity(OWNER_SCRATCH_BYTES),
         }
     }
 
+    #[inline]
+    fn find_agent(&self, agent_id: &[u8]) -> Option<u32> {
+        self.agent_idx.get(agent_id).copied()
+    }
+
     fn intern_agent(&mut self, agent_id: &[u8]) -> u32 {
-        if let Some(&id) = self.agent_idx.get(agent_id) {
+        if let Some(id) = self.find_agent(agent_id) {
             return id;
         }
         let id = self.agents.len() as u32;
@@ -231,6 +426,19 @@ impl OwnerTable {
         self.agents.push(owned.clone());
         self.agent_idx.insert(owned, id);
         id
+    }
+
+    fn agent_growth(&self, agent_id: &[u8]) -> usize {
+        if self.find_agent(agent_id).is_some() {
+            return 0;
+        }
+        vec_growth_bytes::<Box<[u8]>>(self.agents.len(), self.agents.capacity(), 1)
+            + map_growth_bytes(
+                self.agent_idx.len(),
+                self.agent_idx.capacity(),
+                AGENT_IDX_ENTRY_BYTES,
+            )
+            + 2 * agent_id.len()
     }
 
     fn agent_bytes(&self, agent_idx: u32) -> &[u8] {
@@ -251,92 +459,85 @@ impl OwnerTable {
         );
     }
 
-    fn intern(&mut self, partition: u32, input: &OwnerInput<'_>) -> Result<u32, &'static str> {
-        let agent_idx = self.intern_agent(input.agent_id);
+    /// The owner as interned: an event-supplied workload identity takes
+    /// precedence, otherwise the cached identity for its container applies.
+    fn effective<'a>(
+        cache: &'a WorkloadCache,
+        partition: u32,
+        agent_idx: Option<u32>,
+        input: &OwnerInput<'a>,
+    ) -> OwnerInput<'a> {
         let mut effective = *input;
-        if effective.workload_identity.is_empty() && !effective.container_id.is_empty() {
-            if let Some(cached) =
-                self.workload_cache
-                    .get(&(partition, agent_idx, effective.container_id.into()))
-            {
-                // Temporarily copy bytes via a separate buffer so scratch can encode.
-                let mut resolved = Vec::with_capacity(512);
-                let mut updated = effective;
-                updated.workload_identity = cached.as_ref();
-                write_owner_canonical(&mut resolved, &updated).map_err(|_| "owner_encode_error")?;
-                return self.intern_encoded(&resolved, agent_idx, input);
-            }
+        if effective.workload_identity.is_empty()
+            && !effective.container_id.is_empty()
+            && let Some(agent_idx) = agent_idx
+            && let Some(cached) = cache.get(&(partition, agent_idx, input.container_id.into()))
+        {
+            effective.workload_identity = cached;
         }
-        effective.workload_identity = input.workload_identity;
-        self.scratch.clear();
-        write_owner_canonical(&mut self.scratch, &effective).map_err(|_| "owner_encode_error")?;
-        let hash = hash_bytes(self.idx.seed(), &self.scratch);
-        let arena = &self.arena;
-        let meta = &self.meta;
-        let scratch = &self.scratch;
-        if let Some(existing) = self.idx.find(hash, |slot| {
-            let m = meta[slot as usize];
-            let start = m.offset as usize;
-            let end = start + m.len as usize;
-            &arena[start..end] == scratch.as_slice()
-        }) {
-            return Ok(existing);
-        }
-        let id = self.meta.len() as u32;
-        if id > OWNER_ID_MASK {
-            return Err("owner_table_full");
-        }
-        let offset = u32::try_from(self.arena.len()).map_err(|_| "owner_arena_full")?;
-        let len = u32::try_from(self.scratch.len()).map_err(|_| "owner_too_large")?;
-        self.arena.extend_from_slice(&self.scratch);
-        let flags = if input.container_id.is_empty() {
-            0
-        } else {
-            OWNER_FLAG_HAS_CONTAINER
-        };
-        self.meta.push(OwnerMeta {
-            offset,
-            len,
-            agent_idx,
-            flags,
-            pid: input.pid,
-        });
-        let seed = self.idx.seed();
-        let arena = &self.arena;
-        let meta = &self.meta;
-        self.idx.insert(hash, id, |slot| {
-            let m = meta[slot as usize];
-            let start = m.offset as usize;
-            let end = start + m.len as usize;
-            hash_bytes(seed, &arena[start..end])
-        });
-        Ok(id)
+        effective
     }
 
-    fn intern_encoded(
+    #[inline]
+    fn encoded(&self, owner_id: u32) -> &[u8] {
+        let m = self.meta[owner_id as usize];
+        let start = m.offset as usize;
+        &self.arena[start..start + m.len as usize]
+    }
+
+    /// Resolve an owner to its interned id, if present, without inserting.
+    fn lookup(&mut self, partition: u32, input: &OwnerInput<'_>) -> Result<OwnerLookup, String> {
+        let agent_idx = self.find_agent(input.agent_id);
+        let effective = Self::effective(&self.workload_cache, partition, agent_idx, input);
+        let len = canonical_owner_len(&effective);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let mut oversized = Vec::new();
+        let buf = if len <= scratch.capacity() {
+            scratch.clear();
+            &mut scratch
+        } else {
+            oversized.reserve_exact(len);
+            &mut oversized
+        };
+        let encoded = write_owner_canonical(buf, &effective).map_err(|e| e.to_string());
+        let result = encoded.map(|()| {
+            let hash = hash_bytes(self.idx.seed(), buf);
+            let id = self
+                .idx
+                .find(hash, |slot| self.encoded(slot) == buf.as_slice());
+            OwnerLookup { id, hash, len }
+        });
+        self.scratch = scratch;
+        result
+    }
+
+    /// Bytes `insert` would add for an owner that `lookup` did not find.
+    fn insert_growth(&self, input: &OwnerInput<'_>, len: usize) -> usize {
+        vec_growth_bytes::<u8>(self.arena.len(), self.arena.capacity(), len)
+            + vec_growth_bytes::<OwnerMeta>(self.meta.len(), self.meta.capacity(), 1)
+            + self.idx.projected_growth_bytes()
+            + self.agent_growth(input.agent_id)
+    }
+
+    /// Insert an owner that `lookup` did not find.
+    fn insert(
         &mut self,
-        encoded: &[u8],
-        agent_idx: u32,
+        partition: u32,
         input: &OwnerInput<'_>,
-    ) -> Result<u32, &'static str> {
-        let hash = hash_bytes(self.idx.seed(), encoded);
-        let arena = &self.arena;
-        let meta = &self.meta;
-        if let Some(existing) = self.idx.find(hash, |slot| {
-            let m = meta[slot as usize];
-            let start = m.offset as usize;
-            let end = start + m.len as usize;
-            &arena[start..end] == encoded
-        }) {
-            return Ok(existing);
-        }
+        lookup: &OwnerLookup,
+    ) -> Result<u32, String> {
         let id = self.meta.len() as u32;
         if id > OWNER_ID_MASK {
-            return Err("owner_table_full");
+            return Err("owner_table_full".into());
         }
         let offset = u32::try_from(self.arena.len()).map_err(|_| "owner_arena_full")?;
-        let len = u32::try_from(encoded.len()).map_err(|_| "owner_too_large")?;
-        self.arena.extend_from_slice(encoded);
+        let len = u32::try_from(lookup.len).map_err(|_| "owner_too_large")?;
+        let agent_idx = self.intern_agent(input.agent_id);
+        let effective = Self::effective(&self.workload_cache, partition, Some(agent_idx), input);
+        if let Err(e) = write_owner_canonical(&mut self.arena, &effective) {
+            self.arena.truncate(offset as usize);
+            return Err(e.to_string());
+        }
         let flags = if input.container_id.is_empty() {
             0
         } else {
@@ -352,11 +553,10 @@ impl OwnerTable {
         let seed = self.idx.seed();
         let arena = &self.arena;
         let meta = &self.meta;
-        self.idx.insert(hash, id, |slot| {
+        self.idx.insert(lookup.hash, id, |slot| {
             let m = meta[slot as usize];
             let start = m.offset as usize;
-            let end = start + m.len as usize;
-            hash_bytes(seed, &arena[start..end])
+            hash_bytes(seed, &arena[start..start + m.len as usize])
         });
         Ok(id)
     }
@@ -367,10 +567,10 @@ impl OwnerTable {
     }
 
     fn decode(&self, owner_id: u32) -> Option<OwnedOwner> {
-        let m = *self.meta.get(owner_id as usize)?;
-        let start = m.offset as usize;
-        let end = start + m.len as usize;
-        decode_owner_canonical(&self.arena[start..end]).ok()
+        if owner_id as usize >= self.meta.len() {
+            return None;
+        }
+        decode_owner_canonical(self.encoded(owner_id)).ok()
     }
 
     fn owners_bytes(&self) -> usize {
@@ -382,7 +582,7 @@ impl OwnerTable {
     fn agents_bytes(&self) -> usize {
         let vec_bytes = self.agents.capacity() * size_of::<Box<[u8]>>()
             + self.agents.iter().map(|a| a.len()).sum::<usize>();
-        let map_bytes = self.agent_idx.capacity() * (size_of::<Box<[u8]>>() + size_of::<u32>() + 1)
+        let map_bytes = self.agent_idx.capacity() * AGENT_IDX_ENTRY_BYTES
             + self.agent_idx.keys().map(|k| k.len()).sum::<usize>();
         let wl_bytes = self.workload_cache.capacity()
             * (size_of::<(u32, u32, Box<[u8]>)>() + size_of::<Box<[u8]>>() + 1)
@@ -411,7 +611,23 @@ impl AgentKeys {
 
 struct SnapshotSession {
     snapshot_time: i64,
-    seen: HashSet<u32>,
+    seen: HashSet<(u32, u64)>,
+    seen_addrs: HashSet<(AddrKey, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct AddrLease {
+    lease_id: u64,
+    first: i64,
+    finish: i64,
+    agent_idx: u32,
+    closed: bool,
+}
+
+struct AddrLeaseSet {
+    leases: Vec<AddrLease>,
+    /// Deadline of the live `addr_expiry` entry; older heap entries are stale.
+    scheduled: Option<i64>,
 }
 
 /// Pure-Rust ownership shard store covering endpoint, exact-peer, relaxed-peer
@@ -427,17 +643,29 @@ pub struct OwnershipShard {
     relaxed_peer_idx: SlotTable,
     intervals: ChunkSlab<IntervalNode, SLAB_SHIFT>,
     wide_times: HashMap<u32, (i64, i64)>,
-    connected_remotes: HashMap<u32, RemoteEndpoint>,
+    remotes: RemoteTable,
     addr_presence: ChunkSlab<AddrEntry, SLAB_SHIFT>,
     addr_idx: SlotTable,
+    addr_leases: HashMap<AddrKey, AddrLeaseSet>,
+    addr_expiry: BinaryHeap<Reverse<(i64, u32, [u8; 16])>>,
     owners: OwnerTable,
     wheel: ExpiryWheel,
     agent_keys: HashMap<u32, AgentKeys>,
     snapshots: HashMap<u32, SnapshotSession>,
     stats: ShardStats,
     lookup_stats: AtomicLookupStats,
-    batch_owner_ids: Vec<u32>,
-    batch_agent_ids: Vec<u32>,
+}
+
+/// Lookup candidate: the best-ranked qualifying interval seen so far.
+#[derive(Clone, Copy)]
+struct Candidate {
+    owner_id: u32,
+    lease_id: u64,
+    first: i64,
+    finish: i64,
+    closed: bool,
+    connected: bool,
+    remote: u32,
 }
 
 impl OwnershipShard {
@@ -452,17 +680,17 @@ impl OwnershipShard {
             relaxed_peer_idx: SlotTable::new(),
             intervals: ChunkSlab::new(),
             wide_times: HashMap::new(),
-            connected_remotes: HashMap::new(),
+            remotes: RemoteTable::new(),
             addr_presence: ChunkSlab::new(),
             addr_idx: SlotTable::new(),
+            addr_leases: HashMap::new(),
+            addr_expiry: BinaryHeap::new(),
             owners: OwnerTable::new(),
             wheel: ExpiryWheel::new(),
             agent_keys: HashMap::new(),
             snapshots: HashMap::new(),
             stats: ShardStats::default(),
             lookup_stats: AtomicLookupStats::default(),
-            batch_owner_ids: Vec::with_capacity(64),
-            batch_agent_ids: Vec::with_capacity(64),
         }
     }
 
@@ -494,19 +722,31 @@ impl OwnershipShard {
         let key_slots_bytes = self.endpoint_idx.allocated_bytes()
             + self.exact_peer_idx.allocated_bytes()
             + self.relaxed_peer_idx.allocated_bytes();
-        let agent_keys_bytes = self.agent_keys.capacity()
-            * (size_of::<u32>() + size_of::<AgentKeys>() + 1)
+        let agent_keys_bytes = self.agent_keys.capacity() * AGENT_KEYS_ENTRY_BYTES
             + self
                 .agent_keys
                 .values()
                 .map(|ak| ak.keys.capacity() * size_of::<u32>())
+                .sum::<usize>()
+            + self.snapshots.capacity() * SNAPSHOT_ENTRY_BYTES
+            + self
+                .snapshots
+                .values()
+                .map(|s| {
+                    s.seen.capacity() * SEEN_ENTRY_BYTES
+                        + s.seen_addrs.capacity() * SEEN_ADDR_ENTRY_BYTES
+                })
                 .sum::<usize>();
-        let sidecars_bytes = self.wide_times.capacity()
-            * (size_of::<u32>() + size_of::<(i64, i64)>() + 1)
-            + self.connected_remotes.capacity()
-                * (size_of::<u32>() + size_of::<RemoteEndpoint>() + 1)
-            + self.batch_owner_ids.capacity() * size_of::<u32>()
-            + self.batch_agent_ids.capacity() * size_of::<u32>();
+        let addr_presence_bytes = self.addr_presence.allocated_bytes()
+            + self.addr_leases.capacity() * ADDR_LEASES_ENTRY_BYTES
+            + self
+                .addr_leases
+                .values()
+                .map(|s| s.leases.capacity() * size_of::<AddrLease>())
+                .sum::<usize>()
+            + self.addr_expiry.capacity() * size_of::<Reverse<(i64, u32, [u8; 16])>>();
+        let sidecars_bytes =
+            self.wide_times.capacity() * WIDE_ENTRY_BYTES + self.remotes.allocated_bytes();
         MemoryStats {
             key_entries_bytes,
             key_slots_bytes,
@@ -514,7 +754,7 @@ impl OwnershipShard {
             owners_bytes: self.owners.owners_bytes(),
             owner_slots_bytes: self.owners.idx.allocated_bytes(),
             agents_bytes: self.owners.agents_bytes(),
-            addr_presence_bytes: self.addr_presence.allocated_bytes(),
+            addr_presence_bytes,
             addr_slots_bytes: self.addr_idx.allocated_bytes(),
             wheel_bytes: self.wheel.allocated_bytes(),
             agent_keys_bytes,
@@ -542,15 +782,8 @@ impl OwnershipShard {
     }
 
     pub fn is_address_monitored(&self, partition: u32, ip: [u8; 16]) -> bool {
-        let key = AddrKey::new(partition, ip);
-        let hash = hash_addr(self.addr_idx.seed(), &key);
-        let slab = &self.addr_presence;
-        self.addr_idx
-            .find(hash, |slot| {
-                let entry = slab.get(slot);
-                entry.key.partition == key.partition && entry.key.ip == key.ip
-            })
-            .is_some_and(|slot| slab.get(slot).refs != 0)
+        self.addr_find(&AddrKey::new(partition, ip))
+            .is_some_and(|slot| self.addr_presence.get(slot).refs != 0)
     }
 
     pub fn begin_snapshot(&mut self, agent_id: &[u8], snapshot_time: i64) {
@@ -560,34 +793,32 @@ impl OwnershipShard {
             SnapshotSession {
                 snapshot_time,
                 seen: HashSet::new(),
+                seen_addrs: HashSet::new(),
             },
         );
     }
 
     pub fn complete_snapshot(&mut self, agent_id: &[u8]) -> u64 {
-        let agent_idx = match self.owners.agent_idx.get(agent_id) {
-            Some(&id) => id,
-            None => return 0,
+        let Some(agent_idx) = self.owners.find_agent(agent_id) else {
+            return 0;
         };
-        let session = match self.snapshots.remove(&agent_idx) {
-            Some(s) => s,
-            None => return 0,
+        let Some(session) = self.snapshots.remove(&agent_idx) else {
+            return 0;
         };
         let snapshot_time = session.snapshot_time;
-        let tracked = match self.agent_keys.remove(&agent_idx) {
-            Some(t) => t.keys,
-            None => return 0,
-        };
+        let horizon = self.config.horizon_secs;
+        let mut closed_count = self.close_omitted_addr_leases(agent_idx, &session);
+        let tracked = self
+            .agent_keys
+            .remove(&agent_idx)
+            .map(|t| t.keys)
+            .unwrap_or_default();
 
-        let mut closed_count = 0u64;
         let mut retained = Vec::new();
         let mut visited = HashSet::new();
 
         for key_ref in tracked {
-            if !visited.insert(key_ref) {
-                continue;
-            }
-            if !self.key_exists(key_ref) {
+            if !visited.insert(key_ref) || !self.key_exists(key_ref) {
                 continue;
             }
             let was_active = self.key_has_active(key_ref);
@@ -599,42 +830,36 @@ impl OwnershipShard {
             while cur != EMPTY {
                 let node = *self.intervals.get(cur);
                 let (first, mut finish) = self.get_times(cur, &node);
-                let owner_agent = self.owners.meta(node.owner_id()).agent_idx;
                 let mut closed = node.is_closed();
 
-                if owner_agent == agent_idx && !closed {
-                    if !session.seen.contains(&key_ref)
+                if !closed && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
+                    if !session.seen.contains(&(key_ref, node.lease_id()))
                         && first <= snapshot_time
                         && snapshot_time < finish
                     {
+                        self.note_late_conflict(key_ref, node.owner_id(), snapshot_time, finish);
+                        self.set_times(cur, first, snapshot_time);
+                        self.intervals.get_mut(cur).set_closed();
                         finish = snapshot_time;
                         closed = true;
                         closed_any = true;
-                        self.set_times(cur, first, finish);
-                        self.intervals.get_mut(cur).set_closed();
                         closed_count += 1;
                     } else {
                         still_active_for_agent = true;
                     }
                 }
                 let next_at = if closed {
-                    finish.saturating_add(self.config.horizon_secs)
+                    finish.saturating_add(horizon)
                 } else {
                     finish
                 };
-                earliest_event = Some(match earliest_event {
-                    Some(prev) => prev.min(next_at),
-                    None => next_at,
-                });
+                earliest_event = Some(earliest_event.map_or(next_at, |prev| prev.min(next_at)));
                 cur = node.next;
             }
 
             if closed_any {
                 let now_active = self.recompute_has_active(key_ref);
-                if was_active && !now_active {
-                    let (part, ip) = self.key_partition_ip(key_ref);
-                    self.addr_dec_socket(part, ip);
-                }
+                self.sync_presence(key_ref, was_active, now_active);
                 if let Some(at) = earliest_event {
                     self.ensure_queued(key_ref, at);
                 }
@@ -658,75 +883,31 @@ impl OwnershipShard {
         closed_count
     }
 
-    /// Decode and apply one `SRO1` wire batch with zero per-event heap allocation.
+    /// Validate and apply one `SRO1` wire batch. A malformed frame is rejected
+    /// before any owner is interned or any event is applied.
     pub fn apply_wire_batch(&mut self, buf: &[u8]) -> Result<BatchSummary, String> {
+        let (header, min_seen, max_seen) = validate_batch(buf).map_err(|e| e.to_string())?;
+
         let mut reader = Reader::new(buf);
-        let header = reader.read_header().map_err(|e| e.to_string())?;
-
-        // Decode owner dictionary once; borrow slices until we intern against the
-        // first event's partition (single partition per owner in typical batches).
-        let mut raw_owners = Vec::with_capacity(header.owner_count as usize);
+        reader.read_header().map_err(|e| e.to_string())?;
+        let mut owners = Vec::with_capacity(header.owner_count as usize);
         for _ in 0..header.owner_count {
-            raw_owners.push(reader.read_owner().map_err(|e| e.to_string())?);
+            owners.push(reader.read_owner().map_err(|e| e.to_string())?);
         }
-
-        self.batch_owner_ids.clear();
-        self.batch_agent_ids.clear();
-        self.batch_owner_ids.reserve(raw_owners.len());
-        self.batch_agent_ids.reserve(raw_owners.len());
-
-        // Fast path: intern all owners under the default partition 1 if no workload
-        // cache exists; otherwise lazily resolve per event partition.
-        let use_cache = !self.owners.workload_cache.is_empty();
-        if !use_cache {
-            for owner in &raw_owners {
-                let id = self.owners.intern(0, owner).map_err(|e| e.to_string())?;
-                let agent_idx = self.owners.meta(id).agent_idx;
-                self.batch_owner_ids.push(id);
-                self.batch_agent_ids.push(agent_idx);
-            }
-        } else {
-            self.batch_owner_ids.resize(raw_owners.len(), EMPTY);
-            self.batch_agent_ids.resize(raw_owners.len(), EMPTY);
-        }
-
-        let mut min_seen = i64::MAX;
-        let mut max_seen = i64::MIN;
+        let mut slots = vec![
+            OwnerSlot {
+                id: EMPTY,
+                partition: 0,
+            };
+            owners.len()
+        ];
 
         for _ in 0..header.event_count {
             let ev = reader
                 .read_event(header.owner_count)
                 .map_err(|e| e.to_string())?;
-            if ev.last_seen < min_seen {
-                min_seen = ev.last_seen;
-            }
-            if ev.last_seen > max_seen {
-                max_seen = ev.last_seen;
-            }
-            let (owner_id, agent_idx) = if matches!(ev.op, LeaseOp::AddrOpen | LeaseOp::AddrClose) {
-                (0, 0)
-            } else if !use_cache {
-                (
-                    self.batch_owner_ids[ev.owner_idx as usize],
-                    self.batch_agent_ids[ev.owner_idx as usize],
-                )
-            } else {
-                let part = event_partition(&ev.key);
-                let owner = &raw_owners[ev.owner_idx as usize];
-                let id = self.owners.intern(part, owner).map_err(|e| e.to_string())?;
-                let a = self.owners.meta(id).agent_idx;
-                (id, a)
-            };
-            self.apply_decoded_event(&ev, owner_id, agent_idx)?;
-        }
-
-        if reader.remaining() != 0 {
-            return Err(WireError::TrailingBytes.to_string());
-        }
-
-        if header.event_count == 0 {
-            min_seen = 0;
-            max_seen = 0;
+            let idx = ev.owner_idx as usize;
+            self.apply_validated(&owners[idx], &ev, Some(&mut slots[idx]))?;
         }
 
         Ok(BatchSummary {
@@ -740,229 +921,430 @@ impl OwnershipShard {
 
     /// Apply a single structured event (used by direct Rust callers and tests).
     pub fn apply_event(&mut self, owner: &OwnerInput<'_>, ev: &WireEvent) -> Result<bool, String> {
-        let (owner_id, agent_idx) = if matches!(ev.op, LeaseOp::AddrOpen | LeaseOp::AddrClose) {
-            (0, 0)
-        } else {
-            let part = event_partition(&ev.key);
-            let id = self.owners.intern(part, owner).map_err(|e| e.to_string())?;
-            let a = self.owners.meta(id).agent_idx;
-            (id, a)
-        };
-        self.apply_decoded_event(ev, owner_id, agent_idx)
+        ev.validate().map_err(|e| e.to_string())?;
+        self.apply_validated(owner, ev, None)
     }
 
-    fn apply_decoded_event(
+    fn apply_validated(
         &mut self,
+        owner: &OwnerInput<'_>,
         ev: &WireEvent,
-        owner_id: u32,
-        agent_idx: u32,
+        cache: Option<&mut OwnerSlot>,
     ) -> Result<bool, String> {
         self.stats.applied_events += 1;
-        match ev.op {
-            LeaseOp::AddrOpen => {
-                if let EventKey::Address(k) = ev.key {
-                    self.addr_inc_lease(k.partition, k.ip);
-                }
-                return Ok(true);
-            }
-            LeaseOp::AddrClose => {
-                if let EventKey::Address(k) = ev.key {
-                    self.addr_dec_lease(k.partition, k.ip);
-                }
-                return Ok(true);
-            }
-            _ => {}
+        if let EventKey::Address(key) = ev.key {
+            return self.apply_address(owner, ev, key);
         }
 
+        let partition = event_partition(&ev.key);
         let finish = if ev.closed {
             ev.last_seen.max(ev.first_seen)
         } else {
             ev.last_seen.saturating_add(ev.ttl_seconds as i64)
         };
 
-        let prune_cutoff = self
-            .config
-            .prune_before
-            .unwrap_or_else(|| -self.config.horizon_secs);
+        let key_ref = self.find_key_event(&ev.key);
+        let mut count = 0usize;
+        if let Some(kr) = key_ref {
+            let mut cur = self.key_head(kr);
+            while cur != EMPTY {
+                let node = *self.intervals.get(cur);
+                if node.lease_id() == ev.lease_id {
+                    return self.update_lease(kr, cur, owner, ev, finish, partition, cache);
+                }
+                count += 1;
+                cur = node.next;
+            }
+        }
+
+        let prune_cutoff = self.prune_cutoff();
         if finish < prune_cutoff {
             return Ok(true);
         }
+        self.insert_lease(
+            key_ref,
+            count,
+            owner,
+            ev,
+            finish,
+            partition,
+            prune_cutoff,
+            cache,
+        )
+    }
 
-        let (key_ref, is_new_key) = match self.find_key_event(&ev.key) {
-            Some(kr) => (kr, false),
-            None => {
-                if !self.allow_budget(ev.connected, true) {
-                    return Ok(false);
-                }
-                (self.insert_key_event(&ev.key), true)
-            }
-        };
-
-        if ev.op == LeaseOp::Snapshot
-            && let Some(session) = self.snapshots.get_mut(&agent_idx)
+    #[allow(clippy::too_many_arguments)]
+    fn update_lease(
+        &mut self,
+        key_ref: u32,
+        idx: u32,
+        owner: &OwnerInput<'_>,
+        ev: &WireEvent,
+        finish: i64,
+        partition: u32,
+        mut cache: Option<&mut OwnerSlot>,
+    ) -> Result<bool, String> {
+        let mut node = *self.intervals.get(idx);
+        let (first, old_finish) = self.get_times(idx, &node);
+        if first != ev.first_seen {
+            return Err("lease_id_first_seen_mismatch".into());
+        }
+        let existing_owner = node.owner_id();
+        let existing = self.owners.meta(existing_owner);
+        if self.owners.find_agent(owner.agent_id) != Some(existing.agent_idx)
+            || owner.pid != existing.pid
         {
-            session.seen.insert(key_ref);
+            return Err("lease_id_owner_mismatch".into());
         }
-
-        let was_active = !is_new_key && self.key_has_active(key_ref);
-        let head = self.key_head(key_ref);
-        let mut count = 0usize;
-        let mut found_idx = EMPTY;
-        let mut cur = head;
-
-        while cur != EMPTY {
-            let node = *self.intervals.get(cur);
-            if node.lease_id == ev.lease_id {
-                found_idx = cur;
-                break;
-            }
-            count += 1;
-            cur = node.next;
-        }
-
-        let mut added_active_for_agent = false;
-        let mut closed_for_agent = false;
-
-        if found_idx != EMPTY {
-            let mut node = *self.intervals.get(found_idx);
-            let (existing_first, existing_finish) = self.get_times(found_idx, &node);
-            if existing_first != ev.first_seen {
-                return Err("lease_id_first_seen_mismatch".into());
-            }
-            let existing_owner = node.owner_id();
-            if existing_owner != owner_id {
-                let old_meta = self.owners.meta(existing_owner);
-                let new_meta = self.owners.meta(owner_id);
-                if ev.op == LeaseOp::Open
-                    && old_meta.agent_idx == new_meta.agent_idx
-                    && old_meta.pid == new_meta.pid
-                {
-                    node.set_owner_id(owner_id);
-                    self.stats.owner_enrichments += 1;
-                } else {
-                    return Err("lease_id_owner_mismatch".into());
-                }
-            }
-
-            let was_node_closed = node.is_closed();
-            let new_finish = if was_node_closed {
-                if ev.closed {
-                    self.stats.duplicate_closes += 1;
-                } else {
-                    self.stats.stale_reopens_ignored += 1;
-                }
-                existing_finish
-            } else if ev.closed {
-                node.set_closed();
-                closed_for_agent = true;
-                if let Some(cutoff) = self.config.late_cutoff_secs
-                    && existing_first <= cutoff
-                    && finish < existing_finish
-                {
-                    self.stats.late_conflicts += 1;
-                }
-                finish
+        if node.is_closed() {
+            if ev.closed {
+                self.stats.duplicate_closes += 1;
             } else {
-                existing_finish.max(finish)
-            };
-
-            *self.intervals.get_mut(found_idx) = node;
-            self.set_times(found_idx, existing_first, new_finish);
-            if let Some(remote) = ev.remote {
-                self.connected_remotes.insert(found_idx, remote);
-                self.intervals.get_mut(found_idx).owner_meta |= INTERVAL_FLAG_HAS_REMOTE;
+                self.stats.stale_reopens_ignored += 1;
             }
+            return Ok(true);
+        }
+
+        let agent_idx = existing.agent_idx;
+        let new_finish = if ev.closed {
+            finish.min(old_finish)
         } else {
-            if !self.allow_budget(ev.connected, false) {
-                if is_new_key {
-                    self.remove_empty_key(key_ref);
+            old_finish.max(finish)
+        };
+        let enrichment = if ev.op == LeaseOp::Open {
+            Some(self.lookup_owner(owner, partition, cache.as_deref_mut())?)
+        } else {
+            None
+        };
+        let new_remote = if ev.closed {
+            None
+        } else {
+            ev.remote
+                .filter(|r| node.remote == EMPTY || self.remotes.get(node.remote) != *r)
+        };
+        let mark =
+            !ev.closed && ev.op == LeaseOp::Snapshot && self.snapshots.contains_key(&agent_idx);
+
+        if self.budget_bounded() {
+            let mut growth = 0usize;
+            if let Some(lookup) = &enrichment
+                && lookup.id.is_none()
+            {
+                growth += self.owners.insert_growth(owner, lookup.len);
+            }
+            if let Some(remote) = &new_remote {
+                growth += self.remotes.insert_growth(remote);
+                if node.remote != EMPTY {
+                    growth += self.remotes.entries.free_growth_bytes();
                 }
+            }
+            if !node.is_wide() && self.pack_times(first, new_finish).2 {
+                growth += self.wide_growth();
+            }
+            if mark {
+                growth += self.seen_growth(agent_idx);
+            }
+            if !self.admit(ev.connected, false, growth) {
                 return Ok(false);
             }
-
-            if count >= self.config.history_cap && self.config.history_cap > 0 {
-                let evict_cutoff =
-                    prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
-                self.evict_one_interval(key_ref, evict_cutoff);
-            }
-
-            // Check overlap with a different owner for late-conflict accounting.
-            if count > 0
-                && let Some(cutoff) = self.config.late_cutoff_secs
-                && ev.first_seen <= cutoff
-            {
-                let mut scan = self.key_head(key_ref);
-                while scan != EMPTY {
-                    let n = *self.intervals.get(scan);
-                    if n.owner_id() != owner_id {
-                        let (nf, nfin) = self.get_times(scan, &n);
-                        if ev.first_seen < nfin && nf < finish {
-                            self.stats.late_conflicts += 1;
-                            break;
-                        }
-                    }
-                    scan = n.next;
-                }
-            }
-
-            let mut owner_meta = owner_id & OWNER_ID_MASK;
-            if ev.closed {
-                owner_meta |= INTERVAL_FLAG_CLOSED;
-            }
-            if ev.connected {
-                owner_meta |= INTERVAL_FLAG_CONNECTED;
-            }
-            if ev.remote.is_some() {
-                owner_meta |= INTERVAL_FLAG_HAS_REMOTE;
-            }
-            let (first_i32, finish_i32, is_wide) = self.pack_times(ev.first_seen, finish);
-            let old_head = self.key_head(key_ref);
-            let idx = self.intervals.alloc(IntervalNode {
-                lease_id: ev.lease_id,
-                first: first_i32,
-                finish: finish_i32,
-                owner_meta,
-                next: old_head,
-            });
-            if is_wide {
-                self.wide_times.insert(idx, (ev.first_seen, finish));
-            }
-            if let Some(remote) = ev.remote {
-                self.connected_remotes.insert(idx, remote);
-            }
-            self.set_key_head(key_ref, idx);
-            if !ev.closed {
-                added_active_for_agent = true;
-            }
         }
 
-        let now_active = if ev.closed {
-            self.recompute_has_active(key_ref)
-        } else {
-            self.set_key_flag(key_ref, KEY_FLAG_HAS_ACTIVE, true);
-            true
-        };
-
-        if !was_active && now_active {
-            let (part, ip) = self.key_partition_ip(key_ref);
-            self.addr_inc_socket(part, ip);
-        } else if was_active && !now_active {
-            let (part, ip) = self.key_partition_ip(key_ref);
-            self.addr_dec_socket(part, ip);
+        if let Some(lookup) = enrichment {
+            let owner_id = match lookup.id {
+                Some(id) => id,
+                None => self.insert_owner(partition, owner, &lookup, cache)?,
+            };
+            if owner_id != existing_owner {
+                node.set_owner_id(owner_id);
+                self.stats.owner_enrichments += 1;
+            }
+        }
+        if ev.closed {
+            self.note_late_conflict(key_ref, node.owner_id(), new_finish, old_finish);
+            node.set_closed();
+        } else if new_finish > old_finish {
+            self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish);
+        }
+        if let Some(remote) = new_remote {
+            let acquired = self.remotes.acquire(remote);
+            if node.remote != EMPTY {
+                self.remotes.release(node.remote);
+            }
+            node.remote = acquired;
         }
 
-        if added_active_for_agent {
-            self.track_agent_key(agent_idx, key_ref);
-        } else if closed_for_agent {
+        let was_active = self.key_has_active(key_ref);
+        *self.intervals.get_mut(idx) = node;
+        self.set_times(idx, first, new_finish);
+        let now_active = self.recompute_has_active(key_ref);
+        self.sync_presence(key_ref, was_active, now_active);
+        if ev.closed {
             self.note_agent_key_closed(agent_idx);
         }
+        if mark {
+            self.mark_seen(agent_idx, key_ref, ev.lease_id);
+        }
+        let deadline = if ev.closed {
+            new_finish.saturating_add(self.config.horizon_secs)
+        } else {
+            new_finish
+        };
+        self.ensure_queued(key_ref, deadline);
+        Ok(true)
+    }
 
-        let wheel_at = if ev.closed {
+    #[allow(clippy::too_many_arguments)]
+    fn insert_lease(
+        &mut self,
+        key_ref: Option<u32>,
+        count: usize,
+        owner: &OwnerInput<'_>,
+        ev: &WireEvent,
+        finish: i64,
+        partition: u32,
+        prune_cutoff: i64,
+        mut cache: Option<&mut OwnerSlot>,
+    ) -> Result<bool, String> {
+        let mut victim = None;
+        if let Some(kr) = key_ref
+            && self.config.history_cap > 0
+            && count >= self.config.history_cap
+        {
+            let cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
+            let incoming = (finish >= cutoff, finish, ev.first_seen);
+            if let Some((prev, idx, rank)) = self.cap_victim(kr, cutoff) {
+                if incoming < rank {
+                    if incoming.0 {
+                        self.stats.history_evicted += 1;
+                    }
+                    return Ok(true);
+                }
+                victim = Some((prev, idx, rank.0));
+            }
+        }
+
+        let lookup = self.lookup_owner(owner, partition, cache.as_deref_mut())?;
+        let known_agent = lookup
+            .id
+            .map(|id| self.owners.meta(id).agent_idx)
+            .or_else(|| self.owners.find_agent(owner.agent_id));
+        let mark = !ev.closed
+            && ev.op == LeaseOp::Snapshot
+            && known_agent.is_some_and(|a| self.snapshots.contains_key(&a));
+
+        if self.budget_bounded() {
+            let mut growth = match key_ref {
+                None => self.new_key_growth(&ev.key),
+                Some(_) => 0,
+            };
+            growth += match victim {
+                Some((_, idx, _)) => {
+                    let remote_free = if self.intervals.get(idx).remote != EMPTY {
+                        self.remotes.entries.free_growth_bytes()
+                    } else {
+                        0
+                    };
+                    self.intervals.free_growth_bytes() + remote_free
+                }
+                None => self.intervals.alloc_growth_bytes(),
+            };
+            if lookup.id.is_none() {
+                growth += self.owners.insert_growth(owner, lookup.len);
+            }
+            if let Some(remote) = &ev.remote {
+                growth += self.remotes.insert_growth(remote);
+            }
+            if self.pack_times(ev.first_seen, finish).2 {
+                growth += self.wide_growth();
+            }
+            if !ev.closed {
+                growth += self.track_growth(known_agent);
+                if key_ref.is_none_or(|kr| !self.key_has_active(kr)) {
+                    growth += self.presence_growth(&ev.key);
+                }
+            }
+            if mark && let Some(agent_idx) = known_agent {
+                growth += self.seen_growth(agent_idx);
+            }
+            if !self.admit(ev.connected, key_ref.is_none(), growth) {
+                return Ok(false);
+            }
+        }
+
+        let owner_id = match lookup.id {
+            Some(id) => id,
+            None => self.insert_owner(partition, owner, &lookup, cache)?,
+        };
+        let agent_idx = self.owners.meta(owner_id).agent_idx;
+        let kr = match key_ref {
+            Some(kr) => kr,
+            None => self.insert_key_event(&ev.key),
+        };
+        let was_active = key_ref.is_some() && self.key_has_active(kr);
+
+        self.note_late_conflict(kr, owner_id, ev.first_seen, finish);
+
+        if let Some((prev, idx, in_horizon)) = victim {
+            let evicted = *self.intervals.get(idx);
+            self.unlink(kr, prev, idx);
+            if !evicted.is_closed() {
+                let evicted_agent = self.owners.meta(evicted.owner_id()).agent_idx;
+                self.note_agent_key_closed(evicted_agent);
+            }
+            self.free_interval(idx);
+            if in_horizon {
+                self.stats.history_evicted += 1;
+            }
+        }
+
+        let mut owner_meta = owner_id & OWNER_ID_MASK;
+        if ev.closed {
+            owner_meta |= INTERVAL_FLAG_CLOSED;
+        }
+        if ev.connected {
+            owner_meta |= INTERVAL_FLAG_CONNECTED;
+        }
+        let remote = ev.remote.map_or(EMPTY, |r| self.remotes.acquire(r));
+        let (first_i32, finish_i32, is_wide) = self.pack_times(ev.first_seen, finish);
+        let old_head = self.key_head(kr);
+        let idx = self.intervals.alloc(IntervalNode {
+            lease_lo: ev.lease_id as u32,
+            lease_hi: (ev.lease_id >> 32) as u32,
+            first: first_i32,
+            finish: finish_i32,
+            owner_meta,
+            remote,
+            next: old_head,
+        });
+        if is_wide {
+            self.wide_times.insert(idx, (ev.first_seen, finish));
+        }
+        self.set_key_head(kr, idx);
+
+        let now_active = self.recompute_has_active(kr);
+        self.sync_presence(kr, was_active, now_active);
+        if !ev.closed {
+            self.track_agent_key(agent_idx, kr);
+        }
+        if mark {
+            self.mark_seen(agent_idx, kr, ev.lease_id);
+        }
+        let deadline = if ev.closed {
             finish.saturating_add(self.config.horizon_secs)
         } else {
             finish
         };
-        self.ensure_queued(key_ref, wheel_at);
+        self.ensure_queued(kr, deadline);
+        Ok(true)
+    }
+
+    fn apply_address(
+        &mut self,
+        owner: &OwnerInput<'_>,
+        ev: &WireEvent,
+        key: AddrKey,
+    ) -> Result<bool, String> {
+        let closing = ev.op == LeaseOp::AddrClose || ev.closed;
+        let finish = if closing {
+            ev.last_seen.max(ev.first_seen)
+        } else {
+            ev.last_seen.saturating_add(ev.ttl_seconds as i64)
+        };
+        let agent = self.owners.find_agent(owner.agent_id);
+        let found = agent.and_then(|agent_idx| {
+            self.addr_leases.get(&key).and_then(|set| {
+                set.leases
+                    .iter()
+                    .position(|l| l.lease_id == ev.lease_id && l.agent_idx == agent_idx)
+            })
+        });
+        let mark = !closing
+            && ev.op == LeaseOp::Snapshot
+            && agent.is_some_and(|a| self.snapshots.contains_key(&a));
+        let seen_growth = match agent {
+            Some(agent_idx) if mark => self.seen_addr_growth(agent_idx),
+            _ => 0,
+        };
+
+        if let (Some(pos), Some(agent_idx)) = (found, agent) {
+            let lease = self.addr_leases[&key].leases[pos];
+            if lease.first != ev.first_seen {
+                return Err("lease_id_first_seen_mismatch".into());
+            }
+            if lease.closed {
+                if closing {
+                    self.stats.duplicate_closes += 1;
+                } else {
+                    self.stats.stale_reopens_ignored += 1;
+                }
+                return Ok(true);
+            }
+            if self.budget_bounded() && !self.admit(false, false, seen_growth) {
+                return Ok(false);
+            }
+            if let Some(set) = self.addr_leases.get_mut(&key) {
+                let lease = &mut set.leases[pos];
+                if closing {
+                    lease.closed = true;
+                    lease.finish = finish.min(lease.finish);
+                } else {
+                    lease.finish = lease.finish.max(finish);
+                }
+            }
+            if mark {
+                self.mark_seen_addr(agent_idx, key, ev.lease_id);
+            }
+            self.refresh_addr(key);
+            return Ok(true);
+        }
+
+        if closing || finish < self.prune_cutoff() {
+            return Ok(true);
+        }
+
+        if self.budget_bounded() {
+            let mut growth = self.owners.agent_growth(owner.agent_id) + seen_growth;
+            growth += match self.addr_leases.get(&key) {
+                Some(set) => {
+                    vec_growth_bytes::<AddrLease>(set.leases.len(), set.leases.capacity(), 1)
+                }
+                None => {
+                    map_growth_bytes(
+                        self.addr_leases.len(),
+                        self.addr_leases.capacity(),
+                        ADDR_LEASES_ENTRY_BYTES,
+                    ) + vec_growth_bytes::<AddrLease>(0, 0, 1)
+                }
+            };
+            growth += self.addr_heap_growth();
+            if self.addr_find(&key).is_none() {
+                growth += self.addr_presence.alloc_growth_bytes()
+                    + self.addr_idx.projected_growth_bytes();
+            }
+            if !self.admit(false, false, growth) {
+                return Ok(false);
+            }
+        }
+
+        let agent_idx = self.owners.intern_agent(owner.agent_id);
+        self.addr_leases
+            .entry(key)
+            .or_insert_with(|| AddrLeaseSet {
+                leases: Vec::new(),
+                scheduled: None,
+            })
+            .leases
+            .push(AddrLease {
+                lease_id: ev.lease_id,
+                first: ev.first_seen,
+                finish,
+                agent_idx,
+                closed: false,
+            });
+        if mark {
+            self.mark_seen_addr(agent_idx, key, ev.lease_id);
+        }
+        self.refresh_addr(key);
         Ok(true)
     }
 
@@ -973,12 +1355,15 @@ impl OwnershipShard {
     }
 
     /// Time-T lookup with an explicit skew tolerance (`0` for exact boundaries).
+    ///
+    /// Every qualifying interval is ranked before owners are counted, so the
+    /// winner and ambiguity do not depend on history order.
     pub fn lookup_with_skew(&self, key: &LookupKey, time: i64, skew: i64) -> LookupOutcome {
         let Some(key_ref) = self.find_lookup_key(key) else {
             return LookupOutcome::NotFound;
         };
         let mut cur = self.key_head(key_ref);
-        let mut best: Option<(u32, i64, i64, bool, bool, Option<RemoteEndpoint>)> = None;
+        let mut best: Option<Candidate> = None;
         let mut tied = false;
         let mut seen_inline = [EMPTY; 8];
         let mut seen_len = 0usize;
@@ -989,12 +1374,10 @@ impl OwnershipShard {
             let (first, finish) = self.get_times(cur, &node);
             if first.saturating_sub(skew) <= time && time < finish.saturating_add(skew) {
                 let owner_id = node.owner_id();
-                let already_seen = if seen_len <= seen_inline.len() {
-                    seen_inline[..seen_len].contains(&owner_id)
-                } else {
-                    seen_inline.contains(&owner_id) || seen_overflow.contains(&owner_id)
-                };
-                if !already_seen {
+                let inline_len = seen_len.min(seen_inline.len());
+                if !seen_inline[..inline_len].contains(&owner_id)
+                    && !seen_overflow.contains(&owner_id)
+                {
                     if seen_len < seen_inline.len() {
                         seen_inline[seen_len] = owner_id;
                     } else {
@@ -1002,42 +1385,33 @@ impl OwnershipShard {
                     }
                     seen_len += 1;
                 }
-                let remote = if node.has_remote() {
-                    self.connected_remotes.get(&cur).copied()
-                } else {
-                    None
+                let candidate = Candidate {
+                    owner_id,
+                    lease_id: node.lease_id(),
+                    first,
+                    finish,
+                    closed: node.is_closed(),
+                    connected: node.is_connected(),
+                    remote: node.remote,
                 };
                 match best {
-                    None => {
-                        best = Some((
+                    None => best = Some(candidate),
+                    Some(current) => {
+                        match self.compare_owner_order(
                             owner_id,
                             first,
-                            finish,
-                            node.is_closed(),
-                            node.is_connected(),
-                            remote,
-                        ));
-                    }
-                    Some((best_owner, best_first, _, _, _, _)) => {
-                        if best_owner != owner_id {
-                            match self.compare_owner_order(owner_id, first, best_owner, best_first)
-                            {
-                                Ordering::Greater => {
-                                    best = Some((
-                                        owner_id,
-                                        first,
-                                        finish,
-                                        node.is_closed(),
-                                        node.is_connected(),
-                                        remote,
-                                    ));
-                                    tied = false;
-                                }
-                                Ordering::Equal => {
-                                    tied = true;
-                                }
-                                Ordering::Less => {}
+                            current.owner_id,
+                            current.first,
+                        ) {
+                            Ordering::Greater => {
+                                best = Some(candidate);
+                                tied = false;
                             }
+                            Ordering::Equal if owner_id != current.owner_id => tied = true,
+                            Ordering::Equal if candidate.lease_id < current.lease_id => {
+                                best = Some(candidate);
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -1045,7 +1419,7 @@ impl OwnershipShard {
             cur = node.next;
         }
 
-        let Some((owner_id, first_seen, finish, closed, connected, remote)) = best else {
+        let Some(best) = best else {
             return LookupOutcome::NotFound;
         };
         if seen_len > 1 {
@@ -1058,12 +1432,12 @@ impl OwnershipShard {
             }
         } else {
             LookupOutcome::Found {
-                owner_id,
-                first_seen,
-                finish,
-                closed,
-                connected,
-                remote,
+                owner_id: best.owner_id,
+                first_seen: best.first,
+                finish: best.finish,
+                closed: best.closed,
+                connected: best.connected,
+                remote: (best.remote != EMPTY).then(|| self.remotes.get(best.remote)),
                 ambiguous: seen_len > 1,
                 competing_owners: competing,
             }
@@ -1100,90 +1474,218 @@ impl OwnershipShard {
 
     /// Advance logical clock through `now_secs`, expiring leases and dropping
     /// intervals past the history horizon using the lazy timing wheel.
+    ///
+    /// The first call, or a jump of a full wheel rotation, rescans every key;
+    /// otherwise only the slots for the elapsed ticks are drained.
     pub fn advance_time(&mut self, now_secs: i64) {
-        let mut due = Vec::new();
         match self.wheel.last_now {
             Some(prev) if now_secs < prev => return,
             Some(prev) if now_secs - prev < WHEEL_SLOTS as i64 => {
+                self.wheel.last_now = Some(now_secs);
                 for tick in (prev + 1)..=now_secs {
-                    self.wheel.drain_slot(ExpiryWheel::slot_for(tick), &mut due);
+                    let mut cur = self.wheel.take_slot(ExpiryWheel::slot_for(tick));
+                    while cur != EMPTY {
+                        let node = self.wheel.release(cur);
+                        cur = node.next;
+                        self.expire_due(node.key_ref, tick, now_secs);
+                    }
                 }
             }
             _ => {
+                self.wheel.last_now = Some(now_secs);
                 for slot in 0..WHEEL_SLOTS {
-                    self.wheel.drain_slot(slot, &mut due);
+                    let mut cur = self.wheel.take_slot(slot);
+                    while cur != EMPTY {
+                        cur = self.wheel.release(cur).next;
+                    }
+                }
+                let families = [
+                    (KEY_FAM_ENDPOINT, self.endpoints.high_water()),
+                    (KEY_FAM_EXACT, self.exact_peers.high_water()),
+                    (KEY_FAM_RELAXED, self.relaxed_peers.high_water()),
+                ];
+                for (family, high_water) in families {
+                    for slot in 0..high_water as u32 {
+                        let key_ref = Self::pack_key_ref(family, slot);
+                        if self.key_exists(key_ref) {
+                            self.expire_key(key_ref, now_secs);
+                        }
+                    }
                 }
             }
         }
-        self.wheel.last_now = Some(now_secs);
+        self.expire_addr_leases(now_secs);
+    }
 
+    /// Handle a wheel node drained at `tick`: a node whose key has since moved
+    /// to an earlier deadline is dropped, and a node for a deadline one or more
+    /// rotations ahead is re-queued in place.
+    fn expire_due(&mut self, key_ref: u32, tick: i64, now_secs: i64) {
+        if !self.key_exists(key_ref) {
+            return;
+        }
+        if (self.key_flags(key_ref) & KEY_FLAG_WHEEL_QUEUED) != 0 {
+            let deadline = self.key_deadline(key_ref);
+            if deadline > tick {
+                if ExpiryWheel::slot_for(deadline) == ExpiryWheel::slot_for(tick) {
+                    self.wheel.push(key_ref, deadline);
+                }
+                return;
+            }
+        }
+        self.expire_key(key_ref, now_secs);
+    }
+
+    fn expire_key(&mut self, key_ref: u32, now_secs: i64) {
         let horizon = self.config.horizon_secs;
-        for key_ref in due {
-            if !self.key_exists(key_ref) {
+        self.set_key_flag(key_ref, KEY_FLAG_WHEEL_QUEUED, false);
+        let was_active = self.key_has_active(key_ref);
+        let mut prev = EMPTY;
+        let mut cur = self.key_head(key_ref);
+        let mut earliest_next: Option<i64> = None;
+
+        while cur != EMPTY {
+            let mut node = *self.intervals.get(cur);
+            let next = node.next;
+            let (_first, finish) = self.get_times(cur, &node);
+            let mut closed = node.is_closed();
+
+            if !closed && finish <= now_secs {
+                closed = true;
+                node.set_closed();
+                self.intervals.get_mut(cur).set_closed();
+                self.stats.expired_leases += 1;
+                let agent_idx = self.owners.meta(node.owner_id()).agent_idx;
+                self.note_agent_key_closed(agent_idx);
+            }
+
+            if closed && finish.saturating_add(horizon) <= now_secs {
+                self.unlink(key_ref, prev, cur);
+                self.free_interval(cur);
+                cur = next;
                 continue;
             }
-            self.set_key_flag(key_ref, KEY_FLAG_WHEEL_QUEUED, false);
-            let was_active = self.key_has_active(key_ref);
-            let mut prev = EMPTY;
-            let mut cur = self.key_head(key_ref);
-            let mut earliest_next: Option<i64> = None;
 
-            while cur != EMPTY {
-                let mut node = *self.intervals.get(cur);
-                let next = node.next;
-                let (_first, finish) = self.get_times(cur, &node);
-                let mut closed = node.is_closed();
+            let event_at = if closed {
+                finish.saturating_add(horizon)
+            } else {
+                finish
+            };
+            earliest_next = Some(earliest_next.map_or(event_at, |e| e.min(event_at)));
+            prev = cur;
+            cur = next;
+        }
 
-                if !closed && finish <= now_secs {
-                    closed = true;
-                    node.set_closed();
-                    self.intervals.get_mut(cur).set_closed();
+        let now_active = self.recompute_has_active(key_ref);
+        self.sync_presence(key_ref, was_active, now_active);
+
+        if self.key_head(key_ref) == EMPTY {
+            self.remove_empty_key(key_ref);
+            self.stats.expired_keys += 1;
+        } else if let Some(at) = earliest_next {
+            self.ensure_queued(key_ref, at);
+        }
+    }
+
+    fn expire_addr_leases(&mut self, now_secs: i64) {
+        let horizon = self.config.horizon_secs;
+        while let Some(&Reverse((at, partition, ip))) = self.addr_expiry.peek() {
+            if at > now_secs {
+                break;
+            }
+            self.addr_expiry.pop();
+            let key = AddrKey { ip, partition };
+            let Some(set) = self.addr_leases.get_mut(&key) else {
+                continue;
+            };
+            if set.scheduled != Some(at) {
+                continue;
+            }
+            set.scheduled = None;
+            for lease in set.leases.iter_mut() {
+                if !lease.closed && lease.finish <= now_secs {
+                    lease.closed = true;
                     self.stats.expired_leases += 1;
-                    let agent_idx = self.owners.meta(node.owner_id()).agent_idx;
-                    self.note_agent_key_closed(agent_idx);
                 }
+            }
+            set.leases
+                .retain(|l| !(l.closed && l.finish.saturating_add(horizon) <= now_secs));
+            self.refresh_addr(key);
+        }
+    }
 
-                if closed && finish.saturating_add(horizon) <= now_secs {
-                    if prev == EMPTY {
-                        self.set_key_head(key_ref, next);
-                    } else {
-                        self.intervals.get_mut(prev).next = next;
-                    }
-                    if node.has_remote() {
-                        self.connected_remotes.remove(&cur);
-                    }
-                    self.wide_times.remove(&cur);
-                    self.intervals.free(cur);
-                    cur = next;
-                    continue;
+    fn close_omitted_addr_leases(&mut self, agent_idx: u32, session: &SnapshotSession) -> u64 {
+        let snapshot_time = session.snapshot_time;
+        let mut closed = 0u64;
+        let mut touched = Vec::new();
+        for (key, set) in self.addr_leases.iter_mut() {
+            let mut changed = false;
+            for lease in set.leases.iter_mut() {
+                if lease.agent_idx == agent_idx
+                    && !lease.closed
+                    && !session.seen_addrs.contains(&(*key, lease.lease_id))
+                    && lease.first <= snapshot_time
+                    && snapshot_time < lease.finish
+                {
+                    lease.closed = true;
+                    lease.finish = snapshot_time;
+                    changed = true;
+                    closed += 1;
                 }
-
-                let event_at = if closed {
-                    finish.saturating_add(horizon)
-                } else {
-                    finish
-                };
-                earliest_next = Some(match earliest_next {
-                    Some(existing) => existing.min(event_at),
-                    None => event_at,
-                });
-                prev = cur;
-                cur = next;
             }
-
-            let now_active = self.recompute_has_active(key_ref);
-            if was_active && !now_active {
-                let (part, ip) = self.key_partition_ip(key_ref);
-                self.addr_dec_socket(part, ip);
-            }
-
-            if self.key_head(key_ref) == EMPTY {
-                self.remove_empty_key(key_ref);
-                self.stats.expired_keys += 1;
-            } else if let Some(at) = earliest_next {
-                self.ensure_queued(key_ref, at);
+            if changed {
+                touched.push(*key);
             }
         }
+        for key in touched {
+            self.refresh_addr(key);
+        }
+        closed
+    }
+
+    /// Re-derive an address's lease presence from its lease set and schedule
+    /// the set's next expiry or horizon event.
+    fn refresh_addr(&mut self, key: AddrKey) {
+        let horizon = self.config.horizon_secs;
+        let heap_fits = self.fits(self.addr_heap_growth());
+        let mut active = false;
+        let mut remove = false;
+        if let Some(set) = self.addr_leases.get_mut(&key) {
+            active = set.leases.iter().any(|l| !l.closed);
+            let next = set
+                .leases
+                .iter()
+                .map(|l| {
+                    if l.closed {
+                        l.finish.saturating_add(horizon)
+                    } else {
+                        l.finish
+                    }
+                })
+                .min();
+            match (next, set.scheduled) {
+                (None, _) => remove = true,
+                (Some(at), None) => {
+                    set.scheduled = Some(at);
+                    self.addr_expiry.push(Reverse((at, key.partition, key.ip)));
+                }
+                (Some(at), Some(scheduled)) if at < scheduled && heap_fits => {
+                    set.scheduled = Some(at);
+                    self.addr_expiry.push(Reverse((at, key.partition, key.ip)));
+                }
+                _ => {}
+            }
+        }
+        if remove {
+            self.addr_leases.remove(&key);
+        }
+        self.addr_update(key, |refs| {
+            if active {
+                refs | ADDR_LEASE_FLAG
+            } else {
+                refs & ADDR_SOCKET_MASK
+            }
+        });
     }
 
     fn compare_owner_order(
@@ -1217,108 +1719,256 @@ impl OwnershipShard {
         mb.pid.cmp(&ma.pid)
     }
 
-    fn allow_budget(&mut self, connected: bool, is_new_key: bool) -> bool {
-        if self.config.max_entries == usize::MAX && self.config.max_bytes == usize::MAX {
+    #[inline]
+    fn budget_bounded(&self) -> bool {
+        self.config.max_entries != usize::MAX || self.config.max_bytes != usize::MAX
+    }
+
+    /// Admit an event whose projected allocation growth is `growth` bytes,
+    /// refusing `connected` leases before they reach the `bound` reserve.
+    fn admit(&mut self, connected: bool, new_key: bool, growth: usize) -> bool {
+        if !self.budget_bounded() {
             return true;
         }
-        let reserve_entries = if connected && self.config.max_entries != usize::MAX {
-            (self.config.max_entries as u128 * self.config.bound_reserve_bps as u128 / 10_000)
-                as usize
-        } else {
-            0
-        };
-        let entry_limit = self.config.max_entries.saturating_sub(reserve_entries);
-        let projected_entries = self.key_count() + usize::from(is_new_key);
-        if projected_entries > entry_limit {
-            if connected {
-                self.stats.budget_refusals_connected += 1;
-            } else {
-                self.stats.budget_refusals_bound += 1;
-            }
-            return false;
-        }
-
-        if self.config.max_bytes != usize::MAX {
-            let reserve_bytes = if connected {
-                (self.config.max_bytes as u128 * self.config.bound_reserve_bps as u128 / 10_000)
-                    as usize
+        let reserve = |limit: usize| {
+            if connected && limit != usize::MAX {
+                (limit as u128 * self.config.bound_reserve_bps as u128 / 10_000) as usize
             } else {
                 0
-            };
-            let byte_limit = self.config.max_bytes.saturating_sub(reserve_bytes);
-            let growth = if is_new_key {
-                size_of::<ExactPeerEntry>()
-                    + size_of::<IntervalNode>()
-                    + self.endpoint_idx.projected_growth_bytes()
-            } else {
-                size_of::<IntervalNode>()
-            };
-            if self
+            }
+        };
+        let entry_limit = self
+            .config
+            .max_entries
+            .saturating_sub(reserve(self.config.max_entries));
+        let entries_ok = !new_key || self.key_count() < entry_limit;
+        let byte_limit = self
+            .config
+            .max_bytes
+            .saturating_sub(reserve(self.config.max_bytes));
+        let bytes_ok = growth == 0
+            || self.config.max_bytes == usize::MAX
+            || self
                 .memory_stats()
                 .total_allocated_bytes()
                 .saturating_add(growth)
-                > byte_limit
-            {
-                if connected {
-                    self.stats.budget_refusals_connected += 1;
-                } else {
-                    self.stats.budget_refusals_bound += 1;
-                }
-                return false;
-            }
+                <= byte_limit;
+        if entries_ok && bytes_ok {
+            return true;
         }
-        true
+        if connected {
+            self.stats.budget_refusals_connected += 1;
+        } else {
+            self.stats.budget_refusals_bound += 1;
+        }
+        false
     }
 
-    fn evict_one_interval(&mut self, key_ref: u32, prune_cutoff: i64) {
+    /// Whether optional growth (an earlier expiry reschedule) fits the hard cap.
+    fn fits(&self, growth: usize) -> bool {
+        growth == 0
+            || self.config.max_bytes == usize::MAX
+            || self
+                .memory_stats()
+                .total_allocated_bytes()
+                .saturating_add(growth)
+                <= self.config.max_bytes
+    }
+
+    fn new_key_growth(&self, key: &EventKey) -> usize {
+        let (slab, slots) = match key {
+            EventKey::Endpoint(_) => (
+                self.endpoints.alloc_growth_bytes(),
+                self.endpoint_idx.projected_growth_bytes(),
+            ),
+            EventKey::ExactPeer(_) => (
+                self.exact_peers.alloc_growth_bytes(),
+                self.exact_peer_idx.projected_growth_bytes(),
+            ),
+            EventKey::RelaxedPeer(_) => (
+                self.relaxed_peers.alloc_growth_bytes(),
+                self.relaxed_peer_idx.projected_growth_bytes(),
+            ),
+            EventKey::Address(_) => (0, 0),
+        };
+        slab + slots + self.wheel.push_growth_bytes()
+    }
+
+    fn track_growth(&self, agent_idx: Option<u32>) -> usize {
+        match agent_idx.and_then(|a| self.agent_keys.get(&a)) {
+            Some(entry) => vec_growth_bytes::<u32>(entry.keys.len(), entry.keys.capacity(), 1),
+            None => {
+                map_growth_bytes(
+                    self.agent_keys.len(),
+                    self.agent_keys.capacity(),
+                    AGENT_KEYS_ENTRY_BYTES,
+                ) + vec_growth_bytes::<u32>(0, 0, 1)
+            }
+        }
+    }
+
+    fn presence_growth(&self, key: &EventKey) -> usize {
+        let (partition, ip) = event_partition_ip(key);
+        if self.addr_find(&AddrKey::new(partition, ip)).is_some() {
+            0
+        } else {
+            self.addr_presence.alloc_growth_bytes() + self.addr_idx.projected_growth_bytes()
+        }
+    }
+
+    #[inline]
+    fn wide_growth(&self) -> usize {
+        map_growth_bytes(
+            self.wide_times.len(),
+            self.wide_times.capacity(),
+            WIDE_ENTRY_BYTES,
+        )
+    }
+
+    fn seen_growth(&self, agent_idx: u32) -> usize {
+        self.snapshots.get(&agent_idx).map_or(0, |s| {
+            map_growth_bytes(s.seen.len(), s.seen.capacity(), SEEN_ENTRY_BYTES)
+        })
+    }
+
+    fn seen_addr_growth(&self, agent_idx: u32) -> usize {
+        self.snapshots.get(&agent_idx).map_or(0, |s| {
+            map_growth_bytes(
+                s.seen_addrs.len(),
+                s.seen_addrs.capacity(),
+                SEEN_ADDR_ENTRY_BYTES,
+            )
+        })
+    }
+
+    #[inline]
+    fn addr_heap_growth(&self) -> usize {
+        vec_growth_bytes::<Reverse<(i64, u32, [u8; 16])>>(
+            self.addr_expiry.len(),
+            self.addr_expiry.capacity(),
+            1,
+        )
+    }
+
+    fn mark_seen(&mut self, agent_idx: u32, key_ref: u32, lease_id: u64) {
+        if let Some(session) = self.snapshots.get_mut(&agent_idx) {
+            session.seen.insert((key_ref, lease_id));
+        }
+    }
+
+    fn mark_seen_addr(&mut self, agent_idx: u32, key: AddrKey, lease_id: u64) {
+        if let Some(session) = self.snapshots.get_mut(&agent_idx) {
+            session.seen_addrs.insert((key, lease_id));
+        }
+    }
+
+    fn lookup_owner(
+        &mut self,
+        owner: &OwnerInput<'_>,
+        partition: u32,
+        cache: Option<&mut OwnerSlot>,
+    ) -> Result<OwnerLookup, String> {
+        if let Some(slot) = &cache
+            && slot.id != EMPTY
+            && slot.partition == partition
+        {
+            return Ok(OwnerLookup {
+                id: Some(slot.id),
+                hash: 0,
+                len: 0,
+            });
+        }
+        let lookup = self.owners.lookup(partition, owner)?;
+        if let (Some(id), Some(slot)) = (lookup.id, cache) {
+            *slot = OwnerSlot { id, partition };
+        }
+        Ok(lookup)
+    }
+
+    fn insert_owner(
+        &mut self,
+        partition: u32,
+        owner: &OwnerInput<'_>,
+        lookup: &OwnerLookup,
+        cache: Option<&mut OwnerSlot>,
+    ) -> Result<u32, String> {
+        let id = self.owners.insert(partition, owner, lookup)?;
+        if let Some(slot) = cache {
+            *slot = OwnerSlot { id, partition };
+        }
+        Ok(id)
+    }
+
+    #[inline]
+    fn prune_cutoff(&self) -> i64 {
+        self.config
+            .prune_before
+            .unwrap_or_else(|| -self.config.horizon_secs)
+    }
+
+    /// Choose the history-cap victim: intervals already past `cutoff` first,
+    /// then the oldest by `(finish, first)`. The rank's first element is
+    /// `true` for an in-horizon interval.
+    fn cap_victim(&self, key_ref: u32, cutoff: i64) -> Option<(u32, u32, (bool, i64, i64))> {
         let mut prev = EMPTY;
         let mut cur = self.key_head(key_ref);
-        let mut victim_beyond: Option<(u32, u32, i64)> = None;
-        let mut victim_any: Option<(u32, u32, i64, i64)> = None;
-
+        let mut victim: Option<(u32, u32, (bool, i64, i64))> = None;
         while cur != EMPTY {
             let node = *self.intervals.get(cur);
             let (first, finish) = self.get_times(cur, &node);
-            if finish < prune_cutoff {
-                match victim_beyond {
-                    None => victim_beyond = Some((prev, cur, finish)),
-                    Some((_, _, bf)) if finish < bf => victim_beyond = Some((prev, cur, finish)),
-                    _ => {}
-                }
-            }
-            match victim_any {
-                None => victim_any = Some((prev, cur, finish, first)),
-                Some((_, _, bf, bfirst)) if (finish, first) < (bf, bfirst) => {
-                    victim_any = Some((prev, cur, finish, first));
-                }
-                _ => {}
+            let rank = (finish >= cutoff, finish, first);
+            if victim.is_none_or(|(_, _, best)| rank < best) {
+                victim = Some((prev, cur, rank));
             }
             prev = cur;
             cur = node.next;
         }
+        victim
+    }
 
-        let (v_prev, v_idx, counted) = if let Some((p, idx, _)) = victim_beyond {
-            (p, idx, false)
-        } else if let Some((p, idx, _, _)) = victim_any {
-            (p, idx, true)
-        } else {
+    /// Count a `late_conflict` when an owner's validity changes over
+    /// `[start, end)` at or before the late cutoff while overlapping a
+    /// different owner's interval.
+    fn note_late_conflict(&mut self, key_ref: u32, owner_id: u32, start: i64, end: i64) {
+        let Some(cutoff) = self.config.late_cutoff_secs else {
             return;
         };
+        let end = end.min(cutoff.saturating_add(1));
+        if start >= end {
+            return;
+        }
+        let mut cur = self.key_head(key_ref);
+        while cur != EMPTY {
+            let node = *self.intervals.get(cur);
+            if node.owner_id() != owner_id {
+                let (first, finish) = self.get_times(cur, &node);
+                if first < end && start < finish {
+                    self.stats.late_conflicts += 1;
+                    return;
+                }
+            }
+            cur = node.next;
+        }
+    }
 
-        let victim = *self.intervals.get(v_idx);
-        if v_prev == EMPTY {
-            self.set_key_head(key_ref, victim.next);
+    fn unlink(&mut self, key_ref: u32, prev: u32, idx: u32) {
+        let next = self.intervals.get(idx).next;
+        if prev == EMPTY {
+            self.set_key_head(key_ref, next);
         } else {
-            self.intervals.get_mut(v_prev).next = victim.next;
+            self.intervals.get_mut(prev).next = next;
         }
-        if victim.has_remote() {
-            self.connected_remotes.remove(&v_idx);
+    }
+
+    fn free_interval(&mut self, idx: u32) {
+        let node = *self.intervals.get(idx);
+        if node.remote != EMPTY {
+            self.remotes.release(node.remote);
         }
-        self.wide_times.remove(&v_idx);
-        self.intervals.free(v_idx);
-        if counted {
-            self.stats.history_evicted += 1;
+        if node.is_wide() {
+            self.wide_times.remove(&idx);
         }
+        self.intervals.free(idx);
     }
 
     fn track_agent_key(&mut self, agent_idx: u32, key_ref: u32) {
@@ -1393,8 +2043,7 @@ impl OwnershipShard {
 
     #[inline]
     fn get_times(&self, idx: u32, node: &IntervalNode) -> (i64, i64) {
-        if node.first == i32::MIN
-            && node.finish == i32::MIN
+        if node.is_wide()
             && let Some(&pair) = self.wide_times.get(&idx)
         {
             return pair;
@@ -1409,11 +2058,12 @@ impl OwnershipShard {
     fn set_times(&mut self, idx: u32, first: i64, finish: i64) {
         let (fi, ei, wide) = self.pack_times(first, finish);
         let node = self.intervals.get_mut(idx);
+        let was_wide = node.is_wide();
         node.first = fi;
         node.finish = ei;
         if wide {
             self.wide_times.insert(idx, (first, finish));
-        } else {
+        } else if was_wide {
             self.wide_times.remove(&idx);
         }
     }
@@ -1472,12 +2122,13 @@ impl OwnershipShard {
             .map(|slot| Self::pack_key_ref(KEY_FAM_RELAXED, slot))
     }
 
+    /// Insert a socket key. Callers pass only socket families.
     fn insert_key_event(&mut self, key: &EventKey) -> u32 {
         match *key {
             EventKey::Endpoint(k) => {
                 let slot = self.endpoints.alloc(EndpointEntry {
                     key: k,
-                    hist_head: EMPTY,
+                    ..EndpointEntry::default()
                 });
                 let seed = self.endpoint_idx.seed();
                 let h = hash_endpoint(seed, &k);
@@ -1489,7 +2140,7 @@ impl OwnershipShard {
             EventKey::ExactPeer(k) => {
                 let slot = self.exact_peers.alloc(ExactPeerEntry {
                     key: k,
-                    hist_head: EMPTY,
+                    ..ExactPeerEntry::default()
                 });
                 let seed = self.exact_peer_idx.seed();
                 let h = hash_exact(seed, &k);
@@ -1501,7 +2152,7 @@ impl OwnershipShard {
             EventKey::RelaxedPeer(k) => {
                 let slot = self.relaxed_peers.alloc(RelaxedPeerEntry {
                     key: k,
-                    hist_head: EMPTY,
+                    ..RelaxedPeerEntry::default()
                 });
                 let seed = self.relaxed_peer_idx.seed();
                 let h = hash_relaxed(seed, &k);
@@ -1510,7 +2161,7 @@ impl OwnershipShard {
                     .insert(h, slot, |s| hash_relaxed(seed, &slab.get(s).key));
                 Self::pack_key_ref(KEY_FAM_RELAXED, slot)
             }
-            EventKey::Address(_) => unreachable!("address events handled before key insert"),
+            EventKey::Address(_) => unreachable!("address events never insert socket keys"),
         }
     }
 
@@ -1582,6 +2233,28 @@ impl OwnershipShard {
     }
 
     #[inline]
+    fn key_deadline(&self, key_ref: u32) -> i64 {
+        let (fam, slot) = Self::unpack_key_ref(key_ref);
+        let rel = match fam {
+            KEY_FAM_ENDPOINT => self.endpoints.get(slot).deadline,
+            KEY_FAM_EXACT => self.exact_peers.get(slot).deadline,
+            _ => self.relaxed_peers.get(slot).deadline,
+        };
+        self.config.epoch_secs + rel as i64
+    }
+
+    #[inline]
+    fn set_key_deadline(&mut self, key_ref: u32, at: i64) {
+        let rel = (at - self.config.epoch_secs) as i32;
+        let (fam, slot) = Self::unpack_key_ref(key_ref);
+        match fam {
+            KEY_FAM_ENDPOINT => self.endpoints.get_mut(slot).deadline = rel,
+            KEY_FAM_EXACT => self.exact_peers.get_mut(slot).deadline = rel,
+            _ => self.relaxed_peers.get_mut(slot).deadline = rel,
+        }
+    }
+
+    #[inline]
     fn key_flags(&self, key_ref: u32) -> u8 {
         let (fam, slot) = Self::unpack_key_ref(key_ref);
         match fam {
@@ -1645,117 +2318,98 @@ impl OwnershipShard {
         }
     }
 
-    #[inline]
+    fn sync_presence(&mut self, key_ref: u32, was_active: bool, now_active: bool) {
+        if was_active == now_active {
+            return;
+        }
+        let (partition, ip) = self.key_partition_ip(key_ref);
+        self.addr_update(AddrKey::new(partition, ip), |refs| {
+            let sockets = refs & ADDR_SOCKET_MASK;
+            let sockets = if now_active {
+                sockets.saturating_add(1).min(ADDR_SOCKET_MASK)
+            } else {
+                sockets.saturating_sub(1)
+            };
+            (refs & ADDR_LEASE_FLAG) | sockets
+        });
+    }
+
+    /// Queue `key_ref` for its next expiry event, moving an already queued key
+    /// to an earlier deadline. Deadlines behind the clock fire on the next tick.
+    /// Before the clock is initialized the first `advance_time` rescans every
+    /// key, so a queued key is not moved.
     fn ensure_queued(&mut self, key_ref: u32, at: i64) {
+        let floor = self
+            .wheel
+            .last_now
+            .map_or(i64::MIN, |now| now.saturating_add(1));
+        let lo = self.config.epoch_secs.saturating_add(i32::MIN as i64);
+        let hi = self.config.epoch_secs.saturating_add(i32::MAX as i64);
+        let at = at.max(floor).clamp(lo, hi);
         if (self.key_flags(key_ref) & KEY_FLAG_WHEEL_QUEUED) == 0 {
             self.set_key_flag(key_ref, KEY_FLAG_WHEEL_QUEUED, true);
-            self.wheel.push(key_ref, at);
-        }
-    }
-
-    fn addr_inc_socket(&mut self, partition: u32, ip: [u8; 16]) {
-        let key = AddrKey::new(partition, ip);
-        let h = hash_addr(self.addr_idx.seed(), &key);
-        let slab = &self.addr_presence;
-        if let Some(slot) = self.addr_idx.find(h, |s| {
-            let e = slab.get(s);
-            e.key.partition == key.partition && e.key.ip == key.ip
-        }) {
-            let refs = &mut self.addr_presence.get_mut(slot).refs;
-            let sock = *refs & ADDR_SOCKET_MASK;
-            if sock < ADDR_SOCKET_MASK {
-                *refs = (*refs & !ADDR_SOCKET_MASK) | (sock + 1);
-            }
+        } else if self.wheel.last_now.is_none()
+            || at >= self.key_deadline(key_ref)
+            || !self.fits(self.wheel.push_growth_bytes())
+        {
             return;
         }
-        let slot = self.addr_presence.alloc(AddrEntry { key, refs: 1 });
-        let seed = self.addr_idx.seed();
-        let slab = &self.addr_presence;
-        self.addr_idx
-            .insert(h, slot, |s| hash_addr(seed, &slab.get(s).key));
+        self.set_key_deadline(key_ref, at);
+        self.wheel.push(key_ref, at);
     }
 
-    fn addr_dec_socket(&mut self, partition: u32, ip: [u8; 16]) {
-        let key = AddrKey::new(partition, ip);
+    fn addr_find(&self, key: &AddrKey) -> Option<u32> {
+        let h = hash_addr(self.addr_idx.seed(), key);
+        let slab = &self.addr_presence;
+        self.addr_idx.find(h, |s| {
+            let e = slab.get(s);
+            e.key.partition == key.partition && e.key.ip == key.ip
+        })
+    }
+
+    /// Apply `update` to an address-presence entry, creating it when the result
+    /// is non-zero and removing it when the result is zero.
+    fn addr_update(&mut self, key: AddrKey, update: impl FnOnce(u32) -> u32) {
         let seed = self.addr_idx.seed();
         let h = hash_addr(seed, &key);
-        let slab = &self.addr_presence;
-        let Some(slot) = self.addr_idx.find(h, |s| {
-            let e = slab.get(s);
-            e.key.partition == key.partition && e.key.ip == key.ip
-        }) else {
-            return;
-        };
-        let refs = self.addr_presence.get(slot).refs;
-        let sock = (refs & ADDR_SOCKET_MASK).saturating_sub(1);
-        let next = (refs & !ADDR_SOCKET_MASK) | sock;
-        if next == 0 {
-            let slab = &self.addr_presence;
-            self.addr_idx
-                .remove(h, |s| s == slot, |s| hash_addr(seed, &slab.get(s).key));
-            self.addr_presence.free(slot);
-        } else {
-            self.addr_presence.get_mut(slot).refs = next;
-        }
-    }
-
-    fn addr_inc_lease(&mut self, partition: u32, ip: [u8; 16]) {
-        let key = AddrKey::new(partition, ip);
-        let h = hash_addr(self.addr_idx.seed(), &key);
-        let slab = &self.addr_presence;
-        if let Some(slot) = self.addr_idx.find(h, |s| {
-            let e = slab.get(s);
-            e.key.partition == key.partition && e.key.ip == key.ip
-        }) {
-            let refs = &mut self.addr_presence.get_mut(slot).refs;
-            let leases = *refs >> ADDR_LEASE_SHIFT;
-            if leases < ADDR_LEASE_MAX {
-                *refs = (*refs & ADDR_SOCKET_MASK) | ((leases + 1) << ADDR_LEASE_SHIFT);
+        match self.addr_find(&key) {
+            Some(slot) => {
+                let next = update(self.addr_presence.get(slot).refs);
+                if next == 0 {
+                    let slab = &self.addr_presence;
+                    self.addr_idx
+                        .remove(h, |s| s == slot, |s| hash_addr(seed, &slab.get(s).key));
+                    self.addr_presence.free(slot);
+                } else {
+                    self.addr_presence.get_mut(slot).refs = next;
+                }
             }
-            return;
-        }
-        let slot = self.addr_presence.alloc(AddrEntry {
-            key,
-            refs: 1 << ADDR_LEASE_SHIFT,
-        });
-        let seed = self.addr_idx.seed();
-        let slab = &self.addr_presence;
-        self.addr_idx
-            .insert(h, slot, |s| hash_addr(seed, &slab.get(s).key));
-    }
-
-    fn addr_dec_lease(&mut self, partition: u32, ip: [u8; 16]) {
-        let key = AddrKey::new(partition, ip);
-        let seed = self.addr_idx.seed();
-        let h = hash_addr(seed, &key);
-        let slab = &self.addr_presence;
-        let Some(slot) = self.addr_idx.find(h, |s| {
-            let e = slab.get(s);
-            e.key.partition == key.partition && e.key.ip == key.ip
-        }) else {
-            return;
-        };
-        let refs = self.addr_presence.get(slot).refs;
-        let leases = (refs >> ADDR_LEASE_SHIFT).saturating_sub(1);
-        let next = (refs & ADDR_SOCKET_MASK) | (leases << ADDR_LEASE_SHIFT);
-        if next == 0 {
-            let slab = &self.addr_presence;
-            self.addr_idx
-                .remove(h, |s| s == slot, |s| hash_addr(seed, &slab.get(s).key));
-            self.addr_presence.free(slot);
-        } else {
-            self.addr_presence.get_mut(slot).refs = next;
+            None => {
+                let refs = update(0);
+                if refs == 0 {
+                    return;
+                }
+                let slot = self.addr_presence.alloc(AddrEntry { key, refs });
+                let slab = &self.addr_presence;
+                self.addr_idx
+                    .insert(h, slot, |s| hash_addr(seed, &slab.get(s).key));
+            }
         }
     }
 }
 
 #[inline]
 fn event_partition(key: &EventKey) -> u32 {
+    event_partition_ip(key).0
+}
+
+#[inline]
+fn event_partition_ip(key: &EventKey) -> (u32, [u8; 16]) {
     match key {
-        EventKey::Endpoint(k) => k.partition,
-        EventKey::ExactPeer(k) => k.partition,
-        EventKey::RelaxedPeer(k) => k.partition,
-        EventKey::Address(k) => k.partition,
+        EventKey::Endpoint(k) => (k.partition, k.ip),
+        EventKey::ExactPeer(k) => (k.partition, k.ip),
+        EventKey::RelaxedPeer(k) => (k.partition, k.ip),
+        EventKey::Address(k) => (k.partition, k.ip),
     }
 }
 
@@ -1788,4 +2442,9 @@ fn hash_relaxed(seed: u64, k: &RelaxedPeerKey) -> u64 {
 fn hash_addr(seed: u64, k: &AddrKey) -> u64 {
     let h = hash_ip(seed, &k.ip) ^ (k.partition as u64);
     mix64(h)
+}
+
+#[inline]
+fn hash_remote(seed: u64, ip: &[u8; 16], port: u16) -> u64 {
+    mix64(hash_ip(seed, ip) ^ port as u64)
 }

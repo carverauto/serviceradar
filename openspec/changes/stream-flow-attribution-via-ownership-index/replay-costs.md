@@ -165,34 +165,41 @@ heavy reuse past 200 bytes/key, the follow-up replaced both with:
 
 The benchmark keeps the exact synthetic `2001:db8::/32` corpus, owner context (256-byte
 cmdline and `ExecutableOwnership`), history depth profiles, 500-event batching, 8-message
-pulls, file-backed NATS 2.14.0 broker, graceful restart, and every reconstruction assertion
-(plus address presence, lazy timing-wheel expiry, and per-agent snapshot tracking). It also
-reports both exact container allocated bytes and Linux `/proc/self/statm` OS RSS delta.
+pulls, file-backed NATS 2.14.0 broker, graceful restart, and every reconstruction assertion.
+It adds address presence, lazy timing-wheel expiry, per-agent snapshot tracking, and a
+representative remote endpoint on every `connected` endpoint lease (one of 4,096 synthetic
+upstream services, varying per port-reuse generation), which the reconstruction checks
+compare on both the current and the prior owner. The replay timer and memory figures include
+the initial `advance_time(0)` wheel drain that makes the shard query-ready. It reports both
+exact container allocated bytes and Linux `/proc/self/statm` OS RSS delta.
 
 | Keys / profile | Events | `SRO1` payload | Replay | Decode+apply | Wait | Exact alloc / key | RSS delta / key | Lookup rate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100k / single | 500,006 | 31.8 MB | 0.48 s | 0.23 s | 0.20 s | 123.6 B | 111.7 B | 2.04M/s | [100k single](https://carverauto.buildbuddy.io/invocation/ee12eea6-8b37-464b-b368-9f9fbaab5353) |
-| 100k / mixed | 606,006 | 44.2 MB | 0.53 s | 0.29 s | 0.20 s | 139.4 B | 130.2 B | 2.21M/s | [100k mixed](https://carverauto.buildbuddy.io/invocation/37664fce-4034-4825-bcca-4ac9778fdd33) |
-| 100k / reuse | 930,006 | 74.3 MB | 0.70 s | 0.43 s | 0.24 s | 182.9 B | 172.6 B | 1.67M/s | [100k reuse](https://carverauto.buildbuddy.io/invocation/122cc628-45a3-4df5-86cf-73d927ef94bb) |
-| 2.5M / single | 12,500,006 | 795 MB | 13.68 s | 8.99 s | 4.09 s | 112.8 B | 110.3 B | 1.71M/s | [2.5M single](https://carverauto.buildbuddy.io/invocation/619df1a9-7750-4245-a74e-a4578767f1fc) |
-| 2.5M / mixed | 15,150,006 | 1.11 GB | 19.81 s | 12.11 s | 6.72 s | 130.8 B | 128.4 B | 1.24M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/af397dbc-23bb-4fae-96c0-af2a24936673) |
-| 2.5M / reuse | 23,250,006 | 1.86 GB | 26.98 s | 17.20 s | 8.57 s | 172.2 B | 171.5 B | 1.30M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/712d3f6a-87c4-4eb3-a6f0-87d9cdd23f86) |
+| 100k / single | 500,006 | 39.0 MB | 0.22 s | 0.15 s | 0.06 s | 136.2 B | 121.1 B | 6.00M/s | [100k single](https://carverauto.buildbuddy.io/invocation/d9992bb4-c46e-42f6-8d15-7a5cf88cbbcb) |
+| 100k / mixed | 606,006 | 52.0 MB | 0.26 s | 0.16 s | 0.06 s | 154.0 B | 142.2 B | 7.02M/s | [100k mixed](https://carverauto.buildbuddy.io/invocation/e9584b8f-377d-46a5-8daf-965c9884414a) |
+| 100k / reuse | 930,006 | 84.5 MB | 0.44 s | 0.32 s | 0.11 s | 204.6 B | 192.4 B | 3.27M/s | [100k reuse](https://carverauto.buildbuddy.io/invocation/9d54b581-bfcf-4143-a9d2-3cd7fd4b5015) |
+| 2.5M / single | 12,500,006 | 975 MB | 6.56 s | 4.91 s | 1.39 s | 119.6 B | 118.4 B | 1.31M/s | [2.5M single](https://carverauto.buildbuddy.io/invocation/17f33543-0f72-4a94-89c9-700ce8ba50df) |
+| 2.5M / mixed | 15,150,006 | 1.30 GB | 8.63 s | 6.55 s | 1.77 s | 139.9 B | 138.8 B | 1.31M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/2addfef6-1b3c-47f6-a5b9-7cc80b40c38a) |
+| 2.5M / reuse | 23,250,006 | 2.12 GB | 14.98 s | 11.14 s | 3.26 s | 188.2 B | 189.1 B | 1.51M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/09676a99-9d6b-405a-a9e6-262fabf17535) |
 
-Seeding (outside the replay timer) took `20.05 s`, `31.10 s`, and `38.06 s` at 2.5M keys
+The 200 B/key gate applies at 2.5M keys. The 100k `reuse` run exceeds it because the fixed
+16,384-entry chunk headroom of each slab is spread over 25x fewer keys.
+
+Seeding (outside the replay timer) took `5.44 s`, `7.58 s`, and `21.49 s` at 2.5M keys
 (`single`, `mixed`, `reuse`). Raw test output prints the seed line with the label
 `ownership_nif_seed` from before the pure-Rust crate pivot.
 
 2.5M-key exact memory breakdown (bytes):
 
-| Profile | Key entries | Key slots | Intervals (24 B) | Owners + slots + agents | Addr presence + slots | Wheel | Agent keys | Total alloc | RSS delta |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| single | 80.3 MB | 19.9 MB | 60.2 MB | 14.4 MB | 76.9 MB | 20.1 MB | 10.1 MB | 281.9 MB | 275.8 MB |
-| mixed | 80.3 MB | 19.9 MB | 95.2 MB | 14.4 MB | 76.9 MB | 20.1 MB | 20.1 MB | 326.9 MB | 320.9 MB |
-| reuse | 80.3 MB | 19.9 MB | 198.2 MB | 14.4 MB | 76.9 MB | 20.1 MB | 20.7 MB | 430.6 MB | 428.8 MB |
+| Profile | Key entries | Key slots | Intervals (28 B) | Owners + slots + agents | Addr presence + slots | Wheel | Agent keys | Remote table | Total alloc | RSS delta |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| single | 90.4 MB | 19.9 MB | 70.2 MB | 11.1 MB | 76.9 MB | 20.1 MB | 10.1 MB | 0.1 MB | 298.9 MB | 295.9 MB |
+| mixed | 90.4 MB | 19.9 MB | 111.0 MB | 11.1 MB | 76.9 MB | 20.1 MB | 20.1 MB | 0.1 MB | 349.7 MB | 347.0 MB |
+| reuse | 90.4 MB | 19.9 MB | 231.2 MB | 11.1 MB | 76.9 MB | 20.1 MB | 20.7 MB | 0.1 MB | 470.6 MB | 472.7 MB |
 
 The synthetic corpus assigns 2.5M unique IPv6 addresses (one per key), inflating address
 presence to 30.8 B/key. In realistic deployments where 128-2,000 keys share a host IP, that
-component drops below 0.5 B/key (leaving ~82 B, ~100 B, and ~141 B per key).
+component drops below 0.5 B/key (leaving ~89 B, ~109 B, and ~157 B per key).
 
 Reproduce on remote Bazel:
 
@@ -208,5 +215,6 @@ integration checks run `//rust/ownership-index:ownership_index_test` and
 `//rust/ownership-index:replay_integration_test` (2,500 keys, `mixed`).
 
 Decision 13's formal zero-loss kernel closure proof (`task 0.10`) was waived by the product
-owner on 2026-12-26 for the standalone diagnostic collector. With `0.2` and `0.3` passing,
-Phases 1-8 are unblocked while pragmatic lab checks `0.1` and `0.4` remain tracked.
+owner on 2026-12-26 for the standalone diagnostic collector, with pragmatic live lab checks
+authorized for `0.1` and `0.4`. The waiver covers `0.10` only: `0.1` and `0.4` remain open,
+and P1 remains the build gate before P2-P8.

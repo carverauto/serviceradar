@@ -244,10 +244,13 @@ zero external dependencies, zero BEAM/NIF coupling) with compact `SRO1` binary f
 directly by `serviceradar-telemetry-writer` (#7829, PR #7837) instead of Elixir Broadway
 `EventWriter` or a BEAM NIF. The JSON/ETS spike exceeded both Phase 0 gates on heavy reuse and
 replay time; the pure-Rust store uses three typed flat key slabs (`Endpoint`, `ExactPeer`,
-`RelaxedPeer`), tombstone-free `u32` open-addressing slot tables, 24-byte `IntervalNode` entries in
-fixed 16,384-element chunk slabs, an interned owner byte arena, address-presence refcounts, a
-16,384-slot lazy hashed timing wheel (one node per key), and per-agent active-key tracking for
-`SNAPSHOT` omission closure. See "Pure-Rust ownership shard store and SRO1 replay results
+`RelaxedPeer`), tombstone-free `u32` open-addressing slot tables, 28-byte `IntervalNode` entries in
+fixed 16,384-element chunk slabs (each carrying an index into an interned, reference-counted
+connected-remote table), an interned owner byte arena, address presence derived from active
+socket keys and renewable per-agent address leases, a 16,384-slot lazy hashed timing wheel (one
+live node per key, with per-key deadlines so a key can move to an earlier deadline), per-agent
+active-key tracking and per-lease membership for `SNAPSHOT` omission closure, and byte-budget
+projection of every allocation before an event mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
 (2026-12-27)" below.
 
 **Where the index lives (recommended):** in-memory shards hosted by the EventWriter flow tier
@@ -860,11 +863,12 @@ measurements remain unavailable for acceptance. Tasks 0.6-0.8 stay exploratory. 
 label the prerequisite ready or start P2-P8. The recorded investigation is task 0.9 only.
 
 **Waiver approved (2026-12-26):** the product owner waived Decision 13's formal zero-loss
-kernel closure proof (task 0.10) for the standalone diagnostic collector (`0.6`-`0.8`). The
-source-investigation findings in [closure-spike.md](closure-spike.md) remain unchanged as the
-historical record of the kernel trampoline/fprobe gap. Phases 1-8 are unblocked from `0.10`
-now that the Phase 0 store and replay gates (`0.2` and `0.3`) pass in pure Rust; pragmatic
-lab checks for `0.1` and `0.4` remain tracked.
+kernel closure proof (task 0.10) for the standalone diagnostic collector (`0.6`-`0.8`) and
+authorized pragmatic live lab checks to obtain the `0.1` and `0.4` measurements without that
+proof. The waiver covers task 0.10 only. It does not complete or skip `0.1` or `0.4`, and it
+does not remove P1 as the build gate before P2-P8. The source-investigation findings in
+[closure-spike.md](closure-spike.md) remain unchanged as the historical record of the kernel
+trampoline/fprobe gap.
 
 [closure-trampoline]: https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/refs/tags/v6.8/kernel/bpf/trampoline.c
 [closure-x86]: https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/refs/tags/v6.8/arch/x86/net/bpf_jit_comp.c
@@ -880,15 +884,16 @@ records that delivery. This plan does not certify live validation of that
 workstream.
 
 **Current pickup (updated 2026-12-27):** Decision 13's formal closure proof (task 0.10) was
-waived by the product owner on 2026-12-26 for the standalone diagnostic collector; the
-historical [spike findings](closure-spike.md) and
+waived by the product owner on 2026-12-26 for the standalone diagnostic collector, with
+pragmatic live lab checks authorized for `0.1` and `0.4`; the historical
+[spike findings](closure-spike.md) and
 [executable models](../../../build/tla/netprobe_closure/README.md) remain preserved. Both
 synthetic Phase 0 store and replay gates (`0.2` and `0.3`) now pass with the standalone
 pure-Rust `rust/ownership-index` crate (`serviceradar-ownership-index`) and `SRO1` compact
 binary wire framing, targeting direct embedding in `serviceradar-telemetry-writer` (#7829,
-PR #7837) rather than Elixir Broadway `EventWriter` or a Rustler NIF. Phases 1-8 are
-unblocked to proceed against the Rust telemetry writer; pragmatic lab checks `0.1` and `0.4`
-remain tracked. No lab rollout is authorized.
+PR #7837) rather than Elixir Broadway `EventWriter` or a Rustler NIF. P1 still requires the
+`0.1` ownership-rate projection and the `0.4` summary-key measurements before P2-P8 start.
+Beyond those pragmatic checks, no lab rollout is authorized.
 
 ### PR sequence and review boundaries
 
@@ -901,7 +906,7 @@ is introduced to make an intermediate PR deployable.
 | Order | Scope and tasks | Evidence required before advancing |
 | --- | --- | --- |
 | P0 | This plan and approved Decision 10 | Strict OpenSpec validation; coordinator approval of Decision 10 recorded on 2026-10-22. That approval covers the plan only and is not a deployment authorization |
-| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | 0.2 and 0.3 passed (2026-12-27) via `rust/ownership-index` + `SRO1` (112.8-172.2 B/key exact, 13.7-27.0 s replay at 2.5M keys); 0.10 waived (2026-12-26); pragmatic lab checks 0.1 and 0.4 remain tracked (<= 5 events/s/host median, summary-key distribution and cap frequency, rounded anonymous only) |
+| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | 0.2 and 0.3 passed (2026-12-27) via `rust/ownership-index` + `SRO1` (~120-188 B/key exact, ~7-15 s replay at 2.5M keys); 0.10 waived (2026-12-26) with pragmatic lab checks authorized for 0.1 and 0.4; P1 still requires 0.1 (median projected ownership rate <= 5 events/s/host) and 0.4 (full summary-key distribution and cap frequency), with only rounded anonymous lab measurements |
 | P2 | Additive lease, address, snapshot and summary wire messages; regenerated bindings; agent relay support (1.1, transport portion of 2.1, wire portion of 5.3) | Old-producer/new-consumer decoding; complete synthetic batches survive netprobe -> agent -> gateway -> core, including `ExecutableOwnership`; protobuf breaking and generated-artifact checks |
 | P3 | Ownership/summary publishers, streams, NATS permissions, history and summary warehouse processors (2.3-2.5, 5.1-5.2, 5.4-5.5) | Disjoint subjects, retention-bound refusal, whole-unit publish acknowledgement, append-only history/summary rows, retry behavior and StarRocks-required behavior |
 | P4 | Bounded index, time history, owner interning, expiry, placement, replay and batched lookup (3.1-3.8) | Port reuse, duplicate/reordered events, snapshots, history eviction, budget refusal, shard movement and warming tests; measured P1 store representation carried forward |
@@ -1157,36 +1162,43 @@ Broadway `EventWriter` and Rustler NIF boundary overhead.
 All measurements below ran sequentially on remote RBE (`-c opt --config=remote`) against the
 pinned file-backed NATS 2.14.0 broker, using the identical synthetic `2001:db8::/32` corpus,
 500-event batches, 8-message pulls, graceful broker restart, and full reconstruction checks
-as `ownership_replay_spike_test.exs` (plus address presence on all 2.5M unique local IPv6
-addresses, lazy 16,384-slot timing-wheel expiry, and per-agent `SNAPSHOT` tracking).
+as `ownership_replay_spike_test.exs`. In addition, every `connected` endpoint lease carries a
+representative remote endpoint (one of 4,096 synthetic upstream services, varying per
+port-reuse generation) that lookups must return, address presence covers all 2.5M unique
+local IPv6 addresses, and the replay timer and memory measurement include the initial
+`advance_time(0)` wheel drain that reconciles expired leases into a query-ready shard.
 Rounded results:
 
 | Keys / profile | Events | `SRO1` wire | Replay (`<= 120 s`) | Exact alloc B/key (`<= 200 B`) | RSS delta B/key | Lookup rate (1k batches) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 100k / single | ~0.5M | ~32 MB | ~0.5 s | ~124 B | ~112 B | ~2.0M keys/s |
-| 100k / mixed | ~0.6M | ~44 MB | ~0.5 s | ~139 B | ~130 B | ~2.2M keys/s |
-| 100k / reuse | ~0.9M | ~74 MB | ~0.7 s | ~183 B | ~173 B | ~1.7M keys/s |
-| 2.5M / single | ~12.5M | ~0.8 GB | ~14 s | ~113 B | ~110 B | ~1.7M keys/s |
-| 2.5M / mixed | ~15.2M | ~1.1 GB | ~20 s | ~131 B | ~128 B | ~1.2M keys/s |
-| 2.5M / reuse | ~23.3M | ~1.9 GB | ~27 s | ~172 B | ~172 B | ~1.3M keys/s |
+| 100k / single | ~0.5M | ~39 MB | ~0.2 s | ~136 B | ~121 B | ~6.0M keys/s |
+| 100k / mixed | ~0.6M | ~52 MB | ~0.3 s | ~154 B | ~142 B | ~7.0M keys/s |
+| 100k / reuse | ~0.9M | ~84 MB | ~0.4 s | ~205 B | ~192 B | ~3.3M keys/s |
+| 2.5M / single | ~12.5M | ~1.0 GB | ~7 s | ~120 B | ~118 B | ~1.3M keys/s |
+| 2.5M / mixed | ~15.2M | ~1.3 GB | ~9 s | ~140 B | ~139 B | ~1.3M keys/s |
+| 2.5M / reuse | ~23.3M | ~2.1 GB | ~15 s | ~188 B | ~189 B | ~1.5M keys/s |
 
-At 2.5M keys (`reuse`), exact allocated memory was ~431 MB (OS RSS delta ~429 MB, within
-0.4%): `IntervalNode` slab ~198 MB (8.25M x 24 B), key slabs ~80 MB, key slot tables ~20 MB,
-address presence + slots ~77 MB (30.8 B/key due to 2.5M distinct synthetic IPv6 addresses;
-< 0.5 B/key when 128-2,000 keys share a host IP), per-agent snapshot keys ~21 MB, lazy expiry
-wheel ~20 MB, and interned owners + agents ~14 MB (19,532 owners with 256-byte cmdline and
-`ExecutableOwnership`).
+The gate applies to the 2.5M-key shard. At 100k keys, fixed 16,384-entry chunk headroom is
+spread over 25x fewer keys, which puts the 100k `reuse` run above 200 B/key.
+
+At 2.5M keys (`reuse`), exact allocated memory was ~471 MB (OS RSS delta ~473 MB, within
+0.5%): `IntervalNode` slab ~231 MB (8.25M x 28 B, including the interned-remote index), key
+slabs ~90 MB (including a 4-byte per-key wheel deadline), key slot tables ~20 MB, address
+presence + slots ~77 MB (30.8 B/key due to 2.5M distinct synthetic IPv6 addresses; < 0.5 B/key
+when 128-2,000 keys share a host IP), per-agent snapshot keys ~21 MB, lazy expiry wheel
+~20 MB, interned owners + agents ~11 MB (19,532 owners with 256-byte cmdline and
+`ExecutableOwnership`), and the interned remote table ~0.1 MB.
 
 Compared against the key-copy JSON/ETS scale runs in [replay-costs.md](replay-costs.md),
-replay improved by ~11x (`single`), ~12x (`mixed`), and ~16x (`reuse`), while wire payload
-shrank ~9-11x and memory dropped by ~51 B/key (`single`), ~63 B/key (`mixed`), and ~98 B/key
+replay improved by ~23x (`single`), ~28x (`mixed`), and ~29x (`reuse`), while wire payload
+shrank ~8-9x and memory dropped by ~44 B/key (`single`), ~54 B/key (`mixed`), and ~82 B/key
 (`reuse`).
 
 Evidence:
-- 2.5M `single`: [invocation 619df1a9](https://carverauto.buildbuddy.io/invocation/619df1a9-7750-4245-a74e-a4578767f1fc)
-- 2.5M `mixed`: [invocation af397dbc](https://carverauto.buildbuddy.io/invocation/af397dbc-23bb-4fae-96c0-af2a24936673)
-- 2.5M `reuse`: [invocation 712d3f6a](https://carverauto.buildbuddy.io/invocation/712d3f6a-87c4-4eb3-a6f0-87d9cdd23f86)
-- 100k `single` / `mixed` / `reuse`: [ee12eea6](https://carverauto.buildbuddy.io/invocation/ee12eea6-8b37-464b-b368-9f9fbaab5353), [37664fce](https://carverauto.buildbuddy.io/invocation/37664fce-4034-4825-bcca-4ac9778fdd33), [122cc628](https://carverauto.buildbuddy.io/invocation/122cc628-45a3-4df5-86cf-73d927ef94bb)
+- 2.5M `single`: [invocation 17f33543](https://carverauto.buildbuddy.io/invocation/17f33543-0f72-4a94-89c9-700ce8ba50df)
+- 2.5M `mixed`: [invocation 2addfef6](https://carverauto.buildbuddy.io/invocation/2addfef6-1b3c-47f6-a5b9-7cc80b40c38a)
+- 2.5M `reuse`: [invocation 09676a99](https://carverauto.buildbuddy.io/invocation/09676a99-9d6b-405a-a9e6-262fabf17535)
+- 100k `single` / `mixed` / `reuse`: [d9992bb4](https://carverauto.buildbuddy.io/invocation/d9992bb4-c46e-42f6-8d15-7a5cf88cbbcb), [e9584b8f](https://carverauto.buildbuddy.io/invocation/e9584b8f-377d-46a5-8daf-965c9884414a), [9d54b581](https://carverauto.buildbuddy.io/invocation/9d54b581-bfcf-4143-a9d2-3cd7fd4b5015)
 
 Still deferred to Phases 3-4 (not part of the shard store spike): cross-shard watch
 registrations, late decision states, distributed shard placement/rebalancing, live CNPG

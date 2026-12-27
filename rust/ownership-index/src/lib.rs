@@ -17,7 +17,7 @@ pub use store::OwnershipShard;
 pub use types::{
     AddrKey, BatchSummary, EndpointKey, ExactPeerKey, KeyFamily, LeaseOp, LookupKey, LookupOutcome,
     MemoryStats, OwnedExecOwnership, OwnedOwner, OwnerExecOwnership, OwnerInput, RelaxedPeerKey,
-    RemoteEndpoint, ShardConfig, ShardStats, key_bucket, normalize_ip,
+    RemoteEndpoint, ShardConfig, ShardStats,
 };
 pub use wire::{BatchHeader, WireError, WireEvent};
 

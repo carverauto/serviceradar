@@ -32,7 +32,8 @@ pub enum WireError {
     TooManyOwners(usize),
     TooManyEvents(usize),
     StringTooLong(usize),
-    MissingRemote,
+    OpFamilyMismatch { op: u8, family: u8 },
+    CloseWithoutClosedFlag,
 }
 
 impl std::fmt::Display for WireError {
@@ -50,7 +51,10 @@ impl std::fmt::Display for WireError {
             Self::TooManyOwners(n) => write!(f, "too many owners in batch: {n}"),
             Self::TooManyEvents(n) => write!(f, "too many events in batch: {n}"),
             Self::StringTooLong(n) => write!(f, "string length {n} exceeds u16"),
-            Self::MissingRemote => write!(f, "connected endpoint flag requires remote address"),
+            Self::OpFamilyMismatch { op, family } => {
+                write!(f, "lease op {op} is not valid for key family {family}")
+            }
+            Self::CloseWithoutClosedFlag => write!(f, "close event requires the closed flag"),
         }
     }
 }
@@ -80,6 +84,17 @@ pub enum EventKey {
     Address(AddrKey),
 }
 
+impl EventKey {
+    pub fn family(&self) -> KeyFamily {
+        match self {
+            Self::Endpoint(_) => KeyFamily::Endpoint,
+            Self::ExactPeer(_) => KeyFamily::ExactPeer,
+            Self::RelaxedPeer(_) => KeyFamily::RelaxedPeer,
+            Self::Address(_) => KeyFamily::Address,
+        }
+    }
+}
+
 /// Decoded or encodable ownership event referencing a batch-local owner index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireEvent {
@@ -93,6 +108,32 @@ pub struct WireEvent {
     pub last_seen: i64,
     pub ttl_seconds: u32,
     pub remote: Option<RemoteEndpoint>,
+}
+
+impl WireEvent {
+    /// Check that the operation, key family and closed flag agree.
+    ///
+    /// Socket lifecycle ops (`Open`, `Renew`, `Close`) require a socket key,
+    /// address ops (`AddrOpen`, `AddrClose`) require an address key, `Snapshot`
+    /// reports either kind, and `Close` must carry the closed flag.
+    pub fn validate(&self) -> Result<(), WireError> {
+        let address = matches!(self.key, EventKey::Address(_));
+        let family_ok = match self.op {
+            LeaseOp::Open | LeaseOp::Renew | LeaseOp::Close => !address,
+            LeaseOp::AddrOpen | LeaseOp::AddrClose => address,
+            LeaseOp::Snapshot => true,
+        };
+        if !family_ok {
+            return Err(WireError::OpFamilyMismatch {
+                op: self.op as u8,
+                family: self.key.family() as u8,
+            });
+        }
+        if self.op == LeaseOp::Close && !self.closed {
+            return Err(WireError::CloseWithoutClosedFlag);
+        }
+        Ok(())
+    }
 }
 
 /// Zero-copy binary reader over an `SRO1` slice.
@@ -270,16 +311,10 @@ impl<'a> Reader<'a> {
         };
 
         let owner_idx = self.read_u16()?;
-        if owner_count > 0 && owner_idx >= owner_count {
+        if owner_idx >= owner_count {
             return Err(WireError::InvalidOwnerIndex {
                 index: owner_idx,
                 count: owner_count,
-            });
-        }
-        if owner_count == 0 && !matches!(op, LeaseOp::AddrOpen | LeaseOp::AddrClose) {
-            return Err(WireError::InvalidOwnerIndex {
-                index: owner_idx,
-                count: 0,
             });
         }
 
@@ -295,7 +330,7 @@ impl<'a> Reader<'a> {
             None
         };
 
-        Ok(WireEvent {
+        let event = WireEvent {
             op,
             closed: (flags & EVENT_FLAG_CLOSED) != 0,
             connected: (flags & EVENT_FLAG_CONNECTED) != 0,
@@ -306,12 +341,55 @@ impl<'a> Reader<'a> {
             last_seen,
             ttl_seconds,
             remote,
-        })
+        };
+        event.validate()?;
+        Ok(event)
     }
 }
 
 pub fn decode_header(buf: &[u8]) -> Result<BatchHeader, WireError> {
     Reader::new(buf).read_header()
+}
+
+/// Validate a complete `SRO1` frame without applying it, returning the header
+/// and the minimum/maximum event `last_seen` (both `0` for an empty batch).
+pub fn validate_batch(buf: &[u8]) -> Result<(BatchHeader, i64, i64), WireError> {
+    let mut reader = Reader::new(buf);
+    let header = reader.read_header()?;
+    for _ in 0..header.owner_count {
+        reader.read_owner()?;
+    }
+    let mut min_seen = i64::MAX;
+    let mut max_seen = i64::MIN;
+    for _ in 0..header.event_count {
+        let ev = reader.read_event(header.owner_count)?;
+        min_seen = min_seen.min(ev.last_seen);
+        max_seen = max_seen.max(ev.last_seen);
+    }
+    if reader.remaining() != 0 {
+        return Err(WireError::TrailingBytes);
+    }
+    if header.event_count == 0 {
+        min_seen = 0;
+        max_seen = 0;
+    }
+    Ok((header, min_seen, max_seen))
+}
+
+/// Exact length of the canonical owner encoding written by `write_owner_canonical`.
+pub(crate) fn canonical_owner_len(owner: &OwnerInput<'_>) -> usize {
+    let field = |bytes: &[u8]| 2 + bytes.len();
+    field(owner.agent_id)
+        + 8
+        + 4
+        + field(owner.comm)
+        + field(owner.cmdline)
+        + field(owner.container_id)
+        + field(owner.workload_identity)
+        + 1
+        + owner.exec_ownership.map_or(0, |exec| {
+            field(exec.package_name) + field(exec.installed_version) + field(exec.executable_path)
+        })
 }
 
 /// Encode a canonical owner record into `out` (reused for interning and lookup materialization).
@@ -399,18 +477,13 @@ pub fn encode_batch(
     }
 
     for ev in events {
-        if owner_count > 0 && ev.owner_idx >= owner_count {
+        if ev.owner_idx >= owner_count {
             return Err(WireError::InvalidOwnerIndex {
                 index: ev.owner_idx,
                 count: owner_count,
             });
         }
-        if owner_count == 0 && !matches!(ev.op, LeaseOp::AddrOpen | LeaseOp::AddrClose) {
-            return Err(WireError::InvalidOwnerIndex {
-                index: ev.owner_idx,
-                count: 0,
-            });
-        }
+        ev.validate()?;
         out.push(ev.op as u8);
         let mut flags = 0u8;
         if ev.closed {

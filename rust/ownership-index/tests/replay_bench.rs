@@ -12,7 +12,7 @@ use nats_client::{DisposableBroker, NatsConn, json_u64};
 use serviceradar_ownership_index::wire::{EventKey, WireEvent, encode_batch};
 use serviceradar_ownership_index::{
     EndpointKey, ExactPeerKey, LeaseOp, LookupKey, LookupOutcome, OwnerExecOwnership, OwnerInput,
-    OwnershipShard, RelaxedPeerKey, ShardConfig,
+    OwnershipShard, RelaxedPeerKey, RemoteEndpoint, ShardConfig,
 };
 use std::collections::HashMap;
 use std::env;
@@ -28,6 +28,8 @@ const PULL_MESSAGES: usize = 8;
 const HORIZON: i64 = 900;
 const TTL: u32 = 3600;
 const CMDLINE_PAD_LEN: usize = 238;
+/// Distinct upstream services that connected endpoints talk to.
+const REMOTE_SERVICES: u64 = 4096;
 
 #[derive(Clone, Copy)]
 enum Profile {
@@ -96,6 +98,23 @@ fn synthetic_key(id: u64) -> EventKey {
         16..=18 => EventKey::ExactPeer(ExactPeerKey::new(1, 6, local, port, remote, 443)),
         _ => EventKey::RelaxedPeer(RelaxedPeerKey::new(1, 17, local, remote, 443)),
     }
+}
+
+fn is_connected(id: u64) -> bool {
+    matches!(id % 20, 0..=15)
+}
+
+/// Representative remote for a connected endpoint lease: each generation of a
+/// reused local port talks to its own upstream service.
+fn synthetic_remote(id: u64, generation: u64) -> Option<RemoteEndpoint> {
+    if !is_connected(id) {
+        return None;
+    }
+    let mut ip = [0u8; 16];
+    ip[0..4].copy_from_slice(&0x2001_0db8u32.to_be_bytes());
+    ip[4..8].copy_from_slice(&2u32.to_be_bytes());
+    ip[8..16].copy_from_slice(&((id + generation) % REMOTE_SERVICES).to_be_bytes());
+    Some(RemoteEndpoint { ip, port: 443 })
 }
 
 fn lookup_key_of(key: EventKey) -> LookupKey {
@@ -175,14 +194,14 @@ impl BatchBuilder {
                 LeaseOp::Open
             },
             closed,
-            connected: matches!(id % 20, 0..=15),
+            connected: is_connected(id),
             key: synthetic_key(id),
             owner_idx,
             lease_id: id * 32 + generation,
             first_seen: first,
             last_seen: seen,
             ttl_seconds: TTL,
-            remote: None,
+            remote: synthetic_remote(id, generation),
         });
         if self.events.len() == ROWS_PER_MESSAGE {
             self.flush(conn, messages, total_events, total_bytes);
@@ -567,6 +586,8 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(settled, "consumer never reached persisted end of corpus");
+    // Initial wheel drain at t=0 reconciles expired leases: query-ready state.
+    shard.advance_time(0);
     let replay_elapsed = replay_start.elapsed();
     let replay_us = replay_elapsed.as_micros();
     let rss_after = process_rss_bytes();
@@ -578,9 +599,12 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
         let depth = profile.depth(id);
         assert_eq!(shard.history_depth(&lk) as u64, depth);
         match shard.lookup_with_skew(&lk, 0, 0) {
-            LookupOutcome::Found { owner_id, .. } => {
+            LookupOutcome::Found {
+                owner_id, remote, ..
+            } => {
                 let expected = owner_id_for(id, depth - 1, count);
                 assert_eq!(shard.owner(owner_id).unwrap().pid, expected);
+                assert_eq!(remote, synthetic_remote(id, depth - 1));
             }
             other => panic!("missing current owner for id={id}: {other:?}"),
         }
@@ -590,9 +614,12 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
         );
         if depth > 1 {
             match shard.lookup_with_skew(&lk, -26, 0) {
-                LookupOutcome::Found { owner_id, .. } => {
+                LookupOutcome::Found {
+                    owner_id, remote, ..
+                } => {
                     let expected_prior = owner_id_for(id, depth - 2, count);
                     assert_eq!(shard.owner(owner_id).unwrap().pid, expected_prior);
+                    assert_eq!(remote, synthetic_remote(id, depth - 2));
                 }
                 other => panic!("missing historical owner for id={id}: {other:?}"),
             }
@@ -613,6 +640,10 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
         shard.lookup_with_skew(&closed_key, 0, 0),
         LookupOutcome::NotFound
     );
+    // The stale renewal after close did not reactivate the closed key.
+    if let EventKey::Endpoint(k) = synthetic_key(count + 1) {
+        assert!(!shard.is_address_monitored(k.partition, k.ip));
+    }
 
     let expired_in = lookup_key_of(synthetic_key(count + 2));
     assert!(matches!(
@@ -626,6 +657,13 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
 
     let expired_out = lookup_key_of(synthetic_key(count + 3));
     assert_eq!(shard.history_depth(&expired_out), 0);
+
+    // The t=0 wheel drain expired `expired_in`; it remains in history and its
+    // address is no longer monitored.
+    assert_eq!(shard.history_depth(&expired_in), 1);
+    if let EventKey::Endpoint(k) = synthetic_key(count + 2) {
+        assert!(!shard.is_address_monitored(k.partition, k.ip));
+    }
 
     // Batched lookup rate measurement (100,000 queries in 1,000-key batches).
     let lookup_total = 100_000usize;
@@ -708,13 +746,6 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
 
     assert_eq!(stats.duplicate_closes, 1);
     assert_eq!(stats.stale_reopens_ignored, 1);
-
-    // Advance expiry wheel at t=0: expired_in remains in history, address becomes unmonitored.
-    shard.advance_time(0);
-    assert_eq!(shard.history_depth(&expired_in), 1);
-    if let EventKey::Endpoint(k) = synthetic_key(count + 2) {
-        assert!(!shard.is_address_monitored(k.partition, k.ip));
-    }
 
     conn.unsubscribe(sid);
     drop(conn);
