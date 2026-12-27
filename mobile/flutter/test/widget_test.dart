@@ -552,8 +552,6 @@ void main() {
   testWidgets(
     'AppLockGate blocks Android predictive back gesture while locked without popping underlying routes',
     (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await lockOverSettings(tester);
 
       const codec = StandardMethodCodec();
@@ -609,6 +607,7 @@ void main() {
       expect(await sendPredictiveBack(), isA<bool>());
       expect(find.text('Security & App Lock'), findsNothing);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets(
