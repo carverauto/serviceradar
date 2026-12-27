@@ -251,6 +251,35 @@ pub struct RuleMatch {
 }
 
 impl RuleMatch {
+    fn patterns_mut(&mut self) -> [&mut Vec<String>; 14] {
+        [
+            &mut self.dhcp_vendor_class_contains,
+            &mut self.dhcp_prl_exact,
+            &mut self.ssdp_target_contains,
+            &mut self.ssdp_server_contains,
+            &mut self.nbns_roles_contains,
+            &mut self.onvif_types_contains,
+            &mut self.rtsp_server_contains,
+            &mut self.sip_banner_contains,
+            &mut self.mdns_services_contains,
+            &mut self.p0f_os_family_contains,
+            &mut self.ja4_exact,
+            &mut self.hassh_exact,
+            &mut self.recog_product_contains,
+            &mut self.protocols_contains,
+        ]
+    }
+
+    /// Lowercase every pattern once at load so per-packet matching compares
+    /// against pre-normalized text.
+    fn normalize(&mut self) {
+        for patterns in self.patterns_mut() {
+            for pattern in patterns.iter_mut() {
+                pattern.make_ascii_lowercase();
+            }
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.dhcp_vendor_class_contains.is_empty()
             && self.dhcp_prl_exact.is_empty()
@@ -335,6 +364,9 @@ impl RulePack {
             }
         }
         let mut rules = parsed.rules;
+        for rule in &mut rules {
+            rule.matcher.normalize();
+        }
         rules.sort_by(|left, right| {
             right
                 .priority
@@ -1077,13 +1109,17 @@ fn rule_matches(rule: &ClassificationRule, signals: &HostSignals) -> bool {
 }
 
 fn contains_any_substr(value: Option<&str>, patterns: &[String]) -> bool {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|_| !patterns.is_empty()) else {
         return false;
     };
+    contains_lowered(value, patterns)
+}
+
+fn contains_lowered(value: &str, patterns: &[String]) -> bool {
     let lower = value.to_ascii_lowercase();
     patterns
         .iter()
-        .any(|pat| !pat.is_empty() && lower.contains(&pat.to_ascii_lowercase()))
+        .any(|pat| !pat.is_empty() && lower.contains(pat.as_str()))
 }
 
 fn exact_any(value: Option<&str>, patterns: &[String]) -> bool {
@@ -1094,12 +1130,7 @@ fn exact_any(value: Option<&str>, patterns: &[String]) -> bool {
 }
 
 fn list_contains_any(values: &[String], patterns: &[String]) -> bool {
-    values.iter().any(|value| {
-        let lower = value.to_ascii_lowercase();
-        patterns
-            .iter()
-            .any(|pat| !pat.is_empty() && lower.contains(&pat.to_ascii_lowercase()))
-    })
+    !patterns.is_empty() && values.iter().any(|value| contains_lowered(value, patterns))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -1386,6 +1417,53 @@ mod tests {
             .expect("both rules match");
         assert_eq!(corroborated.matched_rule_ids.len(), 2);
         assert_eq!(corroborated.confidence, 100);
+    }
+
+    #[test]
+    fn mixed_case_rule_patterns_match_case_insensitively() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"axis-vendor","family":"dhcp","priority":10,"confidence":70,
+             "match":{"dhcp_vendor_class_contains":["AxIs"]},
+             "set":{"asset_class":"ip_camera"}},
+            {"id":"axis-mdns","family":"mdns","priority":10,"confidence":70,
+             "match":{"mdns_services_contains":["_AXIS-Video._tcp"]},
+             "set":{"asset_class":"ip_camera"}}]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let mut engine =
+            ClassifierEngine::new(pack, 4, Duration::from_secs(60), CaptureFlags::default());
+        let dhcp = engine.observe(
+            1,
+            AnchorKey::Ip("192.0.2.89".parse().unwrap()),
+            EvidenceFamily::Dhcp,
+            HostSignals {
+                dhcp_vendor_class: Some("aXiS-Camera".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        assert_eq!(dhcp.expect("vendor class matches").asset_class, "ip_camera");
+        let mdns = engine.observe(
+            1,
+            AnchorKey::Ip("192.0.2.88".parse().unwrap()),
+            EvidenceFamily::Mdns,
+            HostSignals {
+                mdns_services: vec!["_axis-video._TCP".to_owned()],
+                ..Default::default()
+            },
+            1,
+        );
+        assert_eq!(mdns.expect("service matches").asset_class, "ip_camera");
+        let other = engine.observe(
+            1,
+            AnchorKey::Ip("192.0.2.87".parse().unwrap()),
+            EvidenceFamily::Dhcp,
+            HostSignals {
+                dhcp_vendor_class: Some("ExampleVendor".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        assert!(other.is_none());
     }
 
     #[test]
