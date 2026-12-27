@@ -42,7 +42,8 @@ restored admin credentials before replacing `core.json` atomically.
 
 `srctl ansible` forwards its arguments to the first `serviceradar-cli` on
 `PATH`. Put the JavaScript CLI's bin directory ahead of the packaged
-compatibility symlink. If the symlink wins, `srctl` repeatedly invokes itself.
+compatibility symlink. If the first match points back to `srctl`, the
+command exits with installation instructions.
 Check the path with `command -v serviceradar-cli` and inspect any symlink
 before running the command.
 

@@ -57,15 +57,24 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
   test "one tick records sixteen distinct due operations and advances each slot once", c do
     ids = for _ <- 1..16, do: insert_due()
     assert :ok = WeeklyDelegation.tick(c.opts)
-    assert :ok = WeeklyDelegation.tick(c.opts)
 
-    for id <- ids do
-      source = "weekly:" <> id
-      assert_received {:persisted, %{request_source: ^source, id: operation}}
+    operations =
+      for id <- ids do
+        source = "weekly:" <> id
+        assert_received {:persisted, %{request_source: ^source, id: operation}}
+        assert [["armed", ^operation, true]] = status(id)
+        operation
+      end
+
+    assert length(Enum.uniq(operations)) == 16
+    refute_received {:persisted, _}
+
+    assert :ok = WeeklyDelegation.tick(c.opts)
+    refute_received {:persisted, _}
+
+    for {id, operation} <- Enum.zip(ids, operations) do
       assert [["armed", ^operation, true]] = status(id)
     end
-
-    refute_received {:persisted, _}
   end
 
   test "only the owner can read or revoke a reviewed schedule" do

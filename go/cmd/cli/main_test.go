@@ -44,4 +44,12 @@ func TestAnsibleCompanion(t *testing.T) {
 	}
 
 	run(23, "stale confirmation")
+
+	aliasDir := t.TempDir()
+	if err := os.Symlink(binary, filepath.Join(aliasDir, "serviceradar-cli")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", aliasDir+string(os.PathListSeparator)+dir)
+	run(1, "install @carverauto/serviceradar-cli")
 }
