@@ -62,10 +62,12 @@ hold_shared_dir() {
     in_dir "$1" chmod go-w
 }
 
+# release_shared_dir [OWNER MODE]
+# Gives the held directory OWNER and MODE, or what it had when it was taken.
 release_shared_dir() {
     [ -n "$held_dir" ] || return 0
-    in_dir "$held_dir" chown "$held_owner"
-    in_dir "$held_dir" chmod "$held_mode"
+    in_dir "$held_dir" chown "${1:-$held_owner}"
+    in_dir "$held_dir" chmod "${2:-$held_mode}"
     held_dir=""
 }
 trap release_shared_dir EXIT
@@ -101,9 +103,7 @@ fi
 find /etc/serviceradar -type f -exec chmod 755 {} +
 chown -h -R serviceradar:serviceradar /etc/serviceradar
 # The directory itself goes to the service account as well, whoever had it before.
-held_owner=serviceradar:serviceradar
-held_mode=755
-release_shared_dir
+release_shared_dir serviceradar:serviceradar 755
 
 # Only try to manage service if it exists
 if [ -f "/lib/systemd/system/serviceradar-${component_dir}.service" ]; then

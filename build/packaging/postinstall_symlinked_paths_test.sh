@@ -36,6 +36,22 @@ check_given_back_when_stopped() {
     done
 }
 
+# The last step hands /etc/serviceradar to the service account with mode 755. When
+# that fails, the installer gives back the owner and the mode it found.
+check_given_back_when_handoff_fails() {
+    local installer="$1" tree="$test_root/etc/serviceradar" start
+    for start in "${start_modes[@]}"; do
+        prepare_recorded_root
+        chmod "$start" "$tree"
+        if fail_command=chmod fail_operand="$tree" fail_argument=755 run_recorded "$installer"; then
+            fail "$installer went on after it could not hand $tree over"
+        fi
+        grep -q -x -F "chmod 755 ." "$test_root/commands.log" ||
+            fail "$installer never tried to hand $tree over"
+        check_parent_restored "$installer" "$tree" "$start"
+    done
+}
+
 # A directory below /etc/serviceradar that cannot be taken over stops the
 # installer before anything below that directory changes.
 check_directory_lock_failure() {
@@ -239,6 +255,7 @@ check_first_install "$datasvc_postinstall" "$both_shared" /etc/serviceradar:755 
 check_given_back_on_term "$datasvc_postinstall" /etc/serviceradar find /etc/serviceradar
 check_given_back_when_stopped "$datasvc_postinstall"
 check_directory_lock_failure "$datasvc_postinstall"
+check_given_back_when_handoff_fails "$datasvc_postinstall"
 check_exchanged_while_entered "$datasvc_postinstall" /etc/serviceradar
 check_linked_parent "$datasvc_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$datasvc_postinstall" service:/etc/serviceradar \
@@ -253,6 +270,7 @@ component_dir=dusk check_first_install "$sync_postinstall" "$both_shared" \
 check_given_back_on_term "$sync_postinstall" /etc/serviceradar find /etc/serviceradar
 check_given_back_when_stopped "$sync_postinstall"
 check_directory_lock_failure "$sync_postinstall"
+check_given_back_when_handoff_fails "$sync_postinstall"
 check_exchanged_while_entered "$sync_postinstall" /etc/serviceradar
 check_linked_parent "$sync_postinstall" /var/lib/serviceradar /etc/serviceradar
 component_dir=dusk check_final_owners "$sync_postinstall" service:/etc/serviceradar \

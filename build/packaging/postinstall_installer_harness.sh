@@ -187,7 +187,7 @@ note_change() {
 # chown names, changes in a directory that root does not hold, changes outside the
 # scratch root, and an owner or mode that is set on a prepared directory by its path:
 # the entry can be exchanged before such a command starts. It can also fail, or send
-# TERM to the installer, at a chosen operand.
+# TERM to the installer, at a chosen operand, and fail only for a chosen owner or mode.
 path_command() {
     local name="$1" real="$2" arg path="" owner="" recursive="" nofollow="" next="" watched
     local -a args=() operands=()
@@ -249,7 +249,8 @@ path_command() {
                 ;;
         esac
     done >> "$test_root/owners.log"
-    if [[ "$name" == "${fail_command:-}" && "$path" == "${fail_operand:-}" ]]; then
+    if [[ "$name" == "${fail_command:-}" && "$path" == "${fail_operand:-}" &&
+        "$owner" == "${fail_argument:-$owner}" ]]; then
         exit 1
     fi
     exec "$real" "${args[@]}"
@@ -440,9 +441,8 @@ check_shared_dirs_held() {
 
 # check_final_owners INSTALLER OWNER:PATH...
 # The last recorded chown of each path names the owner the package gives it:
-# service (serviceradar:serviceradar), root (root:root), rootgroup
-# (root:serviceradar), nats (nats:nats) or natsgroup (nats:serviceradar); none means
-# the package never changes its owner. A path below a shared directory must not be
+# service (serviceradar:serviceradar), root (root:root) or rootgroup
+# (root:serviceradar); none means the package never changes its owner. A path below a shared directory must not be
 # reached through a link.
 check_final_owners() {
     local installer="$1" spec owner path want got
@@ -455,14 +455,12 @@ check_final_owners() {
             service) want="$service_token" ;;
             root) want="$root_token" ;;
             rootgroup) want="$rootgroup_token" ;;
-            nats) want="$nats_token" ;;
-            natsgroup) want="$natsgroup_token" ;;
             none) want="" ;;
         esac
         got="$(last_owner "$path")"
         case "$path" in
             "$test_root"/etc/serviceradar/* | "$test_root"/var/lib/serviceradar/* | \
-                "$test_root"/run/serviceradar/* | "$test_root"/var/*/nats*) ;;
+                "$test_root"/run/serviceradar/*) ;;
             *) got="${got#follows-links:}" ;;
         esac
         [[ "$got" == "$want" ]] || fail "$installer left $path to ${got:-no owner}, want $want"
