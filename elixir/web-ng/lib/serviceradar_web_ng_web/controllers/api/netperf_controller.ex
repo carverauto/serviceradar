@@ -409,6 +409,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
+  @protocols %{"tcp" => :tcp, "udp" => :udp}
+  @protocol_error "protocol must be tcp or udp"
+  @directions %{"upload" => :upload, "download" => :download, "bidirectional" => :bidirectional}
+  @direction_error "direction must be upload, download, or bidirectional"
+
   @run_required_keys ~w(sender_agent_id responder_agent_id target_address)
   @run_optional_string_keys ~w(protocol direction)
   @run_integer_keys ~w(target_port bandwidth_bps duration_sec omit_sec parallel packet_length)
@@ -424,12 +429,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   defp default_omit_sec(merged, %{"omit_sec" => _}), do: merged
 
-  defp default_omit_sec(%{"duration_sec" => duration} = merged, _scalar_params) do
-    case Integer.parse(duration) do
-      {duration_sec, ""} -> Map.put(merged, "omit_sec", Integer.to_string(max(min(1, duration_sec - 1), 0)))
-      _ -> merged
-    end
-  end
+  defp default_omit_sec(merged, %{"duration_sec" => 1}), do: Map.put(merged, "omit_sec", 0)
+  defp default_omit_sec(merged, _scalar_params), do: merged
 
   defp parse_scalar_run_params(params) do
     keys = @run_required_keys ++ @run_optional_string_keys ++ @run_integer_keys
@@ -446,13 +447,13 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   defp run_param(key, :absent) when key in @run_required_keys, do: {:error, :invalid_request, "#{key} is required"}
   defp run_param(_key, :absent), do: {:ok, :absent}
 
-  defp run_param("protocol", value) when value in ["tcp", "udp"], do: {:ok, value}
-  defp run_param("protocol", _value), do: {:error, :invalid_request, "protocol must be tcp or udp"}
+  defp run_param("protocol", value) do
+    with {:ok, _protocol} <- parse_choice(value, @protocols, @protocol_error), do: {:ok, value}
+  end
 
-  defp run_param("direction", value) when value in ["upload", "download", "bidirectional"], do: {:ok, value}
-
-  defp run_param("direction", _value),
-    do: {:error, :invalid_request, "direction must be upload, download, or bidirectional"}
+  defp run_param("direction", value) do
+    with {:ok, _direction} <- parse_choice(value, @directions, @direction_error), do: {:ok, value}
+  end
 
   defp run_param(key, value) when key in @run_required_keys do
     case parse_nonempty_string(value, key) do
@@ -461,7 +462,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
-  defp run_param(_key, value) when is_integer(value), do: {:ok, Integer.to_string(value)}
+  defp run_param(_key, value) when is_integer(value), do: {:ok, value}
   defp run_param(key, _value), do: {:error, :invalid_request, "#{key} must be an integer"}
 
   defp parse_required_string(params, key, true) do
@@ -535,19 +536,21 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   defp parse_profile_protocol(params) do
     case Map.fetch(params, "protocol") do
       :error -> {:ok, nil}
-      {:ok, "tcp"} -> {:ok, :tcp}
-      {:ok, "udp"} -> {:ok, :udp}
-      {:ok, _} -> {:error, :invalid_request, "protocol must be tcp or udp"}
+      {:ok, value} -> parse_choice(value, @protocols, @protocol_error)
     end
   end
 
   defp parse_profile_direction(params) do
     case Map.fetch(params, "direction") do
       :error -> {:ok, nil}
-      {:ok, "upload"} -> {:ok, :upload}
-      {:ok, "download"} -> {:ok, :download}
-      {:ok, "bidirectional"} -> {:ok, :bidirectional}
-      {:ok, _} -> {:error, :invalid_request, "direction must be upload, download, or bidirectional"}
+      {:ok, value} -> parse_choice(value, @directions, @direction_error)
+    end
+  end
+
+  defp parse_choice(value, choices, error) do
+    case Map.fetch(choices, value) do
+      {:ok, choice} -> {:ok, choice}
+      :error -> {:error, :invalid_request, error}
     end
   end
 
