@@ -27,7 +27,7 @@
 //!   budget refusal leaves the shard unchanged.
 
 use crate::slab::{
-    ChunkSlab, EMPTY, SlabItem, map_alloc_bytes, map_growth_bytes, vec_growth_bytes,
+    ChunkSlab, EMPTY, PeakMap, SlabItem, map_alloc_bytes, map_growth_bytes, vec_growth_bytes,
 };
 use crate::table::{SlotTable, hash_bytes, hash_ip, mix64};
 use crate::types::{
@@ -47,6 +47,9 @@ const SLAB_SHIFT: usize = 14; // 16,384 entries per chunk
 const REMOTE_SHIFT: usize = 10; // 1,024 interned remotes per chunk
 const WHEEL_SLOTS: usize = 16_384; // 4.55 hours at 1-second resolution
 const WHEEL_MASK: usize = WHEEL_SLOTS - 1;
+/// Furthest a key is queued ahead of the clock; a later deadline is reached
+/// through intermediate wakeups that requeue the key.
+const MAX_WHEEL_DELAY: i64 = 1 << 30;
 
 const KEY_FLAG_WHEEL_QUEUED: u8 = 1 << 0;
 const KEY_FLAG_HAS_ACTIVE: u8 = 1 << 1;
@@ -65,19 +68,16 @@ const INTERVAL_FLAG_EXPIRED: u32 = 1 << 31;
 const ADDR_LEASE_FLAG: u32 = 1 << 31;
 const ADDR_SOCKET_MASK: u32 = !ADDR_LEASE_FLAG;
 
-type WideEntry = (u32, (i64, i64));
-type AgentKeysEntry = (u32, AgentKeys);
-type SnapshotEntry = (u32, SnapshotSession);
 type SeenEntry = (u32, u64);
 type SeenAddrEntry = (AddrKey, u64);
-type AddrLeasesEntry = (AddrKey, AddrLeaseSet);
 type AgentIdxEntry = (Box<[u8]>, u32);
 type WorkloadKey = (u32, u32, Box<[u8]>);
 type WorkloadEntry = (WorkloadKey, Box<[u8]>);
 type AddrExpiry = Reverse<(i64, u32, [u8; 16])>;
 
-/// Per-key history head, queued expiry deadline (relative to the epoch) and
-/// timing-wheel links. A freed key slot keeps `hist_head == EMPTY` and chains
+/// Per-key history head, queued expiry deadline (the absolute time truncated
+/// to 32 bits, always within `MAX_WHEEL_DELAY` of the clock) and timing-wheel
+/// links. A freed key slot keeps `hist_head == EMPTY` and chains
 /// the slab free list through `wheel_next`.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -461,7 +461,11 @@ impl OwnerTable {
             return 0;
         }
         vec_growth_bytes::<Box<[u8]>>(self.agents.len(), self.agents.capacity(), 1)
-            + map_growth_bytes::<AgentIdxEntry>(self.agent_idx.len(), self.agent_idx.capacity())
+            + map_growth_bytes::<AgentIdxEntry>(
+                self.agent_idx.len(),
+                self.agent_idx.capacity(),
+                self.agent_idx.capacity(),
+            )
             + 2 * agent_id.len()
     }
 
@@ -487,6 +491,7 @@ impl OwnerTable {
                 self.agent_growth(agent_id)
                     + map_growth_bytes::<WorkloadEntry>(
                         self.workload_cache.len(),
+                        self.workload_cache.capacity(),
                         self.workload_cache.capacity(),
                     )
                     + container_id.len()
@@ -663,14 +668,14 @@ impl OwnerTable {
 
 struct AgentKeys {
     keys: Vec<u32>,
-    active_estimate: usize,
+    tracked_estimate: usize,
 }
 
 impl AgentKeys {
     fn new() -> Self {
         Self {
             keys: Vec::new(),
-            active_estimate: 0,
+            tracked_estimate: 0,
         }
     }
 }
@@ -738,16 +743,16 @@ pub struct OwnershipShard {
     relaxed_peers: ChunkSlab<RelaxedPeerEntry, SLAB_SHIFT>,
     relaxed_peer_idx: SlotTable,
     intervals: ChunkSlab<IntervalNode, SLAB_SHIFT>,
-    wide_times: HashMap<u32, (i64, i64)>,
+    wide_times: PeakMap<u32, (i64, i64)>,
     remotes: RemoteTable,
     addr_presence: ChunkSlab<AddrEntry, SLAB_SHIFT>,
     addr_idx: SlotTable,
-    addr_leases: HashMap<AddrKey, AddrLeaseSet>,
+    addr_leases: PeakMap<AddrKey, AddrLeaseSet>,
     addr_expiry: BinaryHeap<AddrExpiry>,
     owners: OwnerTable,
     wheel: ExpiryWheel,
-    agent_keys: HashMap<u32, AgentKeys>,
-    snapshots: HashMap<u32, SnapshotSession>,
+    agent_keys: PeakMap<u32, AgentKeys>,
+    snapshots: PeakMap<u32, SnapshotSession>,
     /// Running total of per-entry heap bytes (agent key vectors, snapshot seen
     /// sets, address lease vectors), so admission never traverses them.
     entry_bytes: usize,
@@ -767,6 +772,26 @@ type CapRank<'a> = (
     Reverse<u64>,
     Reverse<u64>,
 );
+
+/// Address history-cap rank, ascending from the first lease to evict:
+/// `(in_horizon, finish, first, Reverse(agent_id), Reverse(lease_id))`.
+type AddrCapRank<'a> = (bool, i64, i64, Reverse<&'a [u8]>, Reverse<u64>);
+
+fn addr_cap_rank(
+    cutoff: i64,
+    finish: i64,
+    first: i64,
+    agent_id: &[u8],
+    lease_id: u64,
+) -> AddrCapRank<'_> {
+    (
+        finish >= cutoff,
+        finish,
+        first,
+        Reverse(agent_id),
+        Reverse(lease_id),
+    )
+}
 
 /// Lookup candidate: the best-ranked qualifying interval seen so far.
 #[derive(Clone, Copy)]
@@ -791,16 +816,16 @@ impl OwnershipShard {
             relaxed_peers: ChunkSlab::new(),
             relaxed_peer_idx: SlotTable::new(),
             intervals: ChunkSlab::new(),
-            wide_times: HashMap::new(),
+            wide_times: PeakMap::new(),
             remotes: RemoteTable::new(),
             addr_presence: ChunkSlab::new(),
             addr_idx: SlotTable::new(),
-            addr_leases: HashMap::new(),
+            addr_leases: PeakMap::new(),
             addr_expiry: BinaryHeap::new(),
             owners: OwnerTable::new(),
             wheel: ExpiryWheel::new(),
-            agent_keys: HashMap::new(),
-            snapshots: HashMap::new(),
+            agent_keys: PeakMap::new(),
+            snapshots: PeakMap::new(),
             entry_bytes: 0,
             stats: ShardStats::default(),
             lookup_stats: AtomicLookupStats::default(),
@@ -835,28 +860,27 @@ impl OwnershipShard {
         let key_slots_bytes = self.endpoint_idx.allocated_bytes()
             + self.exact_peer_idx.allocated_bytes()
             + self.relaxed_peer_idx.allocated_bytes();
-        let agent_keys_bytes = map_alloc_bytes::<AgentKeysEntry>(self.agent_keys.capacity())
+        let agent_keys_bytes = self.agent_keys.alloc_bytes()
             + self
                 .agent_keys
                 .values()
                 .map(|ak| ak.keys.capacity() * size_of::<u32>())
                 .sum::<usize>()
-            + map_alloc_bytes::<SnapshotEntry>(self.snapshots.capacity())
+            + self.snapshots.alloc_bytes()
             + self
                 .snapshots
                 .values()
                 .map(SnapshotSession::heap_bytes)
                 .sum::<usize>();
         let addr_presence_bytes = self.addr_presence.allocated_bytes()
-            + map_alloc_bytes::<AddrLeasesEntry>(self.addr_leases.capacity())
+            + self.addr_leases.alloc_bytes()
             + self
                 .addr_leases
                 .values()
                 .map(|s| s.leases.capacity() * size_of::<AddrLease>())
                 .sum::<usize>()
             + self.addr_expiry.capacity() * size_of::<AddrExpiry>();
-        let sidecars_bytes = map_alloc_bytes::<WideEntry>(self.wide_times.capacity())
-            + self.remotes.allocated_bytes();
+        let sidecars_bytes = self.wide_times.alloc_bytes() + self.remotes.allocated_bytes();
         MemoryStats {
             key_entries_bytes,
             key_slots_bytes,
@@ -886,12 +910,12 @@ impl OwnershipShard {
             + self.owners.accounted_bytes()
             + self.addr_presence.allocated_bytes()
             + self.addr_idx.allocated_bytes()
-            + map_alloc_bytes::<AddrLeasesEntry>(self.addr_leases.capacity())
+            + self.addr_leases.alloc_bytes()
             + self.addr_expiry.capacity() * size_of::<AddrExpiry>()
             + self.wheel.allocated_bytes()
-            + map_alloc_bytes::<AgentKeysEntry>(self.agent_keys.capacity())
-            + map_alloc_bytes::<SnapshotEntry>(self.snapshots.capacity())
-            + map_alloc_bytes::<WideEntry>(self.wide_times.capacity())
+            + self.agent_keys.alloc_bytes()
+            + self.snapshots.alloc_bytes()
+            + self.wide_times.alloc_bytes()
             + self.remotes.allocated_bytes()
             + self.entry_bytes
     }
@@ -934,7 +958,7 @@ impl OwnershipShard {
     pub fn begin_snapshot(&mut self, agent_id: &[u8], snapshot_time: i64) -> bool {
         let session_growth = match self.owners.find_agent(agent_id) {
             Some(agent_idx) if self.snapshots.contains_key(&agent_idx) => 0,
-            _ => map_growth_bytes::<SnapshotEntry>(self.snapshots.len(), self.snapshots.capacity()),
+            _ => self.snapshots.insert_growth_bytes(),
         };
         let growth = self.owners.agent_growth(agent_id) + session_growth;
         if !self.admit(false, false, growth) {
@@ -957,9 +981,11 @@ impl OwnershipShard {
     }
 
     /// Close the agent's leases that the snapshot omitted, returning how many
-    /// were closed. An incomplete snapshot, where a reported member was
-    /// refused or rejected, closes nothing and is counted in
-    /// `incomplete_snapshots`. Closure works in place and never allocates.
+    /// were closed. An omitted lease already closed later than the snapshot
+    /// is shortened to the snapshot time, never reopened. An incomplete
+    /// snapshot, where a reported member was refused or rejected, closes
+    /// nothing and is counted in `incomplete_snapshots`. Closure works in
+    /// place and never allocates.
     pub fn complete_snapshot(&mut self, agent_id: &[u8]) -> u64 {
         let Some(agent_idx) = self.owners.find_agent(agent_id) else {
             return 0;
@@ -988,7 +1014,7 @@ impl OwnershipShard {
                 return false;
             }
             let was_active = self.key_has_active(key_ref);
-            let mut still_active_for_agent = false;
+            let mut tracked = false;
             let mut closed_any = false;
             let mut cur = self.key_head(key_ref);
             let mut earliest_event: Option<i64> = None;
@@ -998,7 +1024,8 @@ impl OwnershipShard {
                 let (first, mut finish) = self.get_times(cur, &node);
                 let mut ended = !node.is_active();
 
-                if !node.is_closed() && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
+                if self.owners.meta(node.owner_id()).agent_idx == agent_idx {
+                    tracked = true;
                     if !session.seen.contains(&(key_ref, node.lease_id()))
                         && first <= snapshot_time
                         && snapshot_time < finish
@@ -1006,12 +1033,12 @@ impl OwnershipShard {
                         self.note_late_conflict(key_ref, node.owner_id(), snapshot_time, finish);
                         self.set_times(cur, first, snapshot_time);
                         self.intervals.get_mut(cur).set_closed();
+                        if !node.is_closed() {
+                            closed_count += 1;
+                        }
                         finish = snapshot_time;
                         ended = true;
                         closed_any = true;
-                        closed_count += 1;
-                    } else if node.is_active() {
-                        still_active_for_agent = true;
                     }
                 }
                 let next_at = if ended {
@@ -1030,7 +1057,7 @@ impl OwnershipShard {
                     self.ensure_queued(key_ref, at);
                 }
             }
-            still_active_for_agent
+            tracked
         });
 
         self.restore_agent_keys(agent_idx, keys);
@@ -1151,7 +1178,8 @@ impl OwnershipShard {
 
     /// Apply an event to an existing interval of the same lease.
     ///
-    /// An explicitly closed interval is terminal. A TTL-expired interval is
+    /// An explicitly closed interval is terminal: only an earlier close
+    /// shortens it, so close order does not matter. A TTL-expired interval is
     /// extended by a renewal (and becomes active again when the extension
     /// passes the clock) or truncated by a delayed close, matching a replay of
     /// the same events. Owner enrichment and remote changes apply only from an
@@ -1181,12 +1209,14 @@ impl OwnershipShard {
             return Err("lease_id_owner_mismatch".into());
         }
         if node.is_closed() {
-            if ev.closed {
-                self.stats.duplicate_closes += 1;
-            } else {
+            if !ev.closed {
                 self.stats.stale_reopens_ignored += 1;
+                return Ok(true);
             }
-            return Ok(true);
+            self.stats.duplicate_closes += 1;
+            if finish >= old_finish {
+                return Ok(true);
+            }
         }
 
         let agent_idx = existing.agent_idx;
@@ -1229,11 +1259,8 @@ impl OwnershipShard {
             if mark {
                 growth += self.seen_growth(agent_idx);
             }
-            if reactivate {
-                growth += self.track_growth(Some(agent_idx));
-                if !self.key_has_active(key_ref) {
-                    growth += self.presence_growth(&ev.key);
-                }
+            if reactivate && !self.key_has_active(key_ref) {
+                growth += self.presence_growth(&ev.key);
             }
             if !self.admit(ev.connected, false, growth) {
                 return Ok(false);
@@ -1272,12 +1299,6 @@ impl OwnershipShard {
         self.set_times(idx, first, new_finish);
         let now_active = self.recompute_has_active(key_ref);
         self.sync_presence(key_ref, was_active, now_active);
-        if ev.closed && !was_expired {
-            self.note_agent_key_closed(agent_idx);
-        }
-        if reactivate {
-            self.track_agent_key(agent_idx, key_ref);
-        }
         if mark {
             self.mark_seen(agent_idx, key_ref, ev.lease_id);
         }
@@ -1336,6 +1357,11 @@ impl OwnershipShard {
         let mark = !ev.closed
             && ev.op == LeaseOp::Snapshot
             && known_agent.is_some_and(|a| self.snapshots.contains_key(&a));
+        let victim_idx = victim.map_or(EMPTY, |(_, idx, _)| idx);
+        let tracked = match (key_ref, known_agent) {
+            (Some(kr), Some(agent_idx)) => self.key_holds_agent(kr, agent_idx, victim_idx),
+            _ => false,
+        };
 
         if self.budget_bounded() {
             let mut growth = match key_ref {
@@ -1354,11 +1380,11 @@ impl OwnershipShard {
             if self.pack_times(ev.first_seen, finish).2 {
                 growth += self.wide_growth();
             }
-            if !ev.closed {
+            if !tracked {
                 growth += self.track_growth(known_agent);
-                if key_ref.is_none_or(|kr| !self.key_has_active(kr)) {
-                    growth += self.presence_growth(&ev.key);
-                }
+            }
+            if !ev.closed && key_ref.is_none_or(|kr| !self.key_has_active(kr)) {
+                growth += self.presence_growth(&ev.key);
             }
             if mark && let Some(agent_idx) = known_agent {
                 growth += self.seen_growth(agent_idx);
@@ -1382,13 +1408,13 @@ impl OwnershipShard {
         self.note_late_conflict(kr, owner_id, ev.first_seen, finish);
 
         if let Some((prev, idx, in_horizon)) = victim {
-            let evicted = *self.intervals.get(idx);
+            let evicted_agent = self
+                .owners
+                .meta(self.intervals.get(idx).owner_id())
+                .agent_idx;
             self.unlink(kr, prev, idx);
-            if evicted.is_active() {
-                let evicted_agent = self.owners.meta(evicted.owner_id()).agent_idx;
-                self.note_agent_key_closed(evicted_agent);
-            }
             self.free_interval(idx);
+            self.note_agent_interval_freed(kr, evicted_agent);
             if in_horizon {
                 self.stats.history_evicted += 1;
             }
@@ -1420,7 +1446,7 @@ impl OwnershipShard {
 
         let now_active = self.recompute_has_active(kr);
         self.sync_presence(kr, was_active, now_active);
-        if !ev.closed {
+        if !tracked {
             self.track_agent_key(agent_idx, kr);
         }
         if mark {
@@ -1436,8 +1462,10 @@ impl OwnershipShard {
     }
 
     /// Apply an address lease event. Like socket leases, an explicit close is
-    /// terminal and retained even when it arrives before its open, while a
-    /// TTL-expired lease can still be renewed or truncated by a delayed close.
+    /// terminal and retained even when it arrives before its open (only an
+    /// earlier close shortens it), a TTL-expired lease can still be renewed
+    /// or truncated by a delayed close, and each address retains at most
+    /// `history_cap` leases.
     fn apply_address(
         &mut self,
         owner: &OwnerInput<'_>,
@@ -1472,17 +1500,19 @@ impl OwnershipShard {
         };
 
         if let (Some(pos), Some(agent_idx)) = (found, agent) {
-            let lease = self.addr_leases[&key].leases[pos];
+            let lease = self.addr_leases.get(&key).expect("found lease set").leases[pos];
             if lease.first != ev.first_seen {
                 return Err("lease_id_first_seen_mismatch".into());
             }
             if lease.closed {
-                if closing {
-                    self.stats.duplicate_closes += 1;
-                } else {
+                if !closing {
                     self.stats.stale_reopens_ignored += 1;
+                    return Ok(true);
                 }
-                return Ok(true);
+                self.stats.duplicate_closes += 1;
+                if finish >= lease.finish {
+                    return Ok(true);
+                }
             }
             let new_finish = if closing {
                 finish.min(lease.finish)
@@ -1513,22 +1543,53 @@ impl OwnershipShard {
             return Ok(true);
         }
 
-        if finish < self.prune_cutoff() {
+        let prune_cutoff = self.prune_cutoff();
+        if finish < prune_cutoff {
             return Ok(true);
+        }
+
+        let mut replace = None;
+        if self.config.history_cap > 0
+            && let Some(set) = self.addr_leases.get(&key)
+            && set.leases.len() >= self.config.history_cap
+        {
+            let cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
+            let incoming =
+                addr_cap_rank(cutoff, finish, ev.first_seen, owner.agent_id, ev.lease_id);
+            let victim = set
+                .leases
+                .iter()
+                .enumerate()
+                .map(|(pos, l)| {
+                    let agent = self.owners.agent_bytes(l.agent_idx);
+                    (
+                        addr_cap_rank(cutoff, l.finish, l.first, agent, l.lease_id),
+                        pos,
+                    )
+                })
+                .min();
+            match victim {
+                Some((rank, pos)) if rank <= incoming => replace = Some((pos, rank.0)),
+                _ => {
+                    if incoming.0 {
+                        self.stats.history_evicted += 1;
+                    }
+                    return Ok(true);
+                }
+            }
         }
 
         let new_set = !self.addr_leases.contains_key(&key);
         if self.budget_bounded() {
             let mut growth = self.owners.agent_growth(owner.agent_id) + seen_growth;
             growth += match self.addr_leases.get(&key) {
+                Some(_) if replace.is_some() => 0,
                 Some(set) => {
                     vec_growth_bytes::<AddrLease>(set.leases.len(), set.leases.capacity(), 1)
                 }
                 None => {
-                    map_growth_bytes::<AddrLeasesEntry>(
-                        self.addr_leases.len(),
-                        self.addr_leases.capacity(),
-                    ) + vec_growth_bytes::<AddrLease>(0, 0, 1)
+                    self.addr_leases.insert_growth_bytes()
+                        + vec_growth_bytes::<AddrLease>(0, 0, 1)
                         + self.addr_heap_growth()
                 }
             };
@@ -1543,22 +1604,32 @@ impl OwnershipShard {
         let agent_idx = self.owners.intern_agent(owner.agent_id);
         let leases = &mut self
             .addr_leases
-            .entry(key)
-            .or_insert_with(|| AddrLeaseSet {
+            .get_or_insert_with(key, || AddrLeaseSet {
                 leases: Vec::new(),
                 scheduled: None,
             })
             .leases;
-        let before = leases.capacity();
-        leases.push(AddrLease {
+        let lease = AddrLease {
             lease_id: ev.lease_id,
             first: ev.first_seen,
             finish,
             agent_idx,
             closed: closing,
             expired: false,
-        });
-        self.entry_bytes += (leases.capacity() - before) * size_of::<AddrLease>();
+        };
+        match replace {
+            Some((pos, in_horizon)) => {
+                leases[pos] = lease;
+                if in_horizon {
+                    self.stats.history_evicted += 1;
+                }
+            }
+            None => {
+                let before = leases.capacity();
+                leases.push(lease);
+                self.entry_bytes += (leases.capacity() - before) * size_of::<AddrLease>();
+            }
+        }
         if mark {
             self.mark_seen_addr(agent_idx, key, ev.lease_id);
         }
@@ -1761,8 +1832,6 @@ impl OwnershipShard {
                 node.set_expired(true);
                 self.intervals.get_mut(cur).set_expired(true);
                 self.stats.expired_leases += 1;
-                let agent_idx = self.owners.meta(node.owner_id()).agent_idx;
-                self.note_agent_key_closed(agent_idx);
             }
 
             let event_at = if node.is_active() {
@@ -1773,6 +1842,8 @@ impl OwnershipShard {
             if event_at <= now_secs {
                 self.unlink(key_ref, prev, cur);
                 self.free_interval(cur);
+                let agent_idx = self.owners.meta(node.owner_id()).agent_idx;
+                self.note_agent_interval_freed(key_ref, agent_idx);
                 cur = next;
                 continue;
             }
@@ -1837,15 +1908,16 @@ impl OwnershipShard {
             let mut changed = false;
             for lease in set.leases.iter_mut() {
                 if lease.agent_idx == agent_idx
-                    && !lease.closed
                     && !session.seen_addrs.contains(&(*key, lease.lease_id))
                     && lease.first <= snapshot_time
                     && snapshot_time < lease.finish
                 {
+                    if !lease.closed {
+                        closed += 1;
+                    }
                     lease.closed = true;
                     lease.finish = snapshot_time;
                     changed = true;
-                    closed += 1;
                 }
             }
             if !changed {
@@ -2028,12 +2100,7 @@ impl OwnershipShard {
     fn track_growth(&self, agent_idx: Option<u32>) -> usize {
         match agent_idx.and_then(|a| self.agent_keys.get(&a)) {
             Some(entry) => vec_growth_bytes::<u32>(entry.keys.len(), entry.keys.capacity(), 1),
-            None => {
-                map_growth_bytes::<AgentKeysEntry>(
-                    self.agent_keys.len(),
-                    self.agent_keys.capacity(),
-                ) + vec_growth_bytes::<u32>(0, 0, 1)
-            }
+            None => self.agent_keys.insert_growth_bytes() + vec_growth_bytes::<u32>(0, 0, 1),
         }
     }
 
@@ -2048,18 +2115,22 @@ impl OwnershipShard {
 
     #[inline]
     fn wide_growth(&self) -> usize {
-        map_growth_bytes::<WideEntry>(self.wide_times.len(), self.wide_times.capacity())
+        self.wide_times.insert_growth_bytes()
     }
 
     fn seen_growth(&self, agent_idx: u32) -> usize {
         self.snapshots.get(&agent_idx).map_or(0, |s| {
-            map_growth_bytes::<SeenEntry>(s.seen.len(), s.seen.capacity())
+            map_growth_bytes::<SeenEntry>(s.seen.len(), s.seen.capacity(), s.seen.capacity())
         })
     }
 
     fn seen_addr_growth(&self, agent_idx: u32) -> usize {
         self.snapshots.get(&agent_idx).map_or(0, |s| {
-            map_growth_bytes::<SeenAddrEntry>(s.seen_addrs.len(), s.seen_addrs.capacity())
+            map_growth_bytes::<SeenAddrEntry>(
+                s.seen_addrs.len(),
+                s.seen_addrs.capacity(),
+                s.seen_addrs.capacity(),
+            )
         })
     }
 
@@ -2214,18 +2285,22 @@ impl OwnershipShard {
     fn track_agent_key(&mut self, agent_idx: u32, key_ref: u32) {
         let entry = self
             .agent_keys
-            .entry(agent_idx)
-            .or_insert_with(AgentKeys::new);
+            .get_or_insert_with(agent_idx, AgentKeys::new);
         let before = entry.keys.capacity();
         entry.keys.push(key_ref);
-        entry.active_estimate += 1;
+        entry.tracked_estimate += 1;
         self.entry_bytes += (entry.keys.capacity() - before) * size_of::<u32>();
     }
 
-    fn note_agent_key_closed(&mut self, agent_idx: u32) {
+    /// Account for a freed interval of `agent_idx` at `key_ref`, which stops
+    /// tracking the key for that agent once it holds none of its intervals.
+    fn note_agent_interval_freed(&mut self, key_ref: u32, agent_idx: u32) {
+        if self.key_holds_agent(key_ref, agent_idx, EMPTY) {
+            return;
+        }
         let should_compact = if let Some(entry) = self.agent_keys.get_mut(&agent_idx) {
-            entry.active_estimate = entry.active_estimate.saturating_sub(1);
-            entry.keys.len() > entry.active_estimate.saturating_mul(2).saturating_add(128)
+            entry.tracked_estimate = entry.tracked_estimate.saturating_sub(1);
+            entry.keys.len() > entry.tracked_estimate.saturating_mul(2).saturating_add(128)
         } else {
             false
         };
@@ -2234,8 +2309,9 @@ impl OwnershipShard {
         }
     }
 
-    /// Drop duplicate, freed and no-longer-active keys from an agent's tracked
-    /// keys, in place and without allocating.
+    /// Drop duplicate keys, and keys no longer holding any of the agent's
+    /// retained intervals, from its tracked keys, in place and without
+    /// allocating.
     fn compact_agent_keys(&mut self, agent_idx: u32) {
         let Some(entry) = self.agent_keys.get_mut(&agent_idx) else {
             return;
@@ -2243,7 +2319,7 @@ impl OwnershipShard {
         let mut keys = std::mem::take(&mut entry.keys);
         keys.sort_unstable();
         keys.dedup();
-        keys.retain(|&key_ref| self.key_active_for_agent(key_ref, agent_idx));
+        keys.retain(|&key_ref| self.key_holds_agent(key_ref, agent_idx, EMPTY));
         self.restore_agent_keys(agent_idx, keys);
     }
 
@@ -2254,19 +2330,19 @@ impl OwnershipShard {
             self.entry_bytes -= keys.capacity() * size_of::<u32>();
             self.agent_keys.remove(&agent_idx);
         } else if let Some(entry) = self.agent_keys.get_mut(&agent_idx) {
-            entry.active_estimate = keys.len();
+            entry.tracked_estimate = keys.len();
             entry.keys = keys;
         }
     }
 
-    fn key_active_for_agent(&self, key_ref: u32, agent_idx: u32) -> bool {
-        if !self.key_exists(key_ref) {
-            return false;
-        }
+    /// Whether a key retains an interval of `agent_idx` other than
+    /// `skip`, whatever its state: an agent tracks every key where a delayed
+    /// close or snapshot can still change its history.
+    fn key_holds_agent(&self, key_ref: u32, agent_idx: u32, skip: u32) -> bool {
         let mut cur = self.key_head(key_ref);
         while cur != EMPTY {
             let node = self.intervals.get(cur);
-            if node.is_active() && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
+            if cur != skip && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
                 return true;
             }
             cur = node.next;
@@ -2488,9 +2564,12 @@ impl OwnershipShard {
         self.key_meta_mut(key_ref).hist_head = head;
     }
 
+    /// The queued deadline, recovered from its 32-bit truncation relative to
+    /// the clock.
     #[inline]
     fn key_deadline(&self, key_ref: u32) -> i64 {
-        self.config.epoch_secs + self.key_meta(key_ref).deadline as i64
+        let now = self.wheel.last_now.unwrap_or(0);
+        now.saturating_add(self.key_meta(key_ref).deadline.wrapping_sub(now as i32) as i64)
     }
 
     #[inline]
@@ -2576,17 +2655,15 @@ impl OwnershipShard {
     /// Queue `key_ref` for its next expiry event, relinking an already
     /// queued key in place when the event moves earlier. A later event is left
     /// to the existing link: when it fires, `expire_key` requeues the key.
-    /// Deadlines behind the clock fire on the next tick. Before the clock is
-    /// initialized nothing is queued: the first `advance_time` rescans every
-    /// key and queues each one.
+    /// Deadlines behind the clock fire on the next tick, and deadlines beyond
+    /// `MAX_WHEEL_DELAY` wake the key early to be requeued. Before the clock
+    /// is initialized nothing is queued: the first `advance_time` rescans
+    /// every key and queues each one.
     fn ensure_queued(&mut self, key_ref: u32, at: i64) {
         let Some(now) = self.wheel.last_now else {
             return;
         };
-        let floor = now.saturating_add(1);
-        let lo = self.config.epoch_secs.saturating_add(i32::MIN as i64);
-        let hi = self.config.epoch_secs.saturating_add(i32::MAX as i64);
-        let at = at.max(floor).clamp(lo, hi);
+        let at = at.clamp(now.saturating_add(1), now.saturating_add(MAX_WHEEL_DELAY));
         if (self.key_flags(key_ref) & KEY_FLAG_WHEEL_QUEUED) != 0 {
             if at >= self.key_deadline(key_ref) {
                 return;
@@ -2600,7 +2677,7 @@ impl OwnershipShard {
     fn wheel_link(&mut self, key_ref: u32, at: i64) {
         let slot = ExpiryWheel::slot_for(at);
         let head = self.wheel.slots[slot];
-        let deadline = (at - self.config.epoch_secs) as i32;
+        let deadline = at as i32;
         let meta = self.key_meta_mut(key_ref);
         meta.deadline = deadline;
         meta.wheel_next = head;

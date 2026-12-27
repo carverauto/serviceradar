@@ -7,6 +7,8 @@
 //! avoids relocating existing items during large replays. Freed slots are
 //! chained through a field of the item itself, so freeing never allocates.
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::mem::size_of;
 
 pub(crate) const EMPTY: u32 = u32::MAX;
@@ -164,12 +166,17 @@ pub(crate) fn map_alloc_bytes<T>(cap: usize) -> usize {
 }
 
 /// Bytes `map_alloc_bytes` grows by when one new entry is inserted into a
-/// std `HashMap`/`HashSet` holding `len` entries with `capacity()` `cap`.
-pub(crate) fn map_growth_bytes<T>(len: usize, cap: usize) -> usize {
+/// std `HashMap`/`HashSet` holding `len` entries with `capacity()` `cap`,
+/// whose largest observed `capacity()` is `peak`.
+///
+/// Deletions can leave tombstones that lower `capacity()` without releasing
+/// buckets, so the bucket count follows `peak`. A full table is assumed to
+/// resize rather than rehash in place.
+pub(crate) fn map_growth_bytes<T>(len: usize, cap: usize, peak: usize) -> usize {
     if len < cap {
         return 0;
     }
-    let want = cap + 1;
+    let want = len.max(peak) + 1;
     let buckets = if want < 4 {
         4
     } else if want < 8 {
@@ -182,5 +189,84 @@ pub(crate) fn map_growth_bytes<T>(len: usize, cap: usize) -> usize {
     } else {
         buckets / 8 * 7
     };
-    map_alloc_bytes::<T>(new_cap) - map_alloc_bytes::<T>(cap)
+    map_alloc_bytes::<T>(new_cap) - map_alloc_bytes::<T>(peak)
+}
+
+/// A std `HashMap` that supports removal and records its capacity
+/// high-water mark, so its bucket allocation is never underestimated after
+/// tombstones lower `capacity()`.
+pub(crate) struct PeakMap<K, V> {
+    map: HashMap<K, V>,
+    peak: usize,
+}
+
+impl<K: Eq + Hash + Copy, V> PeakMap<K, V> {
+    pub(crate) fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            peak: 0,
+        }
+    }
+
+    #[inline]
+    fn observe(&mut self) {
+        self.peak = self.peak.max(self.map.capacity());
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.map.get_mut(key)
+    }
+
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let old = self.map.insert(key, value);
+        self.observe();
+        old
+    }
+
+    pub(crate) fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
+        if !self.map.contains_key(&key) {
+            self.map.insert(key, value());
+            self.observe();
+        }
+        self.map.get_mut(&key).expect("entry was just ensured")
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        self.map.remove(key)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.map.values()
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.map.iter_mut()
+    }
+
+    /// Estimated heap bytes of the bucket allocation.
+    pub(crate) fn alloc_bytes(&self) -> usize {
+        map_alloc_bytes::<(K, V)>(self.peak)
+    }
+
+    /// Bytes `alloc_bytes` grows by when a new key is inserted.
+    pub(crate) fn insert_growth_bytes(&self) -> usize {
+        map_growth_bytes::<(K, V)>(self.map.len(), self.map.capacity(), self.peak)
+    }
 }

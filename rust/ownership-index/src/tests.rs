@@ -1641,3 +1641,320 @@ fn running_byte_total_matches_full_traversal_through_lifecycle() {
     assert!(!shard.is_address_monitored(1, ip6(190)));
     assert_accounting(&shard);
 }
+
+#[test]
+fn delayed_snapshot_closes_expired_leases_past_tracking_compaction() {
+    // Oracle: the SNAPSHOT contract (an omitted lease ends at the snapshot
+    // time) and a replay that applies the snapshot before the clock moves.
+    // 129 keys exceed the 128-key compaction slack.
+    let o = owner(b"agent-d", 1, b"", b"");
+    let key = |n: u16| EndpointKey::new(1, 6, ip6((n % 200) as u8), 2000 + n);
+    let open_all = |shard: &mut OwnershipShard| {
+        for n in 0..129u16 {
+            let ev = socket_ev(
+                LeaseOp::Open,
+                EventKey::Endpoint(key(n)),
+                n as u64,
+                0,
+                0,
+                60,
+                false,
+            );
+            assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+        }
+    };
+    let snapshot = |shard: &mut OwnershipShard, at: i64| {
+        assert!(shard.begin_snapshot(b"agent-d", at));
+        shard.complete_snapshot(b"agent-d")
+    };
+
+    let mut replay = OwnershipShard::new(ShardConfig::default());
+    open_all(&mut replay);
+    assert_eq!(snapshot(&mut replay, 40), 129);
+    replay.advance_time(61);
+
+    let mut live = OwnershipShard::new(ShardConfig::default());
+    live.advance_time(0);
+    open_all(&mut live);
+    live.advance_time(61);
+    assert_eq!(snapshot(&mut live, 40), 129);
+
+    // A later snapshot past the expiry closes nothing but must not forget
+    // the expired leases a delayed, earlier snapshot still closes.
+    let mut later_first = OwnershipShard::new(ShardConfig::default());
+    later_first.advance_time(0);
+    open_all(&mut later_first);
+    later_first.advance_time(61);
+    assert_eq!(snapshot(&mut later_first, 70), 0);
+    assert_eq!(snapshot(&mut later_first, 40), 129);
+
+    for shard in [&replay, &live, &later_first] {
+        for n in 0..129u16 {
+            let k = LookupKey::Endpoint(key(n));
+            assert_eq!(found_pid(shard, &k, 39), Some(1));
+            assert_eq!(found_pid(shard, &k, 50), None);
+        }
+    }
+}
+
+#[test]
+fn earlier_terminal_evidence_wins_regardless_of_arrival_order() {
+    // Oracle: a lease ends at its earliest terminal observation, so a CLOSE
+    // and an omitting SNAPSHOT give the same history in either order.
+    let o = owner(b"agent-o", 1, b"", b"");
+    let k = EndpointKey::new(1, 6, ip6(170), 80);
+    let sk = EventKey::Endpoint(k);
+    let open = socket_ev(LeaseOp::Open, sk, 1, 0, 0, 600, false);
+    let close = |at: i64| socket_ev(LeaseOp::Close, sk, 1, 0, at, 600, true);
+    #[derive(Clone, Copy)]
+    enum Step {
+        Close(i64),
+        Snapshot(i64),
+    }
+    let run = |steps: [Step; 2]| {
+        let mut shard = OwnershipShard::new(ShardConfig::default());
+        shard.apply_event(&o, &open).unwrap();
+        for step in steps {
+            match step {
+                Step::Close(at) => assert_eq!(shard.apply_event(&o, &close(at)), Ok(true)),
+                Step::Snapshot(at) => {
+                    assert!(shard.begin_snapshot(b"agent-o", at));
+                    shard.complete_snapshot(b"agent-o");
+                }
+            }
+        }
+        shard
+    };
+    for (a, b) in [
+        (Step::Snapshot(200), Step::Close(100)),
+        (Step::Close(200), Step::Snapshot(100)),
+        (Step::Close(200), Step::Close(100)),
+    ] {
+        for shard in [run([a, b]), run([b, a])] {
+            let lk = LookupKey::Endpoint(k);
+            assert_eq!(found_pid(&shard, &lk, 99), Some(1));
+            assert_eq!(found_pid(&shard, &lk, 100), None);
+            assert_eq!(found_pid(&shard, &lk, 150), None);
+            assert!(!shard.is_address_monitored(1, ip6(170)));
+        }
+    }
+
+    // Address leases: a retained lease occupies the only entry until its
+    // earliest close plus the 100 s horizon (200), so a second address is
+    // admitted at 250 only if the earlier close was kept.
+    let addr = EventKey::Address(AddrKey::new(1, ip6(171)));
+    let other = EventKey::Address(AddrKey::new(1, ip6(172)));
+    let addr_open = socket_ev(LeaseOp::AddrOpen, addr, 1, 0, 0, 600, false);
+    let addr_close = |at: i64| socket_ev(LeaseOp::AddrClose, addr, 1, 0, at, 600, true);
+    let run_addr = |steps: [Step; 2]| {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            horizon_secs: 100,
+            max_entries: 1,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        shard.apply_event(&o, &addr_open).unwrap();
+        for step in steps {
+            match step {
+                Step::Close(at) => {
+                    assert_eq!(shard.apply_event(&o, &addr_close(at)), Ok(true))
+                }
+                Step::Snapshot(at) => {
+                    assert!(shard.begin_snapshot(b"agent-o", at));
+                    shard.complete_snapshot(b"agent-o");
+                }
+            }
+        }
+        shard.advance_time(250);
+        let next = socket_ev(LeaseOp::AddrOpen, other, 2, 250, 250, 600, false);
+        shard.apply_event(&o, &next)
+    };
+    for (a, b) in [
+        (Step::Snapshot(200), Step::Close(100)),
+        (Step::Close(200), Step::Snapshot(100)),
+        (Step::Close(200), Step::Close(100)),
+    ] {
+        assert_eq!(run_addr([a, b]), Ok(true));
+        assert_eq!(run_addr([b, a]), Ok(true));
+    }
+}
+
+#[test]
+fn expiry_beyond_the_32_bit_epoch_offset_fires_on_time() {
+    // Oracle: a lease with a 10 s TTL observed at 2^31 s (past the i32 offset
+    // from the default epoch of 0) must stop counting as presence 10 s later.
+    let o = owner(b"agent-w", 1, b"", b"");
+    let t0: i64 = 1 << 31;
+    let mut shard = OwnershipShard::new(ShardConfig::default());
+    shard.advance_time(t0);
+    let short = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(173), 80));
+    let long = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(174), 80));
+    shard
+        .apply_event(&o, &socket_ev(LeaseOp::Open, short, 1, t0, t0, 10, false))
+        .unwrap();
+    shard
+        .apply_event(
+            &o,
+            &socket_ev(LeaseOp::Open, long, 2, t0, t0, u32::MAX, false),
+        )
+        .unwrap();
+    shard.advance_time(t0 + 9);
+    assert!(shard.is_address_monitored(1, ip6(173)));
+    shard.advance_time(t0 + 11);
+    assert!(!shard.is_address_monitored(1, ip6(173)));
+    assert!(shard.is_address_monitored(1, ip6(174)));
+
+    // A TTL far past any wheel horizon still expires exactly at its finish.
+    let finish = t0 + u32::MAX as i64;
+    shard.advance_time(t0 + (1 << 30) + 100);
+    assert!(shard.is_address_monitored(1, ip6(174)));
+    shard.advance_time(finish - 1);
+    assert!(shard.is_address_monitored(1, ip6(174)));
+    shard.advance_time(finish);
+    assert!(!shard.is_address_monitored(1, ip6(174)));
+}
+
+#[test]
+fn address_history_is_capped_per_address_with_counted_evictions() {
+    // Oracle: history_cap = 1 retains a single lease generation per address,
+    // and dropping an in-horizon generation counts as a history eviction.
+    let o = owner(b"agent-h", 1, b"", b"");
+    let a = EventKey::Address(AddrKey::new(1, ip6(175)));
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        ..ShardConfig::default()
+    });
+    for lease in 1..=5u64 {
+        let at = lease as i64 * 10;
+        shard
+            .apply_event(
+                &o,
+                &socket_ev(LeaseOp::AddrOpen, a, lease, at, at, 600, false),
+            )
+            .unwrap();
+    }
+    assert_eq!(shard.stats().history_evicted, 4);
+    assert!(shard.is_address_monitored(1, ip6(175)));
+
+    // Closing the one retained (newest) lease leaves nothing active.
+    shard
+        .apply_event(&o, &socket_ev(LeaseOp::AddrClose, a, 5, 50, 60, 600, true))
+        .unwrap();
+    assert!(!shard.is_address_monitored(1, ip6(175)));
+
+    // An older generation ranks below the retained one and is dropped.
+    shard
+        .apply_event(&o, &socket_ev(LeaseOp::AddrOpen, a, 6, 0, 0, 30, false))
+        .unwrap();
+    assert_eq!(shard.stats().history_evicted, 5);
+    assert!(!shard.is_address_monitored(1, ip6(175)));
+}
+
+mod counting_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// Counts live heap bytes per thread: an allocator-level oracle that is
+    /// independent of the store's own byte estimates.
+    struct CountingAlloc;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn add(delta: isize) {
+        let _ = LIVE.try_with(|live| live.set(live.get() + delta));
+    }
+
+    pub(super) fn live_bytes() -> isize {
+        LIVE.with(Cell::get)
+    }
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null() {
+                add(layout.size() as isize);
+            }
+            ptr
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let ptr = unsafe { System.alloc_zeroed(layout) };
+            if !ptr.is_null() {
+                add(layout.size() as isize);
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) };
+            add(-(layout.size() as isize));
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+            if !new_ptr.is_null() {
+                add(new_size as isize - layout.size() as isize);
+            }
+            new_ptr
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+}
+
+#[test]
+fn map_estimates_cover_real_allocation_through_deletion_churn() {
+    // Oracle: the bytes the allocator actually hands a std HashMap. Removing
+    // from a full table can leave tombstones that lower capacity() without
+    // freeing buckets; the next insert may then double the table.
+    use crate::slab::PeakMap;
+    use counting_alloc::live_bytes;
+
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    let mut resizes_after_removal = 0;
+    for attempt in 0..200u64 {
+        let mut keys = Vec::with_capacity(64);
+        let base = live_bytes();
+        let mut map: PeakMap<u64, u64> = PeakMap::new();
+        let mut next = attempt << 32;
+        let mut removed_any = false;
+        for step in 0..60 {
+            if step >= 28 {
+                let victim = keys.swap_remove(rand() as usize % keys.len());
+                let before = live_bytes();
+                map.remove(&victim);
+                assert_eq!(live_bytes(), before);
+                removed_any = true;
+            }
+            let projected = map.insert_growth_bytes();
+            let before = live_bytes();
+            map.insert(next, next);
+            let real = live_bytes() - before;
+            keys.push(next);
+            next += 1;
+            assert!(
+                real <= projected as isize,
+                "attempt {attempt} step {step}: grew {real} bytes, projected {projected}"
+            );
+            if real > 0 && removed_any {
+                resizes_after_removal += 1;
+            }
+            assert!(map.alloc_bytes() as isize >= live_bytes() - base);
+        }
+        drop(keys);
+        drop(map);
+    }
+    assert!(
+        resizes_after_removal > 0,
+        "churn never resized a table with tombstones"
+    );
+}

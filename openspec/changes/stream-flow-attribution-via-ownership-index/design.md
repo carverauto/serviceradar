@@ -249,15 +249,19 @@ fixed 16,384-element chunk slabs (each carrying an index into an interned, refer
 connected-remote table) with intrusive free lists so closing, expiring and evicting never
 allocate, an interned owner byte arena, address presence derived from active socket keys and
 renewable per-agent address leases (an address close that arrives before its open is retained
-as a terminal tombstone, and each tracked address-lease key counts against `max_entries`), a
+as a terminal tombstone, each tracked address-lease key counts against `max_entries`, and each
+address retains at most `history_cap` leases with counted in-horizon evictions), a
 16,384-slot lazy hashed timing wheel whose doubly-linked per-key links live in the key entries
-(each key is queued at most once and moves to an earlier deadline by an in-place relink),
-natural TTL expiry tracked apart from explicit closure (a delayed renewal or close after expiry
-reconciles to the same history as a replay), per-agent active-key tracking and per-lease
-membership for `SNAPSHOT` omission closure (compacted and closed in place; a snapshot with a
-refused or rejected member is incomplete and closes nothing), and byte-budget projection of
-every allocation, including snapshot sessions and workload-identity cache entries, checked
-against a running allocation total before it mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
+(each key is queued at most once, moves to an earlier deadline by an in-place relink, and keeps
+its exact deadline at any timestamp), natural TTL expiry tracked apart from explicit closure (a
+delayed renewal or close after expiry reconciles to the same history as a replay, and the
+earliest terminal close or omission wins whatever the arrival order), per-agent tracking of
+every key holding a retained interval of that agent and per-lease membership for `SNAPSHOT`
+omission closure (compacted and closed in place; a snapshot with a refused or rejected member
+is incomplete and closes nothing), and byte-budget projection of every allocation, including
+snapshot sessions and workload-identity cache entries, checked against a running allocation
+total (hash maps that delete are charged at their bucket high-water mark) before it mutates
+the shard. See "Pure-Rust ownership shard store and SRO1 replay results
 (2026-12-27)" below.
 
 **Where the index lives (recommended):** in-memory shards hosted by the EventWriter flow tier
