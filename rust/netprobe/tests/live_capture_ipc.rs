@@ -36,8 +36,8 @@ use serviceradar_netprobe::{
     framing::{read_frame, write_frame},
     metrics::Metrics,
     proto::netprobe::{
-        CaptureTerminationReason, NetprobeFrame, PcapngBlock, StartRemoteCapture, netprobe_frame,
-        start_remote_capture,
+        CaptureTerminationReason, FlowAttributionEvent, NetprobeFrame, PcapngBlock,
+        StartRemoteCapture, netprobe_frame, start_remote_capture,
     },
     runtime_config::RuntimeConfig,
     server::IpcServer,
@@ -82,6 +82,7 @@ struct Harness {
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
     service: Arc<CaptureService<AfPacketActivator>>,
+    _flow_tx: event_queue::EventSender<Arc<FlowAttributionEvent>>,
 }
 
 async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
@@ -103,7 +104,7 @@ async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
     ));
 
     let (shutdown, shutdown_rx) = watch::channel(false);
-    let (_flow_tx, flow_rx) = event_queue::bounded(16);
+    let (flow_tx, flow_rx) = event_queue::bounded(16);
     let (census_tx, _) = broadcast::channel(16);
     let (mdns_tx, _) = broadcast::channel(16);
     let server = IpcServer::new(
@@ -131,6 +132,7 @@ async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
         shutdown,
         task,
         service,
+        _flow_tx: flow_tx,
     }
 }
 

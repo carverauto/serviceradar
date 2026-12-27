@@ -626,9 +626,7 @@ async fn response_for_frame(
                 match_banner::match_banner_batch(&batch),
             )),
         })),
-        // Fire-and-forget legacy frames (e.g., retired ExternalFlowRecord at sequence 0)
-        // must not trigger unsolicited error replies.
-        _ if sequence == 0 => Ok(None),
+        Some(netprobe_frame::Payload::ExternalFlowRecord(_)) if sequence == 0 => Ok(None),
         _ => Ok(Some(NetprobeFrame {
             sequence,
             payload: Some(netprobe_frame::Payload::Error(ErrorFrame {
@@ -667,11 +665,56 @@ mod tests {
         framing::{read_frame, write_frame},
         metrics::Metrics,
         proto::netprobe::{
-            ApplyConfig, DeviceCensusSnapshot, FlowAttributionEvent,
+            ApplyConfig, DeviceCensusSnapshot, ExternalFlowRecord, FlowAttributionEvent,
             MdnsSnapshot, NetprobeFrame, Ping, VisibilityAgentConfig, netprobe_frame,
         },
         runtime_config::RuntimeConfig,
     };
+
+    #[tokio::test]
+    async fn only_a_fire_and_forget_external_flow_record_gets_no_reply() {
+        let runtime_config = RuntimeConfig::new(&Config::default());
+
+        let legacy = super::response_for_frame(
+            NetprobeFrame {
+                sequence: 0,
+                payload: Some(netprobe_frame::Payload::ExternalFlowRecord(
+                    ExternalFlowRecord::default(),
+                )),
+            },
+            &runtime_config,
+        )
+        .await
+        .unwrap();
+        assert!(legacy.is_none(), "unexpected reply {legacy:?}");
+
+        for frame in [
+            NetprobeFrame {
+                sequence: 0,
+                payload: Some(netprobe_frame::Payload::FlowAttributionEvent(
+                    FlowAttributionEvent::default(),
+                )),
+            },
+            NetprobeFrame {
+                sequence: 7,
+                payload: Some(netprobe_frame::Payload::ExternalFlowRecord(
+                    ExternalFlowRecord::default(),
+                )),
+            },
+        ] {
+            let sequence = frame.sequence;
+            let response = super::response_for_frame(frame, &runtime_config)
+                .await
+                .unwrap()
+                .expect("unsupported frame must be answered");
+            assert_eq!(response.sequence, sequence);
+            let Some(netprobe_frame::Payload::Error(ErrorFrame { code, .. })) = response.payload
+            else {
+                panic!("unexpected payload {:?}", response.payload);
+            };
+            assert_eq!(code, "unsupported_frame");
+        }
+    }
 
     #[tokio::test]
     async fn responds_to_ping() {

@@ -33,29 +33,19 @@ use crate::{
 /// cost of ignoring one is a setting that does not take effect, and the cost of
 /// rejecting is a collector that will not configure at all.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct AddonConfigJson {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub capture_interfaces: Vec<String>,
-    #[serde(default)]
     pub default_sample_interval_ms: u32,
-    #[serde(default)]
     pub flow_table_max_entries: u32,
-    #[serde(default)]
     pub process_snapshot_interval_s: u32,
-    #[serde(default)]
     pub external_flow_match_window_ms: u32,
-    #[serde(default = "default_flow_attribution_ipc_batch")]
     pub flow_attribution_ipc_batch: bool,
-    #[serde(default = "default_emit_raw_flow_attribution_events")]
     pub emit_raw_flow_attribution_events: bool,
-    #[serde(default)]
     pub dpi: Option<DpiJson>,
-    #[serde(default)]
     pub device_bindings: Vec<DeviceBindingJson>,
     /// Agent-stamped, never operator-set. See VisibilityAgentConfig.collector_ip.
-    #[serde(default)]
     pub collector_ip: String,
 }
 
@@ -75,14 +65,6 @@ impl Default for AddonConfigJson {
             collector_ip: String::new(),
         }
     }
-}
-
-fn default_flow_attribution_ipc_batch() -> bool {
-    DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH
-}
-
-fn default_emit_raw_flow_attribution_events() -> bool {
-    DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

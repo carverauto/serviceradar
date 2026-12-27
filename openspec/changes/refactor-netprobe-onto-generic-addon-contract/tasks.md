@@ -355,7 +355,8 @@ the legacy producers.
   * **`StartRemoteCapture`/`PcapngBlock`:** STAYS (live remote pcapng capture sessions).
   * **`buf.yaml` breaking check and silent unknown-frame handling:** DONE via #4026
     (`buf.yaml` enables `breaking: use: [WIRE_JSON]`; `client.go` logs unhandled frames;
-    `server.rs` ignores `sequence == 0` legacy frames without unsolicited error replies).
+    `server.rs` ignores only a retired `ExternalFlowRecord` sent at `sequence == 0`, without an
+    unsolicited error reply; every other unsupported frame still gets `unsupported_frame`).
   * **`addon_config_json.rs` bool defaults:** FIXED (#3900). `flow_attribution_ipc_batch` and
     `emit_raw_flow_attribution_events` now default to `true` (matching `config.rs` and
     `addons/netprobe/config.schema.json`), pinned by `an_empty_object_parses_to_all_defaults`.

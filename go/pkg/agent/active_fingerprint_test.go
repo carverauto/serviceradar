@@ -18,6 +18,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -98,13 +99,24 @@ func TestActiveFingerprintToDiscoveredDeviceValidation(t *testing.T) {
 }
 
 func TestServerActiveFingerprintQueueIsBoundedAndIgnoresNil(t *testing.T) {
-	s := &Server{}
-	s.enqueueActiveFingerprint(nil)
-	require.Empty(t, s.drainActiveFingerprints(10))
-
-	for i := 0; i < defaultActiveFingerprintBuffer+5; i++ {
-		s.enqueueActiveFingerprint(&netprobepb.FingerprintEvent{Ip: "192.0.2.10"})
+	const capacity = 1024
+	event := func(i int) *netprobepb.FingerprintEvent {
+		return &netprobepb.FingerprintEvent{Ip: "192.0.2.10", InterfaceName: fmt.Sprintf("if%d", i)}
 	}
-	drained := s.drainActiveFingerprints(0)
-	require.Len(t, drained, defaultActiveFingerprintBuffer)
+
+	s := &Server{}
+	for i := 0; i < capacity-1; i++ {
+		s.enqueueActiveFingerprint(event(i))
+	}
+	s.enqueueActiveFingerprint(nil)
+	for i := capacity - 1; i < capacity+5; i++ {
+		s.enqueueActiveFingerprint(event(i))
+	}
+
+	drained := s.drainActiveFingerprints(2 * capacity)
+	require.Len(t, drained, capacity)
+	for i, got := range drained {
+		require.Equal(t, fmt.Sprintf("if%d", i), got.GetInterfaceName())
+	}
+	require.Empty(t, s.drainActiveFingerprints(2*capacity))
 }

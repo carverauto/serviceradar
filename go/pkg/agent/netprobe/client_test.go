@@ -30,8 +30,8 @@ import (
 const testDNSProtocol = "dns"
 
 // TestClientPingApplyConfigAndEvents drives one connection end to end: a ping
-// handshake, an apply_config round trip, then one event of each streamed type.
-// It stays a single scenario because the event frames must follow the two
+// handshake, an apply_config round trip, then one flow attribution event.
+// It stays a single scenario because the event frame must follow the two
 // acknowledged requests on the same connection.
 func TestClientPingApplyConfigAndEvents(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
@@ -65,17 +65,8 @@ func TestClientPingApplyConfigAndEvents(t *testing.T) {
 		t.Fatalf("ApplyConfig() hash = %q, want hash-1", hash)
 	}
 
-	if event := receiveScenarioEvent(ctx, t, client.Events(), "fingerprint event"); event.GetIp() != "192.0.2.10" {
-		t.Fatalf("event IP = %q, want 192.0.2.10", event.GetIp())
-	}
-	if event := receiveScenarioEvent(ctx, t, client.DpiEvents(), "DPI event"); event.GetProtocol() != testDNSProtocol {
-		t.Fatalf("DPI event protocol = %q, want dns", event.GetProtocol())
-	}
 	if event := receiveScenarioEvent(ctx, t, client.FlowAttributionEvents(), "flow attribution event"); event.GetPid() != 123 {
 		t.Fatalf("flow attribution event PID = %d, want 123", event.GetPid())
-	}
-	if snapshot := receiveScenarioEvent(ctx, t, client.ProcessSnapshots(), "process snapshot"); snapshot.GetFingerprint() != "fp-1" {
-		t.Fatalf("process snapshot fingerprint = %q, want fp-1", snapshot.GetFingerprint())
 	}
 
 	_ = client.Close()
@@ -83,8 +74,8 @@ func TestClientPingApplyConfigAndEvents(t *testing.T) {
 }
 
 // serveClientScenario is the sidecar half of TestClientPingApplyConfigAndEvents:
-// it acknowledges the ping and the apply_config, then streams one event of each
-// type.
+// it acknowledges the ping and the apply_config, then streams one flow
+// attribution event.
 func serveClientScenario(t *testing.T, conn net.Conn) {
 	t.Helper()
 
@@ -126,23 +117,12 @@ func serveClientScenario(t *testing.T, conn net.Conn) {
 		}
 	})
 
-	for _, frame := range []*netprobepb.NetprobeFrame{
-		{Payload: &netprobepb.NetprobeFrame_FingerprintEvent{
-			FingerprintEvent: &netprobepb.FingerprintEvent{Ip: "192.0.2.10"},
-		}},
-		{Payload: &netprobepb.NetprobeFrame_DpiEvent{
-			DpiEvent: &netprobepb.DpiEvent{Protocol: testDNSProtocol},
-		}},
-		{Payload: &netprobepb.NetprobeFrame_FlowAttributionEvent{
+	if err := writeFrame(conn, &netprobepb.NetprobeFrame{
+		Payload: &netprobepb.NetprobeFrame_FlowAttributionEvent{
 			FlowAttributionEvent: &netprobepb.FlowAttributionEvent{LocalIp: "192.0.2.10", Pid: 123},
-		}},
-		{Payload: &netprobepb.NetprobeFrame_ProcessSnapshot{
-			ProcessSnapshot: &netprobepb.ProcessSnapshot{Fingerprint: "fp-1"},
-		}},
-	} {
-		if err := writeFrame(conn, frame); err != nil {
-			t.Errorf("write %T frame: %v", frame.GetPayload(), err)
-		}
+		},
+	}); err != nil {
+		t.Errorf("write flow attribution frame: %v", err)
 	}
 }
 
@@ -190,11 +170,8 @@ func receiveScenarioEvent[T any](ctx context.Context, t *testing.T, events <-cha
 }
 
 // backpressureTestCase wires a typed-event-stream backpressure test into the
-// shared runBackpressureTest helper. Each typed event stream (DPI, process
-// snapshots, fingerprint events, flow attribution) exercises the same control
-// flow — write two frames into a length-1 buffer, expect exactly one drop,
-// then verify the first frame remained queued — so they are expressed as
-// table-driven cases rather than duplicating the test body.
+// shared runBackpressureTest helper: write two frames into a length-1 buffer,
+// expect exactly one drop, then verify the first frame remained queued.
 type backpressureTestCase struct {
 	name             string
 	stream           string
@@ -257,33 +234,6 @@ func runBackpressureTest(t *testing.T, tc backpressureTestCase) {
 
 	_ = client.Close()
 	<-serverDone
-}
-
-func TestClientDropsDPIEventsOnBackpressure(t *testing.T) {
-	runBackpressureTest(t, backpressureTestCase{
-		name:   "dpi",
-		stream: EventStreamDPI,
-		writeFrame: func(_ *testing.T, conn net.Conn, _ int) error {
-			return writeFrame(conn, &netprobepb.NetprobeFrame{
-				Payload: &netprobepb.NetprobeFrame_DpiEvent{
-					DpiEvent: &netprobepb.DpiEvent{Protocol: testDNSProtocol},
-				},
-			})
-		},
-		droppedCount: func(c *Client) uint64 { return c.DroppedDPIEvents() },
-		consumeAndVerify: func(t *testing.T, c *Client) {
-			t.Helper()
-			select {
-			case event := <-c.DpiEvents():
-				if event.GetProtocol() != testDNSProtocol {
-					t.Fatalf("queued DPI event protocol = %q, want dns", event.GetProtocol())
-				}
-			default:
-				t.Fatal("expected first DPI event to remain queued")
-			}
-		},
-		droppedLabel: "DroppedDPIEvents()",
-	})
 }
 
 func TestClientMatchBanners(t *testing.T) {
@@ -413,33 +363,6 @@ func TestClientDropsFlowAttributionEventsOnBackpressure(t *testing.T) {
 	})
 }
 
-func TestClientDropsProcessSnapshotsOnBackpressure(t *testing.T) {
-	runBackpressureTest(t, backpressureTestCase{
-		name:   "process_snapshot",
-		stream: EventStreamProcessSnap,
-		writeFrame: func(_ *testing.T, conn net.Conn, _ int) error {
-			return writeFrame(conn, &netprobepb.NetprobeFrame{
-				Payload: &netprobepb.NetprobeFrame_ProcessSnapshot{
-					ProcessSnapshot: &netprobepb.ProcessSnapshot{Fingerprint: "fp"},
-				},
-			})
-		},
-		droppedCount: func(c *Client) uint64 { return c.DroppedProcessSnapshots() },
-		consumeAndVerify: func(t *testing.T, c *Client) {
-			t.Helper()
-			select {
-			case snapshot := <-c.ProcessSnapshots():
-				if snapshot.GetFingerprint() != "fp" {
-					t.Fatalf("queued process snapshot fingerprint = %q, want fp", snapshot.GetFingerprint())
-				}
-			default:
-				t.Fatal("expected first process snapshot to remain queued")
-			}
-		},
-		droppedLabel: "DroppedProcessSnapshots()",
-	})
-}
-
 // errorResponse is the error frame a test sidecar answers an unexpected frame with.
 func errorResponse(sequence uint64, message string) *netprobepb.NetprobeFrame {
 	return &netprobepb.NetprobeFrame{
@@ -476,33 +399,6 @@ func TestClientReturnsErrorFrame(t *testing.T) {
 	}
 }
 
-func TestClientDropsFingerprintEventsOnBackpressure(t *testing.T) {
-	runBackpressureTest(t, backpressureTestCase{
-		name:   "fingerprint",
-		stream: EventStreamFingerprint,
-		writeFrame: func(_ *testing.T, conn net.Conn, _ int) error {
-			return writeFrame(conn, &netprobepb.NetprobeFrame{
-				Payload: &netprobepb.NetprobeFrame_FingerprintEvent{
-					FingerprintEvent: &netprobepb.FingerprintEvent{Ip: "192.0.2.10"},
-				},
-			})
-		},
-		droppedCount: func(c *Client) uint64 { return c.DroppedFingerprintEvents() },
-		consumeAndVerify: func(t *testing.T, c *Client) {
-			t.Helper()
-			select {
-			case event := <-c.Events():
-				if event.GetIp() != "192.0.2.10" {
-					t.Fatalf("queued event IP = %q, want 192.0.2.10", event.GetIp())
-				}
-			default:
-				t.Fatal("expected first fingerprint event to remain queued")
-			}
-		},
-		droppedLabel: "DroppedFingerprintEvents()",
-	})
-}
-
 func TestClientCloseClosesEventsFromReadLoop(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	defer func() { _ = serverConn.Close() }()
@@ -513,12 +409,12 @@ func TestClientCloseClosesEventsFromReadLoop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	select {
-	case _, ok := <-client.Events():
+	case _, ok := <-client.FlowAttributionEvents():
 		if ok {
-			t.Fatal("Events() remained open after Close()")
+			t.Fatal("FlowAttributionEvents() remained open after Close()")
 		}
 	case <-ctx.Done():
-		t.Fatal("timed out waiting for Events() to close")
+		t.Fatal("timed out waiting for FlowAttributionEvents() to close")
 	}
 }
 
@@ -533,36 +429,12 @@ func TestClientNilConnectionClosesSafely(t *testing.T) {
 	}
 
 	select {
-	case _, ok := <-client.Events():
-		if ok {
-			t.Fatal("Events() remained open after nil connection")
-		}
-	default:
-		t.Fatal("Events() was not closed for nil connection")
-	}
-	select {
-	case _, ok := <-client.DpiEvents():
-		if ok {
-			t.Fatal("DpiEvents() remained open after nil connection")
-		}
-	default:
-		t.Fatal("DpiEvents() was not closed for nil connection")
-	}
-	select {
 	case _, ok := <-client.FlowAttributionEvents():
 		if ok {
 			t.Fatal("FlowAttributionEvents() remained open after nil connection")
 		}
 	default:
 		t.Fatal("FlowAttributionEvents() was not closed for nil connection")
-	}
-	select {
-	case _, ok := <-client.ProcessSnapshots():
-		if ok {
-			t.Fatal("ProcessSnapshots() remained open after nil connection")
-		}
-	default:
-		t.Fatal("ProcessSnapshots() was not closed for nil connection")
 	}
 }
 
@@ -637,33 +509,50 @@ func (r *testEventDropRecorder) assertOne(t *testing.T, stream, reason string) {
 // than its agent, emitting an arm the agent was built without, losing every
 // such frame silently on both sides.
 func TestClientRecordsUnhandledUnsolicitedFrames(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	defer func() { _ = serverConn.Close() }()
-
-	recorder := &testEventDropRecorder{}
-	client := NewClient(clientConn, 4, WithEventDropRecorder(recorder))
-	defer func() { _ = client.Close() }()
-
-	// PcapngBlock is a real arm the agent has no handler for. Sequence 0 marks
-	// it unsolicited, which is the path with no default branch.
-	if err := writeFrame(serverConn, &netprobepb.NetprobeFrame{
-		Payload: &netprobepb.NetprobeFrame_PcapngBlock{
+	// A PcapngBlock for a session this agent never opened, and the retired
+	// passive fingerprint, DPI and process-snapshot arms, have no consumer.
+	// Sequence 0 marks each unsolicited.
+	for _, tc := range []struct {
+		name  string
+		frame *netprobepb.NetprobeFrame
+	}{
+		{"unknown_capture_session", &netprobepb.NetprobeFrame{Payload: &netprobepb.NetprobeFrame_PcapngBlock{
 			PcapngBlock: &netprobepb.PcapngBlock{SessionId: "session-1"},
-		},
-	}); err != nil {
-		t.Fatalf("write unsolicited frame: %v", err)
-	}
+		}}},
+		{"fingerprint_event", &netprobepb.NetprobeFrame{Payload: &netprobepb.NetprobeFrame_FingerprintEvent{
+			FingerprintEvent: &netprobepb.FingerprintEvent{Ip: "192.0.2.10"},
+		}}},
+		{"dpi_event", &netprobepb.NetprobeFrame{Payload: &netprobepb.NetprobeFrame_DpiEvent{
+			DpiEvent: &netprobepb.DpiEvent{Protocol: testDNSProtocol},
+		}}},
+		{"process_snapshot", &netprobepb.NetprobeFrame{Payload: &netprobepb.NetprobeFrame_ProcessSnapshot{
+			ProcessSnapshot: &netprobepb.ProcessSnapshot{Fingerprint: "fp-1"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := net.Pipe()
+			defer func() { _ = serverConn.Close() }()
 
-	deadline := time.After(2 * time.Second)
-	for client.DroppedUnknownFrames() != 1 {
-		select {
-		case <-deadline:
-			t.Fatalf("DroppedUnknownFrames() = %d, want 1", client.DroppedUnknownFrames())
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
+			recorder := &testEventDropRecorder{}
+			client := NewClient(clientConn, 4, WithEventDropRecorder(recorder))
+			defer func() { _ = client.Close() }()
 
-	recorder.assertOne(t, EventStreamUnknown, EventDropUnhandledArm)
+			if err := writeFrame(serverConn, tc.frame); err != nil {
+				t.Fatalf("write unsolicited frame: %v", err)
+			}
+
+			deadline := time.After(2 * time.Second)
+			for client.DroppedUnknownFrames() != 1 {
+				select {
+				case <-deadline:
+					t.Fatalf("DroppedUnknownFrames() = %d, want 1", client.DroppedUnknownFrames())
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+
+			recorder.assertOne(t, EventStreamUnknown, EventDropUnhandledArm)
+		})
+	}
 }
 
 // TestClientDoesNotRecordHandledUnsolicitedFrames is the negative control: a
@@ -678,17 +567,17 @@ func TestClientDoesNotRecordHandledUnsolicitedFrames(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	if err := writeFrame(serverConn, &netprobepb.NetprobeFrame{
-		Payload: &netprobepb.NetprobeFrame_DpiEvent{
-			DpiEvent: &netprobepb.DpiEvent{Protocol: testDNSProtocol},
+		Payload: &netprobepb.NetprobeFrame_FlowAttributionEvent{
+			FlowAttributionEvent: &netprobepb.FlowAttributionEvent{LocalIp: "192.0.2.10", Pid: 123},
 		},
 	}); err != nil {
-		t.Fatalf("write dpi frame: %v", err)
+		t.Fatalf("write flow attribution frame: %v", err)
 	}
 
 	select {
-	case <-client.DpiEvents():
+	case <-client.FlowAttributionEvents():
 	case <-time.After(2 * time.Second):
-		t.Fatal("expected the DPI event to be delivered")
+		t.Fatal("expected the flow attribution event to be delivered")
 	}
 
 	if got := client.DroppedUnknownFrames(); got != 0 {
