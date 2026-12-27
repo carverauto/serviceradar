@@ -373,16 +373,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
         }
       case CameraPipEventType.failed:
-        if (followsNativeHls) {
-          final position = event.position;
-          if (position != null) _nativeHlsPosition = position;
-          if (event.isAuthError) {
-            unawaited(_renewExpiredTicket());
-          } else {
-            _markRecordingFailed();
-          }
+        if (!followsNativeHls) return;
+        final position = event.position;
+        if (position != null) _nativeHlsPosition = position;
+        _nativeHlsPlaying = false;
+        if (event.isAuthError) {
+          unawaited(_renewExpiredTicket());
+        } else {
+          _markRecordingFailed();
         }
-        return;
     }
     _notifyDetailChanged();
   }

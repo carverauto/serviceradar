@@ -2156,6 +2156,56 @@ void main() {
     );
 
     testWidgets(
+      'an expired native PiP ticket stops showing playback while renewal runs',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
+
+        final renewalGate = h.playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 31000,
+          'authError': true,
+        });
+        await tester.pump();
+        expect(find.text('Paused in Picture-in-Picture'), findsOneWidget);
+        expect(
+          tester
+              .widget<CameraRecordedTransportBar>(
+                find.byType(CameraRecordedTransportBar),
+              )
+              .isPlaying,
+          isFalse,
+        );
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'a replacement player that fails to initialize during native PiP is recreated when PiP restores',
       (tester) async {
         final h = await _RecordingHarness.mount(

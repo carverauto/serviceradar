@@ -121,12 +121,6 @@ class AppLockController {
     bool isAppInBackground = false,
     DateTime? at,
   }) {
-    if (_isPipActive == active) {
-      if (!active && isAppInBackground && !_isLocked) {
-        _armBackgroundLock(at);
-      }
-      return;
-    }
     _isPipActive = active;
     if (active) {
       _backgroundedAt = null;
