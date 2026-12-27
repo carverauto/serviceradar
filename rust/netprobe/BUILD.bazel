@@ -164,6 +164,7 @@ rust_binary(
         "//third_party/netprobe_corpora:p0f/serviceradar-additions.fp",
         "//third_party/netprobe_corpora:recog/serviceradar-recog-additions.xml",
         "//third_party/netprobe_corpora:recog_xml",
+        "data/asset_classification_rules.json",
         # Read by `include_str!` in the #[cfg(test)] differential module, so it is a
         # COMPILE-time input, not runfiles. Declared here rather than on a test target
         # because every `crate = ":netprobe"` test compiles that module: naming it per
@@ -385,6 +386,7 @@ rust_library(
         "//third_party/netprobe_corpora:p0f/serviceradar-additions.fp",
         "//third_party/netprobe_corpora:recog/serviceradar-recog-additions.xml",
         "//third_party/netprobe_corpora:recog_xml",
+        "data/asset_classification_rules.json",
     ],
     crate_features = NETPROBE_FEATURES,
     crate_name = "serviceradar_netprobe",

@@ -1,0 +1,183 @@
+//! Bounded passive RTSP (`tcp/554,8554`) and ONVIF WS-Discovery (`udp/3702`)
+//! dissector.
+//!
+//! Uses linear prefix scanning with a strict scope allowlist (`hardware/`,
+//! `name/`); never builds an unbounded XML DOM and never emits credentials,
+//! paths, or non-allowlisted scopes.
+
+use crate::dpi::text_headers::{
+    MAX_TOKEN_LEN, bounded_slice, header_token, sanitize_token, split_header_block,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraProtocol {
+    Rtsp,
+    OnvifWsDiscovery,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CameraObservation {
+    pub protocol: CameraProtocol,
+    pub server: Option<String>,
+    pub device_types: Vec<String>,
+    pub hardware: Option<String>,
+    pub model_name: Option<String>,
+}
+
+const RTSP_METHODS: &[&str] = &[
+    "OPTIONS ",
+    "DESCRIBE ",
+    "SETUP ",
+    "PLAY ",
+    "PAUSE ",
+    "TEARDOWN ",
+    "ANNOUNCE ",
+    "GET_PARAMETER ",
+    "SET_PARAMETER ",
+];
+
+const ONVIF_TYPE_ALLOWLIST: &[&str] = &[
+    "NetworkVideoTransmitter",
+    "NetworkVideoDisplay",
+    "NetworkVideoStorage",
+    "Device",
+];
+
+pub fn parse_rtsp_or_onvif(payload: &[u8]) -> Option<CameraObservation> {
+    let slice = bounded_slice(payload);
+    parse_rtsp(slice).or_else(|| parse_onvif_ws_discovery(slice))
+}
+
+fn parse_rtsp(slice: &[u8]) -> Option<CameraObservation> {
+    let (first_line, headers) = split_header_block(slice)?;
+    let is_request = RTSP_METHODS
+        .iter()
+        .any(|method| first_line.starts_with(method))
+        && first_line.contains(" RTSP/1.");
+    let is_response = first_line.starts_with("RTSP/1.");
+    if !is_request && !is_response {
+        return None;
+    }
+    Some(CameraObservation {
+        protocol: CameraProtocol::Rtsp,
+        server: header_token(headers, "server"),
+        device_types: Vec::new(),
+        hardware: None,
+        model_name: None,
+    })
+}
+
+fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
+    let text = std::str::from_utf8(slice).ok()?;
+    if !text.contains("ProbeMatches") && !text.contains("wsdd:Hello") && !text.contains(":Hello") {
+        return None;
+    }
+
+    let mut device_types = Vec::new();
+    if let Some(types_raw) = extract_xml_element_text(text, "Types") {
+        for token in types_raw.split_whitespace().take(16) {
+            let local = token
+                .rsplit_once(':')
+                .map(|(_, name)| name)
+                .unwrap_or(token);
+            if ONVIF_TYPE_ALLOWLIST.contains(&local)
+                && !device_types.iter().any(|existing| existing == local)
+            {
+                device_types.push(local.to_owned());
+            }
+        }
+    }
+
+    let mut hardware = None;
+    let mut model_name = None;
+    if let Some(scopes_raw) = extract_xml_element_text(text, "Scopes") {
+        for scope in scopes_raw.split_whitespace().take(32) {
+            if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/") {
+                hardware = sanitize_scope_value(value);
+            } else if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/name/") {
+                model_name = sanitize_scope_value(value);
+            }
+        }
+    }
+
+    if device_types.is_empty() && hardware.is_none() && model_name.is_none() {
+        return None;
+    }
+
+    Some(CameraObservation {
+        protocol: CameraProtocol::OnvifWsDiscovery,
+        server: None,
+        device_types,
+        hardware,
+        model_name,
+    })
+}
+
+fn extract_xml_element_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
+    let mut pos = 0usize;
+    let mut steps = 0usize;
+    while pos < xml.len() && steps < 64 {
+        steps += 1;
+        let open_rel = xml[pos..].find('<')?;
+        let open = pos + open_rel;
+        let tag_end_rel = xml[open..].find('>')?;
+        let tag_end = open + tag_end_rel;
+        let tag = xml[open + 1..tag_end].trim();
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        let matches = !tag_name.starts_with('/')
+            && !tag.ends_with('/')
+            && tag_name
+                .rsplit_once(':')
+                .map(|(_, name)| name)
+                .unwrap_or(tag_name)
+                == local_name;
+        if matches {
+            let content_start = tag_end + 1;
+            let close_rel = xml[content_start..].find('<')?;
+            return Some(&xml[content_start..content_start + close_rel]);
+        }
+        pos = tag_end + 1;
+    }
+    None
+}
+
+fn sanitize_scope_value(raw: &str) -> Option<String> {
+    let before_query = raw.split(['?', '#']).next().unwrap_or(raw);
+    let cleaned = before_query.replace("%20", " ");
+    sanitize_token(&cleaned, MAX_TOKEN_LEN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CameraProtocol, parse_rtsp_or_onvif};
+
+    #[test]
+    fn parses_rtsp_server_and_onvif_allowlisted_scopes_only() {
+        let rtsp = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nServer: ExampleCam-RTSP/4.2\r\n\r\n";
+        let obs = parse_rtsp_or_onvif(rtsp).expect("RTSP response parses");
+        assert_eq!(obs.protocol, CameraProtocol::Rtsp);
+        assert_eq!(obs.server.as_deref(), Some("ExampleCam-RTSP/4.2"));
+
+        let onvif = br#"<s:Envelope><s:Body><d:ProbeMatches><d:ProbeMatch>
+<d:Types>dn:NetworkVideoTransmitter tds:Device</d:Types>
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-100 onvif://www.onvif.org/name/Lobby%20Dome onvif://www.onvif.org/location/secret-site?token=abc</d:Scopes>
+</d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#;
+        let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.protocol, CameraProtocol::OnvifWsDiscovery);
+        assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter", "Device"]);
+        assert_eq!(obs.hardware.as_deref(), Some("CAM-100"));
+        assert_eq!(obs.model_name.as_deref(), Some("Lobby Dome"));
+        assert!(!format!("{obs:?}").contains("secret-site"));
+        assert!(!format!("{obs:?}").contains("token=abc"));
+
+        for prefix_len in 0..onvif.len() {
+            let _ = parse_rtsp_or_onvif(&onvif[..prefix_len]);
+        }
+    }
+
+    #[test]
+    fn rejects_non_rtsp_and_non_onvif_payloads() {
+        assert!(parse_rtsp_or_onvif(b"opaque bytes on 554").is_none());
+        assert!(parse_rtsp_or_onvif(b"<soap>unrelated</soap>").is_none());
+    }
+}

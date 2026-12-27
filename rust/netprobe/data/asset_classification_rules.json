@@ -1,0 +1,435 @@
+{
+  "schema_version": 1,
+  "pack_version": "2026.12.1",
+  "rules": [
+    {
+      "id": "dhcp-vclass-hp-printer",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 700,
+      "confidence": 85,
+      "match": {
+        "dhcp_vendor_class_contains": ["hp laserjet", "hp officejet", "hp pagewide", "hewlett-packard"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "vendor_name": "HP",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "dhcp-vclass-brother-printer",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 700,
+      "confidence": 85,
+      "match": {
+        "dhcp_vendor_class_contains": ["brother"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "vendor_name": "Brother",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "dhcp-vclass-axis-camera",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["axis"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "vendor_name": "Axis Communications",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "dhcp-vclass-yealink-phone",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["yealink"]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Yealink",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "dhcp-vclass-poly-phone",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["polycom", "poly "]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Poly",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "dhcp-vclass-windows-host",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 620,
+      "confidence": 75,
+      "match": {
+        "dhcp_vendor_class_contains": ["msft 5.0"]
+      },
+      "set": {
+        "asset_class": "workstation",
+        "os_family": "Windows"
+      }
+    },
+    {
+      "id": "dhcp-vclass-android-mobile",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 625,
+      "confidence": 76,
+      "match": {
+        "dhcp_vendor_class_contains": ["android-dhcp"]
+      },
+      "set": {
+        "asset_class": "mobile",
+        "os_family": "Android"
+      }
+    },
+    {
+      "id": "dhcp-prl-windows-exact",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 600,
+      "confidence": 68,
+      "match": {
+        "dhcp_prl_exact": ["1,3,6,15,31,33,43,44,46,47,119,121,249,252"]
+      },
+      "set": {
+        "asset_class": "workstation",
+        "os_family": "Windows"
+      }
+    },
+    {
+      "id": "dhcp-prl-ios-macos-exact",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 600,
+      "confidence": 66,
+      "match": {
+        "dhcp_prl_exact": ["1,121,3,6,15,108,114,119,252"]
+      },
+      "set": {
+        "asset_class": "mobile",
+        "vendor_name": "Apple",
+        "os_family": "iOS"
+      }
+    },
+    {
+      "id": "dhcp-prl-linux-dhclient-exact",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 590,
+      "confidence": 64,
+      "match": {
+        "dhcp_prl_exact": ["1,28,2,3,15,6,119,12,44,47,26,121,42"]
+      },
+      "set": {
+        "asset_class": "server",
+        "os_family": "Linux"
+      }
+    },
+    {
+      "id": "onvif-nvt-camera",
+      "enabled": true,
+      "family": "rtsp_onvif",
+      "priority": 730,
+      "confidence": 90,
+      "match": {
+        "onvif_types_contains": ["NetworkVideoTransmitter"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "onvif-nvs-nvr",
+      "enabled": true,
+      "family": "rtsp_onvif",
+      "priority": 730,
+      "confidence": 88,
+      "match": {
+        "onvif_types_contains": ["NetworkVideoStorage"]
+      },
+      "set": {
+        "asset_class": "nvr",
+        "role": "video_recorder"
+      }
+    },
+    {
+      "id": "rtsp-server-generic-camera",
+      "enabled": true,
+      "family": "rtsp_onvif",
+      "priority": 650,
+      "confidence": 74,
+      "match": {
+        "protocols_contains": ["rtsp"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "role": "video_stream"
+      }
+    },
+    {
+      "id": "ipp-printer-generic",
+      "enabled": true,
+      "family": "ipp_jetdirect",
+      "priority": 680,
+      "confidence": 82,
+      "match": {
+        "protocols_contains": ["ipp", "jetdirect"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "sip-banner-yealink",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 720,
+      "confidence": 87,
+      "match": {
+        "sip_banner_contains": ["yealink"]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Yealink",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "sip-banner-poly",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 720,
+      "confidence": 87,
+      "match": {
+        "sip_banner_contains": ["polycom", "polyedge", "poly "]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Poly",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "sip-banner-asterisk-pbx",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 715,
+      "confidence": 85,
+      "match": {
+        "sip_banner_contains": ["asterisk", "freepbx"]
+      },
+      "set": {
+        "asset_class": "pbx",
+        "role": "sip_pbx"
+      }
+    },
+    {
+      "id": "sip-sdp-voip-generic",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 640,
+      "confidence": 72,
+      "match": {
+        "protocols_contains": ["sip"]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "role": "voip_endpoint"
+      }
+    },
+    {
+      "id": "ssdp-gateway-router",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 660,
+      "confidence": 78,
+      "match": {
+        "ssdp_target_contains": ["InternetGatewayDevice"]
+      },
+      "set": {
+        "asset_class": "router",
+        "role": "gateway"
+      }
+    },
+    {
+      "id": "ssdp-media-device",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 650,
+      "confidence": 74,
+      "match": {
+        "ssdp_target_contains": ["MediaRenderer", "MediaServer"]
+      },
+      "set": {
+        "asset_class": "media_device",
+        "role": "media_endpoint"
+      }
+    },
+    {
+      "id": "ssdp-printer",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 660,
+      "confidence": 78,
+      "match": {
+        "ssdp_target_contains": ["Printer:"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "nbns-domain-controller",
+      "enabled": true,
+      "family": "nbns",
+      "priority": 630,
+      "confidence": 76,
+      "match": {
+        "nbns_roles_contains": ["domain_controller"]
+      },
+      "set": {
+        "asset_class": "server",
+        "os_family": "Windows",
+        "role": "domain_controller"
+      }
+    },
+    {
+      "id": "nbns-file-server",
+      "enabled": true,
+      "family": "nbns",
+      "priority": 610,
+      "confidence": 65,
+      "match": {
+        "nbns_roles_contains": ["file_server"]
+      },
+      "set": {
+        "asset_class": "server",
+        "role": "file_server"
+      }
+    },
+    {
+      "id": "mdns-service-printer",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 680,
+      "confidence": 82,
+      "match": {
+        "mdns_services_contains": ["_ipp._tcp", "_ipps._tcp", "_pdl-datastream._tcp"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "mdns-service-axis-camera",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 690,
+      "confidence": 84,
+      "match": {
+        "mdns_services_contains": ["_axis-video._tcp"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "vendor_name": "Axis Communications",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "mdns-service-sonos",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 685,
+      "confidence": 82,
+      "match": {
+        "mdns_services_contains": ["_sonos._tcp"]
+      },
+      "set": {
+        "asset_class": "speaker",
+        "vendor_name": "Sonos"
+      }
+    },
+    {
+      "id": "mdns-service-homekit-iot",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 640,
+      "confidence": 72,
+      "match": {
+        "mdns_services_contains": ["_hap._tcp", "_hap._udp"]
+      },
+      "set": {
+        "asset_class": "iot_sensor",
+        "role": "iot_accessory"
+      }
+    },
+    {
+      "id": "p0f-linux-fallback",
+      "enabled": true,
+      "family": "tcp_p0f",
+      "priority": 400,
+      "confidence": 55,
+      "match": {
+        "p0f_os_family_contains": ["linux"]
+      },
+      "set": {
+        "asset_class": "server",
+        "os_family": "Linux"
+      }
+    },
+    {
+      "id": "p0f-windows-fallback",
+      "enabled": true,
+      "family": "tcp_p0f",
+      "priority": 400,
+      "confidence": 55,
+      "match": {
+        "p0f_os_family_contains": ["windows"]
+      },
+      "set": {
+        "asset_class": "workstation",
+        "os_family": "Windows"
+      }
+    },
+    {
+      "id": "recog-banner-openssh",
+      "enabled": true,
+      "family": "l7_banner",
+      "priority": 450,
+      "confidence": 58,
+      "match": {
+        "recog_product_contains": ["openssh"]
+      },
+      "set": {
+        "asset_class": "server"
+      }
+    }
+  ]
+}

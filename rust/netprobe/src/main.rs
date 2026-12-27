@@ -18,6 +18,8 @@ mod capture_plan;
 // `capture` above carries this.
 #[allow(dead_code)]
 mod census;
+#[allow(dead_code)]
+mod classifier;
 mod config;
 mod dpi;
 #[cfg(target_os = "linux")]
