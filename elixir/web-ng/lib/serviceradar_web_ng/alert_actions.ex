@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.AlertActions do
   @moduledoc """
-  Operator-facing alert acknowledgement, snooze, and resolve.
+  Operator-facing alert acknowledgement, snooze, unsnooze, and resolution.
 
   This module is the ONLY place the web layer is allowed to move an alert
   through its lifecycle. It does not reimplement any of the engine: it calls
@@ -35,14 +35,13 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   ## No atoms from user input
 
-  Durations and action names arrive as strings from the browser. They are
-  mapped through the explicit whitelists below. Nothing here calls
+  Duration labels and action names are matched against explicit allowlists.
+  Custom minutes are parsed separately by `snooze_seconds/1`. Nothing here calls
   `String.to_atom/1` or `String.to_existing_atom/1`.
 
   ## Where an action came from
 
-  The audit row says `:ui` unless the caller passes `source: :api`, as the mobile
-  apps' endpoints do.
+  Audit rows default to `:ui`. Mobile and operator API callers pass `source: :api`.
   """
 
   use Boundary,
@@ -109,9 +108,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   Maps submitted duration parameters onto a bounded integer number of seconds.
 
   Accepts one of the enumerated `snooze_options/0` values, or the literal
-  `"custom"` paired with `"custom_minutes"` bounded to
-  #{@min_custom_snooze_minutes}..#{@max_custom_snooze_minutes} minutes. Any
-  other input is `:error`; no atom is created from it.
+  `"custom"` paired with `"custom_minutes"` as an integer or decimal string.
+  Both forms must be in the range #{@min_custom_snooze_minutes}..#{@max_custom_snooze_minutes}
+  minutes. Invalid durations return `:error`.
   """
   @spec snooze_seconds(map()) :: {:ok, pos_integer()} | :error
   def snooze_seconds(params) when is_map(params) do
