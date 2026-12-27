@@ -144,15 +144,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       existing = Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
         {source.stream_name, %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
       end)
-      existing = put_in(existing, ["events", "state"], %{"subjects" => %{
-        "logs.collector.only.example" => 1, "logs.v1.b017.example" => 1
-      }})
       streams = start_supervised!({Agent, fn ->
         %{streams: existing, durables: %{}, updates: []}
       end})
 
       request = fn subject, body ->
         case subject do
+          "$JS.API.STREAM.INFO.events" when body != "" ->
+            {:error, :subject_history_unavailable}
+
           "$JS.API.STREAM.INFO." <> name ->
             {:ok,
              Jason.encode!(
@@ -180,11 +180,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         end
       end
 
-      previous = System.get_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
-      System.put_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", "logs.custom.region.example")
-      on_exit(fn ->
-        if previous, do: System.put_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", previous), else: System.delete_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
-      end)
+      for {key, value} <- [
+            {"OTEL_LOGS_SUBJECT", "logs.collector.only.example"},
+            {"NATS_LOGS_SUBJECT", "logs.export.custom.example"},
+            {"AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", "logs.custom.region.example"}
+          ] do
+        previous = System.get_env(key)
+        System.put_env(key, value)
+        on_exit(fn -> if previous, do: System.put_env(key, previous), else: System.delete_env(key) end)
+      end
 
       assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)
       snapshot =
@@ -192,6 +196,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         |> ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_settings_snapshot()
         |> Jason.decode!()
 
+      assert "logs.export.custom.example" in snapshot["otlp_log_subjects"]
+      assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
       health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
@@ -245,7 +251,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert "#{subject}.v1.>" in st.streams["events"]["config"]["subjects"]
       end
 
-      for {subject, expected} <- [{"logs.collector.only.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
+      for {subject, expected} <- [{"logs.export.custom.example", [0]}, {"logs.collector.only.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
                                   {"logs.v1.b017.example", [17]}, {"logs.v1.b127.example", [127]}] do
         matches = for block <- 0..127,
                       token = String.pad_leading(Integer.to_string(block), 3, "0"),

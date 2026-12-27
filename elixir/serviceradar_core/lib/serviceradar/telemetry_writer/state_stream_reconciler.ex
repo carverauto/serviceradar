@@ -116,29 +116,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
-         {:ok, subjects} <- log_subjects(request_fun),
-         ordered = StateStreamSpec.ordered_specs([log_subjects: subjects] ++ pull_opts),
+         ordered = StateStreamSpec.ordered_specs(pull_opts),
          :ok <- ensure_ordered_subjects(request_fun, ordered) do
       ensure_durables(request_fun, ordered)
-    end
-  end
-
-  defp log_subjects(request_fun) do
-    case Enum.find(ServiceRadar.EventWriter.Config.load().streams, &(&1.name == "LOGS")) do
-      nil ->
-        {:ok, []}
-
-      %{stream_name: stream} ->
-        filter = Jason.encode!(%{subjects_filter: "logs.*.*.>"})
-
-        with {:ok, body} <- request_fun.("$JS.API.STREAM.INFO.#{stream}", filter),
-             {:ok, %{"config" => config} = info} <- Jason.decode(body) do
-          stored = Map.keys(get_in(info, ["state", "subjects"]) || %{})
-          {:ok, Enum.sort(stored ++ Map.get(config, "subjects", []))}
-        else
-          {:ok, other} -> {:error, {:stream_unavailable, stream, other}}
-          {:error, _} = err -> err
-        end
     end
   end
 

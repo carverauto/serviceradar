@@ -1,7 +1,7 @@
 use super::TransformOutputs;
 use crate::transforms::push_candidate_with_limit;
 use serde_json::Value;
-use std::time::Duration;
+use std::time::Instant;
 
 pub(super) trait Lookup {
     async fn window(&self, source: &str, series: &str, timestamp_ns: i64) -> Result<&'static str, ()>;
@@ -50,9 +50,7 @@ pub(super) fn needed(out: &TransformOutputs) -> bool {
     out.candidates.iter().chain(&out.deferred_candidates).any(|c| c.seasonal_disposition == "pending")
 }
 
-pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize, remaining: Option<Duration>) -> Result<(), ()> {
-    let limit_time = Duration::from_millis(500);
-    let deadline = tokio::time::Instant::now() + remaining.unwrap_or(limit_time).min(limit_time);
+pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize, deadline: Instant) -> Result<(), ()> {
     let inline = std::mem::take(&mut out.candidates);
     let deferred = std::mem::take(&mut out.deferred_candidates);
     for mut c in inline.into_iter().chain(deferred) {
@@ -60,8 +58,8 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, li
             let event: Value = serde_json::from_str(&c.inline_payload_json).map_err(|_| ())?;
             c.seasonal_disposition = "pass".into();
             if let Some((source, series)) = target(&event) {
-                if tokio::time::Instant::now() >= deadline { return Err(()); }
-                let action = tokio::time::timeout_at(deadline,
+                if Instant::now() >= deadline { return Err(()); }
+                let action = tokio::time::timeout_at(deadline.into(),
                     lookup.window(source, series, c.record_timestamp_ns)).await.map_err(|_| ())??;
                 if action == "suppress" {
                     continue;
@@ -80,6 +78,7 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, li
 
 #[tokio::test]
 async fn current_window_overrides_spoofed_disposition_before_truncation() {
+    use std::time::Duration;
     struct Window(&'static str);
     impl Lookup for Window {
         async fn window(&self, source: &str, series: &str, ns: i64) -> Result<&'static str, ()> {
@@ -99,8 +98,8 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
                 "anomaly":{"state":"open","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
             ..Default::default()
         });
-        let remaining = (action == "slow").then_some(Duration::from_millis(20));
-        assert_eq!(resolve(&mut out, &Window(action), 10, remaining).await.is_err(),
+        let deadline = Instant::now() + Duration::from_millis(20);
+        assert_eq!(resolve(&mut out, &Window(action), 10, deadline).await.is_err(),
             matches!(action, "error" | "slow"));
         assert!(out.candidates.is_empty());
         assert_eq!(out.deferred_candidates.first().map(|c| c.seasonal_disposition.as_str()), expected);

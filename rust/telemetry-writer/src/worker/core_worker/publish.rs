@@ -104,7 +104,7 @@ impl CoreWorker {
 
     pub(super) fn notify(
         &mut self,
-        io: &Io,
+        client: &async_nats::Client,
         notification: &serviceradar_telemetry_proto::FlushNotification,
     ) {
         while self.notifications.try_join_next().is_some() {}
@@ -114,7 +114,7 @@ impl CoreWorker {
         }
         let subject = serviceradar_telemetry_proto::notify_subject(&notification.dataset);
         let payload = prost_encode_bytes(notification);
-        let client = io.client.clone();
+        let client = client.clone();
         self.notifications.spawn_local(async move {
             let send = client.publish(subject, payload);
             if !matches!(tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, send).await, Ok(Ok(()))) {

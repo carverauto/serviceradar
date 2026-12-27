@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_nats::Subject;
@@ -25,31 +27,27 @@ use super::*;
 use crate::coalescer::TableCoalescer;
 use crate::tables::TableId;
 
-/// Fails with scripted transient/overload errors first, then rejects any body
-/// containing `POISON`, then stores. Records every stored body.
-struct FakeStore {
-    scripted: VecDeque<StoreFailure>,
-    stored: Vec<Bytes>,
-}
+#[derive(Clone, Default)]
+struct FakeStore(Rc<RefCell<History>>);
 
-impl FakeStore {
-    fn new(scripted: Vec<StoreFailure>) -> Self {
-        Self {
-            scripted: scripted.into(),
-            stored: Vec::new(),
-        }
-    }
+#[derive(Default)]
+struct History {
+    scripted: VecDeque<Option<StoreFailure>>,
+    attempted: Vec<Bytes>,
+    stored: Vec<Bytes>,
 }
 
 impl TableStore for FakeStore {
     async fn store(&mut self, _: TableId, body: Bytes, rows: usize) -> Result<StoreResult, StoreFailure> {
-        if let Some(failure) = self.scripted.pop_front() {
+        let mut history = self.0.borrow_mut();
+        history.attempted.push(body.clone());
+        if let Some(Some(failure)) = history.scripted.pop_front() {
             return Err(failure);
         }
         if body.windows(6).any(|w| w == b"POISON") {
             return Err(StoreFailure::Data("value out of range".to_owned()));
         }
-        self.stored.push(body);
+        history.stored.push(body);
         Ok(StoreResult { rows: rows as u64, ..Default::default() })
     }
 
@@ -101,93 +99,58 @@ fn batch_of(tracker: &mut MessageBatchTracker, rows: &[&str]) -> (TableBuffer, V
 }
 
 #[tokio::test]
-async fn nothing_is_ack_ready_until_the_store_commits() {
-    let mut tracker = MessageBatchTracker::new();
-    let (batch, _) = batch_of(&mut tracker, &["row-a", "row-b"]);
-    let mut store = FakeStore::new(vec![
-        StoreFailure::Transient("connection refused".to_owned()),
-        StoreFailure::Overload("too many versions".to_owned()),
+async fn production_scheduler_retries_only_uncommitted_ranges() {
+    use crate::worker::{WorkerPool, WriterConfig};
+    let nats = crate::test_nats::start_nats().await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.ordered_block_ids = vec![0];
+    let pool = WorkerPool::new(cfg.clone());
+    let mut worker = CoreWorker::new(
+        0, cfg, pool.snapshots(), pool.epochs(), pool.cutover_gate(),
+        pool.health_state(), pool.shutdown_signal(),
+    );
+    let mut io = Io {
+        client: nats.client.clone(),
+        js: nats.js.clone(),
+        store: FakeStore::default(),
+    };
+    let idx = TableId::Logs.index();
+    worker.admission[idx] = admission();
+    worker.admission_max[idx] = 8;
+    worker.backoff = NO_WAIT;
+    let (batch, ids) = batch_of(&mut worker.tracker, &["left", "right", "POISON", "last"]);
+    worker.pending_loads.push_back(PendingLoad::new(batch, Instant::now()));
+    io.store.0.borrow_mut().scripted.extend([
+        Some(StoreFailure::Overload("busy".into())),
+        None,
+        None,
+        Some(StoreFailure::Transient("connection refused".into())),
     ]);
-    let mut adm = admission();
-    let mut load = PendingLoad::new(batch, Instant::now());
-
-    for _ in 0..2 {
-        let step = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await;
-        assert!(
-            matches!(step, Step::RetryAt(_)),
-            "a failed load must be retried"
-        );
-        assert_eq!(tracker.ready_count(), 0, "no ack before a committed store");
-        assert_eq!(
-            tracker.pending_count(),
-            2,
-            "messages stay held while retrying"
-        );
-        assert!(store.stored.is_empty());
-    }
-    assert!(
-        adm.current_limit() < 8,
-        "overload must lower load concurrency"
-    );
-
-    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
-        panic!("third attempt stores the batch");
-    };
-    assert_eq!(outcome.stored_rows, 2);
-    assert!(apply_outcome(&mut tracker, &load.batch, &outcome).is_empty());
-    assert_eq!(tracker.ready_count(), 2);
-    assert_eq!(store.stored.len(), 1);
-}
-
-#[tokio::test]
-async fn data_rejection_isolates_poison_and_stores_the_rest() {
-    let mut tracker = MessageBatchTracker::new();
-    let (batch, ids) = batch_of(&mut tracker, &["ok-1", "POISON", "ok-2", "ok-3"]);
-    let mut store = FakeStore::new(Vec::new());
-    let mut adm = admission();
-    let mut load = PendingLoad::new(batch, Instant::now());
-
-    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
-        panic!("data errors never wait");
-    };
-    assert_eq!(outcome.stored_rows, 3);
-    let poison = apply_outcome(&mut tracker, &load.batch, &outcome);
-    assert_eq!(poison.len(), 1);
-    assert_eq!(poison[0].0, ids[1]);
-    assert_eq!(
-        tracker.ready_count(),
-        3,
-        "healthy messages become ack-ready"
-    );
-    let poisoned = tracker
-        .get(ids[1])
-        .expect("poison message stays held for its dead letter");
-    assert_eq!(poisoned.pending_table_loads, 1);
-    assert!(
-        store
-            .stored
-            .iter()
-            .all(|b| !b.windows(6).any(|w| w == b"POISON")),
-        "the rejected row is never stored"
-    );
-}
-
-#[tokio::test]
-async fn a_retry_after_partial_progress_does_not_reload_stored_halves() {
-    let mut tracker = MessageBatchTracker::new();
-    let (batch, _) = batch_of(&mut tracker, &["POISON", "ok-1"]);
-    let mut store = FakeStore::new(Vec::new());
-    let mut adm = admission();
-    let mut load = PendingLoad::new(batch, Instant::now());
-    store
-        .scripted
-        .extend([StoreFailure::Data("bad row".to_owned())]);
-    let Step::Done(outcome) = advance(&mut store, &mut load, &mut adm, 8, NO_WAIT).await else {
-        panic!("classified");
-    };
-    assert_eq!(outcome.healthy, vec![1]);
-    assert_eq!(outcome.poison.len(), 1);
-    assert_eq!(store.stored.len(), 1);
+    tokio::task::LocalSet::new().run_until(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !worker.pending_loads.is_empty() || !worker.in_flight_loads.is_empty() {
+                worker.advance_loads_with_deadline(&mut io, None).await;
+                if io.store.0.borrow().stored.len() < 2 {
+                    assert_eq!(worker.tracker.ready_count(), 0);
+                    assert_eq!(worker.tracker.pending_count(), 4);
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("all ranges classified");
+    }).await;
+    assert!(worker.admission[idx].current_limit() < 8);
+    assert_eq!(worker.admission[idx].in_flight(), 0);
+    let history = io.store.0.borrow();
+    let whole = "left\x1eright\x1ePOISON\x1elast\x1e";
+    let left = "left\x1eright\x1e";
+    let right = "POISON\x1elast\x1e";
+    assert_eq!(history.attempted, [whole, whole, left, right, right, "POISON\x1e", "last\x1e"]
+        .map(Bytes::from).to_vec());
+    assert_eq!(history.stored, vec![Bytes::from(left), Bytes::from("last\x1e")]);
+    assert_eq!(worker.metrics.rows_stored.load(Ordering::Relaxed), 3);
+    assert_eq!(worker.tracker.ready_count(), 3);
+    assert_eq!(worker.tracker.get(ids[2]).unwrap().pending_table_loads, 1);
 }
 
 #[test]
@@ -211,7 +174,7 @@ fn duplicates_settle_without_crediting_the_wrong_dataset() {
         assert!(adm.try_acquire());
         let range = load.next_range().unwrap();
         assert_eq!(range.len(), 1);
-        assert!(apply_attempt_result(&mut load, range, Ok(StoreResult { rows: inserted, ..Default::default() }), &mut adm, 8, NO_WAIT).is_none());
+        apply_attempt_result(&mut load, range, Ok(StoreResult { rows: inserted, ..Default::default() }), &mut adm, 8, NO_WAIT);
     }
     load.outcome.healthy = load.plan.healthy_indices;
     assert!(apply_outcome(&mut tracker, &load.batch, &load.outcome).is_empty());

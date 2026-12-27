@@ -421,16 +421,22 @@ impl CoreWorker {
                 if grant_msgs == 0 || grant_bytes == 0 {
                     return processed > 0;
                 }
-                let state = &mut self.bindings[bi];
-                let Some(session) = state.session.as_mut() else {
-                    return processed > 0;
+                let end = session.next_heartbeat().map_or(deadline, |at| at.min(deadline));
+                if Instant::now() >= end { return processed > 0; }
+                let mut session = self.bindings[bi].session.take().expect("bound session");
+                let result = {
+                    let pull = session.pull(grant_msgs, grant_bytes);
+                    tokio::pin!(pull);
+                    match pull.as_mut().now_or_never() {
+                        Some(result) => Some(result),
+                        None => super::acks::broker_wait(
+                            &mut self.bindings, &mut self.shutdown_rx, false, end, pull,
+                        ).await,
+                    }
                 };
-                if Instant::now() >= deadline { return processed > 0; }
-                let wait = Duration::from_millis(500);
-                let limit = self.leases.remaining().unwrap_or(wait).min(wait);
-                if limit.is_zero() { return processed > 0; }
-                let pull = tokio::time::timeout(limit, session.pull(grant_msgs, grant_bytes));
-                let Ok(result) = pull.await else { return processed > 0 };
+                let state = &mut self.bindings[bi];
+                state.session = Some(session);
+                let Some(result) = result else { return processed > 0 };
                 match result {
                     Ok(None) => return processed > 0,
                     Ok(Some(_)) => {}

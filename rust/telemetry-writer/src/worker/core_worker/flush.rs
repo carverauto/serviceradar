@@ -35,9 +35,7 @@ use super::{CoreWorker, Io};
 use crate::coalescer::{BisectionPlan, BisectionRange, MessageBatchTracker, TableBuffer};
 use crate::tables::DatasetId;
 use crate::worker::health::unix_now_ns;
-use crate::worker::store::{StoreFailure, StoreResult};
-#[cfg(test)]
-use crate::worker::store::TableStore;
+use crate::worker::store::{StoreFailure, StoreResult, TableStore};
 
 /// Capped exponential pause between retries of the same body.
 #[derive(Debug, Clone, Copy)]
@@ -114,48 +112,6 @@ pub(super) struct InFlightLoad {
     handle: JoinHandle<Result<StoreResult, StoreFailure>>,
 }
 
-#[cfg(test)]
-pub(super) enum Step {
-    Done(BatchOutcome),
-    #[allow(dead_code)]
-    RetryAt(Instant),
-}
-
-/// Loads sub-ranges until the batch is classified or a retryable failure
-/// sets the next attempt time. Never acknowledges anything itself.
-#[cfg(test)]
-pub(super) async fn advance<S: TableStore>(
-    store: &mut S,
-    load: &mut PendingLoad,
-    admission: &mut AdaptiveAdmission,
-    admission_max: usize,
-    backoff: Backoff,
-) -> Step {
-    while !load.plan.is_complete() {
-        if !admission.try_acquire() {
-            load.next_attempt_at = Instant::now() + Duration::from_millis(5);
-            return Step::RetryAt(load.next_attempt_at);
-        }
-        let Some(range) = load.next_range() else {
-            admission.release_success(false);
-            break;
-        };
-        let body = load.batch.materialize_range_bytes(range);
-        let rows: usize = load.batch.contributions[range.start..range.end]
-            .iter()
-            .map(|c| c.row_count)
-            .sum();
-        let res = store.store(load.batch.table, body, rows).await;
-        if let Some(retry_at) =
-            apply_attempt_result(load, range, res, admission, admission_max, backoff)
-        {
-            return Step::RetryAt(retry_at);
-        }
-    }
-    load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
-    Step::Done(std::mem::take(&mut load.outcome))
-}
-
 fn apply_attempt_result(
     load: &mut PendingLoad,
     range: BisectionRange,
@@ -163,7 +119,7 @@ fn apply_attempt_result(
     admission: &mut AdaptiveAdmission,
     admission_max: usize,
     backoff: Backoff,
-) -> Option<Instant> {
+) {
     match result {
         Ok(StoreResult { rows: written, inserted_keys }) => {
             load.outcome.inserted_keys.extend(inserted_keys);
@@ -180,7 +136,6 @@ fn apply_attempt_result(
                 remaining -= count;
             }
             load.attempt = 0;
-            None
         }
         Err(StoreFailure::Data(reason)) => {
             admission.release_error(LoadErrorClass::DataError);
@@ -188,7 +143,6 @@ fn apply_attempt_result(
                 load.outcome.poison.push((range.start, reason));
             }
             load.plan.record_data_rejected(range);
-            None
         }
         Err(failure) => {
             admission.release_error(failure.class());
@@ -209,7 +163,6 @@ fn apply_attempt_result(
                 );
             }
             load.next_attempt_at = Instant::now() + delay;
-            Some(load.next_attempt_at)
         }
     }
 }
@@ -264,12 +217,12 @@ impl CoreWorker {
 
     /// Non-blocking load advancement: reaps completed spawned loads and starts
     /// due pending loads without awaiting slow HTTP/DB calls on the worker loop.
-    pub(super) async fn advance_loads_with_deadline(
+    pub(super) async fn advance_loads_with_deadline<S: TableStore + Clone + 'static>(
         &mut self,
-        io: &mut Io,
+        io: &mut Io<S>,
         deadline: Option<Instant>,
     ) {
-        self.reap_finished_loads(io, deadline).await;
+        self.reap_finished_loads(&io.client, deadline).await;
 
         let now = Instant::now();
         if deadline.is_some_and(|d| now >= d) {
@@ -284,7 +237,7 @@ impl CoreWorker {
             if load.plan.is_complete() {
                 load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
                 let outcome = std::mem::take(&mut load.outcome);
-                self.finish_load(io, &load.batch, outcome, deadline);
+                self.finish_load(&io.client, &load.batch, outcome, deadline);
                 continue;
             }
             if load.next_attempt_at > now {
@@ -300,7 +253,7 @@ impl CoreWorker {
                 self.admission[t].release_success(false);
                 load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
                 let outcome = std::mem::take(&mut load.outcome);
-                self.finish_load(io, &load.batch, outcome, deadline);
+                self.finish_load(&io.client, &load.batch, outcome, deadline);
                 continue;
             };
             let table = load.batch.table;
@@ -309,7 +262,7 @@ impl CoreWorker {
                 .iter()
                 .map(|c| c.row_count)
                 .sum();
-            let store = io.store.clone();
+            let mut store = io.store.clone();
             let handle = tokio::task::spawn_local(async move {
                 store.store(table, body, rows).await
             });
@@ -321,7 +274,7 @@ impl CoreWorker {
         }
     }
 
-    async fn reap_finished_loads(&mut self, io: &mut Io, deadline: Option<Instant>) {
+    async fn reap_finished_loads(&mut self, client: &async_nats::Client, deadline: Option<Instant>) {
         let mut idx = 0;
         while idx < self.in_flight_loads.len() {
             if !self.in_flight_loads[idx].handle.is_finished() {
@@ -336,7 +289,7 @@ impl CoreWorker {
                 ))),
             };
             let t = active.pending.batch.table.index();
-            let _ = apply_attempt_result(
+            apply_attempt_result(
                 &mut active.pending,
                 active.range,
                 res,
@@ -348,7 +301,7 @@ impl CoreWorker {
                 active.pending.outcome.healthy =
                     std::mem::take(&mut active.pending.plan.healthy_indices);
                 let outcome = std::mem::take(&mut active.pending.outcome);
-                self.finish_load(io, &active.pending.batch, outcome, deadline);
+                self.finish_load(client, &active.pending.batch, outcome, deadline);
             } else {
                 self.pending_loads.push_back(active.pending);
             }
@@ -366,7 +319,7 @@ impl CoreWorker {
 
     fn finish_load(
         &mut self,
-        io: &mut Io,
+        client: &async_nats::Client,
         batch: &TableBuffer,
         outcome: BatchOutcome,
         deadline: Option<Instant>,
@@ -410,7 +363,7 @@ impl CoreWorker {
                 replica_id: self.config.replica_id.clone(),
                 summary_json,
             };
-            self.notify(io, &notification);
+            self.notify(client, &notification);
         }
         self.metrics.batches_flushed.fetch_add(1, Ordering::Relaxed);
         for (msg_idx, reason) in poison {

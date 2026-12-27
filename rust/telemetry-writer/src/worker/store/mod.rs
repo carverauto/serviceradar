@@ -93,9 +93,9 @@ pub(crate) enum StoreHandle {
     },
 }
 
-impl StoreHandle {
-    pub(crate) async fn store(
-        &self,
+impl TableStore for StoreHandle {
+    async fn store(
+        &mut self,
         table: TableId,
         body: Bytes,
         rows: usize,
@@ -115,7 +115,7 @@ impl StoreHandle {
         }
     }
 
-    pub(crate) async fn probe(&self) -> bool {
+    async fn probe(&mut self) -> bool {
         match self {
             Self::StarRocks(s) => s.probe_shared().await,
             Self::Cnpg { config, idle } => {

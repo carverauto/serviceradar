@@ -259,4 +259,22 @@ fn staggered_idle_expirations_fund_a_large_delivery() {
     let (messages, bytes) = grant(&caps, 0);
     assert!(messages > 0 && bytes > 256 << 10);
     assert_eq!(bytes, 384 << 10);
+    use jetstream_pull::PullSettlementReason::*;
+    for reason in [Cancelled, MissedHeartbeat, MessageSizeExceedsMaxBytes] {
+        caps[0].begin_pull(messages, bytes, Duration::from_secs(1), Duration::ZERO, Instant::now()).unwrap();
+        caps[0].settle_active_pull(reason).unwrap();
+        assert_eq!(grant(&caps, 1), (0, 0));
+    }
+    for reason in [Expired, ServerTimeout, ServerNoMessages] {
+        caps[0].record_oversize(128 << 10);
+        let now = Instant::now();
+        caps[0].begin_pull(messages, bytes, Duration::from_secs(1), Duration::ZERO, now).unwrap();
+        if matches!(reason, Expired) {
+            caps[0].check_timeout(now + Duration::from_secs(1)).unwrap();
+        } else {
+            caps[0].settle_active_pull(reason).unwrap();
+        }
+        assert_eq!(caps[0].oversize_floor(), None);
+        assert!(grant(&caps, 1).1 > 0);
+    }
 }

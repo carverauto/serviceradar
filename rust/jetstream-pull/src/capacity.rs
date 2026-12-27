@@ -288,6 +288,17 @@ impl PullCapacity {
     /// and byte reservations back to [`Self::free_messages`] / [`Self::free_bytes`].
     pub fn settle_active_pull(&mut self, reason: PullSettlementReason) -> Option<PullSettlement> {
         let active = self.active_pull.take()?;
+        if active.received_messages == 0
+            && self.oversize_floor.is_some_and(|floor| active.requested_bytes >= floor)
+            && matches!(
+                reason,
+                PullSettlementReason::Expired
+                    | PullSettlementReason::ServerTimeout
+                    | PullSettlementReason::ServerNoMessages
+            )
+        {
+            self.oversize_floor = None;
+        }
         Some(PullSettlement {
             reason,
             requested_messages: active.requested_messages,

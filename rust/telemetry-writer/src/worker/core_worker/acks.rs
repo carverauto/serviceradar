@@ -46,7 +46,6 @@ impl CoreWorker {
         deadline: Option<Instant>,
     ) {
         let draining = deadline.is_some();
-        let mut stop = self.shutdown_rx.clone();
         let deadline = deadline.unwrap_or_else(|| Instant::now() + self.config.shutdown_drain_timeout);
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         self.collect_ack_ready();
@@ -59,12 +58,12 @@ impl CoreWorker {
             }
             let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
             batcher.queue_acks(self.bindings[bi].pending_acks.iter().map(clone_handle));
-            let Ok(flush_res) = (tokio::select! {
-                biased;
-                _ = stop.wait_for(|s| *s), if !draining => return,
-                result = tokio::time::timeout_at(deadline.into(), batcher.flush()) => result,
-            }) else {
-                warn!(consumer = %self.bindings[bi].durable, "batched +ACK flush timed out");
+            let Some(flush_res) = broker_wait(
+                &mut self.bindings, &mut self.shutdown_rx, draining, deadline, batcher.flush(),
+            ).await else {
+                if !self.shutting_down() || draining {
+                    warn!(consumer = %self.bindings[bi].durable, "batched +ACK flush timed out");
+                }
                 return;
             };
             if let Err(err) = flush_res {
@@ -161,19 +160,40 @@ async fn send_progress(bindings: &mut [BindingState], deadline: Instant) {
     }
 }
 
+pub(super) async fn broker_wait<T>(
+    bindings: &mut [BindingState],
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+    draining: bool,
+    deadline: Instant,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|s| *s), if !draining => None,
+        _ = tokio::time::sleep_until(deadline.into()) => None,
+        result = with_progress(bindings, deadline, work) => Some(result),
+    }
+}
+
 pub(super) async fn with_progress<T>(
     bindings: &mut [BindingState],
     deadline: Instant,
     work: impl std::future::Future<Output = T>,
 ) -> T {
     tokio::pin!(work);
-    while let Some(at) = next_heartbeat(bindings).filter(|at| *at < deadline) {
+    let mut next = next_heartbeat(bindings);
+    if next.is_some_and(|at| at <= Instant::now()) {
+        send_progress(bindings, deadline).await;
+        next = next_heartbeat(bindings);
+    }
+    while let Some(at) = next.filter(|at| *at < deadline) {
         if Instant::now() >= deadline { break; }
         tokio::select! {
             biased;
             result = &mut work => return result,
             _ = tokio::time::sleep_until(at.into()) => send_progress(bindings, deadline).await,
         }
+        next = next_heartbeat(bindings);
     }
     work.await
 }

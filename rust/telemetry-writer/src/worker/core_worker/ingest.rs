@@ -16,7 +16,7 @@
 //! outputs, then hand the encoded rows directly to the per-table coalescers.
 
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use jetstream_pull::{AckBatcher, PulledMessage};
@@ -146,8 +146,16 @@ impl CoreWorker {
             }
             let disposition = classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()));
             if matches!(disposition, Disposition::Store) && super::seasonal::needed(&self.outputs)
-                && super::seasonal::resolve(&mut self.outputs, &io.client, ctx.candidate_inline_max_bytes(),
-                    self.leases.remaining()).await.is_err()
+                && {
+                    let limit = Duration::from_millis(500);
+                    let deadline = Instant::now() + self.leases.remaining().unwrap_or(limit).min(limit);
+                    let lookup = super::seasonal::resolve(
+                        &mut self.outputs, &io.client, ctx.candidate_inline_max_bytes(), deadline,
+                    );
+                    super::acks::broker_wait(
+                        &mut self.bindings, &mut self.shutdown_rx, false, deadline, lookup,
+                    ).await != Some(Ok(()))
+                }
             {
                 tracing::warn!("seasonal lookup unavailable, retrying delivery");
                 Disposition::Retry
@@ -228,22 +236,30 @@ impl CoreWorker {
             let config = consumer.config();
             (!config.immediate_retry).then(|| config.retry_delay(handle.retry_attempt()))
         });
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let deadline = self.lease_deadline(Some(Instant::now() + Duration::from_secs(1))).unwrap();
+        let send = async {
             match delay {
                 Some(delay) => batcher.send_backoff_nak(handle, delay).await,
                 None => batcher.send_immediate_nak(handle).await,
             }
-        })
-        .await;
+        };
+        let result = super::acks::broker_wait(
+            &mut self.bindings, &mut self.shutdown_rx, false, deadline, send,
+        ).await;
+        if result.is_none() && self.shutting_down() {
+            self.handback.push(settle);
+            return;
+        }
+        let state = &mut self.bindings[bi];
         if let Some(session) = state.session.as_mut() {
             session.mark_settled(&settle);
         }
         match result {
-            Ok(Ok(())) => {
+            Some(Ok(())) => {
                 self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(Err(err)) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
-            Err(_) => warn!(consumer = %state.durable, "retry -NAK timed out"),
+            Some(Err(err)) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
+            None => warn!(consumer = %state.durable, "retry -NAK timed out"),
         }
     }
 }

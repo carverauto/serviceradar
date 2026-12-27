@@ -191,20 +191,6 @@ impl LeaseManager {
             .count() as u64
     }
 
-    /// Verifies that `observed_token` does not regress behind any seen fence
-    /// token for `block_id` and matches our held lease (when held).
-    #[cfg(test)]
-    pub(super) fn verify_fence(&mut self, block_id: u16, observed_token: u64) -> bool {
-        if let Some(lease) = self.held.get(&block_id)
-            && lease.verify_fence(observed_token).is_err()
-        {
-            return false;
-        }
-        self.fencing
-            .check_and_advance(block_id, observed_token)
-            .is_ok()
-    }
-
     fn publish_metric(&self, metrics: &WorkerMetrics) {
         metrics
             .active_leases

@@ -426,7 +426,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         cond do
           spec.block != 0 -> partitioned
           prefix == source.subject -> [source.subject, partitioned]
-          true -> [partitioned | legacy_filters(prefix, [source.subject | Keyword.get(opts, :log_subjects, [])])]
+          true -> [partitioned | legacy_filters(prefix, [source.subject])]
         end
 
       %{spec |
@@ -438,7 +438,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
-  def otlp_log_subjects(extra \\ []) do
+  def otlp_log_subjects, do: otlp_log_subjects(for s <- ServiceRadar.EventWriter.Config.load().streams, s.name == "LOGS", do: s.subject)
+
+  defp otlp_log_subjects(extra) do
     names = ~w(OTEL_LOGS_SUBJECT NATS_LOGS_SUBJECT AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT)
     for value <- extra ++ Enum.map(names, &System.get_env/1),
         is_binary(value),

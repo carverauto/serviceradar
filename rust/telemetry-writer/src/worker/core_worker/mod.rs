@@ -53,7 +53,7 @@ use self::settings::{
 use super::WriterConfig;
 use super::health::{CutoverGate, SnapshotEpochs, WorkerMetrics};
 use super::nats::connect_until_shutdown;
-use super::store::{CnpgStore, StarRocksStore, StoreHandle};
+use super::store::{CnpgStore, StarRocksStore, StoreHandle, TableStore};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::coalescer::{MessageBatchTracker, TableCoalescer};
 use crate::tables::{DatasetId, TableId};
@@ -74,10 +74,10 @@ pub(super) struct HeldSource {
 pub(super) type HeldKey = (usize, u64);
 
 /// Connections owned by one worker.
-pub(super) struct Io {
+pub(super) struct Io<S = StoreHandle> {
     pub(super) client: async_nats::Client,
     pub(super) js: async_nats::jetstream::Context,
-    pub(super) store: StoreHandle,
+    pub(super) store: S,
 }
 
 pub(in crate::worker) struct CoreWorker {
