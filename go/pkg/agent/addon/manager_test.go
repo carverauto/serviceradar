@@ -850,7 +850,7 @@ func TestWebhookSupervisorProbe(t *testing.T) {
 		}
 		t.Skip("set SERVICERADAR_WEBHOOK_ADDON_BIN to the compiled receiver")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -935,7 +935,9 @@ func TestWebhookSupervisorProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatal(resp.Status)
 	}

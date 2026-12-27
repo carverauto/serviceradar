@@ -11,6 +11,14 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/addon"
 )
 
+var (
+	errStateDirRequired = errors.New("persistent state directory required")
+	errSpoolFull        = errors.New("webhook spool full")
+	errRelayCapacity    = errors.New("delivery exceeds relay capacity")
+)
+
+var _ addon.RecordRelaySource = (*receiver)(nil)
+
 // A small bounded queue for low-volume deployments. The sequence and payloads
 // advance in the same fsynced rename, including when the last frame is acked.
 type snapshot struct {
@@ -27,7 +35,7 @@ type spool struct {
 
 func openSpool(dir string) (*spool, error) {
 	if !filepath.IsAbs(dir) {
-		return nil, errors.New("persistent state directory required")
+		return nil, errStateDirRequired
 	}
 	q := &spool{path: filepath.Join(dir, "deliveries.json"), wake: make(chan struct{}, 1)}
 	b, err := os.ReadFile(q.path)
@@ -48,14 +56,14 @@ func (q *spool) commit(s snapshot) error {
 		return err
 	}
 	if len(b) > 8<<20 {
-		return errors.New("webhook spool full")
+		return errSpoolFull
 	}
 	dir := filepath.Dir(q.path)
 	f, err := os.CreateTemp(dir, ".webhook-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	if _, err = f.Write(b); err == nil {
 		err = f.Sync()
 	}
@@ -73,15 +81,14 @@ func (q *spool) commit(s snapshot) error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	return d.Sync()
+	return errors.Join(d.Sync(), d.Close())
 }
 
 func (q *spool) enqueue(payload []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(payload) > 256<<10 || len(q.state.Pending) >= 1024 {
-		return errors.New("delivery exceeds relay capacity")
+		return errRelayCapacity
 	}
 	if err := q.commit(snapshot{Last: q.state.Last + 1, Pending: append(q.state.Pending, payload)}); err != nil {
 		return err

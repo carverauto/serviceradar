@@ -27,7 +27,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 type config struct {
 	Assignment string
@@ -72,7 +72,7 @@ func (*receiver) Info(context.Context) (addon.Info, error) {
 	return addon.Info{ID: "webhook", Version: version, Capabilities: []string{addon.CapabilityRecordRelayV1}}, nil
 }
 
-func (a *receiver) Configure(_ context.Context, data []byte) (addon.ConfigureResult, error) {
+func (a *receiver) Configure(ctx context.Context, data []byte) (addon.ConfigureResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.routes = nil
@@ -97,7 +97,7 @@ func (a *receiver) Configure(_ context.Context, data []byte) (addon.ConfigureRes
 		a.server = nil
 	}
 	if a.server == nil && len(routes) > 0 {
-		listener, err := net.Listen("tcp", addr)
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 		if err != nil {
 			return addon.ConfigureResult{Error: "webhook listener unavailable"}, nil
 		}
@@ -199,54 +199,54 @@ func (a *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r := a.routes[req.URL.Path]
 	a.mu.Unlock()
 	if r == nil || req.Method != http.MethodPost {
-		w.WriteHeader(404)
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	if !active(r.key) {
-		w.WriteHeader(503)
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	if req.Header.Get("X-Forwarded-Proto") != "https" || !r.allows(req.Header.Get("X-Real-IP")) {
-		w.WriteHeader(403)
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	if !r.take() {
-		w.WriteHeader(429)
+		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	delivery, err := uuid.Parse(req.Header.Get("X-GitHub-Delivery"))
 	media, _, mediaErr := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || mediaErr != nil || media != "application/json" {
-		w.WriteHeader(400)
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, r.MaxBytes))
 	if err != nil {
-		w.WriteHeader(413)
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
 	sig, ok := strings.CutPrefix(req.Header.Get("X-Hub-Signature-256"), "sha256=")
 	digest, err := hex.DecodeString(sig)
-	if !ok || err != nil || !signed(r.key, body, digest) && !(r.RetireAt > time.Now().Unix() && signed(r.old, body, digest)) {
-		w.WriteHeader(401)
+	if !ok || err != nil || !signed(r.key, body, digest) && (r.RetireAt <= time.Now().Unix() || !signed(r.old, body, digest)) {
+		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	kind := req.Header.Get("X-GitHub-Event")
 	if !eventName.MatchString(kind) {
-		w.WriteHeader(400)
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	payload, status := r.project(kind, body)
-	if status != 200 {
+	if status != http.StatusOK {
 		w.WriteHeader(status)
 		return
 	}
 	data, err := json.Marshal(map[string]any{"schema": "github.v1", "endpoint": r.ID, "assignment": r.Assignment, "delivery": delivery.String(), "kind": kind, "payload": payload, "received_at": time.Now().UTC()})
 	if err != nil || a.queue.enqueue(data) != nil {
-		w.WriteHeader(503)
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	w.WriteHeader(202)
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // Decode selected scalars only. A nested object or extra input field cannot
@@ -293,26 +293,27 @@ type payload struct {
 func (r *route) project(kind string, body []byte) (payload, int) {
 	var p payload
 	if json.Unmarshal(body, &p) != nil {
-		return p, 400
+		return p, http.StatusBadRequest
 	}
 	var org, repo string
-	if p.Repository != nil && p.Repository.ID > 0 {
+	switch {
+	case p.Repository != nil && p.Repository.ID > 0:
 		repo = strings.ToLower(p.Repository.Name)
 		parts := strings.Split(repo, "/")
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return p, 400
+			return p, http.StatusBadRequest
 		}
 		org = parts[0]
-	} else if kind == "ping" && p.Organization != nil && p.Organization.Login != "" {
+	case kind == "ping" && p.Organization != nil && p.Organization.Login != "":
 		org = strings.ToLower(p.Organization.Login)
-	} else {
-		return p, 403
+	default:
+		return p, http.StatusForbidden
 	}
 	if org == "" || len(r.Organizations) > 0 && !slices.Contains(r.Organizations, org) || len(r.Repositories) > 0 && !slices.Contains(r.Repositories, repo) {
-		return p, 403
+		return p, http.StatusForbidden
 	}
 	if kind != "ping" && !slices.Contains(r.Subscriptions, kind) {
-		return p, 204
+		return p, http.StatusNoContent
 	}
 	valid := map[string]bool{
 		"ping":              p.HookID > 0,
@@ -323,9 +324,9 @@ func (r *route) project(kind string, body []byte) (payload, int) {
 		"release":           p.Release != nil && p.Release.Tag != "",
 	}
 	if !valid[kind] {
-		return p, 400
+		return p, http.StatusBadRequest
 	}
-	return p, 200
+	return p, http.StatusOK
 }
 
 func main() {

@@ -32,7 +32,7 @@ func TestDurableSignedDelivery(t *testing.T) {
 	mac.Write([]byte(body))
 	send := func(payload, source string, want int) {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/hook", strings.NewReader(payload))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/hook", strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("X-Real-IP", source)
@@ -208,7 +208,7 @@ func TestMalformedEventHeaderRejected(t *testing.T) {
 	const body = `{"repository":{"id":3,"full_name":"example/widget"}}`
 	mac := hmac.New(sha256.New, []byte(key.Value))
 	mac.Write([]byte(body))
-	req := httptest.NewRequest("POST", "/hook", strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "/hook", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("X-GitHub-Delivery", "00000000-0000-4000-8000-000000000012")
@@ -228,7 +228,7 @@ func TestAssignedReceiverRenewalRevocationRestartAndDrain(t *testing.T) {
 	const assignment = "00000000-0000-4000-8000-000000000041"
 	const id = "00000000-0000-4000-8000-000000000042"
 	const body = `{"repository":{"id":3,"full_name":"example/widget"},"ref":"refs/heads/main","after":"abcd"}`
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +237,8 @@ func TestAssignedReceiverRenewalRevocationRestartAndDrain(t *testing.T) {
 	lease := time.Now().Add(time.Hour).Unix()
 	configure := func(a *receiver, revision string, grants map[string]string) {
 		t.Helper()
-		endpoints := []map[string]any{}
-		credentials := []addon.CredentialMaterial{}
+		endpoints := make([]map[string]any, 0, len(grants))
+		credentials := make([]addon.CredentialMaterial, 0, len(grants))
 		for grant, key := range grants {
 			endpoints = append(endpoints, map[string]any{"id": id, "assignment": assignment, "grant": grant, "limit": 30, "maxBytes": 1024, "subscriptions": []string{"push"}})
 			credentials = append(credentials, addon.CredentialMaterial{GrantID: grant, Value: key, LeaseExpiresAtUnix: lease})
@@ -255,7 +255,7 @@ func TestAssignedReceiverRenewalRevocationRestartAndDrain(t *testing.T) {
 		t.Helper()
 		mac := hmac.New(sha256.New, []byte(key))
 		mac.Write([]byte(body))
-		req := httptest.NewRequest("POST", "/api/webhooks/v1/"+id, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/api/webhooks/v1/"+id, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("X-GitHub-Delivery", delivery)
@@ -361,7 +361,7 @@ func TestContentTypeMustBeExactJSONMediaType(t *testing.T) {
 		{"text/plain", 400},
 		{"Application/JSON; charset=utf-8", 202},
 	} {
-		req := httptest.NewRequest("POST", "/hook", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/hook", strings.NewReader(body))
 		req.Header.Set("Content-Type", tc.contentType)
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("X-GitHub-Delivery", "00000000-0000-4000-8000-00000000002"+string(rune('0'+i)))

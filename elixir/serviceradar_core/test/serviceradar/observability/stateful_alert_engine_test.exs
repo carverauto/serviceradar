@@ -1871,7 +1871,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     success = delivery.(ep, "success", 60)
     assert group_time.(success) == []
     assert evaluate.(success) == "true"
-    assert group_time.(success) == [DateTime.to_naive(success.time)]
+    assert [stored] = group_time.(success)
+    assert NaiveDateTime.compare(stored, DateTime.to_naive(success.time)) == :eq
     assert evaluate.(failure) == "false"
     assert active_alerts_by_title(actor, alert_title) == []
 
@@ -1895,7 +1896,9 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     assert evaluate.(delivery.(ep, "failure", 900)) == "true"
     assert [open] = active_alerts_by_title(actor, alert_title)
     assert evaluate.(delivery.(ep, "failure", 30)) == "true"
-    assert [^open] = active_alerts_by_title(actor, alert_title)
+    assert [updated] = active_alerts_by_title(actor, alert_title)
+    assert updated.id == open.id
+    assert updated.metadata["incident_occurrence_count"] == 2
     assert evaluate.(delivery.(ep, "success", 5)) == "true"
     assert active_alerts_by_title(actor, alert_title) == []
   end
