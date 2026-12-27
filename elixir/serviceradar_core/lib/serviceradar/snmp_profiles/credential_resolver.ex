@@ -160,7 +160,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
   @doc """
   The devices among `device_uids` that resolve a credential whichever agent
-  polls them: those with an SNMP override, and those an enabled
+  polls them: those with a complete SNMP override
+  (`record_credential_complete?/1`), and those an enabled
   `partition`-scoped SNMP monitoring rule with a stored secret selects. Rule
   metadata only: no secret is read.
   """
@@ -173,14 +174,20 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
     with {:ok, overrides} <- load_device_overrides(device_uids, actor),
          {:ok, rules} <- load_snmp_rules([partition: partition], actor) do
-      secret_rule_devices(rules, device_uids, MapSet.new(Map.keys(overrides)), actor)
+      complete =
+        for {device_uid, override} <- overrides,
+            record_credential_complete?(override),
+            into: MapSet.new(),
+            do: device_uid
+
+      secret_rule_devices(rules, device_uids, complete, actor)
     end
   end
 
   @doc """
   The devices among `device_uids` whose targeting profile, the one
-  `resolve_for_devices/3` falls back to after overrides and rules, carries its
-  own credential.
+  `resolve_for_devices/3` falls back to after overrides and rules, carries a
+  complete credential (`record_credential_complete?/1`).
   """
   @spec profile_credentialed_devices([String.t()], map()) ::
           {:ok, MapSet.t(String.t())} | {:error, term()}
@@ -195,7 +202,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
         {:halt, {:error, reason}}
 
       {device_uid, profile}, {:ok, credentialed} ->
-        if record_has_credential?(profile),
+        if record_credential_complete?(profile),
           do: {:cont, {:ok, MapSet.put(credentialed, device_uid)}},
           else: {:cont, {:ok, credentialed}}
     end)
@@ -720,6 +727,45 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
       present?(Map.get(record, :community_encrypted)) or
       present?(Map.get(record, :username)) or
       present?(Map.get(record, :auth_password_encrypted))
+  end
+
+  @doc """
+  Whether a profile, target or override record carries everything its SNMP
+  version and security level need to poll: a reusable credential, or inline
+  material complete for v1/v2c (a community) or v3 (a username plus the
+  passwords its security level requires). Metadata only: nothing is decrypted.
+  """
+  @spec record_credential_complete?(map() | nil) :: boolean()
+  def record_credential_complete?(nil), do: false
+
+  def record_credential_complete?(record) do
+    cond do
+      present?(Map.get(record, :credential_secret_id)) ->
+        true
+
+      normalize_version(Map.get(record, :version)) == :v3 ->
+        present?(Map.get(record, :username)) and v3_secrets_complete?(record)
+
+      true ->
+        present?(Map.get(record, :community_encrypted))
+    end
+  end
+
+  defp v3_secrets_complete?(record) do
+    case normalize_security_level(Map.get(record, :security_level)) do
+      :auth_priv ->
+        present?(Map.get(record, :auth_password_encrypted)) and
+          present?(Map.get(record, :priv_password_encrypted))
+
+      :auth_no_priv ->
+        present?(Map.get(record, :auth_password_encrypted))
+
+      :no_auth_no_priv ->
+        true
+
+      _unknown ->
+        false
+    end
   end
 
   @doc """

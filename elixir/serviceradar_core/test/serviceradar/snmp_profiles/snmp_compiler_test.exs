@@ -1430,6 +1430,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
                 uid: "sr:dedup-#{unique}-#{i}",
                 hostname: "dedup-#{unique}-#{i}.example.com",
                 ip: "192.0.2.#{i}",
+                partition: partition,
                 agent_id: affinity,
                 tags: %{"dedup_group" => tag_val},
                 created_time: DateTime.utc_now(),
@@ -2619,6 +2620,160 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert [%{"host" => ^device_ip, "community" => "device-profile-community"}] =
                config_b["targets"]
+    end
+
+    @tag :integration
+    test "an incomplete v3 profile credential leaves ownership to the agent whose rule polls the device",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-incomplete-a-#{unique}"
+      agent_b = "agent-incomplete-b-#{unique}"
+      vendor = "Example Incomplete Vendor #{unique}"
+      tag_val = "dedup-incomplete-#{unique}"
+      secret = create_snmp_secret("Incomplete #{unique}", "incomplete-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:incomplete-#{unique}",
+          hostname: "incomplete-#{unique}.example.com",
+          ip: "198.51.100.191",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"incomplete_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Incomplete rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Incomplete Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          version: :v3,
+          community: nil,
+          username: "incomplete-user",
+          security_level: :auth_priv,
+          auth_protocol: :sha256,
+          auth_password: "incomplete-auth-secret",
+          priv_protocol: :aes,
+          target_query: ~s(in:devices tags.incomplete_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      device_ip = device.ip
+
+      assert [%{"host" => ^device_ip, "community" => "incomplete-rule-community"}] =
+               config_a["targets"]
+
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit hostname replaces a query target only where the merged config does",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-mixedcase-a-#{unique}"
+      agent_b = "agent-mixedcase-b-#{unique}"
+      tag_val = "dedup-mixedcase-#{unique}"
+      management_hostname = "MixedCase-Mgmt-#{unique}.Example.com"
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mixedcase-mgmt-#{unique}",
+          hostname: management_hostname,
+          agent_id: agent_a
+        })
+
+      {:ok, child} =
+        create_dedup_device(actor, %{
+          uid: "sr:mixedcase-child-#{unique}",
+          hostname: "mixedcase-child-#{unique}.example.com",
+          ip: "198.51.100.201",
+          management_device_id: management.uid,
+          tags: %{"mixedcase_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: child.uid, version: :v2c, community: "mixedcase-child-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "MixedCase Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mixedcase_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      target =
+        explicit_target(
+          profile,
+          "MixedCase#{unique}",
+          String.downcase(management_hostname),
+          %{community: "mixedcase-target-community"},
+          actor
+        )
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled = for config <- [config_a, config_b], compiled <- config["targets"], do: compiled
+
+      assert [%{"id" => id, "community" => "mixedcase-target-community"}] = polled
+      assert id == target.id
+    end
+
+    @tag :integration
+    test "an explicit address held in two partitions takes the compiling partition's device",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-partition-a-#{unique}"
+      agent_b = "agent-partition-b-#{unique}"
+      shared_ip = "192.0.2.87"
+      compiling = "partition-mp-#{unique}"
+
+      {:ok, _other} =
+        create_dedup_device(actor, %{
+          uid: "sr:mp-#{unique}-0",
+          hostname: "mp-other-#{unique}.example.com",
+          ip: shared_ip,
+          partition: "partition-other-#{unique}",
+          agent_id: agent_a
+        })
+
+      {:ok, _own} =
+        create_dedup_device(actor, %{
+          uid: "sr:mp-#{unique}-1",
+          hostname: "mp-own-#{unique}.example.com",
+          ip: shared_ip,
+          partition: compiling,
+          agent_id: agent_b
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Partition Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.mp_group:"unmatched-#{unique}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "Partition#{unique}", shared_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(compiling, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(compiling, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert Enum.map(config_b["targets"], & &1["id"]) == [target.id]
     end
 
     @tag :integration

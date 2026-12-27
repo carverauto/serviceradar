@@ -1346,7 +1346,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok, :none}
 
       {self_id, pool} ->
-        with {:ok, explicit} <- canonical_target_endpoints(targets, actor) do
+        with {:ok, explicit} <- canonical_target_endpoints(targets, scope[:partition], actor) do
           {:ok,
            %{
              agent_id: self_id,
@@ -1403,11 +1403,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   # An explicit target is polled on its own address. A hostname is polled where
-  # the device it names (`CredentialResolver.device_uid_for_host/2`, the
-  # identity its credential resolves for) is, unless it is the address that
-  # device's managed children are polled on.
-  defp canonical_target_endpoints(targets, actor) do
-    with {:ok, identified} <- identify_targets(targets, actor),
+  # the device it names is, unless it is the address that device's managed
+  # children are polled on.
+  defp canonical_target_endpoints(targets, partition, actor) do
+    keyed = Enum.map(targets, &{&1, normalize_target_host(&1.host)})
+    hosts = for {_target, host} <- keyed, is_binary(host), uniq: true, do: host
+
+    with {:ok, identities} <- explicit_identities(hosts, partition, actor),
+         identified =
+           Enum.map(keyed, fn {target, host} -> {target, host, Map.get(identities, host)} end),
          uids = for({_target, _host, uid} <- identified, is_binary(uid), uniq: true, do: uid),
          {:ok, devices} <- read_identity_devices(uids, actor),
          {:ok, polling_hosts} <- resolve_polling_hosts(devices, actor) do
@@ -1427,33 +1431,109 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp identify_targets(targets, actor) do
-    targets
-    |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-      host = normalize_target_host(target.host)
+  # The device each explicit host names, in the precedence
+  # `CredentialResolver.device_uid_for_host/2` uses (a confirmed IP alias, then
+  # the device's uid, IP, hostname without case, and name), among the
+  # compiling partition's devices. A host the first matching field gives to
+  # more than one device names none.
+  defp explicit_identities([], _partition, _actor), do: {:ok, %{}}
 
-      case host && CredentialResolver.device_uid_for_host(host, actor) do
-        nil -> {:cont, {:ok, [{target, host, nil} | acc]}}
-        {:ok, uid} -> {:cont, {:ok, [{target, host, uid} | acc]}}
-        {:error, :device_not_found} -> {:cont, {:ok, [{target, host, nil} | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, identified} -> {:ok, Enum.reverse(identified)}
-      error -> error
+  defp explicit_identities(hosts, partition, actor) do
+    lowered = Enum.map(hosts, &String.downcase/1)
+
+    with {:ok, aliases} <-
+           explicit_alias_holders(Enum.filter(hosts, &ip_host?/1), partition, actor),
+         {:ok, devices} <-
+           Device
+           |> Ash.Query.filter(
+             uid in ^hosts or ip in ^hosts or string_downcase(hostname) in ^lowered or
+               name in ^hosts
+           )
+           |> in_partition(partition)
+           |> read_identity_candidates(actor) do
+      identities =
+        for host <- hosts,
+            uid = unambiguous_identity(host, Map.get(aliases, host, []), devices),
+            is_binary(uid),
+            into: %{},
+            do: {host, uid}
+
+      {:ok, identities}
     end
   end
+
+  defp unambiguous_identity(host, alias_holders, devices) do
+    lowered = String.downcase(host)
+
+    Enum.reduce_while(
+      [
+        alias_holders,
+        for(%{uid: ^host} = device <- devices, do: device.uid),
+        for(%{ip: ^host} = device <- devices, do: device.uid),
+        for(device <- devices, endpoint_host(device.hostname) == lowered, do: device.uid),
+        for(%{name: ^host} = device <- devices, do: device.uid)
+      ],
+      nil,
+      fn matches, nil ->
+        case Enum.uniq(matches) do
+          [] -> {:cont, nil}
+          [uid] -> {:halt, uid}
+          _ambiguous -> {:halt, nil}
+        end
+      end
+    )
+  end
+
+  defp explicit_alias_holders([], _partition, _actor), do: {:ok, %{}}
+
+  defp explicit_alias_holders(ips, partition, actor) do
+    holders =
+      DeviceAliasState
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(
+        alias_type == :ip and alias_value in ^ips and state in [:confirmed, :updated]
+      )
+      |> in_partition(partition)
+      |> Ash.Query.select([:alias_value, :device_id])
+      |> Page.stream!(actor: actor, allow_stream_with: :full_read)
+      |> Enum.group_by(& &1.alias_value, & &1.device_id)
+
+    {:ok, holders}
+  rescue
+    error ->
+      Logger.error("SNMPCompiler: failed to load explicit target aliases - #{inspect(error)}")
+      {:error, error}
+  end
+
+  defp read_identity_candidates(query, actor) do
+    devices =
+      query
+      |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
+      |> Ash.Query.select([:uid, :ip, :hostname, :name])
+      |> Ash.Query.sort(:uid)
+      |> Page.stream!(actor: actor, allow_stream_with: :offset)
+      |> Enum.to_list()
+
+    {:ok, devices}
+  rescue
+    error ->
+      Logger.error("SNMPCompiler: failed to load explicit target devices - #{inspect(error)}")
+      {:error, error}
+  end
+
+  defp in_partition(query, partition) when is_binary(partition) and partition != "",
+    do: Ash.Query.filter(query, partition == ^partition)
+
+  defp in_partition(query, _partition), do: query
+
+  defp ip_host?(host), do: match?({:ok, _}, :inet.parse_address(String.to_charlist(host)))
 
   defp management_address(%Device{ip: ip, hostname: hostname}),
     do: if(missing_host?(ip), do: endpoint_host(hostname), else: endpoint_host(ip))
 
   defp management_address(nil), do: nil
 
-  defp named_host?(host, uid) do
-    is_binary(uid) and is_binary(host) and
-      match?({:error, _}, :inet.parse_address(String.to_charlist(host)))
-  end
+  defp named_host?(host, uid), do: is_binary(uid) and is_binary(host) and not ip_host?(host)
 
   defp read_identity_devices([], _actor), do: {:ok, []}
 
@@ -1575,7 +1655,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # device, the profile that targets it supplies one on every agent, else the
   # agents holding an agent-scoped rule that selects it.
   defp identity_eligibility(identities, %{profile: profile} = ownership, actor) do
-    if CredentialResolver.record_has_credential?(profile) do
+    if CredentialResolver.record_credential_complete?(profile) do
       {:ok, fn _entry -> :any end}
     else
       entries = identities |> Map.values() |> List.flatten()
@@ -1583,7 +1663,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       uids =
         for %{identity: uid, target: target} <- entries,
             is_binary(uid),
-            not CredentialResolver.record_has_credential?(target),
+            not CredentialResolver.record_credential_complete?(target),
             uniq: true,
             do: uid
 
@@ -1600,7 +1680,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok,
          fn %{target: target, identity: uid} ->
            cond do
-             CredentialResolver.record_has_credential?(target) -> :any
+             CredentialResolver.record_credential_complete?(target) -> :any
              not is_binary(uid) -> []
              MapSet.member?(independent, uid) -> :any
              is_nil(target) and MapSet.member?(profiled, uid) -> :any
@@ -1870,7 +1950,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     (primary ++ secondary)
     |> Enum.reduce(%{}, fn target, acc ->
       key =
-        Map.get(target, "host") ||
+        endpoint_host(Map.get(target, "host")) ||
           Map.get(target, "name") ||
           Map.get(target, "id") ||
           Ecto.UUID.generate()
