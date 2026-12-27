@@ -2651,8 +2651,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           community: nil,
           username: "incomplete-user",
           security_level: :auth_priv,
-          auth_protocol: :sha256,
-          auth_password: "incomplete-auth-secret",
           priv_protocol: :aes,
           target_query: ~s(in:devices tags.incomplete_group:"#{tag_val}"),
           oid_template_ids: [template.id]
@@ -2668,6 +2666,98 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert [%{"host" => ^device_ip, "community" => "incomplete-rule-community"}] =
                config_a["targets"]
 
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "a v3 profile whose privacy password is inferred keeps the device's affinity over an agent rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-inferred-a-#{unique}"
+      agent_b = "agent-inferred-b-#{unique}"
+      vendor = "Example Inferred Vendor #{unique}"
+      tag_val = "dedup-inferred-#{unique}"
+      secret = create_snmp_secret("Inferred #{unique}", "inferred-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:inferred-#{unique}",
+          hostname: "inferred-#{unique}.example.com",
+          ip: "198.51.100.193",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"inferred_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Inferred rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Inferred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          version: :v3,
+          community: nil,
+          username: "inferred-user",
+          security_level: :auth_priv,
+          auth_protocol: :sha256,
+          auth_password: "inferred-auth-secret",
+          priv_protocol: :aes,
+          target_query: ~s(in:devices tags.inferred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert Enum.map(config_b["targets"], & &1["host"]) == [device.ip]
+    end
+
+    @tag :integration
+    test "an incomplete explicit target credential keeps the profile's out of the owner choice",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-partialtarget-a-#{unique}"
+      agent_b = "agent-partialtarget-b-#{unique}"
+      vendor = "Example Partial Target Vendor #{unique}"
+      secret = create_snmp_secret("Partial target #{unique}", "partial-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:partialtarget-#{unique}",
+          hostname: "partialtarget-#{unique}.example.com",
+          ip: "198.51.100.194",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(actor, "Partial target rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Partial Target Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: "partial-profile-community",
+          target_query: ~s(in:devices tags.partialtarget_group:"unmatched-#{unique}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      target =
+        explicit_target(
+          profile,
+          "PartialTarget#{unique}",
+          device.ip,
+          %{version: :v3, username: "partial-user", security_level: :auth_priv},
+          actor
+        )
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "partial-rule-community"}] = config_a["targets"]
+      assert id == target.id
       assert config_b["targets"] == []
     end
 
@@ -2740,7 +2830,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       shared_ip = "192.0.2.87"
       compiling = "partition-mp-#{unique}"
 
-      {:ok, _other} =
+      {:ok, other} =
         create_dedup_device(actor, %{
           uid: "sr:mp-#{unique}-0",
           hostname: "mp-other-#{unique}.example.com",
@@ -2749,7 +2839,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           agent_id: agent_a
         })
 
-      {:ok, _own} =
+      {:ok, own} =
         create_dedup_device(actor, %{
           uid: "sr:mp-#{unique}-1",
           hostname: "mp-own-#{unique}.example.com",
@@ -2758,10 +2848,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           agent_id: agent_b
         })
 
+      for {device, community} <- [{other, "mp-other-override"}, {own, "mp-own-override"}] do
+        DeviceSNMPCredential
+        |> Ash.Changeset.for_create(
+          :create,
+          %{device_id: device.uid, version: :v2c, community: community},
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
       {:ok, profile} =
         create_dedup_profile(actor, %{
           name: "Partition Pinned #{unique}",
           agent_ids: [agent_a, agent_b],
+          community: nil,
           target_query: ~s(in:devices tags.mp_group:"unmatched-#{unique}"),
           oid_template_ids: [template.id]
         })
@@ -2773,7 +2874,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       {:ok, config_b} = SNMPCompiler.compile(compiling, agent_b, actor: actor)
 
       assert config_a["targets"] == []
-      assert Enum.map(config_b["targets"], & &1["id"]) == [target.id]
+      assert [%{"id" => id, "community" => "mp-own-override"}] = config_b["targets"]
+      assert id == target.id
     end
 
     @tag :integration

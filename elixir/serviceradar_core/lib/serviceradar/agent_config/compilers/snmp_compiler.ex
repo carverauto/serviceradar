@@ -1309,12 +1309,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              fn _targets -> {:ok, Enum.map(ownership.explicit, &{&1.target, &1.host})} end,
              ownership,
              actor
-           ) do
+           ),
+         {:ok, identities} <- target_identities(owned_targets, ownership, opts, actor) do
       compiled =
         owned_targets
         |> Enum.sort_by(&target_sort_key/1)
         |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-          case compile_profile_target(target, profile, actor, opts) do
+          target_opts = Keyword.put(opts, :device_uid, Map.get(identities, target.id))
+
+          case compile_profile_target(target, profile, actor, target_opts) do
             {:ok, nil} -> {:cont, {:ok, acc}}
             {:ok, compiled_target} -> {:cont, {:ok, [compiled_target | acc]}}
             {:error, reason} -> {:halt, {:error, reason}}
@@ -1325,6 +1328,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok, compiled_targets} -> {:ok, sort_targets(Enum.reverse(compiled_targets))}
         error -> error
       end
+    end
+  end
+
+  # The device each explicit target's host names in the compiling partition,
+  # the one its ownership was decided for, by target id.
+  defp target_identities(_targets, %{explicit: explicit}, _opts, _actor),
+    do: {:ok, Map.new(explicit, &{&1.target.id, &1.identity})}
+
+  defp target_identities(targets, _ownership, opts, actor) do
+    keyed = Enum.map(targets, &{&1.id, normalize_target_host(&1.host)})
+    hosts = for {_id, host} <- keyed, is_binary(host), uniq: true, do: host
+
+    with {:ok, identities} <- explicit_identities(hosts, Keyword.get(opts, :partition), actor) do
+      {:ok, Map.new(keyed, fn {id, host} -> {id, Map.get(identities, host)} end)}
     end
   end
 
@@ -1451,9 +1468,16 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
            )
            |> in_partition(partition)
            |> read_identity_candidates(actor) do
+      index = %{
+        uid: Enum.group_by(devices, & &1.uid, & &1.uid),
+        ip: Enum.group_by(devices, & &1.ip, & &1.uid),
+        hostname: Enum.group_by(devices, &endpoint_host(&1.hostname), & &1.uid),
+        name: Enum.group_by(devices, & &1.name, & &1.uid)
+      }
+
       identities =
         for host <- hosts,
-            uid = unambiguous_identity(host, Map.get(aliases, host, []), devices),
+            uid = unambiguous_identity(host, Map.get(aliases, host, []), index),
             is_binary(uid),
             into: %{},
             do: {host, uid}
@@ -1462,16 +1486,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp unambiguous_identity(host, alias_holders, devices) do
-    lowered = String.downcase(host)
-
+  defp unambiguous_identity(host, alias_holders, index) do
     Enum.reduce_while(
       [
         alias_holders,
-        for(%{uid: ^host} = device <- devices, do: device.uid),
-        for(%{ip: ^host} = device <- devices, do: device.uid),
-        for(device <- devices, endpoint_host(device.hostname) == lowered, do: device.uid),
-        for(%{name: ^host} = device <- devices, do: device.uid)
+        Map.get(index.uid, host, []),
+        Map.get(index.ip, host, []),
+        Map.get(index.hostname, String.downcase(host), []),
+        Map.get(index.name, host, [])
       ],
       nil,
       fn matches, nil ->
@@ -1650,44 +1672,56 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp query_identity_uids(users, ownership, actor),
     do: query_selected_uids(ownership.profile, Enum.map(users, & &1.device.uid), actor)
 
-  # Which agents an identity resolves a credential on: `:any` when the
-  # profile, the target, a device override, a partition rule or, for a query
-  # device, the profile that targets it supplies one on every agent, else the
-  # agents holding an agent-scoped rule that selects it.
-  defp identity_eligibility(identities, %{profile: profile} = ownership, actor) do
-    if CredentialResolver.record_credential_complete?(profile) do
-      {:ok, fn _entry -> :any end}
-    else
-      entries = identities |> Map.values() |> List.flatten()
+  # Which agents an identity resolves a usable credential on, in
+  # `CredentialResolver.resolve_for_devices/3` order: an override decides alone,
+  # a partition rule supplies one everywhere, an agent rule only on its agents,
+  # and otherwise the first of the device's targeting profile (or the explicit
+  # target's own credential) and the compiling profile that carries any
+  # material decides, which only complete material passes.
+  defp identity_eligibility(identities, ownership, actor) do
+    entries = identities |> Map.values() |> List.flatten()
+    uids = for %{identity: uid} <- entries, is_binary(uid), uniq: true, do: uid
+    profile_state = CredentialResolver.record_credential_state(ownership.profile)
 
-      uids =
-        for %{identity: uid, target: target} <- entries,
-            is_binary(uid),
-            not CredentialResolver.record_credential_complete?(target),
-            uniq: true,
-            do: uid
+    with {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
+         {:ok, partition_ruled} <-
+           uids
+           |> Enum.reject(&is_map_key(overrides, &1))
+           |> CredentialResolver.partition_rule_devices(ownership.partition, actor),
+         open =
+           MapSet.new(
+             Enum.reject(
+               uids,
+               &(is_map_key(overrides, &1) or MapSet.member?(partition_ruled, &1))
+             )
+           ),
+         {:ok, device_profiles} <-
+           CredentialResolver.device_profile_states(
+             for(%{identity: uid, target: nil} <- entries, uid in open, uniq: true, do: uid),
+             actor
+           ),
+         {:ok, coverage} <-
+           CredentialResolver.agent_rule_coverage(MapSet.to_list(open), ownership.pool, actor) do
+      {:ok,
+       fn %{target: target, identity: uid} ->
+         own =
+           if target,
+             do: CredentialResolver.record_credential_state(target),
+             else: Map.get(device_profiles, uid, :absent)
 
-      with {:ok, independent} <-
-             CredentialResolver.agent_independent_devices(uids, ownership.partition, actor),
-           dependent = Enum.reject(uids, &MapSet.member?(independent, &1)),
-           {:ok, profiled} <-
-             entries
-             |> Enum.filter(&(is_nil(&1.target) and &1.identity in dependent))
-             |> Enum.map(& &1.identity)
-             |> CredentialResolver.profile_credentialed_devices(actor),
-           {:ok, coverage} <-
-             CredentialResolver.agent_rule_coverage(dependent, ownership.pool, actor) do
-        {:ok,
-         fn %{target: target, identity: uid} ->
-           cond do
-             CredentialResolver.record_credential_complete?(target) -> :any
-             not is_binary(uid) -> []
-             MapSet.member?(independent, uid) -> :any
-             is_nil(target) and MapSet.member?(profiled, uid) -> :any
-             true -> Map.get(coverage, uid, [])
-           end
-         end}
-      end
+         fallback =
+           if Enum.find([own, profile_state], :absent, &(&1 != :absent)) == :complete,
+             do: :any,
+             else: []
+
+         cond do
+           not is_binary(uid) -> fallback
+           is_map_key(overrides, uid) -> if Map.fetch!(overrides, uid), do: :any, else: []
+           MapSet.member?(partition_ruled, uid) -> :any
+           fallback == :any -> :any
+           true -> Map.get(coverage, uid, [])
+         end
+       end}
     end
   end
 
@@ -1852,7 +1886,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # target's host, the target's own credential, then the profile's
   # (`CredentialResolver.resolve_for_target/4`).
   defp profile_target_credential(target, profile, actor, opts) do
-    rule_scopes = Keyword.take(opts, [:agent_id, :partition])
+    rule_scopes = Keyword.take(opts, [:agent_id, :partition, :device_uid])
 
     case CredentialResolver.resolve_for_target(target, profile, actor, rule_scopes) do
       {:ok, %{credential: credential}} -> credential
