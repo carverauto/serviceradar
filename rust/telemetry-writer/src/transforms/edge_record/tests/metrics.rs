@@ -143,3 +143,59 @@ fn relay_acknowledges_summary_points_and_emits_the_ledger() {
     assert_eq!(out.state_inputs.len(), 1);
     assert!(sinks.iter().all(|sink| sink.row_count() == 0));
 }
+
+#[test]
+fn nested_logs_without_ids_have_distinct_replay_stable_keys_on_both_stores() {
+    let mut batch = Vec::new();
+    for text in [b"one", b"two", b"one"] {
+        let mut log = b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03".to_vec();
+        log.extend_from_slice(text);
+        let mut record = Vec::new();
+        enc_uint(4, 4, &mut record);
+        enc_bytes(5, &log, &mut record);
+        enc_bytes(2, &record, &mut batch);
+    }
+    let mut relay = Vec::new();
+    enc_bytes(2, &batch, &mut relay);
+    for frame in [
+        wrap_edge_record("serviceradar.telemetry.batch", 1, &batch),
+        wrap_edge_record("serviceradar.otlp.relay", 1, &relay),
+    ] {
+        let reg = edge_registry();
+        let run = |starrocks_enabled| {
+            let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
+            let format = if starrocks_enabled {
+                SinkFormat::StarRocksCsv
+            } else {
+                SinkFormat::CnpgBinaryCopy
+            };
+            let mut sinks = make_sinks();
+            sinks[TableId::Logs.index()] = TableRowSink::new(TableId::Logs, format, 4096, 16);
+            let outcome = transform(
+                &base_msg("telemetry.edge-record.v1.bulk", &frame),
+                &ctx,
+                &mut ScratchArena::with_defaults(),
+                &mut sinks,
+                &mut TransformOutputs::default(),
+            ).unwrap();
+            assert_eq!(outcome, TransformOutcome::Stored);
+            let logs = &sinks[TableId::Logs.index()];
+            assert_eq!(logs.row_count(), 3);
+            logs.slices().iter().map(|range| {
+                let row = &logs.bytes()[range.start..range.end];
+                let id = if starrocks_enabled {
+                    uuid::Uuid::try_parse_ascii(row.split(|&b| b == 0x1f).next().unwrap()).unwrap()
+                } else {
+                    assert_eq!(&row[2..6], &16i32.to_be_bytes());
+                    uuid::Uuid::from_slice(&row[6..22]).unwrap()
+                };
+                assert_eq!(id.get_version_num(), 7);
+                id
+            }).collect::<Vec<_>>()
+        };
+        let ids = run(true);
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        assert_eq!(run(false), ids);
+        assert_eq!(run(true), ids);
+    }
+}

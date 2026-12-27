@@ -16,6 +16,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   import Ecto.Query
 
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.StarRocksTuning
 
   @schema_prefix "platform"
   @primary_key {:id, :binary_id, autogenerate: false}
@@ -274,6 +275,9 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     |> validate_positive_integers(@positive_integer_fields)
     |> validate_number(:state_stream_max_bytes, greater_than_or_equal_to: 1)
     |> validate_concurrency_bounds()
+    |> validate_number(:default_flush_max_rows, less_than_or_equal_to: 2_147_483_647)
+    |> validate_number(:default_flush_max_bytes, less_than_or_equal_to: 9_223_372_036_854_775_807)
+    |> validate_number(:default_flush_max_age_ms, less_than_or_equal_to: 9_223_372_036_854_775_807)
     |> validate_dataset_flush()
     |> validate_bucket_counts()
     |> normalize_redaction_extra_keys()
@@ -338,26 +342,16 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     value = fn key -> settings |> Map.get(key) |> default_if_nil(key) end
     dataset_flush = Map.get(settings, :dataset_flush) || %{}
 
-    datasets =
-      dataset_flush
-      |> Map.keys()
-      |> Enum.map(&to_string/1)
-      |> Kernel.++(@writer_datasets)
-      |> Enum.uniq()
-
     flush = fn field, default ->
-      Map.new(datasets, fn dataset ->
+      Map.new(@writer_datasets, fn dataset ->
         entry = Map.get(dataset_flush, dataset) || find_atom_key(dataset_flush, dataset)
         {dataset, fetch_entry(entry, field, default)}
       end)
     end
 
-    per_dataset = fn default -> Map.new(datasets, &{&1, default}) end
+    per_dataset = fn default -> Map.new(@writer_datasets, &{&1, default}) end
 
-    bucket_counts =
-      Map.new(Map.get(settings, :bucket_counts) || %{}, fn {dataset, count} ->
-        {to_string(dataset), count}
-      end)
+    bucket_counts = StarRocksTuning.valid_bucket_counts(Map.get(settings, :bucket_counts) || %{})
 
     scalars = Map.new(@snapshot_scalar_fields, &{Atom.to_string(&1), value.(&1)})
 
@@ -386,7 +380,8 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   end
 
   defp fetch_entry(entry, key, default) when is_map(entry) do
-    Map.get(entry, key, Map.get(entry, Atom.to_string(key), default))
+    value = Map.get(entry, key, Map.get(entry, Atom.to_string(key), default))
+    if valid_limit?(Atom.to_string(key), value), do: value, else: default
   end
 
   defp fetch_entry(_entry, _key, default), do: default
@@ -427,26 +422,30 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
 
   defp valid_dataset_flush_entry?({dataset, entry})
        when (is_binary(dataset) or is_atom(dataset)) and is_map(entry) do
-    Enum.all?([:max_rows, :max_bytes, :max_age_ms], fn field ->
-      val = fetch_entry(entry, field, 1)
-      is_integer(val) and val >= 1
-    end)
+    to_string(dataset) in @writer_datasets and
+      Enum.all?(entry, fn {field, value} ->
+        (is_binary(field) or is_atom(field)) and valid_limit?(to_string(field), value)
+      end)
   end
 
   defp valid_dataset_flush_entry?(_), do: false
 
+  defp valid_limit?("max_rows", value), do: value in 1..4_294_967_295
+
+  defp valid_limit?(field, value) when field in ["max_bytes", "max_age_ms"],
+    do: value in 1..18_446_744_073_709_551_615
+
+  defp valid_limit?(_, _), do: false
+
   defp validate_bucket_counts(changeset) do
     validate_change(changeset, :bucket_counts, fn :bucket_counts, value ->
       valid? =
-        is_map(value) and
-          Enum.all?(value, fn {k, v} ->
-            (is_binary(k) or is_atom(k)) and is_integer(v) and v >= 1
-          end)
+        is_map(value) and map_size(StarRocksTuning.valid_bucket_counts(value)) == map_size(value)
 
       if valid? do
         []
       else
-        [bucket_counts: "entries must map dataset names to positive integers"]
+        [bucket_counts: "entries must map supported tables to counts from 1 to 1024"]
       end
     end)
   end

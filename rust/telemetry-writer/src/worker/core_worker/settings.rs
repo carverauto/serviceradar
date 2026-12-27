@@ -44,8 +44,8 @@ impl CoreWorker {
             let key = source.as_str();
             let mut limits = self.config.initial_settings.flush_for(key);
             if let Some(s) = &snapshot {
-                limits.max_rows = s.value.flush_rows_for(key, limits.max_rows as usize) as u32;
-                limits.max_bytes = s.value.flush_bytes_for(key, limits.max_bytes as usize) as u64;
+                limits.max_rows = s.value.flush_rows_for(key, limits.max_rows);
+                limits.max_bytes = s.value.flush_bytes_for(key, limits.max_bytes);
                 limits.max_age_ms = s.value.flush_age_ms_for(key, limits.max_age_ms);
             }
             let current = &mut self.flush_settings[idx];
@@ -81,8 +81,8 @@ impl CoreWorker {
             );
             if let Some(entry) = &snap {
                 let s = &entry.value;
-                flush.max_rows = s.flush_rows_for(key, flush.max_rows as usize) as u32;
-                flush.max_bytes = s.flush_bytes_for(key, flush.max_bytes as usize) as u64;
+                flush.max_rows = s.flush_rows_for(key, flush.max_rows);
+                flush.max_bytes = s.flush_bytes_for(key, flush.max_bytes);
                 flush.max_age_ms = s.flush_age_ms_for(key, flush.max_age_ms);
                 (min, max) = s.load_concurrency_bounds_for(key, min, max);
             }
@@ -118,20 +118,16 @@ impl CoreWorker {
                 .max(1),
             None => default_worker_bytes.max(1),
         };
-        for (bi, state) in self.bindings.iter().enumerate() {
-            let ds = state.binding.dataset.as_str();
-            let (msgs, bytes) = match &snap {
-                Some(entry) => (
-                    entry.value.max_in_flight_messages_for(ds, default_msgs),
-                    entry.value.max_in_flight_bytes_for(ds, default_bytes),
-                ),
-                None => (default_msgs, default_bytes),
-            };
-            self.max_in_flight_messages[bi] = msgs.min(self.worker_max_in_flight_messages);
-            self.max_in_flight_bytes[bi] = bytes.min(self.worker_max_in_flight_bytes);
-        }
+        self.max_in_flight_messages = snap.as_ref()
+            .and_then(|entry| entry.value.pull_batch_size)
+            .unwrap_or(default_msgs)
+            .clamp(1, self.worker_max_in_flight_messages);
+        self.max_in_flight_bytes = snap.as_ref()
+            .and_then(|entry| entry.value.pull_max_bytes)
+            .unwrap_or(default_bytes)
+            .clamp(1, self.worker_max_in_flight_bytes);
         for bi in 0..self.bindings.len() {
-            let cfg = self.pull_config(bi, self.bindings[bi].binding.immediate_retry);
+            let cfg = self.pull_config(self.bindings[bi].binding.immediate_retry);
             let state = &mut self.bindings[bi];
             if let Some(session) = &mut state.session {
                 session.update_pull_config(cfg.clone());

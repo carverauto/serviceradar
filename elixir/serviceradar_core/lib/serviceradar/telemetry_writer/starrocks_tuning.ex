@@ -66,6 +66,16 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
     }
   }
 
+  def valid_bucket_counts(counts) do
+    for {dataset, count} <- counts,
+        is_atom(dataset) or is_binary(dataset),
+        name = to_string(dataset),
+        Map.has_key?(@dataset_table_specs, name),
+        count in 1..@max_buckets,
+        into: %{},
+        do: {name, count}
+  end
+
   @doc """
   Builds `CREATE RESOURCE GROUP` or `ALTER RESOURCE GROUP` DDL for
   `rg_telemetry_writer`, scaling `cpu_weight` against the smallest live node's
@@ -198,7 +208,7 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
           {:ok, non_neg_integer()} | {:error, term()}
   def apply_bucket_counts(query_fun, database, bucket_counts)
       when is_function(query_fun, 1) and is_binary(database) and is_map(bucket_counts) do
-    with {:ok, statements} <- future_partition_bucket_ddl(database, bucket_counts) do
+    with {:ok, statements} <- future_partition_bucket_ddl(database, valid_bucket_counts(bucket_counts)) do
       Enum.reduce_while(statements, {:ok, 0}, fn sql, {:ok, applied} ->
         case query_fun.(sql) do
           {:ok, _result} -> {:cont, {:ok, applied + 1}}

@@ -36,6 +36,7 @@ pub(in crate::worker::core_worker) enum PubKind {
     Ledger { waiting_store: bool },
     StateInput,
     Republish,
+    Horizon(i64),
 }
 
 /// One queued durable JetStream publication tied to source message `msg_idx`.
@@ -62,7 +63,7 @@ struct InFlightPublish {
 pub(in crate::worker::core_worker) struct ReapReport {
     pub(in crate::worker::core_worker) acked_candidates: Vec<u32>,
     pub(in crate::worker::core_worker) acked_state_inputs: Vec<u32>,
-    pub(in crate::worker::core_worker) acked_republishes: Vec<u32>,
+    pub(in crate::worker::core_worker) completed_republishes: Vec<u32>,
     pub(in crate::worker::core_worker) candidates_published: u64,
     pub(in crate::worker::core_worker) state_inputs_published: u64,
 }
@@ -205,8 +206,8 @@ impl PendingPublishQueue {
                 report.candidates_published += 1;
                 report.acked_candidates.push(item.msg_idx);
             }
-            PubKind::Republish => {
-                report.acked_republishes.push(item.msg_idx);
+            PubKind::Republish | PubKind::Horizon(_) => {
+                report.completed_republishes.push(item.msg_idx);
             }
             PubKind::StateInput | PubKind::Ledger { .. } => {
                 report.state_inputs_published += 1;
@@ -249,11 +250,17 @@ impl PendingPublishQueue {
         now: Instant,
         report: &mut ReapReport,
     ) {
-        match outcome {
-            PublishAttempt::Acked(_) => self.record_acked(item, report),
-            PublishAttempt::NoStream => self.record_failed(item, "stream missing", now),
-            PublishAttempt::TimedOut => self.record_failed(item, "attempt timed out", now),
-            PublishAttempt::Failed(msg) => self.record_failed(item, &msg, now),
+        let reason = match outcome {
+            PublishAttempt::Acked(_) => return self.record_acked(item, report),
+            PublishAttempt::NoStream => "stream missing",
+            PublishAttempt::TimedOut => "attempt timed out",
+            PublishAttempt::Failed(ref msg) => msg.as_str(),
+        };
+        if matches!(item.kind, PubKind::Horizon(_)) {
+            warn!(subject = %item.subject, error = reason, "dropping optional Horizon status");
+            report.completed_republishes.push(item.msg_idx);
+        } else {
+            self.record_failed(item, reason, now);
         }
     }
 
@@ -337,7 +344,13 @@ impl PendingPublishQueue {
             let headers = item.headers.clone();
             let payload = item.payload.clone();
             let timeout = self.attempt_timeout;
+            let kind = item.kind;
             let handle = tokio::task::spawn_local(async move {
+                if let PubKind::Horizon(expires_us) = kind
+                    && chrono::Utc::now().timestamp_micros() > expires_us
+                {
+                    return PublishAttempt::Failed("expired".into());
+                }
                 publish_once_with_timeout(&js, subject, headers, payload, timeout, deadline).await
             });
             self.in_flight.push(InFlightPublish { item, handle });

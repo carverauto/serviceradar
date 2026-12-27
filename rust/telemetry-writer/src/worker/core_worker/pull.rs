@@ -111,20 +111,14 @@ impl CoreWorker {
         }
     }
 
-    pub(super) fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
+    pub(super) fn pull_config(&self, immediate_retry: bool) -> PullConfig {
         let s = &self.config.initial_settings;
         let mut cfg = PullConfig {
             immediate_retry,
+            max_messages: self.max_in_flight_messages,
+            max_bytes: self.max_in_flight_bytes,
             ..PullConfig::default()
         };
-        let max_msgs = self.max_in_flight_messages[bi];
-        if max_msgs > 0 {
-            cfg.max_messages = max_msgs;
-        }
-        let max_bytes = self.max_in_flight_bytes[bi];
-        if max_bytes > 0 {
-            cfg.max_bytes = max_bytes;
-        }
         if s.pull_expires_ms > 0 {
             cfg.expires = Duration::from_millis(s.pull_expires_ms);
         }
@@ -312,7 +306,7 @@ impl CoreWorker {
         };
 
         if self.bindings[bi].consumer.is_none() {
-            let cfg = self.pull_config(bi, binding.immediate_retry);
+            let cfg = self.pull_config(binding.immediate_retry);
             match BindOnlyConsumer::new(
                 io.js.clone(),
                 binding.stream,
@@ -376,8 +370,8 @@ impl CoreWorker {
     /// Returns `true` when at least one message was processed.
     async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, budget_full: &mut bool, deadline: Instant) -> bool {
         let mut processed = 0usize;
-        let max_msgs = self.max_in_flight_messages[bi];
-        let max_bytes = self.max_in_flight_bytes[bi];
+        let max_msgs = self.max_in_flight_messages;
+        let max_bytes = self.max_in_flight_bytes;
         loop {
             if Instant::now() >= deadline || !self.health.is_ready() || self.pending_pubs.is_saturated() {
                 return processed > 0;

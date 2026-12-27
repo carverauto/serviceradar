@@ -213,3 +213,30 @@ fn large_fanout_resumes_in_order_across_store_commit() {
     assert_eq!(report.acked_candidates, vec![42; 7]);
     assert!(queue.is_empty());
 }
+
+#[test]
+fn missing_stream_completes_only_optional_status_delivery() {
+    use crate::transforms::{RepublishRequest, TransformOutputs};
+    let now = Instant::now();
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let mut report = ReapReport::default();
+    for (idx, subject, expiry) in [
+        (1, "serviceradar.horizon.outages.prefix", Some(i64::MAX)),
+        (2, "serviceradar.horizon.bgp.anomaly", Some(i64::MAX)),
+        (3, "addons.records.example.v1", None),
+    ] {
+        let mut outputs = TransformOutputs::default();
+        outputs.republishes.push(RepublishRequest {
+            subject: subject.into(),
+            payload: Bytes::new(),
+            headers: vec![],
+            horizon_expires_us: expiry,
+        });
+        queue.source = Some((idx, false));
+        queue.fill(&mut outputs, now);
+        let item = queue.queued.pop_front().unwrap();
+        queue.record_attempt(item, PublishAttempt::NoStream, now, &mut report);
+    }
+    assert_eq!(report.completed_republishes, [1, 2]);
+    assert_eq!(queue.queued_subjects(), ["addons.records.example.v1"]);
+}

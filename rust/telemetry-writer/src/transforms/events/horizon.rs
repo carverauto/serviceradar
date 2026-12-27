@@ -205,8 +205,9 @@ pub(super) fn project_horizon_event(
     }
 
     // Emit NATS status republishes for fresh outage & bgp_anomaly events.
-    let age_secs = (now_us - time_us) / 1_000_000;
-    if !(-HORIZON_STATUS_MAX_FUTURE_SKEW_SECS..=HORIZON_STATUS_TTL_SECS).contains(&age_secs) {
+    let expires_us = time_us.saturating_add(HORIZON_STATUS_TTL_SECS * 1_000_000);
+    let earliest_us = time_us.saturating_sub(HORIZON_STATUS_MAX_FUTURE_SKEW_SECS * 1_000_000);
+    if !(earliest_us..=expires_us).contains(&now_us) {
         return Ok(());
     }
     let timestamp = DateTime::<Utc>::from_timestamp_micros(time_us)
@@ -260,6 +261,7 @@ pub(super) fn project_horizon_event(
             status_obj.insert("ttl_secs".to_owned(), Value::from(HORIZON_STATUS_TTL_SECS));
             if let Ok(encoded) = serde_json::to_vec(&Value::Object(status_obj)) {
                 outputs.republishes.push(RepublishRequest {
+                    horizon_expires_us: Some(expires_us),
                     subject,
                     payload: Bytes::from(encoded),
                     headers: vec![("Nats-Msg-Id".to_owned(), msg_id)],
@@ -306,6 +308,7 @@ pub(super) fn project_horizon_event(
             status_obj.insert("ttl_secs".to_owned(), Value::from(HORIZON_STATUS_TTL_SECS));
             if let Ok(encoded) = serde_json::to_vec(&Value::Object(status_obj)) {
                 outputs.republishes.push(RepublishRequest {
+                    horizon_expires_us: Some(expires_us),
                     subject,
                     payload: Bytes::from(encoded),
                     headers: vec![("Nats-Msg-Id".to_owned(), msg_id)],

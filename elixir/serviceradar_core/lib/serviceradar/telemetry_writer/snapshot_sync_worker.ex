@@ -265,10 +265,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   end
 
   defp reconcile_starrocks(state, %Settings{} = settings, settings_published?) do
-    bucket_counts = settings.bucket_counts || %{}
+    bucket_counts = StarRocksTuning.valid_bucket_counts(settings.bucket_counts || %{})
 
     if settings_published? or bucket_counts != state.last_bucket_counts do
-      case state.starrocks_tuning_fun.(settings) do
+      case state.starrocks_tuning_fun.(%{settings | bucket_counts: bucket_counts}) do
         {:ok, _} ->
           bucket_counts
 

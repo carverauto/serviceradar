@@ -311,7 +311,7 @@ pub fn transform_events(
             time_us,
             &unmapped_val,
             unmapped_json,
-            msg.received_at_us,
+            outputs.processing_time_us.unwrap_or_else(|| chrono::Utc::now().timestamp_micros()),
             ctx,
             sinks,
             outputs,

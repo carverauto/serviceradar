@@ -102,8 +102,8 @@ pub(in crate::worker) struct CoreWorker {
     admission_max: Vec<usize>,
     worker_max_in_flight_messages: usize,
     worker_max_in_flight_bytes: usize,
-    max_in_flight_messages: Vec<usize>,
-    max_in_flight_bytes: Vec<usize>,
+    max_in_flight_messages: usize,
+    max_in_flight_bytes: usize,
     publish_backoff_max: Duration,
     backoff: Backoff,
     tracker: MessageBatchTracker,
@@ -139,7 +139,6 @@ impl CoreWorker {
         let snapshot_keys = active.iter().map(|d| d.snapshot_key()).collect();
         let leases = LeaseManager::new(worker_id, &config);
         let bindings = build_bindings(&config.consumer_base, &active, leases.assigned_blocks());
-        let binding_count = bindings.len();
         let settings = config.initial_settings.clone();
         let default_msgs = default_max_in_flight_messages(&settings);
         let default_bytes = default_max_in_flight_bytes(&settings);
@@ -192,8 +191,8 @@ impl CoreWorker {
             admission_max: vec![admission_cfg.max_concurrency; TableId::COUNT],
             worker_max_in_flight_messages: worker_max_msgs,
             worker_max_in_flight_bytes: worker_max_bytes,
-            max_in_flight_messages: vec![default_msgs.min(worker_max_msgs); binding_count],
-            max_in_flight_bytes: vec![default_bytes.min(worker_max_bytes); binding_count],
+            max_in_flight_messages: default_msgs.min(worker_max_msgs),
+            max_in_flight_bytes: default_bytes.min(worker_max_bytes),
             publish_backoff_max,
             backoff: Backoff::new(Duration::from_millis(250), publish_backoff_max),
             tracker: MessageBatchTracker::new(),

@@ -142,7 +142,7 @@ impl CoreWorker {
         for msg_idx in report
             .acked_candidates
             .into_iter()
-            .chain(report.acked_republishes)
+            .chain(report.completed_republishes)
         {
             self.tracker.complete_candidate_ack(msg_idx);
         }
@@ -172,7 +172,7 @@ impl PendingPublishQueue {
             }
             self.push(PendingPublish {
                 msg_idx,
-                kind: PubKind::Republish,
+                kind: republish.horizon_expires_us.map_or(PubKind::Republish, PubKind::Horizon),
                 subject: republish.subject,
                 headers,
                 payload: republish.payload,

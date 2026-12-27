@@ -134,6 +134,7 @@ fn horizon_projects_outage_and_republishes_fresh() {
     }"#;
     let mut msg = base_msg("events.horizon", payload);
     msg.received_at_us = parse_timestamp_micros("2025-06-15T10:00:10Z").unwrap();
+    out.processing_time_us = Some(msg.received_at_us);
 
     let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
     assert_eq!(res, TransformOutcome::Stored);
@@ -148,6 +149,16 @@ fn horizon_projects_outage_and_republishes_fresh() {
         out.republishes[0].subject,
         "serviceradar.horizon.outages.prefix"
     );
+
+    out.clear();
+    out.processing_time_us = Some(msg.received_at_us + 3_600_000_000);
+    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+    assert!(out.republishes.is_empty());
+    let events = &sinks[TableId::Events.index()];
+    let rows = events.slices();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(&events.bytes()[..rows[0].end], &events.bytes()[rows[1].start..]);
 }
 
 #[test]

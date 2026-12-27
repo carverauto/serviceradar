@@ -98,6 +98,7 @@ pub enum TransformOutcome {
 /// `serviceradar.horizon.*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepublishRequest {
+    pub horizon_expires_us: Option<i64>,
     pub subject: String,
     pub payload: Bytes,
     pub headers: Vec<(String, String)>,
@@ -106,6 +107,7 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
+    pub processing_time_us: Option<i64>,
     rule_records: [rule_record::RuleRecord; 6],
     promotion_unmapped: String,
     promotion_device: String,
@@ -134,6 +136,7 @@ pub struct TransformOutputs {
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
+            processing_time_us: None,
             rule_records: Default::default(),
             promotion_unmapped: String::new(),
             promotion_device: String::new(),

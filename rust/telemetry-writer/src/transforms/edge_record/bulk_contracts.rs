@@ -146,11 +146,36 @@ pub(super) fn store_records(
             8 | 9 => continue,
             _ => return Err("unknown_payload_kind"),
         };
+        let mut id = [0; 36];
+        let identity = if !record.event_id.is_empty() {
+            record.event_id
+        } else if dataset == DatasetId::Metrics && producer.is_none() {
+            msg.nats_msg_id.unwrap_or_default()
+        } else {
+            use crate::transforms::ids::{format_uuid_bytes_lower, timestamp_ms_from_micros};
+            use crate::transforms::logs::wire::{StackStr, format_msg_identity};
+            use sha2::{Digest, Sha256};
+
+            let mut fallback = StackStr::<256>::new();
+            let event = msg.nats_msg_id_nonempty()
+                .or_else(|| format_msg_identity(msg, &mut fallback))
+                .ok_or("missing_batch_identity")?;
+            let mut ordinal = [0; 20];
+            let mut hash = Sha256::new_with_prefix(b"serviceradar.telemetry.batch:");
+            hash.update(event.as_bytes());
+            hash.update(b":");
+            hash.update(crate::arena::decimal_bytes(index as u64, &mut ordinal));
+            let uuid = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
+                timestamp_ms_from_micros(msg.received_at_us), hash,
+            );
+            format_uuid_bytes_lower(uuid.as_bytes(), &mut id);
+            std::str::from_utf8(&id).unwrap()
+        };
         let nested = MessageView {
             subject,
             otlp_signal: None,
             payload: record.payload,
-            nats_msg_id: (!record.event_id.is_empty()).then_some(record.event_id),
+            nats_msg_id: Some(identity),
             ..*msg
         };
         let previous = outputs.unstored_records;
@@ -160,17 +185,8 @@ pub(super) fn store_records(
             {
                 return Err("invalid_telemetry_producer");
             }
-            let event = msg.nats_msg_id.unwrap_or_default();
-            let mut id = [0; 36];
-            let ingress = if producer.is_some() {
-                crate::transforms::ids::deterministic_uuid_v7(
-                    (msg.received_at_us.max(0) / 1000) as u64,
-                    format!("serviceradar.telemetry.batch:{event}:{index}").as_bytes(), &mut id,
-                );
-                std::str::from_utf8(&id).unwrap()
-            } else { event };
             crate::transforms::metrics::transform_projected(
-                &MessageView { nats_msg_id: Some(ingress), ..nested },
+                &nested,
                 ctx, arena, sinks, outputs, Some(producer.unwrap_or(("agent", ""))),
             )
         } else {

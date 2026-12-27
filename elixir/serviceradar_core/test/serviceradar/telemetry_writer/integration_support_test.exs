@@ -10,6 +10,28 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   alias ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler
 
   describe "Settings" do
+    test "rejects unsupported tuning and isolates invalid legacy entries" do
+      counts = %{"logs" => 1025, "events" => 8}
+      flush = %{"logs" => %{"max_rows" => 4_294_967_296, "max_bytes" => 4096}}
+      settings = Settings.defaults()
+      attrs = %{dataset_flush: flush, bucket_counts: counts}
+      assert %{dataset_flush: [_], bucket_counts: [_]} = errors_on(Settings.changeset(settings, attrs))
+
+      for invalid <- [%{"unknown" => %{"max_rows" => 1}}, %{"logs" => %{"rows" => 1}},
+                      %{"logs" => %{"max_age_ms" => 18_446_744_073_709_551_616}}] do
+        refute Settings.changeset(settings, %{dataset_flush: invalid}).valid?
+      end
+
+      snapshot = Settings.to_snapshot_map(Map.merge(settings, attrs))
+      assert snapshot["flush_rows"]["logs"] == 10_000
+      assert snapshot["flush_bytes"]["logs"] == 4096
+      assert snapshot["bucket_counts"] == %{"events" => 8}
+
+      query = fn sql -> {:ok, send(self(), {:ddl, sql})} end
+      assert {:ok, 1} = StarRocksTuning.apply_bucket_counts(query, "serviceradar", counts)
+      assert_received {:ddl, "ALTER TABLE serviceradar.events DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"}
+    end
+
     test "defaults match TelemetryWriterSettings and keep read-time redaction disabled" do
       defaults = Settings.defaults()
 

@@ -482,3 +482,18 @@ fn malformed_rule_update_keeps_the_compiled_log_matcher() {
 }
 
 mod zen;
+
+#[test]
+fn malformed_limits_do_not_disable_flush_or_discard_valid_snapshot_entries() {
+    let s: TelemetryWriterSettingsSnapshot = serde_json::from_str(r#"{
+        "flush_rows":{"logs":4294967296,"events":42},
+        "flush_bytes":{"logs":18446744073709551616},
+        "flush_age_ms":{"logs":-1},
+        "bucket_counts":{"logs":1025,"events":8}
+    }"#).unwrap();
+    assert_eq!(s.flush_rows_for("logs", 100), 100);
+    assert_eq!(s.flush_rows_for("events", 100), 42);
+    assert_eq!(s.flush_bytes_for("logs", 4096), 4096);
+    assert_eq!(s.flush_age_ms_for("logs", 250), 250);
+    assert_eq!(s.bucket_counts, BTreeMap::from([("events".into(), 8)]));
+}

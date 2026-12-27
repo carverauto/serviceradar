@@ -343,6 +343,7 @@ pub fn transform(
                 addon.addon_id, addon.instance, addon.seq
             );
             outputs.republishes.push(RepublishRequest {
+                horizon_expires_us: None,
                 subject: format!("addons.records.{}.v1", addon.addon_id),
                 payload: Bytes::copy_from_slice(addon.payload),
                 headers: vec![

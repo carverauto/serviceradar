@@ -195,6 +195,7 @@ fn oracle_starrocks_only_datasets_return_ack_unstored_when_disabled() {
         .map(|&t| TableRowSink::new(t, SinkFormat::CnpgBinaryCopy, 64 * 1024, 128))
         .collect();
     let mut outputs = TransformOutputs::with_capacity(64);
+    outputs.processing_time_us = Some(SYNTHETIC_TS_MICROS);
 
     let disabled_cases: Vec<&OracleCase> = manifest
         .cases
@@ -231,6 +232,7 @@ fn oracle_all_10_families_transform_parity() {
     let manifest = load_manifest();
     let mut arena = ScratchArena::with_defaults();
     let mut outputs = TransformOutputs::with_capacity(64);
+    outputs.processing_time_us = Some(SYNTHETIC_TS_MICROS);
     let mut failures = Vec::new();
 
     for (idx, case) in manifest.cases.iter().enumerate() {
@@ -356,6 +358,7 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
     let manifest = load_manifest();
     let mut arena = ScratchArena::with_defaults();
     let mut outputs = TransformOutputs::with_capacity(64);
+    outputs.processing_time_us = Some(SYNTHETIC_TS_MICROS);
     let cnpg_case_ids = [
         "logs_otlp_normalized",
         "logs_snmp_traps_zstd",

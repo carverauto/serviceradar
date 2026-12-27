@@ -13,15 +13,15 @@ pub struct TelemetryWriterSettingsSnapshot {
     pub otlp_log_subjects: Vec<String>,
     #[serde(default)]
     pub otlp_prefixes: Vec<String>,
-    #[serde(default)]
-    pub flush_rows: BTreeMap<String, usize>,
-    #[serde(default)]
-    pub flush_bytes: BTreeMap<String, usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "positive_limits")]
+    pub flush_rows: BTreeMap<String, u32>,
+    #[serde(default, deserialize_with = "positive_limits")]
+    pub flush_bytes: BTreeMap<String, u64>,
+    #[serde(default, deserialize_with = "positive_limits")]
     pub flush_age_ms: BTreeMap<String, u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "positive_limits")]
     pub load_concurrency_min: BTreeMap<String, usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "positive_limits")]
     pub load_concurrency_max: BTreeMap<String, usize>,
     #[serde(default)]
     pub max_ack_pending: Option<usize>,
@@ -36,23 +36,41 @@ pub struct TelemetryWriterSettingsSnapshot {
     #[serde(default)]
     pub max_in_flight_bytes: Option<usize>,
     #[serde(default)]
-    pub dataset_max_in_flight_messages: BTreeMap<String, usize>,
-    #[serde(default)]
-    pub dataset_max_in_flight_bytes: BTreeMap<String, usize>,
-    #[serde(default)]
     pub candidate_inline_max_bytes: Option<usize>,
     #[serde(default)]
     pub publish_retry_backoff_max_ms: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bucket_counts")]
     pub bucket_counts: BTreeMap<String, u32>,
 }
 
+fn positive_limits<'de, D, T>(decoder: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: TryFrom<u64>,
+{
+    Ok(BTreeMap::<String, serde_json::Value>::deserialize(decoder)?
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let n = value.as_u64().filter(|&n| n > 0)?;
+            Some((key, T::try_from(n).ok()?))
+        })
+        .collect())
+}
+
+fn bucket_counts<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<BTreeMap<String, u32>, D::Error> {
+    let mut counts = positive_limits(decoder)?;
+    counts.retain(|_, count| *count <= 1024);
+    Ok(counts)
+}
+
 impl TelemetryWriterSettingsSnapshot {
-    pub fn flush_rows_for(&self, dataset: &str, default: usize) -> usize {
+    pub fn flush_rows_for(&self, dataset: &str, default: u32) -> u32 {
         self.flush_rows.get(dataset).copied().unwrap_or(default)
     }
 
-    pub fn flush_bytes_for(&self, dataset: &str, default: usize) -> usize {
+    pub fn flush_bytes_for(&self, dataset: &str, default: u64) -> u64 {
         self.flush_bytes.get(dataset).copied().unwrap_or(default)
     }
 
@@ -79,24 +97,6 @@ impl TelemetryWriterSettingsSnapshot {
             .unwrap_or(default_max)
             .max(min);
         (min, max)
-    }
-
-    pub fn max_in_flight_messages_for(&self, dataset: &str, default: usize) -> usize {
-        self.dataset_max_in_flight_messages
-            .get(dataset)
-            .copied()
-            .unwrap_or(usize::MAX)
-            .min(self.pull_batch_size.unwrap_or(default))
-            .max(1)
-    }
-
-    pub fn max_in_flight_bytes_for(&self, dataset: &str, default: usize) -> usize {
-        self.dataset_max_in_flight_bytes
-            .get(dataset)
-            .copied()
-            .unwrap_or(usize::MAX)
-            .min(self.pull_max_bytes.unwrap_or(default))
-            .max(1)
     }
 
     pub fn publish_retry_backoff_max_ms_or(&self, default: u64) -> u64 {
