@@ -303,10 +303,11 @@ a D1 `awx_host_name` review.
 - **Scoped primary**: valid `awx:v2:<controller_id>:host:<positive_int>`. A
   scoped primary with no owner seeds its device from the partition and scoped
   primary alone, so every observation of it in a batch lands on one receiver
-  before same-batch MAC refusal runs. A derived uid naming a deleted or
+  before same-batch MAC refusal runs, and that refusal covers every
+  observation of a refused scoped host. A derived uid naming a deleted or
   source-retired row reseeds until it names an eligible one. An admitted
   receiver keeps its identity at the write boundary and never adopts an
-  address holder.
+  address holder or merges an IP-alias holder.
 - **Admissible MAC**: normalized, universally administered, unicast, non-reserved
   MAC accepted by `SourceCorroboration.hardware_macs/1`. Holder counting and MAC
   writes use this same set.

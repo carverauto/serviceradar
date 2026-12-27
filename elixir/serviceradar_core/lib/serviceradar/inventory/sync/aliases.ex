@@ -231,6 +231,7 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
 
   defp alias_merge_allowed?(update, ids) do
     cond do
+      Map.get(update, :awx_admitted_uid) != nil -> false
       has_non_mac_identifier?(update, ids) -> true
       SourcePolicy.mapper_like_source?(update) -> false
       true -> false

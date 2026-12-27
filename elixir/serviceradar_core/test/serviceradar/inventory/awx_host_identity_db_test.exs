@@ -598,6 +598,46 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert index[{ctrl_b, 2, 22}] == [owner_a]
     end
 
+    test "Q6b: two controllers reporting one MAC holder in one batch both stay indexed",
+         %{actor: actor, suffix: suffix} do
+      ctrl_a = Ecto.UUID.generate()
+      ctrl_b = Ecto.UUID.generate()
+      hw_mac = mac(suffix, 16)
+
+      holder_uid =
+        create_device!(actor, %{hostname: "shared-#{suffix}", discovery_sources: ["sweep"]})
+
+      register_mac!(actor, holder_uid, hw_mac)
+
+      membership = fn ctrl, inventory_id, host_id ->
+        %{
+          "integration_id" => "awx:v2:#{ctrl}:host:#{host_id}",
+          "mac_addresses" => [hw_mac],
+          "awx" => %{
+            "controller_id" => ctrl,
+            "inventory_id" => inventory_id,
+            "host_id" => host_id,
+            "host_name" => "shared-#{suffix}"
+          }
+        }
+      end
+
+      payload = awx_batch_payload([membership.(ctrl_a, 1, 11), membership.(ctrl_b, 2, 22)])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert integration_owner("awx:v2:#{ctrl_a}:host:11") == holder_uid
+      assert integration_owner("awx:v2:#{ctrl_b}:host:22") == holder_uid
+
+      metadata = device_metadata(holder_uid)
+
+      index =
+        AwxMembershipReconciler.device_evidence_index([%{uid: holder_uid, metadata: metadata}])
+
+      assert index[{ctrl_a, 1, 11}] == [holder_uid]
+      assert index[{ctrl_b, 2, 22}] == [holder_uid]
+    end
+
     test "Q7: owner plus agent-managed guest-NIC MAC holder refuses merge and clears incoming MACs",
          %{actor: actor, suffix: suffix} do
       vmid = vmid(suffix)

@@ -62,7 +62,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.DeviceClaimPolicy
   alias ServiceRadar.Inventory.DeviceSourceObservationIngestor
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
-  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.AwxSourceRetirementWorker
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.GuestAddress
@@ -1379,7 +1378,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         |> Enum.map(&admit_awx_phase_a(&1, owners, holders, actor))
         |> unify_scoped_receivers()
         |> refuse_same_batch_mac_conflicts()
-        |> unify_scoped_receivers()
         |> execute_awx_merges(actor)
 
       live = Enum.filter(entries, &(&1.status == :keep))
@@ -1553,7 +1551,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     receivers =
       entries
       |> Enum.filter(&(&1.status == :keep and &1.scoped_primary != nil))
-      |> Enum.group_by(&{&1.partition, &1.scoped_primary})
+      |> Enum.group_by(&host_key/1)
       |> Enum.flat_map(fn {_key, group} ->
         case group |> Enum.map(& &1.receiver_key) |> Enum.uniq() do
           [_single] ->
@@ -1650,7 +1648,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   # Q8: if two or more distinct receivers in one partition claim the same previously unseen
-  # admissible MAC in one batch, refuse the full MAC set on every competing observation. The
+  # admissible MAC in one batch, refuse the full MAC set on every competing observation, and on
+  # every observation of a competing scoped host, so the host stays on one receiver. The
   # decision names each competing observation's receiver as it stands after the refusal, or the
   # receiver it claimed when the refusal leaves it without one.
   defp refuse_same_batch_mac_conflicts(entries) do
@@ -1666,11 +1665,18 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       end)
       |> Enum.sort()
 
-    refused = MapSet.new(for {_key, claimants} <- contested, entry <- claimants, do: entry.index)
+    competing = for {_key, claimants} <- contested, entry <- claimants, do: entry
+    refused = MapSet.new(competing, & &1.index)
+
+    refused_hosts =
+      for entry <- competing, entry.scoped_primary, into: MapSet.new(), do: host_key(entry)
 
     entries =
       Enum.map(entries, fn entry ->
-        if MapSet.member?(refused, entry.index), do: refuse_awx_macs(entry), else: entry
+        if MapSet.member?(refused, entry.index) or
+             (entry.scoped_primary != nil and MapSet.member?(refused_hosts, host_key(entry))),
+           do: refuse_awx_macs(entry),
+           else: entry
       end)
 
     by_index = Map.new(entries, &{&1.index, &1})
@@ -1688,6 +1694,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
     entries
   end
+
+  defp host_key(entry), do: {entry.partition, entry.scoped_primary}
 
   defp execute_awx_merges(entries, actor) do
     {entries, _merged} =
@@ -1829,7 +1837,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         {entry.reported_ip, :awx_reported}
 
       entry.matched_guest != nil ->
-        case Address.best(entry.matched_guest.ips) do
+        case entry.matched_guest.address do
           ip when is_binary(ip) and ip != "" -> {ip, :guest_inferred}
           _ -> nil
         end
@@ -2039,13 +2047,21 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
            ARRAY[]::text[]
          ) AS nic_macs,
          COALESCE(
-           ARRAY(
-             SELECT unnest(n.ip_addresses)
-             FROM platform.virtualization_network_interfaces n
-             WHERE n.guest_id = g.id
-           ),
-           ARRAY[]::text[]
-         ) AS nic_ips
+           (SELECT jsonb_agg(
+                     jsonb_build_object(
+                       'name', n.name,
+                       'source', n.source,
+                       'metadata', COALESCE(n.metadata, '{}'::jsonb),
+                       'ip_addresses', to_jsonb(COALESCE(n.ip_addresses, ARRAY[]::text[])),
+                       'cidr', n.cidr,
+                       'address', n.address
+                     )
+                     ORDER BY n.id
+                   )
+            FROM platform.virtualization_network_interfaces n
+            WHERE n.guest_id = g.id),
+           '[]'::jsonb
+         ) AS interfaces
   FROM platform.virtualization_guests g
   LEFT JOIN platform.virtualization_hosts h ON h.id = g.host_id
   JOIN platform.ocsf_devices d
@@ -2153,7 +2169,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
                               vmid,
                               node_name,
                               nic_macs,
-                              nic_ips
+                              interfaces
                             ] ->
             %{
               uid: uid,
@@ -2162,7 +2178,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
               vmid: vmid,
               node: node_name,
               hw_macs: SourceCorroboration.hardware_macs(nic_macs),
-              ips: guest_ips(nic_ips)
+              address: GuestAddress.primary(List.wrap(interfaces))
             }
           end)
           |> Enum.group_by(& &1.vmid)
@@ -2179,17 +2195,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       discovery_sources: List.wrap(discovery_sources),
       metadata: metadata || %{}
     }
-  end
-
-  defp guest_ips(nic_ips) do
-    nic_ips
-    |> List.wrap()
-    |> Enum.map(fn raw ->
-      raw |> to_string() |> String.split("/", parts: 2) |> hd() |> String.trim()
-    end)
-    |> Enum.filter(&valid_ip?/1)
-    |> Enum.reject(&GuestAddress.host_internal_address?(%{name: "eth0"}, &1))
-    |> Enum.uniq()
   end
 
   # All eligible devices in the entry's partition holding any of its admissible MACs. When one
@@ -2215,7 +2220,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
             provider_ref: guest.provider_ref,
             vmid: guest.vmid,
             node: guest.node,
-            ips: guest.ips
+            address: guest.address
           },
           device: guest.device
         }

@@ -1169,9 +1169,16 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     conflicts =
       conflicts
       |> Enum.reverse()
-      |> Kernel.++(build_awx_refused_conflicts(records))
-      |> Enum.sort_by(&conflict_sort_key/1)
-      |> Enum.uniq_by(&{&1.device_uid, &1.current_ip})
+      |> Kernel.++(awx_refused_conflict_claims(records))
+      |> Enum.sort_by(&conflict_claim_key/1)
+      |> Enum.uniq_by(fn {record, _holder, ip, _opts} ->
+        {record.uid, String.trim(to_string(ip))}
+      end)
+      |> Enum.map(fn {record, holder_uid, ip, opts} ->
+        SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip, opts)
+      end)
+      |> Enum.reject(&is_nil/1)
+
     _ = SourceIdentityDrift.record_conflicts(conflicts)
     _ = DecisionLog.record_many(Enum.map(conflicts, &active_ip_decision/1))
 
@@ -1557,27 +1564,24 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
-  # Builds the active-IP conflict for `ip` attributed to the observation that supplied that
-  # address, chosen independently of input order (source-authoritative observations ahead of
-  # AWX), with that observation's source and identifier.
+  # The active-IP conflict claim (`{record, holder_uid, ip, opts}`, built once selected) for `ip`,
+  # attributed to the observation that supplied that address, chosen independently of input
+  # order (source-authoritative observations ahead of AWX), with that observation's source and
+  # identifier.
   defp claimed_ip_conflict(record, holder_uid, ip, opts \\ []) do
     case claim_for_ip(record, ip) do
       nil ->
-        SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip, opts)
+        {record, holder_uid, ip, opts}
 
       claim ->
-        SourceIdentityDrift.build_active_ip_conflict(
-          %{record | mac: claim.mac, metadata: claim.metadata},
-          holder_uid,
-          ip,
-          opts ++
-            [
-              source_type: claim.source_type,
-              source_id: claim_sync_service_id(claim),
-              source_identifier_type: claim.source_identifier_type,
-              source_identifier_value: claim.source_identifier_value
-            ]
-        )
+        {%{record | mac: claim.mac, metadata: claim.metadata}, holder_uid, ip,
+         opts ++
+           [
+             source_type: claim.source_type,
+             source_id: claim_sync_service_id(claim),
+             source_identifier_type: claim.source_identifier_type,
+             source_identifier_value: claim.source_identifier_value
+           ]}
     end
   end
 
@@ -1608,10 +1612,16 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
      to_string(claim.source_identifier_value || ""), claim.mac || "", claim.metadata || %{}}
   end
 
-  defp conflict_sort_key(conflict) do
-    {source_rank(conflict.source_type), to_string(conflict.source_type || ""),
-     to_string(conflict.source_identifier_type || ""),
-     to_string(conflict.source_identifier_value || ""), conflict.current_mac || ""}
+  defp conflict_claim_key({record, holder_uid, _ip, opts}) do
+    metadata = Map.get(record, :metadata) || %{}
+    source_type = to_string(Keyword.get(opts, :source_type) || metadata["integration_type"] || "")
+
+    {source_rank(source_type), source_type,
+     to_string(Keyword.get(opts, :source_id) || metadata["sync_service_id"] || ""),
+     to_string(Keyword.get(opts, :source_identifier_type) || ""),
+     to_string(Keyword.get(opts, :source_identifier_value) || ""),
+     to_string(Map.get(record, :mac) || ""), metadata, to_string(holder_uid || ""),
+     Keyword.get(opts, :action, :drop_ip)}
   end
 
   defp source_rank(source_type) do
@@ -1623,24 +1633,21 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
-  defp build_awx_refused_conflicts(records) do
-    records
-    |> Enum.flat_map(fn record ->
+  defp awx_refused_conflict_claims(records) do
+    Enum.flat_map(records, fn record ->
       record
       |> Map.get(:awx_refused_address_claims, [])
       |> Enum.map(fn claim ->
-        SourceIdentityDrift.build_active_ip_conflict(
-          %{record | mac: Map.get(claim, :mac), metadata: claim.metadata || %{}},
-          claim.existing_device_uid,
-          claim.ip,
-          source_type: claim.source_type,
-          source_id: claim.source_id,
-          source_identifier_type: claim.source_identifier_type,
-          source_identifier_value: claim.source_identifier_value
-        )
+        {%{record | mac: Map.get(claim, :mac), metadata: claim.metadata || %{}},
+         claim.existing_device_uid, claim.ip,
+         [
+           source_type: claim.source_type,
+           source_id: claim.source_id,
+           source_identifier_type: claim.source_identifier_type,
+           source_identifier_value: claim.source_identifier_value
+         ]}
       end)
     end)
-    |> Enum.reject(&is_nil/1)
   end
 
   # A source sync carrying a current source-authoritative identifier is an

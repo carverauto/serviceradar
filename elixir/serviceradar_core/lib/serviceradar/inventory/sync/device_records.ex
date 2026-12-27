@@ -117,7 +117,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # A later update for the same device in this batch replaces the earlier
       # one, except for the ranked attributes, which resolve as they would in
       # two batches.
-      Map.update(acc, device_id, record, &AttributeStrength.fold_ranked(&1, record, record))
+      Map.update(acc, device_id, record, fn existing ->
+        metadata =
+          merge_awx_memberships(record.metadata || %{}, existing.metadata, record.metadata)
+
+        AttributeStrength.fold_ranked(existing, record, %{record | metadata: metadata})
+      end)
     end)
     |> Map.values()
   end
@@ -184,11 +189,6 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         merged
       )
 
-    merged =
-      merged
-      |> merge_transient_list(:address_claims, existing, incoming)
-      |> merge_transient_list(:awx_refused_address_claims, existing, incoming)
-
     # The later identity-bearing observation of the two
     # (DeviceWrites.observed_after?/2).
     case later(Map.get(existing, :identity_observed_at), Map.get(incoming, :identity_observed_at)) do
@@ -207,14 +207,6 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
     if map_size(memberships) == 0,
       do: merged,
       else: Map.put(merged, "awx_memberships", memberships)
-  end
-
-  defp merge_transient_list(merged, key, existing, incoming) do
-    combined =
-      (List.wrap(Map.get(existing, key)) ++ List.wrap(Map.get(incoming, key)))
-      |> Enum.uniq()
-
-    if combined == [], do: merged, else: Map.put(merged, key, combined)
   end
 
   # The batch's primary for a device: the strongest address the device's updates
