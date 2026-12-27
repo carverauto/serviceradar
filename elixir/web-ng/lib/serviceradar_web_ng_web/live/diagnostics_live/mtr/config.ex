@@ -1,14 +1,10 @@
 defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config do
   @moduledoc false
 
+  alias ServiceRadarWebNG.Diagnostics.MtrOptions
+
   @command_type_mtr_run "mtr.run"
   @command_type_mtr_bulk_run "mtr.bulk_run"
-  @protocol_icmp "icmp"
-  @protocol_udp "udp"
-  @protocol_tcp "tcp"
-  @execution_profile_fast "fast"
-  @execution_profile_balanced "balanced"
-  @execution_profile_deep "deep"
   @payload_target_key "target"
   @payload_targets_key "targets"
   @payload_agent_id_key "agent_id"
@@ -35,14 +31,14 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config do
 
   def command_type_mtr_run, do: @command_type_mtr_run
   def command_type_mtr_bulk_run, do: @command_type_mtr_bulk_run
-  def protocol_icmp, do: @protocol_icmp
-  def protocol_udp, do: @protocol_udp
-  def protocol_tcp, do: @protocol_tcp
-  def protocols, do: [@protocol_icmp, @protocol_udp, @protocol_tcp]
-  def execution_profile_fast, do: @execution_profile_fast
-  def execution_profile_balanced, do: @execution_profile_balanced
-  def execution_profile_deep, do: @execution_profile_deep
-  def execution_profiles, do: [@execution_profile_fast, @execution_profile_balanced, @execution_profile_deep]
+  defdelegate protocol_icmp, to: MtrOptions
+  defdelegate protocol_udp, to: MtrOptions
+  defdelegate protocol_tcp, to: MtrOptions
+  defdelegate protocols, to: MtrOptions
+  defdelegate execution_profile_fast, to: MtrOptions
+  defdelegate execution_profile_balanced, to: MtrOptions
+  defdelegate execution_profile_deep, to: MtrOptions
+  defdelegate execution_profiles, to: MtrOptions
   def payload_target_key, do: @payload_target_key
   def payload_targets_key, do: @payload_targets_key
   def payload_agent_id_key, do: @payload_agent_id_key
@@ -77,7 +73,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config do
     %{
       @payload_target_key => "",
       @payload_agent_id_key => "",
-      @payload_protocol_key => @protocol_icmp
+      @payload_protocol_key => MtrOptions.protocol_icmp()
     }
   end
 
@@ -87,8 +83,8 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config do
       @payload_target_query_key => "",
       @payload_selector_limit_key => "100",
       @payload_agent_id_key => "",
-      @payload_protocol_key => @protocol_icmp,
-      @payload_execution_profile_key => @execution_profile_fast,
+      @payload_protocol_key => MtrOptions.protocol_icmp(),
+      @payload_execution_profile_key => MtrOptions.execution_profile_fast(),
       @payload_concurrency_key => "64"
     }
   end

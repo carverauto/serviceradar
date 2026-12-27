@@ -1,0 +1,68 @@
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "target/**",
+            "bazel-*",
+        ],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+rust_library(
+    name = "ownership_index",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "serviceradar_ownership_index",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "ownership_index_test",
+    crate = ":ownership_index",
+)
+
+rust_test(
+    name = "replay_integration_test",
+    size = "medium",
+    srcs = [
+        "tests/nats_client.rs",
+        "tests/replay_bench.rs",
+    ],
+    crate_root = "tests/replay_bench.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    edition = "2024",
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+        "OWNERSHIP_REPLAY_KEYS": "2500",
+        "OWNERSHIP_REPLAY_PROFILE": "mixed",
+    },
+    deps = [":ownership_index"],
+)
+
+rust_test(
+    name = "ownership_index_replay_bench",
+    size = "enormous",
+    timeout = "long",
+    srcs = [
+        "tests/nats_client.rs",
+        "tests/replay_bench.rs",
+    ],
+    args = ["--nocapture"],
+    crate_root = "tests/replay_bench.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    edition = "2024",
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    tags = [
+        "benchmark",
+        "manual",
+    ],
+    deps = [":ownership_index"],
+)

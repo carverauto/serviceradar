@@ -219,7 +219,10 @@ Template binding review has two phases:
    and `approval_ttl_seconds` (see [binding lifetime and extended permissions](./ansible.md#binding-lifetime)).
    Memberships must be approved, current, enabled, unique, linked to live
    devices and belong to that controller and inventory.
-2. Inspect the returned `review` and `review_digest`. Submit the same request to
+2. Inspect the returned `review` and `review_digest`. Each entry in
+   `review.selected_memberships` contains `membership_id`, `awx_host_id` and
+   `host_name` from the membership record read during preparation. The review
+   digest covers these entries. Submit the same request to
    `POST /ansible-template-bindings`, adding `expected_review_digest`. The
    service repeats brokered AWX reads and requires the review digest to match
    before creating the approved version. It does not accept a caller-supplied

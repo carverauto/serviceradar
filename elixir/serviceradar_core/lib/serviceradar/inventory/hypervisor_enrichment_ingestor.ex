@@ -288,7 +288,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   def ingest(payload, status, opts) when is_list(payload) do
     opts =
-      Keyword.put_new_lazy(opts, :actor, fn -> SystemActor.system(:hypervisor_enrichment) end)
+      opts
+      |> Keyword.put_new_lazy(:actor, fn -> SystemActor.system(:hypervisor_enrichment) end)
+      |> Keyword.put(:plugin_status, status)
 
     payload
     |> Enum.filter(&supports?(&1, status))
@@ -310,7 +312,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   def ingest(payload, status, opts) when is_map(payload) do
     opts =
-      Keyword.put_new_lazy(opts, :actor, fn -> SystemActor.system(:hypervisor_enrichment) end)
+      opts
+      |> Keyword.put_new_lazy(:actor, fn -> SystemActor.system(:hypervisor_enrichment) end)
+      |> Keyword.put(:plugin_status, status)
 
     case details(payload) do
       %{"schema" => @schema} ->
@@ -421,7 +425,8 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
          records = discard_untrusted_proxmox_device_uids(records),
          {:ok, records} <- resolve_existing_device_uids(records, actor),
          records = normalize_host_management_ips(records),
-         {:ok, records} <- ensure_inventory_devices(records, actor),
+         {:ok, records} <-
+           ensure_inventory_devices(records, actor, Keyword.get(opts, :plugin_status)),
          {:ok, records} <- resolve_existing_device_uids(records, actor),
          records = propagate_resolved_device_uids(records),
          {:ok, cluster_ids} <- upsert_group(VirtualizationCluster, records.clusters, actor),
@@ -1211,7 +1216,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     end
   end
 
-  defp ensure_inventory_devices(records, actor) do
+  defp ensure_inventory_devices(records, actor, plugin_status) do
     with {:ok, integration_identity} <- integration_identity_by_ref(records),
          {:ok, node_candidates} <- node_candidate_identity_by_host(records),
          {:ok, hosts} <- converge_node_certificates(records.hosts, integration_identity, actor),
@@ -1301,6 +1306,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
               actor: actor,
               availability_evidence: &availability_observation/1,
               batch_concurrency: 1,
+              plugin_status: plugin_status,
               on_batch_committed: &record_name_reviews/1
             )
         end

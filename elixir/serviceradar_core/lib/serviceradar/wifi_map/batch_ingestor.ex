@@ -158,8 +158,18 @@ defmodule ServiceRadar.WifiMap.BatchIngestor do
       end
 
     case if_result do
-      :ok -> sync_devices(device_updates, actor, device_sync, source_attrs, collection_timestamp)
-      other -> other
+      :ok ->
+        sync_devices(
+          device_updates,
+          actor,
+          device_sync,
+          status,
+          source_attrs,
+          collection_timestamp
+        )
+
+      other ->
+        other
     end
   end
 
@@ -936,15 +946,18 @@ defmodule ServiceRadar.WifiMap.BatchIngestor do
     SyncIngestor.ingest_updates(updates,
       actor: context.actor,
       availability_evidence:
-        &availability_observation(&1, context.source, context.collection_timestamp)
+        &availability_observation(&1, context.source, context.collection_timestamp),
+      plugin_status: context.plugin_status
     )
   end
 
-  defp sync_devices([], _actor, _device_sync, _source_attrs, _collection_timestamp), do: :ok
+  defp sync_devices([], _actor, _device_sync, _status, _source_attrs, _collection_timestamp),
+    do: :ok
 
-  defp sync_devices(updates, actor, device_sync, source_attrs, collection_timestamp) do
+  defp sync_devices(updates, actor, device_sync, status, source_attrs, collection_timestamp) do
     device_sync.(updates, %{
       actor: actor,
+      plugin_status: status,
       source: source_attrs,
       collection_timestamp: collection_timestamp
     })

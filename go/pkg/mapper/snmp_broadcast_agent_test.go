@@ -266,7 +266,7 @@ func TestQueryInterfacesOverSNMPDropsBroadcastAddresses(t *testing.T) {
 		Results: &DiscoveryResults{},
 	}
 
-	interfaces, err := engine.queryInterfaces(job, client, "127.0.0.1", job.ID)
+	interfaces, err := engine.queryInterfaces(job, client, "127.0.0.1")
 	require.NoError(t, err)
 
 	byIndex := interfacesByIndex(interfaces)

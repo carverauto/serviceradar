@@ -282,7 +282,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       withheld,
       %{
         device_uid: descriptor_device_uid(descriptor),
-        observer_ref: provenance_assignment_id(status) || status_value(status, :agent_id),
+        observer_ref:
+          PluginResultProvenance.assignment_id(status) || status_value(status, :agent_id),
         address: descriptor_ip(descriptor),
         hostname: descriptor_hostname(descriptor),
         mac: descriptor_mac(descriptor),
@@ -293,7 +294,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp reconcile_snapshot(%{inventory_complete?: true} = context) do
-    case provenance_assignment_id(context.status) do
+    case PluginResultProvenance.assignment_id(context.status) do
       nil ->
         []
 
@@ -403,7 +404,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          metadata: map_value(descriptor, ["metadata"]) || %{}
        }
        |> maybe_put(:assigned_gateway_id, assigned_gateway_id)
-       |> maybe_put(:discovery_assignment_id, provenance_assignment_id(status))
+       |> maybe_put(:discovery_assignment_id, PluginResultProvenance.assignment_id(status))
        |> put_ptz_capabilities(descriptor)
        |> put_sensor_kind(descriptor)
        |> Map.merge(source_state)}
@@ -423,17 +424,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       "camera" -> Map.put(attrs, :sensor_kind, :camera)
       "radar" -> Map.put(attrs, :sensor_kind, :radar)
       _missing_or_unknown -> attrs
-    end
-  end
-
-  # The discovering assignment, from the host's provenance stamp only. A value that
-  # is not a UUID is not an assignment id.
-  defp provenance_assignment_id(status) do
-    with %{"assignment_id" => assignment_id} <- PluginResultProvenance.from_status(status),
-         {:ok, uuid} <- Ecto.UUID.cast(assignment_id) do
-      uuid
-    else
-      _ -> nil
     end
   end
 

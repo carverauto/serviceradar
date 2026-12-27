@@ -84,9 +84,16 @@ defmodule ServiceRadar.Credentials.Changes.GuardCredentialDestroy do
 
   defp reject_control_plane_managed(_secret, _changeset), do: :ok
 
-  defp lock_fresh_secret(secret_id, actor, context) do
-    opts = caller_opts(actor, context)
+  defp lock_fresh_secret(secret_id, actor, context),
+    do: lock_secret(secret_id, caller_opts(actor, context))
 
+  @doc """
+  Reads the secret again inside the current transaction and locks its row, so a
+  usage decision about it holds until the transaction ends.
+  """
+  @spec lock_secret(Ecto.UUID.t(), keyword()) ::
+          {:ok, NetworkCredentialSecret.t()} | {:error, :secret_unavailable}
+  def lock_secret(secret_id, opts) do
     result =
       NetworkCredentialSecret
       |> Ash.Query.for_read(:by_id, %{id: secret_id}, opts)
@@ -117,8 +124,9 @@ defmodule ServiceRadar.Credentials.Changes.GuardCredentialDestroy do
     end
   end
 
-  defp reject_live_usage(%Result{consumers: [], live_grants: []}), do: :ok
-  defp reject_live_usage(%Result{}), do: {:error, :credential_in_use}
+  defp reject_live_usage(%Result{} = usage) do
+    if Result.unused?(usage), do: :ok, else: {:error, :credential_in_use}
+  end
 
   defp validate_prunable_grants(grants, now) do
     if Enum.all?(grants, &prunable?(&1, now)) do

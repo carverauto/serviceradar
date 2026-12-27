@@ -54,6 +54,20 @@ defmodule ServiceRadar.Identity.CurrentUserAuthority do
 
   def authorize(_scope_or_actor, _required_permissions, _opts), do: @denied
 
+  @doc """
+  Authorizes a scope like `authorize/3` and returns it with its `user` and
+  `permissions` replaced by the reloaded authority.
+  """
+  @spec refresh_scope(map(), String.t() | [String.t()]) ::
+          {:ok, map()} | {:error, :current_authority_denied}
+  def refresh_scope(%{user: _, permissions: _} = scope, required_permissions) do
+    with {:ok, %{user: user, permissions: permissions}} <- authorize(scope, required_permissions) do
+      {:ok, %{scope | user: user, permissions: permissions}}
+    end
+  end
+
+  def refresh_scope(_scope, _required_permissions), do: @denied
+
   defp dependencies(opts) do
     overrides = Keyword.get(opts, :dependencies, %{})
 

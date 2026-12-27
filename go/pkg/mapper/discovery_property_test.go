@@ -98,7 +98,7 @@ func checkMapperReplay(t *rapid.T) {
 				e.upsertInterface(job, rows[0])
 				continue
 			}
-			e.finalizeInterfaces(job, map[int]*DiscoveredInterface{int(index): row}, job.ID)
+			e.finalizeInterfaces(map[int]*DiscoveredInterface{int(index): row})
 			e.upsertInterface(job, row)
 		}
 		e.reconcileIdentity(job)

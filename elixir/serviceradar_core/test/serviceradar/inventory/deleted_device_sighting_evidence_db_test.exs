@@ -2,17 +2,20 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
   @moduledoc """
   What a sighting keeps of the evidence that found an operator-deleted device (change
   `keep-operator-deletions`, D3 and D5): the MAC a sweep reports, and the integration instance
-  that reported it. Every case runs through its own ingest entry point.
+  or plugin assignment that reported it. Every case runs through its own ingest entry point.
   """
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
+  alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepResultsIngestor
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.WifiMap.BatchIngestor
 
   require Ash.Query
 
@@ -71,6 +74,119 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
 
     assert [sighting] = sightings(ctx, device.uid)
     assert {sighting.observer_kind, sighting.observer_ref} == {:sync, instance}
+  end
+
+  # Both assignments run one plugin, which names itself the same way in each, claims the mapper
+  # as its source and carries a stray assignment of its own. The agent's provenance stamp on the
+  # result is what tells them apart, so a plugin has nothing to declare.
+  test "plugin discovery is named by the assignment the agent ran it for", ctx do
+    payload = %{
+      "schema" => "serviceradar.device_discovery.v1",
+      "source" => "mapper",
+      "metadata" => %{"source_instance" => "same-in-both", "job_id" => "plugin-claimed-job"},
+      "devices" => [%{"ip" => ctx.ip, "mac" => mac(ctx.n), "hostname" => ctx.hostname}]
+    }
+
+    [first, second] = assignments = [Ash.UUID.generate(), Ash.UUID.generate()]
+    claimed = Ash.UUID.generate()
+
+    discover =
+      &DeviceDiscoveryIngestor.ingest(
+        payload,
+        %{
+          assignment_id: claimed,
+          labels: %{"assignment_id" => claimed},
+          plugin_provenance: %{"assignment_id" => &1}
+        },
+        actor: ctx.actor
+      )
+
+    assert :ok = discover.(first)
+    assert {:ok, [device]} = live_at(ctx)
+    assert {:ok, _} = Device.soft_delete(device, "ui_delete", "operator-1", actor: ctx.actor)
+
+    Enum.each([first, second], discover)
+
+    assert ctx |> sightings(device.uid) |> Enum.map(& &1.observer_ref) |> Enum.sort() ==
+             Enum.sort(assignments)
+  end
+
+  # Each handler reports a deleted device in its own shape and names no assignment of its own;
+  # the WiFi map's own tables are stubbed, its device inventory sync is not.
+  test "every plugin inventory handler is named by the assignment the agent ran it for", ctx do
+    handlers = [
+      hypervisor: fn status, hostname ->
+        HypervisorEnrichmentIngestor.ingest(
+          %{
+            "details" => %{
+              "schema" => "serviceradar.hypervisor_enrichment.v1",
+              "provider" => "testhv",
+              "hosts" => [
+                %{
+                  "provider_ref" => "testhv:node:evidence-#{ctx.n}",
+                  "name" => hostname,
+                  "status" => "online",
+                  "metadata" => %{"ip" => ctx.ip}
+                }
+              ]
+            }
+          },
+          status,
+          actor: ctx.actor
+        )
+      end,
+      wifi_map: fn status, hostname ->
+        BatchIngestor.ingest(
+          %{
+            "schema" => "serviceradar.wifi_map.batch.v1",
+            "collection_timestamp" => "2026-04-30T12:34:56Z",
+            "source" => %{"name" => "example-wifi-#{ctx.n}", "source_kind" => "wifi_map"},
+            "search_index" => [
+              %{
+                "kind" => "ap",
+                "iata" => "zza",
+                "name" => hostname,
+                "mac" => mac(ctx.n),
+                "serial" => "SN-EVIDENCE-#{ctx.n}",
+                "status" => "Up"
+              }
+            ]
+          },
+          status,
+          actor: ctx.actor,
+          source_upsert: fn _attrs, _context -> {:ok, Ash.UUID.generate()} end,
+          batch_upsert: fn _attrs, _context -> {:ok, Ash.UUID.generate()} end,
+          bulk_upsert: fn _rows, _table, _conflict_target, _replace_fields, _context -> :ok end
+        )
+      end
+    ]
+
+    for {handler, ingest} <- handlers do
+      assignment = Ash.UUID.generate()
+      status = %{plugin_provenance: %{"assignment_id" => assignment}}
+      hostname = "#{handler}-#{ctx.hostname}"
+
+      assert :ok = ingest.(status, hostname), "#{handler} first report"
+      assert [device] = named(ctx, hostname), "#{handler} created no device"
+      assert {:ok, _} = Device.soft_delete(device, "ui_delete", "operator-1", actor: ctx.actor)
+
+      ingest.(status, hostname)
+
+      assert [sighting] = sightings(ctx, device.uid), "#{handler} recorded no sighting"
+
+      assert {handler, sighting.observer_kind, sighting.observer_ref} ==
+               {handler, :sync, assignment}
+    end
+  end
+
+  defp named(ctx, hostname) do
+    Device
+    |> Ash.Query.filter(hostname == ^hostname and is_nil(deleted_at))
+    |> Ash.read!(actor: ctx.actor)
+    |> case do
+      %Ash.Page.Keyset{results: rows} -> rows
+      rows -> rows
+    end
   end
 
   defp sightings(ctx, device_uid) do

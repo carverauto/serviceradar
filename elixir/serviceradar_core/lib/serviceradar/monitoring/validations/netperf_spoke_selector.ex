@@ -45,10 +45,7 @@ defmodule ServiceRadar.Monitoring.Validations.NetperfSpokeSelector do
         {:ok, value}
 
       :error ->
-        case Map.fetch(changeset.atomics || %{}, :spoke_selector) do
-          {:ok, value} -> {:ok, value}
-          :error -> :error
-        end
+        Keyword.fetch(changeset.atomics, :spoke_selector)
     end
   end
 

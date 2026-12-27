@@ -193,7 +193,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          {:ok, principal_id} <- ControllerProvenance.current_user(controller, provenance_opts),
          {:ok, attrs} <- binding_attributes(request, snapshot, digest, groups, principal_id),
          :ok <- validate_draft(attrs, ttl) do
-      {:ok, %{"attributes" => attrs, "approval_ttl_seconds" => ttl}}
+      {:ok,
+       %{
+         "attributes" => attrs,
+         "approval_ttl_seconds" => ttl,
+         "selected_memberships" =>
+           Enum.map(hosts, &Map.take(&1, ["membership_id", "awx_host_id", "host_name"]))
+       }}
     else
       {:error, _reason} = error -> error
       _ -> {:error, :binding_review_unavailable}

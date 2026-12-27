@@ -1,8 +1,7 @@
 defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
   @moduledoc false
-  # Sync updates withheld because their device stays deleted, recorded as sightings when an
-  # operator deleted that device. The reference is the integration source; an update without one
-  # falls back to the source instance it carries, then to its source name.
+  # A plugin can declare "mapper" as its source. The agent's assignment stamp takes
+  # precedence so separate assignments cannot collapse into one mapper sighting.
   #
   # The mapper's device reports come through the same ingest and carry the polling agent as
   # their `sync_service_id`. They are discovery sightings, under the reference that the mapper's
@@ -14,7 +13,10 @@ defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
   # `reports` pairs a normalized update with the uid it resolved to.
   @spec record([{map(), String.t()}]) :: :ok
   def record(reports) do
-    {mapper, sync} = Enum.split_with(reports, fn {update, _uid} -> update.source == "mapper" end)
+    {mapper, sync} =
+      Enum.split_with(reports, fn {update, _uid} ->
+        update.source == "mapper" and is_nil(Map.get(update, :plugin_assignment_id))
+      end)
 
     record(:mapper, mapper, &DeletedDevicePolls.observer_ref(&1.metadata, &1.agent_id))
     record(:sync, sync, &sync_ref/1)
@@ -25,6 +27,7 @@ defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
 
     Enum.find(
       [
+        Map.get(update, :plugin_assignment_id),
         metadata["sync_service_id"],
         Map.get(update, :source_instance),
         metadata["source_instance"],

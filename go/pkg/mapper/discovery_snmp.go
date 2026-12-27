@@ -19,7 +19,6 @@ package mapper
 import (
 	"context"
 	"sync"
-	"time"
 )
 
 type snmpPollingMode string
@@ -174,7 +173,7 @@ func (e *DiscoveryEngine) trackJobProgress(
 }
 
 // finalizeDevice performs final setup on the device before returning it
-func (*DiscoveryEngine) finalizeDevice(job *DiscoveryJob, device *DiscoveredDevice, target, jobID, source string) {
+func (*DiscoveryEngine) finalizeDevice(device *DiscoveredDevice, target, source string) {
 	if device.SysName != "" && device.Hostname == "" {
 		device.Hostname = device.SysName
 	}
@@ -184,27 +183,15 @@ func (*DiscoveryEngine) finalizeDevice(job *DiscoveryJob, device *DiscoveredDevi
 		device.Hostname = target
 	}
 
-	// Add job metadata
-	device.Metadata["discovery_id"] = jobID
-	device.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
 	device.Metadata["source"] = source
-	applyJobOptionsMetadata(job, device.Metadata)
 }
 
-// finalizeInterfaces finalizes the interfaces by ensuring they have names and adding metadata
-func (*DiscoveryEngine) finalizeInterfaces(
-	job *DiscoveryJob, ifMap map[int]*DiscoveredInterface, jobID string) []*DiscoveredInterface {
+// finalizeInterfaces finalizes the interfaces by ensuring they have names
+func (*DiscoveryEngine) finalizeInterfaces(ifMap map[int]*DiscoveredInterface) []*DiscoveredInterface {
 	interfaces := make([]*DiscoveredInterface, 0, len(ifMap))
 
 	for _, iface := range ifMap {
 		iface.setPortName(iface.portName())
-		if iface.Metadata == nil {
-			iface.Metadata = make(map[string]string)
-		}
-		iface.Metadata["discovery_id"] = jobID
-		iface.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
-		applyJobOptionsMetadata(job, iface.Metadata)
-
 		interfaces = append(interfaces, iface)
 	}
 
