@@ -59,9 +59,17 @@ const FLOW_ENDPOINT_B: u8 = 2;
 #[allow(dead_code)]
 const TCP_SYN_RING_RECORD_LEN: usize = 104;
 
+const FINGERPRINT_ENRICHMENT_PENDING_MAX: usize = 1024;
+
 #[derive(Clone, Debug, Default)]
 pub struct FingerprintAccumulator {
-    inner: Arc<Mutex<HashMap<FlowKey, AccumulatedFingerprint>>>,
+    inner: Arc<Mutex<AccumulatorState>>,
+}
+
+#[derive(Debug, Default)]
+struct AccumulatorState {
+    flows: HashMap<FlowKey, AccumulatedFingerprint>,
+    enriched_events: Vec<FingerprintEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +92,15 @@ struct AccumulatedFingerprint {
     hassh: Option<hassh::HasshPair>,
     recog_matches: Vec<RecogObservation>,
     last_observed_ns: u64,
+    published_syn: Option<PublishedSyn>,
+}
+
+#[derive(Clone, Debug)]
+struct PublishedSyn {
+    source_ip: IpAddr,
+    interface_name: String,
+    p0f_signature: String,
+    matched: P0fMatch,
 }
 
 impl FingerprintAccumulator {
@@ -123,25 +140,83 @@ impl FingerprintAccumulator {
             .inner
             .lock()
             .expect("fingerprint accumulator lock poisoned");
-        retain_recent(&mut inner, observed_ns);
-        let entry = inner.entry(context.flow_key).or_default();
+        retain_recent(&mut inner.flows, observed_ns);
+        let entry = inner.flows.entry(context.flow_key).or_default();
         entry.last_observed_ns = observed_ns;
-        if let Some(ja4) = ja4 {
+        let mut changed = false;
+        if let Some(ja4) = ja4
+            && entry.ja4.as_ref() != Some(&ja4)
+        {
             entry.ja4 = Some(ja4);
+            changed = true;
         }
-        if let Some(hassh) = hassh {
+        if let Some(hassh) = hassh
+            && entry.hassh.as_ref() != Some(&hassh)
+        {
             entry.hassh = Some(hassh);
+            changed = true;
         }
-        upsert_recog_matches(entry, recog_matches);
+        changed |= upsert_recog_matches(entry, recog_matches);
+        if !changed {
+            return;
+        }
+        let Some(syn) = entry.published_syn.clone() else {
+            return;
+        };
+        let event = license_clean_p0f_event_with_accumulated(
+            syn.source_ip,
+            &syn.interface_name,
+            observed_at_unix_nano,
+            syn.p0f_signature,
+            syn.matched,
+            Some(entry.clone()),
+        );
+        if inner.enriched_events.len() < FINGERPRINT_ENRICHMENT_PENDING_MAX {
+            inner.enriched_events.push(event);
+        }
     }
 
+    fn snapshot_and_record_syn(
+        &self,
+        flow_key: &FlowKey,
+        observed_ns: u64,
+        syn: PublishedSyn,
+    ) -> Option<AccumulatedFingerprint> {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("fingerprint accumulator lock poisoned");
+        retain_recent(&mut inner.flows, observed_ns);
+        let snapshot = inner.flows.get(flow_key).cloned();
+        let entry = inner
+            .flows
+            .entry(*flow_key)
+            .or_insert_with(|| AccumulatedFingerprint {
+                last_observed_ns: crate::af_xdp_classifier::now_unix_nano().max(0) as u64,
+                ..AccumulatedFingerprint::default()
+            });
+        entry.published_syn = Some(syn);
+        snapshot
+    }
+
+    #[cfg(test)]
     fn snapshot(&self, flow_key: &FlowKey, observed_ns: u64) -> Option<AccumulatedFingerprint> {
         let mut inner = self
             .inner
             .lock()
             .expect("fingerprint accumulator lock poisoned");
-        retain_recent(&mut inner, observed_ns);
-        inner.get(flow_key).cloned()
+        retain_recent(&mut inner.flows, observed_ns);
+        inner.flows.get(flow_key).cloned()
+    }
+
+    pub fn take_enriched_events(&self) -> Vec<FingerprintEvent> {
+        std::mem::take(
+            &mut self
+                .inner
+                .lock()
+                .expect("fingerprint accumulator lock poisoned")
+                .enriched_events,
+        )
     }
 }
 
@@ -151,18 +226,27 @@ fn retain_recent(inner: &mut HashMap<FlowKey, AccumulatedFingerprint>, observed_
     });
 }
 
-fn upsert_recog_matches(entry: &mut AccumulatedFingerprint, recog_matches: Vec<RecogObservation>) {
+fn upsert_recog_matches(
+    entry: &mut AccumulatedFingerprint,
+    recog_matches: Vec<RecogObservation>,
+) -> bool {
+    let mut changed = false;
     for matched in recog_matches {
         if let Some(existing) = entry
             .recog_matches
             .iter_mut()
             .find(|existing| existing.service == matched.service)
         {
-            *existing = matched;
+            if *existing != matched {
+                *existing = matched;
+                changed = true;
+            }
         } else {
             entry.recog_matches.push(matched);
+            changed = true;
         }
     }
+    changed
 }
 
 fn recog_observations(payload: &[u8], context: DpiPayloadContext) -> Vec<RecogObservation> {
@@ -711,8 +795,18 @@ impl P0fSignatureEngine {
             }
         };
         let source_ip = source_ip_from_flow_key(&record.flow_key, record.source_endpoint)?;
-        let accumulated = accumulator
-            .and_then(|accumulator| accumulator.snapshot(&record.flow_key, record.observed_ns));
+        let accumulated = accumulator.and_then(|accumulator| {
+            accumulator.snapshot_and_record_syn(
+                &record.flow_key,
+                record.observed_ns,
+                PublishedSyn {
+                    source_ip,
+                    interface_name: interface_name.to_owned(),
+                    p0f_signature: p0f_signature.clone(),
+                    matched: matched.clone(),
+                },
+            )
+        });
 
         Some(license_clean_p0f_event_with_accumulated(
             source_ip,
@@ -784,18 +878,11 @@ impl<'a> P0fSignatureRing<'a> {
             ) else {
                 continue;
             };
-            let Some(event) = gate
-                .lock()
-                .expect("fingerprint event gate lock poisoned")
-                .filter(event)
-            else {
-                continue;
-            };
-            metrics.inc_fingerprint_events();
-            if tx.send(event).is_err() {
-                metrics.inc_fingerprint_events_dropped("no_receiver", 1);
-            } else {
-                emitted += 1;
+            emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
+        }
+        if let Some(accumulator) = accumulator {
+            for event in accumulator.take_enriched_events() {
+                emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
             }
         }
 
@@ -885,22 +972,38 @@ impl P0fSignatureConsumer {
             ) else {
                 continue;
             };
-            let Some(event) = gate
-                .lock()
-                .expect("fingerprint event gate lock poisoned")
-                .filter(event)
-            else {
-                continue;
-            };
-            metrics.inc_fingerprint_events();
-            if tx.send(event).is_err() {
-                metrics.inc_fingerprint_events_dropped("no_receiver", 1);
-            } else {
-                emitted += 1;
+            emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
+        }
+        if let Some(accumulator) = accumulator {
+            for event in accumulator.take_enriched_events() {
+                emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
             }
         }
 
         emitted
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn publish_fingerprint_event(
+    event: FingerprintEvent,
+    tx: &broadcast::Sender<FingerprintEvent>,
+    gate: &Arc<Mutex<FingerprintEventGate>>,
+    metrics: &Metrics,
+) -> bool {
+    let Some(event) = gate
+        .lock()
+        .expect("fingerprint event gate lock poisoned")
+        .filter(event)
+    else {
+        return false;
+    };
+    metrics.inc_fingerprint_events();
+    if tx.send(event).is_err() {
+        metrics.inc_fingerprint_events_dropped("no_receiver", 1);
+        false
+    } else {
+        true
     }
 }
 
@@ -1242,6 +1345,66 @@ mod p0f_ring_tests {
                 .confidence
                 > 0.72
         );
+    }
+
+    #[test]
+    fn payload_observed_after_syn_publishes_enriched_event_once_per_new_signal() {
+        let bytes = tcp_syn_record_bytes(FLOW_ENDPOINT_B);
+        let record = parse_tcp_syn_ring_record(&bytes).unwrap();
+        let accumulator = FingerprintAccumulator::default();
+        let engine = P0fSignatureEngine::bundled().unwrap();
+
+        let syn_event = engine
+            .event_from_ring_record_with_accumulator("eth0", &record, Some(&accumulator))
+            .unwrap();
+        let Some(fingerprint_event::Evidence::LicenseClean(syn_fingerprint)) = syn_event.evidence
+        else {
+            panic!("expected license-clean fingerprint");
+        };
+        assert!(syn_fingerprint.ja4.is_empty());
+        assert!(accumulator.take_enriched_events().is_empty());
+
+        accumulator.observe_dpi_payload(record.flow_key, &tls_client_hello_payload(), 200);
+        let enriched = accumulator.take_enriched_events();
+        assert_eq!(enriched.len(), 1);
+        assert_eq!(enriched[0].ip, "198.51.100.20");
+        assert_eq!(enriched[0].interface_name, "eth0");
+        assert_eq!(enriched[0].observed_at_unix_nano, 200);
+        let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) =
+            enriched[0].evidence.clone()
+        else {
+            panic!("expected license-clean fingerprint");
+        };
+        assert_eq!(fingerprint.p0f_signature, LINUX_P0F_SIGNATURE);
+        assert!(fingerprint.ja4_observed);
+        assert!(!fingerprint.ja4.is_empty());
+        assert!(!fingerprint.hassh_observed);
+
+        accumulator.observe_dpi_payload(record.flow_key, &tls_client_hello_payload(), 201);
+        assert!(accumulator.take_enriched_events().is_empty());
+
+        accumulator.observe_dpi_payload(record.flow_key, &ssh_kexinit_payload(), 202);
+        let enriched = accumulator.take_enriched_events();
+        assert_eq!(enriched.len(), 1);
+        let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) =
+            enriched[0].evidence.clone()
+        else {
+            panic!("expected license-clean fingerprint");
+        };
+        assert!(fingerprint.ja4_observed);
+        assert!(fingerprint.hassh_observed);
+        assert!(!fingerprint.hassh.is_empty());
+    }
+
+    #[test]
+    fn payload_without_published_syn_queues_no_enriched_event() {
+        let accumulator = FingerprintAccumulator::default();
+        accumulator.observe_dpi_payload(
+            fixture_flow_key(49_152, 443),
+            &tls_client_hello_payload(),
+            200,
+        );
+        assert!(accumulator.take_enriched_events().is_empty());
     }
 
     #[test]

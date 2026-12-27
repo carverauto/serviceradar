@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![feature(asm_experimental_arch)]
 
 use aya_ebpf::{
     EbpfContext,
@@ -13,6 +14,7 @@ use aya_ebpf::{
     programs::{ProbeContext, RetProbeContext, TcContext, TracePointContext, XdpContext},
 };
 use core::{
+    arch::asm,
     ffi::c_void,
     mem::{offset_of, size_of},
     panic::PanicInfo,
@@ -259,6 +261,22 @@ pub struct FlowTableEntry {
     pub last_seen_ns: u64,
 }
 
+const _: () = assert!(
+    offset_of!(FlowTableEntry, packets_redirected) % 8 == 0
+        && offset_of!(FlowTableEntry, reserved)
+            == offset_of!(FlowTableEntry, packets_redirected) + 4
+);
+
+// Userspace-owned DPI classification, kept out of FlowTableEntry so a
+// userspace write can never overwrite kernel-owned flow counters.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FlowClassificationEntry {
+    pub classified_as: u32,
+    pub reserved: u32,
+    pub last_seen_ns: u64,
+}
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FlowPidRecord {
@@ -292,7 +310,7 @@ pub struct ProcessInfoRecord {
 }
 
 // InterfaceConfig.flags bits. Dedicated/mirror NICs keep flags=0 (AF_XDP
-// zero-copy redirect); default-route NICs set INTERFACE_FLAG_TC_TAP so TC
+// redirect); default-route NICs set INTERFACE_FLAG_TC_TAP so TC
 // ingress/egress taps bounded packet bytes via packet_tap and always returns
 // TC_ACT_OK without attaching XDP redirect.
 pub const INTERFACE_FLAG_TC_TAP: u32 = 1 << 0;
@@ -506,6 +524,10 @@ pub struct L2SeenKey {
 #[map(name = "flow_table")]
 static FLOW_TABLE: LruHashMap<FlowTableKey, FlowTableEntry> =
     LruHashMap::pinned(FLOW_TABLE_MAX_ENTRIES, 0);
+
+#[map(name = "flow_classification")]
+static FLOW_CLASSIFICATION: LruHashMap<FlowTableKey, FlowClassificationEntry> =
+    LruHashMap::with_max_entries(FLOW_TABLE_ENTRIES_PER_INTERFACE, 0);
 
 #[map(name = "flow_to_pid")]
 static FLOW_TO_PID: LruHashMap<FlowKey, FlowPidRecord> =
@@ -1938,13 +1960,25 @@ fn allow_flow_tap_packet(interface_index: u32, flow_key: &FlowKey, redirect_budg
     let Some(entry_ptr) = FLOW_TABLE.get_ptr_mut(&key) else {
         return false;
     };
-    // SAFETY: kernel-returned map pointer, valid for this invocation.
-    let entry = unsafe { &mut *entry_ptr };
-    if entry.packets_redirected >= redirect_budget {
+    // SAFETY: kernel-returned map pointer, valid for this invocation. The
+    // little-endian u64 at packets_redirected (offset 16, 8-byte aligned)
+    // spans packets_redirected and the always-zero reserved word, because the
+    // kernel only provides a non-fetching 64-bit atomic add on every
+    // supported kernel.
+    let redirected = unsafe { addr_of_mut!((*entry_ptr).packets_redirected).cast::<u64>() };
+    let budget = u64::from(redirect_budget);
+    if unsafe { redirected.read_volatile() } >= budget {
         return false;
     }
-    entry.packets_redirected = entry.packets_redirected.saturating_add(1);
-    true
+    unsafe {
+        asm!(
+            "lock *(u64 *)({0} + 0) += {1}",
+            in(reg) redirected,
+            in(reg) 1u64,
+            options(nostack),
+        );
+    }
+    (unsafe { redirected.read_volatile() }) <= budget
 }
 
 #[inline(always)]

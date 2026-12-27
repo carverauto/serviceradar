@@ -2,13 +2,19 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub mod dhcp;
 
-use etherparse::{NetHeaders, PacketHeaders, TransportHeader};
+use etherparse::{LaxPacketHeaders, LaxPayloadSlice, NetHeaders, TransportHeader};
 
 use crate::{
     af_xdp_classifier::{canonical_flow_key, transport_protocol},
     fingerprint::{DpiPayloadContext, FingerprintAccumulator},
     proto::netprobe::DpiEvent,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkType {
+    Ethernet,
+    RawIp,
+}
 
 #[derive(Clone, Debug)]
 pub struct DpiPipeline {
@@ -99,19 +105,27 @@ impl DpiPipeline {
         &self,
         interface_name: &str,
         observed_at_unix_nano: i64,
+        link_type: LinkType,
         packet: &[u8],
     ) -> Vec<DpiEvent> {
-        self.analyze_packet_with_fingerprints(interface_name, observed_at_unix_nano, packet, None)
+        self.analyze_packet_with_fingerprints(
+            interface_name,
+            observed_at_unix_nano,
+            link_type,
+            packet,
+            None,
+        )
     }
 
     pub fn analyze_packet_with_fingerprints(
         &self,
         interface_name: &str,
         observed_at_unix_nano: i64,
+        link_type: LinkType,
         packet: &[u8],
         fingerprint_accumulator: Option<&FingerprintAccumulator>,
     ) -> Vec<DpiEvent> {
-        let Some((flow, payload)) = parse_flow(packet) else {
+        let Some((flow, payload)) = parse_flow(link_type, packet) else {
             return Vec::new();
         };
         if let Some(accumulator) = fingerprint_accumulator
@@ -160,13 +174,16 @@ fn flow_key(flow: &Flow) -> Option<crate::af_xdp_classifier::FlowKey> {
     )
 }
 
-fn parse_flow(packet: &[u8]) -> Option<(Flow, &[u8])> {
-    let headers = if matches!(packet.first().map(|byte| byte >> 4), Some(4 | 6)) {
-        PacketHeaders::from_ip_slice(packet).ok()?
-    } else {
-        PacketHeaders::from_ethernet_slice(packet).ok()?
+fn parse_flow(link_type: LinkType, packet: &[u8]) -> Option<(Flow, &[u8])> {
+    let headers = match link_type {
+        LinkType::Ethernet => LaxPacketHeaders::from_ethernet(packet).ok()?,
+        LinkType::RawIp => LaxPacketHeaders::from_ip(packet).ok()?,
     };
     let (source_ip, destination_ip) = ip_pair(headers.net.as_ref()?)?;
+    let payload = match headers.payload {
+        LaxPayloadSlice::Tcp { payload, .. } | LaxPayloadSlice::Udp { payload, .. } => payload,
+        _ => return None,
+    };
 
     match headers.transport.as_ref()? {
         TransportHeader::Tcp(tcp) => Some((
@@ -177,7 +194,7 @@ fn parse_flow(packet: &[u8]) -> Option<(Flow, &[u8])> {
                 destination_port: tcp.destination_port,
                 transport_protocol: "tcp",
             },
-            headers.payload.slice(),
+            payload,
         )),
         TransportHeader::Udp(udp) => Some((
             Flow {
@@ -187,7 +204,7 @@ fn parse_flow(packet: &[u8]) -> Option<(Flow, &[u8])> {
                 destination_port: udp.destination_port,
                 transport_protocol: "udp",
             },
-            headers.payload.slice(),
+            payload,
         )),
         _ => None,
     }
@@ -487,7 +504,7 @@ fn classify_bittorrent(flow: &Flow, payload: &[u8]) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::DpiPipeline;
+    use super::{DpiPipeline, LinkType};
     use prost::Message;
 
     struct DpiCase {
@@ -501,7 +518,7 @@ mod tests {
         let pipeline = DpiPipeline::phase2();
 
         for case in dpi_cases() {
-            let events = pipeline.analyze_packet("eth0", 123, &case.packet);
+            let events = pipeline.analyze_packet("eth0", 123, LinkType::RawIp, &case.packet);
 
             assert_eq!(events.len(), 1, "expected one event for {}", case.protocol);
             let event = &events[0];
@@ -523,7 +540,7 @@ mod tests {
             let written = fixture_pcap(&[case.packet]);
             let packets = read_fixture_pcap(&written);
             assert_eq!(packets.len(), 1, "one packet per fixture");
-            let events = pipeline.analyze_packet("eth0", 456, &packets[0]);
+            let events = pipeline.analyze_packet("eth0", 456, LinkType::RawIp, &packets[0]);
 
             assert_eq!(
                 events.len(),
@@ -548,6 +565,7 @@ mod tests {
         let events = pipeline.analyze_packet(
             "eth0",
             123,
+            LinkType::RawIp,
             &tcp_packet(
                 49152,
                 80,
@@ -579,7 +597,11 @@ mod tests {
         ];
 
         for packet in cases {
-            assert!(pipeline.analyze_packet("eth0", 123, &packet).is_empty());
+            assert!(
+                pipeline
+                    .analyze_packet("eth0", 123, LinkType::RawIp, &packet)
+                    .is_empty()
+            );
         }
     }
 
@@ -591,11 +613,110 @@ mod tests {
         payload.extend_from_slice(&(dns.len() as u16).to_be_bytes());
         payload.extend_from_slice(&dns);
 
-        let events = pipeline.analyze_packet("eth0", 123, &tcp_packet(49152, 53, &payload));
+        let events = pipeline.analyze_packet(
+            "eth0",
+            123,
+            LinkType::RawIp,
+            &tcp_packet(49152, 53, &payload),
+        );
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, "dns");
         assert_eq!(events[0].dissector_id, "dns_header");
+    }
+
+    #[test]
+    fn parses_ethernet_frame_whose_destination_mac_starts_with_ip_version_nibble() {
+        let pipeline = DpiPipeline::phase2();
+        let frame = ethernet_frame(
+            [0x42, 0x00, 0x00, 0x00, 0x00, 0x01],
+            0x0800,
+            &tcp_packet(49152, 80, b"GET / HTTP/1.1\r\nHost: example\r\n\r\n"),
+        );
+
+        let events = pipeline.analyze_packet("eth0", 123, LinkType::Ethernet, &frame);
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].protocol, "http1");
+        assert_eq!(events[0].source_ip, "192.0.2.10");
+        assert_eq!(events[0].destination_ip, "198.51.100.20");
+    }
+
+    #[test]
+    fn classifies_captured_prefix_of_snaplen_truncated_frames() {
+        const ORIGINAL_FRAME_LEN: usize = 4096;
+        const SNAPLEN: usize = 2048;
+        let pipeline = DpiPipeline::phase2();
+
+        let mut http = b"GET / HTTP/1.1\r\nHost: example\r\n\r\n".to_vec();
+        http.resize(ORIGINAL_FRAME_LEN - 14 - 20 - 20, b'a');
+        let ipv4_tcp = ethernet_frame(
+            [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            0x0800,
+            &tcp_packet(49152, 80, &http),
+        );
+        let mut quic = vec![0x80, 0, 0, 0, 0, 1];
+        quic.resize(ORIGINAL_FRAME_LEN - 14 - 40 - 8, 0);
+        let ipv6_udp = ethernet_frame(
+            [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01],
+            0x86dd,
+            &ipv6_udp_packet(443, 49152, &quic),
+        );
+
+        for (expected, frame) in [("http1", ipv4_tcp), ("quic", ipv6_udp)] {
+            assert_eq!(frame.len(), ORIGINAL_FRAME_LEN);
+            let events =
+                pipeline.analyze_packet("eth0", 123, LinkType::Ethernet, &frame[..SNAPLEN]);
+            assert_eq!(
+                events.len(),
+                1,
+                "expected one event for truncated {expected}"
+            );
+            assert_eq!(events[0].protocol, expected);
+        }
+    }
+
+    #[test]
+    fn classifies_segmentation_offload_frame_with_zero_ipv4_total_length() {
+        let pipeline = DpiPipeline::phase2();
+        let mut packet = tcp_packet(49152, 80, b"GET / HTTP/1.1\r\nHost: example\r\n\r\n");
+        packet[2] = 0;
+        packet[3] = 0;
+        let frame = ethernet_frame([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01], 0x0800, &packet);
+
+        let events = pipeline.analyze_packet("eth0", 123, LinkType::Ethernet, &frame);
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].protocol, "http1");
+    }
+
+    fn ethernet_frame(destination_mac: [u8; 6], ether_type: u16, packet: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(14 + packet.len());
+        frame.extend_from_slice(&destination_mac);
+        frame.extend_from_slice(&[0x00, 0x00, 0x5e, 0x00, 0x53, 0x02]);
+        frame.extend_from_slice(&ether_type.to_be_bytes());
+        frame.extend_from_slice(packet);
+        frame
+    }
+
+    fn ipv6_udp_packet(source_port: u16, destination_port: u16, payload: &[u8]) -> Vec<u8> {
+        let udp_len = (8 + payload.len()) as u16;
+        let mut packet = Vec::with_capacity(40 + usize::from(udp_len));
+        packet.extend_from_slice(&[0x60, 0, 0, 0]);
+        packet.extend_from_slice(&udp_len.to_be_bytes());
+        packet.extend_from_slice(&[17, 64]);
+        packet.extend_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a,
+        ]);
+        packet.extend_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x14,
+        ]);
+        packet.extend_from_slice(&source_port.to_be_bytes());
+        packet.extend_from_slice(&destination_port.to_be_bytes());
+        packet.extend_from_slice(&udp_len.to_be_bytes());
+        packet.extend_from_slice(&0u16.to_be_bytes());
+        packet.extend_from_slice(payload);
+        packet
     }
 
     fn tcp_packet(source_port: u16, destination_port: u16, payload: &[u8]) -> Vec<u8> {

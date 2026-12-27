@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use crossbeam_channel::TryRecvError;
 
 use crate::{
-    af_xdp::{AfXdpConsumers, AfXdpPacket, AfXdpStream, NoopXskSocketRegistry, XskSocketRegistry},
+    af_xdp::{AfXdpConsumers, AfXdpPacket, AfXdpStream},
     dpi::DpiPipeline,
     fingerprint::FingerprintAccumulator,
     metrics::Metrics,
@@ -27,7 +27,6 @@ const IPPROTO_ICMP: u16 = 1;
 const IPPROTO_ICMPV6: u16 = 58;
 const IPPROTO_TCP: u16 = 6;
 const IPPROTO_UDP: u16 = 17;
-const FLOW_TABLE_ENTRY_CLASSIFYING: u32 = 0;
 const CLASSIFIER_IDLE_SLEEP: Duration = Duration::from_millis(1);
 
 #[repr(C)]
@@ -51,10 +50,8 @@ pub struct FlowTableKey {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FlowTableEntry {
+pub struct FlowClassificationEntry {
     pub classified_as: u32,
-    pub packets_seen: u64,
-    pub packets_redirected: u32,
     pub reserved: u32,
     pub last_seen_ns: u64,
 }
@@ -70,9 +67,9 @@ unsafe impl aya::Pod for FlowKey {}
 unsafe impl aya::Pod for FlowTableKey {}
 
 #[cfg(target_os = "linux")]
-// SAFETY: FlowTableEntry is #[repr(C)], Copy, contains only integer fields, and
-// matches the eBPF flow_table value ABI exactly.
-unsafe impl aya::Pod for FlowTableEntry {}
+// SAFETY: FlowClassificationEntry is #[repr(C)], Copy, contains only integer
+// fields, and matches the eBPF flow_classification value ABI exactly.
+unsafe impl aya::Pod for FlowClassificationEntry {}
 
 pub trait FlowTableWriter {
     fn update_classification(
@@ -120,6 +117,7 @@ where
         let events = self.pipeline.analyze_packet_with_fingerprints(
             &packet.interface,
             observed_at_unix_nano,
+            packet.link_type,
             &packet.data,
             self.fingerprint_accumulator.as_ref(),
         );
@@ -152,15 +150,18 @@ where
 }
 
 #[cfg(target_os = "linux")]
-pub struct AyaFlowTableWriter {
-    map: aya::maps::HashMap<aya::maps::MapData, FlowTableKey, FlowTableEntry>,
+const FLOW_CLASSIFICATION_MAP: &str = "flow_classification";
+
+#[cfg(target_os = "linux")]
+pub struct AyaFlowClassificationWriter {
+    map: aya::maps::HashMap<aya::maps::MapData, FlowTableKey, FlowClassificationEntry>,
 }
 
 #[cfg(target_os = "linux")]
-impl AyaFlowTableWriter {
+impl AyaFlowClassificationWriter {
     pub fn from_ebpf(ebpf: &mut aya::Ebpf) -> Result<Self> {
-        let map = ebpf.take_map("flow_table").ok_or_else(|| {
-            anyhow::anyhow!("flow_table map is missing from netprobe eBPF object")
+        let map = ebpf.take_map(FLOW_CLASSIFICATION_MAP).ok_or_else(|| {
+            anyhow::anyhow!("{FLOW_CLASSIFICATION_MAP} map is missing from netprobe eBPF object")
         })?;
         Ok(Self {
             map: aya::maps::HashMap::try_from(map)?,
@@ -169,23 +170,22 @@ impl AyaFlowTableWriter {
 }
 
 #[cfg(target_os = "linux")]
-impl FlowTableWriter for AyaFlowTableWriter {
+impl FlowTableWriter for AyaFlowClassificationWriter {
     fn update_classification(
         &mut self,
         key: FlowTableKey,
         classified_as: u32,
         observed_at_unix_nano: i64,
     ) -> Result<()> {
-        let mut entry = self.map.get(&key, 0).unwrap_or(FlowTableEntry {
-            classified_as: FLOW_TABLE_ENTRY_CLASSIFYING,
-            packets_seen: 0,
-            packets_redirected: 0,
-            reserved: 0,
-            last_seen_ns: 0,
-        });
-        entry.classified_as = classified_as;
-        entry.last_seen_ns = observed_at_unix_nano.max(0) as u64;
-        self.map.insert(key, entry, 0)?;
+        self.map.insert(
+            key,
+            FlowClassificationEntry {
+                classified_as,
+                reserved: 0,
+                last_seen_ns: observed_at_unix_nano.max(0) as u64,
+            },
+            0,
+        )?;
         Ok(())
     }
 }
@@ -199,90 +199,6 @@ pub struct AfXdpClassifierRuntime {
 }
 
 impl AfXdpClassifierRuntime {
-    pub fn start<W>(
-        interfaces: &[String],
-        flow_table: W,
-        metrics: Metrics,
-        dpi_events: broadcast::Sender<DpiEvent>,
-        dpi_gate: Arc<DpiEventGate>,
-    ) -> Result<Self>
-    where
-        W: FlowTableWriter + Send + 'static,
-    {
-        Self::start_with_xsk_registry(
-            interfaces,
-            flow_table,
-            metrics,
-            dpi_events,
-            dpi_gate,
-            Arc::new(NoopXskSocketRegistry),
-            None,
-        )
-    }
-
-    pub fn start_with_xsk_registry<W>(
-        interfaces: &[String],
-        flow_table: W,
-        metrics: Metrics,
-        dpi_events: broadcast::Sender<DpiEvent>,
-        dpi_gate: Arc<DpiEventGate>,
-        xsk_registry: Arc<dyn XskSocketRegistry>,
-        fingerprint_accumulator: Option<FingerprintAccumulator>,
-    ) -> Result<Self>
-    where
-        W: FlowTableWriter + Send + 'static,
-    {
-        let mut consumers = AfXdpConsumers::start_with_registry(interfaces, xsk_registry)
-            .context("failed to start AF_XDP interface consumers")?;
-        let streams = consumers.take_streams();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_classifier = Arc::clone(&stop);
-        let classifier_thread = thread::Builder::new()
-            .name("netprobe-af-xdp-classifier".to_owned())
-            .spawn(move || {
-                run_classifier_loop(
-                    streams,
-                    flow_table,
-                    metrics,
-                    dpi_events,
-                    dpi_gate,
-                    stop_classifier,
-                    fingerprint_accumulator,
-                );
-            })
-            .context("failed to spawn AF_XDP classifier thread")?;
-
-        Ok(Self {
-            stop,
-            classifier_thread: Some(classifier_thread),
-            _af_xdp_consumers: Some(consumers),
-            #[cfg(target_os = "linux")]
-            _packet_tap_consumers: None,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn start_from_ebpf(
-        interfaces: &[String],
-        ebpf: &mut aya::Ebpf,
-        metrics: Metrics,
-        dpi_events: broadcast::Sender<DpiEvent>,
-        dpi_gate: Arc<DpiEventGate>,
-        fingerprint_accumulator: FingerprintAccumulator,
-    ) -> Result<Self> {
-        let flow_table = AyaFlowTableWriter::from_ebpf(ebpf)?;
-        let xsk_registry = Arc::new(crate::af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
-        Self::start_with_xsk_registry(
-            interfaces,
-            flow_table,
-            metrics,
-            dpi_events,
-            dpi_gate,
-            xsk_registry,
-            Some(fingerprint_accumulator),
-        )
-    }
-
     #[cfg(target_os = "linux")]
     #[allow(clippy::too_many_arguments)]
     pub fn start_from_streams(
@@ -295,7 +211,34 @@ impl AfXdpClassifierRuntime {
         dpi_gate: Arc<DpiEventGate>,
         fingerprint_accumulator: FingerprintAccumulator,
     ) -> Result<Self> {
-        let flow_table = AyaFlowTableWriter::from_ebpf(ebpf)?;
+        Self::start_with_writer(
+            streams,
+            af_xdp_consumers,
+            packet_tap_consumers,
+            AyaFlowClassificationWriter::from_ebpf(ebpf)?,
+            metrics,
+            dpi_events,
+            dpi_gate,
+            Some(fingerprint_accumulator),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_writer<W>(
+        streams: Vec<AfXdpStream>,
+        af_xdp_consumers: Option<AfXdpConsumers>,
+        #[cfg(target_os = "linux")] packet_tap_consumers: Option<
+            crate::packet_tap::PacketTapConsumers,
+        >,
+        flow_table: W,
+        metrics: Metrics,
+        dpi_events: broadcast::Sender<DpiEvent>,
+        dpi_gate: Arc<DpiEventGate>,
+        fingerprint_accumulator: Option<FingerprintAccumulator>,
+    ) -> Result<Self>
+    where
+        W: FlowTableWriter + Send + 'static,
+    {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_classifier = Arc::clone(&stop);
         let classifier_thread = thread::Builder::new()
@@ -308,7 +251,7 @@ impl AfXdpClassifierRuntime {
                     dpi_events,
                     dpi_gate,
                     stop_classifier,
-                    Some(fingerprint_accumulator),
+                    fingerprint_accumulator,
                 );
             })
             .context("failed to spawn packet classifier thread")?;
@@ -317,6 +260,7 @@ impl AfXdpClassifierRuntime {
             stop,
             classifier_thread: Some(classifier_thread),
             _af_xdp_consumers: af_xdp_consumers,
+            #[cfg(target_os = "linux")]
             _packet_tap_consumers: packet_tap_consumers,
         })
     }
@@ -527,7 +471,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     hash
 }
 
-fn now_unix_nano() -> i64 {
+pub(crate) fn now_unix_nano() -> i64 {
     let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return 0;
     };
@@ -546,10 +490,11 @@ mod tests {
     use crossbeam_channel::bounded;
 
     use super::{
-        AF_INET, AfXdpClassifier, FlowTableEntry, FlowTableKey, FlowTableWriter, IPPROTO_TCP,
-        classified_as, classify_streams_once,
+        AF_INET, AfXdpClassifier, FlowClassificationEntry, FlowTableKey, FlowTableWriter,
+        IPPROTO_TCP, classified_as, classify_streams_once,
     };
     use crate::af_xdp::{AfXdpConsumerConfig, AfXdpPacket, AfXdpStream};
+    use crate::dpi::LinkType;
     use crate::{
         config::Config,
         metrics::Metrics,
@@ -559,7 +504,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingFlowTable {
-        entries: HashMap<FlowTableKey, FlowTableEntry>,
+        entries: HashMap<FlowTableKey, FlowClassificationEntry>,
     }
 
     impl FlowTableWriter for RecordingFlowTable {
@@ -571,10 +516,8 @@ mod tests {
         ) -> Result<()> {
             self.entries.insert(
                 key,
-                FlowTableEntry {
+                FlowClassificationEntry {
                     classified_as,
-                    packets_seen: 1,
-                    packets_redirected: 1,
                     reserved: 0,
                     last_seen_ns: observed_at_unix_nano as u64,
                 },
@@ -589,6 +532,7 @@ mod tests {
             interface: "eth0".to_owned(),
             ifindex: 7,
             queue_id: 0,
+            link_type: LinkType::RawIp,
             data: tcp_packet(49152, 80, b"GET / HTTP/1.1\r\nHost: example\r\n\r\n"),
         };
         let mut classifier = AfXdpClassifier::new(RecordingFlowTable::default());
@@ -614,6 +558,7 @@ mod tests {
             interface: "eth0".to_owned(),
             ifindex: 7,
             queue_id: 0,
+            link_type: LinkType::RawIp,
             data: tcp_packet_with_ips(
                 [198, 51, 100, 20],
                 [192, 0, 2, 10],
@@ -639,6 +584,7 @@ mod tests {
             interface: "eth0".to_owned(),
             ifindex: 7,
             queue_id: 0,
+            link_type: LinkType::RawIp,
             data: tcp_packet(22, 49152, b"SSH-2.0-OpenSSH_9.9\r\n"),
         })
         .unwrap();
@@ -673,6 +619,7 @@ mod tests {
             interface: "eth0".to_owned(),
             ifindex: 7,
             queue_id: 0,
+            link_type: LinkType::RawIp,
             data: tcp_packet(22, 49152, b"SSH-2.0-OpenSSH_9.9\r\n"),
         })
         .unwrap();

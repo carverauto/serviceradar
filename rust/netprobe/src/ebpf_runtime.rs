@@ -166,153 +166,48 @@ impl NetprobeEbpfRuntime {
             ));
         }
 
-        // Partition configured interfaces so default-route NICs use the safe
-        // TC ingress+egress packet tap (always returning TC_ACT_OK, never XDP
-        // redirect) while dedicated/mirror NICs keep zero-copy AF_XDP.
-        let interfaces = af_xdp::resolve_interfaces(&config.capture_interfaces)
-            .context("failed to resolve capture interfaces")?;
-        let (tap_interfaces, af_xdp_interfaces) =
-            partition_capture_interfaces(&interfaces, is_default_route_interface);
-        let tap_names = interface_names(&tap_interfaces);
-        let af_xdp_names = interface_names(&af_xdp_interfaces);
-
-        let fingerprint_accumulator = FingerprintAccumulator::default();
-        let p0f_runtime = P0fSignatureRuntime::start_from_ebpf(
-            fingerprint_interface_name(config),
+        // A capture failure on a host whose default route is one of the capture
+        // interfaces must never take down kprobe flow attribution.
+        let default_route_capture = config
+            .capture_interfaces
+            .iter()
+            .any(|interface| is_default_route_interface(interface));
+        match start_capture(
             &mut ebpf,
-            fingerprint_events,
-            fingerprint_gate,
-            fingerprint_accumulator.clone(),
-            metrics.clone(),
-        )?;
-        // Passive device census: consumes the l2_observations ring the TC
-        // ingress classifier feeds. Started before the allowlist is populated
-        // so no observation is produced before there is a reader.
-        let census_runtime = DeviceCensusRuntime::start_from_ebpf(
-            fingerprint_interface_name(config),
-            &mut ebpf,
+            config,
+            metrics,
+            fingerprint_events.clone(),
+            dpi_events.clone(),
             census_snapshots,
-        )
-        .context("failed to start passive device census runtime")?;
-
-        // The mDNS collector is optional in the strong sense: it identifies
-        // devices the census has already found, so losing it costs device TYPE
-        // and nothing else. It must never be able to take down the census that
-        // supplies the MAC binding it enriches.
-        let mdns_runtime = match MdnsRuntime::start_from_ebpf(
-            fingerprint_interface_name(config),
-            &mut ebpf,
-            mdns_snapshots.clone(),
+            mdns_snapshots,
+            fingerprint_gate,
+            dpi_gate,
         ) {
-            Ok(runtime) => Some(runtime),
-            Err(err) => {
-                log::warn!("netprobe mDNS collector disabled: {err:#}");
-                None
-            }
-        };
-
-        // Start the TC packet tap consumer BEFORE populating interface_allowlist
-        // and tc_tail_calls so no sample is emitted without a reader, and so a
-        // perf-buffer failure degrades cleanly to census + mDNS + p0f + kprobe
-        // attribution without turning on an unread tap stage.
-        let mut packet_tap_consumers = if !tap_interfaces.is_empty() {
-            match PacketTapConsumers::start_from_ebpf(&mut ebpf, &tap_interfaces, metrics.clone()) {
-                Ok(consumers) => Some(consumers),
-                Err(err) => {
-                    log::warn!(
-                        "netprobe TC packet tap disabled on {}: {err:#}; census, mDNS, p0f, and kprobe flow attribution remain active",
-                        tap_names.join(",")
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let tap_active = packet_tap_consumers.is_some();
-
-        let allowlist_entries =
-            build_allowlist_entries(&tap_interfaces, &af_xdp_interfaces, tap_active);
-        let interface_allowlist = populate_interface_allowlist(&mut ebpf, &allowlist_entries)?;
-        let sampling_runtime = AdaptiveSamplingRuntime::start(
-            interface_allowlist,
-            allowlist_entries,
-            metrics.clone(),
-        )
-        .context("failed to start adaptive sampling runtime")?;
-
-        let mut streams = Vec::new();
-        if let Some(consumers) = packet_tap_consumers.as_mut() {
-            streams.extend(consumers.take_streams());
-        }
-        let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
-            let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(&mut ebpf)?);
-            let mut consumers = af_xdp::AfXdpConsumers::start_resolved_with_registry(
-                &af_xdp_interfaces,
-                xsk_registry,
-            )
-            .context("failed to start AF_XDP interface consumers")?;
-            streams.extend(consumers.take_streams());
-            Some(consumers)
-        } else {
-            None
-        };
-
-        let (classifier_runtime, dpi_keepalive) = if !streams.is_empty() {
-            let runtime = AfXdpClassifierRuntime::start_from_streams(
-                streams,
-                af_xdp_consumers,
-                packet_tap_consumers,
-                &mut ebpf,
-                metrics,
-                dpi_events,
-                dpi_gate,
-                fingerprint_accumulator,
-            )?;
-            (Some(runtime), None)
-        } else {
-            (None, Some(dpi_events))
-        };
-
-        // Load tail-call targets and populate tc_tail_calls BEFORE attaching
-        // the TC classifiers so every ingress/egress packet reaches p0f (and,
-        // when tap_active, the TC packet tap).
-        setup_tc_tail_calls(&mut ebpf, tap_active)?;
-        attach_tc_programs(&mut ebpf, &config.capture_interfaces)?;
-
-        // XDP redirect is strictly limited to non-default-route interfaces.
-        if !af_xdp_names.is_empty() {
-            attach_xdp_program(&mut ebpf, &af_xdp_names)?;
-            log::info!(
-                "netprobe AF_XDP zero-copy capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, census, and mDNS active)",
-                af_xdp_names.join(",")
-            );
-        }
-        if !tap_names.is_empty() {
-            if tap_active {
-                log::info!(
-                    "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, census, and mDNS active; AF_XDP/XDP redirect skipped)",
-                    tap_names.join(",")
+            Ok(capture) => Ok(Self {
+                _classifier_runtime: capture.classifier_runtime,
+                _p0f_runtime: Some(capture.p0f_runtime),
+                _census_runtime: Some(capture.census_runtime),
+                _mdns_runtime: capture.mdns_runtime,
+                _attribution_runtime: attribution_runtime,
+                _sampling_runtime: Some(capture.sampling_runtime),
+                _fingerprint_keepalive: None,
+                _dpi_keepalive: capture.dpi_keepalive,
+                _ebpf: ebpf,
+            }),
+            Err(err) if default_route_capture => {
+                log::warn!(
+                    "netprobe default-route capture initialization failed: {err:#}; kprobe flow attribution remains active"
                 );
-            } else {
-                log::info!(
-                    "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, mDNS, and kprobe flow attribution active; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
-                    tap_names.join(",")
-                );
+                Ok(Self::attribution_only(
+                    ebpf,
+                    attribution_runtime,
+                    fingerprint_events,
+                    dpi_events,
+                    "default-route capture initialization failed",
+                ))
             }
+            Err(err) => Err(err),
         }
-
-        Ok(Self {
-            _classifier_runtime: classifier_runtime,
-            _p0f_runtime: Some(p0f_runtime),
-            _census_runtime: Some(census_runtime),
-            _mdns_runtime: mdns_runtime,
-            _attribution_runtime: attribution_runtime,
-            _sampling_runtime: Some(sampling_runtime),
-            _fingerprint_keepalive: None,
-            _dpi_keepalive: dpi_keepalive,
-            _ebpf: ebpf,
-        })
     }
 
     fn attribution_only(
@@ -337,6 +232,168 @@ impl NetprobeEbpfRuntime {
             _ebpf: ebpf,
         }
     }
+}
+
+struct CaptureRuntimes {
+    classifier_runtime: Option<AfXdpClassifierRuntime>,
+    p0f_runtime: P0fSignatureRuntime,
+    census_runtime: DeviceCensusRuntime,
+    mdns_runtime: Option<MdnsRuntime>,
+    sampling_runtime: AdaptiveSamplingRuntime,
+    dpi_keepalive: Option<broadcast::Sender<DpiEvent>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_capture(
+    ebpf: &mut Ebpf,
+    config: &Config,
+    metrics: Metrics,
+    fingerprint_events: broadcast::Sender<FingerprintEvent>,
+    dpi_events: broadcast::Sender<DpiEvent>,
+    census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
+    mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
+    fingerprint_gate: Arc<std::sync::Mutex<FingerprintEventGate>>,
+    dpi_gate: Arc<DpiEventGate>,
+) -> Result<CaptureRuntimes> {
+    // Partition configured interfaces so default-route NICs use the safe
+    // TC ingress+egress packet tap (always returning TC_ACT_OK, never XDP
+    // redirect) while dedicated/mirror NICs keep AF_XDP capture.
+    let interfaces = af_xdp::resolve_interfaces(&config.capture_interfaces)
+        .context("failed to resolve capture interfaces")?;
+    let (tap_interfaces, af_xdp_interfaces) =
+        partition_capture_interfaces(&interfaces, is_default_route_interface);
+    let tap_names = interface_names(&tap_interfaces);
+    let af_xdp_names = interface_names(&af_xdp_interfaces);
+
+    let fingerprint_accumulator = FingerprintAccumulator::default();
+    let p0f_runtime = P0fSignatureRuntime::start_from_ebpf(
+        fingerprint_interface_name(config),
+        ebpf,
+        fingerprint_events,
+        fingerprint_gate,
+        fingerprint_accumulator.clone(),
+        metrics.clone(),
+    )?;
+    // Passive device census: consumes the l2_observations ring the TC
+    // ingress classifier feeds. Started before the allowlist is populated
+    // so no observation is produced before there is a reader.
+    let census_runtime = DeviceCensusRuntime::start_from_ebpf(
+        fingerprint_interface_name(config),
+        ebpf,
+        census_snapshots,
+    )
+    .context("failed to start passive device census runtime")?;
+
+    // The mDNS collector is optional in the strong sense: it identifies
+    // devices the census has already found, so losing it costs device TYPE
+    // and nothing else. It must never be able to take down the census that
+    // supplies the MAC binding it enriches.
+    let mdns_runtime = match MdnsRuntime::start_from_ebpf(
+        fingerprint_interface_name(config),
+        ebpf,
+        mdns_snapshots.clone(),
+    ) {
+        Ok(runtime) => Some(runtime),
+        Err(err) => {
+            log::warn!("netprobe mDNS collector disabled: {err:#}");
+            None
+        }
+    };
+
+    // Start the TC packet tap consumer BEFORE populating interface_allowlist
+    // and tc_tail_calls so no sample is emitted without a reader, and so a
+    // perf-buffer failure degrades cleanly to census + mDNS + p0f + kprobe
+    // attribution without turning on an unread tap stage.
+    let mut packet_tap_consumers = if !tap_interfaces.is_empty() {
+        match PacketTapConsumers::start_from_ebpf(ebpf, &tap_interfaces, metrics.clone()) {
+            Ok(consumers) => Some(consumers),
+            Err(err) => {
+                log::warn!(
+                    "netprobe TC packet tap disabled on {}: {err:#}; census, mDNS, p0f, and kprobe flow attribution remain active",
+                    tap_names.join(",")
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tap_active = packet_tap_consumers.is_some();
+
+    let allowlist_entries =
+        build_allowlist_entries(&tap_interfaces, &af_xdp_interfaces, tap_active);
+    let interface_allowlist = populate_interface_allowlist(ebpf, &allowlist_entries)?;
+    let sampling_runtime =
+        AdaptiveSamplingRuntime::start(interface_allowlist, allowlist_entries, metrics.clone())
+            .context("failed to start adaptive sampling runtime")?;
+
+    let mut streams = Vec::new();
+    if let Some(consumers) = packet_tap_consumers.as_mut() {
+        streams.extend(consumers.take_streams());
+    }
+    let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
+        let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
+        let mut consumers =
+            af_xdp::AfXdpConsumers::start_resolved_with_registry(&af_xdp_interfaces, xsk_registry)
+                .context("failed to start AF_XDP interface consumers")?;
+        streams.extend(consumers.take_streams());
+        Some(consumers)
+    } else {
+        None
+    };
+
+    let (classifier_runtime, dpi_keepalive) = if !streams.is_empty() {
+        let runtime = AfXdpClassifierRuntime::start_from_streams(
+            streams,
+            af_xdp_consumers,
+            packet_tap_consumers,
+            ebpf,
+            metrics,
+            dpi_events,
+            dpi_gate,
+            fingerprint_accumulator,
+        )?;
+        (Some(runtime), None)
+    } else {
+        (None, Some(dpi_events))
+    };
+
+    // Load tail-call targets and populate tc_tail_calls BEFORE attaching
+    // the TC classifiers so every ingress/egress packet reaches p0f (and,
+    // when tap_active, the TC packet tap).
+    setup_tc_tail_calls(ebpf, tap_active)?;
+    attach_tc_programs(ebpf, &config.capture_interfaces)?;
+
+    // XDP redirect is strictly limited to non-default-route interfaces.
+    if !af_xdp_names.is_empty() {
+        attach_xdp_program(ebpf, &af_xdp_names)?;
+        log::info!(
+            "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, census, and mDNS active)",
+            af_xdp_names.join(",")
+        );
+    }
+    if !tap_names.is_empty() {
+        if tap_active {
+            log::info!(
+                "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, census, and mDNS active; AF_XDP/XDP redirect skipped)",
+                tap_names.join(",")
+            );
+        } else {
+            log::info!(
+                "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, mDNS, and kprobe flow attribution active; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
+                tap_names.join(",")
+            );
+        }
+    }
+
+    Ok(CaptureRuntimes {
+        classifier_runtime,
+        p0f_runtime,
+        census_runtime,
+        mdns_runtime,
+        sampling_runtime,
+        dpi_keepalive,
+    })
 }
 
 fn flow_attribution_runtime_config(config: &Config) -> FlowAttributionRuntimeConfig {
@@ -425,10 +482,7 @@ fn populate_interface_allowlist(
         let config = allowlist_entry_config(entry, DEFAULT_REDIRECT_BUDGET);
         map.insert(entry.interface.ifindex, config, 0)
             .with_context(|| {
-                format!(
-                    "failed to allow capture interface {}",
-                    entry.interface.name
-                )
+                format!("failed to allow capture interface {}", entry.interface.name)
             })?;
     }
 

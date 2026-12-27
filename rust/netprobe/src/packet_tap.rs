@@ -3,7 +3,7 @@
 //! Decodes `PacketTapMeta || packet_bytes` samples emitted by
 //! `netprobe_tc_packet_tap` (see `rust/netprobe/ebpf/src/lib.rs`) and feeds
 //! them as `AfXdpPacket` values into the same classifier / DPI / fingerprint
-//! pipeline used by zero-copy AF_XDP capture.
+//! pipeline used by AF_XDP capture.
 
 pub const PACKET_TAP_VERSION: u16 = 1;
 pub const PACKET_TAP_META_LEN: usize = 16;
@@ -78,13 +78,17 @@ mod linux {
 
     use super::{PACKET_TAP_MAP, PACKET_TAP_META_LEN, TAP_SNAPLEN, parse_tap_record};
     use crate::{
-        af_xdp::{AfXdpConsumerConfig, AfXdpInterface, AfXdpPacket, AfXdpStream, DEFAULT_REDIRECT_BUDGET},
+        af_xdp::{
+            AfXdpConsumerConfig, AfXdpInterface, AfXdpPacket, AfXdpStream, DEFAULT_REDIRECT_BUDGET,
+        },
+        dpi::LinkType,
         metrics::Metrics,
     };
 
     // 32 * 4 KiB = 128 KiB per CPU, power-of-two as required by perf mmap rings.
     const PERF_PAGE_COUNT: usize = 32;
     const PERF_BATCH_SIZE: usize = 16;
+    const PERF_MAX_BATCHES_PER_CPU_PASS: usize = 4;
     const PERF_POLL_TIMEOUT_MS: libc::c_int = 100;
     const PERF_ERROR_BACKOFF: Duration = Duration::from_millis(10);
     const CHANNEL_CAPACITY: usize = 4096;
@@ -113,22 +117,21 @@ mod linux {
             })?;
             let mut perf_array = PerfEventArray::try_from(map)
                 .with_context(|| format!("failed to open {PACKET_TAP_MAP} perf event array"))?;
-            let cpus = online_cpus()
-                .map_err(|(msg, err)| anyhow::anyhow!("failed to enumerate online CPUs ({msg}): {err}"))?;
+            let cpus = online_cpus().map_err(|(msg, err)| {
+                anyhow::anyhow!("failed to enumerate online CPUs ({msg}): {err}")
+            })?;
 
             let mut buffers = Vec::with_capacity(cpus.len());
             for cpu_id in cpus {
-                match perf_array.open(cpu_id, Some(PERF_PAGE_COUNT)) {
-                    Ok(buf) => buffers.push(buf),
-                    Err(err) => {
-                        log::warn!(
-                            "failed to open {PACKET_TAP_MAP} perf buffer on CPU {cpu_id}: {err:#}"
-                        );
-                    }
-                }
+                let buf = perf_array
+                    .open(cpu_id, Some(PERF_PAGE_COUNT))
+                    .with_context(|| {
+                        format!("failed to open {PACKET_TAP_MAP} perf buffer on CPU {cpu_id}")
+                    })?;
+                buffers.push(buf);
             }
             if buffers.is_empty() {
-                bail!("failed to open any {PACKET_TAP_MAP} per-CPU perf buffers");
+                bail!("no online CPUs to open {PACKET_TAP_MAP} perf buffers on");
             }
 
             let mut sinks = HashMap::with_capacity(interfaces.len());
@@ -248,7 +251,7 @@ mod linux {
         sinks: &HashMap<u32, InterfaceSink>,
         metrics: &Metrics,
     ) -> bool {
-        loop {
+        for _ in 0..PERF_MAX_BATCHES_PER_CPU_PASS {
             let events = match buf.read_events(scratch) {
                 Ok(events) => events,
                 Err(err) => {
@@ -272,6 +275,7 @@ mod linux {
                     interface: sink.name.clone(),
                     ifindex: meta.ifindex,
                     queue_id: 0,
+                    link_type: LinkType::Ethernet,
                     data: packet_bytes.to_vec(),
                 };
                 match sink.sender.try_send(packet) {
@@ -288,6 +292,7 @@ mod linux {
                 return true;
             }
         }
+        true
     }
 }
 
@@ -307,7 +312,10 @@ mod tests {
         PACKET_TAP_META_LEN, PACKET_TAP_VERSION, PacketTapMeta, TAP_SNAPLEN, parse_tap_record,
     };
     use crate::af_xdp::AfXdpPacket;
-    use crate::af_xdp_classifier::{AfXdpClassifier, FlowTableEntry, FlowTableKey, FlowTableWriter};
+    use crate::af_xdp_classifier::{
+        AfXdpClassifier, FlowClassificationEntry, FlowTableKey, FlowTableWriter,
+    };
+    use crate::dpi::LinkType;
 
     fn encode_tap_sample(
         version: u16,
@@ -330,8 +338,9 @@ mod tests {
         let payload = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
         let ip_len = 20 + 20 + payload.len();
         let mut frame = Vec::with_capacity(14 + ip_len);
-        // Synthetic Ethernet header (reserved documentation MACs).
-        frame.extend_from_slice(&[0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
+        // Synthetic Ethernet header; the locally administered destination MAC
+        // starts with an IPv4 version nibble and must still parse as Ethernet.
+        frame.extend_from_slice(&[0x42, 0x00, 0x00, 0x00, 0x00, 0x01]);
         frame.extend_from_slice(&[0x00, 0x00, 0x5e, 0x00, 0x53, 0x02]);
         frame.extend_from_slice(&0x0800u16.to_be_bytes());
         // IPv4 header (TEST-NET-1 -> TEST-NET-2).
@@ -367,7 +376,7 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct RecordingFlowTable {
-        entries: Arc<Mutex<HashMap<FlowTableKey, FlowTableEntry>>>,
+        entries: Arc<Mutex<HashMap<FlowTableKey, FlowClassificationEntry>>>,
     }
 
     impl FlowTableWriter for RecordingFlowTable {
@@ -379,10 +388,8 @@ mod tests {
         ) -> Result<()> {
             self.entries.lock().unwrap().insert(
                 key,
-                FlowTableEntry {
+                FlowClassificationEntry {
                     classified_as,
-                    packets_seen: 1,
-                    packets_redirected: 1,
                     reserved: 0,
                     last_seen_ns: observed_at_unix_nano as u64,
                 },
@@ -436,7 +443,10 @@ mod tests {
             ),
         ];
         for (label, raw) in cases {
-            assert!(parse_tap_record(&raw).is_none(), "expected None for {label}");
+            assert!(
+                parse_tap_record(&raw).is_none(),
+                "expected None for {label}"
+            );
         }
     }
 
@@ -455,6 +465,7 @@ mod tests {
             interface: "eth-default0".to_owned(),
             ifindex: meta.ifindex,
             queue_id: 0,
+            link_type: LinkType::Ethernet,
             data: payload.to_vec(),
         };
         let flow_table = RecordingFlowTable::default();

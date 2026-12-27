@@ -42,6 +42,7 @@ mod linux {
         pub interface: String,
         pub ifindex: u32,
         pub queue_id: u32,
+        pub link_type: crate::dpi::LinkType,
         pub data: Vec<u8>,
     }
 
@@ -292,6 +293,7 @@ mod linux {
             interface: config.interface.clone(),
             ifindex: config.ifindex,
             queue_id: config.queue_id,
+            link_type: crate::dpi::LinkType::Ethernet,
             data,
         };
         match tx.try_send(packet) {
@@ -1147,6 +1149,7 @@ mod non_linux {
         pub interface: String,
         pub ifindex: u32,
         pub queue_id: u32,
+        pub link_type: crate::dpi::LinkType,
         pub data: Vec<u8>,
     }
 
