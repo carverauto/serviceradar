@@ -33,12 +33,18 @@ fn in_flight_tracker_reports_due_heartbeats_and_lowest_stream_seq() {
     tracker.insert(&handle(11, 2, 1, 64), now + Duration::from_secs(1));
     assert_eq!(tracker.lowest_stream_sequence(), Some(10));
 
+    let interval = Duration::from_millis(200);
+    let first = now + interval;
+    assert_eq!(tracker.next_heartbeat(interval), Some(first));
+    assert!(tracker.due_heartbeats(first - Duration::from_nanos(1), interval).is_empty());
+    assert_eq!(tracker.due_heartbeats(first, interval).len(), 1);
     let due = tracker.due_heartbeats(now + Duration::from_secs(2), Duration::from_secs(2));
     assert_eq!(due.len(), 1);
     assert_eq!((due[0].1, due[0].2), (10, 1));
 
     assert!(tracker.remove(1).is_some());
     assert_eq!(tracker.lowest_stream_sequence(), Some(11));
+    assert_eq!(tracker.next_heartbeat(interval), Some(first + Duration::from_secs(1)));
     assert_eq!(tracker.len(), 1);
 }
 

@@ -36,16 +36,19 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpointsBindingTest do
   end
 
   test "older and replayed endpoint snapshots cannot replace or retire current rows", context do
-    assert {:ok, 1} = process(context.cluster, context.agent_a, 3)
+    assert {:ok, 1} = process(context.cluster, context.agent_a, "2026-10-04T12:00:03.100Z")
+    newer = ~U[2026-10-04 12:00:03.800000Z]
+    assert {:ok, 1} = process(context.cluster, context.agent_a, newer, [endpoint("updated")])
+    assert {:ok, 0} = process(context.cluster, context.agent_a, DateTime.to_iso8601(newer), [])
     assert {:ok, 0} = process(context.cluster, context.agent_a, 1, [])
     assert {:ok, 0} = process(context.cluster, context.agent_a, 2, [endpoint("older")])
     assert {:ok, 0} = process(context.cluster, context.agent_a, 3, [])
-    assert %{rows: [["service-example"]]} = active_services(context.cluster)
+    assert %{rows: [["updated"]]} = active_services(context.cluster)
 
     assert %{rows: [[true]]} =
              Repo.query!(
                "SELECT snapshot_at = $2 FROM platform.k8s_public_endpoint_snapshots WHERE cluster_id = $1",
-               [context.cluster, ~U[2026-10-04 12:00:03Z]]
+               [context.cluster, newer]
              )
   end
 
@@ -254,11 +257,13 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpointsBindingTest do
   end
 
   defp process(cluster, agent_id, offset, endpoints \\ [endpoint("service-example")]) do
+    generated_at = if is_integer(offset), do: DateTime.add(~U[2026-10-04 12:00:00Z], offset), else: offset
+
     K8sPublicEndpoints.process_batch([
       %{
         data: %{
           "cluster_id" => cluster,
-          "generated_at" => DateTime.shift(~U[2026-10-04 12:00:00Z], second: offset),
+          "generated_at" => generated_at,
           "endpoints" => endpoints
         },
         metadata: %{

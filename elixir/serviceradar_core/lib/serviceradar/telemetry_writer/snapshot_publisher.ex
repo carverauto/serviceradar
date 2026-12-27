@@ -293,6 +293,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   def encode_settings_snapshot(%{} = settings) do
     settings
     |> Settings.to_snapshot_map()
+    |> Map.put("otlp_log_subjects", ServiceRadar.TelemetryWriter.StateStreamSpec.otlp_log_subjects())
     |> Jason.encode!()
   end
 
@@ -400,8 +401,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   Encodes active edge late-admission grants and revoked intervals into JSON
   matching `RawEdgeGrantsSnapshot`.
   """
-  @spec encode_edge_grants_snapshot([map()], [map()]) :: binary()
-  def encode_edge_grants_snapshot(grants, revoked_intervals \\ [])
+  @spec encode_edge_grants_snapshot([map()], [map()], map()) :: binary()
+  def encode_edge_grants_snapshot(grants, revoked_intervals, partitions \\ %{})
       when is_list(grants) and is_list(revoked_intervals) do
     encoded_grants =
       Enum.map(grants, fn grant ->
@@ -433,6 +434,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
 
     Jason.encode!(%{
       "grants" => encoded_grants,
+      "partitions" => partitions,
       "revoked_intervals" => encoded_revocations
     })
   end

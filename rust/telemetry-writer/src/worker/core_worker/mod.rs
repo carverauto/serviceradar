@@ -121,7 +121,6 @@ pub(in crate::worker) struct CoreWorker {
     leases: LeaseManager,
     store_ready: bool,
     last_store_probe: Option<Instant>,
-    last_heartbeat: Instant,
     drain_deadline: Option<Instant>,
 }
 
@@ -212,7 +211,6 @@ impl CoreWorker {
             leases,
             store_ready: false,
             last_store_probe: None,
-            last_heartbeat: Instant::now(),
             drain_deadline: None,
             config,
         };
@@ -276,7 +274,7 @@ impl CoreWorker {
                 let mut rx = self.shutdown_rx.clone();
                 let wait = self.leases.maintenance_wait()
                     .min(Duration::from_millis(100))
-                    .min(self.next_heartbeat().saturating_duration_since(Instant::now()));
+                    .min(self.next_heartbeat().map_or(Duration::MAX, |at| at.saturating_duration_since(Instant::now())));
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = rx.wait_for(|s| *s) => break,
@@ -343,7 +341,7 @@ impl CoreWorker {
             && self.leases.remaining() != Some(Duration::ZERO)
         {
             let now = Instant::now();
-            let mut wake = store_deadline.min(self.next_heartbeat());
+            let mut wake = self.next_heartbeat().map_or(store_deadline, |at| at.min(store_deadline));
             if !self.in_flight_loads.is_empty()
                 || !self.pending_pubs.is_empty()
                 || !self.dlq_tasks.is_empty()
@@ -450,7 +448,7 @@ impl CoreWorker {
     fn idle_wait(&self, background: bool) -> Duration {
         let now = Instant::now();
         let mut wait = self.leases.maintenance_wait()
-            .min(self.next_heartbeat().saturating_duration_since(now));
+            .min(self.next_heartbeat().map_or(Duration::MAX, |at| at.saturating_duration_since(now)));
         if background || !self.pending_loads.is_empty() || self.bindings.iter().any(|b| !b.pending_acks.is_empty()) {
             wait = wait.min(Duration::from_millis(5));
         }

@@ -1,7 +1,7 @@
 //! Pull transport helpers: delivery acceptance, buffered-delivery draining,
 //! and `409 Message Size Exceeds MaxBytes` handling.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_nats::jetstream::Message;
 use async_nats::{StatusCode, Subscriber};
@@ -15,6 +15,22 @@ use crate::consumer::PulledMessage;
 use crate::{PullError, Result};
 
 impl PullSession {
+    pub fn progress_interval(&self) -> Duration {
+        let broker = &self.consumer.cached_info().config;
+        broker.backoff.first().into_iter().copied()
+            .chain([broker.ack_wait])
+            .filter(|wait| !wait.is_zero())
+            .map(|wait| wait / 2)
+            .fold(self.config.in_progress_interval, Duration::min)
+    }
+
+    pub fn next_heartbeat(&self) -> Option<Instant> {
+        if self.in_flight.is_empty() {
+            return None;
+        }
+        self.in_flight.next_heartbeat(self.progress_interval())
+    }
+
     pub(super) fn accept_message(
         &mut self,
         raw: async_nats::Message,

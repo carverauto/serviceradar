@@ -32,6 +32,14 @@ fn make_sinks() -> Vec<TableRowSink> {
         .collect()
 }
 
+fn edge_registry() -> SnapshotRegistry {
+    let reg = SnapshotRegistry::new();
+    crate::transforms::metrics::tests::apply_test_snapshot(
+        &reg, "edge_grants", br#"{"partitions":{"02020202-0202-0202-0202-020202020202":"example"}}"#,
+    );
+    reg
+}
+
 fn test_provenance() -> &'static str {
     use std::sync::OnceLock;
     static PROV: OnceLock<String> = OnceLock::new();
@@ -52,9 +60,9 @@ fn base_msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         nats_msg_id: None,
         stream: "EDGE_RECORDS",
         stream_seq: 1,
-        ingest_identity: "agent:ag-1",
-        ingest_agent_id: "ag-1",
-        ingest_partition: "default",
+        ingest_identity: "",
+        ingest_agent_id: "",
+        ingest_partition: "",
         log_schema: None,
         leaf_source: None,
         late_admission_grant: None,
@@ -106,6 +114,10 @@ fn wrap_edge_record_with(
     enc_varint(compression, &mut out);
     enc_bytes(6, digest, &mut out); // payload_sha256
     enc_bytes(7, &contract_buf, &mut out); // output_contract
+    let mut producer = Vec::new();
+    enc_uint(1, 1, &mut producer);
+    enc_bytes(2, b"ag-1", &mut producer);
+    enc_bytes(8, &producer, &mut out);
     enc_bytes(11, &[0x02; 16], &mut out); // network_scope_id
     enc_bytes(18, payload, &mut out); // payload
     out
@@ -113,7 +125,7 @@ fn wrap_edge_record_with(
 
 #[test]
 fn recovery_refusal_defers_never_dlqs() {
-    let reg = SnapshotRegistry::new();
+    let reg = edge_registry();
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -154,7 +166,7 @@ fn addon_record_republishes_and_emits_bulk_ledger() {
     enc_bytes(5, b"opaque-bytes", &mut inner);
 
     let frame = wrap_edge_record("serviceradar.addon.record", 1, &inner);
-    let reg = SnapshotRegistry::new();
+    let reg = edge_registry();
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -201,7 +213,7 @@ fn metrics_batch_writes_canonical_columns_and_empty_state_payload() {
     enc_bytes(20, &metric_buf, &mut batch);
 
     let frame = wrap_edge_record("serviceradar.metrics.batch", 1, &batch);
-    let reg = SnapshotRegistry::new();
+    let reg = edge_registry();
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -232,7 +244,7 @@ fn metrics_batch_writes_canonical_columns_and_empty_state_payload() {
 #[test]
 fn state_bearing_contract_forwards_decoded_payload() {
     let frame = wrap_edge_record("serviceradar.sweep.observation", 1, b"raw-sweep-bytes");
-    let reg = SnapshotRegistry::new();
+    let reg = edge_registry();
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -273,8 +285,8 @@ fn run_bulk(frame: &[u8]) -> (TransformOutcome, TransformOutputs, Vec<TableRowSi
 }
 
 fn run_bulk_with_store(frame: &[u8], starrocks_enabled: bool) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
-    let reg = SnapshotRegistry::new();
-    crate::transforms::metrics::tests::apply_test_snapshot(&reg, "device_attribution", br#"{"plugin_assignments":[{"assignment_id":"p","agent_id":"ag-1","partition":"default","sources":["example"],"plugin_name":"test"}],"identifiers":{"default":{"example:1":"sr:ok"}},"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
+    let reg = edge_registry();
+    crate::transforms::metrics::tests::apply_test_snapshot(&reg, "device_attribution", br#"{"plugin_assignments":[{"assignment_id":"p","agent_id":"ag-1","partition":"example","sources":["example"],"plugin_name":"test"}],"identifiers":{"example":{"example:1":"sr:ok"}},"addresses":[{"partition":"example","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
@@ -415,12 +427,12 @@ fn scheduled_mtr_trace_keeps_protocol_and_ip_version() {
         serde_json::from_slice(sink_for(&mut sinks, TableId::MtrTraces).unwrap().bytes()).unwrap();
     assert_eq!(row["protocol"], "tcp");
     assert_eq!(row["ip_version"], 6);
-    assert_eq!(row["id"], "01977420-dc00-72cf-8d01-c7dfc860736f");
+    assert_eq!(row["id"], "01977420-dc00-7258-a759-59125423b3f7");
     let hop_row: Value =
         serde_json::from_slice(sink_for(&mut sinks, TableId::MtrHops).unwrap().bytes()).unwrap();
     assert_eq!(hop_row["addr"], "2001:db8::1");
     assert_eq!(hop_row["sent"], 3);
-    assert_eq!(hop_row["id"], "01977420-dc00-742a-ad34-b796e94effc2");
+    assert_eq!(hop_row["id"], "01977420-dc00-72f1-99e7-1c241657c6a0");
 }
 
 #[test]

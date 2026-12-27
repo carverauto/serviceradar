@@ -383,17 +383,20 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
 pub fn seeded_pool(cfg: WriterConfig, dataset: DatasetId) -> Arc<WorkerPool> {
     let pool = Arc::new(WorkerPool::new(cfg));
     for name in required_snapshots_for_dataset(dataset.snapshot_key()) {
+        let payload: &[u8] = if name.as_str() == "settings" {
+            br#"{"otlp_log_subjects":["logs.custom.region.example","logs.example"]}"#
+        } else { b"{}" };
         let manifest = SnapshotManifest {
             name: name.as_str().to_owned(),
             version: 1,
-            sha256: sha256_hex(b"{}"),
+            sha256: sha256_hex(payload),
             published_at_ns: 1_768_478_400_000_000_000,
             storage: SnapshotStorage::Kv {
                 bucket: snapshot_client::DEFAULT_MANIFEST_BUCKET.to_owned(),
                 key: name.manifest_key().to_owned(),
             },
         };
-        pool.snapshots().apply_snapshot_bytes(&manifest, b"{}").unwrap();
+        pool.snapshots().apply_snapshot_bytes(&manifest, payload).unwrap();
     }
     pool
 }

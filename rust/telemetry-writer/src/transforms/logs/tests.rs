@@ -119,6 +119,7 @@ pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
 
 fn run(m: &MessageView<'_>, sinks: &mut [TableRowSink]) -> TransformOutcome {
     let reg = SnapshotRegistry::new();
+    crate::transforms::metrics::tests::apply_test_snapshot(&reg, "settings", br#"{"otlp_log_subjects":["logs.custom"]}"#);
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -336,7 +337,8 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     assert_eq!(jr_a["timestamp"], jr_a["created_at"]);
     assert_eq!(jr_a["observed_timestamp"], jr_a["created_at"]);
 
-    // OTLP log (both raw and normalized) with no time_unix_nano / observed_time_unix_nano.
+    let malformed = run(&msg("logs.syslog", b"hi"), &mut ndjson_sinks());
+    assert!(matches!(malformed, TransformOutcome::DeadLetter { .. }));
     let mut record = Vec::new();
     pb::bytes(5, &pb::any_str("otlp no timestamp"), &mut record);
     let req = swapped_order_request(&record);

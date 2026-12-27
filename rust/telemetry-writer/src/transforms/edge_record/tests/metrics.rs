@@ -72,5 +72,47 @@ fn bulk_plugin_uses_attested_assignment_and_agent() {
     let row: Value = serde_json::from_slice(sinks[TableId::TimeseriesMetrics.index()].bytes()).unwrap();
     assert_eq!(row["device_id"], "sr:ok");
     assert_eq!(row["agent_id"], "ag-1");
-    assert_eq!(row["partition"], "default");
+    assert_eq!(row["partition"], "example");
+}
+
+#[test]
+fn relay_logs_use_the_attested_agent_and_scope_without_ingest_headers() {
+    let mut record = Vec::new();
+    enc_uint(4, 4, &mut record);
+    enc_bytes(5, b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03log", &mut record);
+    let mut batch = Vec::new();
+    enc_bytes(2, &record, &mut batch);
+    let mut relay = Vec::new();
+    enc_bytes(2, &batch, &mut relay);
+    let frame = wrap_edge_record("serviceradar.otlp.relay", 1, &relay);
+    let (result, _, sinks) = run_bulk(&frame);
+    assert_eq!(result, TransformOutcome::Stored);
+    let row: Value = serde_json::from_slice(sinks[TableId::Logs.index()].bytes()).unwrap();
+    assert_eq!(row["ingest_identity"], "agent:ag-1");
+    assert_eq!(row["ingest_agent_id"], "ag-1");
+    assert_eq!(row["ingest_partition"], "example");
+}
+
+#[test]
+fn scope_resolution_and_revocation_precede_nested_projection() {
+    let frame = wrap_edge_record("serviceradar.metrics.batch", 1, b"bad");
+    for (payload, expected) in [
+        (br#"{}"#.as_slice(), "unknown_network_scope"),
+        (br#"{"partitions":{"02020202-0202-0202-0202-020202020202":"example"},
+            "revoked_intervals":[{"revocation_id":"rev","agent_id":"ag-1",
+            "partition":"example","start_ns":0,"end_ns":2000000000000000000}]}"#.as_slice(),
+            "certificate_revoked_interval"),
+    ] {
+        let reg = SnapshotRegistry::new();
+        crate::transforms::metrics::tests::apply_test_snapshot(&reg, "edge_grants", payload);
+        let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+        let result = transform(
+            &base_msg("telemetry.edge-record.v1.bulk", &frame),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut make_sinks(),
+            &mut TransformOutputs::default(),
+        ).unwrap();
+        assert_eq!(edge_refusal(&result), expected);
+    }
 }

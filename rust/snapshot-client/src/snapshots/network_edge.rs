@@ -370,6 +370,8 @@ pub struct RevokedInterval {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawEdgeGrantsSnapshot {
     #[serde(default)]
+    pub partitions: HashMap<String, String>,
+    #[serde(default)]
     pub grants: Vec<EdgeGrant>,
     #[serde(default)]
     pub revoked_intervals: Vec<RevokedInterval>,
@@ -378,6 +380,7 @@ pub struct RawEdgeGrantsSnapshot {
 /// Active core-signed late-admission grants and revoked interval windows (D12).
 #[derive(Debug, Clone, Default)]
 pub struct EdgeGrantsSnapshot {
+    partitions: HashMap<String, String>,
     grants_by_scope: HashMap<(String, String, String), Vec<EdgeGrant>>,
     revocations_by_agent: HashMap<(String, String), Vec<RevokedInterval>>,
 }
@@ -406,9 +409,14 @@ impl EdgeGrantsSnapshot {
         }
 
         Ok(Self {
+            partitions: raw.partitions,
             grants_by_scope,
             revocations_by_agent,
         })
+    }
+
+    pub fn partition(&self, scope: &str) -> Option<&str> {
+        self.partitions.get(scope).map(String::as_str).filter(|s| !s.is_empty())
     }
 
     pub fn is_interval_revoked(

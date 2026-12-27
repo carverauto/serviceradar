@@ -397,6 +397,7 @@ fn network_tries_and_axis_mqtt_perform_expected_lookups() {
 #[test]
 fn edge_grants_enforce_expiry_seq_bounds_and_revocation_windows() {
     let grants = EdgeGrantsSnapshot::from_raw(RawEdgeGrantsSnapshot {
+        partitions: Default::default(),
         grants: vec![EdgeGrant {
             grant_id: "g-1".into(),
             agent_id: "agent-01".into(),

@@ -62,17 +62,21 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
             ..Default::default()
         }).await.unwrap();
         let config = jetstream_pull::PullConfig {
-            in_progress_interval: Duration::from_millis(if block == 0 { 100 } else { 200 }),
+            in_progress_interval: Duration::from_millis(if block == 0 { 100 } else { 5000 }),
             ..Default::default()
         };
         let binder = jetstream_pull::BindOnlyConsumer::new(
-            nats.js.clone(), logs.stream, state.durable.clone(), config,
+            async_nats::jetstream::new(nats.client.clone()), logs.stream, state.durable.clone(), config,
         ).unwrap();
         state.session = Some(binder.into_session_with_retry(true).await.unwrap());
     }
     assert!(bindings.iter().all(|b| b.session.is_some()));
-    use super::super::acks::heartbeat_interval;
-    assert_eq!(heartbeat_interval(&bindings), Duration::from_millis(100));
+    let first = bindings[0].session.as_mut().unwrap();
+    assert_eq!(first.progress_interval(), Duration::from_millis(100));
+    let mut raised = first.config().clone();
+    raised.in_progress_interval = Duration::from_secs(5);
+    first.update_pull_config(raised);
+    assert_eq!(first.progress_interval(), Duration::from_millis(200));
     let mut held = HashMap::new();
     held.insert(
         0,
@@ -100,10 +104,14 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
     assert!(!held.contains_key(&0));
     assert!(held.contains_key(&2));
     assert!(bindings[0].session.is_none());
-    assert_eq!(heartbeat_interval(&bindings), Duration::from_millis(200));
     let sibling = bindings[1].session.as_mut().expect("block 2 stays bound");
-    nats.js.publish("logs.v1.b002.example", "ok".into()).await.unwrap().await.unwrap();
+    assert_eq!(sibling.progress_interval(), Duration::from_millis(200));
+    assert_eq!(sibling.next_heartbeat(), None);
+    let publisher = async_nats::connect(&nats.url).await.unwrap();
+    publisher.publish("logs.v1.b002.example", "ok".into()).await.unwrap();
+    publisher.flush().await.unwrap();
     sibling.pull(1, 1 << 20).await.unwrap().unwrap();
     let delivery = sibling.next_message().await.unwrap().unwrap();
     assert_eq!(delivery.message.payload.as_ref(), b"ok");
+    assert!(sibling.next_heartbeat().is_some());
 }

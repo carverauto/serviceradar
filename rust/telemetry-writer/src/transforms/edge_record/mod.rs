@@ -133,18 +133,9 @@ pub fn transform(
         ));
     }
 
-    let agent_id = if !msg.ingest_agent_id.is_empty() {
-        msg.ingest_agent_id
-    } else {
-        std::str::from_utf8(rec.origin_principal_id).unwrap_or("")
-    };
+    let agent_id = std::str::from_utf8(rec.origin_principal_id).unwrap_or("");
     let scope_str = format_bytes_uuid_or_hex(rec.network_scope_id);
     let event_id_str = format_bytes_uuid_or_hex(rec.event_id);
-    let partition = if !msg.ingest_partition.is_empty() {
-        msg.ingest_partition
-    } else {
-        "default"
-    };
 
     let slot = match msg.edge_transport_provenance.filter(|h| !h.is_empty()) {
         Some(header) => match provenance::decode_edge_slot(header, agent_id) {
@@ -179,19 +170,23 @@ pub fn transform(
             "audit route requires late-fenced or late-admission delivery",
         ));
     }
-    if let Some(grants) = ctx.snapshots.edge_grants.load() {
-        let now_ns = msg.received_at_us.saturating_mul(1_000);
-        if !is_audit_route
-            && grants
-                .value
-                .is_interval_revoked(agent_id, partition, Some(&scope_str), now_ns)
-        {
-            return Ok(refuse(
-                msg,
-                "certificate_revoked_interval",
-                "authority interval has been revoked",
-            ));
-        }
+    let grants = ctx.snapshots.edge_grants.load();
+    let Some(grants) = grants else {
+        return Ok(TransformOutcome::DeferRetry);
+    };
+    let Some(partition) = grants.value.partition(&scope_str) else {
+        return Ok(refuse(msg, "unknown_network_scope", "network scope has no partition"));
+    };
+    let identity = format!("agent:{agent_id}");
+    let msg = &MessageView {
+        ingest_identity: &identity,
+        ingest_agent_id: agent_id,
+        ingest_partition: partition,
+        ..*msg
+    };
+    let now_ns = msg.received_at_us.saturating_mul(1_000);
+    if !is_audit_route && grants.value.is_interval_revoked(agent_id, partition, Some(&scope_str), now_ns) {
+        return Ok(refuse(msg, "certificate_revoked_interval", "authority interval has been revoked"));
     }
 
     let decompressed;
@@ -260,8 +255,6 @@ pub fn transform(
     }
 
     let projected = MessageView {
-        ingest_agent_id: agent_id,
-        ingest_partition: partition,
         nats_msg_id: Some(&event_id_str),
         ..*msg
     };
@@ -297,7 +290,7 @@ pub fn transform(
                 Ok(records) => records,
                 Err(detail) => return Ok(refuse(msg, "invalid_otlp_relay_frame", detail)),
             };
-            if let Err(reason) = store_records(&records, None, msg, ctx, arena, sinks, outputs) {
+            if let Err(reason) = store_records(&records, None, &projected, ctx, arena, sinks, outputs) {
                 return Ok(refuse(msg, "invalid_otlp_relay_frame", reason));
             }
             emit_ledger(msg, &ledger, "", outputs);
@@ -351,6 +344,8 @@ pub fn transform(
                 headers: vec![
                     ("Nats-Msg-Id".to_owned(), nats_msg_id),
                     ("Sr-Agent-Id".to_owned(), agent_id.to_owned()),
+                    ("Sr-Ingest-Identity".to_owned(), identity.clone()),
+                    ("Sr-Partition".to_owned(), partition.to_owned()),
                     ("Sr-Addon-Id".to_owned(), addon.addon_id.to_owned()),
                     (
                         "Sr-Addon-Version".to_owned(),

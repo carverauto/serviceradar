@@ -318,7 +318,7 @@ fn mtr_batch_results_get_distinct_trace_ids_and_defaults() {
 
 #[test]
 fn adhoc_scan_with_overflowing_timestamp_is_dead_lettered() {
-    let payload = br#"{"scan_run_id":"run-1","agent_id":"ag-1","target_ip":"198.51.100.3","mode":"mtr","timestamp_ms":9300000000000000,"trace":{"hops":[]}}"#;
+    let payload = br#"{"scan_run_id":"run-1","agent_id":"ag-1","target":"example.com","target_ip":"198.51.100.3","mode":"mtr","timestamp_ms":9300000000000000,"trace":{"hops":[]}}"#;
     let (res, _, _) = run_misc(transform_adhoc_scan, "scans.results.adhoc", payload);
     assert!(
         matches!(res, TransformOutcome::DeadLetter { ref reason, .. } if reason == "invalid_timestamp")
@@ -357,4 +357,22 @@ fn mtr_preserves_uuid_v7_and_converts_legacy_trace_uuid_v4() {
         format!("{}{}", &id_a[0..8], &id_a[9..13]),
         format!("{:012x}", 1_750_000_000_000u64)
     );
+}
+
+#[test]
+fn adhoc_scan_prefers_the_resolved_address_over_the_agent_target() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+    for mode in ["icmp", "tcp", "mtr"] {
+        let payload = serde_json::json!({
+            "scan_run_id": "run-1", "agent_id": "ag-1", "mode": mode,
+            "target": "example.com", "target_ip": "198.51.100.3"
+        });
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let (result, out, _) = run_misc(transform_adhoc_scan, "scans.results.adhoc", &bytes);
+        assert_eq!(result, TransformOutcome::Stored);
+        let Some(Payload::AdhocScanResult(row)) = &out.state_inputs[0].payload else {
+            panic!("missing scan result");
+        };
+        assert_eq!(row.target_ip, "198.51.100.3");
+    }
 }

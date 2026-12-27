@@ -198,7 +198,7 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
     format!("{}-b{:03}", durable_name(base, consumer), block_id)
 }
 
-pub(super) fn partition(subject: &str) -> Option<(&str, &str)> {
+pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
     let (prefix, rest) = subject.split_once(".v1.b")?;
     if !matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
         | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"

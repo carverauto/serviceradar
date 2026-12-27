@@ -438,6 +438,19 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
+  def otlp_log_subjects, do: concrete_log_subjects(nil)
+
+  defp concrete_log_subjects(subject) do
+    names = ~w(OTEL_LOGS_SUBJECT NATS_LOGS_SUBJECT AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT)
+    for value <- [subject | Enum.map(names, &System.get_env/1)],
+        is_binary(value),
+        name = String.trim(value),
+        String.starts_with?(name, "logs."),
+        not String.contains?(name, ["*", ">"]),
+        uniq: true,
+        do: name
+  end
+
   defp legacy_filters(prefix, subject) do
     roots =
       case prefix do
@@ -454,19 +467,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       case prefix do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
         "logs" ->
-          for value <- [
-                subject,
-                System.get_env("OTEL_LOGS_SUBJECT"),
-                System.get_env("NATS_LOGS_SUBJECT"),
-                System.get_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
-              ],
-              is_binary(value),
-              name = String.trim(value),
+          for name <- concrete_log_subjects(subject),
               ["logs", root, _, _ | _] <- [String.split(name, ".")],
               root not in roots,
-              not String.contains?(name, ["*", ">"]),
               not Regex.match?(~r/^logs\.v1\.b[0-9]{3}\./, name),
-              uniq: true,
               do: name
         _ -> []
       end

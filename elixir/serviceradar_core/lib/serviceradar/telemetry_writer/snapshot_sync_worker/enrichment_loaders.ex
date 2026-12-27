@@ -407,8 +407,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   @doc "Loads terminal revoked authority intervals from `platform.edge_authority_history`."
   @spec load_edge_grants(function(), function()) :: {:ok, binary()} | {:error, term()}
   def load_edge_grants(query_maps, q) do
-    with {:ok, revoked} <- query_maps.(q, @revoked_intervals_sql) do
-      {:ok, SnapshotPublisher.encode_edge_grants_snapshot([], revoked)}
+    with {:ok, scopes} <- query_maps.(q, "SELECT id::text AS scope_id, slug FROM platform.partitions"),
+         {:ok, revoked} <- query_maps.(q, @revoked_intervals_sql) do
+      partitions = Map.new(scopes, &{&1["scope_id"], &1["slug"]})
+      {:ok, SnapshotPublisher.encode_edge_grants_snapshot([], revoked, partitions)}
     end
   end
 

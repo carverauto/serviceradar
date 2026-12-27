@@ -350,11 +350,11 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
 
   describe "StarRocksTuning" do
     test "generates CREATE/ALTER DDL for rg_telemetry_writer and future-partition DEFAULT BUCKETS only" do
-      create_sql = StarRocksTuning.resource_group_ddl(8)
+      {:ok, create_sql} = StarRocksTuning.build_resource_group_ddl(8)
       assert create_sql =~ "CREATE RESOURCE GROUP rg_telemetry_writer"
       assert create_sql =~ ~s("cpu_weight" = "2")
 
-      alter_sql = StarRocksTuning.resource_group_ddl(8, exists?: true)
+      {:ok, alter_sql} = StarRocksTuning.build_resource_group_ddl(8, exists?: true)
       assert alter_sql =~ "ALTER RESOURCE GROUP rg_telemetry_writer"
 
       {:ok, ddls} =

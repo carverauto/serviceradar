@@ -103,6 +103,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
       grants = decode_ok(results["edge_grants"])
       assert grants["grants"] == []
+      assert grants["partitions"] == %{"scope-1" => "example"}
 
       assert [%{"revocation_id" => "rev-1", "reason" => "certificate_revoked"}] =
                grants["revoked_intervals"]
@@ -443,11 +444,14 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
            rows: [["cam-01", "dev-cam-1", "default", "axis/cam-01"]]
          }}
 
+      sql =~ "FROM platform.partitions" ->
+        {:ok, %{columns: ~w(scope_id slug), rows: [["scope-1", "example"]]}}
+
       sql =~ "FROM platform.edge_authority_history" ->
         {:ok,
          %{
            columns: ~w(revocation_id agent_id partition spool_id start_ns end_ns reason),
-           rows: [["rev-1", "agent-1", "default", "scope-1", 10, 20, "certificate_revoked"]]
+           rows: [["rev-1", "agent-1", "example", "scope-1", 10, 20, "certificate_revoked"]]
          }}
 
       true ->

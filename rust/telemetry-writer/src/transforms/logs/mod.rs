@@ -77,6 +77,23 @@ pub fn transform(
     if wire::looks_like_json(msg.payload) {
         return transform_json_log(msg, ctx, arena, sinks, outputs);
     }
+    fn tail(name: &str) -> Option<&str> {
+        match crate::worker::routing::partition(name) {
+            Some(("logs", tail)) => Some(tail),
+            _ => name.strip_prefix("logs."),
+        }
+    }
+    let configured = tail(subject).is_some_and(|suffix| {
+        suffix == "otel" || ctx.snapshots.settings.load().is_some_and(|settings| {
+            settings.value.otlp_log_subjects.iter().any(|s| tail(s) == Some(suffix))
+        })
+    });
+    if !configured {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "non_json_log_payload".to_owned(),
+            detail: format!("subject {subject} requires JSON payload"),
+        });
+    }
     transform_otlp_logs(
         msg.payload,
         msg,

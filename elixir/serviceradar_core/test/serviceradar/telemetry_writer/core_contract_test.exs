@@ -186,10 +186,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
           ] do
         assert {:error, {:invalid_option, ^key, ^value}} =
                  StarRocksTuning.build_resource_group_ddl(8, [{key, value}])
-
-        assert_raise ArgumentError, fn ->
-          StarRocksTuning.resource_group_ddl(8, [{key, value}])
-        end
       end
 
       assert {:ok, sql} = StarRocksTuning.build_resource_group_ddl(8, mem_limit: "30%")

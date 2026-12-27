@@ -12,7 +12,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
 
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.MySQL
-  alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.Workload
@@ -66,14 +65,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
       default_buckets: 4
     }
   }
-
-  @doc "Dedicated StarRocks resource group name for writer sessions."
-  @spec resource_group_name() :: String.t()
-  def resource_group_name, do: @resource_group
-
-  @doc "Canonical dataset-to-StarRocks table specs and default bucket counts."
-  @spec dataset_table_specs() :: map()
-  def dataset_table_specs, do: @dataset_table_specs
 
   @doc """
   Builds `CREATE RESOURCE GROUP` or `ALTER RESOURCE GROUP` DDL for
@@ -131,18 +122,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
   def build_resource_group_ddl(cores, _opts), do: {:error, {:invalid_cores, cores}}
 
   @doc """
-  Same as `build_resource_group_ddl/2`, raising `ArgumentError` on an invalid
-  option.
-  """
-  @spec resource_group_ddl(pos_integer(), keyword()) :: String.t()
-  def resource_group_ddl(cores, opts \\ []) do
-    case build_resource_group_ddl(cores, opts) do
-      {:ok, sql} -> sql
-      {:error, reason} -> raise ArgumentError, "invalid resource group option: #{inspect(reason)}"
-    end
-  end
-
-  @doc """
   Builds `ALTER TABLE ... DISTRIBUTED BY HASH(...) DEFAULT BUCKETS n` DDL for
   each configured dataset so only future partitions adopt the new bucket count.
   """
@@ -179,19 +158,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
     end
   end
 
-  @doc """
-  Applies or converges `rg_telemetry_writer` using `query_fun` (or the default
-  `ServiceRadar.Analytics.StarRocks.Query.execute/1` adapter when omitted).
-
-  A failed or unrecognised `SHOW RESOURCE GROUPS ALL` is returned as an error
-  instead of being read as "absent", which would issue a `CREATE` against an
-  existing group.
-  """
-  @spec apply_resource_group(pos_integer(), keyword()) :: :ok | {:error, term()}
-  def apply_resource_group(cores, opts) when is_integer(cores) and cores > 0 and is_list(opts) do
-    apply_resource_group(&default_query_fun/1, cores, opts)
-  end
-
   @spec apply_resource_group(
           (String.t() -> {:ok, map()} | {:error, term()}),
           pos_integer(),
@@ -199,8 +165,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
         ) ::
           :ok | {:error, term()}
   def apply_resource_group(query_fun, cores, opts \\ [])
-
-  def apply_resource_group(query_fun, cores, opts)
       when is_function(query_fun, 1) and is_integer(cores) and cores > 0 do
     with {:ok, exists?} <- resource_group_exists?(query_fun),
          {:ok, ddl} <- build_resource_group_ddl(cores, Keyword.put(opts, :exists?, exists?)) do
@@ -289,8 +253,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
       end
     end
   end
-
-  defp default_query_fun(sql), do: Query.execute(sql)
 
   defp resource_group_row?(row, idx) when is_list(row),
     do: to_string(Enum.at(row, idx)) == @resource_group

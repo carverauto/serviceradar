@@ -383,7 +383,7 @@ impl PullSession {
         let now = Instant::now();
         let due = self
             .in_flight
-            .due_heartbeats(now, self.config.in_progress_interval);
+            .due_heartbeats(now, self.progress_interval());
         if due.is_empty() {
             return Ok(0);
         }

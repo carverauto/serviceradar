@@ -23,7 +23,7 @@ use jetstream_pull::AckBatcher;
 use tracing::warn;
 
 use super::ingest::clone_handle;
-use super::{BindingState, CoreWorker, Io};
+use super::{CoreWorker, Io};
 
 impl CoreWorker {
     /// Moves ack-ready handles from the tracker onto their binding's queue.
@@ -134,21 +134,15 @@ impl CoreWorker {
     }
 }
 
-pub(super) fn heartbeat_interval(bindings: &[BindingState]) -> std::time::Duration {
-    bindings.iter()
-        .filter_map(|b| b.session.as_ref())
-        .map(|s| s.config().in_progress_interval)
-        .fold(std::time::Duration::from_millis(500), std::cmp::min)
-}
-
 impl CoreWorker {
-    pub(super) fn next_heartbeat(&self) -> Instant {
-        self.last_heartbeat + heartbeat_interval(&self.bindings)
+    pub(super) fn next_heartbeat(&self) -> Option<Instant> {
+        self.bindings.iter()
+            .filter_map(|b| b.session.as_ref()?.next_heartbeat())
+            .min()
     }
 
     pub(super) async fn heartbeat_if_due(&mut self, deadline: Instant) {
-        if Instant::now() < self.next_heartbeat() { return; }
-        self.last_heartbeat = Instant::now();
+        if self.next_heartbeat().is_none_or(|at| at > Instant::now()) { return; }
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         for b in &mut self.bindings {
             if Instant::now() >= deadline { return; }

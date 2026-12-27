@@ -72,7 +72,7 @@ pub(super) fn decode_edge_slot(
     if record_sha.len() != 32 {
         return Err("provenance record digest length");
     }
-    if agent != expected_agent.as_bytes() {
+    if agent.is_empty() || agent != expected_agent.as_bytes() {
         return Err("provenance agent does not match the record");
     }
     Ok(EdgeSlot {

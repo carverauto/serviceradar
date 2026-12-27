@@ -386,6 +386,10 @@ impl InFlightTracker {
         self.entries.values().map(|e| e.stream_sequence).min()
     }
 
+    pub fn next_heartbeat(&self, interval: Duration) -> Option<Instant> {
+        self.entries.values().map(|entry| entry.last_progress_at + interval).min()
+    }
+
     /// Returns `(reply, stream_sequence, consumer_sequence)` for every entry
     /// whose last confirmed progress heartbeat is at least `interval` old.
     ///

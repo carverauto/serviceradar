@@ -184,6 +184,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end)
 
       assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)
+      snapshot =
+        ServiceRadar.TelemetryWriter.Settings.defaults()
+        |> ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_settings_snapshot()
+        |> Jason.decode!()
+
+      assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
       health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
       assert health["subjects"] == ["serviceradar.telemetry_writer.health.>"]

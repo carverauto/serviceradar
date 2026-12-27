@@ -183,6 +183,8 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
 
 pub fn build_oracle_snapshots(case: &OracleCase) -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
+    let grants = br#"{"partitions":{"00000000-0000-4000-8000-000000000099":"default"}}"#;
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::EdgeGrants, grants), grants).unwrap();
 
     let mut oui_entries = BTreeMap::new();
     oui_entries.insert("00:00:5E".to_owned(), "IANA-Example-Vendor".to_owned());
@@ -382,9 +384,9 @@ pub fn build_msg<'a>(case: &'a OracleCase, payload: &'a [u8], stream_seq: u64) -
         nats_msg_id: case.nats_msg_id.as_deref(),
         stream: &case.stream,
         stream_seq,
-        ingest_identity: "agent-example-01",
-        ingest_agent_id: "agent-example-01",
-        ingest_partition: "default",
+        ingest_identity: if edge_transport_provenance.is_some() { "" } else { "agent-example-01" },
+        ingest_agent_id: if edge_transport_provenance.is_some() { "" } else { "agent-example-01" },
+        ingest_partition: if edge_transport_provenance.is_some() { "" } else { "default" },
         log_schema: case.log_schema.as_deref(),
         leaf_source: None,
         late_admission_grant: None,

@@ -399,16 +399,16 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     end
   end
 
-  defp parse_time(%DateTime{} = dt), do: {:ok, DateTime.truncate(dt, :second)}
+  defp parse_time(%DateTime{} = dt), do: {:ok, DateTime.truncate(dt, :microsecond)}
 
   defp parse_time(v) when is_binary(v) do
     case DateTime.from_iso8601(v) do
-      {:ok, dt, _} -> {:ok, DateTime.truncate(dt, :second)}
+      {:ok, dt, _} -> {:ok, DateTime.truncate(dt, :microsecond)}
       _ -> {:error, :bad_time}
     end
   end
 
-  defp parse_time(_), do: {:ok, DateTime.truncate(DateTime.utc_now(), :second)}
+  defp parse_time(_), do: {:ok, DateTime.utc_now()}
 
   defp string_or(v, _default) when is_binary(v), do: v
   defp string_or(_, default), do: default
