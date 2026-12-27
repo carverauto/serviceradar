@@ -46,12 +46,14 @@ Identifying free-text fields (DHCP Option 12/39 hostnames and FQDNs, Option 60/1
 
 #### Scenario: Enabled DHCP dissector with default capture flags classifies from option codes only
 - **WHEN** a DHCPv4 Discover packet carrying Option 55, an Option 60 vendor class string, and an Option 12 hostname for a synthetic printer is observed under a `VisibilityProfile` that enables `dhcpv4_asset` in `dpi.protocols` and leaves every `dpi.capture.*` flag at its default `false`
-- **THEN** `netprobe` matches the Option 55 parameter request list and option order locally against the rule pack and emits the normalized `device_class`, rule ID, and `evidence_sources`
+- **THEN** `netprobe` matches the Option 55 parameter request list and option order against the rule pack and records the normalized `device_class`, rule ID, and `evidence_sources` locally
+- **AND** once Phase 3 enables classification emission, the observation includes those normalized results
 - **AND** the Option 60 and Option 12 values are skipped without being parsed, matched, cached, or emitted
 
 #### Scenario: Opted-in vendor class contributes evidence
 - **WHEN** the same DHCPv4 Discover is observed under a `VisibilityProfile` that enables `dhcpv4_asset` and sets only the Option 60 `dpi.capture.*` flag to `true`
-- **THEN** `netprobe` MAY match the Option 60 string against the rule pack and emit it, while Option 12 stays skipped unless its own flag is enabled
+- **THEN** `netprobe` MAY match the Option 60 string against the rule pack locally and include it in the observation once Phase 3 enables emission
+- **AND** Option 12 stays skipped unless its own flag is enabled
 
 #### Scenario: Passive SNMP extracts sysObjectID and drops community string
 - **WHEN** an SNMPv2c GetResponse carrying `sysDescr` and `sysObjectID` is observed on an enabled mirror interface
@@ -63,8 +65,8 @@ Identifying free-text fields (DHCP Option 12/39 hostnames and FQDNs, Option 60/1
 All dissectors MUST be implemented solely from open specifications; external public ICS PCAP corpora (Netresec, Wireshark SampleCaptures, CISA/INL, S4x) MAY be used offline for validation only, and committed tests and fuzz seeds MUST contain only synthetic frames.
 
 #### Scenario: Modbus FC 43/14 identifies vendor, product code, and firmware
-- **WHEN** a synthetic Modbus TCP Read Device Identification response (`FC 43`, `MEI 14`) arrives from `192.0.2.50:502`
-- **THEN** the dissector emits vendor, product code, firmware revision, and server/PLC role evidence mapped via the rule pack
+- **WHEN** a synthetic Modbus TCP Read Device Identification response (`FC 43`, `MEI 14`) arrives from `192.0.2.50:502` with `modbus_tcp` enabled
+- **THEN** the dissector supplies vendor, product code, firmware revision, and server/PLC role evidence to the local classifier for rule-pack matching
 - **AND** no third-party PCAP bytes or real hardware serials appear in committed tests
 
 #### Scenario: PROFINET DCP L2 tap obeys per-interface allowlist

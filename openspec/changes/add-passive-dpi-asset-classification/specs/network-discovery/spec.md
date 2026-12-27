@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Structured passive asset classification schema delivery
-The system SHALL transport fused passive asset classification results from `serviceradar-netprobe` to core in `DiscoveryEnvelope` payloads with schema `serviceradar.netprobe.asset_classification.v1`, forwarded verbatim by `go/pkg/agent/netprobe/addon_pump.go` with zero Go agent binary changes.
+The system SHALL transport fused passive asset classification results from `serviceradar-netprobe` to core over the existing generic `DISCOVERY_V1` add-on channel in `DiscoveryEnvelope` payloads with schema `serviceradar.netprobe.asset_classification.v1`, forwarded verbatim by `go/pkg/agent/netprobe/addon_pump.go` with zero Go agent binary changes.
 Core SHALL register `serviceradar.netprobe.asset_classification.v1` in `ServiceRadar.Inventory.DiscoverySchemaRegistry` with decoder `ServiceRadar.Inventory.Discovery.Decoders.AssetClassification`, `source: "passive-netprobe"`, `identity_source: "netprobe_asset_classification"`, `policy_class: :enrichment_only` by default, and `subject: :observed_host`. `DiscoveryIngestor` MUST stamp `agent_id`, `gateway_id`, and `partition_id` solely from gateway-attested metadata.
 
 #### Scenario: New classification schema flows without agent modification
