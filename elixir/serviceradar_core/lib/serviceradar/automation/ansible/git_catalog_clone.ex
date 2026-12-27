@@ -20,9 +20,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   @max_reason_length 200
   @max_symlinks 40
 
-  # Git prints at most 4095 bytes of a message and its newline. A line close to that can
-  # have lost its end, and spaces at the cut are already trimmed.
-  @cut_line_bytes 4000
+  # Git writes a message into a buffer of 4096 bytes and prints at most 4095 of them, its
+  # prefix included, before the newline (git 2.52.1). A line of that length can have lost
+  # its end.
+  @cut_line_bytes 4095
   @ls_files_record ~r/\A([0-7]{6}) [0-9a-f]{40}(?:[0-9a-f]{24})? [0-3]\t(.+)\z/s
   @ls_remote_record ~r/\A[0-9a-f]{40}(?:[0-9a-f]{24})?\t(\S+)\z/
 
@@ -201,12 +202,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # A call that failed without a message still reports which call it was.
   defp failure_reason([subcommand | _], code, output, clone, cd) do
-    case output |> String.replace_invalid() |> diagnostic() do
-      "" ->
+    case diagnostic(output) do
+      [] ->
         "git #{subcommand} exited with status #{code}"
 
-      message ->
-        message
+      lines ->
+        lines
         |> redact(clone)
         |> hide_tried_hosts(clone, cd)
         |> keep_end()
@@ -215,16 +216,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # The names go in first: the repository's address and the cache path can hold an @. Git's
   # limit applies to the line it printed, so the length is taken before them.
-  defp redact(message, clone) do
+  defp redact(lines, clone) do
     names = repository_name(clone.url) ++ cache_name(clone.dir)
 
-    message
-    |> String.split("\n")
-    |> Enum.map_join("\n", fn line ->
+    Enum.map_join(lines, "\n", fn {line, printed_bytes} ->
       names
       |> Enum.reduce(line, fn {path, name}, line -> String.replace(line, path, name) end)
       |> hide_proxy()
-      |> hide_userinfo(byte_size(line) >= @cut_line_bytes)
+      |> hide_userinfo(printed_bytes >= @cut_line_bytes)
     end)
   end
 
@@ -237,17 +236,21 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   end
 
   # Git prints the clone's path as it was given or with its symbolic links resolved, and
-  # names the cache directory alone when that is a mount point.
+  # names the cache directory alone when that is a mount point. A clone that is itself a
+  # link is printed as its target.
   defp cache_name(repo_dir) do
     {base, name} = {Path.dirname(repo_dir), Path.basename(repo_dir)}
+    clone = "(?:/#{Regex.escape(name)})?"
 
     # The longest comes first, because one of these can be the beginning of another.
-    bases =
+    forms =
       [base, Path.expand(base), real_path(base)]
-      |> Enum.sort_by(&byte_size/1, :desc)
-      |> Enum.map_join("|", &Regex.escape/1)
+      |> Enum.map(&{&1, clone})
+      |> List.insert_at(0, {real_path(repo_dir), ""})
+      |> Enum.sort_by(fn {path, _clone} -> byte_size(path) end, :desc)
+      |> Enum.map_join("|", fn {path, clone} -> Regex.escape(path) <> clone end)
 
-    [{~r/(?<![^\s'"(=])(?:#{bases})(?:\/#{Regex.escape(name)})?/, "<cache>"}]
+    [{~r/(?<![^\s'"(=])(?:#{forms})/, "<cache>"}]
   end
 
   defp real_path(path), do: path |> Path.expand() |> Path.split() |> real_path("/", @max_symlinks)
@@ -277,21 +280,22 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # The reason is every fatal: and error: line in git's order, or else its last line.
   # Trace and progress lines surround them, and an interrupted transfer prints its cause
-  # first, with an unprefixed line before the errors that follow from it.
+  # first, with an unprefixed line before the errors that follow from it. Each line keeps
+  # the number of bytes git printed for it.
   defp diagnostic(output) do
     lines =
       output
       |> String.split(["\r\n", "\n", "\r"])
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+      |> Enum.map(&{&1 |> String.replace_invalid() |> String.trim(), byte_size(&1)})
+      |> Enum.reject(&match?({"", _printed_bytes}, &1))
 
     case Enum.filter(lines, &failure_line?/1) do
-      [] -> List.last(lines, "")
-      failures -> Enum.join(failures, "\n")
+      [] -> Enum.take(lines, -1)
+      failures -> failures
     end
   end
 
-  defp failure_line?(line),
+  defp failure_line?({line, _printed_bytes}),
     do: String.starts_with?(line, "fatal: ") or String.starts_with?(line, "error: ")
 
   # An accepted address carries no credentials, but git can print one it was redirected
@@ -357,12 +361,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     do: pattern |> Regex.scan(text, capture: :all_but_first) |> MapSet.new(&hd/1)
 
   # Git's configuration can rewrite the repository's address to one with credentials. Git
-  # removes them from most messages, so it is asked which address it uses.
+  # removes them from most messages, so it is asked which address it uses. The accepted
+  # address has none, though its path can hold an @.
   defp plain_address?(%{url: nil}, _cd), do: false
 
   defp plain_address?(clone, cd) do
     case run(clone, ["ls-remote", "--get-url", "--end-of-options", clone.url], cd) do
-      {address, 0} -> not String.contains?(address, "@")
+      {answer, 0} ->
+        address = String.replace_suffix(answer, "\n", "")
+        address == clone.url or not String.contains?(address, "@")
+
       {_output, _code} -> false
     end
   end

@@ -240,26 +240,28 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
   test "a refused proxy is named unless git's address for the repository has credentials", %{
     base: base
   } do
-    output =
-      "fatal: unable to access 'https://git.example.com/playbooks.git/': " <>
-        "Failed to connect to 192.0.2.7 port 3128 after 0 ms: Couldn't connect to server"
+    refused = "Failed to connect to 192.0.2.7 port 3128 after 0 ms: Couldn't connect to server"
+    plain = "https://git.example.com/playbooks.git"
+    at_in_path = "https://git.example.com/team@one/playbooks.git"
 
     # Git prints the same address when its configuration adds credentials to it.
-    for {address, expected} <- [
-          {"https://git.example.com/",
-           "fatal: unable to access '<repository>': " <>
-             "Failed to connect to 192.0.2.7 port 3128 after 0 ms: Couldn't connect to server"},
-          {"https://192.0.2.7:3128?x@git.example.com/",
+    for {url, address, expected} <- [
+          {plain, "https://git.example.com/",
+           "fatal: unable to access '<repository>': " <> refused},
+          {at_in_path, "https://git.example.com/",
+           "fatal: unable to access '<repository>': " <> refused},
+          {plain, "https://192.0.2.7:3128?x@git.example.com/",
            "fatal: unable to access '<repository>': " <>
              "Failed to connect to <host> after 0 ms: Couldn't connect to server"}
         ] do
+      output = "fatal: unable to access '#{url}/': " <> refused
       rewrite = ["-c", "url.#{address}.insteadOf=https://git.example.com/"]
 
       runner = fn "git", args, opts ->
         if "--get-url" in args, do: run_git(rewrite ++ args, opts), else: {output, 128}
       end
 
-      assert failure_reason(base, output, git_runner: runner) == expected
+      assert failure_reason(base, output, git_url: url, git_runner: runner) == expected
     end
   end
 
@@ -281,9 +283,22 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     assert failure_reason(base, "fatal: Unsupported proxy syntax in 'svc:ex'ample#{token}") ==
              "fatal: Unsupported proxy syntax in '<proxy>'"
 
-    # Git leaves out what does not fit in 4096 bytes, here the @ that ends the credentials.
-    cut = "fatal: unable to access 'https://deploy:" <> String.duplicate("k/", 2027)
-    assert failure_reason(base, cut) == "fatal: unable to access '<credentials>"
+    # Git prints at most 4095 bytes of a line and leaves out the rest, here the @ that ends
+    # the credentials. Spaces at the cut still count.
+    access = "fatal: unable to access 'https://deploy:"
+
+    for tail <- [String.duplicate("k/", 2027) <> "k", "Sec/ret" <> String.duplicate(" ", 4048)] do
+      cut = access <> tail
+      assert byte_size(cut) == 4095
+      assert failure_reason(base, cut) == "fatal: unable to access '<credentials>"
+    end
+
+    # A shorter line was printed whole and keeps its cause.
+    whole = access <> String.duplicate("k", 3986) <> "@git.example.com/x.git/': #{unresolved}"
+    assert byte_size(whole) == 4091
+
+    assert failure_reason(base, whole) ==
+             "fatal: unable to access '<credentials>@git.example.com/x.git/': #{unresolved}"
 
     # The line git cut is shorter once the repository's address in it is replaced.
     url = "https://git.example.com/" <> String.duplicate("team/", 80) <> "site.git"
@@ -330,18 +345,34 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
       assert failure_reason(base, output) == expected
     end
 
-    # Git runs inside the clone and prints the path with that link resolved.
+    # Git runs inside the clone and prints the path with the links in it resolved: the
+    # cache directory's, or the clone's own.
     source = new_source!(tmp)
     commit!(source)
-    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
-    File.write!(Path.join([base, "repo-1", ".git", "index.lock"]), "")
 
-    {result, _rows, recorded} = sync_catalog(base, git_runner: git_from(source))
+    for linked <- ["parent", "clone"] do
+      volume = Path.join([tmp, linked, "volume"])
+      base = Path.join([tmp, linked, "play@books"])
+      File.mkdir_p!(volume)
+      if linked == "parent", do: File.ln_s!(volume, base)
 
-    reason = "fatal: Unable to create '<cache>/.git/index.lock': File exists."
-    assert result == {:error, {:git_failed, 128, reason}}
-    assert recorded.last_sync_summary == "git sync failed: " <> reason
-    assert recorded.parse_diagnostics == %{"git_error" => reason}
+      assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
+
+      if linked == "clone" do
+        moved = Path.join(volume, "elsewhere")
+        File.rename!(Path.join(base, "repo-1"), moved)
+        File.ln_s!(moved, Path.join(base, "repo-1"))
+      end
+
+      File.write!(Path.join([base, "repo-1", ".git", "index.lock"]), "")
+
+      {result, _rows, recorded} = sync_catalog(base, git_runner: git_from(source))
+
+      reason = "fatal: Unable to create '<cache>/.git/index.lock': File exists."
+      assert result == {:error, {:git_failed, 128, reason}}
+      assert recorded.last_sync_summary == "git sync failed: " <> reason
+      assert recorded.parse_diagnostics == %{"git_error" => reason}
+    end
   end
 
   test "a failed read of the stored playbooks fails the sync before any row is offered", %{
