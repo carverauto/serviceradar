@@ -1794,10 +1794,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # The targets that survive on a host are those resolving a credential on
   # some agent, less the query devices an explicit target on that same host
   # replaces (`merge_targets/2`). Their affinity and the agents that can compile
-  # all of them decide the owner; when no agent can, each explicit target's own
-  # affinity and agents decide its owner, the query devices emitting the host
-  # share one owner, and a replaced query device follows the explicit target
-  # replacing it.
+  # all of them decide the owner; when no agent can, the targets emitting one
+  # host string share the owner of the one `merge_targets/2` keeps first, an
+  # explicit target ahead of query devices, and a replaced query device follows
+  # the explicit targets on its host.
   defp endpoint_decision(host, entries, eligible) do
     replacer =
       Enum.find(entries, fn %{target: target} = entry ->
@@ -1822,19 +1822,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
     case common_agents(agent_sets) do
       [] when agent_sets != [] ->
-        query_decider =
+        deciders =
           surviving
-          |> Enum.filter(&(is_nil(&1.target) and is_list(eligible.(&1))))
-          |> Enum.min_by(& &1.identity, fn -> nil end)
+          |> Enum.group_by(&emitted_host(&1, host))
+          |> Map.new(fn {emitted, group} -> {emitted, Enum.min_by(group, &decider_rank/1)} end)
 
         %{
           affinity: affinity,
           rule_agents: agent_sets |> List.flatten() |> Enum.uniq(),
           split:
             for(
-              {entry, decider} <-
-                Enum.map(surviving, &{&1, if(&1.target, do: &1, else: query_decider)}) ++
-                  Enum.map(replaced, &{&1, replacer}),
+              entry <- surviving ++ replaced,
+              decider = Map.get(deciders, emitted_host(entry, host)),
               decider != nil,
               agents = eligible.(decider),
               is_list(agents),
@@ -1847,6 +1846,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         %{affinity: affinity, rule_agents: common, split: %{}}
     end
   end
+
+  defp emitted_host(%{target: nil}, host), do: host
+
+  defp emitted_host(%{target: target} = entry, _host),
+    do: endpoint_host(target.host) || entry_key(entry)
+
+  defp decider_rank(%{target: nil, identity: uid}), do: {1, uid}
+  defp decider_rank(%{target: target}), do: {0, target.name, target.id}
 
   defp common_agents([]), do: []
 

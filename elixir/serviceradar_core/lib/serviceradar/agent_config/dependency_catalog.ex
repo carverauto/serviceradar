@@ -18,6 +18,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Edge.AgentConfigGenerator
@@ -27,10 +28,12 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.VisibilityProfile
   alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.SNMPProfile
 
   defmodule Entry do
@@ -262,7 +265,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       ),
       config_server_entry(
         :mapper_credential_secret_config,
-        ServiceRadar.Credentials.NetworkCredentialSecret,
+        NetworkCredentialSecret,
         :mapper,
         MapperCompiler,
         secret_fields: [:secret_payload]
@@ -315,6 +318,13 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         NetworkCredentialRule,
         :snmp,
         SNMPCompiler
+      ),
+      config_server_entry(
+        :snmp_credential_secret_config,
+        NetworkCredentialSecret,
+        :snmp,
+        SNMPCompiler,
+        secret_fields: [:secret_payload]
       ),
       config_server_entry(
         :sysmon_profile_config,
@@ -392,24 +402,11 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       else: for_resource(DeviceAliasState)
   end
 
-  def for_notification(
-        %Notification{resource: NetworkCredentialRule, action: %{type: type} = action} = notice
-      ) do
-    previous =
-      case type do
-        :create -> nil
-        :destroy -> notice.data
-        _update -> notice.changeset && notice.changeset.data
-      end
+  def for_notification(%Notification{resource: NetworkCredentialRule} = notice),
+    do: snmp_scoped(notice, &snmp_monitoring_rule?/1)
 
-    current = if type == :destroy, do: nil, else: notice.data
-    snmp? = snmp_monitoring_rule?(previous) or snmp_monitoring_rule?(current)
-
-    NetworkCredentialRule
-    |> for_resource()
-    |> Enum.filter(&matches_action?(&1, action))
-    |> Enum.reject(&(&1.config_type == :snmp and not snmp?))
-  end
+  def for_notification(%Notification{resource: NetworkCredentialSecret} = notice),
+    do: snmp_scoped(notice, &SNMPCredential.snmp_credential?/1)
 
   def for_notification(%Notification{resource: resource, action: action}) do
     resource
@@ -428,9 +425,28 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
 
   defp mapper_alias(_record), do: nil
 
-  defp snmp_monitoring_rule?(%{provider: "snmp"} = rule) do
-    Map.get(rule, :purpose) in [nil, "", "snmp_monitoring"] and Map.get(rule, :enabled) != false
+  defp snmp_scoped(
+         %Notification{resource: resource, action: %{type: type} = action} = notice,
+         snmp_record?
+       ) do
+    previous =
+      case type do
+        :create -> nil
+        :destroy -> notice.data
+        _update -> notice.changeset && notice.changeset.data
+      end
+
+    current = if type == :destroy, do: nil, else: notice.data
+    snmp? = Enum.any?([previous, current], &(&1 != nil and snmp_record?.(&1)))
+
+    resource
+    |> for_resource()
+    |> Enum.filter(&matches_action?(&1, action))
+    |> Enum.reject(&(&1.config_type == :snmp and not snmp?))
   end
+
+  defp snmp_monitoring_rule?(%{provider: "snmp"} = rule),
+    do: Map.get(rule, :enabled) != false and CredentialResolver.snmp_monitoring_rule?(rule)
 
   defp snmp_monitoring_rule?(_rule), do: false
 

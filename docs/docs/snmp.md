@@ -258,7 +258,8 @@ Within a partition, agents using the same profile divide the work. Core
 assigns each polling host to one agent, keeping explicit targets and query
 results that use the same management address together. If credential rules
 leave no single agent able to poll every target on a host, core instead
-assigns each target to an agent that can poll it. Different profiles
+assigns each target to an agent that can poll it, while targets that poll
+the same address string still share one agent. Different profiles
 make independent assignments, so avoid overlapping their targets.
 
 Core normally chooses among online agents that advertise SNMP support.

@@ -1686,7 +1686,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     )
   end
 
-  defp snmp_monitoring_rule?(rule) do
+  @doc "Whether a credential rule's purpose selects it for SNMP monitoring."
+  def snmp_monitoring_rule?(rule) do
     case to_string(Map.get(rule, :purpose) || "") do
       "" -> true
       "snmp_monitoring" -> true

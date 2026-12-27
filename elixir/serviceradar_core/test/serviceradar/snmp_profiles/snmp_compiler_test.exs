@@ -2600,6 +2600,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       {:ok, _} = set_profile_as_default(profile, actor)
       explicit_target(profile, "SplitReplIp#{unique}", management_ip, %{}, actor)
+
+      explicit_target(
+        profile,
+        "SplitReplZInline#{unique}",
+        management_ip,
+        %{community: "inline-community"},
+        actor
+      )
+
       explicit_target(profile, "SplitReplName#{unique}", child_hostname, %{}, actor)
 
       {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
@@ -2611,7 +2620,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
             target["host"] == management_ip,
             do: {agent, target["community"]}
 
-      assert polled_on_management_ip == [{agent_a, "repl-a-community"}]
+      assert [{^agent_a, community}] = polled_on_management_ip
+      assert community in ["repl-a-community", "inline-community"]
       refute Enum.any?(config_a["targets"], &(&1["host"] == child_hostname))
 
       assert [%{"host" => ^child_hostname, "community" => "repl-b-community"}] =
