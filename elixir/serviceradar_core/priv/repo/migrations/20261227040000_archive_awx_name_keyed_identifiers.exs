@@ -29,23 +29,6 @@ defmodule ServiceRadar.Repo.Migrations.ArchiveAwxNameKeyedIdentifiers do
   def archive_and_scrub_statements(schema) do
     [
       """
-      CREATE TABLE IF NOT EXISTS #{schema}.device_identifier_archive (
-        id bigint PRIMARY KEY,
-        device_id text NOT NULL,
-        identifier_type text NOT NULL,
-        identifier_value text NOT NULL,
-        partition text NOT NULL DEFAULT 'default',
-        confidence text,
-        source text,
-        first_seen timestamptz,
-        last_seen timestamptz,
-        verified boolean NOT NULL DEFAULT false,
-        metadata jsonb NOT NULL DEFAULT '{}',
-        archived_at timestamptz NOT NULL DEFAULT timezone('utc', now()),
-        archive_reason text NOT NULL DEFAULT ''
-      )
-      """,
-      """
       INSERT INTO #{schema}.device_identifier_archive
         (id, device_id, identifier_type, identifier_value, partition, confidence,
          source, first_seen, last_seen, verified, metadata, archive_reason)
