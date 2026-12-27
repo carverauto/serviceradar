@@ -200,6 +200,21 @@ rust_test(
     deps = ["@crates//:tempfile"],
 )
 
+rust_test(
+    name = "pcap_replay_test",
+    srcs = ["tests/pcap_replay_test.rs"],
+    crate_features = NETPROBE_FEATURES,
+    data = [":netprobe"],
+    env = {
+        "NETPROBE_BINARY": "$(rootpath :netprobe)",
+    },
+    proc_macro_deps = NETPROBE_PROC_MACROS,
+    deps = NETPROBE_DEPS + [
+        ":netprobe_lib",
+        "@crates//:tempfile",
+    ],
+)
+
 # Privileged production-object gate for the TCP attribution lifecycle. This is
 # intentionally separate from :netprobe_test: it needs a Linux host with
 # CAP_BPF, CAP_PERFMON, and CAP_NET_ADMIN, loads the exact eBPF object shipped
