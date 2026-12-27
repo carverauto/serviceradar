@@ -2,7 +2,15 @@ use crate::Node;
 use super::*;
 
 impl CompiledStatefulRule {
-    pub(super) fn recovers(&self, raw: Node<'_>) -> bool {
+    pub(super) fn event_admission(&self, record: &RecordView<'_>) -> Option<bool> {
+        let recovery = self.recovers(record.raw);
+        (recovery
+            || (self.anomaly_open && match_subject_prefix(record.subject, &self.rule.match_clause))
+            || self.matches(Signal::Event, record.raw))
+            .then_some(recovery)
+    }
+
+    fn recovers(&self, raw: Node<'_>) -> bool {
         self.rule.match_clause.get("recovery").and_then(Value::as_object)
             .is_some_and(|clause| event_matches_with(raw, clause, self.recovery_predicates.as_ref()))
     }
@@ -50,11 +58,18 @@ impl CompiledRuleIndex {
         };
         let value = |key: &str| record.borrowed_group_value(key);
         buckets.collect_candidates(record, rules.len(), scratch);
-        if signal == Signal::Event && scratch.iter().any(|&idx| rules[idx].anomaly_open) {
+        if signal == Signal::Event && scratch.iter().any(|&idx| {
+            let compiled = &rules[idx];
+            compiled.anomaly_open && compiled.event_admission(record).is_some()
+                && compiled.rule.group_by.iter().all(|key| value(key).is_some())
+        }) {
             return false;
         }
         for &idx in scratch.iter() {
             let compiled = &rules[idx];
+            if compiled.anomaly_open {
+                continue;
+            }
             let recovery = signal == Signal::Event && compiled.recovers(record.raw);
             if recovery || compiled.matches(signal, record.raw) {
                 let rule = &compiled.rule;

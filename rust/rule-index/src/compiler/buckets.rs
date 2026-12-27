@@ -10,7 +10,7 @@ use crate::trie::SubjectTrie;
 
 #[derive(Default)]
 pub(super) struct LookupBuckets {
-    pub(super) subject_trie: SubjectTrie,
+    subject_trie: SubjectTrie,
     service_name: HashMap<String, Vec<usize>>,
     metric_name: HashMap<String, Vec<usize>>,
     event_type: HashMap<String, Vec<usize>>,

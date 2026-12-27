@@ -15,6 +15,7 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   alias ServiceRadar.EventWriter.Processors.Logs
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefaults
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.ScriptedStatefulAlertEngine
@@ -63,6 +64,32 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     ScriptedStatefulAlertEngine.use_in_test()
 
     {:ok, fe_http: StreamLoadFE.start!()}
+  end
+
+  test "partial writer updates retain the other bound and increment the stored version" do
+    assert {:ok, initial} = Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
+    assert {:ok, raised} = Settings.update_settings(%{load_concurrency_min: 6})
+    assert {raised.load_concurrency_min, raised.load_concurrency_max} == {6, 8}
+    assert {:ok, lowered} = Settings.update_settings(%{load_concurrency_max: 7})
+    assert {:ok, ^lowered} = Settings.get_settings()
+    assert {lowered.load_concurrency_min, lowered.load_concurrency_max} == {6, 7}
+    assert lowered.version == initial.version + 2
+  end
+
+  test "conflicting concurrent writer bounds cannot both commit" do
+    assert {:ok, initial} = Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
+
+    results =
+      [%{load_concurrency_min: 4}, %{load_concurrency_max: 3}]
+      |> Enum.map(fn attrs -> Task.async(fn -> Settings.update_settings(attrs) end) end)
+      |> Task.await_many()
+
+    assert [{:ok, saved}] = Enum.filter(results, &match?({:ok, _}, &1))
+    assert [{:error, %Ecto.Changeset{errors: errors}}] = Enum.filter(results, &match?({:error, _}, &1))
+    assert Keyword.has_key?(errors, :load_concurrency_max)
+    assert {:ok, ^saved} = Settings.get_settings()
+    assert {saved.load_concurrency_min, saved.load_concurrency_max} in [{4, 8}, {2, 3}]
+    assert saved.version == initial.version + 1
   end
 
   test "inventory versions retain their source subject and maximum fence in CNPG" do

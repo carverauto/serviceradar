@@ -298,12 +298,18 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         payload: &events[0],
         ..binary[0].1
     };
+    let inventory = MessageView {
+        subject: "events.analytics.inventory.lifecycle", payload: payloads::INVENTORY_EVENT, ..event
+    };
     let availability = MessageView {
         subject: "availability.transitions.example",
         payload: br#"{"device_uid":"sr:example","from_state":"unknown","to_state":"available","changed_at":"2026-01-01T00:00:00Z"}"#,
         ..event
     };
-    let messages = [binary.as_slice(), &[(DatasetId::Events, event), (DatasetId::AvailabilityTransitions, availability)]].concat();
+    let messages = [binary.as_slice(), &[
+        (DatasetId::Events, event), (DatasetId::Events, inventory),
+        (DatasetId::AvailabilityTransitions, availability),
+    ]].concat();
     let sr_ctx = TransformContext {
         snapshots: &snapshots,
         starrocks_enabled: true,
@@ -314,7 +320,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         starrocks_enabled: false,
         msg_idx: 1,
     };
-    let check_matches = |dataset, outputs: &mut TransformOutputs| {
+    let check_matches = |dataset, subject: &str, outputs: &TransformOutputs| {
         match dataset {
             DatasetId::Logs | DatasetId::Events => {
                 if dataset == DatasetId::Logs {
@@ -323,6 +329,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     assert!(!payload.contains("origin") && !payload.contains("forged"));
                     assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
                         Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(req)) if req.severity_id == 1)));
+                } else if subject == inventory.subject {
+                    let candidate = &outputs.candidates[0];
+                    assert_eq!(candidate.rule_id, "019b1000-0000-7000-8000-000000000018");
+                    assert_eq!(candidate.group_key, "device=sr:dev-1|package.identity_key=pkg-a|cve_id=CVE-2026-0001");
                 } else {
                     assert_eq!(outputs.candidates[0].group_key, "port=443|active=true");
                     assert_eq!(outputs.candidates[0].group_values_json, r#"{"port":"443","active":"true"}"#);
@@ -374,16 +384,12 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         if *dataset != DatasetId::Flows {
             let payload = match dataset {
                 DatasetId::Metrics => &metric_batches[1][..],
-                DatasetId::Events => &events[1],
+                DatasetId::Events if msg.subject == event.subject => &events[1],
                 _ => msg.payload,
             };
             let pg_out = dispatch_dataset(
-                *dataset,
-                &MessageView { payload, ..*msg },
-                &pg_ctx,
-                &mut arena,
-                &mut pg_sinks,
-                &mut outputs,
+                *dataset, &MessageView { payload, ..*msg }, &pg_ctx,
+                &mut arena, &mut pg_sinks, &mut outputs,
             )
             .expect("warm-up pgcopy dispatch");
             assert_eq!(pg_out, TransformOutcome::Stored, "pgcopy {dataset:?}");
@@ -409,10 +415,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         let mut flows_total = 0usize;
         for iter in 0..HOTPATH_ITERATIONS {
             for (idx, (dataset, msg)) in messages.iter().enumerate() {
-                let msg_idx = (iter * 8 + idx) as u32;
+                let msg_idx = (iter * messages.len() + idx) as u32;
                 let msg = &MessageView {
                     payload: match dataset {
-                        DatasetId::Events => &events[iter % events.len()],
+                        DatasetId::Events if msg.subject == event.subject => &events[iter % events.len()],
                         DatasetId::Metrics => &metric_batches[iter],
                         DatasetId::OtelTraces => &traces[iter + 1],
                         DatasetId::Flows => &flows[iter + 1],
@@ -426,7 +432,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 let outcome = dispatch_dataset(
                     *dataset, msg, &sr_ctx, &mut arena, &mut csv_sinks, &mut outputs,
                 ).unwrap();
-                check_matches(*dataset, &mut outputs);
+                check_matches(*dataset, msg.subject, &outputs);
                 black_box(&outcome);
                 let sr_n =
                     handoff_sinks_to_coalescers(*dataset, msg_idx, &mut csv_sinks, &mut csv_coalescers, &mut outputs, now);
@@ -447,7 +453,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                         &mut outputs,
                     )
                     .unwrap();
-                    check_matches(*dataset, &mut outputs);
+                    check_matches(*dataset, msg.subject, &outputs);
                     black_box(&pg_outcome);
                     let pg_n = handoff_sinks_to_coalescers(
                         *dataset,
@@ -481,19 +487,12 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             outputs.clear();
             arena.reset_scratch();
         }
-        (
-            csv_total,
-            pg_total,
-            logs_total,
-            metrics_total,
-            traces_total,
-            flows_total,
-        )
+        (csv_total, pg_total, logs_total, metrics_total, traces_total, flows_total)
     });
     assert_eq!(csv_logs, 2 * HOTPATH_ITERATIONS, "logs + snmp traps rows");
     assert_eq!(csv_metrics, 102 * HOTPATH_ITERATIONS, "timeseries_metrics rows");
     assert_eq!(csv_traces, HOTPATH_ITERATIONS, "otel_traces rows");
     assert_eq!(csv_flows, HOTPATH_ITERATIONS, "ocsf_network_activity rows");
-    assert_eq!(csv_rows, 109 * HOTPATH_ITERATIONS, "total CSV rows");
-    assert_eq!(pg_rows, 108 * HOTPATH_ITERATIONS, "total PGCOPY rows");
+    assert_eq!(csv_rows, 110 * HOTPATH_ITERATIONS, "total CSV rows");
+    assert_eq!(pg_rows, 109 * HOTPATH_ITERATIONS, "total PGCOPY rows");
 }

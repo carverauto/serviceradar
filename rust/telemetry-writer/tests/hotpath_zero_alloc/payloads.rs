@@ -261,6 +261,17 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
     }
 }
 
+pub const INVENTORY_EVENT: &[u8] = br#"{
+    "id":"019b1000-177b-7817-8d1e-b0b6f4fbc340","time":1765500000123,
+    "log_name":"signals.analytics.inventory.vulnerability_assessment",
+    "class_uid":2002,"category_uid":2,"type_uid":200202,"activity_id":2,
+    "device":{"uid":"sr:dev-1"},"unmapped":{
+        "signal_type":"inventory","event_type":"vulnerability_assessment",
+        "assessment_status":"active","assessment":"confirmed","disposition":"affected",
+        "finding_status":"open","package":{"identity_key":"pkg-a"},"cve_id":"CVE-2026-0001"
+    }
+}"#;
+
 pub fn event_payload(prefix: &str) -> Vec<u8> {
     let mut attributes = serde_json::Map::new();
     for i in 0..32 {
@@ -277,6 +288,23 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     let settings = br#"{"candidate_inline_max_bytes":1280}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
     let rules = br#"{"event_rules":[
+        {"rule_id":"019b1000-0000-7000-8000-000000000017","enabled":true,"signal":"event",
+         "priority":44,"name":"causal_prediction_health_finding",
+         "match":{"subject_prefix":"signals.analytics.predictions",
+            "attribute_equals":{"signal_type":"prediction","event_type":["anomaly","anomaly_detection"],
+                "anomaly.state":["anomaly_open","anomaly_update","anomaly_drift_open","anomaly_drift_update","open","anomalous"]},
+            "recovery":{"subject_prefix":"signals.analytics.predictions",
+                "attribute_equals":{"signal_type":"prediction","event_type":["anomaly","anomaly_detection"],
+                    "anomaly.state":["anomaly_clear","anomaly_drift_clear","clear","cleared","inactive"]}}},
+         "group_by":["device","anomaly.series_key"]},
+        {"rule_id":"019b1000-0000-7000-8000-000000000018","enabled":true,"signal":"event",
+         "priority":45,"name":"endpoint_inventory_vulnerability",
+         "match":{"subject_prefix":"signals.analytics.inventory.vulnerability_assessment",
+            "attribute_equals":{"signal_type":"inventory","event_type":"vulnerability_assessment",
+                "assessment_status":"active","assessment":"confirmed","disposition":"affected","finding_status":"open"},
+            "recovery":{"subject_prefix":"signals.analytics.inventory.vulnerability_assessment",
+                "attribute_equals":{"signal_type":"inventory","event_type":"vulnerability_assessment","finding_status":"resolved"}}},
+         "group_by":["device","package.identity_key","cve_id"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000013","enabled":true,"signal":"event",
          "match":{"body_contains":"accepted connection","subject_prefix":"events."},"group_by":["port","active"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000015","enabled":true,"signal":"event",

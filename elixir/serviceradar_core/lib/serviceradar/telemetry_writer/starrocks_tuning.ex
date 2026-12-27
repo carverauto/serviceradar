@@ -27,42 +27,36 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
 
   # Table names and distribution keys match `priv/starrocks/*.sql`.
   @dataset_table_specs %{
-    "logs" => %{table: "logs", hash_key: "id", default_buckets: 2},
-    "events" => %{table: "events", hash_key: "id", default_buckets: 2},
+    "logs" => %{table: "logs", hash_key: "id"},
+    "events" => %{table: "events", hash_key: "id"},
     "timeseries_metrics" => %{
       table: "timeseries_metrics",
-      hash_key: "series_key",
-      default_buckets: 4
+      hash_key: "series_key"
     },
-    "otel_metrics" => %{table: "otel_metrics", hash_key: "id", default_buckets: 1},
+    "otel_metrics" => %{table: "otel_metrics", hash_key: "id"},
     "otel_metric_points" => %{
       table: "otel_metric_points",
-      hash_key: "id",
-      default_buckets: 1
+      hash_key: "id"
     },
-    "otel_traces" => %{table: "otel_traces", hash_key: "trace_id", default_buckets: 2},
-    "flows" => %{table: "ocsf_network_activity", hash_key: "id", default_buckets: 2},
+    "otel_traces" => %{table: "otel_traces", hash_key: "trace_id"},
+    "flows" => %{table: "ocsf_network_activity", hash_key: "id"},
     "flow_attribution" => %{
       table: "flow_process_attribution_observations",
-      hash_key: "`partition`, local_ip",
-      default_buckets: 8
+      hash_key: "`partition`, local_ip"
     },
     "bmp_routing_events" => %{
       table: "bmp_routing_events",
-      hash_key: "id",
-      default_buckets: 1
+      hash_key: "id"
     },
-    "mtr_traces" => %{table: "mtr_traces", hash_key: "id", default_buckets: 1},
-    "mtr_hops" => %{table: "mtr_hops", hash_key: "id", default_buckets: 2},
+    "mtr_traces" => %{table: "mtr_traces", hash_key: "id"},
+    "mtr_hops" => %{table: "mtr_hops", hash_key: "id"},
     "device_availability_transitions" => %{
       table: "device_availability_transitions",
-      hash_key: "device_uid",
-      default_buckets: 1
+      hash_key: "device_uid"
     },
     "rum_beacons" => %{
       table: "rum_beacons",
-      hash_key: "web_property_id",
-      default_buckets: 4
+      hash_key: "web_property_id"
     }
   }
 

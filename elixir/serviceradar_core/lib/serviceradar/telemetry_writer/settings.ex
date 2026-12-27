@@ -206,7 +206,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   Creates or updates the singleton settings row.
 
   The supplied attributes are validated against the current row, then written
-  in one statement: an insert of defaults plus the changes, or, on conflict
+  in one statement as an insert of the validated values or, on conflict
   with the existing singleton, an update of only the changed fields with
   `version = version + 1`. Concurrent updates therefore never lose a version
   bump or overwrite each other's untouched fields; the cross-field concurrency
@@ -218,20 +218,21 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
       changeset = changeset(current || defaults(), attrs)
 
       if changeset.valid? do
-        upsert_changes(changeset.changes)
+        upsert_changes(changeset)
       else
         {:error, changeset}
       end
     end
   end
 
-  defp upsert_changes(changes) do
-    changes = Map.take(changes, @editable_fields)
+  defp upsert_changes(changeset) do
+    changes = Map.take(changeset.changes, @editable_fields)
+    values = changeset |> apply_changes() |> Map.take(@editable_fields)
     now = DateTime.utc_now()
     set = Map.to_list(changes) ++ [updated_at: now]
 
     Repo.transaction(fn ->
-      with {:ok, settings} <- insert_settings(changes, set),
+      with {:ok, settings} <- insert_settings(values, set),
            :ok <- enqueue_snapshot(settings) do
         settings
       else
@@ -248,9 +249,9 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     end
   end
 
-  defp insert_settings(changes, set) do
+  defp insert_settings(values, set) do
     defaults()
-    |> change(changes)
+    |> change(values)
     |> put_change(:id, Ash.UUIDv7.generate())
     |> put_change(:singleton, true)
     |> put_change(:version, 1)

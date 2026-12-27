@@ -133,14 +133,9 @@ impl CompiledRuleIndex {
         for idx in candidate_idxs {
             let compiled = &self.event_rules[idx];
             let rule = &compiled.rule;
-            let is_match = compiled.matches(Signal::Event, record.raw);
-            let is_recovery = compiled.recovers(record.raw);
-            let is_anomaly_candidate =
-                compiled.anomaly_open && match_subject_prefix(record.subject, &rule.match_clause);
-
-            if !(is_match || is_recovery || is_anomaly_candidate) {
+            let Some(is_recovery) = compiled.event_admission(record) else {
                 continue;
-            }
+            };
             let Some((group_key, group_values)) = build_group(&rule.group_by, record.raw) else {
                 continue;
             };
@@ -282,7 +277,6 @@ fn compile_stateful_rules(
         let predicates = CompiledPredicates::compile(&rule.match_clause);
         let recovery_predicates = rule.match_clause.get("recovery")
             .and_then(Value::as_object).map(CompiledPredicates::compile);
-        let anomaly_open = anomaly_open_rule(&rule);
         let read_fields: Arc<[String]> =
             collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert)
                 .into();
@@ -293,23 +287,15 @@ fn compile_stateful_rules(
         {
             in_catch_all = true;
         }
-        if anomaly_open
-            && let Some(prefix) = rule
-                .match_clause
-                .get("subject_prefix")
-                .and_then(Value::as_str)
-        {
-            buckets.subject_trie.insert_prefix(prefix, idx);
-        }
         if in_catch_all {
             catch_all_count += 1;
         }
 
         compiled.push(CompiledStatefulRule {
+            anomaly_open: anomaly_open_rule(&rule),
             rule,
             predicates,
             recovery_predicates,
-            anomaly_open,
             read_fields,
         });
     }
