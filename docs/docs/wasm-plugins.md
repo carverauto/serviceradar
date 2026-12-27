@@ -1094,12 +1094,16 @@ stored encrypted in the credential store, is never returned by any read of the
 repository, and never appears in an audit record -- the UI shows only whether one
 is attached.
 
-Attaching or replacing a token, or changing the URL of a repository that has
-one, needs the `settings.credentials.manage` permission in addition to
-`plugins.repositories.manage`. Removing the token does not. Removing or replacing
-a token also marks the stored credential as no longer in use, unless another
-record or a live grant still uses it: the credentials inventory shows it as
-disabled. This does not revoke the token at GitHub.
+See [repository credentials](./credentials.md#repository-credentials) for when
+you also need `settings.credentials.manage`. If you submit a token without
+that permission, the page saves neither the token nor the other edits.
+
+Leave the token field blank to keep the current token. Repository managers
+can use **Remove stored token** without credential management permission.
+Removing or replacing a token disables rotation of the previous credential
+unless another record or a live broker grant still uses it. The inventory
+shows the credential as disabled when rotation stops. This does not revoke
+the token at GitHub.
 
 Two behaviours worth knowing:
 

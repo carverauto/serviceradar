@@ -45,6 +45,35 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
     %{user: AccountsFixtures.user_fixture(%{role: :admin})}
   end
 
+  test "the catalog API returns only the credential refusal for binding or moving", %{conn: conn, user: user} do
+    repo = catalog_repository!()
+    user = grant_permissions(user, ["catalog.repositories.manage"])
+    path = "/api/v2/catalog/repositories"
+
+    for id <- [repo.credential_secret_id, Ash.UUID.generate()] do
+      attrs = %{
+        "name" => unique_name(),
+        "repo_url" => catalog_url(),
+        "credential_secret_id" => id,
+        "provider_type" => "gitea",
+        "mode" => "release_catalog",
+        "signing_key_id" => "example",
+        "signing_public_key" => public_key()
+      }
+
+      result = conn |> log_in_api_user(user) |> post(path, %{"repository" => attrs})
+      assert json_response(result, 422) == %{"error" => @refusal}
+    end
+
+    result =
+      conn
+      |> log_in_api_user(user)
+      |> put(path <> "/" <> repo.id, %{"repository" => %{"repo_url" => catalog_url()}})
+
+    assert json_response(result, 422) == %{"error" => @refusal}
+    assert reload(repo).repo_url == repo.repo_url
+  end
+
   describe "the catalog page" do
     test "a repository manager cannot change the address of a repository with a token", %{conn: conn, user: user} do
       repository = catalog_repository!()

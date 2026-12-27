@@ -17,7 +17,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   alias Ash.Error.Invalid
   alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.Manifest
-  alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.RepositoryCredentials
   alias ServiceRadarWebNG.Plugins.Assignments
   alias ServiceRadarWebNG.Plugins.EgressConnectivityCheck
@@ -1841,8 +1840,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp normalize_repository_result({:ok, repository}), do: {:ok, repository}
 
   defp normalize_repository_result({:error, %Invalid{errors: errors}}),
     do: {:error, Enum.map(errors, &repository_error_message/1)}

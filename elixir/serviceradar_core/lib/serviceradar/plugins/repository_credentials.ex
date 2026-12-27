@@ -8,25 +8,16 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   all of which an encrypted column on the repository row would have to
   reimplement. `IntegrationSource` binds its credentials the same way.
 
-  Two consequences worth stating, because they are the reason for this module
-  rather than inline calls:
-
     * **Nothing here returns the token except `fetch_token/2`**, which is called
       at fetch time by the importer. Repository reads expose only
       `credential_attached?`, so a token cannot leak through a list view, a
       calculation, or an audit record.
 
-    * **A secret is never updated in place, and never deleted.** AshCloak's
-      encryption of `secret_payload` is a non-atomic change and the resource has
-      no primary read for Ash to atomically upgrade through, so any update that
-      sets a payload fails with `MustBeAtomic`. The resource also has no destroy
-      action -- deliberately: its retirement mechanism is the rotation state
-      machine. Replacing a token therefore creates a new secret and retires the
-      old one with `disable_rotation`; clearing retires it the same way. A secret
-      that is still in use -- by another record or a live broker grant -- is left
-      as it is. The binding change and the retirement commit together or not at
-      all, so a failed usage lookup leaves the repository and its secret as they
-      were.
+    * **Replacement creates a new secret.** Updating the payload in place would
+      change the token for every consumer sharing the secret. Removal and
+      replacement disable rotation of the previous secret only when no record
+      or live broker grant still uses it. If the usage check or retirement
+      fails, the transaction rolls back the binding change too.
 
     * **Resolution goes through `SecretBroker`**, not through hand-decryption,
       so every read of the token is recorded in
@@ -78,8 +69,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
 
   Replacement creates a new secret, moves the repository's reference to it, then
   retires the previous one if nothing else uses it, all in one transaction.
-  Nothing is left active and unreferenced. Only the repository's id is used;
-  the reference replaced is the one stored when the row is locked.
+  Only the repository's id is used. The stored row is locked before deciding
+  which reference to replace.
   """
   @spec put_token(PluginRepository.t(), String.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
@@ -278,19 +269,14 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
 
   defp queue_notifications({:error, _reason} = error), do: error
 
-  # No destroy action exists on the resource; `disable_rotation` is its
-  # retirement transition, and `WriteSecretLifecycleEvent` implements atomic/3
-  # so it survives Ash's atomic upgrade.
+  # Permanent deletion requires separate confirmation. The retirement transition
+  # preserves the secret and its lifecycle event through Ash's atomic upgrade.
   #
   # The lifecycle actor also reads the secret: detaching a token needs only the
   # repository permission, and a caller with no more than that cannot read secrets.
   #
-  # Disabling marks the secret as no longer in use; the credentials inventory
-  # shows it as disabled and it is no longer rotated. It does not revoke the
-  # token. Other records and live broker grants can use the same secret, so it
-  # is retired only when the usage inventory reports it unused -- the rule
-  # credential deletion applies. A secret that is already disabled is left as
-  # it is.
+  # Use the same usage check as guarded deletion. Disabling rotation does
+  # not revoke a token or prevent internal resolution.
   defp retire_if_unused(nil), do: :ok
 
   #
@@ -318,7 +304,7 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
 
   # `identity :unique_provider_name, [:provider, :name]` means a name derived only
   # from the repository would collide the moment a token is replaced, since
-  # replacement creates a new secret alongside the retired one. The suffix keeps
+  # replacement creates a new secret alongside the previous one. The suffix keeps
   # the repository recognisable while letting its credentials accumulate a
   # history.
   defp secret_name(repository),

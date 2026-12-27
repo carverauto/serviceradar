@@ -976,6 +976,23 @@ or rule referenced by any `DeclarativeCheckCredentialBinding`,
 `InstalledSolutionPackCredentialBinding`, or `CatalogRepository` is refused
 with `credential_in_use` until the binding is cleared or replaced.
 
+### Repository credentials
+
+Repository managers also need `settings.credentials.manage` to attach or
+replace a stored credential. While a credential is attached, the same permission
+is required to change where the repository uses it.
+
+- **Solution Pack catalog** -- repository URL, provider, mode, branch, base path,
+  or push strategy. The catalog API returns HTTP 422 for a refused change.
+- **Plugin repository** -- repository URL. New and replacement credentials must
+  be API tokens with provider `github`. Keeping the current credential does
+  not trigger a provider check.
+
+The rule compares normalized values, so an equivalent URL spelling is allowed.
+Repository managers without the extra permission can still edit other settings,
+change the URL of a repository without a credential, or remove a credential
+unless the repository uses `gitops_tree` mode, which requires one.
+
 ### SNMP
 
 SNMP is a protocol ServiceRadar speaks itself, so its descriptor is
@@ -1111,13 +1128,9 @@ Changing where a stored credential is used needs the
 `settings.credentials.manage` permission. This covers selecting a credential
 for a job, controller, or device; a controller's URL or TLS verification while
 it has a stored secret; and the seeds, SRQL query, and discovery mode of a job
-that has an SNMP credential. For a Solution Pack catalog repository it covers
-the credential and, while one is set, the repository URL, provider, mode,
-branch, base path, and push strategy. For a plugin repository it covers the
-access token and, while one is stored, the repository URL. Another spelling of
-the same repository URL is not a change. Users without the permission can still
-edit the other settings, and can remove a catalog or plugin repository's
-credential unless the repository mode requires one. See [AWX / AAP](#awx--aap)
+that has an SNMP credential. Users without the permission can still edit the
+other settings. See [repository credentials](#repository-credentials) for
+Solution Pack and plugin repositories and [AWX / AAP](#awx--aap)
 for Ansible controllers and playbook repositories.
 
 An SNMP discovery job without a credential still saves and runs, but probes
