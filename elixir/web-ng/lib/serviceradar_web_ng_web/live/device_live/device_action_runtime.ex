@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
   import Phoenix.LiveView, only: [clear_flash: 2, put_flash: 3, push_patch: 2]
 
   alias Ash.Error.Invalid
+  alias ServiceRadarWebNG.Devices.Restore
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceFormData
@@ -67,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
     scope = socket.assigns.current_scope
     device_uid = socket.assigns.device_uid
 
-    case DeviceResourceData.restore(scope, device_uid) do
+    case Restore.restore(scope, device_uid) do
       :ok ->
         socket
         |> put_flash(:info, "Device restored")

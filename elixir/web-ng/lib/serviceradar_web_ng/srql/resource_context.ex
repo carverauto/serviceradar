@@ -15,7 +15,20 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
 
   @time_keys %{"events" => "time", "logs" => "timestamp", "alerts" => "triggered_at"}
 
-  def execute(translation, run_source, query \\ &SRQL.query/2, assignments \\ &FleetQuery.assignments/2)
+  # The lookups of a page may take this long, within the deadline of its query.
+  @budget_ms 2000
+
+  @doc """
+  Runs the source query and adds a context to every row. The deadline and `budget_ms` are
+  milliseconds, the deadline absolute monotonic; either can be `:infinity`.
+  """
+  def execute(
+        translation,
+        run_source,
+        query \\ &SRQL.query/2,
+        assignments \\ &FleetQuery.assignments/2,
+        budget_ms \\ @budget_ms
+      )
 
   def execute(
         %{
@@ -32,7 +45,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
         } = translation,
         run_source,
         query,
-        assignments
+        assignments,
+        budget_ms
       )
       when is_map_key(@time_keys, entity) and is_binary(sql) and sql != "" and is_list(params) and limit in 1..20 do
     source = translation |> Map.delete("read_model") |> Map.put("sql", sql) |> Map.put("params", params)
@@ -45,14 +59,14 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
         query: query,
         assignments: assignments,
         checked: DateTime.utc_now(),
-        deadline: min(deadline, System.monotonic_time(:millisecond) + 2000)
+        deadline: min(deadline, Batch.deadline(budget_ms))
       }
 
       enrich(response, page, limit)
     end
   end
 
-  def execute(_, _, _, _), do: {:error, :unsupported_read_model}
+  def execute(_, _, _, _, _), do: {:error, :unsupported_read_model}
 
   defp enrich(%{"results" => rows, "schema" => %{"columns" => columns}} = response, page, limit)
        when length(rows) <= limit do

@@ -77,6 +77,31 @@ defmodule ServiceRadar.SNMPProfiles.TargetLimit do
     end
   end
 
+  @doc """
+  The agents among `agent_ids` that refuse `profile` in `partition`. Each
+  agent's limit is resolved on its own and the targets are counted once, up to
+  the widest of those limits. A failed read is an error.
+  """
+  @spec refused_agents(map(), [String.t()], String.t() | nil) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def refused_agents(_profile, [], _partition), do: {:ok, []}
+
+  def refused_agents(profile, agent_ids, partition) do
+    with {:ok, limits} <- agent_limits(agent_ids, partition),
+         {:ok, count} <- count_targets(profile, limits |> Enum.map(&elem(&1, 1)) |> Enum.max()) do
+      {:ok, for({agent_id, limit} <- limits, count > limit, do: agent_id)}
+    end
+  end
+
+  defp agent_limits(agent_ids, partition) do
+    Enum.reduce_while(agent_ids, {:ok, []}, fn agent_id, {:ok, limits} ->
+      case limit(agent_id, partition) do
+        {:ok, limit} -> {:cont, {:ok, [{agent_id, limit} | limits]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   @doc "What an operator is told about a refused profile, and what to do about it."
   @spec message(refusal()) :: String.t()
   def message(refusal) do

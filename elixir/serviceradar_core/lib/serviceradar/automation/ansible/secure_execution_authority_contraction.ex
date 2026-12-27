@@ -21,6 +21,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Repo
 
   require Logger
@@ -86,7 +87,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
              %{state: :failed, ended_at: now, diagnostics: diagnostics},
              actor: @actor
            ),
-         :ok <- mark_targets_failed(resources.targets, diagnostics) do
+         :ok <- mark_targets_failed(resources.targets, diagnostics),
+         :ok <- WeeklyDelegation.pause_denied(operation) do
       %{attempt: denied_attempt, execution: execution, operation: operation}
     else
       {:error, denial_reason} -> rollback(opts, denial_reason)
@@ -115,15 +117,18 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
   end
 
   defp deny_attempt(attempt, reason, now, opts) do
-    attempt_store(opts).deny_incomplete(
-      attempt,
-      %{
-        processed_at: now,
-        outcome_code: "current_authority_denied",
-        last_error_code: SafeFailureEvidence.code(reason)
-      },
-      actor: @actor
-    )
+    attrs = %{
+      processed_at: now,
+      outcome_code: "current_authority_denied",
+      last_error_code: SafeFailureEvidence.code(reason)
+    }
+
+    store = attempt_store(opts)
+
+    case attempt.stage do
+      :launch_job -> store.deny_before_dispatch(attempt, attrs, actor: @actor)
+      _ -> store.deny_incomplete(attempt, attrs, actor: @actor)
+    end
   end
 
   defp cancel_attempt_attrs(attempt, execution, request, now) do

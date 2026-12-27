@@ -46,9 +46,9 @@ use crate::{
         deleted_at as col_deleted_at, gateway_id as col_gateway_id, hostname as col_hostname,
         is_available as col_is_available, is_compliant as col_is_compliant,
         is_managed as col_is_managed, is_trusted as col_is_trusted, model as col_model,
-        name as col_name,
-        partition as col_partition, risk_level as col_risk_level, type_id as col_type_id,
-        uid as col_uid, vendor_name as col_vendor_name, vlan_uid as col_vlan_uid,
+        name as col_name, partition as col_partition, risk_level as col_risk_level,
+        type_id as col_type_id, uid as col_uid, vendor_name as col_vendor_name,
+        vlan_uid as col_vlan_uid,
     },
 };
 

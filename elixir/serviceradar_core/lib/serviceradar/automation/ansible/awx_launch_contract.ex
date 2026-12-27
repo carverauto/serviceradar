@@ -196,6 +196,9 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
   @max_hosts 128
   @max_survey_fields 100
 
+  @spec max_hosts() :: pos_integer()
+  def max_hosts, do: @max_hosts
+
   @doc "The reviewed/preflight projection schema identifier."
   @spec schema() :: String.t()
   def schema, do: @schema

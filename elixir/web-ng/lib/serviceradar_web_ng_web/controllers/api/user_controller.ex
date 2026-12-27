@@ -2,8 +2,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
   @moduledoc """
   JSON API controller for admin user management.
 
-  Provides endpoints for listing users, creating users, updating roles,
-  and deactivating/reactivating accounts.
+  Provides endpoints for listing and creating users, updating roles,
+  setting local passwords, and deactivating or reactivating accounts.
   """
 
   use ServiceRadarWebNGWeb, :controller
@@ -15,6 +15,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNG.Auth.UserSockets
+  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.UserSessionAuth
 
   require Ash.Query
 
@@ -211,6 +213,54 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
     end
   end
 
+  @doc """
+  POST /api/admin/users/:id/password
+
+  Sets the user's local password and ends all existing sessions.
+  The password remains valid until changed. This action does not enable local login.
+  """
+  def set_password(conn, %{"id" => id} = params) do
+    scope = conn.assigns.current_scope
+    password = params["password"]
+
+    with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, ["settings.auth.manage"]),
+         {:ok, user_id} <- UserSessionAuth.cast_uuid(id),
+         :ok <- validate_admin_password(password),
+         {:ok, user} <- Ash.get(User, user_id, scope: refreshed_scope),
+         {:ok, updated} <-
+           user
+           |> Ash.Changeset.for_update(:admin_set_password, %{password: password}, scope: refreshed_scope)
+           |> Ash.update(scope: refreshed_scope) do
+      TokenRevocation.end_user_sessions(updated.id, :password_reset)
+      json(conn, %{status: "password_updated", user_id: updated.id, sessions_revoked: true})
+    else
+      {:error, :permission_revoked} ->
+        conn
+        |> put_status(:forbidden)
+        |> json(%{error: "forbidden", message: "Missing settings.auth.manage permission"})
+
+      {:error, :invalid_uuid} ->
+        {:error, :not_found}
+
+      {:error, :invalid_password} ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> json(%{
+          error: "validation_error",
+          details: [%{field: "password", message: "must be at least 12 characters"}]
+        })
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp validate_admin_password(password) when is_binary(password) do
+    if String.length(password) >= 12, do: :ok, else: {:error, :invalid_password}
+  end
+
+  defp validate_admin_password(_), do: {:error, :invalid_password}
+
   defp update_user(user, params, role, scope, conn) do
     display_name = params["display_name"]
     role_profile_id = normalize_profile_id(params["role_profile_id"])
@@ -306,7 +356,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
 
   @impl true
   def skip_preload do
-    [:index, :show, :create, :update, :deactivate, :reactivate, :set_local_login]
+    [:index, :show, :create, :update, :deactivate, :reactivate, :set_local_login, :set_password]
   end
 
   @impl true

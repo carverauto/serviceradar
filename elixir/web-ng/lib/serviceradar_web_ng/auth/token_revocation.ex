@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   alias ServiceRadar.Identity.RevokedToken
   alias ServiceRadarWebNG.Auth.UserSockets
 
+  require Ash.Query
   require Logger
 
   @table :revoked_tokens
@@ -127,6 +128,27 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
 
   @spec get_revocation_info(String.t()) :: {:ok, map()} | :not_found | {:error, :revocation_unavailable}
   def get_revocation_info(jti) when is_binary(jti), do: lookup_active_entry(jti)
+
+  @doc "The user-wide cutoffs in force for the given users, keyed by user id."
+  @spec user_revocation_cutoffs([String.t()]) ::
+          {:ok, %{optional(String.t()) => DateTime.t()}} | {:error, :revocation_unavailable}
+  def user_revocation_cutoffs([]), do: {:ok, %{}}
+
+  def user_revocation_cutoffs(user_ids) when is_list(user_ids) do
+    actor = system_actor()
+    jtis = user_ids |> Enum.uniq() |> Enum.map(&RevokedToken.user_marker_jti/1)
+
+    RevokedToken
+    |> Ash.Query.for_read(:active, %{}, actor: actor)
+    |> Ash.Query.filter(jti in ^jtis and not is_nil(revoked_before))
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, records} -> {:ok, Map.new(records, &{&1.user_id, &1.revoked_before})}
+      {:error, reason} -> revocation_unavailable(jtis, inspect(reason))
+    end
+  catch
+    kind, reason -> revocation_unavailable(user_ids, Exception.format_banner(kind, reason, __STACKTRACE__))
+  end
 
   @spec clear_revocation(String.t()) :: :ok | {:error, term()}
   def clear_revocation(jti) when is_binary(jti) do

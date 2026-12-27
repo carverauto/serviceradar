@@ -58,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
               blocked(conn, missing)
 
             {:error, reason} ->
-              ScanRun.update_status(run, %{status: :failed, error: inspect(reason)}, scope: scope)
+              _ = ScanRun.fail_undispatched(run, reason, scope: scope)
               error(conn, :bad_gateway, "dispatch_failed", inspect(reason))
           end
 

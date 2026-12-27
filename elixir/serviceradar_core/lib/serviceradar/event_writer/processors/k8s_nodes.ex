@@ -69,6 +69,18 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
   @impl true
   def parse_message(message), do: parse_snapshot(message)
 
+  @doc """
+  Applies a single parsed or encoded Kubernetes node snapshot message directly
+  for the telemetry-writer Core state owner.
+  """
+  @spec ingest_snapshot(map()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def ingest_snapshot(message) when is_map(message) do
+    case parse_snapshot(message) do
+      nil -> {:ok, 0}
+      snap -> apply_snapshot(snap)
+    end
+  end
+
   @doc false
   def readiness_transitions(previous, nodes) when is_map(previous) and is_list(nodes) do
     Enum.flat_map(nodes, fn node ->

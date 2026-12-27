@@ -8,7 +8,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   @allowed_filter_ops ["contains", "not_contains", "equals", "not_equals", "gt", "gte", "lt", "lte"]
   @allowed_downsample_aggs ["avg", "min", "max", "sum", "count"]
   @non_list_fields_by_entity %{
-    "horizon_bgp" => ["pathsense_score"]
+    "horizon_bgp" => ["pathsense_score"],
+    "deleted_device_sightings" => ["acknowledged", "seen_count", "first_seen_at", "last_seen_at", "acknowledged_at"]
   }
 
   @type state :: map()
@@ -181,6 +182,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
          :ok <- validate_non_list_fields(parts.entity, parts.filters),
+         :ok <- reject_unsupported_lists(parts.filters),
          :ok <-
            validate_downsample(
              parts.entity,
@@ -228,43 +230,56 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp token_key(token), do: token |> String.trim_leading("!") |> String.split(":", parts: 2) |> hd() |> String.downcase()
 
-  @doc "Splits an SRQL query into tokens on whitespace outside double quotes."
+  @doc """
+  Splits an SRQL query into tokens on whitespace outside double quotes. A list that
+  follows a field's colon is one token up to its closing delimiter, and inside it
+  single quotes group text as well.
+  """
   @spec tokenize(String.t()) :: [String.t()]
   def tokenize(""), do: []
 
   def tokenize(query) when is_binary(query) do
-    {tokens_rev, current, _in_quotes, _escaped} =
+    {tokens_rev, current, _quote, _depth, _escaped} =
       query
       |> String.graphemes()
-      |> Enum.reduce({[], "", false, false}, fn ch, {tokens_rev, current, in_quotes, escaped} ->
-        cond do
-          escaped ->
-            {tokens_rev, current <> ch, in_quotes, false}
-
-          ch == "\\" ->
-            {tokens_rev, current <> ch, in_quotes, true}
-
-          ch == "\"" ->
-            {tokens_rev, current <> ch, not in_quotes, false}
-
-          String.match?(ch, ~r/\s/) and not in_quotes ->
-            {updated_tokens, updated_current, updated_quotes} =
-              push_token(tokens_rev, current, in_quotes)
-
-            {updated_tokens, updated_current, updated_quotes, false}
-
-          true ->
-            {tokens_rev, current <> ch, in_quotes, false}
-        end
-      end)
+      |> Enum.reduce({[], "", nil, 0, false}, &tokenize_char/2)
 
     tokens_rev
     |> finalize_tokens(current)
     |> Enum.reverse()
   end
 
-  defp push_token(tokens_rev, "", in_quotes), do: {tokens_rev, "", in_quotes}
-  defp push_token(tokens_rev, current, in_quotes), do: {[current | tokens_rev], "", in_quotes}
+  defp tokenize_char(ch, {tokens_rev, current, quote, depth, true}), do: {tokens_rev, current <> ch, quote, depth, false}
+
+  defp tokenize_char("\\", {tokens_rev, current, quote, depth, false}),
+    do: {tokens_rev, current <> "\\", quote, depth, true}
+
+  defp tokenize_char(ch, {tokens_rev, current, quote, depth, false}) when is_binary(quote),
+    do: {tokens_rev, current <> ch, if(ch == quote, do: nil, else: quote), depth, false}
+
+  defp tokenize_char(ch, {tokens_rev, current, nil, depth, false}) do
+    cond do
+      ch == "\"" or (ch == "'" and depth > 0) ->
+        {tokens_rev, current <> ch, ch, depth, false}
+
+      ch in ["(", "["] and (depth > 0 or list_start?(current)) ->
+        {tokens_rev, current <> ch, nil, depth + 1, false}
+
+      ch in [")", "]"] and depth > 0 ->
+        {tokens_rev, current <> ch, nil, depth - 1, false}
+
+      depth == 0 and String.match?(ch, ~r/\s/) ->
+        {push_token(tokens_rev, current), "", nil, 0, false}
+
+      true ->
+        {tokens_rev, current <> ch, nil, depth, false}
+    end
+  end
+
+  defp list_start?(current), do: String.match?(current, ~r/^!?[^\s:]+:$/)
+
+  defp push_token(tokens_rev, ""), do: tokens_rev
+  defp push_token(tokens_rev, current), do: [current | tokens_rev]
   defp finalize_tokens(tokens_rev, ""), do: tokens_rev
   defp finalize_tokens(tokens_rev, current), do: [current | tokens_rev]
 
@@ -941,15 +956,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       [field, value] ->
         {field, negated} = parse_filter_field(field)
         raw_value = String.trim(value)
-        list? = list_syntax?(raw_value)
+        list = list_kind(raw_value)
 
-        case parse_filter_value(negated, raw_value, String.downcase(field)) do
+        case parse_filter_value(negated, raw_value, list, String.downcase(field)) do
           {:ok, op, final_value} ->
             filter = %{
               "field" => String.downcase(field),
               "op" => op,
               "value" => final_value,
-              "list?" => list?
+              "list" => list
             }
 
             {:ok, %{acc | filters: acc.filters ++ [filter]}}
@@ -963,9 +978,37 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp list_syntax?(value) when is_binary(value) do
-    (String.starts_with?(value, "(") and String.ends_with?(value, ")")) or
-      (String.starts_with?(value, "[") and String.ends_with?(value, "]"))
+  defp list_kind("(" <> rest) do
+    case read_list_items(String.graphemes(rest), "", [], false) do
+      {:ok, items} -> if Enum.all?(items, &editable_list_item?/1), do: :editable, else: :unsupported
+      :error -> :unsupported
+    end
+  end
+
+  defp list_kind("[" <> _rest), do: :unsupported
+  defp list_kind(_value), do: nil
+
+  defp read_list_items([")"], current, items, false), do: {:ok, Enum.reverse([current | items])}
+  defp read_list_items([], _current, _items, _quoted), do: :error
+  defp read_list_items(["\\" | _rest], _current, _items, _quoted), do: :error
+
+  defp read_list_items(["\"" | rest], current, items, quoted),
+    do: read_list_items(rest, current <> "\"", items, not quoted)
+
+  defp read_list_items([ch | rest], current, items, true), do: read_list_items(rest, current <> ch, items, true)
+  defp read_list_items(["," | rest], current, items, false), do: read_list_items(rest, "", [current | items], false)
+  defp read_list_items([ch | _rest], _current, _items, false) when ch in ["'", "(", ")", "[", "]"], do: :error
+  defp read_list_items([ch | rest], current, items, false), do: read_list_items(rest, current <> ch, items, false)
+
+  defp editable_list_item?(item) do
+    value =
+      case item do
+        "\"" <> quoted -> if String.ends_with?(quoted, "\""), do: String.slice(quoted, 0..-2//1)
+        unquoted -> unquoted
+      end
+
+    is_binary(value) and value != "" and not String.contains?(value, "\"") and
+      not String.match?(value, ~r/[\s%,]/u) and not String.starts_with?(value, ["<", ">"])
   end
 
   defp unwrap_contains_like("%" <> rest) do
@@ -989,19 +1032,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp parse_filter_value(negated, raw_value, field) do
+  defp parse_filter_value(negated, raw_value, list, field) do
     value = maybe_unquote(raw_value)
 
     cond do
-      String.starts_with?(raw_value, "(") and String.ends_with?(raw_value, ")") ->
-        inner =
-          raw_value
-          |> String.trim_leading("(")
-          |> String.trim_trailing(")")
-          |> String.replace("\\ ", " ")
-
+      list != nil ->
         op = if negated, do: "not_equals", else: "equals"
-        {:ok, op, inner}
+        {:ok, op, String.slice(raw_value, 1..-2//1)}
 
       String.starts_with?(value, ">=") ->
         if negated,
@@ -1179,10 +1216,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     invalid? =
       Enum.any?(filters, fn filter ->
-        Map.get(filter, "list?", false) and Map.get(filter, "field") in non_list_fields
+        Map.get(filter, "list") != nil and Map.get(filter, "field") in non_list_fields
       end)
 
     if invalid?, do: {:error, :invalid_filter}, else: :ok
+  end
+
+  defp reject_unsupported_lists(filters) do
+    if Enum.any?(filters, &(Map.get(&1, "list") == :unsupported)),
+      do: {:error, :unsupported_list},
+      else: :ok
   end
 
   defp normalize_filters(entity, filters) when is_list(filters) do

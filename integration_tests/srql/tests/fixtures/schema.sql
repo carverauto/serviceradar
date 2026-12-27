@@ -988,6 +988,34 @@ CREATE TABLE device_revival_audit (
 CREATE OR REPLACE VIEW platform.device_revival_audit AS
     SELECT * FROM public.device_revival_audit;
 
+DROP TABLE IF EXISTS deleted_device_sightings CASCADE;
+
+CREATE TABLE deleted_device_sightings (
+    id                    UUID      PRIMARY KEY,
+    device_uid            TEXT      NOT NULL REFERENCES public.ocsf_devices(uid) ON DELETE CASCADE,
+    observer_kind         TEXT      NOT NULL,
+    observer_ref          TEXT      NOT NULL,
+    address               TEXT,
+    hostname              TEXT,
+    mac                   TEXT,
+    first_seen_at         TIMESTAMP NOT NULL,
+    last_seen_at          TIMESTAMP NOT NULL,
+    seen_count            BIGINT    NOT NULL,
+    acknowledged_at       TIMESTAMP,
+    acknowledged_by       TEXT,
+    acknowledged_hostname TEXT,
+    acknowledged_mac      TEXT,
+    acknowledged          BOOLEAN   GENERATED ALWAYS AS (
+        acknowledged_at IS NOT NULL
+        AND acknowledged_hostname IS NOT DISTINCT FROM hostname
+        AND acknowledged_mac IS NOT DISTINCT FROM mac
+    ) STORED NOT NULL,
+    UNIQUE (device_uid, observer_kind, observer_ref)
+);
+
+CREATE OR REPLACE VIEW platform.deleted_device_sightings AS
+    SELECT * FROM public.deleted_device_sightings;
+
 DROP TABLE IF EXISTS device_interface_macs CASCADE;
 
 CREATE TABLE device_interface_macs (

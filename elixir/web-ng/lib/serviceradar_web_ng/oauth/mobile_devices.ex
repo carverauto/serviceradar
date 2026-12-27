@@ -1,15 +1,16 @@
 defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   @moduledoc """
-  The mobile sign-ins that Settings lists and ends.
+  Mobile sign-ins shared by Settings and the JSON API.
 
   Everything is authorized as the signed-in user by the policies of
   `McpOAuthGrant`. Callers get plain maps, so no token and no identity provider
-  data reaches a page.
+  data reaches a page or API response.
   """
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.McpOAuthRefreshToken
+  alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.OAuth.Client
@@ -53,14 +54,19 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   @doc """
   Ends a sign-in, if the user may.
 
-  A sign-in the user may not end is reported as missing.
+  Ending another user's sign-in needs `settings.auth.manage`. A sign-in the
+  user may not end is reported as missing. `route` names the caller in the
+  OAuth audit record.
   """
-  @spec revoke(Scope.t(), String.t()) :: :ok | {:error, :not_found | :temporarily_unavailable}
-  def revoke(%Scope{} = scope, id) do
-    with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <- McpOAuthGrant.get_by_id(id, actor: @actor),
-         true <- Ash.can?({grant, :revoke}, scope) do
-      Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: "/settings/mobile-devices")
+  @spec revoke(Scope.t(), String.t(), String.t()) :: :ok | {:error, :not_found | :temporarily_unavailable}
+  def revoke(%Scope{} = scope, id, route) when is_binary(route) do
+    with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <-
+           McpOAuthGrant.get_by_id(id, actor: @actor, not_found_error?: false),
+         true <- Ash.can?({grant, :revoke}, scope),
+         true <- grant.user_id == scope.user.id or Catalog.holds?(scope.permissions, "settings.auth.manage") do
+      Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: route)
     else
+      {:error, _reason} -> {:error, :temporarily_unavailable}
       _missing_or_not_allowed -> {:error, :not_found}
     end
   end

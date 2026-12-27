@@ -208,6 +208,16 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
         headers =
           base_headers ++
             [
+              {"Sr-Otlp-Signal",
+               Map.fetch!(
+                 %{
+                   logs: "logs",
+                   traces: "traces",
+                   metric_points: "metrics_raw",
+                   metrics: "metrics_derived"
+                 },
+                 signal
+               )},
               {"Sr-Ingress-Id", ingress_id},
               {"Sr-Ingress-Time-Unix-Nano", Integer.to_string(ingress_time)}
             ]
@@ -279,11 +289,14 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
 
   defp base_headers(partition_id, agent_id) do
     [
+      {"Content-Type", "application/x-protobuf"},
       {"Sr-Agent-Id", agent_id},
       {"Sr-Partition", partition_id},
       {"Sr-Ingest-Identity", "agent:" <> agent_id}
     ]
   end
+
+  def logs_subject, do: subjects([])[:logs]
 
   defp subjects(opts) do
     config =

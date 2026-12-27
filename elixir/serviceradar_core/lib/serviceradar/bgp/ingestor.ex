@@ -42,6 +42,118 @@ defmodule ServiceRadar.BGP.Ingestor do
 
   @max_batch_size 1000
 
+  @upsert_sql """
+  INSERT INTO platform.bgp_routing_info (
+    id,
+    timestamp,
+    source_protocol,
+    as_path,
+    bgp_communities,
+    src_ip,
+    dst_ip,
+    total_bytes,
+    total_packets,
+    flow_count,
+    metadata,
+    created_at
+  ) VALUES (
+    $11::uuid,
+    $1,
+    $2,
+    $3,
+    $4,
+    ($5::text)::inet,
+    ($6::text)::inet,
+    $7,
+    $8,
+    $9,
+    $10,
+    NOW()
+  )
+  ON CONFLICT (
+    timestamp,
+    source_protocol,
+    as_path,
+    COALESCE(bgp_communities, ARRAY[]::bigint[]),
+    COALESCE(src_ip::text, ''),
+    COALESCE(dst_ip::text, '')
+  )
+  DO UPDATE SET
+    total_bytes = bgp_routing_info.total_bytes + EXCLUDED.total_bytes,
+    total_packets = bgp_routing_info.total_packets + EXCLUDED.total_packets,
+    flow_count = bgp_routing_info.flow_count + EXCLUDED.flow_count
+  RETURNING id
+  """
+
+  @idempotent_upsert_sql """
+  WITH receipt AS (
+    INSERT INTO platform.bgp_observation_receipts (
+      idempotency_key,
+      bucket_timestamp,
+      created_at
+    ) VALUES (
+      $12,
+      $1,
+      NOW()
+    )
+    ON CONFLICT (idempotency_key, bucket_timestamp) DO NOTHING
+    RETURNING 1
+  )
+  INSERT INTO platform.bgp_routing_info (
+    id,
+    timestamp,
+    source_protocol,
+    as_path,
+    bgp_communities,
+    src_ip,
+    dst_ip,
+    total_bytes,
+    total_packets,
+    flow_count,
+    metadata,
+    created_at
+  )
+  SELECT
+    $11::uuid,
+    $1,
+    $2,
+    $3,
+    $4,
+    ($5::text)::inet,
+    ($6::text)::inet,
+    $7,
+    $8,
+    $9,
+    $10,
+    NOW()
+  WHERE EXISTS (SELECT 1 FROM receipt)
+  ON CONFLICT (
+    timestamp,
+    source_protocol,
+    as_path,
+    COALESCE(bgp_communities, ARRAY[]::bigint[]),
+    COALESCE(src_ip::text, ''),
+    COALESCE(dst_ip::text, '')
+  )
+  DO UPDATE SET
+    total_bytes = bgp_routing_info.total_bytes + EXCLUDED.total_bytes,
+    total_packets = bgp_routing_info.total_packets + EXCLUDED.total_packets,
+    flow_count = bgp_routing_info.flow_count + EXCLUDED.flow_count
+  RETURNING id
+  """
+
+  @lookup_existing_id_sql """
+  SELECT id
+  FROM platform.bgp_routing_info
+  WHERE timestamp = $1
+    AND source_protocol = $2
+    AND as_path = $3
+    AND COALESCE(bgp_communities, ARRAY[]::bigint[]) = COALESCE($4::bigint[], ARRAY[]::bigint[])
+    AND COALESCE(src_ip::text, '') = COALESCE((($5::text)::inet)::text, '')
+    AND COALESCE(dst_ip::text, '') = COALESCE((($6::text)::inet)::text, '')
+  LIMIT 1
+  """
+
   @doc """
   Upsert a single BGP observation.
 
@@ -55,6 +167,7 @@ defmodule ServiceRadar.BGP.Ingestor do
       - `dst_ip` (optional) - Destination IP address string
       - `bytes` (optional) - Bytes for this observation (default: 0)
       - `packets` (optional) - Packets for this observation (default: 0)
+      - `idempotency_key` (optional) - Stable key for redelivery deduplication
       - `metadata` (optional) - Additional context map
 
   ## Returns
@@ -72,10 +185,12 @@ defmodule ServiceRadar.BGP.Ingestor do
       {:ok, "550e8400-e29b-41d4-a716-446655440000"}
   """
   def upsert_observation(attrs) do
-    with :ok <- validate_observation(attrs),
-         {:ok, bucketed_attrs} <- bucket_timestamp(attrs),
-         {:ok, observation_id} <- do_upsert(bucketed_attrs) do
-      broadcast_observation(:created, observation_id, bucketed_attrs)
+    with {:ok, prepared} <- prepare_observation(attrs),
+         {:ok, observation_id, status} <- do_upsert(prepared) do
+      if status == :applied do
+        broadcast_observation(:created, observation_id, prepared)
+      end
+
       {:ok, observation_id}
     end
   end
@@ -102,22 +217,90 @@ defmodule ServiceRadar.BGP.Ingestor do
       {:ok, ["uuid1", "uuid2"]}
   """
   def batch_upsert_observations(observations) when is_list(observations) do
-    observations
+    with {:ok, prepared} <- prepare_batch(observations) do
+      upsert_prepared_batch(prepared)
+    end
+  end
+
+  @doc false
+  def upsert_prepared_batch(prepared) do
+    prepared
     |> Enum.chunk_every(@max_batch_size)
-    |> Enum.reduce({:ok, []}, fn batch, {:ok, acc_ids} ->
+    |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc_ids} ->
       case process_batch(batch) do
-        {:ok, ids} -> {:ok, acc_ids ++ ids}
-        {:error, _} = error -> error
+        {:ok, results} ->
+          Enum.each(results, fn
+            {id, attrs, :applied} when not is_nil(id) ->
+              broadcast_observation(:created, id, attrs)
+
+            _ ->
+              :ok
+          end)
+
+          ids = Enum.map(results, fn {id, _attrs, _status} -> id end)
+          {:cont, {:ok, acc_ids ++ ids}}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end
 
+  @doc false
+  def prepare_batch(observations) when is_list(observations) do
+    observations
+    |> Enum.reduce_while({:ok, []}, fn attrs, {:ok, acc} ->
+      case prepare_observation(attrs) do
+        {:ok, prepared} -> {:cont, {:ok, [prepared | acc]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} ->
+        prepared =
+          reversed
+          |> Enum.reverse()
+          |> dedup_by_idempotency_key()
+          |> Enum.sort_by(&lock_order_key/1)
+
+        {:ok, prepared}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc false
+  def conflict_key(attrs) do
+    {
+      DateTime.to_unix(attrs[:timestamp], :microsecond),
+      attrs[:source_protocol],
+      attrs[:as_path] || [],
+      attrs[:bgp_communities] || [],
+      normalize_ip(attrs[:src_ip]) || "",
+      normalize_ip(attrs[:dst_ip]) || ""
+    }
+  end
+
   # Private functions
+
+  defp prepare_observation(attrs) do
+    with :ok <- validate_observation(attrs),
+         {:ok, bucketed_attrs} <- bucket_timestamp(attrs) do
+      {:ok,
+       Map.put(
+         bucketed_attrs,
+         :idempotency_key,
+         normalize_idempotency_key(attrs[:idempotency_key])
+       )}
+    end
+  end
 
   defp validate_observation(attrs) do
     with :ok <- validate_source_protocol(attrs[:source_protocol]),
-         :ok <- validate_as_path(attrs[:as_path]) do
-      validate_bgp_communities(attrs[:bgp_communities])
+         :ok <- validate_as_path(attrs[:as_path]),
+         :ok <- validate_bgp_communities(attrs[:bgp_communities]) do
+      validate_idempotency_key(attrs[:idempotency_key])
     end
   end
 
@@ -160,6 +343,44 @@ defmodule ServiceRadar.BGP.Ingestor do
   defp valid_community?(c) when is_integer(c) and c >= 0 and c <= 4_294_967_295, do: true
   defp valid_community?(_), do: false
 
+  defp validate_idempotency_key(nil), do: :ok
+  defp validate_idempotency_key(key) when is_binary(key), do: :ok
+  defp validate_idempotency_key(_), do: {:error, "idempotency_key must be a string"}
+
+  defp normalize_idempotency_key(nil), do: nil
+
+  defp normalize_idempotency_key(key) when is_binary(key) do
+    case String.trim(key) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp dedup_by_idempotency_key(observations) do
+    {deduped, _seen} =
+      Enum.reduce(observations, {[], MapSet.new()}, fn obs, {acc, seen} ->
+        case obs[:idempotency_key] do
+          nil ->
+            {[obs | acc], seen}
+
+          key ->
+            receipt_key = {key, DateTime.to_unix(obs[:timestamp], :microsecond)}
+
+            if MapSet.member?(seen, receipt_key) do
+              {acc, seen}
+            else
+              {[obs | acc], MapSet.put(seen, receipt_key)}
+            end
+        end
+      end)
+
+    Enum.reverse(deduped)
+  end
+
+  defp lock_order_key(attrs) do
+    {conflict_key(attrs), attrs[:idempotency_key] || ""}
+  end
+
   defp bucket_timestamp(attrs) do
     timestamp = attrs[:timestamp] || DateTime.utc_now()
 
@@ -175,79 +396,61 @@ defmodule ServiceRadar.BGP.Ingestor do
   end
 
   defp do_upsert(attrs) do
-    # Build INSERT with ON CONFLICT DO UPDATE
-    bytes = attrs[:bytes] || 0
-    packets = attrs[:packets] || 0
-    flow_count = 1
-
-    query = """
-    INSERT INTO platform.bgp_routing_info (
-      id,
-      timestamp,
-      source_protocol,
-      as_path,
-      bgp_communities,
-      src_ip,
-      dst_ip,
-      total_bytes,
-      total_packets,
-      flow_count,
-      metadata,
-      created_at
-    ) VALUES (
-      gen_random_uuid(),
-      $1,
-      $2,
-      $3,
-      $4,
-      ($5::text)::inet,
-      ($6::text)::inet,
-      $7,
-      $8,
-      $9,
-      $10,
-      NOW()
-    )
-    ON CONFLICT (
-      timestamp,
-      source_protocol,
-      as_path,
-      COALESCE(bgp_communities, ARRAY[]::integer[]),
-      COALESCE(src_ip::text, ''),
-      COALESCE(dst_ip::text, '')
-    )
-    DO UPDATE SET
-      total_bytes = bgp_routing_info.total_bytes + EXCLUDED.total_bytes,
-      total_packets = bgp_routing_info.total_packets + EXCLUDED.total_packets,
-      flow_count = bgp_routing_info.flow_count + EXCLUDED.flow_count
-    RETURNING id
-    """
-
-    params = [
+    base_params = [
       attrs[:timestamp],
       attrs[:source_protocol],
       attrs[:as_path],
       attrs[:bgp_communities] || [],
       normalize_ip(attrs[:src_ip]),
       normalize_ip(attrs[:dst_ip]),
-      bytes,
-      packets,
-      flow_count,
-      attrs[:metadata] || %{}
+      attrs[:bytes] || 0,
+      attrs[:packets] || 0,
+      1,
+      attrs[:metadata] || %{},
+      Ecto.UUID.dump!(Ash.UUIDv7.generate())
     ]
 
-    case Repo.query(query, params) do
-      {:ok, %{rows: [[id]]}} ->
-        {:ok, id}
+    case attrs[:idempotency_key] do
+      nil ->
+        case Repo.query(@upsert_sql, base_params) do
+          {:ok, %{rows: [[id]]}} -> {:ok, id, :applied}
+          {:error, error} -> handle_query_error(error)
+        end
 
-      {:error, %Postgrex.Error{} = error} ->
-        Logger.error("BGP observation upsert failed: #{inspect(error)}")
-        {:error, :database_error}
-
-      {:error, reason} ->
-        Logger.error("BGP observation upsert failed: #{inspect(reason)}")
-        {:error, reason}
+      idempotency_key ->
+        case Repo.query(@idempotent_upsert_sql, base_params ++ [idempotency_key]) do
+          {:ok, %{rows: [[id]]}} -> {:ok, id, :applied}
+          {:ok, %{rows: []}} -> lookup_existing_id(attrs)
+          {:error, error} -> handle_query_error(error)
+        end
     end
+  end
+
+  defp lookup_existing_id(attrs) do
+    params = [
+      attrs[:timestamp],
+      attrs[:source_protocol],
+      attrs[:as_path],
+      attrs[:bgp_communities] || [],
+      normalize_ip(attrs[:src_ip]),
+      normalize_ip(attrs[:dst_ip])
+    ]
+
+    case Repo.query(@lookup_existing_id_sql, params) do
+      {:ok, %{rows: [[id]]}} -> {:ok, id, :duplicate}
+      {:ok, %{rows: []}} -> {:ok, nil, :duplicate}
+      {:error, error} -> handle_query_error(error)
+    end
+  end
+
+  defp handle_query_error(%Postgrex.Error{} = error) do
+    Logger.error("BGP observation upsert failed: #{inspect(error)}")
+    {:error, :database_error}
+  end
+
+  defp handle_query_error(reason) do
+    Logger.error("BGP observation upsert failed: #{inspect(reason)}")
+    {:error, reason}
   end
 
   defp normalize_ip(nil), do: nil
@@ -260,15 +463,13 @@ defmodule ServiceRadar.BGP.Ingestor do
 
   defp process_batch(observations) do
     Repo.transaction(fn ->
-      Enum.map(observations, &upsert_observation!/1)
+      Enum.map(observations, fn obs ->
+        case do_upsert(obs) do
+          {:ok, id, status} -> {id, obs, status}
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
     end)
-  end
-
-  defp upsert_observation!(obs) do
-    case upsert_observation(obs) do
-      {:ok, id} -> id
-      {:error, reason} -> Repo.rollback(reason)
-    end
   end
 
   defp broadcast_observation(action, observation_id, attrs) do

@@ -281,6 +281,53 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareComponentsTest do
     end
   end
 
+  test "links a vulnerability ID only to a web address with a host" do
+    urls = %{
+      "CVE-2099-0401" => "https://advisories.example.com/CVE-2099-0401",
+      "CVE-2099-0402" => "http://advisories.example.com/CVE-2099-0402",
+      "CVE-2099-0403" => "javascript:void(0)",
+      "CVE-2099-0404" => "https:///CVE-2099-0404",
+      "CVE-2099-0405" => "https://bad host.example.com/CVE-2099-0405",
+      "CVE-2099-0406" => nil
+    }
+
+    rows =
+      for {id, url} <- urls do
+        %{
+          id: id,
+          severity: "high",
+          score: nil,
+          exploited: false,
+          list: :no_fix,
+          title: "Example vulnerability",
+          url: url,
+          fixed_version: nil,
+          unconfirmed: false
+        }
+      end
+
+    document =
+      (&SoftwareListComponents.vulnerability_list/1)
+      |> render_component(details: %{page: 1, total: length(rows), rows: rows})
+      |> LazyHTML.from_fragment()
+
+    links =
+      Map.new(urls, fn {id, _url} ->
+        row = LazyHTML.query(document, "#software-vulnerability-#{id}")
+        assert normalize_text(row) =~ id
+        {id, row |> LazyHTML.query("a") |> LazyHTML.attribute("href")}
+      end)
+
+    assert links == %{
+             "CVE-2099-0401" => ["https://advisories.example.com/CVE-2099-0401"],
+             "CVE-2099-0402" => ["http://advisories.example.com/CVE-2099-0402"],
+             "CVE-2099-0403" => [],
+             "CVE-2099-0404" => [],
+             "CVE-2099-0405" => [],
+             "CVE-2099-0406" => []
+           }
+  end
+
   # Matches Phoenix.LiveViewTest.render/1, which serializes the DOM with
   # skip_whitespace_nodes: true.
   defp live_view_render_html(html) do

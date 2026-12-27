@@ -2,7 +2,8 @@ defmodule ServiceRadar.Security.AuditHistoryCredentialAccessDbTest do
   @moduledoc """
   Audit history shows credential secret and rule versions only to actors who
   may manage credentials. For everyone else those rows are absent and the rest
-  of the timeline is unaffected.
+  of the timeline is unaffected. Secret versions store no action inputs and rule
+  versions do, so the two also cover the actor filter for both kinds of version.
   """
 
   use ServiceRadar.DataCase, async: true
@@ -31,20 +32,7 @@ defmodule ServiceRadar.Security.AuditHistoryCredentialAccessDbTest do
   setup do
     secret = CredentialIntegrationFixtures.secret!(actor: @system)
 
-    rule =
-      NetworkCredentialRule.create_rule!(
-        %{
-          name: "audit-history-rule-#{System.unique_integer([:positive])}",
-          provider: "example-network",
-          auth_method: "api_token",
-          purpose: "inventory",
-          target_query: "in:devices",
-          scope_type: :agent,
-          scope_value: "example-agent",
-          secret_id: secret.id
-        },
-        actor: @system
-      )
+    rule = rule!(secret, @system)
 
     lockout =
       AuthLockout
@@ -79,6 +67,62 @@ defmodule ServiceRadar.Security.AuditHistoryCredentialAccessDbTest do
       assert {NetworkCredentialSecret, secret.id} in sources
       assert {NetworkCredentialRule, rule.id} in sources
     end
+  end
+
+  describe "actor filter" do
+    test "returns an actor's rows behind newer ones, with and without stored inputs" do
+      id = Ecto.UUID.generate()
+      email = "credential-manager-#{System.unique_integer([:positive])}@example.com"
+      actor = Map.merge(@credential_manager, %{id: id, email: email})
+
+      secret = CredentialIntegrationFixtures.secret!(actor: actor)
+      rule = rule!(secret, actor)
+
+      # Newer rows of another actor fill a one-row page read without the filter.
+      rule!(CredentialIntegrationFixtures.secret!(actor: @system), @system)
+
+      written = [{NetworkCredentialSecret, secret}, {NetworkCredentialRule, rule}]
+
+      for {resource, source} <- written, actor_id <- [id, email] do
+        assert [entry] =
+                 AuditHistory.list_recent(
+                   actor: @system,
+                   actor_id: actor_id,
+                   resource_types: [resource],
+                   limit: 1
+                 )
+
+        assert entry.version.version_source_id == source.id
+      end
+    end
+
+    test "does not take an account named in the action inputs for the actor" do
+      lockout =
+        AuthLockout
+        |> Ash.Changeset.for_create(:lock, %{actor_id: Ecto.UUID.generate()})
+        |> Ash.create!(authorize?: false)
+
+      opts = [actor: @system, resource_types: [AuthLockout]]
+      assert {AuthLockout, lockout.id} in sources(AuditHistory.list_recent(opts))
+
+      assert AuditHistory.list_recent([actor_id: lockout.actor_id] ++ opts) == []
+    end
+  end
+
+  defp rule!(secret, actor) do
+    NetworkCredentialRule.create_rule!(
+      %{
+        name: "audit-history-rule-#{System.unique_integer([:positive])}",
+        provider: "example-network",
+        auth_method: "api_token",
+        purpose: "inventory",
+        target_query: "in:devices",
+        scope_type: :agent,
+        scope_value: "example-agent",
+        secret_id: secret.id
+      },
+      actor: actor
+    )
   end
 
   defp history(actor) do

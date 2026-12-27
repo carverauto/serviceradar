@@ -28,6 +28,7 @@ defmodule ServiceRadar.Edge.DirectLeafEligibilityTest do
              DirectLeafEligibility.validate(direct_params(), @site, @leaf)
 
     assert params["output"]["backend"] == "jetstream"
+    assert params["nats"]["subject"] == "events.otlp"
   end
 
   test "ordinary agent relay does not require a leaf" do

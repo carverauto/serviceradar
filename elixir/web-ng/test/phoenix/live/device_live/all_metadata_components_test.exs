@@ -98,8 +98,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
 
     # It navigates to the Devices page with an SRQL query filtering on the exact
     # `metadata.<key>:"<value>"` predicate the Rust engine already supports.
-    expected_q = URI.encode(~s|in:devices metadata.proxmox_node:"pve-01"|)
-    assert html =~ "/devices?q=" <> expected_q
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.proxmox_node:"pve-01"|}
   end
 
   test "the deep-link quotes and escapes values so injection attempts stay inside the token" do
@@ -111,8 +110,51 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
     # embedded double-quote is escaped (\") rather than closing the SRQL token.
     # The engine binds the value as a parameter, so this can never break out of
     # the JSONB predicate — the link merely carries it safely.
-    expected_q = URI.encode(~s|in:devices metadata.site_tag:"New York\\" OR 1=1"|)
-    assert html =~ "/devices?q=" <> expected_q
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.site_tag:"New York\\" OR 1=1"|}
+  end
+
+  test "the deep-link carries a value with query-string characters as one search" do
+    device_row = %{"metadata" => %{"site_tag" => "Lab A&B #2 + 100% spare&page=9"}}
+
+    html = render_component(&AllMetadataComponents.all_metadata_section/1, device_row: device_row)
+
+    assert find_similar_params(html) ==
+             %{"q" => ~s|in:devices metadata.site_tag:("Lab A&B #2 + 100% spare&page=9")|}
+  end
+
+  test "the deep-link matches exactly the value it names" do
+    # As a single value, SRQL reads the first as a comparison and the second as a
+    # pattern; it compares list items as they are.
+    for {value, query} <- [
+          {"<unknown>", ~S|in:devices metadata.site_tag:("<unknown>")|},
+          {"80% full", ~S|in:devices metadata.site_tag:("80% full")|},
+          {~S(Rack "B", row 2), ~S|in:devices metadata.site_tag:"Rack \"B\", row 2"|}
+        ] do
+      html =
+        render_component(&AllMetadataComponents.all_metadata_section/1,
+          device_row: %{"metadata" => %{"site_tag" => value}}
+        )
+
+      assert find_similar_params(html) == %{"q" => query}
+    end
+  end
+
+  test "link targets the page adds to the row are not listed as device metadata" do
+    device_row = %{
+      "metadata" => %{
+        "armis_device_id" => "4242",
+        "armis_device_url" => "https://armis.example.com/inventory/devices/4242/",
+        "sync_service_path" => "/settings/networks/integrations/7"
+      }
+    }
+
+    html = render_component(&AllMetadataComponents.all_metadata_section/1, device_row: device_row)
+
+    assert html =~ "armis_device_id"
+    assert html =~ "1 key"
+    # Covers the rows, their links and the JSON the copy button reads.
+    refute html =~ "armis_device_url"
+    refute html =~ "sync_service_path"
   end
 
   test "no find-link is rendered for nested, blank, or non-whitelisted-key values" do
@@ -132,5 +174,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
 
     refute html =~ "data-metadata-find"
     refute html =~ "Find similar"
+  end
+
+  # The parameters the Devices page receives from the only find-similar link.
+  defp find_similar_params(html) do
+    [href] =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("a[data-metadata-find]")
+      |> LazyHTML.attribute("href")
+
+    assert %URI{path: "/devices", query: query, fragment: nil} = URI.parse(href)
+    Plug.Conn.Query.decode(query)
   end
 end

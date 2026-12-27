@@ -35,11 +35,13 @@ use tonic_health::server::health_reporter;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 mod config;
+mod msg_id;
 mod receiver;
 mod record;
 #[cfg(test)]
 mod wire;
 use config::{Config, SecurityMode};
+use msg_id::{build_trap_headers, next_msg_id};
 
 pub mod serviceradar {
     pub mod edge {
@@ -190,7 +192,8 @@ async fn main() -> Result<()> {
                 .is_none_or(|guard| guard.ensure_authorized().is_ok()),
             "NATS peer certificate policy unavailable; trap delivery blocked"
         );
-        js.publish(cfg.subject.clone(), payload.into())
+        let headers = build_trap_headers(&next_msg_id());
+        js.publish_with_headers(cfg.subject.clone(), headers, payload.into())
             .await?
             .await?;
         Ok(())

@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Forbidden
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshPostgres.DataLayer.Info, as: PostgresInfo
   alias ServiceRadar.Actors.SystemActor
@@ -286,6 +287,36 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
     refreshed_tree
   end
 
+  test "GitHub Alerts requires install permission and keeps both rules paused across upgrade" do
+    store = start_mem_store()
+    {:ok, pack} = BuiltinPacks.get_pack("github-alerts")
+
+    assert {:error, %Forbidden{}} =
+             Reconciler.reconcile(pack, %{}, actor: viewer_actor(), state_store: store)
+
+    assert Agent.get(store, & &1.rules) == %{}
+
+    opts = [actor: operator_actor(), state_store: store]
+    assert {:ok, %{mode: :install}} = Reconciler.reconcile(pack, %{}, opts)
+
+    installed = Agent.get(store, & &1)
+    assert installed.checks == %{}
+    assert installed.dashboards == %{}
+    assert map_size(installed.rules) == 2
+
+    for rule <- pack.rules do
+      key = {"stateful_alert_rule", rule.normalized["name"]}
+      assert installed.rules[key]["enabled"] == false
+      assert installed.rules[key]["managed"] == true
+    end
+
+    upgrade = put_in(pack.manifest["version"], "0.2.0")
+    assert {:ok, %{mode: :upgrade}} = Reconciler.reconcile(upgrade, %{}, opts)
+    upgraded = Agent.get(store, & &1.rules)
+    assert map_size(upgraded) == 2
+    assert Enum.all?(upgraded, fn {_, rule} -> rule["enabled"] == false end)
+  end
+
   describe "PackSeeder installs the shipped pack files through the reconciler" do
     @storage_pack "io.serviceradar.storage-and-nvr-health"
 
@@ -469,7 +500,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       pack_v1 = build_test_pack("0.1.0")
       store = start_mem_store()
 
-      assert {:error, %Ash.Error.Forbidden{}} =
+      assert {:error, %Forbidden{}} =
                Reconciler.reconcile(pack_v1, %{}, actor: viewer_actor(), state_store: store)
 
       assert {:error, {:missing_required_credential_slots, ["target_http_api"]}} =

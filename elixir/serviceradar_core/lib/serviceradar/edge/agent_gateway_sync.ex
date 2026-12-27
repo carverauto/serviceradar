@@ -29,6 +29,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   alias ServiceRadar.Infrastructure.StateMonitor
   alias ServiceRadar.Inventory.Availability
   alias ServiceRadar.Inventory.Availability.LegacyWrites
+  alias ServiceRadar.Inventory.DeletedDeviceSightings
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
@@ -754,6 +755,17 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
 
       {:ok, device} ->
         if Device.retained_tombstone?(device) do
+          DeletedDeviceSightings.record(:agent, [
+            %{
+              device_uid: device.uid,
+              observer_ref: agent_id,
+              address: source_ip,
+              hostname: hostname,
+              # Not a locally administered MAC: a container agent gets a new one at every restart.
+              mac: agent_identity_macs(attrs)
+            }
+          ])
+
           refuse_retained_device(device, agent_id)
         else
           # Update existing device (a soft-deleted one is restored: see gateway_update_action/1)
@@ -2159,7 +2171,10 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
 
   defp credential_material(resolved, grant) do
     secret = Map.get(resolved, :secret)
-    value = resolved |> Map.get(:value) |> string_value() |> format_credential_value(secret)
+
+    value =
+      resolved |> Map.get(:value) |> material_value(grant) |> format_credential_value(secret)
+
     fields = credential_material_fields(value, secret)
 
     %{
@@ -2170,6 +2185,13 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
       cache_status: string_value(Map.get(resolved, :cache_status))
     }
   end
+
+  # An HMAC key is the exact stored bytes, so the agent verifies with the same
+  # key central ingress resolves.
+  defp material_value(value, %CredentialBrokerGrant{purpose: "webhook_signing"})
+       when is_binary(value), do: value
+
+  defp material_value(value, _grant), do: string_value(value)
 
   # The lease is the latest moment the agent may still use this material: the
   # provider lease or the grant's expiry, whichever comes first. A local CNPG

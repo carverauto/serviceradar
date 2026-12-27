@@ -1,9 +1,13 @@
 defmodule ServiceRadarWebNG.SRQL.ResourceContext.Batch do
   @moduledoc false
 
+  # Deadlines are absolute monotonic milliseconds or `:infinity`, which sorts after every integer.
+  def deadline(:infinity), do: :infinity
+  def deadline(budget_ms), do: System.monotonic_time(:millisecond) + budget_ms
+
   # Each phase makes one non-recursive query, sharing the original deadline.
   def read(statement, %{deadline: deadline} = page) do
-    remaining = deadline - System.monotonic_time(:millisecond)
+    remaining = remaining(deadline)
 
     if remaining > 0 do
       [result] =
@@ -20,6 +24,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Batch do
       {:error, :deadline}
     end
   end
+
+  defp remaining(:infinity), do: :infinity
+  defp remaining(deadline), do: deadline - System.monotonic_time(:millisecond)
 
   defp run(statement, page) do
     page.query.(statement, %{scope: page.scope, limit: Map.get(page, :candidate_limit, 200), deadline: page.deadline})

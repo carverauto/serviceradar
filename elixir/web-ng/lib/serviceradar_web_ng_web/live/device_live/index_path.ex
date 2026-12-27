@@ -46,6 +46,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexPath do
     encode_path("/devices/#{device_uid}", params)
   end
 
+  @doc """
+  Writes `value` as an SRQL filter value that matches exactly that text.
+
+  A one-item list keeps SRQL from treating a leading `<` or `>` as a comparison
+  or `%` as a wildcard. A quoted scalar keeps ordinary names editable in the
+  visual builder and preserves empty strings, which SRQL drops from lists.
+  """
+  def exact_filter_value(value) do
+    text = to_string(value)
+    escaped = text |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
+
+    if String.starts_with?(text, ["<", ">"]) or String.contains?(text, "%") do
+      ~s|("#{escaped}")|
+    else
+      ~s("#{escaped}")
+    end
+  end
+
   def sanitize(value) when is_binary(value) do
     parsed = URI.parse(String.trim(value))
 

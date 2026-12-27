@@ -20,9 +20,6 @@ pub struct Metrics {
     signature_failures_total: IntCounter,
     p0f_vs_muonfp_disagreement_total: IntCounter,
     encode_buffer_reuses_total: IntCounter,
-    external_flow_unmatched_total: IntCounter,
-    external_flow_invalid_total: IntCounter,
-    external_flow_matched_total: IntCounter,
     attribution_backend_events_total: IntCounterVec,
     attribution_records_total: IntCounterVec,
     attribution_stage_total: IntCounterVec,
@@ -63,18 +60,6 @@ impl Metrics {
         let encode_buffer_reuses_total = IntCounter::with_opts(Opts::new(
             "serviceradar_netprobe_encode_buffer_reuses_total",
             "IPC protobuf encode buffer reuses after warmup",
-        ))?;
-        let external_flow_unmatched_total = IntCounter::with_opts(Opts::new(
-            "serviceradar_netprobe_external_flow_unmatched_total",
-            "External flow records dropped because no local process attribution matched",
-        ))?;
-        let external_flow_invalid_total = IntCounter::with_opts(Opts::new(
-            "serviceradar_netprobe_external_flow_invalid_total",
-            "External flow records dropped because their 5-tuple was invalid",
-        ))?;
-        let external_flow_matched_total = IntCounter::with_opts(Opts::new(
-            "serviceradar_netprobe_external_flow_matched_total",
-            "External flow records that produced a FlowAttributionEvent",
         ))?;
         let attribution_backend_events_total = IntCounterVec::new(
             Opts::new(
@@ -120,9 +105,6 @@ impl Metrics {
         registry.register(Box::new(signature_failures_total.clone()))?;
         registry.register(Box::new(p0f_vs_muonfp_disagreement_total.clone()))?;
         registry.register(Box::new(encode_buffer_reuses_total.clone()))?;
-        registry.register(Box::new(external_flow_unmatched_total.clone()))?;
-        registry.register(Box::new(external_flow_invalid_total.clone()))?;
-        registry.register(Box::new(external_flow_matched_total.clone()))?;
         registry.register(Box::new(attribution_backend_events_total.clone()))?;
         registry.register(Box::new(attribution_records_total.clone()))?;
         registry.register(Box::new(attribution_stage_total.clone()))?;
@@ -139,9 +121,6 @@ impl Metrics {
             signature_failures_total,
             p0f_vs_muonfp_disagreement_total,
             encode_buffer_reuses_total,
-            external_flow_unmatched_total,
-            external_flow_invalid_total,
-            external_flow_matched_total,
             attribution_backend_events_total,
             attribution_records_total,
             attribution_stage_total,
@@ -241,18 +220,6 @@ impl Metrics {
 
     pub fn inc_encode_buffer_reuses(&self) {
         self.encode_buffer_reuses_total.inc();
-    }
-
-    pub fn inc_external_flow_unmatched(&self) {
-        self.external_flow_unmatched_total.inc();
-    }
-
-    pub fn inc_external_flow_invalid(&self) {
-        self.external_flow_invalid_total.inc();
-    }
-
-    pub fn inc_external_flow_matched(&self) {
-        self.external_flow_matched_total.inc();
     }
 
     #[allow(dead_code)]

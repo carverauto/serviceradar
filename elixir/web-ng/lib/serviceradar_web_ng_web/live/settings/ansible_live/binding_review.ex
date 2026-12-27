@@ -737,12 +737,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp ttl(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
-      {seconds, ""} when seconds in 60..86_400 -> {:ok, seconds}
-      _ -> {:error, "Approval TTL must be between 60 and 86400 seconds."}
+      {seconds, ""} when seconds in 60..2_592_000 -> {:ok, seconds}
+      _ -> {:error, "Approval TTL must be between 60 and 2592000 seconds."}
     end
   end
 
-  defp ttl(_value), do: {:error, "Approval TTL must be between 60 and 86400 seconds."}
+  defp ttl(_value), do: {:error, "Approval TTL must be between 60 and 2592000 seconds."}
 
   defp json_object(value, _label) when value in [nil, ""], do: {:ok, nil}
 

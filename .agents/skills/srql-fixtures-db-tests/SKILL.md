@@ -106,10 +106,8 @@ actions local to the workflow runner instead of forwarding secrets to remote act
 recreate those inputs from `SRQL_FIXTURE_HOST`, NodePort values, a direct DSN, or a new override.
 
 One `provision_generation` invocation clones a disposable `srql-fixtures` database for every
-ordinary lane -- `integration_tests_async` and `integration_tests_serial_0` through
-`integration_tests_serial_6` -- and the lanes are then selected by tag. The async target runs at
-`max_cases=8`; each serial target runs at `max_cases=1`; every lane receives its own clone. The
-large-ingestion gate uses `provision_generation_large_ingestion` for its dedicated database.
+ordinary lane defined in [integration_shards.bzl](../../../build/integration_shards.bzl).
+Select lanes by tag. The large-ingestion gate uses `provision_generation_large_ingestion` for its dedicated database.
 Demo and production are never valid targets for this lifecycle.
 
 ## Create A Workstation Scratch Database

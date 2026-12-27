@@ -22,22 +22,23 @@ use super::chunker::{
     MAX_PROTO_PUBLISH_BYTES, metric_request_data_points, split_logs_request, split_metrics_request,
     split_traces_request,
 };
+use super::msg_id::ensure_msg_id_header;
 
-/// Builds the NATS headers for a published chunk. Returns `None` when both
-/// inputs are absent so callers never publish a needless empty-header message.
-/// Downstream consumers (zen, db-event-writer) ignore headers they do not know.
-fn build_headers(identity: Option<&str>, device_ids: &[String]) -> Option<async_nats::HeaderMap> {
-    if identity.is_none() && device_ids.is_empty() {
-        return None;
-    }
+/// Builds the attribution headers for a published chunk. The `Nats-Msg-Id`
+/// is stamped later by [`ensure_msg_id_header`] from the encoded chunk, so a
+/// retried chunk keeps its id. Downstream consumers ignore headers they do not
+/// know.
+fn build_headers(signal: &'static str, identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
+    headers.insert("Content-Type", "application/x-protobuf");
+    headers.insert("Sr-Otlp-Signal", signal);
     if let Some(id) = identity {
         headers.insert(INGEST_IDENTITY_HEADER, id);
     }
     for device_id in device_ids {
         headers.append(SR_DEVICE_ID_HEADER, device_id.as_str());
     }
-    Some(headers)
+    headers
 }
 
 /// Extracts the unique `serviceradar.device_id` string values from every log
@@ -82,6 +83,7 @@ impl NATSOutput {
         payload: Vec<u8>,
         signal: &str,
         headers: Option<async_nats::HeaderMap>,
+        index: usize,
     ) -> Result<()> {
         let _permit = self
             .publish_permits
@@ -96,13 +98,12 @@ impl NATSOutput {
                 .map_err(anyhow::Error::from_boxed)?;
         }
 
-        let publish_result = match headers {
-            Some(h) => {
-                js.publish_with_headers(subject.to_string(), h, payload.into())
-                    .await
-            }
-            None => js.publish(subject.to_string(), payload.into()).await,
-        };
+        let mut headers = headers.unwrap_or_default();
+        ensure_msg_id_header(&mut headers, signal, subject, &payload, index);
+
+        let publish_result = js
+            .publish_with_headers(subject.to_string(), headers, payload.into())
+            .await;
 
         let ack: PublishAckFuture = match publish_result {
             Ok(future) => future,
@@ -206,7 +207,8 @@ impl TelemetryOutput for NATSOutput {
                 &traces_subject,
                 payload,
                 "traces",
-                build_headers(ctx.identity.as_deref(), &[]),
+                Some(build_headers("traces", ctx.identity.as_deref(), &[])),
+                index,
             )
             .await?;
         }
@@ -247,11 +249,7 @@ impl TelemetryOutput for NATSOutput {
             logs_count
         );
 
-        let logs_subject = self
-            .config
-            .logs_subject
-            .clone()
-            .unwrap_or_else(|| format!("{}.logs", self.config.subject));
+        let logs_subject = self.config.effective_logs_subject();
         if self.disabled {
             debug!("NATS output disabled; dropping logs");
             return Ok(PublishOutcome {
@@ -282,10 +280,11 @@ impl TelemetryOutput for NATSOutput {
                 device_ids.len(),
             );
             self.publish_chunk(
-                &logs_subject,
+                logs_subject.as_ref(),
                 payload,
                 "logs",
-                build_headers(ctx.identity.as_deref(), &device_ids),
+                Some(build_headers("logs", ctx.identity.as_deref(), &device_ids)),
+                index,
             )
             .await?;
         }
@@ -333,8 +332,9 @@ impl TelemetryOutput for NATSOutput {
         self.publish_chunk(
             &otel_metrics_subject,
             payload,
-            "derived metrics",
-            build_headers(ctx.identity.as_deref(), &[]),
+            "derived_metrics",
+            Some(build_headers("metrics_derived", ctx.identity.as_deref(), &[])),
+            0,
         )
         .await?;
 
@@ -393,8 +393,9 @@ impl TelemetryOutput for NATSOutput {
             self.publish_chunk(
                 &raw_subject,
                 payload,
-                "raw metrics",
-                build_headers(ctx.identity.as_deref(), &[]),
+                "raw_metrics",
+                Some(build_headers("metrics_raw", ctx.identity.as_deref(), &[])),
+                index,
             )
             .await?;
         }
@@ -428,7 +429,7 @@ impl TelemetryOutput for NATSOutput {
         let mut headers = async_nats::HeaderMap::new();
         headers.insert(SR_WEB_PROPERTY_ID_HEADER, web_property_id);
 
-        self.publish_chunk(&subject, payload, "rum_beacon", Some(headers))
+        self.publish_chunk(&subject, payload, "rum_beacon", Some(headers), 0)
             .await?;
 
         Ok(PublishOutcome {
@@ -456,7 +457,7 @@ impl TelemetryOutput for NATSOutput {
         let mut headers = async_nats::HeaderMap::new();
         headers.insert(SR_WEB_PROPERTY_ID_HEADER, web_property_id);
 
-        self.publish_chunk(&subject, payload, "rum_metrics", Some(headers))
+        self.publish_chunk(&subject, payload, "rum_metrics", Some(headers), 0)
             .await?;
 
         Ok(PublishOutcome {
@@ -467,133 +468,5 @@ impl TelemetryOutput for NATSOutput {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
-    use crate::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
-    use crate::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
-
-    use super::*;
-
-    fn make_log_request_with_device(device_id: &str) -> ExportLogsServiceRequest {
-        ExportLogsServiceRequest {
-            resource_logs: vec![ResourceLogs {
-                scope_logs: vec![ScopeLogs {
-                    log_records: vec![LogRecord {
-                        attributes: vec![KeyValue {
-                            key: DEVICE_ID_ATTRIBUTE.to_owned(),
-                            value: Some(AnyValue {
-                                value: Some(any_value::Value::StringValue(device_id.to_owned())),
-                            }),
-                        }],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        }
-    }
-
-    #[test]
-    fn build_headers_stamps_ingest_identity() {
-        let headers = build_headers(Some("tenant-a"), &[]).unwrap();
-        assert_eq!(
-            headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
-            Some("tenant-a")
-        );
-    }
-
-    #[test]
-    fn build_headers_stamps_device_id() {
-        let ids = vec!["dev-abc".to_owned()];
-        let headers = build_headers(None, &ids).unwrap();
-        assert_eq!(
-            headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
-            Some("dev-abc")
-        );
-    }
-
-    #[test]
-    fn build_headers_stamps_both_when_present() {
-        let ids = vec!["dev-xyz".to_owned()];
-        let headers = build_headers(Some("tenant-b"), &ids).unwrap();
-        assert_eq!(
-            headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
-            Some("tenant-b")
-        );
-        assert_eq!(
-            headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
-            Some("dev-xyz")
-        );
-    }
-
-    #[test]
-    fn build_headers_returns_none_when_both_absent() {
-        assert!(build_headers(None, &[]).is_none());
-    }
-
-    #[test]
-    fn log_chunk_device_ids_extracts_from_record_attribute() {
-        let chunk = make_log_request_with_device("dev-abc");
-        assert_eq!(log_chunk_device_ids(&chunk), vec!["dev-abc"]);
-    }
-
-    #[test]
-    fn log_chunk_device_ids_deduplicates_across_records() {
-        let chunk = ExportLogsServiceRequest {
-            resource_logs: vec![ResourceLogs {
-                scope_logs: vec![ScopeLogs {
-                    log_records: vec![
-                        LogRecord {
-                            attributes: vec![KeyValue {
-                                key: DEVICE_ID_ATTRIBUTE.to_owned(),
-                                value: Some(AnyValue {
-                                    value: Some(any_value::Value::StringValue(
-                                        "dev-abc".to_owned(),
-                                    )),
-                                }),
-                            }],
-                            ..Default::default()
-                        },
-                        LogRecord {
-                            attributes: vec![KeyValue {
-                                key: DEVICE_ID_ATTRIBUTE.to_owned(),
-                                value: Some(AnyValue {
-                                    value: Some(any_value::Value::StringValue(
-                                        "dev-abc".to_owned(),
-                                    )),
-                                }),
-                            }],
-                            ..Default::default()
-                        },
-                    ],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        };
-        assert_eq!(log_chunk_device_ids(&chunk), vec!["dev-abc"]);
-    }
-
-    #[test]
-    fn log_chunk_device_ids_empty_when_no_attribute() {
-        let chunk = ExportLogsServiceRequest {
-            resource_logs: vec![ResourceLogs {
-                scope_logs: vec![ScopeLogs {
-                    log_records: vec![LogRecord {
-                        attributes: vec![KeyValue {
-                            key: "some.other.attr".to_owned(),
-                            value: Some(AnyValue {
-                                value: Some(any_value::Value::StringValue("val".to_owned())),
-                            }),
-                        }],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        };
-        assert!(log_chunk_device_ids(&chunk).is_empty());
-    }
-}
+#[path = "publish_tests.rs"]
+mod tests;

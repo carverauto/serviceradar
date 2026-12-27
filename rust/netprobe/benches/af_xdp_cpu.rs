@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use serviceradar_netprobe::{
     af_xdp::AfXdpPacket,
     af_xdp_classifier::{AfXdpClassifier, FlowTableKey, FlowTableWriter},
+    dpi::LinkType,
 };
 
 const DEFAULT_TOTAL_PPS: u64 = 50_000;
@@ -197,6 +198,7 @@ impl Workload {
                 interface: "eth0".to_string(),
                 ifindex: 2,
                 queue_id: 0,
+                link_type: LinkType::RawIp,
                 data: templates[index % templates.len()].clone(),
             })
             .collect();

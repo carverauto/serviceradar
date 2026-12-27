@@ -737,7 +737,7 @@ pub fn build_beacon_and_metrics(
         .or_else(|| params.get("beacon_id"))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+        .unwrap_or_else(|| crate::uuid_v7::new_uuid_v7().to_string());
 
     let cdn_provider = if !st.cdn_provider.is_empty() {
         st.cdn_provider

@@ -1,35 +1,12 @@
 defmodule ServiceRadar.Automation.Ansible.ScheduleEvaluatorWorker do
   @moduledoc """
-  Evaluates `PlaybookSchedule`s and fires `PlaybookRun`s when their cron
-  expression next fires.
+  Evaluates reviewed weekly delegations through `WeeklyDelegation.tick/0`.
+  Legacy `PlaybookSchedule` records still receive evaluation outcomes, but
+  `RunLauncher` rejects their launch requests. Never treat those records as
+  reviewed delegations.
 
-  Single global worker, runs on a 60-second cadence (override via
-  `:awx_schedule_evaluator_interval_seconds`). Each tick:
-
-    1. Reads enabled schedules whose `next_run_at <= now` via the
-       `due` read action.
-    2. Per schedule:
-       a. Loads the linked Playbook + (when `:awx`-sourced) its
-          Controller. Schedules pointing at git-sourced playbooks
-          without an AWX template binding fail with outcome `:error`
-          (v1 limitation: schedules require an AWX-resolvable launch
-          target; bind your git playbook to a job template first).
-       b. Loads the previous `PlaybookRun` (if any). If the schedule
-          has `allow_concurrent: false` and the previous run is still
-          non-terminal, records outcome `:skipped_overlap` -- no new
-          run is created.
-       c. Otherwise creates a `PlaybookRun` in `:pending` and one
-          `PlaybookRunTarget` per device_uid (resolving the device's
-          AWX host name from `ansible_inventory_ref`), then dispatches
-          `awx.launch_job` via AwxClient.
-    3. Computes the schedule's `next_run_at` from cron + timezone via
-       `Oban.Cron.Expression.next_at/2` and persists it via
-       `record_evaluation`.
-
-  See openspec change `add-ansible-integration` -- proposal "Affected
-  code" includes `ScheduleEvaluatorWorker (AshOban)`. Pure helpers
-  (`decide_outcome/3`, `compute_next_run_at/2`, `build_host_limit/1`)
-  are exposed for unit tests; `perform/1` does the Ash + AwxClient I/O.
+  The worker runs every 60 seconds by default. Set
+  `:awx_schedule_evaluator_interval_seconds` to override the interval.
   """
 
   use Oban.Worker,
@@ -66,6 +43,8 @@ defmodule ServiceRadar.Automation.Ansible.ScheduleEvaluatorWorker do
     actor = SystemActor.system(:awx_schedule_evaluator)
     now = DateTime.utc_now()
 
+    ServiceRadar.Automation.Ansible.WeeklyDelegation.tick()
+
     case PlaybookSchedule.list_due(actor: actor) do
       {:ok, schedules} ->
         Enum.each(schedules, &evaluate_schedule(&1, now, actor))
@@ -85,10 +64,10 @@ defmodule ServiceRadar.Automation.Ansible.ScheduleEvaluatorWorker do
   ## Pure helpers (testable without DB) ----------------------------------------
 
   @doc """
-  Decide what to do with a due schedule given its previous run.
+  Decide how to evaluate a due legacy cron schedule given its previous run.
   Returns one of:
 
-    * `:fire` — proceed with launch
+    * `:fire` - attempt the disabled legacy launcher and record its rejection
     * `:skip_overlap` — `allow_concurrent: false` AND last run is still non-terminal
     * `:skip_disabled` — schedule is no longer enabled
   """

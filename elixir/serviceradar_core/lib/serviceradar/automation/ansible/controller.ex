@@ -203,6 +203,7 @@ defmodule ServiceRadar.Automation.Ansible.Controller do
 
       validate {CredentialDestinationAuthorized,
                 reference: @credential_references,
+                fallback: [sync_credential_secret_id: :credential_secret_id],
                 destination: [
                   :base_url,
                   :agent_id,

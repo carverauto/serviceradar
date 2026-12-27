@@ -18,11 +18,18 @@ package addon
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +40,7 @@ import (
 var (
 	errFirstExit  = errors.New("first exit")
 	errSecondExit = errors.New("second exit")
+	errBrokerDown = errors.New("synthetic broker outage")
 )
 
 // sampleAddonBinEnv names the compiled reference add-on used across the e2e
@@ -832,4 +840,173 @@ func TestRecordRelayApprovalIsARestartBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A disconnected upstream must not require restarting the receiver to drain
+// an accepted push, even when health probes observe the pending delivery.
+type flakyResolver struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *flakyResolver) ResolveCredentialGrant(context.Context, coreaddon.CredentialBrokerGrant) (coreaddon.CredentialBrokerMaterial, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls == 1 {
+		return coreaddon.CredentialBrokerMaterial{}, errBrokerDown
+	}
+	return coreaddon.CredentialBrokerMaterial{Value: "synthetic-key", LeaseExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+// A renewed grant that fails to resolve once must still be applied: the
+// supervisor retries the pending configuration instead of waiting for a
+// different spec that may never come.
+func TestSupervisorRetriesReconfigureAfterResolverFailure(t *testing.T) {
+	requireSampleAddon(t)
+
+	resolver := &flakyResolver{}
+	cfg := testConfig(t)
+	cfg.CredentialResolver = resolver
+	mgr := NewManager(cfg)
+	t.Cleanup(func() { stopManager(t, mgr) })
+
+	spec := Spec{ID: "sample", Version: "0.1.0", BinaryPath: sampleAddonBin(), ConfigJSON: []byte(`{"message":"hi"}`), Capabilities: []string{"sample"}}
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	initial := waitForState(t, mgr, "sample", 15*time.Second)
+
+	spec.ConfigJSON = []byte(`{"message":"renewed","credential_brokers":[{"grant_id":"grant-2"}]}`)
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply renewal: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := statusByID(mgr, "sample"); ok && s.ConfigHash != initial.ConfigHash && s.PID == initial.PID {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("renewed configuration never applied after a transient resolver failure: %+v", mgr.Status())
+}
+
+func TestWebhookSupervisorProbe(t *testing.T) {
+	bin := resolveBinPath(os.Getenv("SERVICERADAR_WEBHOOK_ADDON_BIN"))
+	if bin == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("missing webhook add-on runfile")
+		}
+		t.Skip("set SERVICERADAR_WEBHOOK_ADDON_BIN to the compiled receiver")
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const assignment = "00000000-0000-4000-8000-000000000001"
+	const endpoint = "00000000-0000-4000-8000-000000000002"
+	const delivery = "00000000-0000-4000-8000-000000000003"
+	config := fmt.Sprintf(`{"port":%d,"assignment":%q,"revision":%q,
+		"endpoints":[{"id":%q,"assignment":%q,"subscriptions":["push"],"limit":10,"maxbytes":2048,"grant":"sample"}],
+		"_serviceradar":{"credentials":[{"grant_id":"sample","value":"synthetic-key","lease_expires_at_unix":%d}]}}`,
+		port, assignment, strings.Repeat("a", 64), endpoint, assignment, time.Now().Add(time.Hour).Unix())
+
+	restore := make(chan struct{})
+	acknowledged := make(chan string, 2)
+	cfg := testConfig(t)
+	cfg.RecordRelayRunner = func(ctx context.Context, _ RecordRelayOrigin, client coreaddon.RecordRelayClient) {
+		frames, acks, err := client.RelayRecords(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		for frame := range frames {
+			var record struct{ Schema, Delivery string }
+			if err := json.Unmarshal(frame.Payload, &record); err != nil {
+				t.Error(err)
+				return
+			}
+			if record.Schema == "github.v1" {
+				select {
+				case <-ctx.Done():
+					return
+				case <-restore:
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case acks <- frame.Seq:
+				acknowledged <- record.Schema + record.Delivery
+			}
+		}
+	}
+	mgr := NewManager(cfg)
+	t.Cleanup(func() { stopManager(t, mgr) })
+	spec := Spec{ID: "webhook", Version: "0.1.0", BinaryPath: bin, StateDir: t.TempDir(), ConfigJSON: []byte(config),
+		RecordInstance: assignment, Capabilities: recordRelayApproval()}
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatal(err)
+	}
+	expectAck := func(want string) {
+		t.Helper()
+		select {
+		case got := <-acknowledged:
+			if got != want {
+				t.Fatalf("acknowledged %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no acknowledgement for %s: %+v", want, mgr.Status())
+		}
+	}
+	expectAck("applied.v1")
+	initial := waitForState(t, mgr, spec.ID, 5*time.Second)
+
+	const body = `{"repository":{"id":7,"full_name":"example/widget"},"ref":"refs/heads/main","after":"abcd"}`
+	url := fmt.Sprintf("http://127.0.0.1:%d/api/webhooks/v1/%s", port, endpoint)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte("synthetic-key"))
+	mac.Write([]byte(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-GitHub-Delivery", delivery)
+	req.Header.Set("X-GitHub-Event", "push")
+	req.Header.Set("X-Hub-Signature-256", fmt.Sprintf("sha256=%x", mac.Sum(nil)))
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatal(resp.Status)
+	}
+
+	waitForReport := func(reason string) {
+		t.Helper()
+		after := time.Now()
+		for time.Since(after) < 5*time.Second {
+			s, ok := statusByID(mgr, spec.ID)
+			if ok && s.LastHealthAt.After(after) && s.DegradationReason == reason && s.PID == initial.PID {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("expected report %q from original receiver, got %+v", reason, mgr.Status())
+	}
+	waitForReport("queued records: 1")
+	waitForReport("queued records: 1")
+	close(restore)
+	expectAck("github.v1" + delivery)
+	waitForReport("")
 }

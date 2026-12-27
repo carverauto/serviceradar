@@ -12,6 +12,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   # Values that arrived in the device's metadata are never used for them.
   @server_built_keys ["armis_device_url", "sync_service_path"]
 
+  # A browser resolves these as steps in the path, also when they are
+  # percent-encoded, so they cannot name a device in a link.
+  @dot_segments [".", ".."]
+
   def row_metadata(row) when is_map(row) do
     case Map.get(row, "metadata") || Map.get(row, :metadata) do
       map when is_map(map) -> map
@@ -21,10 +25,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
 
   def row_metadata(_row), do: %{}
 
+  @doc """
+  The row's metadata without the link targets this module adds to it.
+  """
+  def device_metadata(row), do: row |> row_metadata() |> Map.drop(@server_built_keys)
+
   def enrich_integration_metadata(nil, _scope), do: nil
 
   def enrich_integration_metadata(row, scope) when is_map(row) do
-    metadata = row |> row_metadata() |> Map.drop(@server_built_keys)
+    metadata = device_metadata(row)
     sync_service_id = Map.get(metadata, "sync_service_id")
 
     Map.put(row, "metadata", put_integration_links(metadata, sync_service_id, scope))
@@ -78,15 +87,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
 
   defp maybe_put_armis_device_url(metadata, _source), do: metadata
 
+  # Everyone who can open the device gets this link, so it carries only the
+  # scheme, host, port and path of the endpoint, never its credentials.
   defp armis_device_url(endpoint, armis_id) when is_binary(endpoint) do
     endpoint = String.trim(endpoint)
+    armis_id = to_string(armis_id)
 
-    if WebAddress.web_address?(endpoint) do
+    if WebAddress.web_address?(endpoint) and armis_id not in @dot_segments do
       uri = URI.new!(endpoint)
-      segment = URI.encode(to_string(armis_id), &URI.char_unreserved?/1)
+      segment = URI.encode(armis_id, &URI.char_unreserved?/1)
       prefix = String.trim_trailing(uri.path || "", "/")
 
-      URI.to_string(%{uri | path: prefix <> "/inventory/devices/#{segment}/", query: nil, fragment: nil})
+      URI.to_string(%{
+        uri
+        | userinfo: nil,
+          path: prefix <> "/inventory/devices/#{segment}/",
+          query: nil,
+          fragment: nil
+      })
     end
   end
 

@@ -2059,6 +2059,19 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
       assert_received {:send_command, %Monitoring.CommandRequest{}, _context}
     end
+
+    test "a stored policy that does not restrict scans allows any address", %{
+      agent_id: agent_id,
+      actor: actor
+    } do
+      ScanPolicySettings.create_settings!(%{restrict_to_inventory: false}, actor: actor)
+
+      assert {:ok, _command_id} =
+               AgentCommandBus.dispatch_adhoc_scan(agent_id, ["198.51.100.41"], actor: actor)
+
+      assert_received {:send_command, %Monitoring.CommandRequest{} = command, _context}
+      assert Jason.decode!(command.payload_json)["targets"] == ["198.51.100.41"]
+    end
   end
 
   describe "push-config delivery" do
