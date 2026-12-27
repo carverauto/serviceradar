@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Observability.MtrAutomationDispatcher
+  alias ServiceRadar.SRQLQuery
   alias ServiceRadarWebNG.Diagnostics.MtrOptions
   alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNG.SRQL.EntityAccess
@@ -130,7 +131,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   def resolve_targets(params, selector_limit, scope) when is_map(params) and is_integer(selector_limit) do
     case target_query(params) do
       nil -> params |> manual_targets() |> wrap_manual_targets()
-      query -> query |> with_entity() |> srql_targets(selector_limit, scope)
+      query -> query |> SRQLQuery.ensure_target(:devices) |> srql_targets(selector_limit, scope)
     end
   end
 
@@ -294,8 +295,6 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   defp wrap_manual_targets(targets) when length(targets) > @max_manual_targets, do: {:error, :invalid_targets}
   defp wrap_manual_targets(targets), do: {:ok, targets}
 
-  defp with_entity("in:" <> _ = query), do: query
-  defp with_entity(query), do: "in:devices " <> query
 
   defp srql_targets(query, selector_limit, scope) do
     with :ok <- EntityAccess.authorize(query, scope) do

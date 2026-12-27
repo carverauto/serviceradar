@@ -228,7 +228,6 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   defp format_reason({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag}: #{detail}"
 
-  defp format_reason(reason) when is_tuple(reason) and tuple_size(reason) > 0, do: inspect(reason)
   defp format_reason(reason), do: inspect(reason)
 
   defp send_error(conn, status, code, message) do

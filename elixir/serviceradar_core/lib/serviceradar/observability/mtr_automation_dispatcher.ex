@@ -190,7 +190,7 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   defp explicit_query_limit(srql_query) do
-    query = srql_query |> String.trim() |> normalize_srql_entity_prefix()
+    query = SRQLQuery.ensure_target(srql_query, :devices)
 
     with {:ok, ast} <- SRQLAst.parse(query) do
       {:ok, normalize_target_limit(ast["limit"])}
@@ -1067,10 +1067,7 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   # page size wins; an operator's own `limit:` is honored as the selection
   # ceiling by srql_target_selection/3, which never pages past it.
   defp normalize_srql_target_query(query, page_size) when is_binary(query) do
-    query =
-      query
-      |> String.trim()
-      |> normalize_srql_entity_prefix()
+    query = SRQLQuery.ensure_target(query, :devices)
 
     # Paged by uid, a device selection is read with keyset cursors.
     SRQLQuery.page_by_uid("#{query} limit:#{page_size}")
@@ -1079,16 +1076,6 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   defp maybe_put_cursor(opts, nil), do: opts
   defp maybe_put_cursor(opts, ""), do: opts
   defp maybe_put_cursor(opts, cursor), do: Keyword.put(opts, :cursor, cursor)
-
-  defp normalize_srql_entity_prefix(""), do: "in:devices"
-
-  defp normalize_srql_entity_prefix(query) when is_binary(query) do
-    if String.starts_with?(query, "in:") do
-      query
-    else
-      "in:devices " <> query
-    end
-  end
 
   defp metadata_value(map, key) when is_map(map) do
     Map.get(map, key) || map_get_existing_atom_key(map, key)

@@ -117,7 +117,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
       |> Ash.Query.load([:responders])
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
-      |> unwrap_list()
     end
   end
 
@@ -250,7 +249,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
       |> Ash.Query.for_read(:read, %{})
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
-      |> unwrap_list()
     end
   end
 
@@ -373,7 +371,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
       |> Ash.Query.for_read(:read, %{})
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
-      |> unwrap_list()
     end
   end
 
@@ -487,10 +484,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
       :error -> {:error, :not_found}
     end
   end
-
-  defp unwrap_list({:ok, %Ash.Page.Keyset{results: results}}), do: {:ok, results}
-  defp unwrap_list({:ok, results}) when is_list(results), do: {:ok, results}
-  defp unwrap_list({:error, reason}), do: {:error, reason}
 
   defp validate_run_omit_below_duration(omit_sec, duration_sec) when omit_sec < duration_sec, do: :ok
 

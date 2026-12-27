@@ -72,7 +72,6 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
       bus_opts =
         actor
         |> command_opts(nil, partition_id, @ask_ttl_seconds, source)
-        |> Keyword.update!(:context, &Map.delete(&1, :device_uid))
         |> Keyword.merge(
           partition_id: partition_id,
           agent_ids: agent_ids,
