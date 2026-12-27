@@ -218,18 +218,18 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
 
     membership =
       Seed.seed!(AwxHostMembership, %{
-      controller_id: controller.id,
-      inventory_id: inventory_id,
-      awx_host_id: 62_000 + rem(suffix, 10_000),
-      canonical_device_uid: device_uid,
-      source_generation: 1,
-      host_name: "launch-only-device-#{suffix}",
-      enabled: true,
-      current: true,
-      last_seen_at: now,
-      link_disposition: :approved,
-      source_fingerprint: String.duplicate("c", 64)
-    })
+        controller_id: controller.id,
+        inventory_id: inventory_id,
+        awx_host_id: 62_000 + rem(suffix, 10_000),
+        canonical_device_uid: device_uid,
+        source_generation: 1,
+        host_name: "launch-only-device-#{suffix}",
+        enabled: true,
+        current: true,
+        last_seen_at: now,
+        link_disposition: :approved,
+        source_fingerprint: String.duplicate("c", 64)
+      })
 
     {device_uid, playbook, membership}
   end
