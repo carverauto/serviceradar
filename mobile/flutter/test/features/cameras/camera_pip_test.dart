@@ -2259,6 +2259,106 @@ void main() {
     );
 
     testWidgets(
+      'restoring PiP at the inline position while renewal is pending never starts the old player',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        player.currentPosition = const Duration(seconds: 15);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+        final playsBefore = player.playCount;
+
+        h.rejectPlayback = true;
+        final renewalGate = h.playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 15000,
+          'authError': true,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 15000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(player.playCount, playsBefore);
+        expect(player.isPlaying, isFalse);
+
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.playCount, playsBefore);
+        expect(player.isPlaying, isFalse);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'restoring PiP while renewal is pending resumes on the renewed recording once renewal succeeds',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        final playsBefore = player.playCount;
+
+        final renewalGate = h.playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 15000,
+          'authError': true,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 15000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(player.playCount, playsBefore);
+
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(h.hlsFactory.created, hasLength(2));
+        final renewed = h.hlsFactory.created.last;
+        expect(renewed.uri.path, contains('synthetic-ticket-2'));
+        expect(renewed.isPlaying, isTrue);
+        expect(player.playCount, playsBefore);
+      },
+    );
+
+    testWidgets(
       'a replacement player that fails to initialize during native PiP is recreated when PiP restores',
       (tester) async {
         final h = await _RecordingHarness.mount(

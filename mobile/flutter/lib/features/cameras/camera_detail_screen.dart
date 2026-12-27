@@ -462,7 +462,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _resumeInlineHls() {
-    if (!_isRecordingMode) return;
+    if (!_isRecordingMode || _renewingTicket) return;
     if (_isInlineHlsDeferred) {
       _deferInlineHlsResume();
       return;
