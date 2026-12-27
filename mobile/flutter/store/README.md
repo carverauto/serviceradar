@@ -38,7 +38,9 @@ Team IDs to git.
    ```xcconfig
    DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
    ```
-   Or pass `DEVELOPMENT_TEAM=...` via `xcodebuild` / Xcode Signing & Capabilities.
+   Or pass `DEVELOPMENT_TEAM=...` on the `xcodebuild` command line. Do not
+   select a team in Xcode's Signing & Capabilities UI: it writes the team into
+   the tracked Runner project.
 3. Build the release archive and IPA:
    ```bash
    cd mobile/flutter

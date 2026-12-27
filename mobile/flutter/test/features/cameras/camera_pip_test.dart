@@ -241,6 +241,7 @@ class _RecordingHarness {
   final playbackBodies = <Map<String, Object?>>[];
   final pipController = CameraPipController();
   var playbackRequests = 0;
+  var relayOpens = 0;
   var rejectPlayback = false;
   Completer<void>? playbackGate;
   List<Map<String, Object?>>? clips;
@@ -268,6 +269,7 @@ class _RecordingHarness {
     Future<void> Function()? waitUntilUnlocked,
     List<Map<String, Object?>>? clips,
     Duration? overlayDetectionOffset,
+    CameraSemanticSearchHit? initialSearchHit,
   }) async {
     final h = _RecordingHarness._()
       ..clips = clips
@@ -330,6 +332,7 @@ class _RecordingHarness {
             now: _fixedNow,
             isAppLocked: isAppLocked,
             waitUntilUnlocked: waitUntilUnlocked,
+            initialSearchHit: initialSearchHit,
           ),
         ),
       ),
@@ -346,6 +349,7 @@ class _RecordingHarness {
       return _png(_fixedNow);
     }
     if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+      relayOpens++;
       return _json(200, {
         'data': {
           'id': _relayId,
@@ -838,6 +842,101 @@ void main() {
   });
 
   group('CameraDetailScreen + AppLockGate PiP integration', () {
+    testWidgets(
+      'dismissing Android PiP before the app reports background keeps the App Lock timer running from when the app was left',
+      (tester) async {
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/.well-known/serviceradar/mobile') {
+            return _json(200, {
+              'product': 'serviceradar',
+              'api_level': 1,
+              'oauth': {
+                'authorization_path': '/oauth/authorize',
+                'token_path': '/oauth/token',
+                'revocation_path': '/oauth/revoke',
+                'client_id': 'serviceradar-mobile',
+                'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+                'scope': 'mobile',
+              },
+              'sign_in': {'available': true},
+            });
+          }
+          if (path == '/api/mobile/v1/bootstrap') {
+            return _json(200, {
+              'api_level': 1,
+              'user': {
+                'id': 'user-synthetic-1',
+                'display_name': 'Example Operator',
+                'email': 'operator@example.com',
+                'role': 'admin',
+              },
+              'permissions': ['cameras.view'],
+              'features': [
+                {'id': 'cameras', 'available': true},
+              ],
+            });
+          }
+          if (path == '/api/query') {
+            return _json(200, {'results': [], 'pagination': {}});
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final store = await _seededStore(lockTimeoutSeconds: 60);
+        final clock = FakeClock(_fixedNow);
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(httpClient),
+            deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+            clockProvider.overrideWithValue(clock),
+          ],
+        );
+        addTearDown(container.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const ServiceRadarRouterView(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(container.read(appLockControllerProvider).isLocked, isFalse);
+
+        // The activity shrinks into the PiP window and stays inactive.
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+
+        // 50s later the PiP window is dismissed before Flutter reports the
+        // app as hidden or paused.
+        clock.advance(const Duration(seconds: 50));
+        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(container.read(appLockControllerProvider).isLocked, isFalse);
+
+        // Reopening 11s later is 61s away from the app: past the timeout.
+        clock.advance(const Duration(seconds: 11));
+        _dispatchForegroundLifecycle(tester);
+        await tester.pumpAndSettle();
+        expect(container.read(appLockControllerProvider).isLocked, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+      },
+    );
+
     testWidgets(
       'active Android PiP suppresses AppLockScreen, keeps WebRTC alive in background, and tears down cleanly when PiP stops in background',
       (tester) async {
@@ -3665,13 +3764,14 @@ void main() {
         expect(h.playbackRequests, 2);
 
         // The operator restores before AVPlayer processed the replacement:
-        // the old item's end position does not apply to the new window.
+        // the old item's end position and paused state do not apply to the
+        // new window, which keeps the operator's last play intent.
         await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
           'positionMs': const Duration(minutes: 10).inMilliseconds,
-          'isPlaying': true,
+          'isPlaying': false,
         });
         _dispatchForegroundLifecycle(tester);
         await tester.pump();
@@ -3909,6 +4009,76 @@ void main() {
         await tester.pump();
         expect(player.isPlaying, isTrue);
         expect(h.hlsFactory.created, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'an initial semantic search hit plays its recording without live video and survives an iOS PiP round trip',
+      (tester) async {
+        final clipStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final hit = CameraSemanticSearchHit(
+          cameraSourceId: _camId,
+          cameraDisplayName: 'North gate',
+          visualFrameId: 'frame-synthetic-hit',
+          clipStartUs: clipStart.microsecondsSinceEpoch,
+          clipEndUs: clipStart
+              .add(const Duration(seconds: 6))
+              .microsecondsSinceEpoch,
+          bestTimelineTsUs: clipStart
+              .add(const Duration(seconds: 1))
+              .microsecondsSinceEpoch,
+          score: 0.9,
+          objectClass: 'person',
+          bbox: const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8),
+        );
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          initialSearchHit: hit,
+        );
+
+        // The hit opens recorded playback (2s pre-roll) and never opens a
+        // live relay.
+        expect(h.relayOpens, 0);
+        expect(h.peerFactory.created, isEmpty);
+        expect(h.playbackRequests, 1);
+        expect(
+          h.playbackBodies.single['from_us'],
+          clipStart.subtract(const Duration(seconds: 2)).microsecondsSinceEpoch,
+        );
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        final enter = h.calls.lastWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['mode'], 'hls');
+        expect((enter.arguments as Map)['playlistUrl'], player.uri.toString());
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        // Restoring 3s in lands inside the hit's clip: the inline player
+        // resumes there and the hit's detection box is drawn again.
+        await h.emitNativeEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 3000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks.last, const Duration(seconds: 3));
+        expect(player.isPlaying, isTrue);
+        expect(h.relayOpens, 0);
+        expect(
+          find.byKey(const ValueKey<String>('camera_detection_overlay')),
+          findsOneWidget,
+        );
       },
     );
 

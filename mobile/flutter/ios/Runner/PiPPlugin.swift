@@ -258,7 +258,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         else {
             return
         }
-        let shouldPlay = hlsResumeOnReplace || player.rate > 0
+        let shouldPlay = hlsResumeOnReplace ? hlsPlayIntent : player.rate > 0
         hlsResumeOnReplace = false
         currentHlsPlaylistUrl = rawUrl
         let item = AVPlayerItem(url: url)
@@ -503,7 +503,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private func reportHlsFailure(_ itemId: ObjectIdentifier, authError: Bool) {
         guard isCurrentHlsItem(itemId), hlsFailureReportedItem != itemId else { return }
         hlsFailureReportedItem = itemId
-        hlsResumeOnReplace = authError && hlsPlayIntent
+        hlsResumeOnReplace = authError
         emitHlsPlaybackEvent("failed", extra: ["authError": authError])
     }
 

@@ -97,6 +97,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _hasPipSession = false;
   Duration _nativeHlsPosition = Duration.zero;
   bool _nativeHlsPlaying = false;
+  bool _nativeHlsPlayIntent = false;
+  Uri? _nativeHlsStoppedPlaylist;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
   int? _inlineHlsResumeDeferredGeneration;
@@ -338,6 +340,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         if (!event.inPipWindow && _isRecordingMode) {
           _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
           _nativeHlsPlaying = _hlsPlayer?.isPlaying ?? false;
+          _nativeHlsPlayIntent = _nativeHlsPlaying;
+          _nativeHlsStoppedPlaylist = null;
           if (_nativeHlsPlaying) {
             unawaited(_hlsPlayer!.pause());
           }
@@ -346,7 +350,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _hasPipSession = false;
         _nativePipGeneration = null;
         if (followsNativeHls) {
-          _handOffNativeHls(nativePosition, play: event.isPlaying ?? false);
+          _handOffNativeHls(
+            nativePosition,
+            play: describesActiveWindow
+                ? event.isPlaying ?? false
+                : _nativeHlsPlayIntent,
+          );
         } else {
           _holdInlineHlsWhileLocked();
         }
@@ -370,6 +379,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         if (!followsNativeHls || !describesActiveWindow) return;
         final position = event.position;
         _nativeHlsPlaying = event.isPlaying ?? _nativeHlsPlaying;
+        if (eventPlaylist != _nativeHlsStoppedPlaylist) {
+          _nativeHlsPlayIntent = _nativeHlsPlaying;
+        }
         if (position != null) {
           if (event.isPlaying ?? false) _notePlaybackProgress(position);
           _nativeHlsPosition = position;
@@ -377,6 +389,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
       case CameraPipEventType.ended:
         if (followsNativeHls && describesActiveWindow) {
+          _nativeHlsStoppedPlaylist = eventPlaylist;
           _nativeHlsPlaying = false;
           _nativeHlsPosition = event.position ?? _nativeHlsPosition;
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
@@ -386,6 +399,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         final position = event.position;
         if (position != null) _nativeHlsPosition = position;
         _nativeHlsPlaying = false;
+        _nativeHlsStoppedPlaylist = eventPlaylist;
         if (event.isAuthError) {
           unawaited(_renewExpiredTicket());
         } else {

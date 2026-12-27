@@ -36,7 +36,6 @@ class ServiceRadarRouterView extends ConsumerStatefulWidget {
 class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     with WidgetsBindingObserver {
   late final CameraPipController _pipController;
-  bool _isInBackground = false;
   bool _restoringFromPip = false;
   bool _wasPipActiveOrEntering = false;
   AppLifecycleState? _lastLifecycleState;
@@ -77,7 +76,11 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
       notifier.setPipActive(true);
     } else if (previousPhase &&
         _pipController.lastEvent?.type != CameraPipEventType.restored) {
-      notifier.setPipActive(false, isAppInBackground: _isInBackground);
+      final state = _lastLifecycleState;
+      notifier.setPipActive(
+        false,
+        isAppInBackground: state != null && state != AppLifecycleState.resumed,
+      );
     }
   }
 
@@ -90,7 +93,6 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
         if (event.inPipWindow) notifier.onBackground();
       case CameraPipEventType.restored:
         _wasPipActiveOrEntering = false;
-        _isInBackground = false;
         _restoringFromPip =
             _lastLifecycleState != null &&
             _lastLifecycleState != AppLifecycleState.resumed;
@@ -112,7 +114,6 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     final pipActive = _pipController.isPipActiveOrEntering;
     switch (state) {
       case AppLifecycleState.paused:
-        _isInBackground = true;
         _restoringFromPip = false;
         if (!pipActive) {
           _wasPipActiveOrEntering = false;
@@ -126,7 +127,6 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
         // `inactive -> hidden` (or initial hidden) is backgrounding.
         final isResumingFromPaused = previousState == AppLifecycleState.paused;
         if (!isResumingFromPaused && !_restoringFromPip) {
-          _isInBackground = true;
           if (!pipActive) {
             _wasPipActiveOrEntering = false;
             if (ref.read(appLockControllerProvider).isPipActive) {
@@ -136,7 +136,6 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
           notifier.onBackground();
         }
       case AppLifecycleState.resumed:
-        _isInBackground = false;
         _restoringFromPip = false;
         notifier.onForeground();
       case AppLifecycleState.inactive:
