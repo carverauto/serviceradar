@@ -1043,7 +1043,10 @@ impl OwnershipShard {
     /// is shortened to the snapshot time, never reopened. An incomplete
     /// snapshot, where a reported member was refused or rejected, closes
     /// nothing and is counted in `incomplete_snapshots`. Closure works in
-    /// place and never allocates.
+    /// place; recording omission bounds for already-expired leases allocates
+    /// sparse caps only within `max_bytes`, while the session stays charged,
+    /// and otherwise closes the lease at its finish and raises the refusal
+    /// floor without allocating.
     pub fn complete_snapshot(&mut self, agent_id: &[u8]) -> u64 {
         let Some(agent_idx) = self.owners.find_agent(agent_id) else {
             return 0;
@@ -1051,8 +1054,8 @@ impl OwnershipShard {
         let Some(session) = self.snapshots.remove(&agent_idx) else {
             return 0;
         };
-        self.entry_bytes -= session.heap_bytes();
         if session.incomplete {
+            self.entry_bytes -= session.heap_bytes();
             self.stats.incomplete_snapshots += 1;
             return 0;
         }
@@ -1131,6 +1134,7 @@ impl OwnershipShard {
         });
 
         self.restore_agent_keys(agent_idx, keys);
+        self.entry_bytes -= session.heap_bytes();
         self.stats.snapshot_omitted_closed += closed_count;
         closed_count
     }
@@ -2199,7 +2203,9 @@ impl OwnershipShard {
 
     /// Close the agent's omitted address leases in place. A set whose next
     /// event moves earlier has its live `addr_expiry` entry rewritten and the
-    /// heap rebuilt in place, so closure never allocates.
+    /// heap rebuilt in place. Only an omission cap for an already-expired
+    /// lease allocates, within `max_bytes`; a refused cap closes the lease at
+    /// its finish and raises the refusal floor instead.
     fn close_omitted_addr_leases(&mut self, agent_idx: u32, session: &SnapshotSession) -> u64 {
         let snapshot_time = session.snapshot_time;
         let horizon = self.config.horizon_secs;

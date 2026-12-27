@@ -247,7 +247,12 @@ replay time; the pure-Rust store uses three typed flat key slabs (`Endpoint`, `E
 `RelaxedPeer`), tombstone-free `u32` open-addressing slot tables, 28-byte `IntervalNode` entries in
 fixed 16,384-element chunk slabs (each carrying an index into an interned, reference-counted
 connected-remote table) with intrusive free lists so closing, expiring and evicting never
-allocate, an interned owner byte arena, address presence derived from active socket keys and
+allocate interval storage, sparse terminal evidence (omission caps for omitted or post-expiry
+closed leases, and per-key eviction tombstones bounded by `history_cap`) admitted against
+`max_bytes` like any other allocation, with a conservative fallback that allocates nothing
+when refused (the lease closes at its known finish, or the evidence is dropped, and a
+shard-wide floor refuses stale fresh opens until that evidence would have expired), an
+interned owner byte arena, address presence derived from active socket keys and
 renewable per-agent address leases (an address close that arrives before its open is retained
 as a terminal tombstone, each tracked address-lease key counts against `max_entries`, and each
 address retains at most `history_cap` leases with counted in-horizon evictions), a
@@ -257,7 +262,8 @@ its exact deadline at any timestamp), natural TTL expiry tracked apart from expl
 delayed renewal or close after expiry reconciles to the same history as a replay, and the
 earliest terminal close or omission wins whatever the arrival order), per-agent tracking of
 every key holding a retained interval of that agent and per-lease membership for `SNAPSHOT`
-omission closure (compacted and closed in place; a snapshot with a refused or rejected member
+omission closure (compacted and closed in place, with the session charged until completion
+finishes; a snapshot with a refused or rejected member
 is incomplete and closes nothing), and byte-budget projection of every allocation, including
 snapshot sessions and workload-identity cache entries, checked against a running allocation
 total (hash maps that delete are charged at their bucket high-water mark) before it mutates

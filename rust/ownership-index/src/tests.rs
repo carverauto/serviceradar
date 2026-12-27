@@ -3247,3 +3247,60 @@ fn lease_delivered_after_its_finish_arrives_expired() {
     assert!(shard.memory_stats().addr_presence_bytes < retained);
     assert_accounting(&shard);
 }
+
+#[test]
+fn snapshot_completion_keeps_its_session_charged_while_recording_omissions() {
+    // Oracle: the configured byte ceiling, set to exactly what the shard uses
+    // with a snapshot session reporting 64 active leases still open. Its seen
+    // set stays live while the omission is recorded, so there is no room for
+    // an omission cap: the omitted lease ends at its known finish (60) and a
+    // renewal observed at 50 (TTL 60) cannot extend it to the snapshot (70).
+    let o = owner(b"agent-peak", 1, b"", b"");
+    let omitted = EndpointKey::new(1, 6, ip6(249), 443);
+    let omitted_ev = EventKey::Endpoint(omitted);
+    let prepare = |shard: &mut OwnershipShard| {
+        shard.advance_time(0);
+        let open = socket_ev(LeaseOp::Open, omitted_ev, 1, 0, 0, 60, false);
+        assert_eq!(shard.apply_event(&o, &open), Ok(true));
+        for port in 0..64u16 {
+            let key = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(250), 1000 + port));
+            assert_eq!(
+                shard.apply_event(
+                    &o,
+                    &socket_ev(LeaseOp::Open, key, 100 + port as u64, 0, 0, 600, false)
+                ),
+                Ok(true)
+            );
+        }
+        shard.advance_time(61);
+        assert!(shard.begin_snapshot(b"agent-peak", 70));
+        for port in 0..64u16 {
+            let key = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(250), 1000 + port));
+            assert_eq!(
+                shard.apply_event(
+                    &o,
+                    &socket_ev(LeaseOp::Snapshot, key, 100 + port as u64, 0, 70, 600, false)
+                ),
+                Ok(true)
+            );
+        }
+    };
+    let mut probe = OwnershipShard::new(budget_config(usize::MAX));
+    prepare(&mut probe);
+    let max_bytes = probe.memory_stats().total_allocated_bytes();
+
+    let mut shard = OwnershipShard::new(budget_config(max_bytes));
+    prepare(&mut shard);
+    assert_eq!(shard.memory_stats().total_allocated_bytes(), max_bytes);
+    let refusals = shard.stats().budget_refusals_bound;
+    assert_eq!(shard.complete_snapshot(b"agent-peak"), 0);
+    assert_eq!(shard.stats().budget_refusals_bound, refusals + 1);
+    assert!(shard.memory_stats().total_allocated_bytes() <= max_bytes);
+
+    let renew = socket_ev(LeaseOp::Renew, omitted_ev, 1, 0, 50, 60, false);
+    assert_eq!(shard.apply_event(&o, &renew), Ok(true));
+    let lookup = LookupKey::Endpoint(omitted);
+    assert_eq!(found_pid(&shard, &lookup, 55), Some(1));
+    assert_eq!(found_pid(&shard, &lookup, 65), None);
+    assert_accounting(&shard);
+}
