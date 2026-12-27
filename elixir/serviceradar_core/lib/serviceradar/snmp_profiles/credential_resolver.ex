@@ -177,6 +177,30 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     end
   end
 
+  @doc """
+  The devices among `device_uids` whose targeting profile, the one
+  `resolve_for_devices/3` falls back to after overrides and rules, carries its
+  own credential.
+  """
+  @spec profile_credentialed_devices([String.t()], map()) ::
+          {:ok, MapSet.t(String.t())} | {:error, term()}
+  def profile_credentialed_devices([], _actor), do: {:ok, MapSet.new()}
+
+  def profile_credentialed_devices(device_uids, actor) do
+    device_uids
+    |> Enum.uniq()
+    |> resolve_profiles(actor)
+    |> Enum.reduce_while({:ok, MapSet.new()}, fn
+      {_device_uid, {:error, reason}}, _acc ->
+        {:halt, {:error, reason}}
+
+      {device_uid, profile}, {:ok, credentialed} ->
+        if record_has_credential?(profile),
+          do: {:cont, {:ok, MapSet.put(credentialed, device_uid)}},
+          else: {:cont, {:ok, credentialed}}
+    end)
+  end
+
   defp secret_rule_devices(rules, device_uids, matched, actor) do
     rules
     |> Enum.reject(&(Map.get(&1, :secret_id) in [nil, ""]))

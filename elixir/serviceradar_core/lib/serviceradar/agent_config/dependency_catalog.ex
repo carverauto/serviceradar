@@ -392,6 +392,25 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       else: for_resource(DeviceAliasState)
   end
 
+  def for_notification(
+        %Notification{resource: NetworkCredentialRule, action: %{type: type} = action} = notice
+      ) do
+    previous =
+      case type do
+        :create -> nil
+        :destroy -> notice.data
+        _update -> notice.changeset && notice.changeset.data
+      end
+
+    current = if type == :destroy, do: nil, else: notice.data
+    snmp? = snmp_monitoring_rule?(previous) or snmp_monitoring_rule?(current)
+
+    NetworkCredentialRule
+    |> for_resource()
+    |> Enum.filter(&matches_action?(&1, action))
+    |> Enum.reject(&(&1.config_type == :snmp and not snmp?))
+  end
+
   def for_notification(%Notification{resource: resource, action: action}) do
     resource
     |> for_resource()
@@ -408,6 +427,12 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   end
 
   defp mapper_alias(_record), do: nil
+
+  defp snmp_monitoring_rule?(%{provider: "snmp"} = rule) do
+    Map.get(rule, :purpose) in [nil, "", "snmp_monitoring"] and Map.get(rule, :enabled) != false
+  end
+
+  defp snmp_monitoring_rule?(_rule), do: false
 
   defp matches_action?(%Entry{} = entry, action) do
     action_type = Map.get(action, :type)

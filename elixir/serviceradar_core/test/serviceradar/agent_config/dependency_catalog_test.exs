@@ -464,17 +464,30 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       assert Enum.sort(config_types) == [:mapper, :snmp]
     end
 
-    test "SNMP credential rule changes invalidate polling and mapper consumers" do
-      notification = %Notification{
-        resource: ServiceRadar.Credentials.NetworkCredentialRule,
-        action: %{type: :update, name: :update},
-        data: %{}
-      }
+    test "SNMP monitoring rule changes invalidate polling and mapper consumers, other rules only the mapper" do
+      config_types = fn type, previous, current ->
+        %Notification{
+          resource: ServiceRadar.Credentials.NetworkCredentialRule,
+          action: %{type: type, name: type},
+          data: current,
+          changeset: previous && %{data: previous}
+        }
+        |> DependencyCatalog.for_notification()
+        |> Enum.map(& &1.config_type)
+        |> Enum.sort()
+      end
 
-      config_types =
-        notification |> DependencyCatalog.for_notification() |> Enum.map(& &1.config_type)
+      snmp_rule = %{provider: "snmp", purpose: "snmp_monitoring", enabled: true}
+      other_rule = %{provider: "unifi", purpose: "api_access", enabled: true}
 
-      assert Enum.sort(config_types) == [:mapper, :snmp]
+      assert config_types.(:create, nil, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:destroy, nil, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:update, other_rule, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:update, snmp_rule, other_rule) == [:mapper, :snmp]
+      assert config_types.(:update, %{snmp_rule | enabled: false}, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:create, nil, other_rule) == [:mapper]
+      assert config_types.(:update, other_rule, other_rule) == [:mapper]
+      assert config_types.(:destroy, nil, other_rule) == [:mapper]
     end
 
     test "ConfigInstance create/update/destroy invalidates the instance config_type for its target agent or fleet, while mark_delivered is ignored" do
