@@ -39,10 +39,7 @@ const (
 
 const (
 	MetricEventsDroppedTotal = "netprobe_events_dropped_total"
-	EventStreamFingerprint   = "fingerprint"
-	EventStreamDPI           = "dpi"
 	EventStreamFlowAttr      = "flow_attribution"
-	EventStreamProcessSnap   = "process_snapshot"
 	EventStreamUnknown       = "unknown"
 	EventDropBackpressure    = "backpressure"
 
@@ -56,7 +53,6 @@ const (
 var (
 	ErrClientClosed    = errors.New("netprobe client is closed")
 	ErrNilConnection   = errors.New("netprobe client connection is nil")
-	ErrNilExternalFlow = errors.New("netprobe external flow record is nil")
 	ErrUnexpectedFrame = errors.New("netprobe returned unexpected frame")
 )
 
@@ -106,11 +102,8 @@ type Client struct {
 	pendingMu sync.Mutex
 	pending   map[uint64]chan response
 
-	events           chan *netprobepb.FingerprintEvent
-	dpiEvents        chan *netprobepb.DpiEvent
-	flowEvents       chan *netprobepb.FlowAttributionEvent
-	processSnapshots chan *netprobepb.ProcessSnapshot
-	done             chan struct{}
+	flowEvents chan *netprobepb.FlowAttributionEvent
+	done       chan struct{}
 
 	closeOnce sync.Once
 	closeErr  atomic.Value
@@ -126,14 +119,11 @@ type Client struct {
 	lastRecogCorpusLoaded             atomic.Bool
 	lastRunningAsRoot                 atomic.Bool
 
-	droppedFingerprintEvents atomic.Uint64
-	droppedDPIEvents         atomic.Uint64
-	droppedFlowEvents        atomic.Uint64
-	droppedProcessSnapshots  atomic.Uint64
-	droppedUnknownFrames     atomic.Uint64
-	unknownArmsSeen          sync.Map
+	droppedFlowEvents    atomic.Uint64
+	droppedUnknownFrames atomic.Uint64
+	unknownArmsSeen      sync.Map
 
-	// Capture sessions are kept apart from the event channels above because
+	// Capture sessions are kept apart from the event channel above because
 	// they are the one stream that must not drop: see capture_session.go.
 	captureMu         sync.Mutex
 	captureSessions   map[string]*captureSink
@@ -159,24 +149,18 @@ func NewClient(conn net.Conn, eventBuffer int, opts ...ClientOption) *Client {
 	}
 
 	c := &Client{
-		logger:           zerolog.New(os.Stderr).With().Timestamp().Logger(),
-		conn:             conn,
-		pending:          make(map[uint64]chan response),
-		events:           make(chan *netprobepb.FingerprintEvent, eventBuffer),
-		dpiEvents:        make(chan *netprobepb.DpiEvent, eventBuffer),
-		flowEvents:       make(chan *netprobepb.FlowAttributionEvent, flowAttributionEventBuffer(eventBuffer)),
-		processSnapshots: make(chan *netprobepb.ProcessSnapshot, eventBuffer),
-		done:             make(chan struct{}),
+		logger:     zerolog.New(os.Stderr).With().Timestamp().Logger(),
+		conn:       conn,
+		pending:    make(map[uint64]chan response),
+		flowEvents: make(chan *netprobepb.FlowAttributionEvent, flowAttributionEventBuffer(eventBuffer)),
+		done:       make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	if conn == nil {
 		c.closeWithError(ErrNilConnection)
-		close(c.events)
-		close(c.dpiEvents)
 		close(c.flowEvents)
-		close(c.processSnapshots)
 
 		return c
 	}
@@ -261,94 +245,9 @@ func (c *Client) MatchBanners(ctx context.Context, batch *netprobepb.BannerBatch
 	return matches, nil
 }
 
-// IngestExternalFlow sends one external flow record and waits for the sidecar's ingest ack.
-func (c *Client) IngestExternalFlow(ctx context.Context, record *netprobepb.ExternalFlowRecord) (*netprobepb.ExternalFlowAck, error) {
-	if record == nil {
-		return nil, ErrNilExternalFlow
-	}
-
-	frame, err := c.request(ctx, &netprobepb.NetprobeFrame{
-		Payload: &netprobepb.NetprobeFrame_ExternalFlowRecord{
-			ExternalFlowRecord: record,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	ack := frame.GetExternalFlowAck()
-	if ack == nil {
-		return nil, fmt.Errorf("%w: expected external_flow_ack", ErrUnexpectedFrame)
-	}
-
-	return ack, nil
-}
-
-// StreamExternalFlow sends one fire-and-forget external flow frame on the client-streamed channel.
-func (c *Client) StreamExternalFlow(record *netprobepb.ExternalFlowRecord) error {
-	if record == nil {
-		return ErrNilExternalFlow
-	}
-
-	return c.writeRequest(&netprobepb.NetprobeFrame{
-		Payload: &netprobepb.NetprobeFrame_ExternalFlowRecord{
-			ExternalFlowRecord: record,
-		},
-	})
-}
-
-// Events returns the bounded stream of fingerprint events from netprobe.
-func (c *Client) Events() <-chan *netprobepb.FingerprintEvent {
-	return c.events
-}
-
-// DpiEvents returns the bounded stream of DPI events from netprobe.
-func (c *Client) DpiEvents() <-chan *netprobepb.DpiEvent {
-	return c.dpiEvents
-}
-
 // FlowAttributionEvents returns the bounded stream of flow attribution events from netprobe.
 func (c *Client) FlowAttributionEvents() <-chan *netprobepb.FlowAttributionEvent {
 	return c.flowEvents
-}
-
-// ProcessSnapshots returns the bounded stream of process snapshots from netprobe.
-func (c *Client) ProcessSnapshots() <-chan *netprobepb.ProcessSnapshot {
-	return c.processSnapshots
-}
-
-// DrainFingerprintEvents invokes handler for each streamed fingerprint event.
-func (c *Client) DrainFingerprintEvents(ctx context.Context, handler func(context.Context, *netprobepb.FingerprintEvent) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case event, ok := <-c.events:
-			if !ok {
-				return c.closeError()
-			}
-			if err := handler(ctx, event); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-// DrainDPIEvents invokes handler for each streamed DPI event.
-func (c *Client) DrainDPIEvents(ctx context.Context, handler func(context.Context, *netprobepb.DpiEvent) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case event, ok := <-c.dpiEvents:
-			if !ok {
-				return c.closeError()
-			}
-			if err := handler(ctx, event); err != nil {
-				return err
-			}
-		}
-	}
 }
 
 // DrainFlowAttributionEvents invokes handler for each streamed flow attribution event.
@@ -362,23 +261,6 @@ func (c *Client) DrainFlowAttributionEvents(ctx context.Context, handler func(co
 				return c.closeError()
 			}
 			if err := handler(ctx, event); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-// DrainProcessSnapshots invokes handler for each streamed process snapshot.
-func (c *Client) DrainProcessSnapshots(ctx context.Context, handler func(context.Context, *netprobepb.ProcessSnapshot) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case snapshot, ok := <-c.processSnapshots:
-			if !ok {
-				return c.closeError()
-			}
-			if err := handler(ctx, snapshot); err != nil {
 				return err
 			}
 		}
@@ -460,24 +342,9 @@ func atomicString(value *atomic.Value) string {
 	return stringValue
 }
 
-// DroppedFingerprintEvents returns events dropped because the downstream consumer was slow.
-func (c *Client) DroppedFingerprintEvents() uint64 {
-	return c.droppedFingerprintEvents.Load()
-}
-
-// DroppedDPIEvents returns DPI events dropped because the downstream consumer was slow.
-func (c *Client) DroppedDPIEvents() uint64 {
-	return c.droppedDPIEvents.Load()
-}
-
 // DroppedFlowAttributionEvents returns flow attribution events dropped because the downstream consumer was slow.
 func (c *Client) DroppedFlowAttributionEvents() uint64 {
 	return c.droppedFlowEvents.Load()
-}
-
-// DroppedProcessSnapshots returns process snapshots dropped because the downstream consumer was slow.
-func (c *Client) DroppedProcessSnapshots() uint64 {
-	return c.droppedProcessSnapshots.Load()
 }
 
 // DroppedUnknownFrames counts unsolicited frames carrying a oneof arm this
@@ -557,10 +424,7 @@ func (c *Client) writeRequest(frame *netprobepb.NetprobeFrame) error {
 }
 
 func (c *Client) readLoop() {
-	defer close(c.events)
-	defer close(c.dpiEvents)
 	defer close(c.flowEvents)
-	defer close(c.processSnapshots)
 
 	for {
 		frame, err := readFrame(c.conn)
@@ -574,22 +438,6 @@ func (c *Client) readLoop() {
 
 		if frame.GetSequence() == 0 {
 			handled := false
-			if event := frame.GetFingerprintEvent(); event != nil {
-				handled = true
-				select {
-				case c.events <- event:
-				default:
-					c.recordEventDrop(EventStreamFingerprint, EventDropBackpressure)
-				}
-			}
-			if event := frame.GetDpiEvent(); event != nil {
-				handled = true
-				select {
-				case c.dpiEvents <- event:
-				default:
-					c.recordEventDrop(EventStreamDPI, EventDropBackpressure)
-				}
-			}
 			if event := frame.GetFlowAttributionEvent(); event != nil {
 				handled = true
 				c.enqueueFlowAttributionEvent(event)
@@ -600,18 +448,10 @@ func (c *Client) readLoop() {
 					c.enqueueFlowAttributionEvent(event)
 				}
 			}
-			if snapshot := frame.GetProcessSnapshot(); snapshot != nil {
-				handled = true
-				select {
-				case c.processSnapshots <- snapshot:
-				default:
-					c.recordEventDrop(EventStreamProcessSnap, EventDropBackpressure)
-				}
-			}
 			if block := frame.GetPcapngBlock(); block != nil {
 				// Deliberately NOT the `select`/`default: drop` shape used
-				// above. Every other arm here is lossy on purpose -- a missed
-				// fingerprint is a missed observation. A missed pcapng block is
+				// for flow attribution. That arm is lossy on purpose -- a
+				// missed attribution event is a missed observation. A missed pcapng block is
 				// undetectable corruption, so this one applies backpressure and
 				// ends the session rather than dropping. A block for a session
 				// this agent does not know about is left unhandled on purpose,
@@ -674,17 +514,8 @@ func (c *Client) enqueueFlowAttributionEvent(event *netprobepb.FlowAttributionEv
 }
 
 func (c *Client) recordEventDrop(stream, reason string) {
-	if stream == EventStreamFingerprint && reason == EventDropBackpressure {
-		c.droppedFingerprintEvents.Add(1)
-	}
-	if stream == EventStreamDPI && reason == EventDropBackpressure {
-		c.droppedDPIEvents.Add(1)
-	}
 	if stream == EventStreamFlowAttr && reason == EventDropBackpressure {
 		c.droppedFlowEvents.Add(1)
-	}
-	if stream == EventStreamProcessSnap && reason == EventDropBackpressure {
-		c.droppedProcessSnapshots.Add(1)
 	}
 	if stream == EventStreamUnknown && reason == EventDropUnhandledArm {
 		c.droppedUnknownFrames.Add(1)

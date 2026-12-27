@@ -34,6 +34,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
 	"github.com/carverauto/serviceradar/go/pkg/scan"
+	netprobepb "github.com/carverauto/serviceradar/proto/agent/netprobe/v1"
 )
 
 const (
@@ -46,30 +47,32 @@ const (
 // In push-mode, the Server coordinates embedded services, collecting their status
 // to be pushed to the gateway by PushLoop.
 type Server struct {
-	mu                 sync.RWMutex
-	configDir          string
-	services           []Service
-	errChan            chan error
-	done               chan struct{}
-	config             *ServerConfig
-	createSweepService func(ctx context.Context, sweepConfig *SweepConfig) (Service, error)
-	logger             logger.Logger
-	sysmonService      *SysmonService
-	snmpService        *SNMPAgentService
-	mapperService      *MapperService
-	netperfService     *NetperfService
-	pluginManager      *PluginManager
-	credentialBroker   CredentialBrokerResolver
-	launchEnvelopes    *controlPlaneAutomationLaunchEnvelopeResolver
-	artifactUploader   PluginArtifactUploader
-	sidecarStatus      sidecarStatusProvider
-	sidecarManager     sidecarLifecycleManager
-	netprobeSidecar    *agentnetprobe.Sidecar
-	addonManager       agentaddon.AddonManager
-	addonTelemetry     *addonTelemetryBuffer
-	addonOtlpRelay     *edgeRelayDeps
-	addonRecordRelay   *edgeRelayDeps
-	objectStore        ObjectStore
+	mu                     sync.RWMutex
+	configDir              string
+	services               []Service
+	errChan                chan error
+	done                   chan struct{}
+	config                 *ServerConfig
+	createSweepService     func(ctx context.Context, sweepConfig *SweepConfig) (Service, error)
+	logger                 logger.Logger
+	sysmonService          *SysmonService
+	snmpService            *SNMPAgentService
+	mapperService          *MapperService
+	netperfService         *NetperfService
+	pluginManager          *PluginManager
+	credentialBroker       CredentialBrokerResolver
+	launchEnvelopes        *controlPlaneAutomationLaunchEnvelopeResolver
+	artifactUploader       PluginArtifactUploader
+	sidecarStatus          sidecarStatusProvider
+	sidecarManager         sidecarLifecycleManager
+	netprobeSidecar        *agentnetprobe.Sidecar
+	activeFingerprintsOnce sync.Once
+	activeFingerprints     chan *netprobepb.FingerprintEvent
+	addonManager           agentaddon.AddonManager
+	addonTelemetry         *addonTelemetryBuffer
+	addonOtlpRelay         *edgeRelayDeps
+	addonRecordRelay       *edgeRelayDeps
+	objectStore            ObjectStore
 	// sockets is the ICMP sweep and MTR socket probe taken when the server is
 	// built. The startup log and every capability report read it.
 	sockets socketProbe
