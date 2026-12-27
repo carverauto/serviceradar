@@ -35,7 +35,7 @@ class ServiceRadarRouterView extends ConsumerStatefulWidget {
 
 class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     with WidgetsBindingObserver {
-  CameraPipController? _pipController;
+  late final CameraPipController _pipController;
   bool _isInBackground = false;
   bool _restoringFromPip = false;
   bool _wasPipActiveOrEntering = false;
@@ -58,17 +58,15 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
   @override
   void dispose() {
     _pipController
-      ?..removeListener(_onPipChanged)
+      ..removeListener(_onPipChanged)
       ..removeEventListener(_onPipEvent);
-    _pipController = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   void _onPipChanged() {
-    final pip = _pipController;
-    if (!mounted || pip == null) return;
-    final activeOrEntering = pip.isPipActiveOrEntering;
+    if (!mounted) return;
+    final activeOrEntering = _pipController.isPipActiveOrEntering;
     if (activeOrEntering == _wasPipActiveOrEntering) return;
     final previousPhase = _wasPipActiveOrEntering;
     _wasPipActiveOrEntering = activeOrEntering;
@@ -78,7 +76,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
       _restoringFromPip = false;
       notifier.setPipActive(true);
     } else if (previousPhase &&
-        pip.lastEvent?.type != CameraPipEventType.restored) {
+        _pipController.lastEvent?.type != CameraPipEventType.restored) {
       notifier.setPipActive(false, isAppInBackground: _isInBackground);
     }
   }
@@ -110,9 +108,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     final previousState = _lastLifecycleState;
     _lastLifecycleState = state;
     final notifier = ref.read(appLockStateProvider.notifier);
-    final pipActive =
-        _pipController?.isPipActiveOrEntering ??
-        ref.read(cameraPipControllerProvider).isPipActiveOrEntering;
+    final pipActive = _pipController.isPipActiveOrEntering;
     switch (state) {
       case AppLifecycleState.paused:
         _isInBackground = true;

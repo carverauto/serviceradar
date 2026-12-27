@@ -92,7 +92,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
   int? _nativePipGeneration;
+  bool _hasPipSession = false;
   Duration _nativeHlsPosition = Duration.zero;
+  bool _nativeHlsPlaying = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
   bool _isInlineHlsResumeDeferred = false;
@@ -320,6 +322,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
     switch (event.type) {
       case CameraPipEventType.active:
+        _hasPipSession = true;
         _nativePipGeneration = event.inPipWindow
             ? null
             : _recordingTransitionGeneration;
@@ -328,21 +331,26 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
         if (!event.inPipWindow && _isRecordingMode) {
           _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
-          if (_hlsPlayer?.isPlaying ?? false) {
+          _nativeHlsPlaying = _hlsPlayer?.isPlaying ?? false;
+          if (_nativeHlsPlaying) {
             unawaited(_hlsPlayer!.pause());
           }
         }
       case CameraPipEventType.restored:
+        _hasPipSession = false;
         _nativePipGeneration = null;
         if (followsNativeHls) {
           _handOffNativeHls(event, play: event.isPlaying ?? false);
         }
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
+        final endedSession = _hasPipSession;
         final stoppedGeneration =
             _nativePipGeneration ?? _recordingTransitionGeneration;
+        _hasPipSession = false;
         _nativePipGeneration = null;
         if (_isRecordingMode &&
+            endedSession &&
             stoppedGeneration == _recordingTransitionGeneration) {
           _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
         }
@@ -353,14 +361,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       case CameraPipEventType.progress:
         if (!followsNativeHls) return;
         final position = event.position;
+        _nativeHlsPlaying = event.isPlaying ?? _nativeHlsPlaying;
         if (position != null) {
           if (event.isPlaying ?? false) _notePlaybackProgress(position);
           _nativeHlsPosition = position;
           unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
         }
-        return;
       case CameraPipEventType.ended:
         if (followsNativeHls) {
+          _nativeHlsPlaying = false;
           _nativeHlsPosition = event.position ?? _nativeHlsPosition;
           unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
         }
@@ -387,6 +396,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   bool get _isNativeExternalPipActive =>
       _nativePipGeneration == _recordingTransitionGeneration;
+
+  Duration get _recordingPosition => _isNativeExternalPipActive
+      ? _nativeHlsPosition
+      : _hlsPlayer?.position ?? Duration.zero;
+
+  bool get _isRecordingPlaying => _isNativeExternalPipActive
+      ? _nativeHlsPlaying
+      : _hlsPlayer?.isPlaying ?? false;
 
   bool get _isBackgroundedOutsidePip =>
       _isAppInBackground && !_pipController.isInPipWindow;
@@ -614,7 +631,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             qualityLabel: () => _qualityLabel,
             selectedProfileId: () => _selectedStreamProfileId,
             onSelectProfile: (id) => unawaited(_selectStreamProfile(id)),
-            isPlayingRecording: () => _hlsPlayer?.isPlaying ?? false,
+            isPlayingRecording: () => _isRecordingPlaying,
             onPreviousBlock: () => unawaited(_stepPrevious()),
             onBack10: () =>
                 unawaited(_seekRelative(const Duration(seconds: -10))),
@@ -1060,7 +1077,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   String _formatRecordedTimestamp() {
     final active = _recordingsController.state.activeWindow;
     if (active == null) return 'Recorded clip';
-    final posUs = _hlsPlayer?.position.inMicroseconds ?? 0;
+    final posUs = _recordingPosition.inMicroseconds;
     final current = DateTime.fromMicrosecondsSinceEpoch(
       active.fromUs + posUs,
       isUtc: true,
@@ -1275,7 +1292,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 right: 0,
                 bottom: 0,
                 child: CameraRecordedTransportBar(
-                  isPlaying: _hlsPlayer?.isPlaying ?? false,
+                  isPlaying: _isRecordingPlaying,
                   onPrevious: () => unawaited(_stepPrevious()),
                   onBack10: () =>
                       unawaited(_seekRelative(const Duration(seconds: -10))),

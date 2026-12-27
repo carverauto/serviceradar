@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_controls.dart';
 import 'package:serviceradar_mobile/features/cameras/cameras.dart';
 import 'package:serviceradar_mobile/main.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
@@ -1934,6 +1935,107 @@ void main() {
         expect(selected.isInitialized, isTrue);
         expect(selected.seeks, isEmpty);
         expect(selected.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'iOS PiP shows native playback position and state while the inline player stays paused',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        player.currentPosition = const Duration(seconds: 15);
+        player.onStateChanged!();
+        await tester.pump();
+
+        Duration shownTime() {
+          final text = tester
+              .widgetList<Text>(find.byType(Text))
+              .map((t) => t.data ?? '')
+              .firstWhere((t) => t.startsWith('Recorded today, '));
+          final parts = text.split(', ').last.split(':').map(int.parse);
+          final hms = parts.toList();
+          return Duration(hours: hms[0], minutes: hms[1], seconds: hms[2]);
+        }
+
+        bool transportPlaying() => tester
+            .widget<CameraRecordedTransportBar>(
+              find.byType(CameraRecordedTransportBar),
+            )
+            .isPlaying;
+
+        final startTime = shownTime();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(seconds: 95).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(shownTime() - startTime, const Duration(seconds: 80));
+        expect(transportPlaying(), isTrue);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(seconds: 96).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        expect(shownTime() - startTime, const Duration(seconds: 81));
+        expect(transportPlaying(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'a failed iOS PiP entry does not hold the next recording window paused',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        // AVKit never starts PiP and native reports the attempt as stopped.
+        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+
+        hlsFactory.holdInitialization = true;
+        player
+          ..totalDuration = const Duration(minutes: 10)
+          ..currentPosition = const Duration(minutes: 10)
+          ..playing = false;
+        player.onStateChanged!();
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final nextPlayer = hlsFactory.created.last;
+        nextPlayer.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(nextPlayer.isInitialized, isTrue);
+        expect(nextPlayer.isPlaying, isTrue);
       },
     );
 

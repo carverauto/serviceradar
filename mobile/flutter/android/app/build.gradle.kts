@@ -17,14 +17,13 @@ val keystoreProperties = Properties().apply {
 }
 
 fun signingValue(propKey: String, envKey: String): String? {
-    val prop = keystoreProperties.getProperty(propKey)?.trim()
-    if (!prop.isNullOrEmpty()) return prop
-    return System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+    val prop = keystoreProperties.getProperty(propKey)
+    if (!prop.isNullOrBlank()) return prop
+    return System.getenv(envKey)?.takeIf { it.isNotBlank() }
 }
 
 val releaseStorePath = signingValue("storeFile", "SERVICERADAR_ANDROID_KEYSTORE_PATH")
 val resolvedStoreFile = releaseStorePath
-    ?.takeIf { it.isNotEmpty() }
     ?.let { path ->
         val candidate = File(path)
         if (candidate.isAbsolute) candidate else rootProject.file(path)
