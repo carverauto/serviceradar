@@ -2542,8 +2542,7 @@ fn prune_attribution_cache(
     }
 
     for key in remove_keys {
-        if remove_cached_attribution(cache, process_index, &key).is_some() {
-        }
+        remove_cached_attribution(cache, process_index, &key);
     }
 }
 

@@ -486,6 +486,13 @@ func (r *testEventDropRecorder) IncEventDrop(stream, reason string) {
 	r.events = append(r.events, eventDrop{stream: stream, reason: reason})
 }
 
+func (r *testEventDropRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return len(r.events)
+}
+
 func (r *testEventDropRecorder) assertOne(t *testing.T, stream, reason string) {
 	t.Helper()
 	r.mu.Lock()
@@ -541,15 +548,13 @@ func TestClientRecordsUnhandledUnsolicitedFrames(t *testing.T) {
 				t.Fatalf("write unsolicited frame: %v", err)
 			}
 
-			deadline := time.After(2 * time.Second)
-			for client.DroppedUnknownFrames() != 1 {
-				select {
-				case <-deadline:
-					t.Fatalf("DroppedUnknownFrames() = %d, want 1", client.DroppedUnknownFrames())
-				case <-time.After(5 * time.Millisecond):
-				}
-			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			waitFor(t, ctx, func() bool { return recorder.count() >= 1 })
 
+			if got := client.DroppedUnknownFrames(); got != 1 {
+				t.Fatalf("DroppedUnknownFrames() = %d, want 1", got)
+			}
 			recorder.assertOne(t, EventStreamUnknown, EventDropUnhandledArm)
 		})
 	}
