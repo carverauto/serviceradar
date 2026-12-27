@@ -517,11 +517,7 @@ Services page keeps the last failed card are in
 - Confirm the `inventory_sync` plugin manifest is assigned (separate from the on-demand manifest).
 - Confirm the agent can reach AWX (same constraint as health).
 - Check `DiscoveryRecord` ingestion in DIRE — the AWX hosts may be matching onto different devices. Look for `awx` in the device's `discovery_sources` set.
-<<<<<<< HEAD
-- For a missing host, check the [inventory sync requirements](#4-watch-inventory-flow-in-automatically) and the agent logs for `inventory_sync` discovery records. Hosts without a device match appear as `unlinked` under **Settings → Ansible → Memberships**.
-=======
-- Check the [inventory flow](#4-watch-inventory-flow-in-automatically) for plugin reporting and DIRE admission rules. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
->>>>>>> origin/staging
+- For a missing host, check the [inventory flow](#4-watch-inventory-flow-in-automatically) for plugin reporting and DIRE admission rules, and check the agent logs for `inventory_sync` discovery records. Hosts without a device match appear as `unlinked` memberships under **Settings → Ansible → Memberships**.
 
 ### A membership stays `quarantined`
 
