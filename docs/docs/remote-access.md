@@ -66,19 +66,30 @@ Each endpoint also needs a permission of its own:
   permission for the operation, such as `devices.remote_access.files.download`.
 - Desktop WebRTC signaling: `devices.remote_access.rdp.open`.
 
-A caller without it gets HTTP 403 for every ID, whether or not it names a
-session or recording, and whether or not it is a UUID. A caller with it gets
-HTTP 400 for an ID that is not a UUID.
+The checks run in this order:
 
-The checks run in this order: sign-in (HTTP 401), the endpoint's own permission
-(HTTP 403), the ID format (HTTP 400), and then whether the caller may use the
-session or recording (HTTP 404). Only a caller who may use the session learns
-that its protocol is disabled or that the session does not support the request.
+1. Sign-in: HTTP 401 without it.
+2. The endpoint's own permission: HTTP 403 without it, for every ID, whether or
+   not it names a session or recording and whether or not it is a UUID.
+3. The ID format: HTTP 400 `invalid_request` for an ID that is not a UUID.
+4. Whether the caller may use the session or recording: HTTP 404 when not.
+5. Anything that depends on the session itself.
 
-The stream endpoint, `/v1/remote-access/sessions/:id/stream`, is the one
-exception to the first step. It authenticates the browser session, so a request
-that is not signed in is redirected (HTTP 302) to the sign-in page instead of
-receiving HTTP 401.
+Only a caller who may use the session reaches step 5. There, a session whose
+protocol is disabled gets HTTP 404 with the error `not_found` and the message
+`SSH remote access is not enabled` or `RDP remote access is not enabled`.
+Desktop WebRTC signaling for an SSH session gets HTTP 422 with the error
+`unsupported_remote_desktop_session`.
+
+The stream endpoint, `/v1/remote-access/sessions/:id/stream`, differs at step 1.
+It authenticates the browser session, so a request that is not signed in is
+redirected (HTTP 302) to the sign-in page instead of receiving HTTP 401.
+
+Requesting a file transfer differs after step 2. The whole request body is
+validated next (HTTP 400 for a bad session ID or body), because the permission
+for the operation depends on the operation the body names. That permission is
+checked next (HTTP 403), and only then whether the caller may use the session
+(HTTP 404).
 
 ### Connection Address
 

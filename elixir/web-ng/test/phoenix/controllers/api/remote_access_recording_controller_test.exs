@@ -202,14 +202,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
       recording_fixture(user, :ssh)
     ]
 
-    requests = [
-      &get(conn, ~p"/api/remote-access/recordings/#{&1}"),
-      &get(conn, ~p"/api/remote-access/recordings/#{&1}/events"),
-      &get(conn, ~p"/api/remote-access/recordings/#{&1}/export"),
-      &delete(conn, ~p"/api/remote-access/recordings/#{&1}")
-    ]
-
-    for request <- requests do
+    for request <- recording_requests(conn) do
       missing = Ecto.UUID.generate() |> request.() |> json_response(404)
       assert missing["error"] == "remote_access_recording_not_found"
 
