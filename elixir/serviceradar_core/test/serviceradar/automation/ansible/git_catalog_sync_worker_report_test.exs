@@ -348,7 +348,6 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     # Git can truncate the diagnostic before the closing quote, after an embedded apostrophe.
     assert failure_reason(base, "fatal: Unsupported proxy syntax in 'svc:ex'ample#{token}") ==
              "fatal: Unsupported proxy syntax in '<proxy>'"
-
   end
 
   test "on a line git cut, each value is hidden from its start to the end of the line", %{
