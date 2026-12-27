@@ -760,18 +760,18 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "summary" => summary,
       "tags" => [tag],
       "security" => Keyword.get(opts, :security, user_bound_security()),
-      "responses" => %{
-        status => %{
-          "description" => "Success",
-          "content" => %{"application/json" => %{"schema" => ref(response)}}
-        },
-        "400" => %{"description" => "Bad request"},
-        "401" => %{"description" => "Unauthorized"},
-        "403" => %{"description" => "Forbidden"},
-        "404" => %{"description" => "Not found"},
-        "422" => %{"description" => "Validation error"}
-      }
-      |> Map.merge(errors)
+      "responses" =>
+        Map.merge(
+          %{
+            status => %{"description" => "Success", "content" => %{"application/json" => %{"schema" => ref(response)}}},
+            "400" => %{"description" => "Bad request"},
+            "401" => %{"description" => "Unauthorized"},
+            "403" => %{"description" => "Forbidden"},
+            "404" => %{"description" => "Not found"},
+            "422" => %{"description" => "Validation error"}
+          },
+          errors
+        )
     }
 
     base =

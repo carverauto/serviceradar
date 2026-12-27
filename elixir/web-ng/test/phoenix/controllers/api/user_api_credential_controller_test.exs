@@ -197,7 +197,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
       Credentials.create_client(user.id,
         name: "Disabled Client",
         scopes: ["read"],
-        expires_at: DateTime.add(DateTime.utc_now(), 30, :day),
+        expires_at: DateTime.shift(DateTime.utc_now(), day: 30),
         actor: user
       )
 

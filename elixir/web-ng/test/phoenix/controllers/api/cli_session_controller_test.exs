@@ -225,7 +225,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     {1, _} =
       Repo.update_all(
         from(s in "cli_sessions", prefix: "platform", where: s.jti == ^session.jti),
-        set: [expires_at: DateTime.add(DateTime.utc_now(), -60, :second)]
+        set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)]
       )
   end
 
@@ -233,7 +233,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     {1, _} =
       Repo.update_all(
         from(s in "cli_sessions", prefix: "platform", where: s.jti == ^session.jti),
-        set: [issued_at: DateTime.add(DateTime.utc_now(), offset_seconds, :second)]
+        set: [issued_at: DateTime.shift(DateTime.utc_now(), second: offset_seconds)]
       )
   end
 

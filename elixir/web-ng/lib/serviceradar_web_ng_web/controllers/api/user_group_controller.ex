@@ -5,8 +5,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadar.Identity.Homepage, as: HomepageValue
   alias ServiceRadar.Identity.GroupPolicy
+  alias ServiceRadar.Identity.Homepage, as: HomepageValue
   alias ServiceRadar.Identity.PrivilegedMembership
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership

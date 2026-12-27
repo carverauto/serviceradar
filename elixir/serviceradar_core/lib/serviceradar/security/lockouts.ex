@@ -139,7 +139,9 @@ defmodule ServiceRadar.Security.Lockouts do
         cleared_by: admin_actor_id,
         clear_reason: reason
       })
-      |> Ash.Changeset.filter(expr(is_nil(cleared_at) and (is_nil(expires_at) or expires_at > now())))
+      |> Ash.Changeset.filter(
+        expr(is_nil(cleared_at) and (is_nil(expires_at) or expires_at > now()))
+      )
       |> Ash.update(actor: actor)
 
     case result do

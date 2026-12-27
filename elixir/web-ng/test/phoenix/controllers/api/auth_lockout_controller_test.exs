@@ -91,11 +91,11 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
     # cleared lockout, so limit=1 must still return the newest active one.
     older_active = create_lockout!("older-active@example.com")
     newer_to_clear = create_lockout!("newer-cleared@example.com")
-    {:ok, _cleared} = ServiceRadar.Security.Lockouts.unlock(newer_to_clear, admin.id, "clear")
+    {:ok, _cleared} = Lockouts.unlock(newer_to_clear, admin.id, "clear")
 
     now = DateTime.truncate(DateTime.utc_now(), :second)
-    set_locked_at!(older_active, DateTime.add(now, 1, :day))
-    set_locked_at!(newer_to_clear, DateTime.add(now, 2, :day))
+    set_locked_at!(older_active, DateTime.shift(now, day: 1))
+    set_locked_at!(newer_to_clear, DateTime.shift(now, day: 2))
 
     active_only = conn |> get(~p"/api/admin/auth/lockouts?status=active&limit=1") |> json_response(200)
     assert [%{"id" => returned_id, "status" => "active"}] = active_only["lockouts"]
@@ -123,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
     {1, _} =
       Repo.update_all(
         from(l in "auth_lockouts", prefix: "platform", where: l.id == type(^lockout.id, :binary_id)),
-        set: [expires_at: DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -60, :second)]
+        set: [expires_at: DateTime.shift(DateTime.truncate(DateTime.utc_now(), :second), minute: -1)]
       )
 
     assert build_conn()
