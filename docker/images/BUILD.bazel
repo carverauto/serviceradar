@@ -694,6 +694,36 @@ declare_multiarch_image_index(
 )
 
 declare_service_container_amd64(
+    name = "telemetry_writer_image_amd64",
+    empty_dirs = [
+        "etc/serviceradar/certs",
+        "etc/serviceradar/creds",
+        "etc/serviceradar/cnpg",
+        "var/log/serviceradar",
+        "var/lib/serviceradar",
+    ],
+    entrypoint = ["/usr/local/bin/serviceradar-telemetry-writer"],
+    exposed_ports = [
+        "9095/tcp",
+    ],
+    files = {
+        "//rust/telemetry-writer:serviceradar-telemetry-writer": "usr/local/bin/serviceradar-telemetry-writer",
+    },
+    image_title = "serviceradar-telemetry-writer",
+    modes = {
+        "usr/local/bin/serviceradar-telemetry-writer": "0755",
+    },
+    repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-telemetry-writer:local"],
+    runtime = "distroless_cc",
+    workdir = "/var/lib/serviceradar",
+)
+
+declare_multiarch_image_index(
+    name = "telemetry_writer_image_multiarch",
+    image = ":telemetry_writer_image_amd64",
+)
+
+declare_service_container_amd64(
     name = "faker_image_amd64",
     cmd = [
         "/usr/local/bin/serviceradar-faker",
@@ -920,6 +950,7 @@ _MULTIARCH_INDEXES = [
     "k8s_inventory_image_multiarch",
     "log_collector_image_multiarch",
     "nvr_image_multiarch",
+    "telemetry_writer_image_multiarch",
     "tools_image_multiarch",
     "trapd_image_multiarch",
     "trivy_sidecar_image_multiarch",
@@ -941,6 +972,7 @@ _DISTROLESS_INDEXES = [
     "k8s_inventory_image_multiarch",
     "log_collector_image_multiarch",
     "nvr_image_multiarch",
+    "telemetry_writer_image_multiarch",
     "trapd_image_multiarch",
     "trivy_sidecar_image_multiarch",
     "turn_relay_image_multiarch",

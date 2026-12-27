@@ -38,6 +38,15 @@ defmodule ServiceRadar.Events.AuditWriterTest do
     assert Enum.any?(event.observables, &(&1.name == resource_id))
   end
 
+  test "records a rejected attempt with the OCSF failure status, defaulting to success" do
+    opts = [action: :update, resource_type: "webhook_endpoint", resource_id: Ecto.UUID.generate()]
+
+    assert {:ok, %{status_id: 1, status: "Success"}} = AuditWriter.build_event(opts)
+
+    assert {:ok, %{status_id: 2, status: "Failure"}} =
+             AuditWriter.build_event([status: :failure] ++ opts)
+  end
+
   test "counts an audit record it could not publish on an exported metric" do
     event = [:serviceradar, :audit, :publish_failed]
     parent = self()

@@ -53,7 +53,7 @@ defmodule ServiceRadar.Identity.RBAC.CatalogTest do
     "notifications.silences.manage" => [:operator, :admin],
     "notifications.stream.subscribe" => [:operator, :admin]
   }
-  test "Ansible catalog presents canonical operations and non-executable schedule keys" do
+  test "Ansible catalog presents canonical operations and weekly schedule keys" do
     section = Enum.find(Catalog.catalog(), &(&1.section == "ansible"))
     permissions = Map.new(section.permissions, &{&1.key, &1})
 
@@ -66,8 +66,8 @@ defmodule ServiceRadar.Identity.RBAC.CatalogTest do
       label = permissions[key].label
       description = permissions[key].description
 
-      assert label =~ "Reserved Ansible schedule"
-      assert description =~ "Reserved permission key"
+      assert label =~ "weekly Ansible schedules"
+      assert description =~ "your own weekly Ansible delegations"
       refute description =~ "Create, edit, enable"
       refute description =~ "scheduled / recurring Ansible playbook runs"
     end

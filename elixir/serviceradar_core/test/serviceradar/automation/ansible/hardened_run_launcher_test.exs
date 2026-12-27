@@ -28,12 +28,6 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncherTest do
     end
 
     @impl true
-    def mark_dispatching(persisted) do
-      send(self_pid(), {:mark_dispatching, persisted})
-      :ok
-    end
-
-    @impl true
     def dispatch(attempt) do
       send(self_pid(), {:dispatch, attempt})
 
@@ -107,7 +101,6 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncherTest do
     assert result.dispatch_outcome == :dispatched
     assert_receive {:persist_plan, persisted_plan, ^controller}
     assert persisted_plan.targets == [%{awx_host_id: 7}]
-    assert_receive {:mark_dispatching, %{operation: %{id: "operation-1"}}}
     assert_receive {:dispatch, %{id: "attempt-1"}}
   end
 

@@ -124,10 +124,12 @@ defmodule ServiceRadar.Security.Lockouts do
 
   @doc """
   Clears (unlocks) `lockout` on behalf of `admin_actor_id`. Records a
-  `:lockout_cleared` SecurityEvent. Returns the updated lockout.
+  `:lockout_cleared` SecurityEvent. Returns the updated lockout, or
+  `{:error, :not_active}` when the lockout was already cleared or expired,
+  including by a concurrent unlock.
   """
   @spec unlock(AuthLockout.t(), String.t(), String.t() | nil) ::
-          {:ok, AuthLockout.t()} | {:error, term()}
+          {:ok, AuthLockout.t()} | {:error, :not_active | term()}
   def unlock(%AuthLockout{} = lockout, admin_actor_id, reason \\ nil) do
     actor = SystemActor.system(:lockouts)
 
@@ -137,6 +139,9 @@ defmodule ServiceRadar.Security.Lockouts do
         cleared_by: admin_actor_id,
         clear_reason: reason
       })
+      |> Ash.Changeset.filter(
+        expr(is_nil(cleared_at) and (is_nil(expires_at) or expires_at > now()))
+      )
       |> Ash.update(actor: actor)
 
     case result do
@@ -152,10 +157,14 @@ defmodule ServiceRadar.Security.Lockouts do
 
         {:ok, updated}
 
-      other ->
-        other
+      {:error, error} ->
+        if stale?(error), do: {:error, :not_active}, else: {:error, error}
     end
   end
+
+  defp stale?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp stale?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &stale?/1)
+  defp stale?(_), do: false
 
   ## Internals
 

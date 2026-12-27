@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:results, [])
     |> assign(:source_retirement, nil)
     |> assign(:source_observations, [])
+    |> assign(:deletion_sightings, nil)
     |> assign(:panels, [])
     |> assign(:metric_sections, [])
     |> assign(:sysmon_presence, false)

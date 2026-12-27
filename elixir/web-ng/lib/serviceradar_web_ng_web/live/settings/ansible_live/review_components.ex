@@ -902,7 +902,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             form={@form}
             field={:approval_ttl_seconds}
             label="Approval TTL (s)"
-            help="60 to 86400. Default 3600."
+            help="Default 3600 seconds, normally 60 to 86400. Up to 2592000 only for upgrade-linux-packages.yml without inputs, user survey fields or callbacks. Requires controller management, schedule management and launch permissions."
           />
 
           <label class="flex flex-col gap-1.5 md:col-span-3">

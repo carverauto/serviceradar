@@ -15,6 +15,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.AgentConfig.DependencyResolvers
+  alias ServiceRadar.Credentials.CredentialSecretProvider
   alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
@@ -24,6 +25,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.CredentialResolver
@@ -45,6 +47,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   defmodule ScopeDiagnostics do
     @moduledoc false
     def record(_diagnostic), do: :ok
+  end
+
+  defp clear_scope_profiles(actor) do
+    for profile <- Ash.read!(SNMPProfile, actor: actor) do
+      profile =
+        if profile.is_default do
+          profile
+          |> Ash.Changeset.for_update(:unset_default, %{}, actor: actor)
+          |> Ash.update!(actor: actor)
+        else
+          profile
+        end
+
+      Ash.destroy!(profile, actor: actor)
+    end
   end
 
   defp scope_profile(actor, name, agents, query) do
@@ -231,19 +248,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
   end
 
-  describe "duplicate_polling_warning/2" do
-    test "surfaces the count of targets assigned to more than one pinned agent" do
-      warning =
-        SNMPCompiler.duplicate_polling_warning(
-          %{id: "profile-1", name: "Default SNMP", agent_ids: ["agent-a", "agent-b"]},
-          %{"targets" => [%{"id" => "sr:router-1"}, %{"id" => "sr:router-2"}]}
-        )
+  describe "duplicate_polling_warning/3" do
+    test "surfaces unsharded overlap when agent_id is omitted and stays quiet when sharded" do
+      profile = %{id: "profile-1", name: "Default SNMP", agent_ids: ["agent-a", "agent-b"]}
+      config = %{"targets" => [%{"id" => "sr:router-1"}, %{"id" => "sr:router-2"}]}
 
+      warning = SNMPCompiler.duplicate_polling_warning(profile, config)
       assert warning.profile_id == "profile-1"
       assert warning.agent_scope == :pinned_agents
       assert warning.agent_uids == ["agent-a", "agent-b"]
       assert warning.target_count == 2
       refute Map.has_key?(warning, :target_uids)
+
+      assert nil == SNMPCompiler.duplicate_polling_warning(profile, config, agent_id: "agent-a")
     end
 
     test "does not infer duplicate polling from an all-agent profile alone" do
@@ -263,6 +280,38 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
   end
 
+  describe "target_owner_agent/3" do
+    test "prefers affinity agent when eligible and falls back to HRW otherwise" do
+      pool = ["agent-a", "agent-b", "agent-c"]
+
+      assert "agent-b" == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-b", pool)
+
+      fallback_with_outside =
+        SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-outside", pool)
+
+      fallback_without = SNMPCompiler.target_owner_agent("uid:sr:rtr-1", nil, pool)
+
+      assert fallback_with_outside in pool
+      assert fallback_with_outside == fallback_without
+    end
+
+    test "partitions deterministically independent of pool ordering and handles empty/single pools" do
+      assert nil == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-a", nil)
+      assert nil == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-a", [])
+      assert "agent-only" == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", nil, ["agent-only"])
+
+      forward = ["agent-a", "agent-b", "agent-c"]
+      reversed = Enum.reverse(forward)
+
+      for i <- 1..20 do
+        key = "uid:sr:switch-#{i}"
+
+        assert SNMPCompiler.target_owner_agent(key, nil, forward) ==
+                 SNMPCompiler.target_owner_agent(key, nil, reversed)
+      end
+    end
+  end
+
   describe "compile/3" do
     @tag :integration
     setup do
@@ -275,18 +324,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       actor = SystemActor.system(:test)
       uid = "sr:scope-device-#{System.unique_integer([:positive])}"
 
-      for profile <- Ash.read!(SNMPProfile, actor: actor) do
-        profile =
-          if profile.is_default do
-            profile
-            |> Ash.Changeset.for_update(:unset_default, %{}, actor: actor)
-            |> Ash.update!(actor: actor)
-          else
-            profile
-          end
-
-        Ash.destroy!(profile, actor: actor)
-      end
+      clear_scope_profiles(actor)
 
       device =
         Device
@@ -389,6 +427,90 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert SNMPCompiler.affected_agents_for_device(uid) == :all_online
       assert SNMPCompiler.affected_agents_for_device("missing-device") == :all_online
+    end
+
+    @tag :integration
+    test "device invalidation includes pollers of an explicit target naming the device in another case" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+      clear_scope_profiles(actor)
+      uid = "sr:scope-case-#{unique}"
+
+      device =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: uid,
+            ip: "192.0.2.18",
+            hostname: "Scope-Case-#{unique}.Example.COM",
+            agent_id: "agent-case-reporter-#{unique}",
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      pollers = ["agent-case-poller-a-#{unique}", "agent-case-poller-b-#{unique}"]
+      explicit = scope_profile(actor, "case explicit #{unique}", pollers, nil)
+
+      SNMPTarget
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "SyntheticCaseTarget",
+          host: String.downcase(device.hostname),
+          snmp_profile_id: explicit.id,
+          version: :v2c
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      affected = SNMPCompiler.affected_agents_for_device(uid)
+
+      assert is_list(affected)
+      assert Enum.all?(pollers, &(&1 in affected))
+
+      named_uid = "sr:scope-name-#{unique}"
+
+      named =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: named_uid,
+            ip: "192.0.2.19",
+            name: "Scope-Name-#{unique}",
+            agent_id: "agent-name-reporter-#{unique}",
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      name_pollers = ["agent-name-poller-a-#{unique}", "agent-name-poller-b-#{unique}"]
+      name_explicit = scope_profile(actor, "name explicit #{unique}", name_pollers, nil)
+
+      SNMPTarget
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "SyntheticCaseNameTarget",
+          host: String.downcase(named.name),
+          snmp_profile_id: name_explicit.id,
+          version: :v2c
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      name_affected = SNMPCompiler.affected_agents_for_device(named_uid)
+
+      assert is_list(name_affected)
+      assert Enum.all?(name_pollers, &(&1 in name_affected))
     end
 
     @tag :integration
@@ -1292,6 +1414,2190 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       |> Ash.update(actor: actor)
 
     profile
+  end
+
+  describe "compile/3 multi-agent deduplication" do
+    @tag :integration
+    setup do
+      ServiceRadar.TestSupport.start_core!()
+      actor = SystemActor.system(:snmp_dedup_test)
+      unique = System.unique_integer([:positive])
+      partition = "snmp-dedup-#{unique}"
+      Repo.query!("TRUNCATE TABLE platform.snmp_profiles CASCADE")
+
+      {:ok, template} =
+        SNMPOIDTemplate
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Template #{unique}",
+            vendor: "custom",
+            category: "interface",
+            oids: [
+              %{
+                oid: ".1.3.6.1.2.1.2.2.1.10.1",
+                name: "ifInOctets",
+                data_type: "counter",
+                scale: 1.0,
+                delta: true
+              }
+            ]
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, actor: actor, unique: unique, partition: partition, template: template}
+    end
+
+    @tag :integration
+    test "partitions pinned multi-agent targets, honors device affinity, and dedups explicit+query hosts",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-dedup-a-#{unique}"
+      agent_b = "agent-dedup-b-#{unique}"
+      tag_val = "dedup-pinned-#{unique}"
+
+      devices =
+        for i <- 1..8 do
+          affinity =
+            case i do
+              1 -> agent_b
+              2 -> agent_a
+              3 -> "agent-outside-#{unique}"
+              _ -> nil
+            end
+
+          {:ok, device} =
+            Device
+            |> Ash.Changeset.for_create(
+              :create,
+              %{
+                uid: "sr:dedup-#{unique}-#{i}",
+                hostname: "dedup-#{unique}-#{i}.example.com",
+                ip: "192.0.2.#{i}",
+                partition: partition,
+                agent_id: affinity,
+                tags: %{"dedup_group" => tag_val},
+                created_time: DateTime.utc_now(),
+                modified_time: DateTime.utc_now()
+              },
+              actor: actor
+            )
+            |> Ash.create(actor: actor)
+
+          device
+        end
+
+      {:ok, profile} =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Pinned #{unique}",
+            poll_interval: 60,
+            timeout: 5,
+            retries: 3,
+            enabled: true,
+            agent_ids: [agent_a, agent_b],
+            target_query: ~s(in:devices tags.dedup_group:"#{tag_val}"),
+            oid_template_ids: [template.id],
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      # Explicit SNMPTarget sharing host with device 1 (which has affinity to agent_b).
+      [affinity_b_device, affinity_a_device | _rest] = devices
+
+      {:ok, explicit_target} =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "ExplicitOverlap#{unique}",
+            host: affinity_b_device.ip,
+            snmp_profile_id: profile.id,
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _oid} =
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "ifInOctets",
+            oid: ".1.3.6.1.2.1.2.2.1.10.1",
+            snmp_target_id: explicit_target.id
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      log =
+        capture_log(fn ->
+          {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+          {:ok, config_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+
+          hosts_a = MapSet.new(config_a["targets"], & &1["host"])
+          hosts_b = MapSet.new(config_b["targets"], & &1["host"])
+          all_hosts = MapSet.new(devices, & &1.ip)
+
+          # Exact disjoint partition: every host polled once, zero overlap.
+          assert MapSet.disjoint?(hosts_a, hosts_b)
+          assert MapSet.union(hosts_a, hosts_b) == all_hosts
+
+          # Device affinity keeps reachability, including explicit+query overlap.
+          assert MapSet.member?(hosts_b, affinity_b_device.ip)
+          refute MapSet.member?(hosts_a, affinity_b_device.ip)
+          assert MapSet.member?(hosts_a, affinity_a_device.ip)
+          refute MapSet.member?(hosts_b, affinity_a_device.ip)
+
+          # Explicit target won on agent_b (primary in merge_targets).
+          overlap_target = Enum.find(config_b["targets"], &(&1["host"] == affinity_b_device.ip))
+          assert overlap_target["id"] == explicit_target.id
+        end)
+
+      refute log =~ "SNMP profile assigns the same targets to multiple agents"
+    end
+
+    @tag :integration
+    test "fails over pinned pool when a peer is offline, includes requesting agent, and shards unpinned online agents",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-live-a-#{unique}"
+      agent_b = "agent-live-b-#{unique}"
+      tag_val = "dedup-live-#{unique}"
+
+      devices =
+        for i <- 1..10 do
+          affinity =
+            case i do
+              1 -> agent_b
+              2 -> agent_a
+              _ -> nil
+            end
+
+          {:ok, device} =
+            Device
+            |> Ash.Changeset.for_create(
+              :create,
+              %{
+                uid: "sr:dedup-live-#{unique}-#{i}",
+                hostname: "dedup-live-#{unique}-#{i}.example.com",
+                ip: "198.51.100.#{i}",
+                agent_id: affinity,
+                tags: %{"dedup_live" => tag_val},
+                created_time: DateTime.utc_now(),
+                modified_time: DateTime.utc_now()
+              },
+              actor: actor
+            )
+            |> Ash.create(actor: actor)
+
+          device
+        end
+
+      all_hosts = MapSet.new(devices, & &1.ip)
+
+      {:ok, pinned} =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Failover #{unique}",
+            poll_interval: 60,
+            timeout: 5,
+            retries: 3,
+            enabled: true,
+            agent_ids: [agent_a, agent_b],
+            target_query: ~s(in:devices tags.dedup_live:"#{tag_val}"),
+            oid_template_ids: [template.id],
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _} = set_profile_as_default(pinned, actor)
+
+      # Only agent_a is online: agent_a takes over all targets (failover).
+      _session_a = register_online_agent_session!(partition, agent_a)
+      {:ok, failover_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+      assert MapSet.new(failover_a["targets"], & &1["host"]) == all_hosts
+
+      # agent_b requests config before its session finishes registering: pool still includes both.
+      {:ok, stale_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+      stale_b_hosts = MapSet.new(stale_b["targets"], & &1["host"])
+      assert MapSet.member?(stale_b_hosts, "198.51.100.1")
+      refute MapSet.member?(stale_b_hosts, "198.51.100.2")
+
+      # Unpin profile and bring agent_b online: both online agents split targets with zero overlap.
+      {:ok, _} =
+        pinned
+        |> Ash.Changeset.for_update(:update, %{agent_ids: []}, actor: actor)
+        |> Ash.update(actor: actor)
+
+      _session_b = register_online_agent_session!(partition, agent_b)
+      {:ok, unpinned_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+      {:ok, unpinned_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+
+      hosts_a = MapSet.new(unpinned_a["targets"], & &1["host"])
+      hosts_b = MapSet.new(unpinned_b["targets"], & &1["host"])
+      assert MapSet.disjoint?(hosts_a, hosts_b)
+      assert MapSet.union(hosts_a, hosts_b) == all_hosts
+    end
+
+    @tag :integration
+    test "an agent resolving a higher-priority profile never claims default-profile targets",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-prio-a-#{unique}"
+      agent_b = "agent-prio-b-#{unique}"
+      tag_val = "dedup-prio-#{unique}"
+
+      {:ok, host_b} =
+        create_dedup_device(actor, %{
+          uid: "sr:" <> Ecto.UUID.generate(),
+          hostname: "prio-host-b-#{unique}.example.com",
+          ip: "203.0.113.200",
+          tags: %{"prio_host" => tag_val}
+        })
+
+      devices =
+        for i <- 1..4 do
+          {:ok, device} =
+            create_dedup_device(actor, %{
+              uid: "sr:prio-#{unique}-#{i}",
+              hostname: "prio-#{unique}-#{i}.example.com",
+              ip: "203.0.113.#{i}",
+              agent_id: if(i == 1, do: agent_b),
+              tags: %{"prio_group" => tag_val}
+            })
+
+          device
+        end
+
+      {:ok, _agent_b_record} =
+        ServiceRadar.Infrastructure.Agent
+        |> Ash.Changeset.for_create(:register_connected, %{
+          uid: agent_b,
+          name: agent_b,
+          version: "1.0.0",
+          type_id: 4,
+          type: "Performance",
+          capabilities: ["snmp"],
+          device_uid: host_b.uid
+        })
+        |> Ash.create(actor: actor)
+
+      {:ok, default_profile} =
+        create_dedup_profile(actor, %{
+          name: "Prio Default #{unique}",
+          target_query: ~s(in:devices tags.prio_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(default_profile, actor)
+
+      {:ok, high_profile} =
+        create_dedup_profile(actor, %{
+          name: "Prio High #{unique}",
+          priority: 100,
+          target_query: ~s(in:devices tags.prio_host:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      _session_a = register_online_agent_session!(partition, agent_a)
+      _session_b = register_online_agent_session!(partition, agent_b)
+
+      assert {:ok, %{id: high_id}} =
+               SNMPCompiler.fetch_profile(host_b.uid, agent_b, actor)
+
+      assert high_id == high_profile.id
+
+      {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+
+      assert config_a["profile_id"] == default_profile.id
+      assert MapSet.new(config_a["targets"], & &1["host"]) == MapSet.new(devices, & &1.ip)
+    end
+
+    @tag :integration
+    test "devices polled through one management device land on a single agent",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-mgmt-a-#{unique}"
+      agent_b = "agent-mgmt-b-#{unique}"
+      tag_val = "dedup-mgmt-#{unique}"
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmt-#{unique}",
+          hostname: "mgmt-#{unique}.example.com",
+          ip: "192.0.2.250"
+        })
+
+      for {suffix, affinity} <- [{"a", agent_a}, {"b", agent_b}] do
+        {:ok, _device} =
+          create_dedup_device(actor, %{
+            uid: "sr:mgmt-child-#{unique}-#{suffix}",
+            hostname: "mgmt-child-#{unique}-#{suffix}.example.com",
+            ip: "198.51.100.2#{if suffix == "a", do: 1, else: 2}",
+            management_device_id: management.uid,
+            agent_id: affinity,
+            tags: %{"mgmt_group" => tag_val}
+          })
+      end
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Mgmt Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.mgmt_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management.ip,
+            uniq: true,
+            do: agent
+
+      assert length(polled_on) == 1
+    end
+
+    @tag :integration
+    test "devices polled through one management device with disjoint credentials share one agent",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-mgmtcred-a-#{unique}"
+      agent_b = "agent-mgmtcred-b-#{unique}"
+      tag_val = "dedup-mgmtcred-#{unique}"
+      vendor_a = "Example Mgmt Cred Vendor A #{unique}"
+      vendor_b = "Example Mgmt Cred Vendor B #{unique}"
+      secret_a = create_snmp_secret("Mgmt Cred A #{unique}", "mgmtcred-a-community", actor)
+      secret_b = create_snmp_secret("Mgmt Cred B #{unique}", "mgmtcred-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtcred-#{unique}",
+          hostname: "mgmtcred-#{unique}.example.com",
+          ip: "192.0.2.249"
+        })
+
+      for {suffix, vendor, ip} <- [
+            {"a", vendor_a, "198.51.100.23"},
+            {"b", vendor_b, "198.51.100.24"}
+          ] do
+        {:ok, _device} =
+          create_dedup_device(actor, %{
+            uid: "sr:mgmtcred-child-#{unique}-#{suffix}",
+            hostname: "mgmtcred-child-#{unique}-#{suffix}.example.com",
+            ip: ip,
+            management_device_id: management.uid,
+            vendor_name: vendor,
+            tags: %{"mgmtcred_group" => tag_val}
+          })
+      end
+
+      create_agent_snmp_rule!(actor, "Mgmt Cred A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Mgmt Cred B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Mgmt Cred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mgmtcred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management.ip,
+            do: {agent, target["community"]}
+
+      assert polled_on == [{agent_a, "mgmtcred-a-community"}]
+    end
+
+    @tag :integration
+    test "an explicit target matches inventory hostnames case-insensitively for affinity",
+         %{actor: actor, unique: unique, template: template} do
+      hostname = "Case-Host-#{unique}.Example.COM"
+      explicit_host = String.downcase(hostname)
+
+      {agent_a, agent_b} = hash_ordered_agents("agent-case-#{unique}", "host:192.0.2.240")
+
+      {:ok, _device} =
+        create_dedup_device(actor, %{
+          uid: "sr:case-#{unique}",
+          hostname: hostname,
+          ip: "192.0.2.240",
+          agent_id: agent_b
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Case Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.case_group:"unmatched-#{unique}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, target} =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "CaseExplicit#{unique}",
+            host: explicit_host,
+            snmp_profile_id: profile.id,
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _oid} =
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{name: "ifInOctets", oid: ".1.3.6.1.2.1.2.2.1.10.1", snmp_target_id: target.id},
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert Enum.map(config_b["targets"], & &1["id"]) == [target.id]
+      assert config_a["targets"] == []
+    end
+
+    @tag :integration
+    test "query and explicit targets polled on a preferred alias keep the device's affinity",
+         %{actor: actor, unique: unique, template: template} do
+      alias_host = "10.77.0.1"
+      tag_val = "dedup-alias-#{unique}"
+
+      {agent_a, agent_b} = hash_ordered_agents("agent-alias-#{unique}", "host:" <> alias_host)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:alias-#{unique}",
+          hostname: "alias-#{unique}.example.com",
+          ip: "203.0.113.77",
+          agent_id: agent_b,
+          tags: %{"alias_group" => tag_val}
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: device.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: alias_host,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Alias Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.alias_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, target} =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "AliasExplicit#{unique}",
+            host: alias_host,
+            snmp_profile_id: profile.id,
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _oid} =
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{name: "ifInOctets", oid: ".1.3.6.1.2.1.2.2.1.10.1", snmp_target_id: target.id},
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert [%{"host" => ^alias_host}] = config_b["targets"]
+    end
+
+    @tag :integration
+    test "a query device stored with an uppercase IPv6 address keeps its rule-scoped owner",
+         %{actor: actor, unique: unique, template: template} do
+      assert_rule_owner_for_mixed_case_host(
+        actor,
+        "v6ip-#{unique}",
+        template,
+        "2001:DB8::1",
+        %{ip: "2001:DB8::1"}
+      )
+    end
+
+    @tag :integration
+    test "a query device polled on a mixed-case IPv6 alias keeps its rule-scoped owner",
+         %{actor: actor, unique: unique, template: template} do
+      assert_rule_owner_for_mixed_case_host(
+        actor,
+        "v6alias-#{unique}",
+        template,
+        "FD00::AB",
+        %{ip: "203.0.113.78"},
+        "FD00::AB"
+      )
+    end
+
+    @tag :integration
+    test "an online agent without the snmp capability never owns targets",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-cap-a-#{unique}"
+      agent_c = "agent-cap-c-#{unique}"
+      tag_val = "dedup-cap-#{unique}"
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:cap-#{unique}",
+          hostname: "cap-#{unique}.example.com",
+          ip: "198.51.100.90",
+          agent_id: agent_c,
+          tags: %{"cap_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Cap Default #{unique}",
+          target_query: ~s(in:devices tags.cap_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      _session_a = register_online_agent_session!(partition, agent_a)
+      _session_c = register_online_agent_session!(partition, agent_c, ["sysmon"])
+
+      {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+      {:ok, config_c} = SNMPCompiler.compile(partition, agent_c, actor: actor)
+
+      assert Enum.map(config_a["targets"], & &1["host"]) == [device.ip]
+      assert config_c["targets"] == []
+
+      {:ok, _} =
+        profile
+        |> Ash.Changeset.for_update(
+          :update,
+          %{agent_ids: ["agent-cap-offline-#{unique}", agent_c]},
+          actor: actor
+        )
+        |> Ash.update(actor: actor)
+
+      {:ok, pinned_c} = SNMPCompiler.compile(partition, agent_c, actor: actor)
+
+      assert pinned_c["targets"] == []
+    end
+
+    @tag :integration
+    test "a device whose only credential rule is scoped to one agent is owned by that agent",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-rule-a-#{unique}"
+      agent_b = "agent-rule-b-#{unique}"
+      vendor = "Example Scoped Vendor #{unique}"
+      tag_val = "dedup-rule-#{unique}"
+      secret = create_snmp_secret("Scoped #{unique}", "scoped-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:rule-#{unique}",
+          hostname: "rule-#{unique}.example.com",
+          ip: "198.51.100.91",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"rule_group" => tag_val}
+        })
+
+      NetworkCredentialRule
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Scoped rule #{unique}",
+          provider: "snmp",
+          auth_method: :community,
+          purpose: "snmp_monitoring",
+          target_query: ~s(in:devices vendor_name:"#{vendor}"),
+          scope_type: :agent,
+          scope_value: agent_a,
+          secret_id: secret.id
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Rule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.rule_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => host, "community" => "scoped-community"}] = config_a["targets"]
+      assert host == device.ip
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit address is owned with the devices polled on it, not its device's alias",
+         %{actor: actor, unique: unique, template: template} do
+      management_ip = "203.0.113.80"
+      management_alias = "10.77.0.2"
+      tag_val = "dedup-mgmtaddr-#{unique}"
+
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-mgmtaddr-#{unique}", "host:" <> management_alias)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtaddr-#{unique}",
+          hostname: "mgmtaddr-#{unique}.example.com",
+          ip: management_ip
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: management.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: management_alias,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtaddr-child-#{unique}",
+          hostname: "mgmtaddr-child-#{unique}.example.com",
+          ip: "198.51.100.80",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          tags: %{"mgmtaddr_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "MgmtAddr Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.mgmtaddr_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "MgmtAddrExplicit#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management_ip,
+            do: agent
+
+      assert [_owner] = polled_on
+    end
+
+    @tag :integration
+    test "an agent-scoped rule decides ownership only when no other credential applies",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-need-a-#{unique}"
+      agent_b = "agent-need-b-#{unique}"
+      vendor = "Example Need Vendor #{unique}"
+      tag_val = "dedup-need-#{unique}"
+      secret = create_snmp_secret("Need #{unique}", "need-community", actor)
+
+      create_agent_snmp_rule!(actor, "Need rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, overridden} =
+        create_dedup_device(actor, %{
+          uid: "sr:need-override-#{unique}",
+          hostname: "need-override-#{unique}.example.com",
+          ip: "198.51.100.101",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"need_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: overridden.uid, version: :v2c, community: "override-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, rule_only} =
+        create_dedup_device(actor, %{
+          uid: "sr:need-rule-#{unique}",
+          hostname: "need-rule-#{unique}.example.com",
+          ip: "198.51.100.102",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"need_group" => tag_val}
+        })
+
+      {:ok, explicit_device} =
+        create_dedup_device(actor, %{
+          uid: "sr:need-explicit-#{unique}",
+          hostname: "need-explicit-#{unique}.example.com",
+          ip: "198.51.100.103",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Need Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.need_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      explicit_target(
+        profile,
+        "NeedExplicit#{unique}",
+        explicit_device.ip,
+        %{community: "target-community"},
+        actor
+      )
+
+      polled_hosts = fn agent ->
+        {:ok, config} = SNMPCompiler.compile(nil, agent, actor: actor)
+        MapSet.new(config["targets"], & &1["host"])
+      end
+
+      assert polled_hosts.(agent_a) == MapSet.new([rule_only.ip])
+      assert polled_hosts.(agent_b) == MapSet.new([overridden.ip, explicit_device.ip])
+
+      {:ok, _} =
+        profile
+        |> Ash.Changeset.for_update(:update, %{community: "profile-community"}, actor: actor)
+        |> Ash.update(actor: actor)
+
+      assert polled_hosts.(agent_a) == MapSet.new()
+
+      assert polled_hosts.(agent_b) ==
+               MapSet.new([overridden.ip, rule_only.ip, explicit_device.ip])
+    end
+
+    @tag :integration
+    test "a rule for a device the profile does not compile never claims its shared endpoint",
+         %{actor: actor, unique: unique, template: template} do
+      vendor = "Example Sibling Vendor #{unique}"
+      tag_val = "dedup-sibling-#{unique}"
+      secret = create_snmp_secret("Sibling #{unique}", "sibling-community", actor)
+      management_ip = "192.0.2.81"
+
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-sibling-#{unique}", "host:" <> management_ip)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:sibling-mgmt-#{unique}",
+          hostname: "sibling-mgmt-#{unique}.example.com",
+          ip: management_ip
+        })
+
+      {:ok, compiled} =
+        create_dedup_device(actor, %{
+          uid: "sr:sibling-compiled-#{unique}",
+          hostname: "sibling-compiled-#{unique}.example.com",
+          ip: "198.51.100.111",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          tags: %{"sibling_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: compiled.uid, version: :v2c, community: "override-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, _sibling} =
+        create_dedup_device(actor, %{
+          uid: "sr:sibling-other-#{unique}",
+          hostname: "sibling-other-#{unique}.example.com",
+          ip: "198.51.100.112",
+          management_device_id: management.uid,
+          agent_id: agent_a,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(actor, "Sibling rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Sibling Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.sibling_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+
+      assert [%{"host" => ^management_ip, "community" => "override-community"}] =
+               config_b["targets"]
+    end
+
+    @tag :integration
+    test "an explicit target's credential rule decides its endpoint over a replaced query target",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-explicitrule-a-#{unique}"
+      agent_b = "agent-explicitrule-b-#{unique}"
+      management_vendor = "Example Explicit Mgmt Vendor #{unique}"
+      child_vendor = "Example Explicit Child Vendor #{unique}"
+      tag_val = "dedup-explicitrule-#{unique}"
+      management_ip = "192.0.2.82"
+      secret_a = create_snmp_secret("ExplicitRule A #{unique}", "explicit-a-community", actor)
+      secret_b = create_snmp_secret("ExplicitRule B #{unique}", "explicit-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:explicitrule-mgmt-#{unique}",
+          hostname: "explicitrule-mgmt-#{unique}.example.com",
+          ip: management_ip,
+          vendor_name: management_vendor
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:explicitrule-child-#{unique}",
+          hostname: "explicitrule-child-#{unique}.example.com",
+          ip: "198.51.100.121",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: child_vendor,
+          tags: %{"explicitrule_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(
+        actor,
+        "ExplicitRule mgmt #{unique}",
+        agent_a,
+        management_vendor,
+        secret_a
+      )
+
+      create_agent_snmp_rule!(
+        actor,
+        "ExplicitRule child #{unique}",
+        agent_b,
+        child_vendor,
+        secret_b
+      )
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "ExplicitRule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.explicitrule_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "ExplicitRule#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      target_id = target.id
+
+      assert [%{"id" => ^target_id, "community" => "explicit-a-community"}] =
+               config_a["targets"]
+
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit target that resolves no credential leaves its endpoint to a credentialed query target",
+         %{actor: actor, unique: unique, template: template} do
+      child_vendor = "Example Uncred Child Vendor #{unique}"
+      tag_val = "dedup-uncred-#{unique}"
+      management_ip = "192.0.2.83"
+      secret_b = create_snmp_secret("Uncred B #{unique}", "uncred-b-community", actor)
+
+      {agent_a, agent_b} = hash_ordered_agents("agent-uncred-#{unique}", "host:" <> management_ip)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:uncred-mgmt-#{unique}",
+          hostname: "uncred-mgmt-#{unique}.example.com",
+          ip: management_ip
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:uncred-child-#{unique}",
+          hostname: "uncred-child-#{unique}.example.com",
+          ip: "198.51.100.131",
+          management_device_id: management.uid,
+          agent_id: agent_a,
+          vendor_name: child_vendor,
+          tags: %{"uncred_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Uncred child #{unique}", agent_b, child_vendor, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Uncred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.uncred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "Uncred#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+
+      assert [%{"host" => ^management_ip, "community" => "uncred-b-community"}] =
+               config_b["targets"]
+    end
+
+    @tag :integration
+    test "query devices of a profile with no template OIDs never decide an explicit target's owner",
+         %{actor: actor, unique: unique} do
+      device_ip = "192.0.2.84"
+
+      {agent_a, agent_b} = hash_ordered_agents("agent-nooid-#{unique}", "host:" <> device_ip)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:nooid-#{unique}",
+          hostname: "nooid-#{unique}.example.com",
+          ip: device_ip,
+          agent_id: agent_b
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:nooid-child-#{unique}",
+          hostname: "nooid-child-#{unique}.example.com",
+          ip: "198.51.100.141",
+          management_device_id: device.uid,
+          agent_id: agent_a
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "NoOid Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          oid_template_ids: []
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "NoOid#{unique}", device_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert Enum.map(config_b["targets"], & &1["id"]) == [target.id]
+    end
+
+    @tag :integration
+    test "an explicit hostname its device's managed children are polled on has one owner",
+         %{actor: actor, unique: unique, template: template} do
+      management_alias = "10.77.0.3"
+      management_hostname = "mgmtname-#{unique}.example.com"
+      tag_val = "dedup-mgmtname-#{unique}"
+
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-mgmtname-#{unique}", "host:" <> management_alias)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtname-#{unique}",
+          hostname: management_hostname
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: management.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: management_alias,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtname-child-#{unique}",
+          hostname: "mgmtname-child-#{unique}.example.com",
+          ip: "198.51.100.151",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          tags: %{"mgmtname_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "MgmtName Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.mgmtname_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "MgmtName#{unique}", management_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management_hostname,
+            do: agent
+
+      assert [_owner] = polled_on
+    end
+
+    @tag :integration
+    test "targets sharing an endpoint that no one agent can poll go to the agents that can",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-splitend-a-#{unique}"
+      agent_b = "agent-splitend-b-#{unique}"
+      vendor_a = "Example Split Vendor A #{unique}"
+      vendor_b = "Example Split Vendor B #{unique}"
+      management_ip = "198.51.100.198"
+      management_hostname = "splitend-#{unique}.example.com"
+      tag_val = "dedup-splitend-#{unique}"
+
+      secret_a = create_snmp_secret("Split A #{unique}", "split-a-community", actor)
+      secret_b = create_snmp_secret("Split B #{unique}", "split-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitend-#{unique}",
+          hostname: management_hostname,
+          ip: management_ip,
+          vendor_name: vendor_a
+        })
+
+      {:ok, child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitend-child-#{unique}",
+          hostname: "splitend-child-#{unique}.example.com",
+          ip: "198.51.100.197",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b,
+          tags: %{"splitend_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Split A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Endpoint Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.splitend_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitEnd#{unique}", management_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => ^management_hostname, "community" => "split-a-community"}] =
+               config_a["targets"]
+
+      assert [
+               %{
+                 "id" => child_id,
+                 "host" => ^management_ip,
+                 "community" => "split-b-community"
+               }
+             ] = config_b["targets"]
+
+      assert child_id == child.uid
+    end
+
+    @tag :integration
+    test "an unrestricted target on a split endpoint keeps its own agent's affinity",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-splitany-a-#{unique}"
+      agent_b = "agent-splitany-b-#{unique}"
+      agent_c = "agent-splitany-c-#{unique}"
+      vendor_a = "Example Split Any Vendor A #{unique}"
+      vendor_b = "Example Split Any Vendor B #{unique}"
+      management_ip = "198.51.100.196"
+      management_hostname = "splitany-#{unique}.example.com"
+      third_hostname = "splitany-third-#{unique}.example.com"
+      tag_val = "dedup-splitany-#{unique}"
+
+      secret_a = create_snmp_secret("Split Any A #{unique}", "any-a-community", actor)
+      secret_b = create_snmp_secret("Split Any B #{unique}", "any-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-#{unique}",
+          hostname: management_hostname,
+          ip: management_ip,
+          vendor_name: vendor_a
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-child-#{unique}",
+          hostname: "splitany-child-#{unique}.example.com",
+          ip: "198.51.100.195",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b,
+          tags: %{"splitany_group" => tag_val}
+        })
+
+      {:ok, third} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-third-#{unique}",
+          hostname: third_hostname,
+          ip: "198.51.100.194",
+          management_device_id: management.uid,
+          agent_id: agent_c
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: third.uid, version: :v2c, community: "any-c-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      create_agent_snmp_rule!(actor, "Split Any A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split Any B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Any Pinned #{unique}",
+          agent_ids: [agent_a, agent_b, agent_c],
+          community: nil,
+          target_query: ~s(in:devices tags.splitany_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitAnyMgmt#{unique}", management_hostname, %{}, actor)
+      explicit_target(profile, "SplitAnyThird#{unique}", third_hostname, %{}, actor)
+
+      {:ok, config_c} = SNMPCompiler.compile(nil, agent_c, actor: actor)
+
+      assert [%{"host" => ^third_hostname, "community" => "any-c-community"}] =
+               config_c["targets"]
+
+      for agent <- [agent_a, agent_b] do
+        {:ok, config} = SNMPCompiler.compile(nil, agent, actor: actor)
+        refute Enum.any?(config["targets"], &(&1["host"] == third_hostname))
+      end
+    end
+
+    @tag :integration
+    test "explicit targets spelling one host in different case land on one agent",
+         %{actor: actor, unique: unique} do
+      upper_host = "Router-#{unique}"
+      lower_host = String.downcase(upper_host)
+      {agent_b, agent_a} = hash_ordered_agents("agent-casename-#{unique}", "host:" <> lower_host)
+
+      {:ok, _device} =
+        create_dedup_device(actor, %{
+          uid: "sr:casename-#{unique}",
+          name: upper_host,
+          hostname: "casename-dev-#{unique}.example.com",
+          ip: "192.0.2.238",
+          agent_id: agent_a
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Case Name Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.casename_group:"unmatched-#{unique}")
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "CaseNameUpper#{unique}", upper_host, %{}, actor)
+      explicit_target(profile, "CaseNameLower#{unique}", lower_host, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => host}] = config_a["targets"]
+      assert String.downcase(host) == lower_host
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit hostname owned at an address shares one agent with a query device polled there",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-crossgroup-a-#{unique}"
+      agent_b = "agent-crossgroup-b-#{unique}"
+      shared_host = "crossgroup-#{unique}.example.com"
+      tag_val = "dedup-crossgroup-#{unique}"
+
+      {:ok, _addressed} =
+        create_dedup_device(actor, %{
+          uid: shared_host,
+          hostname: "crossgroup-other-#{unique}.example.com",
+          ip: "192.0.2.236",
+          agent_id: agent_a
+        })
+
+      {:ok, _named} =
+        create_dedup_device(actor, %{
+          uid: "sr:crossgroup-named-#{unique}",
+          hostname: shared_host,
+          agent_id: agent_b,
+          tags: %{"crossgroup_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Cross Group Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.crossgroup_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "CrossGroup#{unique}", shared_host, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "host" => ^shared_host}] = config_a["targets"]
+      assert id == target.id
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "a query device an explicit address replaces follows it when an endpoint splits",
+         %{actor: actor, unique: unique, template: template} do
+      vendor_a = "Example Split Replace Vendor A #{unique}"
+      vendor_b = "Example Split Replace Vendor B #{unique}"
+      management_ip = "198.51.100.199"
+
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-splitrepl-#{unique}", "host:" <> management_ip)
+
+      child_hostname = "splitrepl-child-#{unique}.example.com"
+      tag_val = "dedup-splitrepl-#{unique}"
+
+      secret_a = create_snmp_secret("Split Replace A #{unique}", "repl-a-community", actor)
+      secret_b = create_snmp_secret("Split Replace B #{unique}", "repl-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-#{unique}",
+          hostname: "splitrepl-#{unique}.example.com",
+          ip: management_ip,
+          vendor_name: vendor_a
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-child-#{unique}",
+          hostname: child_hostname,
+          ip: "198.51.100.200",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b
+        })
+
+      {:ok, queried} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-queried-#{unique}",
+          hostname: "splitrepl-queried-#{unique}.example.com",
+          ip: "198.51.100.201",
+          management_device_id: management.uid,
+          tags: %{"splitrepl_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: queried.uid, version: :v2c, community: "override-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      create_agent_snmp_rule!(actor, "Split Repl A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split Repl B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Replace Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.splitrepl_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitReplIp#{unique}", management_ip, %{}, actor)
+
+      explicit_target(
+        profile,
+        "SplitReplZInline#{unique}",
+        management_ip,
+        %{community: "inline-community"},
+        actor
+      )
+
+      explicit_target(profile, "SplitReplName#{unique}", child_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on_management_ip =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management_ip,
+            do: {agent, target["community"]}
+
+      assert [{^agent_a, community}] = polled_on_management_ip
+      assert community in ["repl-a-community", "inline-community"]
+      refute Enum.any?(config_a["targets"], &(&1["host"] == child_hostname))
+
+      assert [%{"host" => ^child_hostname, "community" => "repl-b-community"}] =
+               config_b["targets"]
+    end
+
+    @tag :integration
+    test "a query device an explicit target replaces never cancels the explicit device's affinity",
+         %{actor: actor, unique: unique, template: template} do
+      management_ip = "192.0.2.85"
+      tag_val = "dedup-replaced-#{unique}"
+
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-replaced-#{unique}", "host:" <> management_ip)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:replaced-mgmt-#{unique}",
+          hostname: "replaced-mgmt-#{unique}.example.com",
+          ip: management_ip,
+          agent_id: agent_a
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:replaced-child-#{unique}",
+          hostname: "replaced-child-#{unique}.example.com",
+          ip: "198.51.100.161",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          tags: %{"replaced_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Replaced Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.replaced_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "Replaced#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert Enum.map(config_a["targets"], & &1["id"]) == [target.id]
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an endpoint goes to the agent that can compile every target on it",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-common-a-#{unique}"
+      agent_b = "agent-common-b-#{unique}"
+      management_vendor = "Example Common Mgmt Vendor #{unique}"
+      child_vendor = "Example Common Child Vendor #{unique}"
+      tag_val = "dedup-common-#{unique}"
+      management_ip = "192.0.2.86"
+      management_hostname = "common-mgmt-#{unique}.example.com"
+      secret = create_snmp_secret("Common #{unique}", "common-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:common-mgmt-#{unique}",
+          hostname: management_hostname,
+          ip: management_ip,
+          vendor_name: management_vendor
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:common-child-#{unique}",
+          hostname: "common-child-#{unique}.example.com",
+          ip: "198.51.100.171",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: child_vendor,
+          tags: %{"common_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Common mgmt #{unique}", agent_a, management_vendor, secret)
+      create_agent_snmp_rule!(actor, "Common child a #{unique}", agent_a, child_vendor, secret)
+      create_agent_snmp_rule!(actor, "Common child b #{unique}", agent_b, child_vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Common Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.common_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "Common#{unique}", management_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert MapSet.new(config_a["targets"], & &1["host"]) ==
+               MapSet.new([management_hostname, management_ip])
+
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "a device whose targeting profile carries a credential keeps its affinity over an agent rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-devprofile-a-#{unique}"
+      agent_b = "agent-devprofile-b-#{unique}"
+      vendor = "Example DevProfile Vendor #{unique}"
+      tag_val = "dedup-devprofile-#{unique}"
+      secret = create_snmp_secret("DevProfile #{unique}", "rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:" <> Ecto.UUID.generate(),
+          hostname: "devprofile-#{unique}.example.com",
+          ip: "198.51.100.181",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"devprofile_group" => tag_val, "devprofile_device" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "DevProfile rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, polling} =
+        create_dedup_profile(actor, %{
+          name: "DevProfile Polling #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.devprofile_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(polling, actor)
+
+      {:ok, _device_profile} =
+        create_dedup_profile(actor, %{
+          name: "DevProfile Device #{unique}",
+          priority: 100,
+          community: "device-profile-community",
+          target_query: ~s(in:devices tags.devprofile_device:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      device_ip = device.ip
+
+      assert [%{"host" => ^device_ip, "community" => "device-profile-community"}] =
+               config_b["targets"]
+    end
+
+    @tag :integration
+    test "an incomplete v3 profile credential leaves ownership to the agent whose rule polls the device",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-incomplete-a-#{unique}"
+      agent_b = "agent-incomplete-b-#{unique}"
+      vendor = "Example Incomplete Vendor #{unique}"
+      tag_val = "dedup-incomplete-#{unique}"
+      secret = create_snmp_secret("Incomplete #{unique}", "incomplete-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:incomplete-#{unique}",
+          hostname: "incomplete-#{unique}.example.com",
+          ip: "198.51.100.191",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"incomplete_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Incomplete rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Incomplete Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          version: :v3,
+          community: nil,
+          username: "incomplete-user",
+          security_level: :auth_priv,
+          priv_protocol: :aes,
+          target_query: ~s(in:devices tags.incomplete_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      device_ip = device.ip
+
+      assert [%{"host" => ^device_ip, "community" => "incomplete-rule-community"}] =
+               config_a["targets"]
+
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "a v3 profile whose privacy password is inferred keeps the device's affinity over an agent rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-inferred-a-#{unique}"
+      agent_b = "agent-inferred-b-#{unique}"
+      vendor = "Example Inferred Vendor #{unique}"
+      tag_val = "dedup-inferred-#{unique}"
+      secret = create_snmp_secret("Inferred #{unique}", "inferred-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:inferred-#{unique}",
+          hostname: "inferred-#{unique}.example.com",
+          ip: "198.51.100.193",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"inferred_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Inferred rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Inferred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          version: :v3,
+          community: nil,
+          username: "inferred-user",
+          security_level: :auth_priv,
+          auth_protocol: :sha256,
+          auth_password: "inferred-auth-secret",
+          priv_protocol: :aes,
+          target_query: ~s(in:devices tags.inferred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert Enum.map(config_b["targets"], & &1["host"]) == [device.ip]
+    end
+
+    @tag :integration
+    test "an incomplete explicit target credential keeps the profile's out of the owner choice",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-partialtarget-a-#{unique}"
+      agent_b = "agent-partialtarget-b-#{unique}"
+      vendor = "Example Partial Target Vendor #{unique}"
+      secret = create_snmp_secret("Partial target #{unique}", "partial-rule-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:partialtarget-#{unique}",
+          hostname: "partialtarget-#{unique}.example.com",
+          ip: "198.51.100.194",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(actor, "Partial target rule #{unique}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Partial Target Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: "partial-profile-community",
+          target_query: ~s(in:devices tags.partialtarget_group:"unmatched-#{unique}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      target =
+        explicit_target(
+          profile,
+          "PartialTarget#{unique}",
+          device.ip,
+          %{version: :v3, username: "partial-user", security_level: :auth_priv},
+          actor
+        )
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "partial-rule-community"}] = config_a["targets"]
+      assert id == target.id
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "disabled external provider fallback does not block a working agent-scoped rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-extfallback-a-#{unique}"
+      agent_b = "agent-extfallback-b-#{unique}"
+      vendor = "Example External Fallback Vendor #{unique}"
+
+      working_secret =
+        create_snmp_secret("Working rule #{unique}", "extfallback-community", actor)
+
+      {:ok, disabled_provider} =
+        CredentialSecretProvider.create_provider(
+          %{
+            name: "disabled-ext-snmp-#{unique}",
+            provider_type: :vault,
+            resolution_locations: [:control_plane]
+          },
+          actor: actor
+        )
+
+      {:ok, disabled_secret} =
+        NetworkCredentialSecret.create_secret(
+          %{
+            name: "Disabled External SNMP #{unique}",
+            provider: "snmp",
+            credential_kind: :snmp,
+            source_type: :external_reference,
+            secret_provider_id: disabled_provider.id,
+            external_secret_ref: "secret/data/snmp/disabled-#{unique}",
+            resolution_location: :control_plane
+          },
+          actor: actor
+        )
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:extfallback-#{unique}",
+          hostname: "extfallback-#{unique}.example.com",
+          ip: "198.51.100.195",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(
+        actor,
+        "Working extfallback rule #{unique}",
+        agent_a,
+        vendor,
+        working_secret
+      )
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "External Fallback Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          credential_secret_id: disabled_secret.id,
+          target_query: ~s(in:devices uid:"#{device.uid}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "extfallback-community"}] = config_a["targets"]
+      assert id == device.uid
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an unusable higher-priority agent rule blocks that agent despite its lower-priority usable rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-shadowrule-a-#{unique}"
+      agent_b = "agent-shadowrule-b-#{unique}"
+      vendor = "Example Shadow Rule Vendor #{unique}"
+
+      working_a = create_snmp_secret("Shadow rule A #{unique}", "shadow-a-community", actor)
+      working_b = create_snmp_secret("Shadow rule B #{unique}", "shadow-b-community", actor)
+
+      {:ok, provider} =
+        CredentialSecretProvider.create_provider(
+          %{
+            name: "shadow-ext-snmp-#{unique}",
+            provider_type: :vault,
+            resolution_locations: [:control_plane]
+          },
+          actor: actor
+        )
+
+      {:ok, external_secret} =
+        NetworkCredentialSecret.create_secret(
+          %{
+            name: "Shadow External SNMP #{unique}",
+            provider: "snmp",
+            credential_kind: :snmp,
+            source_type: :external_reference,
+            secret_provider_id: provider.id,
+            external_secret_ref: "secret/data/snmp/shadow-#{unique}",
+            resolution_location: :control_plane
+          },
+          actor: actor
+        )
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:shadowrule-#{unique}",
+          hostname: "shadowrule-#{unique}.example.com",
+          ip: "198.51.100.196",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(actor, "Shadow A #{unique}", agent_a, vendor, working_a)
+
+      create_agent_snmp_rule!(
+        actor,
+        "Shadow B external #{unique}",
+        agent_b,
+        vendor,
+        external_secret,
+        %{priority: 10}
+      )
+
+      create_agent_snmp_rule!(actor, "Shadow B working #{unique}", agent_b, vendor, working_b, %{
+        priority: 20
+      })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Shadow Rule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices uid:"#{device.uid}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "shadow-a-community"}] = config_a["targets"]
+      assert id == device.uid
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit hostname replaces a query target only where the merged config does",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-mixedcase-a-#{unique}"
+      agent_b = "agent-mixedcase-b-#{unique}"
+      tag_val = "dedup-mixedcase-#{unique}"
+      management_hostname = "MixedCase-Mgmt-#{unique}.Example.com"
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mixedcase-mgmt-#{unique}",
+          hostname: management_hostname,
+          agent_id: agent_a
+        })
+
+      {:ok, child} =
+        create_dedup_device(actor, %{
+          uid: "sr:mixedcase-child-#{unique}",
+          hostname: "mixedcase-child-#{unique}.example.com",
+          ip: "198.51.100.201",
+          management_device_id: management.uid,
+          tags: %{"mixedcase_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: child.uid, version: :v2c, community: "mixedcase-child-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "MixedCase Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mixedcase_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      target =
+        explicit_target(
+          profile,
+          "MixedCase#{unique}",
+          String.downcase(management_hostname),
+          %{community: "mixedcase-target-community"},
+          actor
+        )
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled = for config <- [config_a, config_b], compiled <- config["targets"], do: compiled
+
+      assert [%{"id" => id, "community" => "mixedcase-target-community"}] = polled
+      assert id == target.id
+    end
+
+    @tag :integration
+    test "an explicit address held in two partitions takes the compiling partition's device",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-partition-a-#{unique}"
+      agent_b = "agent-partition-b-#{unique}"
+      shared_ip = "192.0.2.87"
+      compiling = "partition-mp-#{unique}"
+
+      {:ok, other} =
+        create_dedup_device(actor, %{
+          uid: "sr:mp-#{unique}-0",
+          hostname: "mp-other-#{unique}.example.com",
+          ip: shared_ip,
+          partition: "partition-other-#{unique}",
+          agent_id: agent_a
+        })
+
+      {:ok, own} =
+        create_dedup_device(actor, %{
+          uid: "sr:mp-#{unique}-1",
+          hostname: "mp-own-#{unique}.example.com",
+          ip: shared_ip,
+          partition: compiling,
+          agent_id: agent_b
+        })
+
+      for {device, community} <- [{other, "mp-other-override"}, {own, "mp-own-override"}] do
+        DeviceSNMPCredential
+        |> Ash.Changeset.for_create(
+          :create,
+          %{device_id: device.uid, version: :v2c, community: community},
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Partition Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mp_group:"unmatched-#{unique}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "Partition#{unique}", shared_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(compiling, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(compiling, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert [%{"id" => id, "community" => "mp-own-override"}] = config_b["targets"]
+      assert id == target.id
+    end
+
+    @tag :integration
+    test "an agentless compile of a pinned profile reads no more than an unpinned one",
+         %{actor: actor, unique: unique, template: template} do
+      tag_val = "dedup-agentless-#{unique}"
+
+      {:ok, _device} =
+        create_dedup_device(actor, %{
+          uid: "sr:agentless-#{unique}",
+          hostname: "agentless-#{unique}.example.com",
+          ip: "198.51.100.92",
+          tags: %{"agentless_group" => tag_val}
+        })
+
+      attrs = %{
+        target_query: ~s(in:devices tags.agentless_group:"#{tag_val}"),
+        oid_template_ids: [template.id]
+      }
+
+      {:ok, unpinned} =
+        create_dedup_profile(actor, Map.put(attrs, :name, "Agentless Open #{unique}"))
+
+      {:ok, pinned} =
+        create_dedup_profile(
+          actor,
+          Map.merge(attrs, %{
+            name: "Agentless Pinned #{unique}",
+            agent_ids: ["agent-agentless-a-#{unique}", "agent-agentless-b-#{unique}"]
+          })
+        )
+
+      {unpinned_queries, {:ok, unpinned_config}} =
+        counting_queries(fn -> SNMPCompiler.compile_profile(unpinned, actor) end)
+
+      {pinned_queries, {:ok, pinned_config}} =
+        counting_queries(fn -> SNMPCompiler.compile_profile(pinned, actor) end)
+
+      assert Enum.map(pinned_config["targets"], & &1["host"]) ==
+               Enum.map(unpinned_config["targets"], & &1["host"])
+
+      assert pinned_queries <= unpinned_queries
+    end
+
+    defp create_dedup_device(actor, attrs) do
+      now = DateTime.utc_now()
+
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(%{created_time: now, modified_time: now}, attrs),
+        actor: actor
+      )
+      |> Ash.create(actor: actor)
+    end
+
+    defp create_dedup_profile(actor, attrs) do
+      SNMPProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(
+          %{
+            poll_interval: 60,
+            timeout: 5,
+            retries: 3,
+            enabled: true,
+            version: :v2c,
+            community: "public"
+          },
+          attrs
+        ),
+        actor: actor
+      )
+      |> Ash.create(actor: actor)
+    end
+
+    defp create_agent_snmp_rule!(actor, name, agent_id, vendor, secret, attrs \\ %{}) do
+      NetworkCredentialRule
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(
+          %{
+            name: name,
+            provider: "snmp",
+            auth_method: :community,
+            purpose: "snmp_monitoring",
+            target_query: ~s(in:devices vendor_name:"#{vendor}"),
+            scope_type: :agent,
+            scope_value: agent_id,
+            secret_id: secret.id
+          },
+          attrs
+        ),
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+    end
+
+    defp assert_rule_owner_for_mixed_case_host(
+           actor,
+           label,
+           template,
+           polled_host,
+           device_attrs,
+           alias_value \\ nil
+         ) do
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-#{label}", "host:" <> String.downcase(polled_host))
+
+      vendor = "Example Mixed Case Vendor #{label}"
+      tag_val = "dedup-#{label}"
+      secret = create_snmp_secret("Mixed Case #{label}", "#{label}-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(
+          actor,
+          Map.merge(
+            %{
+              uid: "sr:#{label}",
+              hostname: "#{label}.example.com",
+              vendor_name: vendor,
+              tags: %{"mixedcase_group" => tag_val}
+            },
+            device_attrs
+          )
+        )
+
+      if alias_value do
+        {:ok, alias_state} =
+          DeviceAliasState.create_detected(
+            %{
+              device_id: device.uid,
+              partition: "default",
+              alias_type: :ip,
+              alias_value: alias_value,
+              metadata: %{}
+            },
+            actor: actor
+          )
+
+        {:ok, _confirmed} =
+          DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+      end
+
+      create_agent_snmp_rule!(actor, "Mixed Case rule #{label}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Mixed Case Pinned #{label}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mixedcase_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      community = "#{label}-community"
+      assert [%{"host" => ^polled_host, "community" => ^community}] = config_a["targets"]
+      assert config_b["targets"] == []
+    end
+
+    defp hash_ordered_agents(prefix, key) do
+      pool = Enum.sort(["#{prefix}-x", "#{prefix}-y"])
+      winner = SNMPCompiler.target_owner_agent(key, nil, pool)
+      {winner, hd(pool -- [winner])}
+    end
+
+    defp register_online_agent_session!(partition, agent_id, capabilities \\ ["snmp"]) do
+      name =
+        ProcessRegistry.via({:agent_control, partition, agent_id, node()}, %{
+          agent_id: agent_id,
+          partition_id: partition,
+          gateway_node: node(),
+          capabilities: capabilities,
+          connected_at: DateTime.utc_now()
+        })
+
+      registered_pid =
+        start_supervised!(%{
+          id: {:snmp_dedup_via_session, partition, agent_id},
+          start: {Agent, :start_link, [fn -> :ok end, [name: name]]}
+        })
+
+      _ = :sys.get_state(ProcessRegistry.registry_name())
+      registered_pid
+    end
   end
 
   describe "sanitize_target_names/1" do
@@ -2296,9 +4602,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert {:ok, other_config} = SNMPCompiler.compile_profile(other, actor, agent_id: agent_id)
       assert length(other_config["targets"]) == 2
 
-      # The limit is the agent's: an agent on the default compiles all four.
-      assert {:ok, wide} =
-               SNMPCompiler.compile_profile(profile, actor, agent_id: "wide-#{agent_id}")
+      # Move the profile to an agent using the default limit.
+      wide_agent = "wide-#{agent_id}"
+
+      reassigned =
+        profile
+        |> Ash.Changeset.for_update(:update, %{agent_ids: [wide_agent]}, actor: actor)
+        |> Ash.update!(actor: actor)
+
+      assert {:ok, wide} = SNMPCompiler.compile_profile(reassigned, actor, agent_id: wide_agent)
 
       assert length(wide["targets"]) == 4
     end
@@ -2459,6 +4771,78 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert compile.(with_template.(1.0))[device.uid] == [".1.3.6.1.2.1.2.2.1.10.1"]
       assert Map.keys(compile.(with_template.(8.0))) == [same.id]
       assert_received {:ambiguous_oid, _, %{profile_id: ^profile_id, target_id: nil}}
+    end
+
+    @tag :integration
+    test "an agent owning only targets that emit no OIDs reads no encrypted credentials", %{
+      actor: actor,
+      gateway_id: gateway_id
+    } do
+      profile = create_gateway_profile(gateway_id, actor)
+      agent_id = "agent-#{gateway_id}"
+      own = %{community: "target-secret"}
+
+      tuned =
+        explicit_target(
+          profile,
+          "Tuned #{gateway_id}",
+          ServiceRadar.TestSupport.unique_device_ip(),
+          own,
+          actor
+        )
+
+      SNMPOIDConfig
+      |> Ash.Changeset.for_create(
+        :create,
+        %{snmp_target_id: tuned.id, oid: "1.3.6.1.2.1.1.3.0", name: "sysUpTime", scale: 8.0},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      silent =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          Map.merge(
+            %{
+              snmp_profile_id: profile.id,
+              name: "Silent #{gateway_id}",
+              host: ServiceRadar.TestSupport.unique_device_ip(),
+              port: 161,
+              version: :v2c
+            },
+            own
+          ),
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      compile = fn ->
+        credential_byte_reads(fn ->
+          SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+        end)
+      end
+
+      {reads, queries, result} = compile.()
+
+      assert {:ok, %{"targets" => []}} = result
+      assert queries > 0
+      assert reads == []
+
+      {profile_id, tuned_id} = {profile.id, tuned.id}
+
+      assert_received {:ambiguous_oid, %{count: 1},
+                       %{profile_id: ^profile_id, target_id: ^tuned_id, agent_id: ^agent_id}}
+
+      poll_uptime(silent, actor)
+      silent_id = silent.id
+
+      {reads, _queries, result} = compile.()
+
+      assert {:ok, %{"targets" => [%{"id" => ^silent_id, "community" => "target-secret"}]}} =
+               result
+
+      assert reads != []
     end
 
     @tag :integration
@@ -3204,6 +5588,65 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       :telemetry.detach(handler)
     end
   end
+
+  defp credential_byte_reads(fun) do
+    handler = "snmp-compiler-byte-reads-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          if self() == test_pid, do: send(test_pid, {:repo_sql, metadata[:query]})
+        end,
+        nil
+      )
+
+    try do
+      result = fun.()
+      {reads, queries} = drain_byte_reads([], 0)
+      {reads, queries, result}
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  defp drain_byte_reads(reads, queries) do
+    receive do
+      {:repo_sql, sql} ->
+        if returns_encrypted_column?(sql),
+          do: drain_byte_reads([sql | reads], queries + 1),
+          else: drain_byte_reads(reads, queries + 1)
+    after
+      0 -> {Enum.reverse(reads), queries}
+    end
+  end
+
+  defp returns_encrypted_column?("SELECT " <> rest) do
+    rest
+    |> select_list()
+    |> Enum.any?(&Regex.match?(~r/^\w+\."\w+_encrypted"$/, String.trim(&1)))
+  end
+
+  defp returns_encrypted_column?(_sql), do: false
+
+  defp select_list(sql), do: select_list(sql, 0, "", [])
+
+  defp select_list("", _depth, current, items), do: [current | items]
+  defp select_list(" FROM " <> _rest, 0, current, items), do: [current | items]
+
+  defp select_list("," <> rest, 0, current, items),
+    do: select_list(rest, 0, "", [current | items])
+
+  defp select_list("(" <> rest, depth, current, items),
+    do: select_list(rest, depth + 1, current <> "(", items)
+
+  defp select_list(")" <> rest, depth, current, items),
+    do: select_list(rest, depth - 1, current <> ")", items)
+
+  defp select_list(<<char::utf8, rest::binary>>, depth, current, items),
+    do: select_list(rest, depth, <<current::binary, char::utf8>>, items)
 
   defp drain_queries(count) do
     receive do

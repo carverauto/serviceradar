@@ -39,8 +39,11 @@ defmodule ServiceRadar.Credo.Check.Warning.DirectTelemetryWrite do
 
   Not flagged: files under a `test/` directory, and the `:allowed_paths`
   param -- by default EventWriter itself (its pipeline, configuration and
-  processors) and `ServiceRadar.Observability.LogPromotion`, whose only
-  caller is EventWriter's logs processor (`Processors.Logs`).
+  processors), `ServiceRadar.Observability.LogPromotion`, whose only caller is
+  EventWriter's logs processor (`Processors.Logs`), and
+  `ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners`, which
+  consumes JetStream `STATE_V1` exposure deliveries on behalf of the Rust
+  telemetry writer.
   A module or table reached through a variable is not resolved.
   """
 
@@ -50,7 +53,8 @@ defmodule ServiceRadar.Credo.Check.Warning.DirectTelemetryWrite do
     param_defaults: [
       allowed_paths: [
         "lib/serviceradar/event_writer/",
-        "lib/serviceradar/observability/log_promotion.ex"
+        "lib/serviceradar/observability/log_promotion.ex",
+        "lib/serviceradar/telemetry_writer/state_owners/inventory_and_telemetry_owners.ex"
       ]
     ],
     explanations: [

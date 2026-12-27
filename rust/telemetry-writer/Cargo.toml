@@ -1,0 +1,57 @@
+[package]
+name = "serviceradar-telemetry-writer"
+version = "0.1.0"
+description = "Thread-per-core, zero-allocation steady-state telemetry ingestion writer for ServiceRadar."
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+name = "serviceradar_telemetry_writer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "serviceradar-telemetry-writer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-nats = { workspace = true }
+bytes = { workspace = true }
+capnp = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+futures = { workspace = true }
+hex = { workspace = true }
+jetstream-pull = { path = "../jetstream-pull" }
+libc = { workspace = true }
+prost = { workspace = true }
+ring = "0.17.14"
+rustls = { workspace = true, features = ["ring"] }
+rustls-pemfile = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-cnpg-copy = { path = "../cnpg-copy" }
+serviceradar-metric-proto = { path = "../metric-proto" }
+serviceradar-rule-index = { path = "../rule-index" }
+serviceradar-starrocks-load = { path = "../starrocks-load" }
+serviceradar-telemetry-proto = { path = "../telemetry-proto" }
+sha2 = { workspace = true }
+simdutf8 = { workspace = true }
+snapshot-client = { path = "../snapshot-client" }
+sonic-rs = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+uuid = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+hegeltest = { workspace = true }
+runfiles = { workspace = true }
+tempfile = { workspace = true }
+
+[[bench]]
+name = "transform_floor"
+harness = false

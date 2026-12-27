@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
 
     alias ServiceRadarSRQL.Native
     alias ServiceRadarWebNG.SRQL
+    alias ServiceRadarWebNG.SRQL.FleetQuery
     alias ServiceRadarWebNG.SRQL.ResourceContext
 
     @uid "sr:00000000-0000-4000-8000-0000000000d1"
@@ -32,8 +33,8 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
       with {:ok, %{"read_model" => %{"kind" => "resource_context", "entity" => entity}} = translation} <-
              query |> Native.translate(request["limit"], request["cursor"], nil, nil) |> SRQL.decode_translation() do
         translation
-        |> Map.merge(%{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
-        |> ResourceContext.execute(&source(entity, &1), &reader/2)
+        |> Map.merge(%{"_scope" => scope, "_deadline" => :infinity})
+        |> ResourceContext.execute(&source(entity, &1), &reader/2, &FleetQuery.assignments/2, :infinity)
       end
     end
 

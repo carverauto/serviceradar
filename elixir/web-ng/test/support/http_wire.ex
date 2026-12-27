@@ -38,23 +38,19 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   The body is sent from another process while the response is read, as a proxy
   does, so a server that answers before it has read the body is not blocked.
   """
-  def http1({transport, socket} = connection, method, path, headers, body) do
-    head = [
-      method,
-      " ",
-      path,
-      " HTTP/1.1\r\nhost: localhost\r\ncontent-length: ",
-      Integer.to_string(byte_size(body)),
-      "\r\n",
-      Enum.map(headers, fn {name, value} -> [name, ": ", value, "\r\n"] end),
-      "\r\n"
-    ]
+  def http1(connection, method, path, headers, body) do
+    exchange(connection, method, path, [{"content-length", Integer.to_string(byte_size(body))} | headers], body)
+  end
 
-    :ok = transport.send(socket, head)
-    sender = Task.async(fn -> transport.send(socket, body) end)
-    response = read_head(connection, "")
-    Task.await(sender, @timeout)
-    response
+  @doc """
+  Like `http1/5`, with `transfer-encoding: chunked` in place of a content length.
+
+  Each binary in `chunks` becomes one chunk. None may be empty, because an empty
+  chunk ends the body.
+  """
+  def http1_chunked(connection, method, path, headers, chunks) do
+    framed = Enum.map(chunks, fn chunk -> [Integer.to_string(byte_size(chunk), 16), "\r\n", chunk, "\r\n"] end)
+    exchange(connection, method, path, [{"transfer-encoding", "chunked"} | headers], [framed, "0\r\n\r\n"])
   end
 
   @doc "Returns `:closed` once the server closes the connection."
@@ -88,6 +84,23 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   def http2(conn, method, path, headers, body, end_stream? \\ true) do
     {:ok, conn, ref} = Mint.HTTP2.request(conn, method, path, headers, :stream)
     stream(conn, ref, body, %{headers: [], body: "", end_stream?: end_stream?})
+  end
+
+  defp exchange({transport, socket} = connection, method, path, headers, body) do
+    head = [
+      method,
+      " ",
+      path,
+      " HTTP/1.1\r\nhost: localhost\r\n",
+      Enum.map(headers, fn {name, value} -> [name, ": ", value, "\r\n"] end),
+      "\r\n"
+    ]
+
+    :ok = transport.send(socket, head)
+    sender = Task.async(fn -> transport.send(socket, body) end)
+    response = read_head(connection, "")
+    Task.await(sender, @timeout)
+    response
   end
 
   defp stream(conn, _ref, _body, %{done: true} = acc), do: result(conn, acc)

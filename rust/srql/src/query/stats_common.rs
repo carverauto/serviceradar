@@ -93,7 +93,10 @@ pub(super) fn ensure_unique_stats_keys<'a>(
 ) -> Result<()> {
     let mut seen: Vec<&str> = Vec::new();
     for key in keys {
-        if seen.iter().any(|existing| existing.eq_ignore_ascii_case(key)) {
+        if seen
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
             return Err(ServiceError::InvalidRequest(format!(
                 "duplicate {entity} stats column '{key}'"
             )));

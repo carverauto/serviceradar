@@ -85,9 +85,13 @@ class SelectIntegrationActionsTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for package in ("", "core", "web", "shared", "go"):
+        for package in ("", "core", "web", "shared", "go", "mobile"):
             (self.root / package / "BUILD.bazel").parent.mkdir(parents=True, exist_ok=True)
             (self.root / package / "BUILD.bazel").write_text("", encoding="utf-8")
+        (self.root / ".bazelignore").write_text(
+            "# Ignored subtrees\n\nmobile\n./third_party/vendor/tools_opam/\n",
+            encoding="utf-8",
+        )
         # Every run-all path except the deleted one exists, so only its rule can force the run.
         for source in (
             "MODULE.bazel",
@@ -103,6 +107,9 @@ class SelectIntegrationActionsTest(unittest.TestCase):
             "shared/schema.ex",
             "go/scanner.go",
             "helm/serviceradar/values.yaml",
+            "mobile/flutter/lib/app.dart",
+            "mobile/flutter/package.json",
+            "third_party/vendor/tools_opam/file.ml",
         ):
             (self.root / source).parent.mkdir(parents=True, exist_ok=True)
             (self.root / source).write_text("", encoding="utf-8")
@@ -114,6 +121,33 @@ class SelectIntegrationActionsTest(unittest.TestCase):
     def test_source_label_uses_the_nearest_package(self):
         self.assertEqual("//go:scanner.go", source_label("go/scanner.go", self.root))
         self.assertEqual("//:helm/serviceradar/values.yaml", source_label("helm/serviceradar/values.yaml", self.root))
+        self.assertIsNone(source_label("mobile/flutter/lib/app.dart", self.root))
+
+    def test_bazelignored_changes_skip_every_action_without_querying(self):
+        for paths in (
+            ["mobile/flutter/lib/app.dart"],
+            ["mobile/flutter/lib/app.dart", "mobile/flutter/package.json", "mobile/flutter/lib/deleted.dart"],
+            ["mobile/flutter/lib/app.dart", "docs/agent-runbooks.md"],
+        ):
+            with self.subTest(paths=paths):
+                query = GraphQuery()
+                self.assertEqual({"core": False, "web_ng": False}, self.runs(paths, query))
+                self.assertEqual([], query.calls)
+
+    def test_mixed_bazelignored_and_bazel_changes_query_only_non_ignored_paths(self):
+        query = GraphQuery()
+        self.assertEqual(
+            {"core": False, "web_ng": True},
+            self.runs(["mobile/flutter/lib/app.dart", "web/live.ex"], query),
+        )
+        self.assertEqual(["--keep_going", "set(//web:live.ex)"], query.calls[0])
+
+    def test_bazelignore_file_and_run_all_prefixes_under_bazelignore_still_run(self):
+        for path in (".bazelignore", "third_party/vendor/tools_opam/file.ml"):
+            with self.subTest(path=path):
+                query = GraphQuery()
+                self.assertEqual({"core": True, "web_ng": True}, self.runs([path], query))
+                self.assertEqual([], query.calls)
 
     def test_each_action_runs_only_for_its_own_dependencies(self):
         for paths, expected in (

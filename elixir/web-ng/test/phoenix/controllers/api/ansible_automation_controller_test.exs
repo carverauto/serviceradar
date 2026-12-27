@@ -12,6 +12,11 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
 
   defmodule Automation do
     @moduledoc false
+    def launch(_, _) do
+      send(self(), :launched)
+      {:ok, %{operation: %{id: Ecto.UUID.generate()}}}
+    end
+
     def prepare(scope, params) do
       send(self(), {:prepare, scope.user.id, params})
       {:ok, %{variables: [], targets: []}}
@@ -64,6 +69,15 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
     assert json_response(conn, 200) == %{"targets" => [], "variables" => []}
     assert_receive {:prepare, id, ^params}
     assert id == c.scope.user.id
+  end
+
+  test "launch requires bundle read access before dispatch", c do
+    launch_only = %{c.scope | permissions: MapSet.new(["ansible.runs.launch"])}
+    conn = c.conn |> assign(:current_scope, launch_only) |> call(:create, %{})
+    assert json_response(conn, 403)["error"] == "forbidden"
+    refute_received :launched
+    assert json_response(call(c.conn, :create, %{}), 202)["operation"]["id"]
+    assert_received :launched
   end
 
   test "OAuth clients cannot silently launch as their human owner", c do
@@ -121,13 +135,18 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
     assert user_id == c.scope.user.id
   end
 
-  test "maintenance review is a human ansible.controllers.manage action through the shared service", c do
+  test "maintenance review is a human ansible.controllers.manage action through the shared service",
+       c do
     manage = %{c.scope | permissions: MapSet.new(["ansible.controllers.manage"])}
     conn = assign(c.conn, :current_scope, manage)
     ids = ["00000000-0000-4000-8000-000000000455"]
 
     for action <- [:prepare_maintenance, :approve_maintenance] do
-      refused = conn |> assign(:oauth_client_id, "synthetic-client") |> call(action, %{"playbook_ids" => ids})
+      refused =
+        conn
+        |> assign(:oauth_client_id, "synthetic-client")
+        |> call(action, %{"playbook_ids" => ids})
+
       assert json_response(refused, 403)["error"] == "human_principal_required"
 
       forbidden = call(c.conn, action, %{"playbook_ids" => ids})
@@ -153,7 +172,16 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
           {:prepare_maintenance, %{"playbook_ids" => [], "inventory_id" => 8}},
           {:approve_maintenance, %{"playbook_ids" => [], "expected_review_digest" => "d", "approval_ttl_seconds" => 60}}
         ] do
-      assert {:error, :unreviewed_request_fields} = apply(AnsibleAutomation, fun, [c.scope, params])
+      assert {:error, :unreviewed_request_fields} =
+               apply(AnsibleAutomation, fun, [c.scope, params])
+    end
+  end
+
+  test "group resolution and schedule writes require additional authority", c do
+    for action <- [:agent_targets, :group, :weekly_prepare, :weekly_create, :weekly_revoke] do
+      assert json_response(call(c.conn, action, %{}), 403)["error"] == "forbidden"
+      client = assign(c.conn, :oauth_client_id, "synthetic-client")
+      assert json_response(call(client, action, %{}), 403)["error"] == "human_principal_required"
     end
   end
 

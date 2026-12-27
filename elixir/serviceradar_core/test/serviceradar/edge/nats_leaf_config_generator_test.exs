@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
   use ExUnit.Case, async: true
 
+  import ServiceRadar.TestSupport.LeafSettings, only: [leaf_settings: 1]
+
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
 
   test "renders exact assignment subject permissions without a broad events grant" do
@@ -41,13 +43,13 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       slug: "example-site"
     }
 
-    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
 
     config =
       NatsLeafConfigGenerator.generate_config(site, leaf, managed_component_id: "example-leaf")
 
-    assert config =~ "domain: edge_00000000000040008000000000000123"
-    assert config =~ ~s(account: "EDGE")
+    assert leaf_settings(config).domain == "edge_00000000000040008000000000000123"
+    assert leaf_settings(config).account == "EDGE"
     refute config =~ "verify_and_map"
 
     other =
@@ -57,8 +59,48 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
         managed_component_id: "example-other-leaf"
       )
 
-    assert other =~ "domain: edge_00000000000040008000000000000124"
-    refute other =~ "domain: edge_00000000000040008000000000000123"
+    assert leaf_settings(other).domain == "edge_00000000000040008000000000000124"
+    assert leaf_settings(other).account == "EDGE"
+  end
+
+  test "unmanaged sites also derive unique domains and deny raw telemetry exports" do
+    site = %{
+      id: "00000000-0000-4000-8000-000000000234",
+      name: "Remote Office",
+      slug: "remote-office"
+    }
+
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
+    config = NatsLeafConfigGenerator.generate_config(site, leaf)
+
+    assert leaf_settings(config).domain == "edge_00000000000040008000000000000234"
+    denied = leaf_settings(config).deny_exports
+
+    for subject <- [
+          "logs.>",
+          "otel.>",
+          "flows.raw.>",
+          "traps.snmp.>",
+          "arancini.>",
+          "events.>",
+          "metrics.>"
+        ] do
+      assert subject in denied
+    end
+
+    refute Enum.any?(denied, &String.starts_with?(&1, ["$JS.", "_INBOX."]))
+  end
+
+  test "a slug cannot replace the site ID" do
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
+
+    assert_raise ArgumentError, fn ->
+      NatsLeafConfigGenerator.generate_config(%{name: "Lab", slug: "lab-west"}, leaf)
+    end
+
+    assert_raise ArgumentError, ~r/unique JetStream domain/, fn ->
+      NatsLeafConfigGenerator.generate_config(%{name: "Unnamed", slug: nil}, leaf)
+    end
   end
 
   @tag :tmp_dir
@@ -140,7 +182,12 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
   end
 
   describe "edge-site leaf bundle templates" do
-    @site %{name: "NYC Office", slug: "nyc-office", nats_leaf_url: "tls://10.0.1.50:4222"}
+    @site %{
+      id: "00000000-0000-4000-8000-000000000198",
+      name: "NYC Office",
+      slug: "nyc-office",
+      nats_leaf_url: "tls://192.0.2.50:4222"
+    }
     @leaf %{upstream_url: "tls://acme.nats.serviceradar.cloud:7422", local_listen: "0.0.0.0:4222"}
 
     test "the leaf remote dials the leaf server's upstream URL" do
@@ -193,7 +240,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       name: "Site Alpha",
       slug: "site-alpha"
     }
-    @leaf %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    @leaf %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
 
     test "omits mqtt block by default" do
       config = NatsLeafConfigGenerator.generate_config(@site, @leaf)

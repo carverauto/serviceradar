@@ -1,0 +1,20 @@
+[package]
+name = "jetstream-pull"
+version = "0.1.0"
+description = "Bind-only, byte-budgeted JetStream pull consumer, batched ack/nack/DLQ-gated term, and KV fenced block leases for serviceradar-telemetry-writer"
+edition = "2024"
+
+[dependencies]
+async-nats = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+runfiles = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "macros", "time", "sync"] }

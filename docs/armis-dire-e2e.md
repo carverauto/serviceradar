@@ -40,16 +40,34 @@ artifacts.
 ## Assertions
 
 The fixture producer emits one JSONL record per normalized page and records the
-source and run in `sync_meta`. The Core suite checks these cardinality
-equations:
+source and run in `sync_meta`. Before and after IP churn, two overlapping queries
+each return the full population. The suite takes N from `/debug/armis/ready`
+and requires the driver to emit each ID from 1 through N exactly once per run.
 
 ```text
-fixture_updates = sum(page.count for run 0)
+raw_rows = valid_occurrences = 2 * N
+duplicate_occurrences = distinct_source_ids = N
 canonical_devices = typed_armis_identifiers = northbound_device_count
 updated_count + skipped_count + error_count = device_count
 error_count = 0 for a clean fixture
 skipped_count = 0 for a clean fixture
 ```
+
+The suite uses legacy `is_available` semantics for sweep and sync updates.
+For the clean run, the sorted IDs captured by the faker over HTTP must match
+the accepted ledger IDs for the post-churn collection exactly, including
+multiplicity. In the conflict case, the suite checks accepted IDs against
+the IDs sent and withheld IDs against their expected reasons. Both cases
+check the ledger's collection ID and reconcile the counts.
+
+```text
+distinct_source_ids = eligible_count + withheld_count
+eligible_count = accepted_count + failed_count + unattempted_count
+```
+
+When MAC evidence links three devices through a common middle device, the
+reconciler must record one `component_block` for the ambiguous component.
+No pair may merge, and all three IDs must remain eligible on distinct devices.
 
 The regression matrix additionally checks active-IP/DHCP churn, stale generic
 Armis bridges, metadata disagreement, split generic/typed identifiers,

@@ -110,6 +110,13 @@ defmodule ServiceRadarSRQL.Native do
   def parse_ast(_query), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
+  Apply a read-time redaction policy, as JSON, to the JSON result rows of
+  `query`. Use `ServiceRadarSRQL.Redaction.redact_rows/3` rather than calling
+  this directly. Returns `{:ok, rows_json}` or `{:error, reason}`.
+  """
+  def redact_rows(_query, _rows_json, _policy_json), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
   Encode normalized SRQL row JSON into an Apache Arrow IPC file payload.
   """
   def encode_arrow_json(columns, rows_json), do: encode_arrow_json(columns, rows_json, [])

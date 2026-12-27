@@ -1,0 +1,356 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+syntax = "proto3";
+
+package serviceradar.writer.v1;
+
+option go_package = "github.com/carverauto/serviceradar/proto/writer;writerpb";
+
+// StateFamily identifies the core-owned state family carried by a StateInput
+// published to STATE_V1 on state.v1.<family>.b<block>.
+enum StateFamily {
+  STATE_FAMILY_UNSPECIFIED = 0;
+  STATE_FAMILY_SERVICE_CATALOG = 1;
+  STATE_FAMILY_PROMOTION_ALERT = 2;
+  STATE_FAMILY_DEVICE_SNMP_FACT = 3;
+  STATE_FAMILY_INTERFACE_HOST_OBSERVATION = 4;
+  STATE_FAMILY_TRACE_SUMMARY_REFRESH = 5;
+  STATE_FAMILY_NETFLOW_INTERFACE_CACHE = 6;
+  STATE_FAMILY_BGP_ROUTING_OBSERVATION = 7;
+  STATE_FAMILY_MTR_PATH_OBSERVATION = 8;
+  STATE_FAMILY_ADHOC_SCAN_RESULT = 9;
+  STATE_FAMILY_EXPOSURE_DELIVERY = 10;
+  STATE_FAMILY_TRIVY_REPORT = 11;
+  STATE_FAMILY_K8S_NODE_SNAPSHOT = 12;
+  STATE_FAMILY_K8S_PUBLIC_ENDPOINTS = 13;
+  STATE_FAMILY_BMP_ROUTER_STATE = 14;
+  STATE_FAMILY_BMP_PEER_SESSION = 15;
+  STATE_FAMILY_ANALYTICS_PREDICTION = 16;
+  STATE_FAMILY_ANALYTICS_INVENTORY = 17;
+  STATE_FAMILY_EDGE_RECORD_LEDGER = 18;
+}
+
+// HeaderEntry preserves raw NATS message header key/value pairs, including
+// duplicate keys and order.
+message HeaderEntry {
+  string key = 1;
+  string value = 2;
+}
+
+// StateInput is the canonical envelope published by serviceradar-telemetry-writer
+// to STATE_V1 for state owned by serviceradar-core (Ash resources and Dgraph).
+message StateInput {
+  reserved 100 to 199;
+
+  StateFamily family = 1;
+  uint32 contract_version = 2;
+  string idempotency_key = 3;
+  // Block index in [0, 127].
+  uint32 block = 4;
+  string source_stream = 5;
+  uint64 source_sequence = 6;
+  string source_subject = 7;
+  int64 received_at_ns = 8;
+
+  oneof payload {
+    ServiceCatalogObservation service_catalog_observation = 10;
+    PromotionAlertRequest promotion_alert_request = 11;
+    DeviceSnmpFact device_snmp_fact = 12;
+    InterfaceHostObservation interface_host_observation = 13;
+    TraceSummaryRefreshRequest trace_summary_refresh_request = 14;
+    NetflowInterfaceCacheEntry netflow_interface_cache_entry = 15;
+    BgpRoutingObservation bgp_routing_observation = 16;
+    MtrPathObservation mtr_path_observation = 17;
+    AdhocScanResult adhoc_scan_result = 18;
+    ExposureDeliveryInput exposure_delivery_input = 19;
+    TrivyReportInput trivy_report_input = 20;
+    K8sNodeSnapshotInput k8s_node_snapshot_input = 21;
+    K8sPublicEndpointsInput k8s_public_endpoints_input = 22;
+    BmpRouterStateInput bmp_router_state_input = 23;
+    BmpPeerSessionInput bmp_peer_session_input = 24;
+    AnalyticsPredictionInput analytics_prediction_input = 25;
+    AnalyticsInventoryInput analytics_inventory_input = 26;
+    EdgeRecordLedgerInput edge_record_ledger_input = 27;
+  }
+}
+
+message ServiceCatalogObservation {
+  // Signal: "logs", "traces", or "metrics".
+  string signal = 1;
+  repeated string service_names = 2;
+  int64 seen_at_ns = 3;
+}
+
+message PromotionAlertRequest {
+  string promotion_rule_id = 1;
+  string event_id = 2;
+  // Deterministic RFC 9562 UUIDv7(timestamp_ms, rule_id, event_id).
+  string fire_key = 3;
+  string alert_config_json = 4;
+  string title = 5;
+  string description = 6;
+  string severity = 7;
+  int32 severity_id = 8;
+  string device_uid = 9;
+  string service_name = 10;
+  int64 event_timestamp_ns = 11;
+  reserved 12;
+  reserved "event_summary_json";
+}
+
+message DeviceSnmpFact {
+  string device_uid = 1;
+  string partition = 2;
+  string agent_id = 3;
+  int64 observed_at_ns = 4;
+  string facts_json = 5;
+}
+
+message InterfaceHostObservation {
+  string device_uid = 1;
+  string interface_uid = 2;
+  int32 if_index = 3;
+  string host_ip = 4;
+  string host_id = 5;
+  string partition = 6;
+  int64 observed_at_ns = 7;
+  string attributes_json = 8;
+}
+
+message TraceSummaryRefreshRequest {
+  int64 window_start_ns = 1;
+  int64 window_end_ns = 2;
+  repeated string trace_ids = 3;
+  string reason = 4;
+}
+
+message NetflowInterfaceCacheEntry {
+  string exporter_ip = 1;
+  int32 if_index = 2;
+  string interface_name = 3;
+  string interface_alias = 4;
+  string device_uid = 5;
+  string partition = 6;
+  int64 observed_at_ns = 7;
+  string metadata_json = 8;
+}
+
+message BgpRoutingObservation {
+  string observation_key = 1;
+  string router_ip = 2;
+  string peer_ip = 3;
+  uint32 peer_as = 4;
+  uint32 local_as = 5;
+  string prefix = 6;
+  string next_hop = 7;
+  string origin = 8;
+  int64 observed_at_ns = 9;
+  uint64 event_count = 10;
+  string metadata_json = 11;
+}
+
+message MtrPathObservation {
+  string trace_id = 1;
+  string agent_id = 2;
+  string partition = 3;
+  string source_ip = 4;
+  string target_ip = 5;
+  string device_uid = 6;
+  int64 observed_at_ns = 7;
+  string hops_json = 8;
+}
+
+message AdhocScanResult {
+  string id = 1;
+  string scan_run_id = 2;
+  string agent_id = 3;
+  string gateway_id = 4;
+  string partition = 5;
+  string target_ip = 6;
+  string mode = 7;
+  optional int32 port = 8;
+  bool available = 9;
+  optional double response_ms = 10;
+  string service = 11;
+  int64 timestamp_ns = 12;
+  string trace_json = 13;
+}
+
+enum ExposureDeliveryKind {
+  EXPOSURE_DELIVERY_KIND_UNSPECIFIED = 0;
+  EXPOSURE_DELIVERY_KIND_TRANSITIONS = 1;
+  EXPOSURE_DELIVERY_KIND_DIMENSIONS = 2;
+  EXPOSURE_DELIVERY_KIND_SNAPSHOT = 3;
+}
+
+message ExposureDeliveryInput {
+  ExposureDeliveryKind kind = 1;
+  string batch_id = 2;
+  uint32 bucket_id = 3;
+  uint64 generation = 4;
+  uint64 fence_epoch = 5;
+  uint64 row_count = 6;
+  string journal_state = 7;
+  string metadata_json = 8;
+  bytes payload_json = 9;
+}
+
+message TrivyReportInput {
+  string report_key = 1;
+  string report_kind = 2;
+  string cluster_id = 3;
+  string namespace = 4;
+  string resource_name = 5;
+  string resource_kind = 6;
+  string device_uid = 7;
+  string content_digest = 8;
+  string max_severity = 9;
+  int32 severity_id = 10;
+  uint32 finding_count = 11;
+  int64 observed_at_ns = 12;
+  string report_json = 13;
+  string observation_id = 14;
+}
+
+message K8sNodeSnapshotInput {
+  string cluster_id = 1;
+  int64 snapshot_at_ns = 2;
+  uint32 node_count = 3;
+  string nodes_json = 4;
+}
+
+message K8sPublicEndpointsInput {
+  string cluster_id = 1;
+  string source = 2;
+  int64 snapshot_at_ns = 3;
+  uint32 endpoint_count = 4;
+  string endpoints_json = 5;
+  string correlation_hints_json = 6;
+}
+
+message BmpRouterStateInput {
+  string router_id = 1;
+  string router_ip = 2;
+  string state = 3;
+  string collector_id = 4;
+  int64 observed_at_ns = 5;
+  uint64 stream_sequence = 6;
+  string payload_json = 7;
+}
+
+message BmpPeerSessionInput {
+  string router_id = 1;
+  string peer_ip = 2;
+  uint32 peer_as = 3;
+  string session_state = 4;
+  string confidence = 5;
+  int64 observed_at_ns = 6;
+  string payload_json = 7;
+}
+
+message AnalyticsPredictionInput {
+  string series_key = 1;
+  string transition_kind = 2;
+  string severity = 3;
+  int64 observed_at_ns = 4;
+  string payload_json = 5;
+}
+
+message AnalyticsInventoryInput {
+  string entity_key = 1;
+  string finding_id = 2;
+  string fence_key = 6;
+  uint64 version_fence = 3;
+  int64 observed_at_ns = 4;
+  string payload_json = 5;
+}
+
+message EdgeRecordLedgerInput {
+  string scope = 1;
+  string agent_id = 2;
+  string spool_id = 3;
+  uint64 sequence = 4;
+  string event_id = 5;
+  string digest = 6;
+  string contract = 7;
+  // Optional decoded payload bytes and contract type for state-bearing contracts.
+  optional bytes decoded_payload = 8;
+  string decoded_contract_type = 9;
+  repeated HeaderEntry headers = 10;
+  // Canonical version-3 semantic-envelope SHA-256 hex digest (distinct from record_sha256 in digest).
+  string semantic_envelope_sha256 = 11;
+}
+
+// FlushNotification is emitted once per flush on plain NATS notify.v1.<dataset>
+// so core can relay refreshes to existing Phoenix PubSub topics.
+message FlushNotification {
+  string dataset = 1;
+  uint64 row_count = 2;
+  int64 flushed_at_ns = 3;
+  string replica_id = 4;
+  string summary_json = 5;
+}
+
+// DatasetFlushSettings configures coalescer bounds for one dataset.
+message DatasetFlushSettings {
+  string dataset = 1;
+  uint32 max_rows = 2;
+  uint64 max_bytes = 3;
+  uint64 max_age_ms = 4;
+}
+
+// TelemetryWriterSettings mirrors the CNPG singleton settings row published by
+// core and applied dynamically by running writer replicas without a restart.
+message TelemetryWriterSettings {
+  reserved 100 to 199;
+
+  uint64 version = 1;
+  repeated DatasetFlushSettings dataset_flush = 2;
+  uint32 default_flush_max_rows = 3;
+  uint64 default_flush_max_bytes = 4;
+  uint64 default_flush_max_age_ms = 5;
+  uint32 load_concurrency_min = 6;
+  uint32 load_concurrency_max = 7;
+  uint32 load_concurrency_increase_after_successes = 8;
+  uint32 in_flight_budget_messages = 9;
+  uint64 in_flight_budget_bytes = 10;
+  map<string, uint32> bucket_counts = 11;
+  uint64 candidate_inline_max_bytes = 12;
+  reserved 13;
+  uint64 ack_wait_ms = 14;
+  uint64 progress_interval_ms = 15;
+  uint32 pull_batch_size = 16;
+  uint64 pull_max_bytes = 17;
+  uint64 pull_expires_ms = 18;
+  uint64 publish_retry_backoff_max_ms = 19;
+}
+
+// DeadLetterEnvelope preserves a permanently failed or unparseable message on
+// TELEMETRY_DLQ_V1 (or the edge-record dead-letter stream) before the source
+// delivery is ended.
+message DeadLetterEnvelope {
+  reserved 100 to 199;
+
+  string source_stream = 1;
+  string source_subject = 2;
+  uint64 source_sequence = 3;
+  string reason = 4;
+  string error_detail = 5;
+  int64 failed_at_ns = 6;
+  repeated HeaderEntry headers = 7;
+  bytes payload = 8;
+}

@@ -66,6 +66,7 @@ _INBOX.media-worker
      durable consumer names are fixed by the addon's worker; they are part of the
      documented camera media contract. */}}
 {{- $vantageEnabled := eq (include "serviceradar.vantageEnabled" .) "true" }}
+{{- $telemetryWriterEnabled := default false (default (dict) .Values.telemetryWriter).enabled }}
 {{- $mediaJobsStream := "CAMERA_MEDIA_JOBS" }}
 {{- $mediaResultsStream := "CAMERA_MEDIA_RESULTS" }}
 {{- $mediaLiveConsumer := "camera_visual_index_worker_v1_live" }}
@@ -259,6 +260,11 @@ _INBOX.media-worker
            stream deletion; individual message deletion stays on the JetStream
            API allow. */}}
       - "exposure.delivery.recovery.>"
+      - "telemetry.writer.exposure.load"
+      - "$KV.SERVICERADAR_WRITER_SNAPSHOTS.>"
+      - "$KV.SERVICERADAR_WRITER_LEASES.>"
+      - "$O.SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
       - "exposure.snapshots.>"
       - "metrics.exposure_transitions"
       - "metrics.exposure_dimensions"
@@ -309,6 +315,9 @@ _INBOX.media-worker
       - "exposure.dimensions.package"
       - "falco.>"
       - "serviceradar.horizon.>"
+      - "notify.v1.>"
+      - "serviceradar.telemetry_writer.heartbeat_delivery"
+      - "serviceradar.telemetry_writer.seasonal"
       {{- /* Recording event replay requests
            (Camera.RecordingEventReplay). Core answers on the requester's
            inbox; only the recording-event forwarder may send them. */}}
@@ -410,7 +419,7 @@ _INBOX.media-worker
       - "logs.syslog"
       - "logs.normalized.>"
       - "otel.>"
-      - "logs.otel"
+      - {{ include "serviceradar.otelLogsSubject" . | quote }}
       - "rum.beacons.>"
       - "metrics.rum.>"
       - "config.rum.policy.snapshot"
@@ -432,7 +441,7 @@ _INBOX.media-worker
     allow: ["$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-otel,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
-    allow: ["otel.>", "logs.otel", "rum.beacons.>", "metrics.rum.>", "config.rum.policy.snapshot", "$JS.API.>"]
+    allow: ["otel.>", {{ include "serviceradar.otelLogsSubject" . | quote }}, "rum.beacons.>", "metrics.rum.>", "config.rum.policy.snapshot", "$JS.API.>"]
   subscribe:
     allow: ["config.rum.policy.updates", "$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-trapd,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
@@ -477,6 +486,72 @@ _INBOX.media-worker
     allow: ["arancini.updates", "arancini.updates.>", "arancini.peers.>", "arancini.routers.>", "$JS.API.STREAM.INFO.ARANCINI_CAUSAL", "$JS.API.STREAM.CREATE.ARANCINI_CAUSAL", "$JS.API.>"]
   subscribe:
     allow: ["$JS.API.>", "_INBOX.>"]
+{{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
+     bind-only consumption of reconciled durables, acknowledgements, candidates,
+     state inputs, dead letters (including edge-record DLQ), add-on records,
+     relayed OTLP chunks, Horizon status updates, flush notifications, and
+     writer health/metrics. No stream management and no durable consumer
+     management. The only writes to KV are block leases in
+     telemetry_block_leases; the only consumers it may create are the ephemeral
+     ordered consumers that watch the snapshot manifest bucket and read snapshot
+     payload objects. */}}
+- user: "CN=serviceradar-telemetry-writer,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+  publish:
+    {{- if $telemetryWriterEnabled }}
+    allow:
+      - "alerts.candidates.v1.>"
+      - "state.v1.>"
+      - "notify.v1.>"
+      - "telemetry.dlq.v1.>"
+      - "telemetry.edge-record-dlq.v1.>"
+      - "addons.records.*.v1"
+      - "serviceradar.horizon.outages.*"
+      - "serviceradar.horizon.bgp.*"
+      - "metrics.event_writer.>"
+      - "metrics.ingestion_lanes"
+      - "serviceradar.telemetry_writer.health.>"
+      - "serviceradar.telemetry_writer.seasonal"
+      - "_INBOX.>"
+      - "$KV.telemetry_block_leases.>"
+      - "$JS.API.STREAM.INFO.>"
+      - "$JS.API.STREAM.MSG.GET.KV_telemetry_block_leases"
+      - "$JS.API.STREAM.MSG.GET.KV_serviceradar_cutover"
+      - "$JS.API.STREAM.MSG.GET.KV_SERVICERADAR_WRITER_SNAPSHOTS"
+      - "$JS.API.STREAM.MSG.GET.OBJ_SERVICERADAR_WRITER_PAYLOADS"
+      - "$JS.API.CONSUMER.INFO.>"
+      - "$JS.API.CONSUMER.MSG.NEXT.>"
+      - "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS"
+      - "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS.>"
+      - "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS"
+      - "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.API.DIRECT.GET.>"
+      - "$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.>"
+      - "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.ACK.>"
+    deny:
+      - "$JS.API.STREAM.CREATE.>"
+      - "$JS.API.STREAM.UPDATE.>"
+      - "$JS.API.STREAM.DELETE.>"
+      - "$JS.API.STREAM.PURGE.>"
+      - "$JS.API.CONSUMER.DURABLE.CREATE.>"
+      - "$JS.API.CONSUMER.DELETE.>"
+      - "$SYS.>"
+      - "logs.normalized.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
+  subscribe:
+    {{- if $telemetryWriterEnabled }}
+    allow:
+      - "telemetry.writer.exposure.load"
+      - "_INBOX.>"
+    deny:
+      - "$SYS.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
 - user: "CN=serviceradar-falcosidekick,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow: ["falco.>", "$JS.API.STREAM.INFO.falco_events", "$JS.API.STREAM.CREATE.falco_events", "$JS.API.>"]

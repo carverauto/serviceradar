@@ -164,7 +164,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleControllerController do
           description: params["description"],
           base_url: params["base_url"],
           agent_id: params["agent_id"],
-          sync_credential_secret_id: params["sync_credential_secret_id"],
+          sync_credential_secret_id: required_reference(params["sync_credential_secret_id"]),
           execution_credential_secret_id: params["execution_credential_secret_id"],
           callback_credential_secret_id: params["callback_credential_secret_id"],
           inventory_sync_interval_seconds: inventory_interval,
@@ -197,6 +197,14 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleControllerController do
       end
     end
   end
+
+  # The sync reference can be replaced but not cleared: a blank value means
+  # "not provided", like JSON null.
+  defp required_reference(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp required_reference(value), do: value
 
   defp optional_integer(nil, _name), do: {:ok, nil}
   defp optional_integer(value, _name) when is_integer(value), do: {:ok, value}

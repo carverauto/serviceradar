@@ -17,6 +17,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
   alias ServiceRadar.Automation.Ansible.VariableSchema
 
   @type launch_opts :: [
+          target_review: String.t() | nil,
           mode: :run | :check,
           request_source: String.t() | atom(),
           now: DateTime.t(),
@@ -46,6 +47,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
     launcher = Keyword.get(opts, :launcher, SecureChildLauncher)
 
     with {:ok, resolution} <- prepare(actor, device_uids, playbook_id, opts),
+         true <-
+           Keyword.get(opts, :target_review) in [nil, resolution.target_review] ||
+             {:error, :review_changed},
          :ok <- approved_mode(resolution, mode),
          {:ok, inputs} <-
            VariableSchema.validated_non_secret_inputs(resolution.variables, input_params) do
@@ -59,7 +63,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
           inputs: inputs,
           request_source: request_source
         },
-        launcher_opts(opts)
+        launcher_opts(opts, resolution)
       )
     end
   end
@@ -81,8 +85,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
     |> maybe_put(:now, Keyword.get(opts, :now))
   end
 
-  defp launcher_opts(opts) do
-    []
+  defp launcher_opts(opts, resolution) do
+    guard = fn state ->
+      if SecureLaunchResolver.target_review(state.binding, state.memberships) ==
+           resolution.target_review,
+         do: :ok,
+         else: {:error, :review_changed}
+    end
+
+    [delegation_guard: guard]
     |> maybe_put(:adapter, Keyword.get(opts, :launcher_adapter))
     |> maybe_put(:now, Keyword.get(opts, :now))
   end

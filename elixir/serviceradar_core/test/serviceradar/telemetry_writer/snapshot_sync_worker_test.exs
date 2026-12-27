@@ -1,0 +1,477 @@
+defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV
+  alias ServiceRadar.TelemetryWriter.StarRocksTuning
+
+  describe "SnapshotSyncWorker.Loaders (R6, R7)" do
+    test "populates all 9 snapshot families with Rust-compatible schemas and active OUI filter" do
+      jdm = %{"nodes" => [%{"id" => "n1", "type" => "inputNode"}], "edges" => []}
+      query_fun = fn sql, _params -> fake_snapshot_query(sql, jdm) end
+
+      flow_rules = [
+        %{
+          id: "00000000-0000-0000-0000-000000000010",
+          app_label: "https",
+          priority: 10,
+          protocol_num: 6,
+          dst_port: 443,
+          src_cidr: "192.0.2.0/24",
+          dst_cidr: "198.51.100.0/24"
+        }
+      ]
+
+      {:ok, %{results: results, settings: settings}} =
+        Loaders.load_all(
+          query_fun: query_fun,
+          settings_loader: fn -> {:ok, %{Settings.defaults() | version: 4}} end,
+          flow_app_rules_fun: fn -> {:ok, flow_rules} end
+        )
+
+      assert settings.version == 4
+      assert "logs.collector.only.example" in decode_ok(results["settings"])["otlp_log_subjects"]
+
+      assert Enum.all?(
+               SnapshotPublisher.snapshot_names(),
+               &match?({:ok, bin} when is_binary(bin), results[&1])
+             )
+
+      rule_set = decode_ok(results["rule_set"])
+      assert rule_set["version"] == 4
+
+      assert [
+               %{
+                 "rule_id" => "sr-1",
+                 "signal" => "event",
+                 "group_by" => ["device_uid"],
+                 "rule_revision" => 100
+               }
+             ] =
+               rule_set["event_rules"]
+
+      refute Map.has_key?(rule_set, "stateful_rules")
+
+      assert [%{"rule_id" => "pr-1", "match" => %{"body_contains" => "denied"}}] =
+               rule_set["promotion_rules"]
+
+      zen = decode_ok(results["zen_bundle"])
+
+      assert [
+               %{
+                 "stream_name" => "LOGS",
+                 "subject" => "logs.syslog",
+                 "digest" => "sha256:" <> _,
+                 "rules" => [%{"key" => "syslog-norm", "jdm" => jdm}]
+               }
+             ] = zen["bundles"]
+
+      refute Map.has_key?(Jason.decode!(jdm), "key")
+
+      attr = decode_ok(results["device_attribution"])
+      assert attr["identifiers"]["default"]["demo:a"] == "dev-1"
+      refute Enum.any?(attr["agents"], &(&1["device_uid"] == "gone"))
+      assert [%{"ip" => "192.0.2.10", "confirmed" => true}] = attr["addresses"]
+      assert [%{"agent_id" => "agent-1", "device_uid" => "dev-1"}] = attr["agents"]
+
+      assert [%{"device_uid" => "dev-1", "if_index" => 7, "speed_bps" => 1_000_000_000}] =
+               attr["interfaces"]
+
+      assert [%{"assignment_id" => "pa-1", "plugin_name" => "snmp"}] = attr["plugin_assignments"]
+
+      assert %{"entries" => %{"00:00:5E" => "IANA Example"}} = decode_ok(results["oui_table"])
+
+      assert %{"rules" => [%{"app_name" => "https", "dst_port" => 443}]} =
+               decode_ok(results["flow_app_rules"])
+
+      tries = decode_ok(results["network_tries"])
+      assert [%{"cidr" => "203.0.113.0/24", "provider" => "example-cloud"}] = tries["providers"]
+      assert [%{"cidr" => "192.0.2.0/24", "tags" => ["role:edge"]}] = tries["prefix_tags"]
+
+      assert [%{"cidr" => "198.51.100.5/32", "geo" => %{"country_code" => "US", "asn" => 64_496}}] =
+               tries["geo"]
+
+      axis = decode_ok(results["axis_mqtt"])
+
+      assert Enum.any?(
+               axis["axis_event_rules"],
+               &(&1["topic_match"] == "tampering" and &1["severity_id"] == 4)
+             )
+
+      assert [%{"client_id" => "cam-01", "device_uid" => "dev-cam-1"}] = axis["mqtt_devices"]
+
+      grants = decode_ok(results["edge_grants"])
+      assert grants["grants"] == []
+      assert grants["partitions"] == %{"scope-1" => "example"}
+
+      assert [%{"revocation_id" => "rev-1", "reason" => "certificate_revoked"}] =
+               grants["revoked_intervals"]
+    end
+
+    test "propagates DB and Ash loader errors without substituting empty/default payloads" do
+      query_fun = fn sql, _params ->
+        cond do
+          sql =~ "netflow_oui_prefixes" -> {:error, :oui_timeout}
+          sql =~ "device_alias_states" -> {:error, :attr_timeout}
+          true -> {:ok, %{columns: [], rows: []}}
+        end
+      end
+
+      {:ok, %{results: results, settings: nil}} =
+        Loaders.load_all(
+          query_fun: query_fun,
+          settings_loader: fn -> {:error, :settings_db_down} end,
+          flow_app_rules_fun: fn -> raise "ash down" end
+        )
+
+      assert {:error, :settings_db_down} = results["settings"]
+      assert {:error, :oui_timeout} = results["oui_table"]
+      assert {:error, :attr_timeout} = results["device_attribution"]
+      assert {:error, %RuntimeError{message: "ash down"}} = results["flow_app_rules"]
+      assert {:ok, _} = results["zen_bundle"]
+    end
+  end
+
+  describe "SnapshotSyncWorker manifest CAS and StarRocks reconciliation (R7, R8, R25)" do
+    test "hydrates version from authoritative manifest, skips matching digest, and retries CAS conflicts" do
+      payload_v8 = SnapshotPublisher.encode_oui_snapshot(%{"00:00:5E" => "Old"})
+      sha_v8 = SnapshotPublisher.sha256_hex(payload_v8)
+      payload_v9 = SnapshotPublisher.encode_oui_snapshot(%{"00:00:5E" => "New"})
+
+      {:ok, kv} =
+        Agent.start_link(fn ->
+          %{
+            "oui_table" => %{version: 8, sha256: sha_v8, revision: 42},
+            conflict_once?: true,
+            writes: []
+          }
+        end)
+
+      fetch_manifest = fn name ->
+        if name == "oui_table" do
+          {:ok, Agent.get(kv, &Map.get(&1, "oui_table"))}
+        else
+          {:ok, nil}
+        end
+      end
+
+      publish_opts = [
+        kv_put: fn _b, _k, _v -> :ok end,
+        kv_put_cas: fn _bucket, key, json, expected ->
+          Agent.get_and_update(kv, fn state ->
+            manifest = Jason.decode!(json)
+            writes = [{key, manifest["version"], expected} | state.writes]
+
+            if key == "oui_table" and state.conflict_once? do
+              curr = state["oui_table"]
+              bumped = %{version: curr.version + 1, sha256: "other", revision: curr.revision + 1}
+
+              {{:error, {:cas_conflict, :race}},
+               %{state | "oui_table" => bumped, conflict_once?: false, writes: writes}}
+            else
+              new_rev = expected + 1
+
+              entry = %{
+                version: manifest["version"],
+                sha256: manifest["sha256"],
+                revision: new_rev
+              }
+
+              {{:ok, new_rev}, %{state | key => entry, writes: writes}}
+            end
+          end)
+        end
+      ]
+
+      {:ok, payload_agent} = Agent.start_link(fn -> payload_v8 end)
+
+      {:ok, worker} =
+        SnapshotSyncWorker.start_link(
+          name: nil,
+          sync_on_boot: false,
+          interval_ms: 0,
+          ensure_buckets_fun: fn -> :ok end,
+          fetch_manifest_fun: fetch_manifest,
+          publish_opts: publish_opts,
+          loader_fun: fn ->
+            {:ok,
+             %{results: %{"oui_table" => {:ok, Agent.get(payload_agent, & &1)}}, settings: nil}}
+          end
+        )
+
+      assert {:ok, %{published: [], versions: %{"oui_table" => 8}}} =
+               SnapshotSyncWorker.sync(worker)
+
+      Agent.update(payload_agent, fn _ -> payload_v9 end)
+
+      assert {:ok, %{published: ["oui_table"], versions: %{"oui_table" => 10}}} =
+               SnapshotSyncWorker.sync(worker)
+
+      writes = Agent.get(kv, &Enum.reverse(&1.writes))
+      assert writes == [{"oui_table", 9, 42}, {"oui_table", 10, 43}]
+    end
+
+    test "retains last valid snapshot when a loader fails and reconciles StarRocks on settings change" do
+      parent = self()
+      settings_v1 = %{Settings.defaults() | version: 1, bucket_counts: %{"logs" => 4}}
+      settings_v2 = %{Settings.defaults() | version: 2, bucket_counts: %{"logs" => 8}}
+      {:ok, manifests} = Agent.start_link(fn -> %{} end)
+      {:ok, mode} = Agent.start_link(fn -> {:ok, settings_v1, "v1"} end)
+
+      {:ok, worker} =
+        SnapshotSyncWorker.start_link(
+          name: nil,
+          sync_on_boot: false,
+          interval_ms: 0,
+          ensure_buckets_fun: fn -> :ok end,
+          fetch_manifest_fun: fn key -> {:ok, Agent.get(manifests, &Map.get(&1, key))} end,
+          starrocks_tuning_fun: fn settings ->
+            send(parent, {:reconciled, settings.bucket_counts})
+            {:ok, %{bucket_counts_applied: 1}}
+          end,
+          publish_opts: [
+            kv_put: fn _b, _k, _v -> :ok end,
+            kv_put_cas: fn _b, key, json, expected ->
+              manifest = Jason.decode!(json)
+
+              entry = %{
+                version: manifest["version"],
+                sha256: manifest["sha256"],
+                revision: expected + 1
+              }
+
+              Agent.update(manifests, &Map.put(&1, key, entry))
+              {:ok, expected + 1}
+            end
+          ],
+          loader_fun: fn ->
+            case Agent.get(mode, & &1) do
+              {:ok, s, oui_org} ->
+                {:ok,
+                 %{
+                   settings: s,
+                   results: %{
+                     "settings" => {:ok, SnapshotPublisher.encode_settings_snapshot(s)},
+                     "oui_table" =>
+                       {:ok, SnapshotPublisher.encode_oui_snapshot(%{"00:00:5E" => oui_org})}
+                   }
+                 }}
+
+              {:oui_fail, s} ->
+                {:ok,
+                 %{
+                   settings: s,
+                   results: %{
+                     "settings" => {:ok, SnapshotPublisher.encode_settings_snapshot(s)},
+                     "oui_table" => {:error, :db_timeout}
+                   }
+                 }}
+            end
+          end
+        )
+
+      assert {:ok, %{published: ["settings", "oui_table"]}} = SnapshotSyncWorker.sync(worker)
+      assert_receive {:reconciled, %{"logs" => 4}}
+
+      assert {:ok, %{published: []}} = SnapshotSyncWorker.sync(worker)
+      refute_receive {:reconciled, _}
+
+      Agent.update(manifests, &Map.delete(&1, "oui_table"))
+      assert {:ok, %{published: ["oui_table"]}} = SnapshotSyncWorker.sync(worker)
+
+      Agent.update(mode, fn _ -> {:oui_fail, settings_v2} end)
+
+      assert {:error, {:partial_snapshot_publish, [{"oui_table", {:load_failed, :db_timeout}}]}} =
+               SnapshotSyncWorker.sync(worker)
+
+      assert_receive {:reconciled, %{"logs" => 8}}
+    end
+
+    test "ManifestKV treats absent/deleted entries as nil and StarRocksTuning skips when disabled" do
+      assert {:ok, nil} =
+               ManifestKV.fetch_manifest("B", "settings", kv_get: fn _, _ -> {:ok, nil} end)
+
+      assert {:ok, nil} =
+               ManifestKV.fetch_manifest("B", "settings", kv_get: fn _, _ -> :not_found end)
+
+      parent = self()
+
+      assert {:ok, :disabled} =
+               StarRocksTuning.reconcile_settings(
+                 %{bucket_counts: %{"logs" => 8}},
+                 starrocks_enabled?: false,
+                 query_fun: fn sql ->
+                   send(parent, {:sql, sql})
+                   {:ok, %{}}
+                 end
+               )
+
+      refute_receive {:sql, _}
+
+      assert {:ok, %{resource_group: :applied, bucket_counts_applied: 1}} =
+               StarRocksTuning.reconcile_settings(
+                 %{bucket_counts: %{"logs" => 8}},
+                 starrocks_enabled?: true,
+                 database: "serviceradar",
+                 query_fun: fn
+                   "SHOW BACKENDS" ->
+                     {:ok, %{columns: ["Alive", "CpuCores"], rows: [[true, 16], [false, 1]]}}
+
+                   "SHOW COMPUTE NODES" ->
+                     {:ok, %{columns: ["Alive", "CpuCores"], rows: [[true, 8]]}}
+
+                   "SHOW RESOURCE GROUPS ALL" ->
+                     {:ok, %{columns: ["Name"], rows: []}}
+
+                   sql ->
+                     send(parent, {:sql, sql})
+                     {:ok, %{}}
+                 end
+               )
+
+      assert_receive {:sql, create}
+      assert "CREATE RESOURCE GROUP rg_telemetry_writer" <> properties = create
+      assert properties =~ ~s("cpu_weight" = "2")
+      assert_receive {:sql, pin}
+      assert pin == "SET resource_group = 'rg_telemetry_writer'"
+      assert_receive {:sql, alter}
+      assert alter == "ALTER TABLE serviceradar.logs DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"
+      assert_receive {:sql, "SET resource_group = 'sr_background'"}
+    end
+  end
+
+  defp decode_ok({:ok, bin}), do: Jason.decode!(bin)
+
+  defp fake_snapshot_query(sql, jdm) do
+    cond do
+      sql =~ "FROM platform.addon_assignments" ->
+        {:ok, %{rows: [["events.otlp", "logs.collector.only.example"]]}}
+
+      sql =~ "FROM platform.stateful_alert_rules" ->
+        {:ok,
+         %{
+           columns:
+             ~w(rule_id name enabled priority signal match group_by event alert rule_revision),
+           rows: [
+             [
+               "sr-1",
+               "Link Flap",
+               true,
+               50,
+               "event",
+               %{"severity_id" => 4},
+               ["device_uid"],
+               %{"type" => "alert"},
+               %{"enabled" => true},
+               100
+             ]
+           ]
+         }}
+
+      sql =~ "FROM platform.event_rules" ->
+        {:ok,
+         %{
+           columns: ~w(rule_id name enabled priority match event rule_revision),
+           rows: [
+             [
+               "pr-1",
+               "Denied Log",
+               true,
+               10,
+               %{"body_contains" => "denied"},
+               %{"severity_id" => 4},
+               55
+             ]
+           ]
+         }}
+
+      sql =~ "FROM platform.zen_rules" ->
+        {:ok,
+         %{
+           columns: ~w(stream_name subject name compiled_jdm jdm_definition),
+           rows: [["LOGS", "logs.syslog", "syslog-norm", jdm, nil]]
+         }}
+
+      sql =~ "FROM platform.device_identifiers" ->
+        {:ok,
+         %{columns: ~w(partition ref uid priority), rows: [["default", "demo:a", "dev-1", 1]]}}
+
+      sql =~ "FROM platform.device_alias_states" ->
+        {:ok,
+         %{
+           columns: ~w(partition ip device_uid deleted_at),
+           rows: [
+             ["default", "192.0.2.10", "dev-1", nil],
+             ["default", "192.0.2.11", "gone", ~U[2026-01-01 00:00:00Z]],
+             ["default", "not-an-ip", "dev-bad", nil]
+           ]
+         }}
+
+      sql =~ "FROM platform.ocsf_agents" ->
+        {:ok,
+         %{
+           columns: ~w(agent_id device_uid deleted_at),
+           rows: [["agent-1", "dev-1", nil], ["agent-2", "gone", ~U[2026-01-01 00:00:00Z]]]
+         }}
+
+      sql =~ "FROM platform.discovered_interfaces" ->
+        {:ok,
+         %{
+           columns: ~w(device_uid if_index if_name if_descr if_alias speed_bps mac),
+           rows: [["dev-1", 7, "eth0", "uplink", nil, 1_000_000_000, "00:00:5E:00:53:01"]]
+         }}
+
+      sql =~ "FROM platform.plugin_assignments" ->
+        {:ok,
+         %{
+           columns: ~w(assignment_id agent_id device_uid plugin_name deleted_at),
+           rows: [
+             ["pa-1", "agent-1", "dev-1", "snmp", nil],
+             ["pa-2", "agent-2", "gone", "snmp", ~U[2026-01-01 00:00:00Z]]
+           ]
+         }}
+
+      sql =~ "FROM platform.netflow_oui_prefixes" ->
+        assert sql =~ "is_active = TRUE"
+        {:ok, %{columns: ~w(oui_prefix_hex organization), rows: [["00:00:5E", "IANA Example"]]}}
+
+      sql =~ "FROM platform.netflow_provider_cidrs" ->
+        assert sql =~ "is_active = TRUE"
+        {:ok, %{columns: ~w(cidr provider), rows: [["203.0.113.0/24", "example-cloud"]]}}
+
+      sql =~ "FROM platform.prefix_tags" ->
+        assert sql =~ "is_active = TRUE"
+        {:ok, %{columns: ~w(cidr tags), rows: [["192.0.2.0/24", ["role:edge"]]]}}
+
+      sql =~ "FROM platform.ip_geo_enrichment_cache" ->
+        {:ok,
+         %{
+           columns: ~w(ip country_iso2 region city asn latitude longitude),
+           rows: [["198.51.100.5", "US", "CA", "Example", 64_496, 37.0, -122.0]]
+         }}
+
+      sql =~ "FROM platform.camera_sources" ->
+        {:ok,
+         %{
+           columns: ~w(client_id device_uid partition topic_prefix),
+           rows: [["cam-01", "dev-cam-1", "default", "axis/cam-01"]]
+         }}
+
+      sql =~ "FROM platform.partitions" ->
+        {:ok, %{columns: ~w(scope_id slug), rows: [["scope-1", "example"]]}}
+
+      sql =~ "FROM platform.edge_authority_history" ->
+        {:ok,
+         %{
+           columns: ~w(revocation_id agent_id partition spool_id start_ns end_ns reason),
+           rows: [["rev-1", "agent-1", "example", "scope-1", 10, 20, "certificate_revoked"]]
+         }}
+
+      true ->
+        {:error, {:unexpected_sql, sql}}
+    end
+  end
+end

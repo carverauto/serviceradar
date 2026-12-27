@@ -72,6 +72,57 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert {:ok, ^parsed} = Builder.parse(rebuilt)
   end
 
+  test "a list is editable only in the form the builder writes back" do
+    for {query, written} <- [
+          {~S|in:devices vendor_name:(Example,Other)|,
+           ~S|in:devices vendor_name:(Example,Other) sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("Example","Other")|,
+           ~S|in:devices vendor_name:("Example","Other") sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:(Example)|, ~S|in:devices vendor_name:Example sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("Example")|, ~S|in:devices vendor_name:"Example" sort:last_seen:desc limit:100|},
+          {~S|in:devices !vendor_name:(Example,Other)|,
+           ~S|in:devices !vendor_name:(Example,Other) sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:O'Brien limit:10|, ~S|in:devices vendor_name:O'Brien sort:last_seen:desc limit:10|},
+          {~S|in:devices vendor_name:("O'Brien")|, ~S|in:devices vendor_name:"O'Brien" sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:(A,B)|, ~S|in:devices vendor_name:(A,B) sort:last_seen:desc limit:100|}
+        ] do
+      assert {:ok, state} = Builder.parse(query), query
+      assert Builder.build(state) == written
+    end
+
+    for query <- [
+          ~S|in:devices vendor_name:("Lab A")|,
+          ~S|in:devices vendor_name:("80%")|,
+          ~S|in:devices vendor_name:("<unknown>")|,
+          ~S|in:devices vendor_name:(">9000")|,
+          ~S|in:devices vendor_name:(80%)|,
+          ~S|in:devices vendor_name:(<unknown>)|,
+          ~S|in:devices vendor_name:('Example')|,
+          ~S|in:devices vendor_name:('Lab limit:10')|,
+          ~S|in:devices vendor_name:[Example]|,
+          ~S|in:devices vendor_name:[80%]|,
+          ~S|in:devices vendor_name:[<unknown>]|,
+          ~S|in:devices vendor_name:["Lab A"]|,
+          ~S|in:devices !vendor_name:("Lab A")|,
+          ~S|in:devices !vendor_name:(80%)|,
+          ~S|in:devices !vendor_name:('Example')|,
+          ~S|in:devices !vendor_name:[Example]|,
+          ~S|in:devices vendor_name:(Example limit:10|,
+          ~S|in:devices vendor_name:('Lab limit:10)|,
+          ~S|in:devices vendor_name:("\<unknown>")|,
+          ~S|in:devices vendor_name:("Example)|,
+          ~S|in:devices vendor_name:(Example)x|,
+          ~S|in:devices !vendor_name:("\<unknown>")|,
+          ~S|in:devices !vendor_name:("Example)|,
+          ~S|in:devices !vendor_name:(Example)x|,
+          ~S|in:devices vendor_name:("A,,B")|,
+          ~S|in:devices vendor_name:("A,B")|,
+          ~S|in:devices !vendor_name:("A,B")|
+        ] do
+      assert Builder.parse(query) == {:error, :unsupported_list}, query
+    end
+  end
+
   test "an apostrophe inside an unquoted value does not swallow the rest of the query" do
     query = ~s|in:logs time:last_1h body:can't limit:100|
 

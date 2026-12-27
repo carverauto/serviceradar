@@ -61,6 +61,36 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     assert update["metadata"]["latitude"] == 10.0000
   end
 
+  test "a source-less envelope under a non-AWX payload keeps plugin-prefixed identity" do
+    parent = self()
+
+    payload = %{
+      "status" => "OK",
+      "source" => "synthetic-inventory",
+      "device_discovery" => [
+        %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "devices" => [
+            %{"hostname" => "host03.example.com", "serial" => "SN0000000003", "type" => "switch"}
+          ]
+        }
+      ]
+    }
+
+    assert :ok =
+             DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+               actor: :actor,
+               device_sync: fn updates, _context ->
+                 send(parent, {:device_sync, updates})
+                 :ok
+               end
+             )
+
+    assert_receive {:device_sync, [update]}
+    assert update["metadata"]["integration_type"] == "plugin"
+    assert update["metadata"]["integration_id"] == "plugin:switch:SN0000000003"
+  end
+
   test "lifts OpenText Network Automation os, hardware, owner, and managed flags onto the inventory update" do
     parent = self()
 
@@ -1119,6 +1149,33 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       refute_received :unexpected_retirement
     end
 
+    test "is fenced when its envelope inherits the AWX source from the payload" do
+      parent = self()
+
+      assert {:settled, :stale_awx_membership_generation,
+              %{
+                controller_id: @controller_id,
+                source_generation: 10,
+                recorded_generation: 20
+              }} =
+               DeviceDiscoveryIngestor.ingest(
+                 %{
+                   "source" => "awx",
+                   "device_discovery" => [Map.delete(versioned_awx_envelope(), "source")]
+                 },
+                 %{},
+                 actor: :actor,
+                 membership_transaction: fn [%{controller_id: @controller_id}], _ingest ->
+                   {:ok, {:superseded, [@superseded]}}
+                 end,
+                 emit_state_events: fn _events -> send(parent, :unexpected_state_events) end,
+                 retire_absent: fn _controller_id -> send(parent, :unexpected_retirement) end
+               )
+
+      refute_received :unexpected_state_events
+      refute_received :unexpected_retirement
+    end
+
     test "refuses when its payload carries another envelope that was not ruled on" do
       other_source = %{
         "schema" => "serviceradar.device_discovery.v1",
@@ -1321,6 +1378,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "type" => "host",
           "role" => "ansible_host",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:42",
             "awx" => %{
               "controller_id" => "ctrl-1",
               "host_id" => 42,
@@ -1341,7 +1399,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
         |> IdentityReconciler.extract_strong_identifiers()
 
       assert ids.ip == "192.168.2.235"
-      assert is_nil(ids.integration_id)
+      assert ids.integration_id == "awx:v2:ctrl-1:host:42"
+      refute Map.has_key?(update["metadata"]["awx"], "variables")
     end
 
     test "recovers ansible_host from the legacy ansible_ssh_host key" do
@@ -1350,6 +1409,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "device_id" => "awx:ctrl-1:host:43",
           "hostname" => "ns01",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:43",
             "awx" => %{"variables" => ~s({"ansible_ssh_host": "192.168.2.44"})}
           }
         })
@@ -1392,6 +1452,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "hostname" => "dusk01",
           "ip" => "10.9.9.9",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:101",
             "awx" => %{"variables" => @awx_variables_json}
           }
         })
@@ -1429,6 +1490,347 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert update["metadata"]["awx"]["proxmox_vmid"] == 103
       assert update["metadata"]["awx"]["proxmox_node"] == "pve-01"
       assert update["metadata"]["awx"]["proxmox_vmtype"] == "qemu"
+      refute Map.has_key?(update["metadata"], "variables")
+    end
+
+    test "sanitize_awx_payload derives admissible MACs and Proxmox fields before dropping raw variables" do
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-104",
+                "variables" => "secret_token: do-not-persist\n",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:104",
+                  "legacy_integration_ids" => ["awx:host:guest-104"],
+                  "variables" => "secret_password: nope\n",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 104,
+                    "host_name" => "guest-104",
+                    "variables" =>
+                      ~s({"ansible_host":"192.0.2.104","proxmox_vmid":104,"proxmox_node":"pve-01","proxmox_net0":"virtio=00:00:5E:00:53:14","proxmox_net1":"virtio=02:00:5E:00:53:15","ansible_password":"secret"})
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      refute Map.has_key?(device, "variables")
+      meta = device["metadata"]
+      refute Map.has_key?(meta, "variables")
+      refute Map.has_key?(meta, "legacy_integration_ids")
+      refute Map.has_key?(meta["awx"], "variables")
+      assert meta["mac_addresses"] == ["00005E005314"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.104"
+      assert meta["awx"]["proxmox_vmid"] == 104
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["awx_memberships"]["ctrl-1:7:104"]["host_id"] == 104
+    end
+
+    test "sanitize_awx_payload reads YAML Proxmox evidence without its inline comments" do
+      variables = """
+      ---
+      ansible_host: 192.0.2.106
+      proxmox_vmid: 106 # guest
+      proxmox_node: pve-01 # node
+      proxmox_vmtype: "qemu" # type
+      proxmox_net0: virtio=00:00:5E:00:53:20,bridge=vmbr0 # was 00:00:5E:00:53:21
+      """
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-106",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:106",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 106,
+                    "host_name" => "guest-106",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["proxmox_vmid"] == 106
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["awx"]["proxmox_vmtype"] == "qemu"
+      assert meta["mac_addresses"] == ["00005E005320"]
+      refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?21/i
+    end
+
+    test "sanitize_awx_payload ignores identity keys nested under another YAML mapping" do
+      variables = """
+      ---
+      ansible_host: 192.0.2.107
+      backup:
+        ansible_host: 192.0.2.207
+        proxmox_vmid: 207
+        proxmox_node: pve-09
+        proxmox_net0: virtio=00:00:5E:00:53:27,bridge=vmbr0
+      """
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-107",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:107",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 107,
+                    "host_name" => "guest-107",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.107"
+      assert meta["awx_memberships"]["ctrl-1:7:107"]["ansible_host"] == "192.0.2.107"
+      refute Map.has_key?(meta["awx"], "proxmox_vmid")
+      refute Map.has_key?(meta["awx"], "proxmox_node")
+      assert meta["mac_addresses"] in [nil, []]
+      refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?27/i
+    end
+
+    test "sanitize_awx_payload reads an indented mapping after a commented document marker" do
+      variables =
+        "--- # inventory\n  proxmox_vmid: 209\n  proxmox_node: pve-01\n" <>
+          "  ansible_host: 192.0.2.109\n  proxmox_net0: virtio=00:00:5E:00:53:29,bridge=vmbr0\n"
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-109",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:109",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 109,
+                    "host_name" => "guest-109",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.109"
+      assert meta["awx"]["proxmox_vmid"] == 209
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["mac_addresses"] == ["00005E005329"]
+    end
+
+    test "sanitize_awx_payload reads a uniformly indented root YAML mapping" do
+      variables =
+        "  proxmox_net0: virtio=00:00:5E:00:53:28,bridge=vmbr0\n" <>
+          "  proxmox_vmid: 208\n  proxmox_node: pve-01\n  ansible_host: 192.0.2.108\n" <>
+          "  backup:\n    ansible_host: 192.0.2.208\n    proxmox_vmid: 999\n"
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-108",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:108",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 108,
+                    "host_name" => "guest-108",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.108"
+      assert meta["awx_memberships"]["ctrl-1:7:108"]["ansible_host"] == "192.0.2.108"
+      assert meta["awx"]["proxmox_vmid"] == 208
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["mac_addresses"] == ["00005E005328"]
+    end
+
+    test "sanitize_awx_payload leaves a non-map AWX block for validation instead of raising" do
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-111",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:111",
+                  "awx" => "invalid"
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      refute is_map(device["metadata"]["awx"])
+      refute Map.has_key?(device["metadata"], "awx_memberships")
+    end
+
+    test "sanitize_awx_payload fills blank AWX fields from the raw variables it drops" do
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-105",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:105",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 105,
+                    "host_name" => "guest-105",
+                    "ansible_host" => "",
+                    "proxmox_node" => "  ",
+                    "variables" => ~s({"ansible_host":"192.0.2.105","proxmox_node":"pve-02"})
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      awx = device["metadata"]["awx"]
+      refute Map.has_key?(awx, "variables")
+      assert awx["ansible_host"] == "192.0.2.105"
+      assert awx["proxmox_node"] == "pve-02"
+    end
+
+    for key <- ["ansible_host", "ansible_ssh_host"],
+        {style, scalar} <- [
+          {"plain", "192.0.2.10 # management"},
+          {"double-quoted", ~s("192.0.2.10" # management)},
+          {"double-quoted bare", ~s("192.0.2.10")},
+          {"single-quoted", "'192.0.2.10' # management"},
+          {"single-quoted bare", "'192.0.2.10'"}
+        ] do
+      test "sanitize_awx_payload reads a #{style} YAML #{key}" do
+        variables = "---\n#{unquote(key)}: #{unquote(scalar)}\nproxmox_node: pve-02\n"
+
+        payload = %{
+          "device_discovery" => [
+            %{
+              "schema" => "serviceradar.device_discovery.v1",
+              "source" => "awx",
+              "devices" => [
+                %{
+                  "hostname" => "guest-110",
+                  "metadata" => %{
+                    "integration_id" => "awx:v2:ctrl-1:host:110",
+                    "awx" => %{
+                      "controller_id" => "ctrl-1",
+                      "inventory_id" => 7,
+                      "host_id" => 110,
+                      "host_name" => "guest-110",
+                      "variables" => variables
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+
+        [device] =
+          payload
+          |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+          |> get_in(["device_discovery", Access.at(0), "devices"])
+
+        awx = device["metadata"]["awx"]
+        refute Map.has_key?(awx, "variables")
+        assert awx["ansible_host"] == "192.0.2.10"
+        membership = device["metadata"]["awx_memberships"]["ctrl-1:7:110"]
+        assert membership["ansible_host"] == "192.0.2.10"
+      end
     end
   end
 

@@ -11,6 +11,30 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
 
   def paths do
     %{
+      (@base <> "/ansible-agent-targets") => %{
+        "post" =>
+          operation("Resolve current agent device links", "AnsibleGroupTargets", human: true, body: "AnsibleAgentTargets")
+      },
+      (@base <> "/ansible-groups/{id}") => %{
+        "get" =>
+          operation("Resolve group and descendants", "AnsibleGroupTargets", human: true, parameters: [id_parameter()])
+      },
+      (@base <> "/ansible-weekly") => %{
+        "get" => operation("List own weekly delegations", "AnsibleWeeklyResult", human: true),
+        "post" =>
+          operation("Confirm weekly delegation", "AnsibleWeeklyResult",
+            human: true,
+            status: "201",
+            body: "AnsibleWeeklyCreate"
+          )
+      },
+      (@base <> "/ansible-weekly/prepare") => %{
+        "post" => operation("Review weekly delegation", "AnsibleWeeklyResult", human: true, body: "AnsibleWeeklyPrepare")
+      },
+      (@base <> "/ansible-weekly/{id}") => %{
+        "delete" =>
+          operation("Revoke own weekly delegation", "AnsibleWeeklyResult", human: true, parameters: [id_parameter()])
+      },
       membership_collection() => %{
         "get" =>
           operation("List current inventory memberships", "AnsibleMembershipList",
@@ -128,7 +152,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
             human: true,
             description:
               human_description(
-                "ansible.runs.launch",
+                "ansible.runs.launch and ansible.runs.view",
                 "Repeats canonical authorization and live preflight. " <>
                   "The response is the persisted operation, not a finished job. " <>
                   "Raw AWX limits, templates, credentials, and extra variables are not launch authority."
@@ -175,6 +199,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
     prepare_keys = ["playbook_id", "device_uids", "variables"]
 
     %{
+      "AnsibleAgentTargets" => object(%{"agent_uids" => device_uids()}, ["agent_uids"]),
+      "AnsibleGroupTargets" => object(%{"device_uids" => device_uids()}, ["device_uids"]),
+      "AnsibleWeeklyResult" => %{"type" => "object"},
+      "AnsibleWeeklyPrepare" =>
+        object(
+          %{"playbook_id" => uuid(), "group_id" => uuid(), "weekly" => %{"type" => "string"}},
+          ~w(playbook_id group_id weekly)
+        ),
+      "AnsibleWeeklyCreate" =>
+        object(
+          %{
+            "playbook_id" => uuid(),
+            "group_id" => uuid(),
+            "weekly" => %{"type" => "string"},
+            "confirmation" => %{"type" => "string"}
+          },
+          ~w(playbook_id group_id weekly confirmation)
+        ),
       "AnsibleEmptyObject" => object(%{}, []),
       "AnsibleMembershipList" => %{"type" => "array", "items" => ref("AnsibleMembership")},
       "AnsibleLinkEvidence" =>
@@ -287,6 +329,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
           %{
             "device_uids" => device_uids(),
             "playbook_id" => uuid(),
+            "target_review" => %{"type" => "string"},
             "inputs" => %{"type" => "object", "additionalProperties" => true},
             "mode" => %{"type" => "string", "enum" => ["run", "check"]}
           },
@@ -619,6 +662,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
     %{
       "playbook_id" => uuid(),
       "playbook_name" => nullable_string(),
+      "target_review" => %{"type" => "string"},
       "membership_ids" => %{"type" => "array", "items" => uuid()},
       "device_uids" => device_uids(),
       "controller_id" => uuid(),
@@ -709,8 +753,28 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
   defp decimal_string, do: %{"type" => "string", "pattern" => "^(0|[1-9][0-9]*)$"}
   defp sha256, do: %{"type" => "string", "pattern" => "^[0-9a-f]{64}$"}
   defp digest, do: %{"type" => "string", "minLength" => 1}
-  defp ttl, do: %{"type" => "integer", "minimum" => 60, "maximum" => 86_400, "default" => 3600}
-  defp device_uids, do: %{"type" => "array", "items" => %{"type" => "string"}}
+
+  defp ttl do
+    %{
+      "type" => "integer",
+      "minimum" => 60,
+      "maximum" => 2_592_000,
+      "default" => 3600,
+      "description" =>
+        "Default 3600 seconds, normally 60 to 86400. Up to 2592000 only for upgrade-linux-packages.yml without inputs, user survey fields or callbacks. Requires controller management, schedule management and launch permissions."
+    }
+  end
+
+  defp device_uids do
+    %{
+      "type" => "array",
+      "items" => %{"type" => "string"},
+      "minItems" => 1,
+      "maxItems" => ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts(),
+      "uniqueItems" => true
+    }
+  end
+
   defp free_object, do: %{"type" => "object", "additionalProperties" => true}
   defp diagnostics, do: %{"type" => "array", "items" => ref("AnsibleDiagnosticEntry")}
   defp ref(name), do: %{"$ref" => "#/components/schemas/#{name}"}

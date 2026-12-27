@@ -46,7 +46,7 @@ AWX usually lives in the customer's private network. ServiceRadar core cannot re
 | Entrypoint | Mode | Purpose |
 |---|---|---|
 | `run_check` | On-demand via `CommandRequest` | AWX health, catalog, launch, status, and cancellation verbs |
-| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses — DIRE merges the records and flips `Device.ansible_managed = true` |
+| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses. See [inventory admission](#4-watch-inventory-flow-in-automatically). |
 
 **Two playbook sources**, both surfaced as `Playbook` rows with a `source_type` discriminator:
 
@@ -95,15 +95,9 @@ ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
 verification against the release key for plugin imports; see the [WASM Plugins](./wasm-plugins.md)
 guide for the publishing flow. Then assign both plugin manifests to the agent(s)
-that reach your AWX network. The `inventory_sync` assignment is what drives the
-`Device.ansible_managed` flag — without it, no devices flip to ansible-managed.
-It also retires devices: once a complete sync of a controller no longer reports a
-host, and the host has gone unreported for `source_retirement_min_absence_hours`,
-the device loses its AWX source. A device only AWX reported, and otherwise
-retired-only, is hidden and then deleted after the retired-record grace period; a
-device another source also reports stays, without its AWX data. A partial sync
-retires nothing. See
-[DIRE identity model](./dire-identity-model.md) for the rule.
+that reach your AWX network. Assign `inventory_sync` to [sync AWX memberships](#4-watch-inventory-flow-in-automatically).
+A complete sync can retire missing memberships. See the
+[DIRE identity model](./dire-identity-model.md) for when a device loses its AWX source.
 
 When several `awx` assignments coexist on the agent, `AwxClient` selects the
 command assignment in this order: the sole enabled `awx` assignment, a unique
@@ -231,7 +225,7 @@ Navigate to **Settings → Ansible → Controllers** and click **+ Add controlle
 | Agent ID | The ServiceRadar agent that reaches this AWX. Must have both plugin assignments. |
 | Description | Optional. |
 | Base URL | `https://awx.internal.example.com` — must include scheme. |
-| Sync credential | Required. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
+| Sync credential | Required. It can be replaced later but not cleared. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
 | Execution credential | Required before launching or observing jobs. Used only for launch, job/event/host-summary reads, recent-job reconciliation, cancellation, and the strict review-time lookup that pins this execution principal's numeric AWX user ID. That lookup is limited to `GET /api/v2/me/`. There is no fallback to the sync credential. |
 | Callback credential lifecycle | Required only for callback-enabled playbooks. Used only to create/fetch/delete the reviewed ephemeral custom credential. It may explicitly select the execution secret; there is no automatic fallback. |
 | Inventory sync (s) | Plugin-side cadence for `inventory_sync`. Default 300. |
@@ -241,7 +235,13 @@ Save. Within `AWX_CONTROLLER_HEALTH_INTERVAL_SECONDS` (default 30), `ControllerH
 
 That successful ping also records API token expiry on the credentials bound to the controller. The sync credential's `next_rotation_due_at` is the ping's `token_expires_at` when the controller sends one. With no explicit expiry, the due time is `last_rotated_at` plus the access-token lifetime on the ping, or 90 days after `last_rotated_at` when the ping omits a lifetime. A due time already stored on the sync credential stays in place when a later ping has neither an explicit expiry nor a lifetime. Execution and callback credentials on the same controller take `last_rotated_at` plus the ping's access-token lifetime, or plus 90 days, and keep a stored due time when the ping has no lifetime. Pasting a token on this form sets the 90-day due time when the secret is created. Inside the default 14-day lead before the due time, the credential's rotation state becomes `rotation_due`, and the controllers table shows a Rotation due badge beside the health status. A ping that AWX rejects with HTTP 401 or 403 sets the controller to `:auth_failed` and leaves the stored due time unchanged. See [Status flips to `:auth_failed`](#status-flips-to-auth_failed).
 
-When upgrading a controller created before the purpose split, the migration copies its previous single secret reference into all three purpose fields. This preserves exactly the access the controller already had; it does not grant any new AWX role. Rotate the three fields to the least-privilege principals above, verify two sync cycles plus one exact canary run and callback cleanup, wait for in-flight commands and the five-minute broker-grant TTL, then revoke the superseded AWX token. During the one-release rolling-upgrade window, a row written by an older ServiceRadar pod may use the deprecated field for sync only. Execution and callback never fall back to it.
+When upgrading a controller created before the purpose split, the migration copies its previous single secret reference into all three purpose fields. This preserves exactly the access the controller already had; it does not grant any new AWX role. Rotate the three fields to the least-privilege principals above, verify two sync cycles plus one exact canary run and callback cleanup, wait for in-flight commands and the five-minute broker-grant TTL, then revoke the superseded AWX token.
+
+During the one-release rolling upgrade, the deprecated `credential_secret_id` keeps a copy of the sync credential for older pods. If the sync field is empty, only sync can use that copy. Execution and callback never fall back to it.
+
+Saving in Settings with credential management permission writes the selected sync credential to both fields, even if they previously differed. Without that permission, saving an unchanged selection submits neither field. See [AWX / AAP](./credentials.md#awx--aap) for the permission rules and [the provisioning API](./ansible-provisioning-api.md#configuration-lifecycle) for API and Terraform updates.
+
+New or changed selections must be AWX credentials. Saving the current sync credential skips this check for both sync fields. Selecting that same credential for execution or callback still triggers the check.
 
 If the status stays `:unknown` past two health intervals, see [Troubleshooting](#troubleshooting).
 
@@ -329,13 +329,16 @@ Whenever the worker writes no row, any earlier entry keeps its previous content.
 
 ### 4. Watch inventory flow in automatically
 
-If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory flipping to `ansible_managed: true` with `ansible_inventory_ref` populated. This is driven by:
+If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory gain `awx` in `discovery_sources`, with the AWX host recorded under `metadata.awx` and `metadata.awx_memberships` (keyed by `<controller_id>:<inventory_id>:<host_id>`). This is driven by:
 
 1. Plugin runs on schedule.
 2. Plugin calls AWX inventory API.
 3. Plugin skips any host whose variables carry no IP (`ansible_host` or `ansible_ssh_host`), no NIC MAC and no Proxmox guest reference (node name and VMID), then emits a `DeviceDiscovery` aggregate (`source: "awx"`) for the remaining hosts via `result.WithDeviceDiscovery(...)`.
-4. Agent → gateway → DIRE merges the record into the device that already owns that AWX host (controller + host id) or that shares a universally administered MAC. A locally administered MAC (such as the veth MAC a CNI gives every Kubernetes node) never finds or corroborates a match, though any MAC can contradict one. An exact `ansible_host` address also merges when the first DNS label of the host name agrees (case-insensitive; `host01` agrees with `host01.example.com`; an address is not a host name), when a Proxmox guest anchors the record, or when the device at that address has no MAC. The address alone does not merge into a device that has a MAC, or into an agent-managed device under a different name. A host name without that address never merges, and a MAC that contradicts the device's MACs refuses the match. A Proxmox guest anchors an AWX host only when the guest reports the host's `ansible_host` address or shares a universally administered MAC with it, with no universally administered MAC contradicting it; the Proxmox node name and VMID only narrow the candidates, because clusters reuse both, and several qualifying guests anchor none. The device that holds the address survives; a linked Proxmox guest survives over both. The merge is audited as `awx_host_network_match`, or `awx_proxmox_network_match` when a guest anchors it.
-5. Matched devices get `ansible_managed = true`. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
+4. DIRE admits each reported host under its controller-scoped host ID. Without a valid ID, the host needs an admissible MAC or DIRE skips it (`no_identity_evidence`). Core extracts the inventory fields it needs and removes raw host `variables` before storing plugin status.
+   - Within the partition, DIRE looks for a single active owner of the scoped ID. Only a shared universally administered unicast MAC can link the host to a different device. A Proxmox guest NIC can supply that match, but a guest claim cannot take over an agent-managed device. When the merge checks pass, merges keep the MAC holder and are audited as `awx_host_network_match` or `awx_proxmox_network_match`.
+   - DIRE ignores locally administered MACs. If MAC ownership is ambiguous, a claim or merge is blocked, or different devices claim the same new MAC in one batch, DIRE discards the entire incoming MAC set. A valid scoped ID still admits the host. Without one, an unclaimed admissible MAC can seed a device.
+   - Neither a name nor an address links devices. If another active device holds the reported address, DIRE records a conflict and keeps `metadata.awx.ansible_host` without adding the address as an alias. Matching first DNS labels (ignoring case) open an `awx_host_name` review. An address inferred from a guest cannot trigger that review.
+5. Admitted devices gain the `awx` discovery source and AWX membership metadata. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
 
 No manual "mark Ansible-managed" toggle exists — the state is fully derived.
 
@@ -350,7 +353,7 @@ A launch only targets a device through an **approved** membership. Inventory syn
 5. If inventory sync changed the proposal after you opened it, the approval is refused and the dialog reloads with the current evidence. Review it again; nothing is approved on your behalf.
 6. To approve several proposals at once, tick their checkboxes (the header checkbox selects every approvable row in the current view) and click **Approve selected**. The dialog reloads and lists each membership's current evidence; nothing is submitted until you confirm. ServiceRadar then approves each membership separately with the evidence shown for it and reports each result. A membership whose proposal changed in between is not approved; it stays selected and is shown again with its current evidence for you to confirm. Changing the controller, inventory, or filter clears the selection.
 
-Unlinked, quarantined, disabled, and ambiguous memberships show why they cannot be approved. There is no way to force a link: fix the host's address or MAC in AWX, or resolve duplicate devices, and let the next sync propose it. A quarantined membership stays quarantined after the fix until someone releases it:
+Unlinked, quarantined, disabled, and ambiguous memberships show why they cannot be approved. There is no way to force a link: check the AWX host ID and NIC MACs, or resolve duplicate devices, and let the next sync propose it. A quarantined membership stays quarantined after the fix until someone releases it:
 
 1. Click **Release quarantine** on the quarantined row. A dialog shows the recorded reason and time, the source tuple, and the evidence from the last sync.
 2. Click **Release quarantine** in the dialog. ServiceRadar re-checks which devices carry the AWX host now. If exactly one does, the row becomes `proposed` and you approve it with **Review** as usual; the release does not approve it. If none does, the row becomes `unlinked`. If several do, nothing changes and the dialog lists those devices; resolve the duplicates and try again.
@@ -373,11 +376,35 @@ The pilot offers a [standing review for Linux package maintenance](#approve-linu
 
 The same steps are available to scripts through the [provisioning API](./ansible-provisioning-api.md#exact-membership-and-binding-review); both paths use the same services, permissions, and human-principal requirement.
 
-### 7. Scheduled execution is unavailable
+#### Binding lifetime
 
-ServiceRadar currently supports interactive, authorized launches only. A future
-scheduled-execution capability must use an immutable, expiring delegation and
-record every launch as a canonical operation.
+Approval defaults to one hour and normally allows 60 to 86400 seconds.
+For `upgrade-linux-packages.yml`, you can explicitly request up to 2592000
+seconds (30 days) if the template has no inputs or callbacks and its survey
+contains only the two required dispatch markers. For approvals longer than
+24 hours, both preparation and creation require `ansible.controllers.manage`,
+`ansible.schedules.manage` and `ansible.runs.launch`. Each package upgrade
+target needs an explicit `ansible_host`.
+
+### 7. Weekly group maintenance
+
+Use the [CLI walkthrough](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md#review-and-run-ansible-maintenance)
+or the [weekly API](./ansible-provisioning-api.md#weekly-delegations) to review
+and confirm a weekly UTC run for a group and all its descendants. Choose a
+run-capable playbook with no variables or callback actions. The first slot
+must precede binding expiry. Delegation ends at binding expiry or after 90
+days, whichever comes first. Legacy cron schedules remain disabled.
+
+Before dispatch, ServiceRadar rechecks the active owner's permissions, exact
+group members, approved binding and AWX host identities and addresses. Deleted
+or source-retired devices invalidate the selection. A delegation pauses on
+drift, lost authority, a missed 15-minute launch window or a previous operation
+without confirmed success. Weekly runs of the same playbook cannot overlap on
+a shared device, even across groups or owners.
+
+Review the operation history before replacing a paused or stuck delegation.
+Resolve the cause, revoke the old delegation and confirm a fresh preview.
+Revocation cannot undo a dispatched operation.
 
 ## User guide
 
@@ -402,15 +429,15 @@ The binding filter reflects whether a catalog row carries an AWX job-template ID
 
 The Launch page validates the targets:
 
-- All devices must be `ansible_managed`.
+- Each target needs an [approved AWX membership](#5-approve-awx-memberships) in the selected inventory.
 - All devices must point at the same AWX controller. Mixed-controller selections are rejected with a clear error.
 
-**Run Action** lists provider-neutral, non-Ansible actions only. All Ansible
-execution starts through **Launch Playbook** and its reviewed typed inputs.
+**Run Action** lists provider-neutral, non-Ansible actions only. In the web UI,
+start Ansible execution through **Launch Playbook** and its reviewed typed inputs.
 
 ### Launch against a single device
 
-On a device detail page, the Ansible panel shows **Launch Playbook** when all of the following are true: you have `ansible.runs.launch`, the device is not soft-deleted, and the device is `ansible_managed`.
+On a device detail page, the Ansible panel recognizes [AWX inventory evidence](#4-watch-inventory-flow-in-automatically) such as the `awx` discovery source. It shows **Launch Playbook** if you have `ansible.runs.launch` and the device is not soft-deleted. The button stays disabled until a playbook is available.
 
 Clicking it opens the launch flow with that device pre-filled. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
 
@@ -444,9 +471,9 @@ evidence. This page is the complete operator-facing Ansible execution record.
 
 ### Scheduled operations
 
-Scheduled execution is not currently exposed. When a separately approved
-delegated-scheduling capability is implemented, its evidence will use
-`/ansible/operations`; it will not introduce another history UI.
+For [weekly group maintenance](#7-weekly-group-maintenance), use the latest
+`operation_id` from the schedule list to inspect evidence at
+`/ansible/operations/:id`.
 
 ## Configuration reference
 
@@ -479,8 +506,8 @@ The ten Ansible permission keys, with the default role assignments:
 | `ansible.runs.view` | `all` | View `/ansible/operations` and `/ansible/operations/:id`. List AWX inventory memberships. The deployed permission key is retained for RBAC compatibility. |
 | `ansible.runs.launch` | `operator` / `admin` | Show **Launch Playbook** and authorize the canonical Ansible launch flow. It does not authorize provider-neutral **Run Action**. |
 | `ansible.runs.cancel` | `operator` / `admin` | Authorize cancellation services. The canonical operation pages are currently read-only. |
-| `ansible.schedules.view` | `all` | Reserved key for stored schedule records; no schedule UI is exposed. |
-| `ansible.schedules.manage` | `operator` / `admin` | Reserved key. It does not enable or authorize scheduled execution. |
+| `ansible.schedules.view` | `all` | List your own weekly delegations. |
+| `ansible.schedules.manage` | `operator` / `admin` | Revoke your own weekly delegations. Preparing, creating and executing them also require `devices.view` and `ansible.runs.launch`. |
 | `ansible.delegations.manage` | `admin` | Manage immutable execution delegations for schedules or operations. This does not make retained schedules executable. |
 | `ansible.targets.holds.clear` | `admin` | Reconcile and clear a device-wide Ansible mutation hold using current approval, policy, and recovery evidence. |
 
@@ -523,14 +550,14 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows every `fatal:` and `error:` line in the order Git printed them, falling back to the last nonblank line or the command and exit status if Git prints nothing. Before shortening the message, the worker replaces the quoted value after `Invalid proxy URL` or `Unsupported proxy syntax in` with `<proxy>` and the rest of a line after `credential url cannot be parsed:` with `<credentials>`. It also replaces the text before the last `@` in a word with `<credentials>`, even in a file name or an address without a scheme. It then replaces the configured address with `<repository>` when recognized. Messages over 200 characters retain the final 197 characters after a leading `...`, so earlier lines can be missing. If core cannot locate or create the cache directory, the summary gives the reason without exposing the host path. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows every `fatal:` and `error:` line in the order Git printed them, falling back to the last nonblank line or the command and exit status if Git prints nothing. Before shortening the message, the worker replaces the configured address with `<repository>` when recognized, and the path of the cache directory or its clone with `<cache>`. This includes expanded paths and paths with symbolic links resolved. The rest of the path stays visible, as in `<cache>/.git/index.lock`. It replaces the quoted value after `Invalid proxy URL` or `Unsupported proxy syntax in` with `<proxy>` and the rest of a line after `credential url cannot be parsed:` with `<credentials>`. On every line that holds an `@`, it replaces the text before the last `@` with `<credentials>`, starting at the first place where an address can begin: an opening quote, or a word that holds `://` or an `@`. That also shortens a file name or a mail address with an `@`. If the original line reaches Git's limit of 4095 printed bytes, the worker hides everything from the start of the address or proxy value to the end of the line. On shorter lines, it also hides the rest of the proxy value and any trailing explanation when the text starting at `Unsupported proxy syntax in` reaches libcurl's 255-byte limit. A host that a connection error names stays when an address in the message, the configured address, or the address Git uses for the repository shows it. Any other named host becomes `<host>` if an address in the message holds an `@`, or if the address Git uses differs from the configured one and holds an `@` before the path it keeps from the configured address (the longest shared end that begins with `/`), for example because Git's configuration rewrites the repository's address to one with credentials. The host of the address Git uses is what follows the last `@` in that part. Otherwise that host stays, so a proxy that refuses the connection is named. Messages over 200 characters retain the final 197 characters after a leading `...`, so earlier lines can be missing. If core cannot locate, create or write to the cache directory, the summary gives the reason without the path of that directory. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
-### Devices don't flip to `ansible_managed: true`
+### Devices don't gain the `awx` discovery source
 
 - Confirm the `inventory_sync` plugin manifest is assigned (separate from the on-demand manifest).
 - Confirm the agent can reach AWX (same constraint as health).
 - Check `DiscoveryRecord` ingestion in DIRE — the AWX hosts may be matching onto different devices. Look for `awx` in the device's `discovery_sources` set.
-- A host whose variables carry no IP or MAC is skipped at the producer and never emitted; if an expected host is missing, check its AWX host variables. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
+- Check the [inventory flow](#4-watch-inventory-flow-in-automatically) for plugin reporting and DIRE admission rules. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
 
 ### A membership stays `quarantined`
 
@@ -571,7 +598,7 @@ The plugin reports a failed controller request by its class only: the HTTP statu
 If a user has `ansible.runs.launch` but cannot use the launch workflow or its result page:
 
 - `ansible.runs.launch` authorizes the launch resolver's narrow reads of launchable playbooks, the current approved binding, and current target memberships; it does not grant the general catalog or operation-history pages.
-- `ansible.runs.view` is not required to prepare or submit a launch, but the post-launch redirect to `/ansible/operations/:id` requires it. Grant view authority when the launcher must inspect the resulting evidence.
+- The web form requires `ansible.runs.view` only for the post-launch operation page. For CLI and API submission, check the [API permissions](./ansible-provisioning-api.md#authentication-and-permissions).
 - The launch route and its events authorize creation of a canonical `AutomationOperation`; Ansible settings additionally refresh and enforce the exact controller or repository permission for every action. Check `ServiceRadarWebNGWeb.Authorization.Permissions` when a deployed key does not produce the expected resource authority.
 
 ## v1 limitations
@@ -580,5 +607,4 @@ These are documented constraints, not bugs. Each is tracked for a future v2:
 
 - **AWX-sourced execution only.** The hardened launch picker accepts only AWX-sourced catalog rows with a current approved binding. Git-sourced rows remain searchable catalog metadata, even when an older row carries an AWX template ID. Direct `ansible-playbook` execution by a ServiceRadar agent is reserved for a follow-up.
 - **Git repository access.** See the supported URL and credential constraints in the [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle).
-- **Scheduled execution unavailable.** The current UI supports interactive launches only. A future delegated design will use canonical operations.
 - **Multi-device UI launches require a single controller.** AWX uses `limit:` to scope to specific hosts; mixed-controller selections are rejected at submit time. Multi-controller fan-out is a v2 design question.

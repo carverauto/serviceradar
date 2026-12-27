@@ -38,16 +38,12 @@ const EventDropStalledConsumer = "stalled_consumer"
 // CaptureBlockTimeout bounds how long the shared read loop will wait for a
 // capture consumer before abandoning the session.
 //
-// The bound exists because this stream cannot use the `default: drop` that
-// every other arm in the read loop uses. A dropped fingerprint event is a
-// missing observation; a dropped pcapng block is UNDETECTABLE corruption --
-// the file still parses, and nothing distinguishes a packet the filter excluded
-// from one that vanished in transit.
+// A dropped pcapng block silently corrupts the capture. The file still parses,
+// and nothing distinguishes a packet the filter excluded from one that
+// vanished in transit.
 //
-// Blocking forever is not the alternative, because the read loop is shared:
-// stalling it would also stop fingerprint, DPI, flow-attribution and census
-// delivery, so one wedged capture consumer would silently degrade every other
-// netprobe stream. Two seconds is long enough that ordinary gateway
+// Blocking the shared read loop also stalls flow attribution and replies to
+// pending requests. Two seconds is long enough that ordinary gateway
 // backpressure rides through it and short enough that a genuinely wedged
 // consumer is not mistaken for a quiet interface.
 const CaptureBlockTimeout = 2 * time.Second

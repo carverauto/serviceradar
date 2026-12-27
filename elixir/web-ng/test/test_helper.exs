@@ -1,4 +1,5 @@
 alias Ecto.Adapters.SQL
+alias ServiceRadar.TelemetryWriter.Settings
 
 # ExUnit's default `assert_receive` deadline is 100ms. That is not a valid
 # budget here: with ~1120 tests running across `max_cases` concurrent async
@@ -112,6 +113,15 @@ else
   {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
   {:ok, web_pubsub} = Phoenix.PubSub.Supervisor.start_link(name: ServiceRadarWebNG.PubSub)
   Process.unlink(web_pubsub)
+
+  # db_free tests deliberately do not start ServiceRadar.Repo, so default SRQL
+  # read-time redaction to disabled here; SRQLRedactionTest deletes this key
+  # when verifying the fail-closed default path.
+  Application.put_env(
+    :serviceradar_web_ng,
+    :srql_redaction_policy,
+    Settings.redaction_policy(Settings.defaults())
+  )
 end
 
 # Use ServiceRadar.Repo from serviceradar_core directly for SQL adapter operations

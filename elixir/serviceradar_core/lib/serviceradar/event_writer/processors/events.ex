@@ -21,6 +21,7 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
   alias ServiceRadar.EventWriter.Processors.HorizonProjection
   alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.Observability.StatefulEvaluationLedger
+  alias ServiceRadar.Webhooks.Ingress
 
   require Logger
 
@@ -163,7 +164,7 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
   # Private functions
 
   defp insert_event_rows(rows) do
-    rows = dedupe_event_rows(rows)
+    rows = rows |> dedupe_event_rows() |> Ingress.demote_superseded()
 
     # Stateful evaluation runs once per event (the ledger), synchronously. A
     # capacity or readiness refusal defers it to the durable admission backlog;

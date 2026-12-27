@@ -142,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
       |> Enum.map(fn _ -> user |> sign_in(installation()) |> elem(0) end)
       |> List.pop_at(-1)
 
-    :ok = MobileDevices.revoke(scope(user), newest_revoked.id)
+    :ok = MobileDevices.revoke(scope(user), newest_revoked.id, "/settings/mobile-devices")
 
     {:ok, view, _html} = open(user, @path)
     assert Enum.all?(grants, &has_element?(view, row(&1)))

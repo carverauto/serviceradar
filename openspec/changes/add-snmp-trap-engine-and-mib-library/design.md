@@ -95,9 +95,9 @@ It has weaknesses that we must handle:
 - **Results depend on file order.** We always pass an ordered source list and
   choose the winning name for a shared OID ourselves.
 
-We carry a pinned copy with fixes for nesting depth, range expansion, OID length,
-recovery after a stray token and lowercase names, and offer them upstream. Long
-import chains, long type chains and mass duplicates are refused before compiling.
+Only the compiler depends on the [patched parser](../../../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md).
+It follows import and type chains without recursion and rejects excessive
+duplicates before resolution.
 The project is young and has one main author, so we plan to maintain this copy.
 
 ## Decision 4: The catalog
@@ -108,7 +108,7 @@ Three immutable files, each named by its SHA-256 and listed in the index:
   with names, enumerations, display hints, units, notification objects and
   severity. It includes plain nodes, so enterprise and identity OIDs have names.
 - **Detail file**, used by core: descriptions, syntax text, module information and
-  the parent and child index.
+  parent links for building the child index.
 - **Source set**, used by core's compiler: module text, so that an upload can
   import a shipped module.
 
@@ -121,7 +121,12 @@ not memory-mapped, because a truncated mapped file would crash the process.
 
 **Which name wins.** Operator modules, then standard modules, then the pack that
 declares the enterprise number, then other packs in manifest order, then the
-newest revision. Losing names are kept in the conflict report.
+newest revision. Losing names are kept in the conflict report. A name that only
+labels a step inside another OID, such as `{ enterprises acme(9) 1 }`, does not
+define that OID: it loses to every definition and is left out of an operator
+layer. Within one pack, a newer plain identifier keeps the type, enumeration and
+notification objects of the full definition of the same OID. A severity comes
+from the definition that gives the entry its kind, never from another pack.
 
 **Layers.** Operator uploads and severities are a separate layer in CNPG that never
 edits the shipped files. Core compiles only the uploaded modules into an operator

@@ -67,6 +67,7 @@ go_test(
     # executable bit runfiles already preserves is all they need.
     data = [
         "//go/cmd/serviceradar-sample-addon",
+        "//go/cmd/webhook-addon:serviceradar-webhook-addon",
         "//rust/addon-sdk:serviceradar-rust-sample-addon",
     ],
     embed = [":addon"],
@@ -79,6 +80,7 @@ go_test(
     env = {
         "SERVICERADAR_RUST_ADDON_BIN": "$(rootpath //rust/addon-sdk:serviceradar-rust-sample-addon)",
         "SERVICERADAR_SAMPLE_ADDON_BIN": "$(rootpath //go/cmd/serviceradar-sample-addon)",
+        "SERVICERADAR_WEBHOOK_ADDON_BIN": "$(rootpath //go/cmd/webhook-addon:serviceradar-webhook-addon)",
     },
     deps = [
         "//go/pkg/addon",

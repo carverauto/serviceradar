@@ -5,6 +5,7 @@ export 'camera_hls_player.dart';
 export 'camera_live_controller.dart';
 export 'camera_models.dart';
 export 'camera_playback_scrubber.dart';
+export 'camera_pip_controller.dart';
 export 'camera_ptz_controller.dart';
 export 'camera_recordings_controller.dart';
 export 'camera_recordings_timeline.dart';

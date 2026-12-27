@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Auth.CliSessions do
   @moduledoc """
-  CLI session management context for the Settings UI.
+  CLI session management for Settings and the JSON API.
 
   Wraps `ServiceRadar.Identity.CliSession` reads + the revoke flow.
   Revoke flips the metadata row to `:revoked` *and* writes a
@@ -14,7 +14,9 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   resource; revoke obeys `cli.session.revoke_*`.
   """
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
   require Logger
@@ -40,24 +42,49 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   @doc """
   Revoke a single CLI session.
 
-  Flips the metadata row's status + stamps revoked_at/by, then writes a
-  matching token revocation so the JWT itself is rejected on the next
-  API request. Returns the updated `CliSession` record.
+  Flips the metadata row's status + stamps revoked_at/by and writes a
+  matching token revocation in one transaction, so the JWT itself is
+  rejected on the next API request. An already revoked session keeps its
+  original revoked_at/by. Returns the updated `CliSession`
+  record, or `{:error, :revocation_unavailable}` when the denylist write
+  fails; the metadata change is then rolled back and the revoke can be
+  retried.
   """
   @spec revoke(CliSession.t(), keyword()) ::
-          {:ok, CliSession.t()} | {:error, term()}
+          {:ok, CliSession.t()} | {:error, :revocation_unavailable | term()}
   def revoke(%CliSession{} = session, opts) do
     actor = Keyword.fetch!(opts, :actor)
     revoked_by = revoked_by_label(actor)
 
-    case CliSession.revoke(session, revoked_by, actor: actor) do
-      {:ok, updated} ->
-        ensure_jti_revoked(updated)
-        {:ok, updated}
+    Repo.transaction(fn ->
+      with {:ok, current} <- locked_session(session.jti),
+           {:ok, updated} <- mark_revoked(current, revoked_by, actor),
+           :ok <- ensure_jti_revoked(updated) do
+        updated
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
 
-      {:error, _reason} = error ->
-        error
+  defp locked_session(jti) do
+    actor = SystemActor.system(:cli_sessions)
+
+    CliSession
+    |> Ash.Query.for_read(:by_jti, %{jti: jti}, actor: actor)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, %CliSession{} = session} -> {:ok, session}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
     end
+  end
+
+  defp mark_revoked(%CliSession{status: :revoked} = session, _revoked_by, _actor), do: {:ok, session}
+
+  defp mark_revoked(%CliSession{} = session, revoked_by, actor) do
+    CliSession.revoke(session, revoked_by, actor: actor)
   end
 
   defp ensure_jti_revoked(%CliSession{jti: jti, user_id: user_id, expires_at: expires_at}) do
@@ -72,20 +99,14 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
         :ok
 
       {:error, reason} ->
-        # The metadata flip succeeded but the JWT denylist write failed.
-        # Surface the inconsistency so an operator can retry — the
-        # session row will read as :revoked in the Settings UI but the
-        # JWT will keep validating until the GenServer comes back. The
-        # daily cleanup worker (proposal §8) re-asserts revoked rows so
-        # this self-heals.
         Logger.warning(
-          "CLI session metadata revoked but JWT denylist write failed",
+          "CLI session JWT denylist write failed; revoke rolled back",
           jti: jti,
           user_id: user_id,
           reason: inspect(reason)
         )
 
-        :ok
+        {:error, :revocation_unavailable}
     end
   end
 

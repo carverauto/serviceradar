@@ -1,0 +1,6 @@
+# Copy to android/key.properties locally (gitignored) or supply
+# SERVICERADAR_ANDROID_KEYSTORE_* environment variables during release builds.
+storeFile=/path/to/upload-keystore.jks
+storePassword=CHANGE_ME
+keyAlias=upload
+keyPassword=CHANGE_ME

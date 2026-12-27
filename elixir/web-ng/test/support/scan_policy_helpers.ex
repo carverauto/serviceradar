@@ -15,15 +15,18 @@ defmodule ServiceRadarWebNG.ScanPolicyHelpers do
     ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: AshTestHelpers.system_actor())
   end
 
-  @doc "A viewer whose role profile adds the right to run scans, and who may not read the scan policy."
-  def scan_viewer_fixture do
+  @doc """
+  A viewer whose role profile adds the right to run scans and `extra_permissions`,
+  and who may not read the scan policy.
+  """
+  def scan_viewer_fixture(extra_permissions \\ []) do
     profile =
       RoleProfile
       |> Ash.Changeset.for_create(
         :create,
         %{
           name: "scan-viewer-#{System.unique_integer([:positive])}",
-          permissions: ["devices.view", "scans.read", "scans.execute"]
+          permissions: ["devices.view", "scans.read", "scans.execute"] ++ extra_permissions
         },
         actor: AshTestHelpers.system_actor(),
         context: %{privilege_boundary_owned: true}

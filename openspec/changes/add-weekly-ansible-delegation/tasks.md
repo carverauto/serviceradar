@@ -1,0 +1,3 @@
+- [x] Add delegation storage, owner review, list and revoke.
+- [x] Revalidate authority and pinned targets before each weekly dispatch.
+- [x] Test drift, expiry, overlap, denials and worker recovery.

@@ -228,7 +228,8 @@ class CameraRecordingsController extends ChangeNotifier {
   CameraPlaybackWindow? get prefetchedWindow => _prefetchedWindow;
   CameraPlaybackWindow? _prefetchedAfter;
   int? _prefetchingFromUs;
-  bool _renewing = false;
+  Future<void>? _prefetchInFlight;
+  int? _renewingGeneration;
   int _generation = 0;
   int _clipsGeneration = 0;
   int _playbackGeneration = 0;
@@ -812,6 +813,8 @@ class CameraRecordingsController extends ChangeNotifier {
     return _playFromInternal(targetUtc, streamProfileId: streamProfileId);
   }
 
+  List<CameraOverlayDetection> _playbackSeedDetections = const [];
+
   Future<CameraPlaybackWindow?> _playFromInternal(
     DateTime targetUtc, {
     String? streamProfileId,
@@ -827,6 +830,7 @@ class CameraRecordingsController extends ChangeNotifier {
     final targetUs = utc.microsecondsSinceEpoch;
     final blocks = playableBlocks;
     final gen = ++_playbackGeneration;
+    _playbackSeedDetections = seedDetections;
     _clearPrefetch();
     if (_state.activeWindow != null || updateSelection) {
       _setState(
@@ -886,13 +890,7 @@ class CameraRecordingsController extends ChangeNotifier {
           overlayDetections: List.unmodifiable(seedDetections),
         ),
       );
-      unawaited(
-        _loadOverlaysForActiveWindow(
-          window,
-          gen: gen,
-          seedDetections: seedDetections,
-        ),
-      );
+      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
       return window;
     } on CameraApiException catch (error) {
       if (!_isPlaybackCurrent(gen)) return null;
@@ -930,7 +928,6 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<void> _loadOverlaysForActiveWindow(
     CameraPlaybackWindow window, {
     required int gen,
-    List<CameraOverlayDetection> seedDetections = const [],
   }) async {
     try {
       final result = await api.fetchTimelineOverlays(
@@ -946,9 +943,6 @@ class CameraRecordingsController extends ChangeNotifier {
       }
       if (result.detections.isNotEmpty) {
         _setState(_state.copyWith(overlayDetections: result.detections));
-      } else if (seedDetections.isEmpty &&
-          _state.overlayDetections.isNotEmpty) {
-        _setState(_state.copyWith(overlayDetections: const []));
       }
     } on Object {
       // Overlay failures never block or interrupt playback.
@@ -974,9 +968,12 @@ class CameraRecordingsController extends ChangeNotifier {
     final nextFromUs = active.toUs;
     final coverageEndUs = _state.coverage?.toUs;
     if (coverageEndUs != null && nextFromUs >= coverageEndUs) return;
-    if ((identical(_prefetchedAfter, active) &&
-            _prefetchedWindow?.fromUs == nextFromUs) ||
-        _prefetchingFromUs == nextFromUs) {
+    if (identical(_prefetchedAfter, active) &&
+        _prefetchedWindow?.fromUs == nextFromUs) {
+      return;
+    }
+    if (_prefetchingFromUs == nextFromUs) {
+      await _prefetchInFlight;
       return;
     }
 
@@ -985,6 +982,8 @@ class CameraRecordingsController extends ChangeNotifier {
 
     final gen = _playbackGeneration;
     _prefetchingFromUs = nextFromUs;
+    final done = Completer<void>();
+    _prefetchInFlight = done.future;
     try {
       final window = await api.createPlaybackWindow(
         cameraSourceId,
@@ -1005,6 +1004,7 @@ class CameraRecordingsController extends ChangeNotifier {
           _prefetchingFromUs == nextFromUs) {
         _prefetchingFromUs = null;
       }
+      done.complete();
     }
   }
 
@@ -1046,9 +1046,9 @@ class CameraRecordingsController extends ChangeNotifier {
   /// Silently renews an expired playback ticket at [resumeAtUtc] without
   /// surfacing an error to the user.
   Future<CameraPlaybackWindow?> renewExpiredTicket(DateTime resumeAtUtc) async {
-    if (_disposed || _renewing) return null;
-    _renewing = true;
     final gen = _playbackGeneration;
+    if (_disposed || _renewingGeneration == gen) return null;
+    _renewingGeneration = gen;
     final bounds = _computeWindowBounds(
       resumeAtUtc.toUtc().microsecondsSinceEpoch,
     );
@@ -1073,14 +1073,16 @@ class CameraRecordingsController extends ChangeNotifier {
           clearCurrentBlockIndex: nextBlockIndex == null,
           currentPosition: Duration.zero,
           clearError: true,
+          overlayDetections: List.unmodifiable(_playbackSeedDetections),
         ),
       );
+      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
       return window;
     } on Object {
       // Silent renewal never replaces active playback state with an error.
       return null;
     } finally {
-      _renewing = false;
+      if (_renewingGeneration == gen) _renewingGeneration = null;
     }
   }
 

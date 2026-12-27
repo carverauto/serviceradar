@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
+  alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Logger
@@ -1190,6 +1191,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   # the shell while the new batch is in flight.
   defp reset_supplemental_defaults(socket) do
     socket
+    |> assign(:deletion_sightings, nil)
     |> assign(:network_interfaces, [])
     |> assign(:interfaces_error, nil)
     |> assign(:has_ifaces, false)
@@ -1465,7 +1467,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     # same-page submit into a push_navigate to the index (a self-inflicted
     # remount). A broad `in:devices` search (no uid:) still navigates to the list.
     page_path =
-      if String.starts_with?(query, "in:devices") and not String.contains?(query, "uid:") do
+      if String.starts_with?(query, "in:devices") and not uid_filter?(query) do
         "/devices"
       else
         page_path
@@ -2240,5 +2242,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       %{"id" => ^trace_id, "time" => %DateTime{} = time} -> time
       _ -> nil
     end)
+  end
+
+  defp uid_filter?(query) do
+    query
+    |> SRQLBuilder.tokenize()
+    |> Enum.any?(&(&1 |> String.trim_leading("!") |> String.starts_with?("uid:")))
   end
 end
