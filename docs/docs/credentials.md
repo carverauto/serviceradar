@@ -564,8 +564,9 @@ if it is absent; otherwise, it updates only the CLI policy fields, preserving
 the default role and IdP role mappings. The scope permits configuration calls
 and plugin/package reads; each endpoint still checks RBAC:
 `settings.credentials.manage` for secrets and
-rules, `ansible.controllers.manage` for controllers, `plugins.view` for plugin
-reads, and `plugins.assign` for assignment writes.
+rules, `plugins.view` for plugin reads, and `plugins.assign` for assignment
+writes. For controller access and the additional checks on credential use,
+see [Ansible API permissions](./ansible-provisioning-api.md#authentication-and-permissions).
 
 ## Provider setup
 
