@@ -1904,6 +1904,64 @@ void main() {
     );
 
     testWidgets(
+      'a replacement player that finishes initializing after native PiP failed never seeks or plays the failed recording',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+
+        hlsFactory.holdInitialization = true;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final replacement = hlsFactory.created.last;
+        expect(replacement.uri.path, contains('synthetic-ticket-2'));
+        expect(replacement.isInitialized, isFalse);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 40000,
+          'authError': false,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 40000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        replacement.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+
+        expect(replacement.isInitialized, isTrue);
+        expect(replacement.seeks, isEmpty);
+        expect(replacement.playCount, 0);
+      },
+    );
+
+    testWidgets(
       'seeking back in iOS PiP while the next recording window loads keeps the current window',
       (tester) async {
         final h = await _RecordingHarness.mount(

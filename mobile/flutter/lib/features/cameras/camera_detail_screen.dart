@@ -413,7 +413,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool get _isInlineHlsDeferred =>
       _isBackgroundedOutsidePip || (widget.isAppLocked?.call() ?? false);
 
+  bool get _isActiveRecordingFailed {
+    final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    return uri != null && uri == _failedPlaylistUri;
+  }
+
   bool get _dartHlsControlsLocked =>
+      _isActiveRecordingFailed ||
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
 
@@ -437,7 +443,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     final player = _hlsPlayer;
     final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
-    if (uri == null || uri == _failedPlaylistUri) return;
+    if (uri == null || _isActiveRecordingFailed) return;
     if (player == null) {
       unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
       return;
@@ -454,7 +460,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   CameraPipPlaybackContext? _currentPipContext() {
     if (_isRecordingMode) {
       final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
-      if (uri == null || uri == _failedPlaylistUri) return null;
+      if (uri == null || _isActiveRecordingFailed) return null;
       if (_isNativeExternalPipActive) {
         return CameraPipPlaybackContext(
           mode: CameraPipMode.hls,
@@ -832,6 +838,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
+    if (_isActiveRecordingFailed) return;
     if (_isInlineHlsDeferred) {
       _isInlineHlsResumeDeferred = true;
       return;
@@ -940,9 +947,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
     if (active == null) return;
-    final playlistUri =
-        _activePlaylistUri ?? _recordingsController.state.playlistUri;
-    if (playlistUri == _failedPlaylistUri) return;
+    if (_isActiveRecordingFailed) return;
     if (_ticketRenewalsWithoutPlayback >= _maxTicketRenewalsWithoutPlayback) {
       _markRecordingFailed();
       return;
