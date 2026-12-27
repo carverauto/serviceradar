@@ -1,8 +1,8 @@
 //! Bounded passive RTSP (`tcp/554,8554`) and ONVIF WS-Discovery (`udp/3702`)
 //! dissector.
 //!
-//! Uses linear prefix scanning with a strict scope allowlist (`hardware/`,
-//! `name/`); never builds an unbounded XML DOM and never emits credentials,
+//! Uses linear prefix scanning with a strict scope allowlist (`hardware/`);
+//! never builds an unbounded XML DOM and never emits credentials,
 //! paths, or non-allowlisted scopes.
 
 use crate::dpi::text_headers::{
@@ -21,7 +21,6 @@ pub struct CameraObservation {
     pub server: Option<String>,
     pub device_types: Vec<String>,
     pub hardware: Option<String>,
-    pub model_name: Option<String>,
 }
 
 const RTSP_METHODS: &[&str] = &[
@@ -63,7 +62,6 @@ fn parse_rtsp(slice: &[u8]) -> Option<CameraObservation> {
         server: header_token(headers, "server"),
         device_types: Vec::new(),
         hardware: None,
-        model_name: None,
     })
 }
 
@@ -89,18 +87,15 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     }
 
     let mut hardware = None;
-    let mut model_name = None;
     if let Some(scopes_raw) = extract_xml_element_text(text, "Scopes") {
         for scope in scopes_raw.split_whitespace().take(32) {
             if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/") {
                 hardware = sanitize_scope_value(value);
-            } else if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/name/") {
-                model_name = sanitize_scope_value(value);
             }
         }
     }
 
-    if device_types.is_empty() && hardware.is_none() && model_name.is_none() {
+    if device_types.is_empty() && hardware.is_none() {
         return None;
     }
 
@@ -109,7 +104,6 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
         server: None,
         device_types,
         hardware,
-        model_name,
     })
 }
 
@@ -166,7 +160,7 @@ mod tests {
         assert_eq!(obs.protocol, CameraProtocol::OnvifWsDiscovery);
         assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter", "Device"]);
         assert_eq!(obs.hardware.as_deref(), Some("CAM-100"));
-        assert_eq!(obs.model_name.as_deref(), Some("Lobby Dome"));
+        assert!(!format!("{obs:?}").contains("Lobby"));
         assert!(!format!("{obs:?}").contains("secret-site"));
         assert!(!format!("{obs:?}").contains("token=abc"));
 

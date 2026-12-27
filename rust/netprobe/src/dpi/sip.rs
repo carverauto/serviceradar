@@ -1,16 +1,32 @@
 //! Bounded passive SIP/SDP dissector (`udp,tcp/5060,5061`).
 //!
-//! Extracts only `Server`/`User-Agent` headers and SDP media presence flags;
-//! never reads `From`, `To`, `Contact`, `Call-ID`, or SIP URIs.
+//! Extracts only `Server`/`User-Agent` product tokens and SDP media presence
+//! flags; never reads `From`, `To`, `Contact`, `Call-ID`, and drops SIP/tel
+//! URIs and phone numbers from retained banners.
+
+use std::fmt;
 
 use crate::dpi::text_headers::{bounded_slice, header_token, split_header_block};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+const MIN_PHONE_DIGITS: usize = 7;
+
+#[derive(Clone, Eq, PartialEq)]
 pub struct SipObservation {
     pub is_response: bool,
     pub banner: Option<String>,
     pub has_audio: bool,
     pub has_video: bool,
+}
+
+impl fmt::Debug for SipObservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SipObservation")
+            .field("is_response", &self.is_response)
+            .field("banner", &self.banner.as_ref().map(|_| "<redacted>"))
+            .field("has_audio", &self.has_audio)
+            .field("has_video", &self.has_video)
+            .finish()
+    }
 }
 
 pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
@@ -22,7 +38,9 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         return None;
     }
 
-    let banner = header_token(headers, "server").or_else(|| header_token(headers, "user-agent"));
+    let banner = header_token(headers, "server")
+        .and_then(|value| product_tokens(&value))
+        .or_else(|| header_token(headers, "user-agent").and_then(|value| product_tokens(&value)));
     let (has_audio, has_video) = scan_sdp_media(slice);
 
     Some(SipObservation {
@@ -31,6 +49,49 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         has_audio,
         has_video,
     })
+}
+
+/// Keep only product/version tokens: drop anything carrying a URI scheme or
+/// `@`, and any run of numeric tokens that together form a phone number.
+fn product_tokens(banner: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut numeric_run: Vec<&str> = Vec::new();
+    let mut run_digits = 0usize;
+    for token in banner.split_whitespace() {
+        let trimmed = token.trim_matches(|c| matches!(c, '<' | '>' | ',' | ';' | '"'));
+        if is_phone_chars(trimmed) {
+            run_digits += trimmed.chars().filter(char::is_ascii_digit).count();
+            numeric_run.push(token);
+            continue;
+        }
+        if run_digits < MIN_PHONE_DIGITS {
+            kept.append(&mut numeric_run);
+        }
+        numeric_run.clear();
+        run_digits = 0;
+        if !carries_address(trimmed) {
+            kept.push(token);
+        }
+    }
+    if run_digits < MIN_PHONE_DIGITS {
+        kept.append(&mut numeric_run);
+    }
+    (!kept.is_empty()).then(|| kept.join(" "))
+}
+
+fn is_phone_chars(token: &str) -> bool {
+    token.chars().any(|c| c.is_ascii_digit())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '/'))
+}
+
+fn carries_address(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    token.contains('@')
+        || ["sip:", "sips:", "tel:"]
+            .iter()
+            .any(|scheme| lower.contains(scheme))
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -72,10 +133,30 @@ m=video 4002 RTP/AVP 96\r\n";
         assert!(obs.has_video);
         assert!(!format!("{obs:?}").contains("5550100"));
         assert!(!format!("{obs:?}").contains("pbx.example.com"));
+        assert!(!format!("{obs:?}").contains("ExamplePhone"));
 
         for prefix_len in 0..raw.len() {
             let _ = parse_sip(&raw[..prefix_len]);
         }
+    }
+
+    #[test]
+    fn strips_sip_uris_and_phone_numbers_from_server_and_user_agent() {
+        let server = b"SIP/2.0 200 OK\r\n\
+Server: ExamplePBX 20.1 <sip:100@pbx.example.com> tel:+15550100123\r\n\r\n";
+        let obs = parse_sip(server).expect("SIP response parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX 20.1"));
+
+        let agent = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+User-Agent: ExamplePhone +1 555 0100 123 user@pbx.example.com T54W 96.86.0.70\r\n\r\n";
+        let obs = parse_sip(agent).expect("SIP request parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W 96.86.0.70"));
+
+        let only_identity = b"SIP/2.0 200 OK\r\n\
+Server: sip:200@pbx.example.com 555-0142\r\n\
+User-Agent: ExamplePhone\r\n\r\n";
+        let obs = parse_sip(only_identity).expect("SIP response parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
     }
 
     #[test]

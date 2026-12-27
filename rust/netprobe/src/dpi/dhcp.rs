@@ -37,7 +37,8 @@ pub struct DhcpInternalObservation {
     pub chaddr: Option<[u8; 6]>,
     pub client_id_type: Option<u8>,
     pub duid_type: Option<u16>,
-    pub enterprise_number: Option<u32>,
+    pub duid_enterprise_number: Option<u32>,
+    pub vendor_class_enterprise_number: Option<u32>,
     vendor_class: Option<String>,
     hostname: Option<String>,
 }
@@ -56,10 +57,14 @@ impl fmt::Debug for DhcpInternalObservation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DhcpInternalObservation")
             .field("summary", &self.summary)
-            .field("chaddr", &self.chaddr)
+            .field("chaddr", &self.chaddr.as_ref().map(|_| "<redacted>"))
             .field("client_id_type", &self.client_id_type)
             .field("duid_type", &self.duid_type)
-            .field("enterprise_number", &self.enterprise_number)
+            .field("duid_enterprise_number", &self.duid_enterprise_number)
+            .field(
+                "vendor_class_enterprise_number",
+                &self.vendor_class_enterprise_number,
+            )
             .field(
                 "vendor_class",
                 &self.vendor_class.as_ref().map(|_| "<redacted>"),
@@ -114,15 +119,37 @@ const DHCPV6_OPTION_CLIENT_ID: u16 = 1;
 const DHCPV6_OPTION_ORO: u16 = 6;
 const DHCPV6_OPTION_VENDOR_CLASS: u16 = 16;
 const DHCPV6_OPTION_FQDN: u16 = 39;
-const MAX_OPTIONS: usize = 64;
-const MAX_PRL_LEN: usize = 64;
+
+/// Parser limits. The public summary parsers keep their historical unbounded
+/// behavior; classification parsing applies the strict Phase 1 bounds.
+#[derive(Clone, Copy)]
+struct ParseBounds {
+    max_options: usize,
+    max_prl_len: usize,
+    classification: bool,
+}
+
+const SUMMARY_BOUNDS: ParseBounds = ParseBounds {
+    max_options: usize::MAX,
+    max_prl_len: usize::MAX,
+    classification: false,
+};
+
+const CLASSIFICATION_BOUNDS: ParseBounds = ParseBounds {
+    max_options: 64,
+    max_prl_len: 64,
+    classification: true,
+};
 
 pub fn parse_dhcpv4(payload: &[u8]) -> Option<DhcpObservation> {
-    parse_dhcpv4_internal(payload).map(|internal| internal.summary)
+    parse_dhcpv4_with(payload, SUMMARY_BOUNDS).map(|internal| internal.summary)
 }
 
 pub fn parse_dhcpv4_internal(payload: &[u8]) -> Option<DhcpInternalObservation> {
-    let payload = bounded_slice(payload);
+    parse_dhcpv4_with(bounded_slice(payload), CLASSIFICATION_BOUNDS)
+}
+
+fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternalObservation> {
     if payload.len() < DHCPV4_MIN_LEN {
         return None;
     }
@@ -150,7 +177,7 @@ pub fn parse_dhcpv4_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
     let mut offset = DHCPV4_OPTIONS_OFFSET;
     let mut seen_options = 0usize;
 
-    while offset < payload.len() && seen_options < MAX_OPTIONS {
+    while offset < payload.len() && seen_options < bounds.max_options {
         let code = payload[offset];
         offset += 1;
 
@@ -172,9 +199,13 @@ pub fn parse_dhcpv4_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
                 summary.message_type = Some(message_type(value[0]));
             }
             DHCP_PARAMETER_REQUEST_LIST_OPTION => {
-                summary
-                    .parameter_request_list
-                    .extend(value.iter().take(MAX_PRL_LEN).copied().map(u16::from));
+                summary.parameter_request_list.extend(
+                    value
+                        .iter()
+                        .take(bounds.max_prl_len)
+                        .copied()
+                        .map(u16::from),
+                );
             }
             DHCP_VENDOR_CLASS_OPTION => {
                 summary.vendor_class_present = true;
@@ -202,23 +233,27 @@ pub fn parse_dhcpv4_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
         chaddr,
         client_id_type,
         duid_type: None,
-        enterprise_number: None,
+        duid_enterprise_number: None,
+        vendor_class_enterprise_number: None,
         vendor_class,
         hostname,
     })
 }
 
 pub fn parse_dhcpv6(payload: &[u8]) -> Option<DhcpObservation> {
-    parse_dhcpv6_internal(payload).map(|internal| internal.summary)
+    parse_dhcpv6_with(payload, SUMMARY_BOUNDS).map(|internal| internal.summary)
 }
 
 pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> {
-    let payload = bounded_slice(payload);
+    parse_dhcpv6_with(bounded_slice(payload), CLASSIFICATION_BOUNDS)
+}
+
+fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternalObservation> {
     if payload.len() < 4 {
         return None;
     }
     let msg_code = payload[0];
-    if msg_code == 0 || msg_code > 13 {
+    if bounds.classification && (msg_code == 0 || msg_code > 13) {
         return None;
     }
 
@@ -231,11 +266,12 @@ pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
     let mut vendor_class = None;
     let mut hostname = None;
     let mut duid_type = None;
-    let mut enterprise_number = None;
+    let mut duid_enterprise_number = None;
+    let mut vendor_class_enterprise_number = None;
     let mut offset = 4usize;
     let mut seen_options = 0usize;
 
-    while offset + 4 <= payload.len() && seen_options < MAX_OPTIONS {
+    while offset + 4 <= payload.len() && seen_options < bounds.max_options {
         let code = u16::from_be_bytes([payload[offset], payload[offset + 1]]);
         let length = usize::from(u16::from_be_bytes([
             payload[offset + 2],
@@ -252,12 +288,12 @@ pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
                 let kind = u16::from_be_bytes([value[0], value[1]]);
                 duid_type = Some(kind);
                 if kind == 2 && value.len() >= 6 {
-                    enterprise_number =
+                    duid_enterprise_number =
                         Some(u32::from_be_bytes([value[2], value[3], value[4], value[5]]));
                 }
             }
             DHCPV6_OPTION_ORO => {
-                for chunk in value.as_chunks::<2>().0.iter().take(MAX_PRL_LEN) {
+                for chunk in value.as_chunks::<2>().0.iter().take(bounds.max_prl_len) {
                     summary
                         .parameter_request_list
                         .push(u16::from_be_bytes(*chunk));
@@ -266,7 +302,7 @@ pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
             DHCPV6_OPTION_VENDOR_CLASS => {
                 summary.vendor_class_present = true;
                 if value.len() >= 6 {
-                    enterprise_number =
+                    vendor_class_enterprise_number =
                         Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
                     let class_len = usize::from(u16::from_be_bytes([value[4], value[5]]));
                     if let Some(end) = 6usize.checked_add(class_len)
@@ -274,8 +310,6 @@ pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
                     {
                         vendor_class = sanitize_bytes(class_bytes, MAX_TOKEN_LEN);
                     }
-                } else {
-                    vendor_class = sanitize_bytes(value, MAX_TOKEN_LEN);
                 }
             }
             DHCPV6_OPTION_FQDN if value.len() > 1 => {
@@ -290,7 +324,8 @@ pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> 
         chaddr: None,
         client_id_type: None,
         duid_type,
-        enterprise_number,
+        duid_enterprise_number,
+        vendor_class_enterprise_number,
         vendor_class,
         hostname,
     })
@@ -378,6 +413,7 @@ mod tests {
         let debug = format!("{obs:?}");
         assert!(!debug.contains("secret-vendor-class"));
         assert!(!debug.contains("host-secret"));
+        assert!(!debug.contains("94, 0, 83, 16"));
 
         for prefix_len in 0..packet.len() {
             let _ = parse_dhcpv4_internal(&packet[..prefix_len]);
@@ -403,7 +439,8 @@ mod tests {
         let packet = dhcpv6_packet();
         let obs = parse_dhcpv6_internal(&packet).expect("valid DHCPv6 packet parses");
         assert_eq!(obs.duid_type, Some(2));
-        assert_eq!(obs.enterprise_number, Some(32473));
+        assert_eq!(obs.duid_enterprise_number, Some(32473));
+        assert_eq!(obs.vendor_class_enterprise_number, Some(64496));
         assert_eq!(obs.vendor_class(), Some("secret-vendor"));
         assert_eq!(obs.hostname(), Some("client.example.com"));
 
@@ -414,6 +451,69 @@ mod tests {
         for prefix_len in 0..packet.len() {
             let _ = parse_dhcpv6_internal(&packet[..prefix_len]);
         }
+    }
+
+    #[test]
+    fn dhcpv6_enterprise_numbers_keep_their_source_in_either_option_order() {
+        let header = [1u8, 0xaa, 0xbb, 0xcc];
+        let duid = dhcpv6_option(
+            1,
+            &[&2u16.to_be_bytes()[..], &32473u32.to_be_bytes(), &[1, 2]],
+        );
+        let vclass = dhcpv6_option(
+            16,
+            &[&64496u32.to_be_bytes()[..], &4u16.to_be_bytes(), b"axis"],
+        );
+        for options in [[&duid, &vclass], [&vclass, &duid]] {
+            let mut packet = header.to_vec();
+            for option in options {
+                packet.extend_from_slice(option);
+            }
+            let obs = parse_dhcpv6_internal(&packet).expect("valid DHCPv6 packet parses");
+            assert_eq!(obs.duid_enterprise_number, Some(32473));
+            assert_eq!(obs.vendor_class_enterprise_number, Some(64496));
+            assert_eq!(obs.vendor_class(), Some("axis"));
+        }
+    }
+
+    #[test]
+    fn dhcpv6_short_vendor_class_is_not_read_as_raw_text() {
+        let mut packet = vec![1u8, 0xaa, 0xbb, 0xcc];
+        packet.extend_from_slice(&dhcpv6_option(16, &[b"axis"]));
+        let obs = parse_dhcpv6_internal(&packet).expect("valid DHCPv6 framing parses");
+        assert!(obs.summary.vendor_class_present);
+        assert_eq!(obs.vendor_class(), None);
+        assert_eq!(obs.vendor_class_enterprise_number, None);
+    }
+
+    #[test]
+    fn public_parsers_keep_unbounded_summary_behavior() {
+        let mut v4 = vec![0u8; 240];
+        v4[0] = 1;
+        v4[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        v4.extend_from_slice(&[53, 1, 1, 55, 65]);
+        v4.extend(1u8..=65);
+        v4.push(255);
+        let summary = parse_dhcpv4(&v4).expect("valid DHCPv4 packet parses");
+        assert_eq!(summary.parameter_request_list.len(), 65);
+        let internal = parse_dhcpv4_internal(&v4).expect("valid DHCPv4 packet parses");
+        assert_eq!(internal.summary.parameter_request_list.len(), 64);
+
+        let mut v6 = vec![99u8, 0xaa, 0xbb, 0xcc];
+        v6.extend_from_slice(&dhcpv6_option(6, &[&23u16.to_be_bytes()[..]]));
+        let summary = parse_dhcpv6(&v6).expect("public parser accepts any message code");
+        assert_eq!(summary.message_type, Some(DhcpMessageType::Other(99)));
+        assert!(parse_dhcpv6_internal(&v6).is_none());
+    }
+
+    fn dhcpv6_option(code: u16, parts: &[&[u8]]) -> Vec<u8> {
+        let len: usize = parts.iter().map(|part| part.len()).sum();
+        let mut out = code.to_be_bytes().to_vec();
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+        for part in parts {
+            out.extend_from_slice(part);
+        }
+        out
     }
 
     #[test]
@@ -464,7 +564,7 @@ mod tests {
         let vendor = b"secret-vendor";
         packet.extend_from_slice(&16u16.to_be_bytes());
         packet.extend_from_slice(&((6 + vendor.len()) as u16).to_be_bytes());
-        packet.extend_from_slice(&32473u32.to_be_bytes());
+        packet.extend_from_slice(&64496u32.to_be_bytes());
         packet.extend_from_slice(&(vendor.len() as u16).to_be_bytes());
         packet.extend_from_slice(vendor);
         // Option 39: Client FQDN

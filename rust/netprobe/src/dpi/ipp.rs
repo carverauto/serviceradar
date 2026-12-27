@@ -1,7 +1,8 @@
 //! Bounded passive IPP (`tcp/631`) and JetDirect/PJL (`tcp/9100`) dissector.
 //!
-//! Requires valid IPP binary/HTTP framing or PJL command/UEL signatures; rejects
-//! arbitrary opaque bytes sent on printer ports.
+//! Requires valid IPP binary framing or a PJL `@PJL INFO ID` response; the
+//! HTTP `POST /ipp/` request line is accepted only under explicit opt-in.
+//! Rejects arbitrary opaque bytes sent on printer ports.
 
 use crate::dpi::text_headers::{MAX_TOKEN_LEN, bounded_slice, sanitize_token, split_header_block};
 
@@ -19,26 +20,25 @@ pub struct PrinterObservation {
     pub model_hint: Option<String>,
 }
 
-pub fn parse_ipp_or_jetdirect(payload: &[u8]) -> Option<PrinterObservation> {
+pub fn parse_ipp_or_jetdirect(
+    payload: &[u8],
+    capture_http_uri: bool,
+) -> Option<PrinterObservation> {
     let slice = bounded_slice(payload);
     parse_pjl(slice)
-        .or_else(|| parse_ipp_http(slice))
+        .or_else(|| capture_http_uri.then(|| parse_ipp_http(slice)).flatten())
         .or_else(|| parse_ipp_binary(slice))
 }
 
 fn parse_ipp_http(slice: &[u8]) -> Option<PrinterObservation> {
-    let (first_line, headers) = split_header_block(slice)?;
-    let lower = first_line.to_ascii_lowercase();
-    let is_ipp_request = lower.starts_with("post /ipp")
-        || lower.starts_with("post /printers/")
-        || lower.starts_with("get /ipp");
-    if !is_ipp_request {
+    let (first_line, _) = split_header_block(slice)?;
+    let (target, version) = first_line.strip_prefix("POST ")?.split_once(' ')?;
+    if !target.starts_with("/ipp/") || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return None;
     }
-    let model_hint = crate::dpi::text_headers::header_token(headers, "server");
     Some(PrinterObservation {
         protocol: PrintProtocol::Ipp,
-        model_hint,
+        model_hint: None,
     })
 }
 
@@ -74,27 +74,18 @@ fn parse_pjl(slice: &[u8]) -> Option<PrinterObservation> {
     } else {
         slice
     };
-    if !trimmed.starts_with(b"@PJL") {
+    let text = std::str::from_utf8(trimmed).ok()?;
+    let mut lines = text.lines();
+    if !lines.next()?.trim().eq_ignore_ascii_case("@PJL INFO ID") {
         return None;
     }
-    let text = std::str::from_utf8(trimmed).ok()?;
-    let model_hint = extract_pjl_info_id(text);
+    let model = lines.next()?.trim();
+    let quoted = model.strip_prefix('"')?.strip_suffix('"')?;
+    let model_hint = Some(sanitize_token(quoted, MAX_TOKEN_LEN)?);
     Some(PrinterObservation {
         protocol: PrintProtocol::JetDirectPjl,
         model_hint,
     })
-}
-
-fn extract_pjl_info_id(text: &str) -> Option<String> {
-    let mut lines = text.lines().take(16);
-    while let Some(line) = lines.next() {
-        let upper = line.trim().to_ascii_uppercase();
-        if upper.starts_with("@PJL INFO ID") {
-            let next = lines.next()?;
-            return sanitize_token(next.trim().trim_matches('"'), MAX_TOKEN_LEN);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -102,28 +93,55 @@ mod tests {
     use super::{PrintProtocol, parse_ipp_or_jetdirect};
 
     #[test]
-    fn parses_ipp_binary_and_http_and_pjl_info_id() {
+    fn parses_ipp_binary_and_pjl_info_id_response() {
         let ipp_bin = [0x02, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x01, 0x01];
-        let obs = parse_ipp_or_jetdirect(&ipp_bin).expect("IPP binary parses");
-        assert_eq!(obs.protocol, PrintProtocol::Ipp);
-
-        let ipp_http = b"POST /ipp/print HTTP/1.1\r\nContent-Type: application/ipp\r\n\r\n";
-        let obs = parse_ipp_or_jetdirect(ipp_http).expect("IPP HTTP parses");
+        let obs = parse_ipp_or_jetdirect(&ipp_bin, false).expect("IPP binary parses");
         assert_eq!(obs.protocol, PrintProtocol::Ipp);
 
         let pjl = b"\x1b%-12345X@PJL INFO ID\r\n\"ExampleLaser 4000\"\r\n\x0c";
-        let obs = parse_ipp_or_jetdirect(pjl).expect("PJL parses");
+        let obs = parse_ipp_or_jetdirect(pjl, false).expect("PJL parses");
         assert_eq!(obs.protocol, PrintProtocol::JetDirectPjl);
         assert_eq!(obs.model_hint.as_deref(), Some("ExampleLaser 4000"));
 
         for prefix_len in 0..pjl.len() {
-            let _ = parse_ipp_or_jetdirect(&pjl[..prefix_len]);
+            let _ = parse_ipp_or_jetdirect(&pjl[..prefix_len], false);
+        }
+    }
+
+    #[test]
+    fn http_ipp_uri_requires_opt_in_and_exact_path_boundary() {
+        let ipp_http = b"POST /ipp/print HTTP/1.1\r\nServer: ExampleServer\r\n\r\n";
+        assert!(parse_ipp_or_jetdirect(ipp_http, false).is_none());
+        let obs = parse_ipp_or_jetdirect(ipp_http, true).expect("opted-in IPP URI parses");
+        assert_eq!(obs.protocol, PrintProtocol::Ipp);
+        assert_eq!(obs.model_hint, None);
+
+        for rejected in [
+            &b"POST /ippother HTTP/1.1\r\n\r\n"[..],
+            b"POST /printers/queue HTTP/1.1\r\n\r\n",
+            b"GET /ipp/print HTTP/1.1\r\n\r\n",
+        ] {
+            assert!(parse_ipp_or_jetdirect(rejected, true).is_none());
+        }
+    }
+
+    #[test]
+    fn pjl_accepts_only_info_id_responses() {
+        for rejected in [
+            &b"\x1b%-12345X@PJL JOB NAME=\"Example\"\r\n@PJL ENTER LANGUAGE=PCL\r\n"[..],
+            b"@PJL INFO ID\r\n",
+            b"@PJL INFO ID\r\n@PJL INFO STATUS\r\n",
+            b"@PJL SET COPIES=1\r\n@PJL INFO ID\r\n\"ExampleLaser\"\r\n",
+        ] {
+            assert!(parse_ipp_or_jetdirect(rejected, false).is_none());
         }
     }
 
     #[test]
     fn rejects_opaque_bytes_on_printer_ports() {
-        assert!(parse_ipp_or_jetdirect(b"opaque binary payload").is_none());
-        assert!(parse_ipp_or_jetdirect(&[0x09, 0x09, 0x00, 0x02, 0, 0, 0, 1, 0x01]).is_none());
+        assert!(parse_ipp_or_jetdirect(b"opaque binary payload", true).is_none());
+        assert!(
+            parse_ipp_or_jetdirect(&[0x09, 0x09, 0x00, 0x02, 0, 0, 0, 1, 0x01], true).is_none()
+        );
     }
 }

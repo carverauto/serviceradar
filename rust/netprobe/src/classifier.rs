@@ -11,6 +11,7 @@
 //! memory unless explicit `CaptureFlags` opt-in bits are enabled.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub const MAX_EVIDENCE_SOURCES: usize = 16;
 pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
+const BUNDLED_RULE_PACK_SHA256: &str =
+    "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -94,6 +97,7 @@ impl EvidenceFamily {
 pub struct CaptureFlags {
     pub dhcp_hostname: bool,
     pub dhcp_vendor_class: bool,
+    pub http_uri: bool,
 }
 
 /// Canonical per-host anchor key. A locally administered (randomized) MAC MUST
@@ -132,7 +136,7 @@ impl AnchorKey {
 
 /// Normalized signal delivered into `HostSignalCache` by Phase 1 dissectors
 /// or existing fingerprint modules.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct HostSignals {
     pub protocol: Option<String>,
     pub dhcp_prl_csv: Option<String>,
@@ -146,7 +150,6 @@ pub struct HostSignals {
     pub rtsp_server: Option<String>,
     pub onvif_types: Vec<String>,
     pub onvif_hardware: Option<String>,
-    pub onvif_model_name: Option<String>,
     pub sip_banner: Option<String>,
     pub sip_has_audio: bool,
     pub sip_has_video: bool,
@@ -159,6 +162,38 @@ pub struct HostSignals {
     pub recog_version: Option<String>,
     pub recog_os_family: Option<String>,
     pub firmware_version: Option<String>,
+}
+
+impl fmt::Debug for HostSignals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| "<redacted>");
+        f.debug_struct("HostSignals")
+            .field("protocol", &self.protocol)
+            .field("dhcp_prl_csv", &self.dhcp_prl_csv)
+            .field("dhcp_vendor_class", &redacted(&self.dhcp_vendor_class))
+            .field("dhcp_hostname", &redacted(&self.dhcp_hostname))
+            .field("ssdp_server", &self.ssdp_server)
+            .field("ssdp_target_type", &self.ssdp_target_type)
+            .field("nbns_roles", &self.nbns_roles)
+            .field("llmnr_responder", &self.llmnr_responder)
+            .field("ipp_model_hint", &self.ipp_model_hint)
+            .field("rtsp_server", &self.rtsp_server)
+            .field("onvif_types", &self.onvif_types)
+            .field("onvif_hardware", &self.onvif_hardware)
+            .field("sip_banner", &redacted(&self.sip_banner))
+            .field("sip_has_audio", &self.sip_has_audio)
+            .field("sip_has_video", &self.sip_has_video)
+            .field("mdns_services", &self.mdns_services)
+            .field("mdns_model", &self.mdns_model)
+            .field("p0f_os_family", &self.p0f_os_family)
+            .field("ja4", &self.ja4)
+            .field("hassh", &self.hassh)
+            .field("recog_product", &self.recog_product)
+            .field("recog_version", &self.recog_version)
+            .field("recog_os_family", &self.recog_os_family)
+            .field("firmware_version", &self.firmware_version)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -253,10 +288,19 @@ pub struct RulePack {
 
 impl RulePack {
     pub fn bundled() -> Result<Self> {
-        Self::from_json(BUNDLED_RULE_PACK_JSON)
+        Self::from_json(BUNDLED_RULE_PACK_JSON, BUNDLED_RULE_PACK_SHA256)
     }
 
-    pub fn from_json(raw: &str) -> Result<Self> {
+    /// Load a rule pack only when its SHA-256 matches `expected_sha256`.
+    pub fn from_json(raw: &str, expected_sha256: &str) -> Result<Self> {
+        let sha256 = hex_lower(&Sha256::digest(raw.as_bytes()));
+        if !sha256.eq_ignore_ascii_case(expected_sha256.trim()) {
+            bail!("rule pack sha256 {sha256} does not match expected {expected_sha256}");
+        }
+        Self::parse(raw, sha256)
+    }
+
+    fn parse(raw: &str, sha256: String) -> Result<Self> {
         let parsed: RawRulePack = serde_json::from_str(raw)?;
         if parsed.schema_version != 1 {
             bail!(
@@ -296,9 +340,6 @@ impl RulePack {
                 .cmp(&left.priority)
                 .then_with(|| left.id.cmp(&right.id))
         });
-
-        let digest = Sha256::digest(raw.as_bytes());
-        let sha256 = hex_lower(&digest);
 
         Ok(Self {
             version: parsed.pack_version,
@@ -365,7 +406,28 @@ impl AssetClassificationObservation {
         hasher.update(self.os_family.as_deref().unwrap_or("").as_bytes());
         hasher.update([0]);
         hasher.update(self.firmware_version.as_deref().unwrap_or("").as_bytes());
-        hasher.update([0, self.confidence, u8::from(self.disagreement)]);
+        hasher.update([0]);
+        hasher.update(self.role.as_deref().unwrap_or("").as_bytes());
+        hasher.update([0]);
+        hasher.update(self.captured_hostname.as_deref().unwrap_or("").as_bytes());
+        hasher.update([0]);
+        hasher.update(
+            self.captured_vendor_class
+                .as_deref()
+                .unwrap_or("")
+                .as_bytes(),
+        );
+        hasher.update([0]);
+        hasher.update(self.rule_pack_version.as_bytes());
+        hasher.update([0]);
+        hasher.update(self.rule_pack_sha256.as_bytes());
+        hasher.update([0]);
+        hasher.update([
+            u8::from(self.purdue_level.is_some()),
+            self.purdue_level.unwrap_or(0),
+            self.confidence,
+            u8::from(self.disagreement),
+        ]);
         for proto in &self.observed_protocols {
             hasher.update(proto.as_bytes());
             hasher.update([b',']);
@@ -406,13 +468,75 @@ impl AssetClassificationBatch {
     }
 }
 
-#[derive(Clone, Debug)]
+type HostKey = (u32, AnchorKey);
+
+/// Bounded map with TTL expiry and coldest-entry eviction, ordered by last
+/// observation time so updates and expiry avoid full-map scans.
+struct TimedLru<V> {
+    capacity: usize,
+    ttl_ns: i64,
+    entries: HashMap<HostKey, (i64, V)>,
+    order: BTreeSet<(i64, HostKey)>,
+}
+
+impl<V: Default> TimedLru<V> {
+    fn new(capacity: usize, ttl: Duration) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            ttl_ns: ttl.as_nanos().min(i64::MAX as u128) as i64,
+            entries: HashMap::new(),
+            order: BTreeSet::new(),
+        }
+    }
+
+    fn evict_expired(&mut self, now_unix_nano: i64) {
+        while let Some(&(last_seen, key)) = self.order.first() {
+            if now_unix_nano.saturating_sub(last_seen) <= self.ttl_ns {
+                break;
+            }
+            self.order.pop_first();
+            self.entries.remove(&key);
+        }
+    }
+
+    fn touch(&mut self, key: HostKey, now_unix_nano: i64) -> &mut V {
+        self.evict_expired(now_unix_nano);
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= self.capacity
+            && let Some((_, coldest)) = self.order.pop_first()
+        {
+            self.entries.remove(&coldest);
+        }
+        let mut inserted = false;
+        let slot = self.entries.entry(key).or_insert_with(|| {
+            inserted = true;
+            (now_unix_nano, V::default())
+        });
+        if inserted {
+            self.order.insert((now_unix_nano, key));
+        } else if now_unix_nano > slot.0 {
+            self.order.remove(&(slot.0, key));
+            slot.0 = now_unix_nano;
+            self.order.insert((now_unix_nano, key));
+        }
+        &mut slot.1
+    }
+
+    fn get(&self, key: &HostKey) -> Option<&(i64, V)> {
+        self.entries.get(key)
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 struct FamilyState {
-    signals: HostSignals,
+    rule_index: Option<usize>,
     observed_at_unix_nano: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default)]
 struct CachedHost {
     families: BTreeMap<EvidenceFamily, FamilyState>,
     observed_protocols: BTreeSet<String>,
@@ -420,63 +544,37 @@ struct CachedHost {
     firmware_version: Option<String>,
     captured_hostname: Option<String>,
     captured_vendor_class: Option<String>,
-    last_seen_ns: i64,
-}
-
-impl Default for CachedHost {
-    fn default() -> Self {
-        Self {
-            families: BTreeMap::new(),
-            observed_protocols: BTreeSet::new(),
-            models: BTreeSet::new(),
-            firmware_version: None,
-            captured_hostname: None,
-            captured_vendor_class: None,
-            last_seen_ns: 0,
-        }
-    }
 }
 
 /// Bounded per-host signal cache with TTL expiration and coldest-entry eviction.
 pub struct HostSignalCache {
-    capacity: usize,
-    ttl_ns: i64,
-    entries: HashMap<(u32, AnchorKey), CachedHost>,
+    hosts: TimedLru<CachedHost>,
 }
 
 impl HostSignalCache {
     pub fn new(capacity: usize, ttl: Duration) -> Self {
         Self {
-            capacity: capacity.max(1),
-            ttl_ns: ttl.as_nanos().min(i64::MAX as u128) as i64,
-            entries: HashMap::new(),
+            hosts: TimedLru::new(capacity, ttl),
         }
     }
 
+    /// Record `signals` for one family. `rule_index` is the position of the
+    /// strongest matching rule in the pack (lower is stronger); a family slot
+    /// keeps its stronger evidence when weaker traffic of that family arrives.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         interface_index: u32,
         anchor: AnchorKey,
         family: EvidenceFamily,
         signals: HostSignals,
+        rule_index: Option<usize>,
         observed_at_unix_nano: i64,
         capture_flags: CaptureFlags,
     ) {
-        self.evict_expired(observed_at_unix_nano);
-        let key = (interface_index, anchor);
-        if !self.entries.contains_key(&key)
-            && self.entries.len() >= self.capacity
-            && let Some(coldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, host)| host.last_seen_ns)
-                .map(|(k, _)| *k)
-        {
-            self.entries.remove(&coldest);
-        }
-
-        let host = self.entries.entry(key).or_default();
-        host.last_seen_ns = host.last_seen_ns.max(observed_at_unix_nano);
+        let host = self
+            .hosts
+            .touch((interface_index, anchor), observed_at_unix_nano);
         if let Some(proto) = &signals.protocol
             && host.observed_protocols.len() < MAX_OBSERVED_PROTOCOLS
         {
@@ -512,29 +610,34 @@ impl HostSignalCache {
             host.captured_vendor_class = Some(vclass.to_owned());
         }
 
-        // One slot per orthogonal family: repeated traffic replaces the family
-        // slot rather than duplicating entries or inflating confidence.
-        host.families.insert(
-            family,
-            FamilyState {
-                signals,
-                observed_at_unix_nano,
-            },
-        );
+        // One slot per orthogonal family: repeated traffic never duplicates
+        // entries or inflates confidence, and never downgrades stronger evidence.
+        let keeps_stronger = host.families.get(&family).is_some_and(|existing| {
+            existing
+                .rule_index
+                .is_some_and(|held| rule_index.is_none_or(|new| new > held))
+        });
+        if !keeps_stronger {
+            host.families.insert(
+                family,
+                FamilyState {
+                    rule_index,
+                    observed_at_unix_nano,
+                },
+            );
+        }
     }
 
     pub fn evict_expired(&mut self, now_unix_nano: i64) {
-        let ttl = self.ttl_ns;
-        self.entries
-            .retain(|_, host| now_unix_nano.saturating_sub(host.last_seen_ns) <= ttl);
+        self.hosts.evict_expired(now_unix_nano);
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.hosts.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.hosts.len() == 0
     }
 }
 
@@ -575,11 +678,16 @@ impl ClassifierEngine {
         signals: HostSignals,
         observed_at_unix_nano: i64,
     ) -> Option<AssetClassificationObservation> {
+        let rule_index =
+            self.pack.rules.iter().position(|rule| {
+                rule.enabled && rule.family == family && rule_matches(rule, &signals)
+            });
         self.cache.record(
             interface_index,
             anchor,
             family,
             signals,
+            rule_index,
             observed_at_unix_nano,
             self.capture_flags,
         );
@@ -591,13 +699,11 @@ impl ClassifierEngine {
         interface_index: u32,
         anchor: AnchorKey,
     ) -> Option<AssetClassificationObservation> {
-        let host = self.cache.entries.get(&(interface_index, anchor))?;
+        let (last_seen_ns, host) = self.cache.hosts.get(&(interface_index, anchor))?;
         let mut family_matches: Vec<(&ClassificationRule, i64)> = Vec::new();
 
-        for (family, state) in &host.families {
-            if let Some(rule) = self.pack.rules.iter().find(|rule| {
-                rule.enabled && rule.family == *family && rule_matches(rule, &state.signals)
-            }) {
+        for state in host.families.values() {
+            if let Some(rule) = state.rule_index.and_then(|idx| self.pack.rules.get(idx)) {
                 family_matches.push((rule, state.observed_at_unix_nano));
             }
         }
@@ -616,7 +722,7 @@ impl ClassifierEngine {
                 .then_with(|| left.id.cmp(&right.id))
         });
 
-        let (winner, winner_ts) = family_matches[0];
+        let (winner, _) = family_matches[0];
         let asset_class = winner
             .set
             .asset_class
@@ -704,7 +810,7 @@ impl ClassifierEngine {
             evidence_sources,
             rule_pack_version: self.pack.version.clone(),
             rule_pack_sha256: self.pack.sha256.clone(),
-            observed_at_unix_nano: winner_ts,
+            observed_at_unix_nano: *last_seen_ns,
             captured_hostname: self
                 .capture_flags
                 .dhcp_hostname
@@ -721,17 +827,27 @@ impl ClassifierEngine {
 
 /// Suppresses duplicate unchanged observations per `(interface_index, anchor)`
 /// within `refresh_interval`, emitting immediately when classification changes.
+/// Entries are bounded and expire on the same capacity/TTL policy as
+/// `HostSignalCache`.
 pub struct ClassificationCoalescer {
     refresh_interval_ns: i64,
-    last_sent: HashMap<(u32, AnchorKey), ([u8; 32], i64)>,
+    last_sent: TimedLru<Option<([u8; 32], i64)>>,
 }
 
 impl ClassificationCoalescer {
-    pub fn new(refresh_interval: Duration) -> Self {
+    pub fn new(refresh_interval: Duration, capacity: usize, ttl: Duration) -> Self {
         Self {
             refresh_interval_ns: refresh_interval.as_nanos().min(i64::MAX as u128) as i64,
-            last_sent: HashMap::new(),
+            last_sent: TimedLru::new(capacity, ttl),
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.last_sent.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.last_sent.len() == 0
     }
 
     pub fn should_emit(
@@ -739,16 +855,19 @@ impl ClassificationCoalescer {
         anchor: AnchorKey,
         observation: &AssetClassificationObservation,
     ) -> bool {
-        let key = (observation.interface_index, anchor);
         let digest = observation.digest();
         let now = observation.observed_at_unix_nano;
-        if let Some((prev_digest, prev_ts)) = self.last_sent.get(&key)
-            && *prev_digest == digest
-            && now.saturating_sub(*prev_ts) < self.refresh_interval_ns
+        let refresh_interval_ns = self.refresh_interval_ns;
+        let last = self
+            .last_sent
+            .touch((observation.interface_index, anchor), now);
+        if let Some((prev_digest, prev_ts)) = *last
+            && prev_digest == digest
+            && now.saturating_sub(prev_ts) < refresh_interval_ns
         {
             return false;
         }
-        self.last_sent.insert(key, (digest, now));
+        *last = Some((digest, now));
         true
     }
 }
@@ -896,8 +1015,14 @@ mod tests {
         let json = serde_json::to_string(&batch).expect("serializes");
         let round_trip: AssetClassificationBatch =
             serde_json::from_str(&json).expect("deserializes");
-        assert_eq!(round_trip.schema, ASSET_CLASSIFICATION_SCHEMA);
-        assert_eq!(round_trip.rule_pack_sha256.len(), 64);
+        assert_eq!(
+            round_trip.schema,
+            "serviceradar.netprobe.asset_classification.v1"
+        );
+        assert_eq!(
+            round_trip.rule_pack_sha256,
+            "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41"
+        );
     }
 
     #[test]
@@ -1000,6 +1125,205 @@ mod tests {
             );
         }
         assert_eq!(engine.cache_len(), 4);
+        for idx in 1..=2u8 {
+            let cold = AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
+            assert!(engine.classify(1, cold).is_none());
+        }
+        for idx in 3..=6u8 {
+            let warm = AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
+            assert!(engine.classify(1, warm).is_some());
+        }
+    }
+
+    #[test]
+    fn refreshed_host_survives_eviction_and_ttl_expires_idle_hosts() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let linux = || HostSignals {
+            p0f_os_family: Some("Linux".to_owned()),
+            ..Default::default()
+        };
+        let ip = |idx: u8| AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
+        for idx in 1..=4u8 {
+            engine.observe(1, ip(idx), EvidenceFamily::TcpP0f, linux(), i64::from(idx));
+        }
+        engine.observe(1, ip(1), EvidenceFamily::TcpP0f, linux(), 10);
+        engine.observe(1, ip(5), EvidenceFamily::TcpP0f, linux(), 11);
+        assert!(engine.classify(1, ip(1)).is_some());
+        assert!(engine.classify(1, ip(2)).is_none());
+
+        let past_ttl = 11 + 61_000_000_000;
+        engine.observe(1, ip(6), EvidenceFamily::TcpP0f, linux(), past_ttl);
+        assert_eq!(engine.cache_len(), 1);
+        assert!(engine.classify(1, ip(1)).is_none());
+    }
+
+    #[test]
+    fn weaker_traffic_in_a_family_keeps_the_stronger_rule() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.50".parse().unwrap());
+        let nvr = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("onvif".to_owned()),
+                    onvif_types: vec!["NetworkVideoStorage".to_owned()],
+                    ..Default::default()
+                },
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(nvr.asset_class, "nvr");
+        let after_rtsp = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("rtsp".to_owned()),
+                    ..Default::default()
+                },
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(after_rtsp.asset_class, "nvr");
+        assert_eq!(after_rtsp.matched_rule_ids, vec!["onvif-nvs-nvr"]);
+
+        let pbx = AnchorKey::Ip("192.0.2.51".parse().unwrap());
+        engine.observe(
+            1,
+            pbx,
+            EvidenceFamily::SipSdp,
+            HostSignals {
+                protocol: Some("sip".to_owned()),
+                sip_banner: Some("Asterisk PBX 20".to_owned()),
+                ..Default::default()
+            },
+            1_000,
+        );
+        let after_plain_sip = engine
+            .observe(
+                1,
+                pbx,
+                EvidenceFamily::SipSdp,
+                HostSignals {
+                    protocol: Some("sip".to_owned()),
+                    ..Default::default()
+                },
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(after_plain_sip.asset_class, "pbx");
+    }
+
+    #[test]
+    fn coalescer_refreshes_on_latest_host_activity_not_winning_evidence_time() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.60".parse().unwrap());
+        let mut coalescer =
+            ClassificationCoalescer::new(Duration::from_secs(60), 4, DEFAULT_CACHE_TTL);
+        let dhcp = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::Dhcp,
+                HostSignals {
+                    protocol: Some("dhcp".to_owned()),
+                    dhcp_vendor_class: Some("Yealink".to_owned()),
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        assert!(coalescer.should_emit(anchor, &dhcp));
+        let sip = || HostSignals {
+            protocol: Some("sip".to_owned()),
+            ..Default::default()
+        };
+        let first_sip = engine
+            .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 1_000_000_000)
+            .unwrap();
+        assert!(coalescer.should_emit(anchor, &first_sip));
+        let later_sip = engine
+            .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 70_000_000_000)
+            .unwrap();
+        assert_eq!(later_sip.observed_at_unix_nano, 70_000_000_000);
+        assert!(coalescer.should_emit(anchor, &later_sip));
+    }
+
+    #[test]
+    fn coalescer_emits_when_captured_hostname_changes_and_stays_bounded() {
+        let mut engine = test_engine(CaptureFlags {
+            dhcp_hostname: true,
+            ..Default::default()
+        });
+        let anchor = AnchorKey::Ip("192.0.2.70".parse().unwrap());
+        let mut coalescer =
+            ClassificationCoalescer::new(Duration::from_secs(60), 2, DEFAULT_CACHE_TTL);
+        let dhcp = |hostname: &str| HostSignals {
+            protocol: Some("dhcp".to_owned()),
+            dhcp_vendor_class: Some("Brother HL".to_owned()),
+            dhcp_hostname: Some(hostname.to_owned()),
+            ..Default::default()
+        };
+        let first = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::Dhcp,
+                dhcp("host01.example.com"),
+                1,
+            )
+            .unwrap();
+        assert!(coalescer.should_emit(anchor, &first));
+        let renamed = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::Dhcp,
+                dhcp("host02.example.com"),
+                2,
+            )
+            .unwrap();
+        assert!(coalescer.should_emit(anchor, &renamed));
+
+        for idx in 1..=5u8 {
+            let other = AnchorKey::Ip(format!("198.51.100.{idx}").parse().unwrap());
+            let mut obs = renamed.clone();
+            obs.observed_at_unix_nano = 10 + i64::from(idx);
+            coalescer.should_emit(other, &obs);
+        }
+        assert_eq!(coalescer.len(), 2);
+    }
+
+    #[test]
+    fn host_signals_debug_redacts_dhcp_identity() {
+        let signals = HostSignals {
+            dhcp_vendor_class: Some("vendor-secret".to_owned()),
+            dhcp_hostname: Some("host01.example.com".to_owned()),
+            sip_banner: Some("ExamplePhone".to_owned()),
+            ..Default::default()
+        };
+        let debug = format!("{signals:?}");
+        assert!(!debug.contains("vendor-secret"));
+        assert!(!debug.contains("host01.example.com"));
+        assert!(!debug.contains("ExamplePhone"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn bundled_pack_is_pinned_and_tampered_content_is_rejected() {
+        let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
+        assert_eq!(
+            pack.sha256,
+            "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41"
+        );
+        let tampered =
+            BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);
+        assert_ne!(tampered, BUNDLED_RULE_PACK_JSON);
+        assert!(RulePack::from_json(&tampered, BUNDLED_RULE_PACK_SHA256).is_err());
+        assert!(RulePack::from_json(BUNDLED_RULE_PACK_JSON, &"0".repeat(64)).is_err());
     }
 
     #[test]
@@ -1007,6 +1331,7 @@ mod tests {
         let mut engine = test_engine(CaptureFlags {
             dhcp_hostname: true,
             dhcp_vendor_class: true,
+            http_uri: false,
         });
         let anchor = AnchorKey::Ip("192.0.2.40".parse().unwrap());
         let obs = engine
@@ -1029,7 +1354,8 @@ mod tests {
         );
         assert_eq!(obs.captured_vendor_class.as_deref(), Some("Brother HL"));
 
-        let mut coalescer = ClassificationCoalescer::new(Duration::from_secs(60));
+        let mut coalescer =
+            ClassificationCoalescer::new(Duration::from_secs(60), 16, DEFAULT_CACHE_TTL);
         assert!(coalescer.should_emit(anchor, &obs));
         assert!(!coalescer.should_emit(anchor, &obs));
         let mut later = obs.clone();
@@ -1037,6 +1363,6 @@ mod tests {
         assert!(coalescer.should_emit(anchor, &later));
 
         let bad_pack = r#"{"schema_version":99,"pack_version":"1","rules":[]}"#;
-        assert!(RulePack::from_json(bad_pack).is_err());
+        assert!(RulePack::parse(bad_pack, String::new()).is_err());
     }
 }
