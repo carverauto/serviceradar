@@ -189,6 +189,7 @@ defmodule ServiceRadar.Application do
         # agent-gateway excluded via repo_enabled? false). Hosting-provider LPM
         # uses the `provider` trie (ProviderSource) — no cross-batch ETS cache.
         prefix_tags_loader_child(),
+        snmp_mib_catalog_loader_child(),
         # Installs the docs bundles shipped in the image (core-elx only); a temporary
         # task, so a failed load never blocks startup.
         docs_bundle_loader_child(),
@@ -472,6 +473,13 @@ defmodule ServiceRadar.Application do
     if repo_enabled?() and
          Application.get_env(:serviceradar_core, :prefix_tags_loader_enabled, true) do
       ServiceRadar.PrefixTags.Loader
+    end
+  end
+
+  defp snmp_mib_catalog_loader_child do
+    if repo_enabled?() and
+         Application.get_env(:serviceradar_core, :snmp_mib_loader_enabled, true) do
+      ServiceRadar.SNMP.MibCatalogLoader
     end
   end
 

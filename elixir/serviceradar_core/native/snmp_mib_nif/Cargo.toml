@@ -1,0 +1,12 @@
+[package]
+name = "snmp_mib_nif"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "snmp_mib_nif"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = { workspace = true, features = ["nif_version_2_15"] }
+snmp-mib = { path = "../../../../rust/snmp-mib" }

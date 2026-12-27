@@ -1016,6 +1016,12 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     # Northbound action catalog read
     get("/northbound-actions", NorthboundActionController, :index)
+
+    # SNMP MIB catalog browser (read-only, snmp.mibs.view)
+    get("/snmp/mibs/status", SnmpMibController, :status)
+    get("/snmp/mibs/tree", SnmpMibController, :tree)
+    get("/snmp/mibs/search", SnmpMibController, :search)
+    get("/snmp/mibs/objects/:oid", SnmpMibController, :show_object)
   end
 
   # User-bound operator actions (P0 Batch 1: reject static API keys and read-only scopes)
@@ -1031,6 +1037,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
     post("/alerts/bulk/snooze", AlertBulkController, :snooze)
     post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
+
+    # SNMP MIB operator uploads and severity overrides (settings.snmp_mibs.manage)
+    get("/snmp/mibs/uploads", SnmpMibController, :list_uploads)
+    post("/snmp/mibs/uploads", SnmpMibController, :create_upload)
+    post("/snmp/mibs/uploads/rollback", SnmpMibController, :rollback_upload)
+    post("/snmp/mibs/uploads/:id/activate", SnmpMibController, :activate_upload)
+    delete("/snmp/mibs/uploads/:id", SnmpMibController, :delete_upload)
+    put("/snmp/mibs/severities/:oid", SnmpMibController, :put_severity)
+    delete("/snmp/mibs/severities/:oid", SnmpMibController, :delete_severity)
   end
 
   # Edge onboarding admin API (API key or bearer token auth)
@@ -1696,6 +1711,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/diagnostics/mtr", DiagnosticsLive.Mtr, :index)
       live("/diagnostics/mtr/compare", DiagnosticsLive.MtrCompare, :compare)
       live("/diagnostics/mtr/:trace_id", DiagnosticsLive.MtrTrace, :show)
+      live("/diagnostics/mibs", DiagnosticsLive.Mibs, :index)
       live("/settings/profile", UserLive.Settings, :edit)
       live("/settings/api-credentials", UserLive.ApiCredentials, :index)
       live("/settings/mcp-sessions", Settings.McpSessionsLive, :index)
@@ -1821,6 +1837,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/snmp", Settings.SNMPProfilesLive.Index, :index)
       live("/settings/snmp/new", Settings.SNMPProfilesLive.Index, :new_profile)
       live("/settings/snmp/:id/edit", Settings.SNMPProfilesLive.Index, :edit_profile)
+      live("/settings/snmp/mibs", Settings.SnmpMibsLive, :index)
 
       # Agent deployment
       live("/settings/agents/releases", Settings.AgentsLive.Releases, :index)

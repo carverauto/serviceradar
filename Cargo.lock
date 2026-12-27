@@ -7616,6 +7616,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "snmp_mib_nif"
+version = "0.1.0"
+dependencies = [
+ "rustler",
+ "snmp-mib",
+]
+
+[[package]]
 name = "socket2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
