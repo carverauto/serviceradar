@@ -93,20 +93,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
     other = seed_repository!("https://git.example.com/other.git")
     stored = %{name: "Site play", declared_vars: %{"port" => 8080}, parse_status: :ok}
 
-    for {repository, fields} <- [
-          {repo, %{path: "site.yml"}},
-          {repo, %{}},
-          {other, %{path: "other.yml"}}
-        ] do
-      args = stored |> Map.merge(fields) |> Map.put(:repository_id, repository.id)
-      assert {:ok, _row} = Playbook.upsert_git(args, actor: actor())
-    end
+    [seeded | _] =
+      for {repository, fields} <- [
+            {repo, %{path: "site.yml"}},
+            {repo, %{}},
+            {other, %{path: "other.yml"}}
+          ] do
+        args = stored |> Map.merge(fields) |> Map.put(:repository_id, repository.id)
+        assert {:ok, row} = Playbook.upsert_git(args, actor: actor())
+        row
+      end
 
     assert {:ok, [row]} = Playbook.list_paths_by_repository(repo.id, actor: actor())
-    assert row.path == "site.yml"
+    assert {row.id, row.path} == {seeded.id, "site.yml"}
 
-    for field <- [:declared_vars, :vars_prompt, :survey_spec, :parse_diagnostics, :metadata],
-        do: refute(Ash.Resource.selected?(row, field))
+    unselected =
+      Playbook
+      |> Ash.Resource.Info.attribute_names()
+      |> Enum.reject(&(&1 in [:id, :path]))
+
+    assert unselected != []
+    assert Enum.filter(unselected, &Ash.Resource.selected?(row, &1)) == []
   end
 
   @tag :tmp_dir

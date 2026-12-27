@@ -218,7 +218,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # or without a scheme; that also shortens a mail address or a file name with an @.
   defp redact(message) do
     message
-    |> String.replace(~r/((?:Invalid|Unsupported) proxy [^'\n]*)'(?:.*'|.*)/, "\\1'<proxy>'")
+    |> String.replace(
+      ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'|.*)/,
+      "\\1'<proxy>'"
+    )
     |> String.replace(~r/(credential url cannot be parsed: ).+/, "\\1<credentials>")
     |> String.replace(~r/(?<!\S)(['"]*+)\S*@/u, "\\1<credentials>@")
   end

@@ -182,8 +182,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     port = "Port number was not a decimal number between 0 and 65535"
     access = "fatal: unable to access 'https://git.example.com/playbooks.git/'"
 
-    # The last message is made up; the others are what git prints when HTTPS_PROXY holds
-    # the value in them.
+    # The last two messages are made up; the others are what git prints when HTTPS_PROXY
+    # holds the value in them.
     for {output, expected} <- [
           {"fatal: Invalid proxy URL 'svc:Secret#1@proxy.example.invalid:3128': #{socks_only}",
            "fatal: Invalid proxy URL '<proxy>': #{socks_only}"},
@@ -196,7 +196,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
           {"fatal: credential url cannot be parsed: ://svc:Secret",
            "fatal: credential url cannot be parsed: <credentials>"},
           {"fatal: no route through svc:Secret@proxy.example.invalid",
-           "fatal: no route through <credentials>@proxy.example.invalid"}
+           "fatal: no route through <credentials>@proxy.example.invalid"},
+          {"fatal: Invalid proxy type 'socks9': expected one of 'socks5', 'http'",
+           "fatal: Invalid proxy type 'socks9': expected one of 'socks5', 'http'"}
         ] do
       assert failure_reason(base, output) == expected
     end
