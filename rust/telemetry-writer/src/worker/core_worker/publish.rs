@@ -20,6 +20,7 @@
 //! or pulls (design D2, D6, D13; R15, R23, R24).
 
 mod queue;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -33,8 +34,9 @@ use bytes::Bytes;
 use serviceradar_telemetry_proto::{StateFamily, state_input_subject};
 use tracing::{debug, warn};
 
+pub use self::queue::PendingPublishQueue;
 pub(super) use self::queue::{
-    PendingPublish, PendingPublishQueue, PubKind, candidate_to_pending, msg_id_headers,
+    PendingPublish, PubKind, candidate_to_pending, msg_id_headers,
 };
 use super::{CoreWorker, Io};
 use crate::worker::nats::prost_encode_bytes;
@@ -197,7 +199,7 @@ impl PendingPublishQueue {
                 subject: subject.clone(),
                 headers: msg_id_headers(&input.idempotency_key),
                 payload: prost_encode_bytes(input),
-                order_key: Some(format!("state:{subject}")),
+                order_key: Some(format!("state:{subject}").into()),
                 attempts: 0,
                 next_attempt_at: now,
                 backoff: INITIAL_PUBLISH_BACKOFF,

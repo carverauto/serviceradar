@@ -43,7 +43,7 @@ use tracing::info;
 use self::dlq::PendingDlq;
 use self::flush::{Backoff, InFlightLoad, PendingLoad};
 use self::leases::LeaseManager;
-use self::publish::PendingPublishQueue;
+pub use self::publish::PendingPublishQueue;
 use self::pull::{BindingState, build_bindings};
 use self::settings::{
     admission_config, default_max_in_flight_bytes, default_max_in_flight_messages,

@@ -33,6 +33,7 @@ mod replica;
 pub mod routing;
 pub mod store;
 
+pub use core_worker::PendingPublishQueue;
 pub use config::{CnpgConfig, WriterConfig, default_enabled_datasets};
 pub use health::{
     AggregateCounters, CutoverGate, HealthProbeState, ReplicaHealthReport, SnapshotEpochs,

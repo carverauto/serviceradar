@@ -325,19 +325,14 @@ impl CoreWorker {
         deadline: Option<Instant>,
     ) {
         let poison = apply_outcome(&mut self.tracker, batch, &outcome);
-        let now = Instant::now();
-        let mut seen_healthy = HashSet::new();
         for &i in &outcome.healthy {
             let msg_idx = batch.contributions[i].msg_idx;
-            if !seen_healthy.insert(msg_idx) {
-                continue;
-            }
             let all_loads_committed = self
                 .tracker
                 .get(msg_idx)
                 .is_some_and(|s| s.sealed && !s.dead_lettered && s.pending_table_loads == 0);
             if all_loads_committed {
-                self.pending_pubs.release_deferred_publications(msg_idx, now);
+                self.pending_pubs.release_deferred_publications(msg_idx);
             }
         }
         if !poison.is_empty() {

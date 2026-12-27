@@ -213,8 +213,29 @@ defmodule ServiceRadar.EventWriter.LeafSourcesTest do
     state = ConsumerReconciler.reconcile_leaf_sources(state)
     assert_received {:leaf_source_lag, "events", %{lag: 25}, :lagging, :healthy}
 
+    for lag <- [25, 30] do
+      LeafSourceServer.put_sources_status(conn, "events", [
+        Map.merge(leaf_a, %{"lag" => lag, "active" => 1})
+      ])
+
+      active = ConsumerReconciler.reconcile_leaf_sources(state)
+      assert_received {:leaf_source_lag, "events", %{lag: ^lag}, :lagging, :lagging}
+      assert active.leaf_source_lag_state[{"events", "events", @api_a}].active == 1
+    end
+
+    LeafSourceServer.put_sources_status(conn, "events", [
+      Map.merge(leaf_a, %{"lag" => 25, "active" => 600_000_000_000})
+    ])
+
     state = ConsumerReconciler.reconcile_leaf_sources(state)
     assert_received {:leaf_source_lag, "events", %{lag: 25}, :stalled, :lagging}
+
+    LeafSourceServer.put_sources_status(conn, "events", [Map.put(leaf_a, "lag", 20)])
+    state = ConsumerReconciler.reconcile_leaf_sources(state)
+    assert_received {:leaf_source_lag, "events", %{lag: 20}, :lagging, :stalled}
+
+    state = ConsumerReconciler.reconcile_leaf_sources(state)
+    assert_received {:leaf_source_lag, "events", %{lag: 20}, :stalled, :lagging}
 
     LeafSourceServer.put_sources_status(conn, "events", [
       Map.merge(leaf_a, %{"lag" => 0, "error" => %{"code" => 503}})

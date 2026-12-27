@@ -20,6 +20,7 @@
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
 mod payloads;
+mod publications;
 use std::hint::black_box;
 use std::time::Instant;
 use bytes::BytesMut;

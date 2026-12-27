@@ -651,7 +651,7 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
       %{
         name: Map.get(source, "name"),
         lag: Map.get(source, "lag", 0),
-        active: Map.get(source, "active", 0),
+        active: Map.get(source, "active"),
         error: Map.get(source, "error"),
         external: external
       }

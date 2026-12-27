@@ -87,15 +87,18 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
       when is_binary(stream) and is_map(source) and
              status in [:healthy, :lagging, :stalled, :error] do
     lag = Map.get(source, :lag, 0) || 0
-    active = Map.get(source, :active, 0) || 0
+    active = Map.get(source, :active)
     name = Map.get(source, :name)
     error = Map.get(source, :error)
     api = get_in(source, [:external, "api"])
     domain = LeafSources.source_domain(source)
 
+    measurements = %{count: 1, lag: lag}
+    measurements = if is_integer(active), do: Map.put(measurements, :active, active), else: measurements
+
     :telemetry.execute(
       [:serviceradar, :event_writer, :leaf_source, status],
-      %{count: 1, lag: lag, active: active},
+      measurements,
       %{
         stream: stream,
         source_name: name,

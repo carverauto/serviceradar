@@ -195,15 +195,16 @@ defmodule ServiceRadar.EventWriter.LeafSources do
   end
 
   defp report_statuses(health_mod, stream_name, statuses, lag_state) do
+    now = System.monotonic_time(:nanosecond)
     leaf_statuses = Enum.filter(statuses, &leaf_managed?/1)
 
     next =
       Enum.reduce(leaf_statuses, lag_state, fn source, acc ->
         key = status_key(stream_name, source)
         prev = Map.get(acc, key)
-        status = classify(source, prev)
+        status = classify(source, prev, now)
         notify(health_mod, stream_name, source, status, prev && prev.status)
-        Map.put(acc, key, %{lag: source_lag(source), status: status})
+        Map.put(acc, key, %{lag: source_lag(source), active: source.active, status: status, at: now})
       end)
 
     prune_stream(next, stream_name, Enum.map(leaf_statuses, &status_key(stream_name, &1)))
@@ -228,14 +229,22 @@ defmodule ServiceRadar.EventWriter.LeafSources do
     :ok
   end
 
-  defp classify(source, prev) do
+  defp classify(source, prev, now) do
     lag = source_lag(source)
 
     cond do
       not is_nil(Map.get(source, :error)) -> :error
-      lag > 0 and is_map(prev) and prev.lag > 0 and lag >= prev.lag -> :stalled
-      lag > 0 -> :lagging
-      true -> :healthy
+      lag <= 0 -> :healthy
+      is_nil(prev) or prev.lag <= 0 or lag < prev.lag -> :lagging
+      recently_active?(source.active, prev, now) -> :lagging
+      true -> :stalled
+    end
+  end
+
+  defp recently_active?(active, prev, now) do
+    case prev do
+      %{at: at} when is_integer(active) and active >= 0 -> active <= now - at
+      _ -> false
     end
   end
 
