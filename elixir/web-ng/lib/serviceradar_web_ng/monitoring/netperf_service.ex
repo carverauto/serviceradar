@@ -161,13 +161,13 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   def format_dispatch_error(reason) when is_atom(reason), do: reason |> to_string() |> String.replace("_", " ")
   def format_dispatch_error(reason), do: inspect(reason)
 
-  @doc "Lists Netperf policies with profile and responders preloaded."
+  @doc "Lists Netperf policies with responders preloaded."
   @spec list_policies(map()) :: {:ok, [NetperfPolicy.t()]} | {:error, term()}
   def list_policies(scope) do
     with {:ok, scope} <- authorize(scope) do
       NetperfPolicy
       |> Ash.Query.for_read(:read, %{})
-      |> Ash.Query.load([:profile, :responders])
+      |> Ash.Query.load([:responders])
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
       |> unwrap_list()
@@ -295,13 +295,12 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
-  @doc "Lists Hub Responders with agent preloaded."
+  @doc "Lists Hub Responders."
   @spec list_responders(map()) :: {:ok, [NetperfResponder.t()]} | {:error, term()}
   def list_responders(scope) do
     with {:ok, scope} <- authorize(scope) do
       NetperfResponder
       |> Ash.Query.for_read(:read, %{})
-      |> Ash.Query.load([:agent])
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
       |> unwrap_list()
@@ -508,7 +507,7 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   defp reload_policy(id, scope) do
     NetperfPolicy
     |> Ash.Query.for_read(:by_id, %{id: id})
-    |> Ash.Query.load([:profile, :responders])
+    |> Ash.Query.load([:responders])
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, %NetperfPolicy{} = policy} -> {:ok, policy}
@@ -520,7 +519,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   defp reload_responder(id, scope) do
     NetperfResponder
     |> Ash.Query.for_read(:by_id, %{id: id})
-    |> Ash.Query.load([:agent])
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, %NetperfResponder{} = responder} -> {:ok, responder}

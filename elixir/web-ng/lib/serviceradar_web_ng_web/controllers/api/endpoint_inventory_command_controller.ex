@@ -176,11 +176,22 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   defp sanitize_cohort_answer(answer) when is_map(answer) do
     answer
     |> Map.new(fn {k, v} -> {to_safe_key(k), v} end)
+    |> Map.delete("response_subject")
+    |> Map.update("results", [], &drop_result_gateway_node/1)
     |> Map.update("dispatches", [], &sanitize_dispatches/1)
     |> json_safe()
   end
 
   defp sanitize_cohort_answer(answer), do: json_safe(answer)
+
+  defp drop_result_gateway_node(results) when is_list(results) do
+    Enum.map(results, fn
+      result when is_map(result) -> Map.drop(result, [:gateway_node, "gateway_node"])
+      other -> other
+    end)
+  end
+
+  defp drop_result_gateway_node(other), do: other
 
   defp sanitize_dispatches(dispatches) when is_list(dispatches) do
     Enum.map(dispatches, fn

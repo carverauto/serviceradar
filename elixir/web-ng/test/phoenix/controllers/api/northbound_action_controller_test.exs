@@ -208,10 +208,17 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
              |> Map.get("error") == code
     end
 
-    # Legacy action_id alias without descriptor_id is rejected cleanly
     assert conn
            |> post(~p"/api/v1/northbound-actions/launch", %{
              "action_id" => "northbound:00000000-0000-4000-8000-000000000101",
+             "device_uids" => ["sr:dev-1"],
+             "input" => %{"reason" => "maintenance"}
+           })
+           |> json_response(400)
+           |> Map.get("error") == "unknown_fields"
+
+    assert conn
+           |> post(~p"/api/v1/northbound-actions/launch", %{
              "device_uids" => ["sr:dev-1"],
              "input" => %{"reason" => "maintenance"}
            })

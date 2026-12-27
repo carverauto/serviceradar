@@ -23,8 +23,11 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
          %{
            query_id: "cohort-1",
            command_type: "endpoint_inventory.cohort_cache_query",
+           response_subject: "agent_commands:cohort-1",
            coverage: %{targeted: 2, answered: 1},
-           results: [%{agent_id: "agent-1", success: true, payload: %{"matched" => true}}],
+           results: [
+             %{agent_id: "agent-1", success: true, payload: %{"matched" => true}, gateway_node: "gateway@host01"}
+           ],
            dispatches: [
              %{agent_id: "agent-1", command_id: "cmd-1", status: :dispatched},
              %{agent_id: "agent-2", status: :failed, reason: {:agent_offline, "agent-2"}}
@@ -157,6 +160,10 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       |> json_response(200)
 
     assert cohort["data"]["query_id"] == "cohort-1"
+    refute Map.has_key?(cohort["data"], "response_subject")
+    assert [result] = cohort["data"]["results"]
+    assert result["agent_id"] == "agent-1"
+    refute Map.has_key?(result, "gateway_node")
 
     assert [
              %{"agent_id" => "agent-1", "status" => "dispatched"},

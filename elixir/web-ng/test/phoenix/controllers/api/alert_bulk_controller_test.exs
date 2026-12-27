@@ -175,6 +175,11 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
     assert conn
            |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"ids" => [a1.id]})
            |> json_response(400)
+           |> Map.get("error") == "unknown_fields"
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"note" => "no ids"})
+           |> json_response(400)
            |> Map.get("error") == "invalid_alert_ids"
 
     compact_uuid = String.replace(a1.id, "-", "")
