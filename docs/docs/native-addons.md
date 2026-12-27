@@ -16,7 +16,7 @@ This page is the operator and author overview for the add-on framework. Use it w
 the first-party add-on runbooks:
 
 - [Host Network Visibility](./netprobe.md) covers `serviceradar-netprobe`,
-  including eBPF-backed process attribution and AF_XDP flow capture.
+  including eBPF-backed process attribution and optional packet capture.
 - [Workload Identity](./workload-identity.md) covers the standalone runtime
   metadata collector for Kubernetes, containerd, Docker, and Docker Compose hosts.
 - [PowerDNS Telemetry](#powerdns-telemetry-add-on) covers `serviceradar-powerdns-addon`,
@@ -412,7 +412,7 @@ hard runtime dependency of the other:
 | Need | Add-on | Notes |
 | --- | --- | --- |
 | Detect short-term sysmon or SNMP metric spikes on the host that collects them | `anomaly` | Consumes local `metric-feed:v1`; default assignment params subscribe to `sysmon` and `snmp` only. |
-| Attribute NetFlow rows to local host processes | `netprobe` | Uses eBPF socket/process attribution and optional AF_XDP packet capture. |
+| Attribute NetFlow rows to local host processes | `netprobe` | See [Host Network Visibility](./netprobe.md) for capture options. |
 | Show pod, namespace, container name, image, and Compose labels | `workload-identity` | Uses node-local CRI or Docker metadata. |
 | Enrich attributed flows with workload context | Both | Core joins NetFlow, process attribution, and workload identity upstream. |
 | Inventory containers without host flow capture | `workload-identity` only | Useful for asset inventory and future workload-level search. |
