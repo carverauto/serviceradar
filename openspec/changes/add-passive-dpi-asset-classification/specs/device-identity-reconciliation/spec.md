@@ -19,18 +19,18 @@ Only observations validated against `SegmentScope` MAY bind a source MAC to an I
 
 ### Requirement: Authoritative integrations outrank passive DPI attribute writes
 Passive DPI classification writes MUST flow through `AttributeStrength` and `RankedAttributeWrite` (`platform.sr_attribute_write_accepted/4`) at a precedence tier strictly below authoritative integrations and manual edits.
-For `vendor` (`vendor_name`, `model`), Phase 1 passive DPI MUST rank at `oui` (`strength: 2`, strictly below authoritative `hardware` and `manual`) while recording full classification detail under `metadata.passive_classification`. A dedicated tier strictly between `oui` and `hardware` requires an explicit Phase 3 migration and MUST NOT use `hardware` rank. For `type` (`type`, `type_id`, `device_role`), passive DPI MUST rank at `observed` (strictly below `snmp`, `platform_inventory`, and `manual`). For `name` (`name`, `hostname`), opted-in passive hostnames MUST rank at `observed` (strictly below `automation_inventory`, `snmp`, `platform_inventory`, and `manual`).
+For `vendor` (`vendor_name`, `model`), passive DPI writes, which begin in Phase 3 once the `serviceradar.netprobe.asset_classification.v1` decoder is registered and `netprobe` emission is enabled, MUST rank at `oui` (`strength: 2`, strictly below authoritative `hardware` and `manual`) while recording full classification detail under `metadata.passive_classification`. A dedicated tier strictly between `oui` and `hardware` requires an explicit follow-up migration and MUST NOT use `hardware` rank. For `type` (`type`, `type_id`, `device_role`), passive DPI MUST rank at `observed` (strictly below `snmp`, `platform_inventory`, and `manual`). For `name` (`name`, `hostname`), opted-in passive hostnames MUST rank at `observed` (strictly below `automation_inventory`, `snmp`, `platform_inventory`, and `manual`).
 
 #### Scenario: Authoritative Armis vendor overrides passive DPI
 - **WHEN** a device already holds `vendor_name` written by `armis` at authoritative `hardware` rank and passive DPI reports a different vendor
 - **THEN** `RankedAttributeWrite` rejects the vendor overwrite while preserving passive `classification_evidence` and `observed_protocols`
 
-#### Scenario: Passive DPI records classification without outranking authoritative or OUI writers in Phase 1
-- **WHEN** a device holds an `ieee_oui` vendor write (rank `oui`) and passive DPI reports vendor and model in Phase 1
+#### Scenario: Passive DPI records classification without outranking authoritative or OUI writers
+- **WHEN** a device holds an `ieee_oui` vendor write (rank `oui`) and a Phase 3 passive DPI observation reports vendor and model
 - **THEN** `RankedAttributeWrite` rejects the equal-rank write from a different source for the whole `vendor` group, leaving `vendor_name` and `model` unchanged
 - **AND** the passive vendor and model are preserved under `metadata.passive_classification` without altering `sr_attribute_write_accepted/4`
 
 #### Scenario: Passive DPI fills an eligible vendor group at oui rank
-- **WHEN** a device has no recorded `vendor` group strength and passive DPI reports vendor and model in Phase 1
+- **WHEN** a device has no recorded `vendor` group strength and a Phase 3 passive DPI observation reports vendor and model
 - **THEN** passive DPI fills `vendor_name` and `model` at `oui` rank `2`
 - **AND** any later authoritative integration (`hardware`) or `manual` edit replaces them
