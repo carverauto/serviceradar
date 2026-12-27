@@ -501,8 +501,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
           {%{"mode" => "incoming_webhook"}, %{"webhook_url" => ref}, :edge_agent, "execution_route"},
           {%{"mode" => "bot_token", "channel" => "#noc"}, %{}, :control_plane, "bot_token"},
           {%{"mode" => "bot_token"}, %{"bot_token" => ref}, :control_plane, "channel"},
-          {%{"mode" => "incoming_webhook", "interactive" => true}, %{"webhook_url" => ref}, :control_plane,
-           "api_app_id"}
+          {%{"mode" => "incoming_webhook", "interactive" => true}, %{"webhook_url" => ref}, :control_plane, "api_app_id"}
         ] do
       assert {:error, message} = TestSend.validate_saved_configuration(slack, config, refs, route)
       assert message =~ field <> ":"

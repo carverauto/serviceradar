@@ -288,8 +288,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         "post" =>
           op("Create a notification silence", "NotificationSilence", body: "NotificationSilenceCreate", status: "201")
       },
-      (@base <> "/silences/{id}") =>
-        item_ops("notification silence", "NotificationSilence", "NotificationSilenceUpdate"),
+      (@base <> "/silences/{id}") => item_ops("notification silence", "NotificationSilence", "NotificationSilenceUpdate"),
       (@base <> "/silences/{id}/cancel") => %{
         "post" => op("Cancel a notification silence", "NotificationSilence", parameters: [id_param()])
       }
@@ -553,20 +552,22 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
   end
 
   defp delivery_filter_params do
-    [
-      {"alert_id", uuid(false)},
-      {"channel_id", uuid(false)},
-      {"route_id", uuid(false)},
-      {"state", string_enum(Presentation.delivery_states())},
-      {"suppression_reason", string_enum(Presentation.suppression_reasons())},
-      {"execution_route", string_enum(Presentation.execution_routes())},
-      {"payload_format", string_enum(Presentation.payload_formats())},
-      {"provider_version", %{"type" => "integer", "minimum" => 1}},
-      {"is_test", %{"type" => "boolean"}},
-      {"window", string_enum(Enum.map(DeliveryFilters.window_options(), &elem(&1, 1)))},
-      {"limit", %{"type" => "integer", "minimum" => 1}}
-    ]
-    |> Enum.map(fn {name, schema} -> %{"name" => name, "in" => "query", "required" => false, "schema" => schema} end)
+    Enum.map(
+      [
+        {"alert_id", uuid(false)},
+        {"channel_id", uuid(false)},
+        {"route_id", uuid(false)},
+        {"state", string_enum(Presentation.delivery_states())},
+        {"suppression_reason", string_enum(Presentation.suppression_reasons())},
+        {"execution_route", string_enum(Presentation.execution_routes())},
+        {"payload_format", string_enum(Presentation.payload_formats())},
+        {"provider_version", %{"type" => "integer", "minimum" => 1}},
+        {"is_test", %{"type" => "boolean"}},
+        {"window", string_enum(Enum.map(DeliveryFilters.window_options(), &elem(&1, 1)))},
+        {"limit", %{"type" => "integer", "minimum" => 1}}
+      ],
+      fn {name, schema} -> %{"name" => name, "in" => "query", "required" => false, "schema" => schema} end
+    )
   end
 
   defp string_enum(values), do: %{"type" => "string", "enum" => Enum.map(values, &to_string/1)}

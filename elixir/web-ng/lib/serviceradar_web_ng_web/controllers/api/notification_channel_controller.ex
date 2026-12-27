@@ -180,8 +180,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  defp toggle_channel(channel, :disable, scope, mutation_opts),
-    do: apply_toggle(channel, :disable, scope, mutation_opts)
+  defp toggle_channel(channel, :disable, scope, mutation_opts), do: apply_toggle(channel, :disable, scope, mutation_opts)
 
   defp toggle_channel(channel, :enable, scope, mutation_opts) do
     ChannelWrite.run(scope, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)

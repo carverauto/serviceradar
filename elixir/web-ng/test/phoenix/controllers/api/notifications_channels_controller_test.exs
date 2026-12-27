@@ -239,14 +239,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         assert body["message"] =~ "config.relay"
       end
 
-      refute Enum.any?(
-               conn
-               |> ApiHelpers.key_conn(key)
-               |> get(~p"/api/admin/notifications/channels")
-               |> json_response(200)
-               |> Map.fetch!("data"),
-               &(&1["name"] == bcc_name)
-             )
+      refute conn
+             |> ApiHelpers.key_conn(key)
+             |> get(~p"/api/admin/notifications/channels")
+             |> json_response(200)
+             |> Map.fetch!("data")
+             |> Enum.any?(&(&1["name"] == bcc_name))
 
       stored =
         NotificationsFixtures.channel_fixture(%{
@@ -463,7 +461,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       channel = NotificationsFixtures.channel_fixture(%{rate_limit_per_minute: 1})
       now = DateTime.utc_now()
 
-      for instant <- [now, DateTime.add(now, 60, :second)] do
+      for instant <- [now, DateTime.shift(now, minute: 1)] do
         assert :ok = RateLimiter.check_and_consume(channel.id, 1, instant)
       end
 

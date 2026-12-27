@@ -186,8 +186,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   @spec validate_saved_destination(term(), map(), map()) :: :ok | {:error, String.t()}
   def validate_saved_destination(provider, config, secrets) when is_map(config) and is_map(secrets) do
     with {:ok, rendered} <- declarative_destination(provider, config, secrets) do
-      (url_values(config, provider) ++ url_values(secrets, provider) ++ rendered)
-      |> Enum.find_value(:ok, fn {key, url} ->
+      Enum.find_value(url_values(config, provider) ++ url_values(secrets, provider) ++ rendered, :ok, fn {key, url} ->
         case OutboundURLPolicy.validate_https_public_url(url) do
           {:ok, _uri} -> nil
           {:error, :dns_resolution_failed} -> nil
