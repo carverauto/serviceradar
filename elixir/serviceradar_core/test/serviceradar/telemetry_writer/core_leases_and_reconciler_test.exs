@@ -123,6 +123,26 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
     end
   end
 
+  test "shared source broker payload starts unlimited retries at the stream ack wait" do
+    config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
+    stream = Map.put(hd(config.streams), :consumer_ack_wait_ns, 8_000_000_000)
+    opts = ServiceRadar.EventWriter.ConsumerReconciler.ensure_opts(config, stream)
+
+    payload =
+      ServiceRadar.NATS.JetstreamConsumer.consumer_payload(
+        opts[:stream_name],
+        opts[:consumer_name],
+        opts[:filter_subject],
+        opts
+      )
+
+    assert payload.config.max_deliver == -1
+    assert payload.config.ack_wait == 8_000_000_000
+
+    assert payload.config.backoff ==
+             [8_000_000_000, 15_000_000_000, 30_000_000_000, 60_000_000_000, 300_000_000_000]
+  end
+
   describe "StateStreamReconciler" do
     test "settings read errors leave configured streams and durables untouched" do
       request = fn _, _ -> flunk("unexpected JetStream request") end
@@ -226,6 +246,16 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
+      for key <- ["events.serviceradar-event-writer-logs-b000",
+                  "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"] do
+        durable = Map.fetch!(st.durables, key)
+        assert durable["max_deliver"] == -1
+        assert durable["ack_wait"] == 15_000_000_000
+
+        assert durable["backoff"] ==
+                 [15_000_000_000, 15_000_000_000, 30_000_000_000, 60_000_000_000, 300_000_000_000]
+      end
+
       health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
       assert health["subjects"] == ["serviceradar.telemetry_writer.health.>"]
       assert health["max_bytes"] > 0 and health["max_age"] > 0
@@ -306,9 +336,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b000"]["filter_subject"] ==
                "traps.snmp.v1.*.b000"
-
-      assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"]["max_deliver"] ==
-               -1
 
       logs_key = "events.serviceradar-event-writer-logs-b000"
       Agent.update(streams, fn state ->

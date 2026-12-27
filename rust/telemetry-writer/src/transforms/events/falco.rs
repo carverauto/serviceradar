@@ -24,7 +24,7 @@ use sonic_rs::{JsonValueTrait, LazyValue};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::{deterministic_uuid_v7_bytes, timestamp_ms_from_micros};
-use crate::transforms::logs::wire::row_rejected;
+use crate::transforms::logs::wire::{push_json_str, row_rejected};
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
@@ -36,7 +36,7 @@ use super::helpers::{
     parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
 };
-use super::lazy_json::is_json_object;
+use super::lazy_json::{is_json_object, lazy_non_empty_str, push_kv_str};
 
 const OCSF_CATEGORY_FINDINGS: i32 = 2;
 const OCSF_STATUS_FAILURE: i32 = 2;
@@ -78,38 +78,11 @@ struct FalcoPayload<'a> {
 }
 
 #[inline]
-fn lazy_non_empty_str<'a>(v: Option<&'a LazyValue<'_>>) -> Option<&'a str> {
-    v.and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-#[inline]
-fn push_json_str(out: &mut String, val: &str) {
-    if let Ok(encoded) = sonic_rs::to_string(val) {
-        out.push_str(&encoded);
-    } else {
-        out.push_str("\"\"");
-    }
-}
-
-#[inline]
 fn push_json_opt_str(out: &mut String, val: Option<&str>) {
     match val {
         Some(s) => push_json_str(out, s),
         None => out.push_str("null"),
     }
-}
-
-#[inline]
-fn push_kv_str(out: &mut String, first: &mut bool, key: &str, val: &str) {
-    if !*first {
-        out.push(',');
-    }
-    *first = false;
-    push_json_str(out, key);
-    out.push(':');
-    push_json_str(out, val);
 }
 
 fn falco_priority_to_ocsf(priority: Option<&str>) -> (i32, i32) {

@@ -153,6 +153,30 @@ fn four_bindings_sharing_budget_of_ten_never_exceed_ten_permits() {
 }
 
 #[test]
+fn settling_one_reservation_frees_only_its_unused_worker_capacity() {
+    let mut usage = PullBudgetUsage {
+        in_flight_messages: 2,
+        in_flight_bytes: 600,
+        ..Default::default()
+    };
+    let pending = PullBudgetUsage {
+        pending_pull_messages: 4,
+        pending_pull_bytes: 1_400,
+        ..Default::default()
+    };
+    usage.replace(Default::default(), pending);
+    assert_eq!(pull_grant_for_binding(6, 2_000, usage, 6, 2_000, 0, 0), (0, 0));
+
+    let delivered = PullBudgetUsage {
+        in_flight_messages: 1,
+        in_flight_bytes: 400,
+        ..Default::default()
+    };
+    usage.replace(pending, delivered);
+    assert_eq!(pull_grant_for_binding(6, 2_000, usage, 6, 2_000, 0, 0), (3, 1_000));
+}
+
+#[test]
 fn four_idle_reservations_leave_room_for_a_fifth_binding() {
     let mut usage = PullBudgetUsage { reservation_shares: 5, ..Default::default() };
     let mut idle = std::array::from_fn::<_, 4, _>(|_| PullCapacity::new(1024, 8 << 20));

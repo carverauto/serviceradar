@@ -23,7 +23,7 @@ use sonic_rs::{JsonValueTrait, LazyValue};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::{deterministic_uuid_v7_bytes, timestamp_ms_from_micros};
-use crate::transforms::logs::wire::row_rejected;
+use crate::transforms::logs::wire::{push_json_str, row_rejected};
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
@@ -34,7 +34,7 @@ use super::helpers::{
     non_empty_trimmed, normalize_raw_utf8, parse_lazy_timestamp_micros, severity_name, sha256_hex,
     sink_for, status_name, write_event_row,
 };
-use super::lazy_json::{is_json_object, normalize_mac};
+use super::lazy_json::{is_json_object, lazy_non_empty_str, normalize_mac, push_kv_str};
 
 const OCSF_CLASS_EVENT_LOG_ACTIVITY: i32 = 1008;
 const OCSF_CATEGORY_SYSTEM_ACTIVITY: i32 = 1;
@@ -70,33 +70,6 @@ struct AxisMessageEnvelope<'a> {
     source: Option<LazyValue<'a>>,
     #[serde(borrow, default)]
     data: Option<LazyValue<'a>>,
-}
-
-#[inline]
-fn lazy_non_empty_str<'a>(v: Option<&'a LazyValue<'_>>) -> Option<&'a str> {
-    v.and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-#[inline]
-fn push_json_str(out: &mut String, val: &str) {
-    if let Ok(encoded) = sonic_rs::to_string(val) {
-        out.push_str(&encoded);
-    } else {
-        out.push_str("\"\"");
-    }
-}
-
-#[inline]
-fn push_kv_str(out: &mut String, first: &mut bool, key: &str, val: &str) {
-    if !*first {
-        out.push(',');
-    }
-    *first = false;
-    push_json_str(out, key);
-    out.push(':');
-    push_json_str(out, val);
 }
 
 /// Transforms `mqtt.events.axis.<site>.<camera_id>.<topic...>` JSON payloads into

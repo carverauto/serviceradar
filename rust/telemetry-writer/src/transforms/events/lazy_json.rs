@@ -15,7 +15,27 @@
 //! Typed guards for raw JSON fragments copied from event payloads into JSON
 //! columns, plus MAC normalization shared by the event transforms.
 
+use sonic_rs::{JsonValueTrait, LazyValue};
 
+use crate::transforms::logs::wire::push_json_str;
+
+#[inline]
+pub(super) fn lazy_non_empty_str<'a>(v: Option<&'a LazyValue<'_>>) -> Option<&'a str> {
+    v.and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+#[inline]
+pub(super) fn push_kv_str(out: &mut String, first: &mut bool, key: &str, val: &str) {
+    if !*first {
+        out.push(',');
+    }
+    *first = false;
+    push_json_str(out, key);
+    out.push(':');
+    push_json_str(out, val);
+}
 
 /// Returns `true` when `raw` (validated JSON) is a top-level JSON object.
 #[inline]

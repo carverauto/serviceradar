@@ -79,6 +79,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
 
   @default_ack_wait_ns 30_000_000_000
 
+  def source_backoff(wait), do: [wait | Enum.map(tl(@default_backoff_ns), &max(&1, wait))]
+
   def health_stream_config(replicas) do
     %{
       name: @health_stream,
@@ -357,7 +359,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   def snmp_traps_durable_spec(block, opts)
       when is_integer(block) and block >= 0 and block < @block_count do
     ack_wait = positive_or(Keyword.get(opts, :ack_wait_ns), @default_ack_wait_ns)
-    backoff = Keyword.get(opts, :backoff_ns, @default_backoff_ns)
+    backoff = Keyword.get(opts, :backoff_ns, source_backoff(ack_wait))
     token = block_token(block)
 
     {:ok,

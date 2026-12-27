@@ -12,21 +12,6 @@ use crate::output::INGEST_IDENTITY_HEADER;
 /// Canonical JetStream deduplication header name.
 pub(super) const NATS_MSG_ID_HEADER: &str = "Nats-Msg-Id";
 
-/// Reduces a signal label to a header-safe token: ASCII alphanumerics, `_`
-/// and `-` are kept, everything else (including spaces) becomes `_`.
-pub(super) fn signal_token(signal: &str) -> String {
-    signal
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 /// Content-derived message id for one logical chunk.
 pub(super) fn chunk_msg_id(
     signal: &str,
@@ -35,19 +20,18 @@ pub(super) fn chunk_msg_id(
     payload: &[u8],
     index: usize,
 ) -> String {
-    let token = signal_token(signal);
     let mut words = [0u64; 2];
     for (salt, word) in words.iter_mut().enumerate() {
         let mut hasher = DefaultHasher::new();
         salt.hash(&mut hasher);
-        token.hash(&mut hasher);
+        signal.hash(&mut hasher);
         subject.hash(&mut hasher);
         identity.hash(&mut hasher);
         (index as u64).hash(&mut hasher);
         payload.hash(&mut hasher);
         *word = hasher.finish();
     }
-    format!("otel-{token}-{:016x}{:016x}", words[0], words[1])
+    format!("otel-{signal}-{:016x}{:016x}", words[0], words[1])
 }
 
 /// Ensures `headers` carries a `Nats-Msg-Id` without overriding one the caller
@@ -64,8 +48,8 @@ pub(crate) fn ensure_msg_id_header(
     }
     let identity = headers
         .get(INGEST_IDENTITY_HEADER)
-        .map(|value| value.as_str().to_owned());
-    let id = chunk_msg_id(signal, subject, identity.as_deref(), payload, index);
+        .map(|value| value.as_str());
+    let id = chunk_msg_id(signal, subject, identity, payload, index);
     headers.insert(NATS_MSG_ID_HEADER, id.as_str());
 }
 
@@ -99,16 +83,6 @@ mod tests {
             chunk_msg_id("logs", "otel.logs", Some("t"), b"chunk-1", 0)
         );
         assert_ne!(base, chunk_msg_id("traces", "otel.logs", None, b"chunk-1", 0));
-    }
-
-    #[test]
-    fn signal_labels_with_spaces_become_header_safe_tokens() {
-        assert_eq!(signal_token("derived metrics"), "derived_metrics");
-        assert_eq!(signal_token("raw metrics"), "raw_metrics");
-        assert_eq!(signal_token("rum_beacon"), "rum_beacon");
-        let id = chunk_msg_id("derived metrics", "otel.metrics.derived", None, b"x", 0);
-        assert!(id.starts_with("otel-derived_metrics-"));
-        assert!(!id.contains(' '));
     }
 
     #[test]

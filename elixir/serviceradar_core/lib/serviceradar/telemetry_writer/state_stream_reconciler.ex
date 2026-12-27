@@ -105,7 +105,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       )
 
     wait = Keyword.get(opts, :ack_wait_ms, 15_000) * 1_000_000
-    pull_opts = [ack_wait_ns: wait, backoff_ns: [wait], max_ack_pending: opts[:max_ack_pending]]
+    pull_opts = [ack_wait_ns: wait, max_ack_pending: opts[:max_ack_pending]]
 
     with :ok <- ensure_stream(request_fun, StateStreamSpec.health_stream_config(replicas)),
          :ok <- ensure_durable(request_fun, StateStreamSpec.health_consumer()),

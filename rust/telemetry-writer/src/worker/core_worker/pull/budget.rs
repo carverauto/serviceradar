@@ -37,6 +37,7 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(super) bound_fence: Option<u64>,
     pub(super) next_bind_at: Instant,
     pub(super) bind_backoff: Duration,
+    pub(super) held_usage: (usize, usize),
     pub(super) pending: (Instant, u64),
 }
 
@@ -56,8 +57,31 @@ impl BindingState {
             bound_fence: None,
             next_bind_at: Instant::now(),
             bind_backoff: REBIND_INITIAL,
+            held_usage: (0, 0),
             pending: (Instant::now(), 0),
         }
+    }
+
+    pub(super) fn usage(&self, draining: bool) -> PullBudgetUsage {
+        let mut usage = PullBudgetUsage {
+            in_flight_messages: self.held_usage.0,
+            in_flight_bytes: self.held_usage.1,
+            ..Default::default()
+        };
+        if let Some(session) = &self.session {
+            usage.reservation_shares = 1;
+            if self.consumer.is_some() && !draining {
+                usage.reserve_for_large_pull(session.capacity(), false);
+            }
+            let (count, size) = session.buffered_usage();
+            usage.in_flight_messages += count;
+            usage.in_flight_bytes += size;
+            if let Some(active) = session.capacity().active_pull() {
+                usage.pending_pull_messages = active.remaining_messages;
+                usage.pending_pull_bytes = active.remaining_bytes;
+            }
+        }
+        usage
     }
 
     pub(super) fn observe_idle(&mut self) {
@@ -135,7 +159,7 @@ pub(in crate::worker::core_worker) fn build_bindings(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PullBudgetUsage {
     pub(super) reservation_shares: usize,
-    pub(super) waiting_bytes: usize,
+    pub(super) waiting_bindings: usize,
     pub(super) oversize: bool,
     pub(super) in_flight_messages: usize,
     pub(super) pending_pull_messages: usize,
@@ -145,10 +169,19 @@ pub(super) struct PullBudgetUsage {
 
 impl PullBudgetUsage {
     pub(super) fn reserve_for_large_pull(&mut self, capacity: &jetstream_pull::PullCapacity, current: bool) {
-        if let Some(floor) = capacity.oversize_floor() && !capacity.has_active_pull() {
-            self.waiting_bytes = self.waiting_bytes.saturating_add(floor.saturating_add(1));
+        if capacity.oversize_floor().is_some() && !capacity.has_active_pull() {
+            self.waiting_bindings += 1;
             self.oversize |= current;
         }
+    }
+
+    pub(super) fn replace(&mut self, old: Self, new: Self) {
+        self.reservation_shares = self.reservation_shares - old.reservation_shares + new.reservation_shares;
+        self.waiting_bindings = self.waiting_bindings - old.waiting_bindings + new.waiting_bindings;
+        self.in_flight_messages = self.in_flight_messages - old.in_flight_messages + new.in_flight_messages;
+        self.in_flight_bytes = self.in_flight_bytes - old.in_flight_bytes + new.in_flight_bytes;
+        self.pending_pull_messages = self.pending_pull_messages - old.pending_pull_messages + new.pending_pull_messages;
+        self.pending_pull_bytes = self.pending_pull_bytes - old.pending_pull_bytes + new.pending_pull_bytes;
     }
 
     pub(super) fn total_messages(self) -> usize {
@@ -172,7 +205,7 @@ pub(super) fn pull_grant_for_binding(
     binding_in_flight_msgs: usize,
     binding_in_flight_bytes: usize,
 ) -> (usize, usize) {
-    if worker_usage.waiting_bytes > 0 && !worker_usage.oversize {
+    if worker_usage.waiting_bindings > 0 && !worker_usage.oversize {
         return (0, 0);
     }
     let shares = if worker_usage.oversize { 1 } else { worker_usage.reservation_shares.max(1) };

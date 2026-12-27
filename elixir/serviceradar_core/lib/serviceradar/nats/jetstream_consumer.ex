@@ -1335,6 +1335,7 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
           description: Keyword.get(opts, :description),
           ack_policy: Keyword.get(opts, :ack_policy, :explicit),
           ack_wait: Keyword.get(opts, :ack_wait, @default_ack_wait_ns),
+          backoff: Keyword.get(opts, :backoff),
           # Omit when unset so UPDATE/reconcile does not thrash immutable fields.
           # CREATE still gets server default (all) unless caller sets :new/:all.
           deliver_policy: Keyword.get(opts, :deliver_policy),

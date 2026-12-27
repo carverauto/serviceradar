@@ -482,7 +482,8 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   # durable's server-side ceiling is that times the pipelines bound to it.
   def ensure_opts(%Config{} = config, stream) do
     flow? = Config.flows_stream_consumer?(stream)
-    ack_wait_ns = config.ack_wait_ns || Config.default_ack_wait_ns()
+    ack_wait_ns =
+      Map.get(stream, :consumer_ack_wait_ns) || config.ack_wait_ns || Config.default_ack_wait_ns()
 
     per_worker_max_ack_pending =
       Map.get(stream, :consumer_max_ack_pending) || config.max_ack_pending ||
@@ -494,7 +495,8 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
       filter_subject: stream.subject,
       description: "EventWriter consumer for #{stream.name}",
       ack_policy: :explicit,
-      ack_wait: Map.get(stream, :consumer_ack_wait_ns, ack_wait_ns),
+      ack_wait: ack_wait_ns,
+      backoff: ServiceRadar.TelemetryWriter.StateStreamSpec.source_backoff(ack_wait_ns),
       deliver_policy: Map.get(stream, :consumer_deliver_policy),
       deliver_policy_if_absent: Map.get(stream, :consumer_deliver_policy_if_absent),
       max_ack_pending: per_worker_max_ack_pending * Config.consumers_per_durable(config, stream),

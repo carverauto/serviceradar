@@ -142,37 +142,21 @@ impl CoreWorker {
         })
     }
 
-    fn worker_pull_budget_usage(&self, binding: usize) -> (PullBudgetUsage, usize, usize) {
-        let mut usage = PullBudgetUsage::default();
-        let mut messages = 0;
-        let mut bytes = 0;
+    fn worker_pull_budget_usage(&mut self) -> PullBudgetUsage {
+        for binding in &mut self.bindings {
+            binding.held_usage = (0, 0);
+        }
         for (&(bi, _), source) in &self.held {
-            usage.in_flight_messages += 1;
-            usage.in_flight_bytes += source.message.length;
-            if bi == binding {
-                messages += 1;
-                bytes += source.message.length;
-            }
+            let held = &mut self.bindings[bi].held_usage;
+            held.0 += 1;
+            held.1 += source.message.length;
         }
-        for (bi, b) in self.bindings.iter().enumerate() {
-            let Some(session) = &b.session else { continue };
-            usage.reservation_shares += 1;
-            if b.consumer.is_some() && !b.lease_block_id.is_some_and(|id| self.leases.draining(id)) {
-                usage.reserve_for_large_pull(session.capacity(), bi == binding);
-            }
-            let (count, size) = session.buffered_usage();
-            usage.in_flight_messages += count;
-            usage.in_flight_bytes += size;
-            if binding == bi {
-                messages += count;
-                bytes += size;
-            }
-            if let Some(active) = session.capacity().active_pull() {
-                usage.pending_pull_messages += active.remaining_messages;
-                usage.pending_pull_bytes += active.remaining_bytes;
-            }
+        let mut usage = PullBudgetUsage::default();
+        for binding in &self.bindings {
+            let draining = binding.lease_block_id.is_some_and(|id| self.leases.draining(id));
+            usage.replace(Default::default(), binding.usage(draining));
         }
-        (usage, messages, bytes)
+        usage
     }
 
     /// Binds every eligible durable before readiness or pulling begins.
@@ -243,7 +227,7 @@ impl CoreWorker {
         let len = self.bindings.len();
         let start = self.next_poll_binding % len;
         let mut any = false;
-        let mut budget_full = false;
+        let mut usage = self.worker_pull_budget_usage();
         let turn = Instant::now();
         let budget = self.leases.remaining().unwrap_or(POLL_TURN).min(POLL_TURN);
         for offset in 0..len {
@@ -258,16 +242,17 @@ impl CoreWorker {
             let holds_block = self.bindings[bi]
                 .lease_block_id
                 .is_some_and(|id| self.leases.holds_block(id));
-            if !binding_is_eligible(&self.bindings[bi], cutover_open, holds_block) {
-                if self.bindings[bi].session.is_some() {
-                    self.bindings[bi].unbind(Instant::now());
-                }
-                continue;
-            }
             if self.bindings[bi].session.is_none() {
                 continue;
             }
-            any |= self.pull_and_ingest(io, bi, &mut budget_full, turn + budget).await;
+            let draining = self.bindings[bi].lease_block_id.is_some_and(|id| self.leases.draining(id));
+            usage.replace(self.bindings[bi].usage(draining), Default::default());
+            if binding_is_eligible(&self.bindings[bi], cutover_open, holds_block) {
+                any |= self.pull_and_ingest(io, bi, usage, turn + budget).await;
+            } else {
+                self.bindings[bi].unbind(Instant::now());
+            }
+            usage.replace(Default::default(), self.bindings[bi].usage(draining));
             if turn.elapsed() >= budget {
                 self.next_poll_binding = (bi + 1) % len;
                 return any;
@@ -358,7 +343,7 @@ impl CoreWorker {
     }
 
     /// Returns `true` when at least one message was processed.
-    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, budget_full: &mut bool, deadline: Instant) -> bool {
+    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, others: PullBudgetUsage, deadline: Instant) -> bool {
         let mut processed = 0usize;
         let max_msgs = self.max_in_flight_messages;
         let max_bytes = self.max_in_flight_bytes;
@@ -379,16 +364,12 @@ impl CoreWorker {
                     }
                     return processed > 0;
                 }
-                if *budget_full {
-                    return processed > 0;
-                }
-                let (mut usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
-                if usage.total_messages() >= self.worker_max_in_flight_messages
-                    || usage.total_bytes() >= self.worker_max_in_flight_bytes
-                {
-                    *budget_full = true;
-                    return processed > 0;
-                }
+                let (in_flight_msgs, in_flight_bytes) = self.bindings[bi].held_usage;
+                let mut usage = others;
+                usage.in_flight_messages += in_flight_msgs;
+                usage.in_flight_bytes += in_flight_bytes;
+                usage.reservation_shares += 1;
+                usage.reserve_for_large_pull(session.capacity(), true);
                 let idle = self.bindings[bi].pending.1 == 0;
                 if !idle {
                     usage.reservation_shares = 1;
@@ -434,7 +415,14 @@ impl CoreWorker {
                         state.pending = (Instant::now(), info.pending);
                     }
                     processed += 1;
+                    let held_before = self.held.len();
+                    let length = pulled.message.message.length;
                     self.ingest(io, bi, pulled).await;
+                    if self.held.len() > held_before {
+                        let held = &mut self.bindings[bi].held_usage;
+                        held.0 += 1;
+                        held.1 += length;
+                    }
                     if processed >= MAX_MESSAGES_PER_TURN || self.shutting_down() {
                         return true;
                     }
