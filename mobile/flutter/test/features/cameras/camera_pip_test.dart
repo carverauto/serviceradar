@@ -969,6 +969,103 @@ void main() {
 
   group('CameraDetailScreen + AppLockGate PiP integration', () {
     testWidgets(
+      'the production camera route keeps its screen through App Lock and unlock, and sign-out disposes it',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final calls = <MethodCall>[];
+        const channel = MethodChannel(MethodChannelCameraPipBridge.channelName);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'isSupported') return true;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        final httpClient = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/mobile/v1/bootstrap') {
+            return _json(200, {
+              'api_level': 1,
+              'user': {
+                'id': 'user-synthetic-1',
+                'display_name': 'Example Operator',
+                'email': 'operator@example.com',
+                'role': 'admin',
+              },
+              'permissions': ['cameras.view'],
+              'features': [
+                {'id': 'cameras', 'available': true},
+                {'id': 'camera_live_view', 'available': false},
+              ],
+            });
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final store = await _seededStore(lockTimeoutSeconds: 0);
+        final clock = FakeClock(_fixedNow);
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(httpClient),
+            deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+            clockProvider.overrideWithValue(clock),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const ServiceRadarRouterView(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          container
+              .read(appRouterProvider)
+              .push('/cameras/$_camId', extra: _makeCamera()),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final screen = find.byType(CameraDetailScreen, skipOffstage: false);
+        final original = tester.state(screen);
+
+        container.read(appLockStateProvider.notifier).lock();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+        expect(original.mounted, isTrue);
+        expect(tester.state(screen), same(original));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(original.mounted, isTrue);
+        expect(tester.state(screen), same(original));
+        expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+
+        container.read(signOutGenerationProvider.notifier).bump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(original.mounted, isFalse);
+      },
+    );
+
+    testWidgets(
       'dismissing Android PiP before the app reports background keeps the App Lock timer running from when the app was left',
       (tester) async {
         final httpClient = _FakeHttpClient((req) {
