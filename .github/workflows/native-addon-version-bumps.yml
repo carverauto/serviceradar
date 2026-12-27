@@ -72,7 +72,7 @@ permissions:
 jobs:
   native-addon-version-bumps:
     name: Native add-on version bumps
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     env:
       PUSH_BEFORE: ${{ github.event.before }}
     steps:

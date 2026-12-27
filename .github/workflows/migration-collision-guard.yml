@@ -59,7 +59,7 @@ permissions:
 jobs:
   migration-collisions:
     name: Migration collisions
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     steps:
       # The pull request head, not GitHub's synthetic merge commit. merge-tree
       # below applies latest staging itself. fetch-depth 0 so both parents of a

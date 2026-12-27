@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Base images are pinned by the digest of their multi-arch index. A daily job reports when
 # Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
 #
@@ -34,10 +35,15 @@ COPY rust ./rust
 COPY third_party/rust_patches ./third_party/rust_patches
 
 # Build for native architecture (no cross-compilation)
-RUN cargo build \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-flow-collector,target=/tmp/cargo-target \
+    CARGO_TARGET_DIR=/tmp/cargo-target cargo build \
         -p serviceradar-flow-collector \
         --locked \
-        --release
+        --release && \
+    mkdir -p /usr/src/serviceradar/target/release && \
+    cp /tmp/cargo-target/release/serviceradar-flow-collector /usr/src/serviceradar/target/release/serviceradar-flow-collector
 
 # Runtime stage
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
