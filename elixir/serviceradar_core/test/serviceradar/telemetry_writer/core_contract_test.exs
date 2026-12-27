@@ -1,13 +1,16 @@
 defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.EventWriter.CoordinatorSupervisor
   alias ServiceRadar.TelemetryWriter.HealthRegistry
   alias ServiceRadar.TelemetryWriter.NotifyRelay
   alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadar.TelemetryWriter.SnapshotOutbox
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
   alias ServiceRadar.TelemetryWriter.StarRocksTuning
   alias ServiceRadar.TelemetryWriter.StateConsumer
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
   alias ServiceRadar.TelemetryWriter.StateOwners.LeaseManager
   alias ServiceRadar.TelemetryWriter.StateStreamReconciler
@@ -17,9 +20,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   test "disabled writer drains snapshot jobs on the Core monitoring queue" do
     refute WriterSupervisor.enabled?()
-    job = ServiceRadar.TelemetryWriter.SnapshotOutbox.new(%{}) |> Ecto.Changeset.apply_changes()
+    job = %{} |> SnapshotOutbox.new() |> Ecto.Changeset.apply_changes()
     assert job.queue == "monitoring"
-    assert :ok = ServiceRadar.TelemetryWriter.SnapshotOutbox.perform(job)
+    assert :ok = SnapshotOutbox.perform(job)
   end
 
   # Field names of `TelemetryWriterSettingsSnapshot`
@@ -42,17 +45,27 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
         dir -> Path.join(dir, System.fetch_env!("TEST_WORKSPACE"))
       end
 
-    manifest = root |> Path.join("rust/telemetry-writer/fixtures/oracle/manifest.json") |> File.read!() |> Jason.decode!()
+    manifest =
+      root
+      |> Path.join("rust/telemetry-writer/fixtures/oracle/manifest.json")
+      |> File.read!()
+      |> Jason.decode!()
+
     sample = Enum.find(manifest["cases"], &(&1["id"] == "events_powerdns_class_4003"))
     [%{"table" => "events", "rows" => [expected]}] = sample["expected"]["tables"]
     wire = %{data: Jason.encode!(sample["payload"]), metadata: %{subject: sample["subject"]}}
 
-    for processor <- [ServiceRadar.EventWriter.Processors.PowerDNS, ServiceRadar.EventWriter.Processors.Events] do
+    for processor <- [
+          ServiceRadar.EventWriter.Processors.PowerDNS,
+          ServiceRadar.EventWriter.Processors.Events
+        ] do
       event = processor.parse_message(wire)
       assert event.id == Ecto.UUID.dump!(sample["payload"]["id"])
       assert event.time == ~U[2026-01-15 12:00:04.000000Z]
       assert Jason.decode!(event.raw_data) == Jason.decode!(expected["raw_data"])
-      for key <- ~w(class_uid category_uid type_uid activity_id severity_id severity message log_name)a do
+
+      for key <-
+            ~w(class_uid category_uid type_uid activity_id severity_id severity message log_name)a do
         assert to_string(Map.fetch!(event, key)) == Map.fetch!(expected, Atom.to_string(key))
       end
     end
@@ -66,6 +79,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     on_exit(fn -> :erlang.trace_pattern(compile, false, [:call_count]) end)
     log = %{"attributes" => %{"zone" => "west"}, "resource_attributes" => %{"region" => "north"}}
     stored = Map.new(log, fn {key, value} -> {key, Jason.encode!(value)} end)
+
     clause = %{
       "attribute_equals" => %{"zone" => "west"},
       "resource_attribute_equals" => %{"region" => "north"}
@@ -85,7 +99,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   describe "Settings snapshot" do
     test "candidate envelopes are limited to 512 KiB" do
       for n <- [0, 1, 524_288, 524_289] do
-        assert Settings.changeset(Settings.defaults(), %{candidate_inline_max_bytes: n}).valid? == (n in [1, 524_288])
+        assert Settings.changeset(Settings.defaults(), %{candidate_inline_max_bytes: n}).valid? ==
+                 n in [1, 524_288]
       end
     end
 
@@ -245,16 +260,32 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   describe "HealthRegistry" do
     test "reads the Rust ReplicaHealthReport published on serviceradar.telemetry_writer.heartbeat_delivery" do
-      assert HealthRegistry.heartbeat_subject() == "serviceradar.telemetry_writer.heartbeat_delivery"
+      assert HealthRegistry.heartbeat_subject() ==
+               "serviceradar.telemetry_writer.heartbeat_delivery"
 
       pid =
         start_supervised!(
-          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0, required_streams: ["example-writer-otel-traces"],
+          {HealthRegistry,
+           name: :health_registry_contract_test,
+           prune_interval_ms: 0,
+           required_streams: ["example-writer-otel-traces"],
            clock_fun: fn -> 1_700_000_000_000 end}
         )
 
-      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.heartbeat_delivery", body: report("writer-a", true)}})
-      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.heartbeat_delivery", body: Jason.encode!(%{})}})
+      send(
+        pid,
+        {:msg,
+         %{
+           topic: "serviceradar.telemetry_writer.heartbeat_delivery",
+           body: report("writer-a", true)
+         }}
+      )
+
+      send(
+        pid,
+        {:msg,
+         %{topic: "serviceradar.telemetry_writer.heartbeat_delivery", body: Jason.encode!(%{})}}
+      )
 
       summary = HealthRegistry.summary([], pid)
       assert summary.healthy
@@ -304,6 +335,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   test "the telemetry writer enforces twelve opens per hour without Broadway" do
     previous = Application.get_env(:serviceradar_core, :telemetry_writer)
     env = System.get_env("EVENT_WRITER_ENABLED")
+
     on_exit(fn ->
       restore_env(previous)
       restore_system_env("EVENT_WRITER_ENABLED", env)
@@ -313,6 +345,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
     refute ServiceRadar.EventWriter.Supervisor.enabled?()
     start_supervised!(ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child())
+
     opts = [
       tx_fn: fn fun -> {:ok, fun.()} end,
       upsert_episode_fn: fn _, _ -> {:ok, %{episode_uid: "episode-example"}} end,
@@ -320,27 +353,46 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       publish_transition_fn: fn _, _ -> :ok end
     ]
 
-    owner = ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner
-    first = %{series_key: "example-series", transition_kind: "open", observed_at_ns: 1_700_000_000_000_000_000}
+    owner = AnalyticsOwner
+
+    first = %{
+      series_key: "example-series",
+      transition_kind: "open",
+      observed_at_ns: 1_700_000_000_000_000_000
+    }
+
     failed = Keyword.put(opts, :publish_transition_fn, fn _, _ -> {:error, :offline} end)
     assert {:error, _} = owner.apply_prediction(first, failed)
-    replay = Keyword.put(opts, :upsert_episode_fn, fn _, _ -> {:ok, %{episode_uid: "episode-example", replayed?: true}} end)
+
+    replay =
+      Keyword.put(opts, :upsert_episode_fn, fn _, _ ->
+        {:ok, %{episode_uid: "episode-example", replayed?: true}}
+      end)
+
     assert {:ok, %{rate_guard_committed?: true}} = owner.apply_prediction(first, replay)
     assert {:ok, %{rate_guard_committed?: false}} = owner.apply_prediction(first, replay)
 
     for n <- 2..13 do
-      input = %{series_key: "example-series", transition_kind: "open", observed_at_ns: 1_700_000_000_000_000_000 + n * 1_000_000}
-      assert {:ok, result} = ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.apply_prediction(input, opts)
-      assert result.published? == (n <= 12)
+      input = %{
+        series_key: "example-series",
+        transition_kind: "open",
+        observed_at_ns: 1_700_000_000_000_000_000 + n * 1_000_000
+      }
+
+      assert {:ok, result} = AnalyticsOwner.apply_prediction(input, opts)
+      assert result.published? == n <= 12
     end
   end
 
   test "source identities match the writer for leaf and oversized message IDs" do
     alias ServiceRadar.EventWriter.StableId
+
     headers = %{"Nats-Stream-Source" => "events:DOMAIN_A 1"}
     assert StableId.message_identity(%{headers: headers}) == "seq:DOMAIN_A:events:1"
     large = Map.put(headers, "Nats-Msg-Id", String.duplicate("a", 300))
-    assert StableId.message_identity(%{headers: large}) == "sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"
+
+    assert StableId.message_identity(%{headers: large}) ==
+             "sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"
   end
 
   describe "Supervisor" do
@@ -348,6 +400,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)
       env = System.get_env("EVENT_WRITER_ENABLED")
       horizon = System.get_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED")
+
       on_exit(fn ->
         restore_env(previous)
         restore_system_env("EVENT_WRITER_ENABLED", env)
@@ -359,8 +412,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       System.put_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", "true")
       children = ServiceRadar.Cluster.CoordinatorChildren.children()
       assert ServiceRadar.EventWriter.HorizonTopologyConsumer in children
-      assert Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.CoordinatorSupervisor}, &1))
-      assert {:ok, {_, specs}} = ServiceRadar.EventWriter.CoordinatorSupervisor.init([])
+      assert Enum.any?(children, &match?(%{id: CoordinatorSupervisor}, &1))
+      assert {:ok, {_, specs}} = CoordinatorSupervisor.init([])
 
       assert Enum.map(specs, & &1.id) == [
                ServiceRadar.EventWriter.ConsumerReconciler,
@@ -471,6 +524,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   test "seasonal RPC distinguishes authoritative actions from missing windows and failed reads" do
     body = Jason.encode!(["cpu_seasonal", "series", 1_700_000_000_000_000_000])
+
     for {result, action} <- [
           {{:ok, %{status: nil, disposition: "normal"}}, "suppress"},
           {{:ok, %{status: nil, disposition: "breach"}}, "escalate"},

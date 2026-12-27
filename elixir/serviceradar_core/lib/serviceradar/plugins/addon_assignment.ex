@@ -25,6 +25,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
   alias ServiceRadar.Plugins.Validations.AddonPackageApproved
   alias ServiceRadar.Plugins.Validations.NoDuplicateEnabledAddonAssignment
   alias ServiceRadar.Plugins.Validations.NotHeldByActiveRollout
+  alias ServiceRadar.TelemetryWriter.QueueRuleSnapshot
 
   @mutable_fields [
     :addon_package_id,
@@ -89,7 +90,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       primary? true
       require_atomic? false
       validate {NotHeldByActiveRollout, source_type: :assignment}
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
     end
 
     read :by_package do
@@ -120,7 +121,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -132,7 +133,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -142,6 +143,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept [:rollout_package_id, :rollout_id, :rollout_started_at]
     end
+
     update :clear_rollout_override do
       require_atomic? false
       accept [:rollout_package_id, :rollout_id, :rollout_started_at]
@@ -153,7 +155,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       validate AddonPackageApproved
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
       validate AddonAssignmentParams
     end
 
@@ -162,6 +164,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept [:update_policy, :explicit_version_pin]
     end
+
     update :restore_managed_update_policy do
       description "Restore a non-explicit trusted first-party source to managed updates."
       require_atomic? false
@@ -174,7 +177,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       accept []
       argument :validity_days, :integer, allow_nil?: false, default: 30
       change IssueDirectLeafAccess
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
     end
 
     update :mark_direct_access_ready do

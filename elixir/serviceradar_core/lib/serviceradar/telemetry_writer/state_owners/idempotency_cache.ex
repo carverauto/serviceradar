@@ -30,7 +30,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache do
     now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
     case :ets.lookup(table, {family, idempotency_key}) do
-      [{_key, expires_at_ms, _order}] -> expires_at_ms > now_ms
+      [{_key, expires_at_ms, _order}] ->
+        expires_at_ms > now_ms
+
       [] ->
         false
     end
@@ -107,6 +109,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache do
 
   defp expire(%{table: table, order: order}, now) do
     expired = :ets.select(table, [{{:_, :"$1", :"$2"}, [{:"=<", :"$1", now}], [:"$2"]}])
+
     for id <- expired, reduce: 0 do
       count ->
         [{_, key}] = :ets.take(order, id)

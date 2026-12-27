@@ -67,7 +67,9 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   end
 
   test "partial writer updates retain the other bound and increment the stored version" do
-    assert {:ok, initial} = Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
+    assert {:ok, initial} =
+             Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
+
     assert {:ok, raised} = Settings.update_settings(%{load_concurrency_min: 6})
     assert {raised.load_concurrency_min, raised.load_concurrency_max} == {6, 8}
     assert {:ok, lowered} = Settings.update_settings(%{load_concurrency_max: 7})
@@ -77,7 +79,8 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   end
 
   test "conflicting concurrent writer bounds cannot both commit" do
-    assert {:ok, initial} = Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
+    assert {:ok, initial} =
+             Settings.update_settings(%{load_concurrency_min: 2, load_concurrency_max: 8})
 
     results =
       [%{load_concurrency_min: 4}, %{load_concurrency_max: 3}]
@@ -85,7 +88,10 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
       |> Task.await_many()
 
     assert [{:ok, saved}] = Enum.filter(results, &match?({:ok, _}, &1))
-    assert [{:error, %Ecto.Changeset{errors: errors}}] = Enum.filter(results, &match?({:error, _}, &1))
+
+    assert [{:error, %Ecto.Changeset{errors: errors}}] =
+             Enum.filter(results, &match?({:error, _}, &1))
+
     assert Keyword.has_key?(errors, :load_concurrency_max)
     assert {:ok, ^saved} = Settings.get_settings()
     assert {saved.load_concurrency_min, saved.load_concurrency_max} in [{4, 8}, {2, 3}]
@@ -99,7 +105,10 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
 
     ids =
       for {version, status, subject} <- [
-            {1, "open", nil}, {2, "resolved", source}, {3, "open", source}, {1, "open", source}
+            {1, "open", nil},
+            {2, "resolved", source},
+            {3, "open", source},
+            {1, "open", source}
           ] do
         payload = %{
           entity_key: "sr:dev-1",
@@ -119,10 +128,15 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     assert length(Enum.uniq(ids)) == 3
     assert {:ok, 3} = InventoryDefaults.current_fence(key)
 
-    result = SQL.query!(Repo, """
-    SELECT status, log_name FROM platform.ocsf_events
-    WHERE unmapped ->> 'finding_id' = $1 ORDER BY unmapped ->> 'finding_version'
-    """, [key])
+    result =
+      SQL.query!(
+        Repo,
+        """
+        SELECT status, log_name FROM platform.ocsf_events
+        WHERE unmapped ->> 'finding_id' = $1 ORDER BY unmapped ->> 'finding_version'
+        """,
+        [key]
+      )
 
     assert result.rows == [["open", source], ["resolved", source], ["open", source]]
   end

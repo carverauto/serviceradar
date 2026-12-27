@@ -13,10 +13,10 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
 
   import ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm
 
-  alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.View
   alias Ash.Error.Invalid
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Observability.EventRule
+  alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.View
 
   @impl true
   def mount(socket) do
@@ -202,10 +202,9 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
     end
   end
 
+  # Private functions
   # Preview query timeout in milliseconds (5 seconds)
   @preview_timeout 5_000
-
-  # Private functions
 
   defp run_preview_query(socket) do
     # Build SRQL query from form data
@@ -216,11 +215,13 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
 
     # Execute query with timeout
     match = socket.assigns.form |> form_to_map() |> build_match_map()
-    task = Task.async(fn ->
-      with {:ok, %{"results" => rows}} <- srql_module().query(query, %{scope: scope}) do
-        ServiceRadar.Observability.RuleIndexNif.preview_logs(match, rows)
-      end
-    end)
+
+    task =
+      Task.async(fn ->
+        srql_module().preview_match(query, %{scope: scope}, fn rows ->
+          ServiceRadar.Observability.RuleIndexNif.preview_logs(match, rows)
+        end)
+      end)
 
     case Task.yield(task, @preview_timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, %{"results" => results}}} ->

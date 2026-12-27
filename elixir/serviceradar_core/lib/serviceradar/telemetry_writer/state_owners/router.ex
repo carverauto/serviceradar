@@ -35,7 +35,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
 
   @all_families @commuting_families ++ @block_leased_families
 
-  @envelope_context_fields [:idempotency_key, :source_stream, :source_sequence, :source_subject, :received_at_ns]
+  @envelope_context_fields [
+    :idempotency_key,
+    :source_stream,
+    :source_sequence,
+    :source_subject,
+    :received_at_ns
+  ]
 
   @type family :: atom()
 
@@ -116,7 +122,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
     inputs = Enum.map(bodies, &edge_input/1)
 
     inputs
-    |> Enum.chunk_while({[], MapSet.new()}, &chunk_edge/2, fn {batch, _} -> {:cont, Enum.reverse(batch), nil} end)
+    |> Enum.chunk_while({[], MapSet.new()}, &chunk_edge/2, fn {batch, _} ->
+      {:cont, Enum.reverse(batch), nil}
+    end)
     |> Enum.flat_map(&commit_edges/1)
   end
 
@@ -151,7 +159,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
     result = EdgeLedgerOwner.apply_batch(ordinary)
 
     Enum.map(inputs, fn
-      nil -> false
+      nil ->
+        false
+
       %{decoded_contract_type: "late_admission"} = p ->
         match?({:ok, _}, EdgeLedgerOwner.apply(p, envelope: p))
 
@@ -263,7 +273,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   defp default_dispatch(:bmp_peer_session, p, o), do: Owners.bmp_peer_session(p, o)
   defp default_dispatch(:analytics_prediction, p, o), do: AnalyticsOwner.apply_prediction(p, o)
   defp default_dispatch(:analytics_inventory, p, o), do: AnalyticsOwner.apply_inventory(p, o)
-  defp default_dispatch(:edge_record_ledger, p, o), do: EdgeLedgerOwner.apply(Map.merge(p, o[:envelope]), o)
+
+  defp default_dispatch(:edge_record_ledger, p, o),
+    do: EdgeLedgerOwner.apply(Map.merge(p, o[:envelope]), o)
 
   defp validate_contract_version(envelope) do
     case get_field(envelope, :contract_version) do

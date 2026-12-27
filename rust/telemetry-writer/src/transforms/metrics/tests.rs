@@ -158,11 +158,23 @@ fn inventory_batch(
         pb::uint(7, if_index, &mut point);
     }
     for (k, v) in point_meta {
-        pb::bytes(if *k == "interface" { 20 } else { 21 }, &pb::string_entry(k, v), &mut point);
+        pb::bytes(
+            if *k == "interface" { 20 } else { 21 },
+            &pb::string_entry(k, v),
+            &mut point,
+        );
     }
     let mut metric = Vec::new();
     pb::str(1, metric_name, &mut metric);
-    pb::str(2, if metric_name == "network.bytes_recv" { "sysmon.network" } else { "snmp" }, &mut metric);
+    pb::str(
+        2,
+        if metric_name == "network.bytes_recv" {
+            "sysmon.network"
+        } else {
+            "snmp"
+        },
+        &mut metric,
+    );
     for (k, v) in metric_meta {
         pb::bytes(31, &pb::string_entry(k, v), &mut metric);
     }
@@ -170,7 +182,11 @@ fn inventory_batch(
     let mut res = Vec::new();
     pb::str(1, "agent-1", &mut res);
     pb::str(3, "default", &mut res);
-    pb::bytes(31, &pb::string_entry("target_device_ip", target_ip), &mut metric);
+    pb::bytes(
+        31,
+        &pb::string_entry("target_device_ip", target_ip),
+        &mut metric,
+    );
     pb::str(9, device_id, &mut res);
     let mut out = Vec::new();
     pb::str(1, "serviceradar.metric.v1", &mut out);
@@ -322,19 +338,40 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
     apply_test_snapshot(&reg, "rule_set", &rule_bytes);
 
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
-    let payload = batch(&[("host", "node-01.example.com")], &[("extra", &"x".repeat(600))]);
-    let result = transform(&msg("metrics.test", &payload), &ctx, &mut ScratchArena::with_defaults(),
-        &mut sinks, &mut out).unwrap();
+    let payload = batch(
+        &[("host", "node-01.example.com")],
+        &[("extra", &"x".repeat(600))],
+    );
+    let result = transform(
+        &msg("metrics.test", &payload),
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(result, TransformOutcome::Stored);
     assert!(out.candidates.is_empty());
     assert_eq!(out.deferred_candidates.len(), 1);
-    let group: serde_json::Value = serde_json::from_str(&out.deferred_candidates[0].group_values_json).unwrap();
-    assert_eq!(group, serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"}));
+    let group: serde_json::Value =
+        serde_json::from_str(&out.deferred_candidates[0].group_values_json).unwrap();
+    assert_eq!(
+        group,
+        serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"})
+    );
     let c = &out.deferred_candidates[0];
-    assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 550);
+    assert!(
+        c.truncated_to_reference
+            && c.inline_payload_json.is_empty()
+            && prost::Message::encoded_len(c) <= 550
+    );
     let fields: serde_json::Value = serde_json::from_str(&c.rule_read_fields_json).unwrap();
     assert_eq!(fields["metric_name"], "cpu");
     assert_eq!(fields["value"], 1.5);
@@ -347,8 +384,14 @@ fn invalid_schema_never_writes_a_point() {
     let mut sinks = ndjson_sinks();
     let mut unsupported = payload.clone();
     unsupported[2] = b'x';
-    for bytes in [&unsupported[..], &payload[2 + "serviceradar.metric.v1".len()..]] {
-        assert!(matches!(run(bytes, &mut sinks), TransformOutcome::DeadLetter { .. }));
+    for bytes in [
+        &unsupported[..],
+        &payload[2 + "serviceradar.metric.v1".len()..],
+    ] {
+        assert!(matches!(
+            run(bytes, &mut sinks),
+            TransformOutcome::DeadLetter { .. }
+        ));
         assert!(sinks.iter().all(|s| s.row_count() == 0));
     }
 }
@@ -358,31 +401,85 @@ fn numeric_points_resolve_agent_and_polled_devices_separately() {
     use serviceradar_telemetry_proto::state_input::Payload;
     let reg = SnapshotRegistry::new();
     apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}],"agents":[{"agent_id":"agent-1","device_uid":"sr:agent"}],"interfaces":[{"device_uid":"sr:agent","if_name":"eth0","if_index":7,"recent":true}]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
-    let network = inventory_batch("", "", "network.bytes_recv", "42", 7, &[],
-        &[("interface","eth0"), ("interface_kind","ethernet"), ("oper_state","up")]);
-    let mut host = inventory_batch("obsolete", "", "network.bytes_recv", "42", 0, &[],
-        &[("interface","eth0"), ("interface_kind","ethernet"), ("oper_state","up")]);
+    let network = inventory_batch(
+        "",
+        "",
+        "network.bytes_recv",
+        "42",
+        7,
+        &[],
+        &[
+            ("interface", "eth0"),
+            ("interface_kind", "ethernet"),
+            ("oper_state", "up"),
+        ],
+    );
+    let mut host = inventory_batch(
+        "obsolete",
+        "",
+        "network.bytes_recv",
+        "42",
+        0,
+        &[],
+        &[
+            ("interface", "eth0"),
+            ("interface_kind", "ethernet"),
+            ("oper_state", "up"),
+        ],
+    );
     let mut identity = Vec::new();
     pb::str(1, "sysmon-metrics", &mut identity);
     pb::bytes(3, &identity, &mut host);
     for payload in [
-        inventory_batch("", "192.0.2.10", "counter", "42", 7, &[("oid","old")], &[("oid","1.3.6")]),
-        host, network,
+        inventory_batch(
+            "",
+            "192.0.2.10",
+            "counter",
+            "42",
+            7,
+            &[("oid", "old")],
+            &[("oid", "1.3.6")],
+        ),
+        host,
+        network,
     ] {
         let mut before = ndjson_sinks();
         assert_eq!(run(&payload, &mut before), TransformOutcome::Stored);
-        assert_eq!(transform(&msg("metrics.example", &payload), &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap(), TransformOutcome::Stored);
+        assert_eq!(
+            transform(
+                &msg("metrics.example", &payload),
+                &ctx,
+                &mut ScratchArena::with_defaults(),
+                &mut sinks,
+                &mut out
+            )
+            .unwrap(),
+            TransformOutcome::Stored
+        );
         let after = rows(&sinks, TableId::TimeseriesMetrics);
-        assert_eq!(rows(&before, TableId::TimeseriesMetrics)[0]["series_key"],
-            after.last().unwrap()["series_key"]);
+        assert_eq!(
+            rows(&before, TableId::TimeseriesMetrics)[0]["series_key"],
+            after.last().unwrap()["series_key"]
+        );
     }
-    let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else { panic!() };
+    let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else {
+        panic!()
+    };
     assert_eq!(f.device_uid, "sr:polled");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&f.facts_json).unwrap()["oid"], "1.3.6");
-    let Some(Payload::InterfaceHostObservation(i)) = &out.state_inputs[1].payload else { panic!() };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&f.facts_json).unwrap()["oid"],
+        "1.3.6"
+    );
+    let Some(Payload::InterfaceHostObservation(i)) = &out.state_inputs[1].payload else {
+        panic!()
+    };
     assert_eq!(i.device_uid, "sr:agent");
     assert_eq!(i.if_index, 7);
     let metrics = rows(&sinks, TableId::TimeseriesMetrics);
@@ -397,12 +494,20 @@ fn numeric_points_resolve_agent_and_polled_devices_separately() {
 fn plugin_identifiers_require_approved_source_and_attestation() {
     use serviceradar_telemetry_proto::state_input::Payload;
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "device_attribution", br#"{
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{
         "plugin_assignments":[{"assignment_id":"p","agent_id":"agent-1","partition":"default",
                                "sources":["example"],"plugin_name":"test"}],
         "identifiers":{"default":{"example:1":"sr:ok","other:1":"sr:wrong"}}
-    }"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    }"#,
+    );
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut keys = Vec::new();
     for (reference, attestor, expected) in [
         ("example:1", "gateway", "sr:ok"),
@@ -411,17 +516,27 @@ fn plugin_identifiers_require_approved_source_and_attestation() {
     ] {
         let mut out = TransformOutputs::default();
         let mut sinks = ndjson_sinks();
-        let mut payload = inventory_batch(reference, "", "counter", "42", 7, &[("oid","1.3.6")], &[]);
+        let mut payload =
+            inventory_batch(reference, "", "counter", "42", 7, &[("oid", "1.3.6")], &[]);
         let mut identity = Vec::new();
         pb::str(1, "wasm-plugin", &mut identity);
         pb::str(3, "p", &mut identity);
         pb::str(5, attestor, &mut identity);
         pb::bytes(3, &identity, &mut payload);
-        transform(&msg("metrics.example", &payload), &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap();
+        transform(
+            &msg("metrics.example", &payload),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
         let metrics = rows(&sinks, TableId::TimeseriesMetrics);
         assert_eq!(metrics[0]["device_id"], expected);
         keys.push(metrics[0]["series_key"].as_str().unwrap().to_owned());
-        let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else { panic!() };
+        let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else {
+            panic!()
+        };
         assert_eq!(f.device_uid, expected);
     }
     assert_eq!(keys[0], keys[2]);
@@ -431,28 +546,53 @@ fn plugin_identifiers_require_approved_source_and_attestation() {
 #[test]
 fn web_property_points_exclude_ip_attribution() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{"addresses":[
         {"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}
-    ]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    ]}"#,
+    );
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     for (property, expected) in [("journey", None), (" ", Some("sr:polled"))] {
         let payload = batch(&[("host", "192.0.2.10")], &[("web_property_id", property)]);
         let mut sinks = ndjson_sinks();
         let mut message = msg("metrics.test", &payload);
         message.ingest_partition = "default";
-        transform(&message, &ctx, &mut ScratchArena::with_defaults(),
-            &mut sinks, &mut TransformOutputs::default()).unwrap();
-        assert_eq!(rows(&sinks, TableId::TimeseriesMetrics)[0]["device_id"].as_str(), expected);
+        transform(
+            &message,
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&sinks, TableId::TimeseriesMetrics)[0]["device_id"].as_str(),
+            expected
+        );
     }
 }
 
 #[test]
 fn metric_candidates_distinguish_gateways_for_the_same_point() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "rule_set", br#"{"metric_rules":[
+    apply_test_snapshot(
+        &reg,
+        "rule_set",
+        br#"{"metric_rules":[
         {"rule_id":"cpu","signal":"metric","match":{"metric_name":"cpu"},"group_by":[]}
-    ]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    ]}"#,
+    );
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":300}"#);
     for tags in [&[][..], &[("metric_name", "cpu")][..]] {
         let mut sinks = ndjson_sinks();
@@ -462,19 +602,34 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
             let mut resource = Vec::new();
             pb::str(2, gateway, &mut resource);
             pb::bytes(2, &resource, &mut payload);
-            transform(&msg("metrics.test", &payload), &ctx, &mut ScratchArena::with_defaults(),
-                &mut sinks, &mut out).unwrap();
+            transform(
+                &msg("metrics.test", &payload),
+                &ctx,
+                &mut ScratchArena::with_defaults(),
+                &mut sinks,
+                &mut out,
+            )
+            .unwrap();
         }
         let stored = rows(&sinks, TableId::TimeseriesMetrics);
         assert_eq!(stored[0]["series_key"], stored[1]["series_key"]);
         assert_eq!(stored[0]["timestamp"], stored[1]["timestamp"]);
         assert_ne!(stored[0]["gateway_id"], stored[1]["gateway_id"]);
-        let [a, b] = out.deferred_candidates.as_slice() else { panic!("expected two candidates") };
+        let [a, b] = out.deferred_candidates.as_slice() else {
+            panic!("expected two candidates")
+        };
         assert_ne!(a.record_id, b.record_id);
         for (candidate, row) in [a, b].into_iter().zip(&stored) {
-            let key: serde_json::Value = serde_json::from_str(&candidate.stored_record_ref).unwrap();
+            let key: serde_json::Value =
+                serde_json::from_str(&candidate.stored_record_ref).unwrap();
             assert_eq!(key["timestamp_us"], 1_750_000_000_000_000_i64);
-            for name in ["gateway_id", "series_key", "partition", "metric_name", "device_id"] {
+            for name in [
+                "gateway_id",
+                "series_key",
+                "partition",
+                "metric_name",
+                "device_id",
+            ] {
                 assert_eq!(key.get(name), Some(&row[name]));
             }
         }
@@ -485,12 +640,23 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
 #[test]
 fn series_identity_tracks_changed_point_tags_across_batches() {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = ndjson_sinks();
     for tag in ["one", "two", "one"] {
         let data = batch(&[], &[("host", tag)]);
-        transform(&msg("metrics.test", &data), &ctx, &mut arena, &mut sinks, &mut TransformOutputs::default()).unwrap();
+        transform(
+            &msg("metrics.test", &data),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap();
     }
     let values = rows(&sinks, TableId::TimeseriesMetrics);
     assert_ne!(values[0]["series_key"], values[1]["series_key"]);

@@ -3,11 +3,15 @@ use super::*;
 #[test]
 fn lifecycle_reopens_get_distinct_warehouse_rows_and_match_candidates() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "rule_set", br#"{"event_rules":[{
+    apply_test_snapshot(
+        &reg,
+        "rule_set",
+        br#"{"event_rules":[{
         "rule_id":"inventory-open","rule_revision":1,"name":"inventory-open",
         "enabled":true,"priority":50,"signal":"event",
         "match":{"subject_prefix":"signals.analytics.inventory"}
-    }]}"#);
+    }]}"#,
+    );
     let candidate = |id: &str, version: u64| {
         let payload = serde_json::json!({
             "id":id, "time":1765500000123_i64, "class_uid":2002, "category_uid":2,
@@ -19,11 +23,17 @@ fn lifecycle_reopens_get_distinct_warehouse_rows_and_match_candidates() {
         let mut out = TransformOutputs::default();
         let msg = base_msg("events.analytics.inventory.lifecycle", payload.as_bytes());
         let result = transform_events(
-            DatasetId::Events, &msg, &ctx_for(&reg), &mut ScratchArena::with_defaults(),
-            &mut sinks, &mut out,
-        ).unwrap();
+            DatasetId::Events,
+            &msg,
+            &ctx_for(&reg),
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(result, TransformOutcome::Stored);
-        let row: Value = serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+        let row: Value =
+            serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
         assert_eq!(row["id"], id);
         assert_eq!(json_col(&row, "unmapped")["finding_version"], version);
         assert_eq!(out.candidates.len(), 1);

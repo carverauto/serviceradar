@@ -18,17 +18,16 @@
 
 mod helpers;
 mod json_zen;
+pub(crate) mod nul;
 mod otlp;
 mod otlp_record;
 pub(crate) mod rules_promo;
-mod waf;
 #[cfg(test)]
 pub(crate) mod tests;
+mod waf;
 pub(crate) mod wire;
 
-pub(crate) use rules_promo::{
-    candidate_kind, mark_state_input_seen,
-};
+pub(crate) use rules_promo::{candidate_kind, mark_state_input_seen};
 
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::transforms::{
@@ -87,11 +86,15 @@ pub fn transform(
     let suffix = tail(subject);
     let configured = suffix == Some("otel")
         || msg.otlp_signal == Some("logs")
-        || msg.content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
+        || msg
+            .content_type
+            .is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
         || ctx.snapshots.settings.load().is_some_and(|settings| {
-            settings.value.otlp_log_subjects.iter().any(|s| {
-                s == subject || (suffix.is_some() && tail(s) == suffix)
-            })
+            settings
+                .value
+                .otlp_log_subjects
+                .iter()
+                .any(|s| s == subject || (suffix.is_some() && tail(s) == suffix))
         });
     if !configured {
         return Ok(TransformOutcome::DeadLetter {

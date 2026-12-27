@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
-use serde_json::Value;
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::timestamp_ms_from_micros;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
+use serde_json::Value;
 
 use super::COLLECTOR_COLUMN_PREFIX;
 use super::helpers::{
@@ -52,14 +51,18 @@ pub(super) fn transform_json_log(
             detail: "expected JSON object".to_owned(),
         });
     }
+    super::nul::replace_nul_in_value(&mut value);
 
     if let Some(bundle) = ctx.snapshots.zen_bundle.load()
         && let Some(entry) = bundle.value.bundle_for(msg.stream, msg.subject)
-        && let Err(err) = entry.rules.normalize_value(&mut value)
     {
-        return Ok(TransformOutcome::DeadLetter {
-            reason: "zen_normalization_failed".into(), detail: err.to_string(),
-        });
+        if let Err(err) = entry.rules.normalize_value(&mut value) {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "zen_normalization_failed".into(),
+                detail: err.to_string(),
+            });
+        }
+        super::nul::replace_nul_in_value(&mut value);
     }
 
     let Some(obj) = value.as_object() else {
@@ -189,9 +192,12 @@ pub(super) fn transform_json_log(
     );
 
     let mut attrs_json = serde_json::to_string(&attrs).unwrap();
-    if super::helpers::put_ingest(&mut attrs_json, 0, msg, &mut outputs.rule_records[1].value).is_err() {
+    if super::helpers::put_ingest(&mut attrs_json, 0, msg, &mut outputs.rule_records[1].value)
+        .is_err()
+    {
         return Ok(TransformOutcome::DeadLetter {
-            reason: "invalid_json_log".into(), detail: "invalid log attributes".into(),
+            reason: "invalid_json_log".into(),
+            detail: "invalid log attributes".into(),
         });
     }
     let res_json = serde_json::to_string(&Value::Object(resource_attrs.clone()))

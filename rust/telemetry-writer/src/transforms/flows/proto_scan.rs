@@ -83,9 +83,18 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                 15 => f.dst_as = value as u32,
                 18 => f.in_if = value as u32,
                 19 => f.out_if = value as u32,
-                20 => f.proto = u32::try_from(value).map_err(|_| wire::WireError::new("invalid proto"))?,
-                21 => f.src_port = u32::try_from(value).map_err(|_| wire::WireError::new("invalid src_port"))?,
-                22 => f.dst_port = u32::try_from(value).map_err(|_| wire::WireError::new("invalid dst_port"))?,
+                20 => {
+                    f.proto =
+                        u32::try_from(value).map_err(|_| wire::WireError::new("invalid proto"))?
+                }
+                21 => {
+                    f.src_port = u32::try_from(value)
+                        .map_err(|_| wire::WireError::new("invalid src_port"))?
+                }
+                22 => {
+                    f.dst_port = u32::try_from(value)
+                        .map_err(|_| wire::WireError::new("invalid dst_port"))?
+                }
                 26 => f.tcp_flags = value as u32,
                 27 => f.src_mac = value,
                 28 => f.dst_mac = value,

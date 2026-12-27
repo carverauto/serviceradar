@@ -85,6 +85,7 @@ impl CidrPrefix {
         }
     }
 
+    #[inline]
     pub fn matches(&self, ip: IpAddr) -> bool {
         match (*self, ip) {
             (Self::V4 { network, mask, .. }, IpAddr::V4(v4)) => (u32::from(v4) & mask) == network,
@@ -134,8 +135,13 @@ pub struct FlowAppRule {
 
 impl FlowAppRule {
     fn rank(&self) -> (i32, usize) {
-        let fields = [self.protocol.is_some(), self.src_port.is_some(), self.dst_port.is_some(),
-            self.src_cidr.is_some(), self.dst_cidr.is_some()];
+        let fields = [
+            self.protocol.is_some(),
+            self.src_port.is_some(),
+            self.dst_port.is_some(),
+            self.src_cidr.is_some(),
+            self.dst_cidr.is_some(),
+        ];
         (self.priority, fields.into_iter().filter(|v| *v).count())
     }
 }
@@ -192,18 +198,33 @@ impl FlowAppRulesSnapshot {
         &self.rules
     }
 
+    #[inline]
     pub fn classify(
-        &self, partition: &str, protocol: Option<u8>, src_ip: Option<IpAddr>,
-        dst_ip: Option<IpAddr>, src_port: Option<u16>, dst_port: Option<u16>,
+        &self,
+        partition: &str,
+        protocol: Option<u8>,
+        src_ip: Option<IpAddr>,
+        dst_ip: Option<IpAddr>,
+        src_port: Option<u16>,
+        dst_port: Option<u16>,
     ) -> &str {
-        if let Some(rule) = self.rules.iter().find(|r| {
-            r.partition.as_deref().is_none_or(|p| p == partition)
-                && r.protocol.is_none_or(|p| Some(p) == protocol)
-                && r.src_port.is_none_or(|p| Some(p) == src_port)
-                && r.dst_port.is_none_or(|p| Some(p) == dst_port)
-                && r.src_cidr.as_ref().is_none_or(|c| src_ip.is_some_and(|ip| c.matches(ip)))
-                && r.dst_cidr.as_ref().is_none_or(|c| dst_ip.is_some_and(|ip| c.matches(ip)))
-        }).filter(|r| !r.app_name.is_empty()) {
+        if let Some(rule) = self
+            .rules
+            .iter()
+            .find(|r| {
+                r.partition.as_deref().is_none_or(|p| p == partition)
+                    && r.protocol.is_none_or(|p| Some(p) == protocol)
+                    && r.src_port.is_none_or(|p| Some(p) == src_port)
+                    && r.dst_port.is_none_or(|p| Some(p) == dst_port)
+                    && r.src_cidr
+                        .as_ref()
+                        .is_none_or(|c| src_ip.is_some_and(|ip| c.matches(ip)))
+                    && r.dst_cidr
+                        .as_ref()
+                        .is_none_or(|c| dst_ip.is_some_and(|ip| c.matches(ip)))
+            })
+            .filter(|r| !r.app_name.is_empty())
+        {
             return &rule.app_name;
         }
         match (protocol, dst_port) {

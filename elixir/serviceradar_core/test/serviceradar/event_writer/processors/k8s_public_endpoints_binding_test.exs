@@ -257,7 +257,10 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpointsBindingTest do
   end
 
   defp process(cluster, agent_id, offset, endpoints \\ [endpoint("service-example")]) do
-    generated_at = if is_integer(offset), do: DateTime.add(~U[2026-10-04 12:00:00Z], offset), else: offset
+    generated_at =
+      if is_integer(offset),
+        do: DateTime.shift(~U[2026-10-04 12:00:00Z], second: offset),
+        else: offset
 
     K8sPublicEndpoints.process_batch([
       %{

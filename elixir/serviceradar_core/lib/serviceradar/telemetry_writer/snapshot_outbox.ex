@@ -10,7 +10,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotOutbox do
     with {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(),
          payload = SnapshotPublisher.encode_settings_snapshot(settings, subjects),
          {:ok, event} <- SnapshotPublisher.outbox_event("settings", settings.version, payload),
-         {:ok, _} <- Repo.insert(new(Map.take(event, [:snapshot_name, :version, :sha256])), prefix: "platform") do
+         {:ok, _} <-
+           Repo.insert(new(Map.take(event, [:snapshot_name, :version, :sha256])),
+             prefix: "platform"
+           ) do
       :ok
     end
   end

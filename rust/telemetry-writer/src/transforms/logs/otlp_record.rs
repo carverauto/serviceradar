@@ -215,7 +215,12 @@ pub(super) fn process_otlp_log_record(
     let body_range = match body_bytes {
         Some(bb) => {
             let start = s.len();
-            wire::write_any_value_body(bb, s)?.then_some(start..s.len())
+            if wire::write_any_value_body(bb, s)? {
+                super::nul::replace_nul_in_range(s, start);
+                Some(start..s.len())
+            } else {
+                None
+            }
         }
         None => None,
     };
@@ -226,37 +231,49 @@ pub(super) fn process_otlp_log_record(
     let attrs_range = start..s.len();
     let res_range = 0..scope.resource_end;
     let body = body_range.clone().map(|r| &s[r]);
+    let severity_text = super::nul::replace_nul_opt(severity_text);
+    let service_name = super::nul::replace_nul_opt(service_name);
+    let source = super::nul::replace_nul_opt(source);
+    let event_name = super::nul::replace_nul_opt(event_name);
+    let source_ip = super::nul::replace_nul_opt(source_ip);
+    let service_version = super::nul::replace_nul_opt(service_version);
+    let service_instance = super::nul::replace_nul_opt(service_instance);
+    let scope_name = super::nul::replace_nul_opt(scope.scope_name);
+    let scope_version = super::nul::replace_nul_opt(scope.scope_version);
+    let scope_attrs = super::nul::replace_json_nul_cow(&s[scope_range]);
+    let attrs_json = super::nul::replace_json_nul_cow(&s[attrs_range]);
+    let res_json = super::nul::replace_json_nul_cow(&s[res_range]);
 
     if let Some(sink) = wire::find_sink(out.sinks, TableId::Logs) {
         sink.begin_row(env.ctx.msg_idx);
         sink.push_uuid(&row_uuid); // 0: id
         sink.push_timestamp_micros(timestamp_us); // 1: timestamp
         sink.push_str(msg.ingest_identity); // 2: ingest_identity
-        sink.push_opt_str(severity_text); // 3: severity_text
+        sink.push_opt_str(severity_text.as_deref()); // 3: severity_text
         sink.push_opt_i32(severity_number); // 4: severity_number
         sink.push_opt_str(body); // 5: body
-        sink.push_opt_str(service_name); // 6: service_name
-        sink.push_opt_str(source); // 7: source
+        sink.push_opt_str(service_name.as_deref()); // 6: service_name
+        sink.push_opt_str(source.as_deref()); // 7: source
         sink.push_str(ingest_agent_id); // 8: ingest_agent_id
         sink.push_str(ingest_partition); // 9: ingest_partition
         sink.push_opt_str(trace_id); // 10: trace_id
         sink.push_opt_str(span_id); // 11: span_id
-        sink.push_opt_str(event_name); // 12: event_name
-        sink.push_opt_str(source_ip); // 13: source_ip
-        sink.push_opt_str(service_version); // 14: service_version
+        sink.push_opt_str(event_name.as_deref()); // 12: event_name
+        sink.push_opt_str(source_ip.as_deref()); // 13: source_ip
+        sink.push_opt_str(service_version.as_deref()); // 14: service_version
         sink.push_opt_timestamp_micros(Some(observed_us)); // 15: observed_timestamp
         sink.push_opt_i32(trace_flags); // 16: trace_flags
-        sink.push_opt_str(service_instance); // 17: service_instance
-        sink.push_opt_str(scope.scope_name); // 18: scope_name
-        sink.push_opt_str(scope.scope_version); // 19: scope_version
-        sink.push_json_raw(&s[scope_range]); // 20: scope_attributes
-        sink.push_json_raw(&s[attrs_range.clone()]); // 21: attributes
-        sink.push_json_raw(&s[res_range.clone()]); // 22: resource_attributes
+        sink.push_opt_str(service_instance.as_deref()); // 17: service_instance
+        sink.push_opt_str(scope_name.as_deref()); // 18: scope_name
+        sink.push_opt_str(scope_version.as_deref()); // 19: scope_version
+        sink.push_json_raw(&scope_attrs); // 20: scope_attributes
+        sink.push_json_raw(&attrs_json); // 21: attributes
+        sink.push_json_raw(&res_json); // 22: resource_attributes
         sink.push_timestamp_micros(msg.received_at_us); // 23: created_at
         sink.end_row()?;
     }
 
-    if let Some(svc) = service_name
+    if let Some(svc) = service_name.as_deref()
         && !svc.is_empty()
     {
         wire::emit_service_catalog_observation(msg, "logs", svc, out.outputs);
@@ -267,8 +284,8 @@ pub(super) fn process_otlp_log_record(
     {
         use crate::transforms::candidates::{emit, string_field};
         use std::fmt::Write as _;
-        let attrs = &s[attrs_range];
-        let resource = &s[res_range];
+        let attrs = attrs_json.as_ref();
+        let resource = res_json.as_ref();
         let mut buf = [0; 36];
         crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
         let id = std::str::from_utf8(&buf).unwrap();
@@ -283,9 +300,12 @@ pub(super) fn process_otlp_log_record(
             write!(dst, ",\"severity_number\":{n}").unwrap();
         }
         for (name, field) in [
-            ("severity_text", severity_text), ("body", body),
-            ("service_name", service_name), ("source", source),
-            ("source_ip", source_ip), ("device_uid", attributed_device_uid),
+            ("severity_text", severity_text.as_deref()),
+            ("body", body),
+            ("service_name", service_name.as_deref()),
+            ("source", source.as_deref()),
+            ("source_ip", source_ip.as_deref()),
+            ("device_uid", attributed_device_uid),
         ] {
             if let Some(text) = field {
                 string_field(dst, name, text);
@@ -303,16 +323,47 @@ pub(super) fn process_otlp_log_record(
         let view = serviceradar_rule_index::RecordView::from_log(scratch.value.root());
         let promotion = snap.index.borrowed_promotion(&view, &mut scratch.indexes);
         snap.index.visit_matches(
-            serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
+            serviceradar_rule_index::Signal::Log,
+            &view,
+            &mut scratch.indexes,
             |rule, rev, fields, group, violated, recovery| {
-                    emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
-                        "log", group, id, timestamp_us, scratch.value.root());
-            });
+                emit(
+                    out.outputs,
+                    env.ctx.candidate_inline_max_bytes(),
+                    rule,
+                    rev,
+                    fields,
+                    violated,
+                    recovery,
+                    "log",
+                    group,
+                    id,
+                    timestamp_us,
+                    scratch.value.root(),
+                );
+            },
+        );
         let result = if let Some(pm) = promotion {
-            super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
-                &pm.rule_id, &pm.name, &pm.event, id, timestamp_us, body, service_name,
-                source, source_ip, trace_id, span_id, attributed_device_uid,
-                scratch.value.root(), (attrs, resource))
+            super::rules_promo::emit_promoted_event(
+                msg,
+                env.ctx,
+                out.sinks,
+                out.outputs,
+                &pm.rule_id,
+                &pm.name,
+                &pm.event,
+                id,
+                timestamp_us,
+                body,
+                service_name.as_deref(),
+                source.as_deref(),
+                source_ip.as_deref(),
+                trace_id,
+                span_id,
+                attributed_device_uid,
+                scratch.value.root(),
+                (attrs, resource),
+            )
         } else {
             Ok(())
         };

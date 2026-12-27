@@ -140,7 +140,8 @@ pub fn transform_attribution_observations(
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
-        outputs.unstored_records += serde_json::from_slice::<Value>(msg.payload).ok()
+        outputs.unstored_records += serde_json::from_slice::<Value>(msg.payload)
+            .ok()
             .and_then(|v| v.get("rows")?.as_array().map(|rows| rows.len() as u64))
             .unwrap_or(0);
         return Ok(TransformOutcome::AckUnstored);

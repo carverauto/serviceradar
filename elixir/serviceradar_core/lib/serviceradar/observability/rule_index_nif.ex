@@ -53,7 +53,8 @@ defmodule ServiceRadar.Observability.RuleIndexNif do
   end
 
   defp matching_logs(index, rows) do
-    Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, matches} ->
+    rows
+    |> Enum.reduce_while({:ok, []}, fn row, {:ok, matches} ->
       with {:ok, json} <- match_log(index, Jason.encode!(row)),
            {:ok, %{"promotions" => promotions}} <- Jason.decode(json) do
         {:cont, {:ok, if(promotions == [], do: matches, else: [row | matches])}}

@@ -1,6 +1,7 @@
 defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Observability.RuleIndexNif
   alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners, as: Owners
   alias ServiceRadar.TelemetryWriter.StateOwners.Router
@@ -38,8 +39,14 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
       ]
 
       for kind <- ["anomaly_clear", "anomaly_drift_clear", "cleared"] do
-        json = Jason.encode!(%{device_uid: "sr:dev-1", signal_type: "prediction",
-                               event_type: "anomaly", anomaly: %{state: kind, series_key: "s"}})
+        json =
+          Jason.encode!(%{
+            device_uid: "sr:dev-1",
+            signal_type: "prediction",
+            event_type: "anomaly",
+            anomaly: %{state: kind, series_key: "s"}
+          })
+
         assert {:ok,
                 %{
                   transition: "clear",
@@ -47,7 +54,10 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
                   transition_inserted?: true,
                   published?: true
                 }} =
-                 AnalyticsOwner.apply_prediction(%{series_key: "s", transition_kind: kind, payload_json: json}, base)
+                 AnalyticsOwner.apply_prediction(
+                   %{series_key: "s", transition_kind: kind, payload_json: json},
+                   base
+                 )
 
         assert_received {:inserted, "clear"}
         assert_received :tx_committed
@@ -57,7 +67,13 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
         assert event.unmapped["signal_type"] == "prediction"
         assert event.unmapped["event_type"] == "anomaly"
         assert event.unmapped["anomaly"]["state"] == kind
-        assert_seeded_match(event, "causal_prediction_health_finding", true, "device=sr:dev-1|anomaly.series_key=s")
+
+        assert_seeded_match(
+          event,
+          "causal_prediction_health_finding",
+          true,
+          "device=sr:dev-1|anomaly.series_key=s"
+        )
       end
 
       assert {:ok, %{transition: "open", emitted?: false, published?: false}} =
@@ -113,11 +129,23 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
         result
       end
 
-      inv = %{payload_json: Jason.encode!(%{signal_type: "inventory", event_type: "vulnerability_assessment",
-                                             assessment_status: "active", assessment: "confirmed",
-                                             disposition: "affected", finding_status: "open",
-                                             package: %{identity_key: "pkg-a"}, cve_id: "CVE-2026-0001"}),
-              entity_key: "sr:dev-1", finding_id: "CVE-2026-0001", observed_at_ns: 1_700_000_000_000_000_000, version_fence: 2}
+      inv = %{
+        payload_json:
+          Jason.encode!(%{
+            signal_type: "inventory",
+            event_type: "vulnerability_assessment",
+            assessment_status: "active",
+            assessment: "confirmed",
+            disposition: "affected",
+            finding_status: "open",
+            package: %{identity_key: "pkg-a"},
+            cve_id: "CVE-2026-0001"
+          }),
+        entity_key: "sr:dev-1",
+        finding_id: "CVE-2026-0001",
+        observed_at_ns: 1_700_000_000_000_000_000,
+        version_fence: 2
+      }
 
       assert {:ok,
               %{status: :stale_fence, incoming_fence: 2, current_fence: 3, published?: false}} =
@@ -140,22 +168,42 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
 
       assert {:ok, %{status: :applied, published?: true}} =
                AnalyticsOwner.apply_inventory(%{inv | version_fence: 3},
-                 envelope: %{source_subject: "signals.analytics.inventory.vulnerability_assessment"},
+                 envelope: %{
+                   source_subject: "signals.analytics.inventory.vulnerability_assessment"
+                 },
                  acquire_lock_fn: lock,
                  current_fence_fn: fn _ -> {:ok, 3} end,
-                 upsert_finding_fn: &AnalyticsOwner.InventoryDefaults.upsert_finding(&1, __MODULE__),
+                 upsert_finding_fn:
+                   &AnalyticsOwner.InventoryDefaults.upsert_finding(&1, __MODULE__),
                  publish_event_fn: fn _s, event ->
                    wire = Jason.decode!(Jason.encode!(event))
-                   assert wire["log_name"] == "signals.analytics.inventory.vulnerability_assessment"
+
+                   assert wire["log_name"] ==
+                            "signals.analytics.inventory.vulnerability_assessment"
+
                    assert wire["device"]["uid"] == "sr:dev-1"
-                   assert_seeded_match(event, "endpoint_inventory_vulnerability", false,
-                     "device=sr:dev-1|package.identity_key=pkg-a|cve_id=CVE-2026-0001")
+
+                   assert_seeded_match(
+                     event,
+                     "endpoint_inventory_vulnerability",
+                     false,
+                     "device=sr:dev-1|package.identity_key=pkg-a|cve_id=CVE-2026-0001"
+                   )
+
                    assert wire["unmapped"]["assessment_status"] == "active"
                    assert wire["unmapped"]["assessment"] == "confirmed"
                    assert wire["unmapped"]["signal_type"] == "inventory"
                    assert wire["unmapped"]["event_type"] == "vulnerability_assessment"
-                   assert %{"class_uid" => 2002, "category_uid" => 2, "type_uid" => 200_202,
-                            "activity_id" => 2, "severity_id" => 1, "time" => time} = wire
+
+                   assert %{
+                            "class_uid" => 2002,
+                            "category_uid" => 2,
+                            "type_uid" => 200_202,
+                            "activity_id" => 2,
+                            "severity_id" => 1,
+                            "time" => time
+                          } = wire
+
                    assert {:ok, _, 0} = DateTime.from_iso8601(time)
                    assert <<_::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(wire["id"])
                    send(parent, :published)
@@ -172,12 +220,21 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
   end
 
   defp assert_seeded_match(event, name, recovery, group) do
-    seed = Enum.find(ServiceRadar.Observability.RuleSeeder.default_stateful_rules(), &(&1.name == name))
-    rule = %{rule_id: name, signal: seed.signal, match: seed.match, group_by: seed.group_by}
-    snapshot = ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_rule_set_snapshot(%{event_rules: [rule]})
+    seed =
+      Enum.find(
+        ServiceRadar.Observability.RuleSeeder.default_stateful_rules(),
+        &(&1.name == name)
+      )
 
-    assert {:ok, index} = ServiceRadar.Observability.RuleIndexNif.compile_index(snapshot)
-    assert {:ok, matches} = ServiceRadar.Observability.RuleIndexNif.match_event(index, Jason.encode!(event))
+    rule = %{rule_id: name, signal: seed.signal, match: seed.match, group_by: seed.group_by}
+
+    snapshot =
+      ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_rule_set_snapshot(%{
+        event_rules: [rule]
+      })
+
+    assert {:ok, index} = RuleIndexNif.compile_index(snapshot)
+    assert {:ok, matches} = RuleIndexNif.match_event(index, Jason.encode!(event))
 
     assert [%{"rule_id" => ^name, "recovery_match" => ^recovery, "group_key" => ^group}] =
              Jason.decode!(matches)
@@ -194,7 +251,10 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
       }
 
       payload = %{kind: :EXPOSURE_DELIVERY_KIND_TRANSITIONS, payload_json: "[]"}
-      assert {:error, :invalid_exposure_transition} = Owners.exposure_delivery(payload, envelope: envelope)
+
+      assert {:error, :invalid_exposure_transition} =
+               Owners.exposure_delivery(payload, envelope: envelope)
+
       assert {:error, :invalid_exposure_delivery} = Owners.exposure_delivery(payload)
     end
 
@@ -236,6 +296,29 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
 
       assert {:error, {:invalid_signal, "bogus"}} =
                Owners.service_catalog(%{signal: "bogus", service_names: ["svc"]})
+    end
+
+    test "bgp batches preserve 4-byte ASNs and unsigned 32-bit communities" do
+      parent = self()
+
+      high_asn = 4_200_000_001
+      high_community = 4_227_072_001
+
+      payload =
+        bgp(
+          "bgp:high-u32",
+          1_700_000_180_000_000_000,
+          ~s({"as_path":[64496,#{high_asn}],"bytes":512,"packets":2,"bgp_communities":[#{high_community}]})
+        )
+
+      assert {:ok, %{keys: ["bgp:high-u32"]}} =
+               Owners.bgp_routing([payload],
+                 upsert_fn: fn keys, rows -> send(parent, rows) && {:ok, keys} end
+               )
+
+      assert_received [row]
+      assert row.as_path == [64_496, high_asn]
+      assert row.bgp_communities == [high_community]
     end
 
     test "trace summary refresh routes to TraceSummaryRefreshHandler" do

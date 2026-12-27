@@ -27,7 +27,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   @inventory_lifecycle_subject "events.analytics.inventory.lifecycle"
   @prediction_transition_subject "events.analytics.prediction.transition"
 
-
   @doc "Flap window in seconds used when resolving cleared anomaly episodes."
   @spec flap_window_seconds() :: pos_integer()
   def flap_window_seconds, do: @flap_window_seconds
@@ -217,8 +216,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
              event,
              :prediction_publish_failed
            ) do
-      committed? = result.transition != "clear" and
-        commit_rate_fn.(%{result.series_key => event.id}) != :duplicate
+      committed? =
+        result.transition != "clear" and
+          commit_rate_fn.(%{result.series_key => event.id}) != :duplicate
 
       {:ok,
        result
@@ -264,6 +264,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     with {:ok, entity_key} <- fetch_required_string(payload, :entity_key),
          {:ok, finding_id} <- fetch_required_string(payload, :finding_id) do
       incoming_fence = get_field(payload, :version_fence) || 0
+
       finding_id =
         case get_field(payload, :fence_key) do
           key when is_binary(key) and key != "" -> key
@@ -282,7 +283,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
             if is_integer(current_fence) and incoming_fence < current_fence do
               {:ok, {:stale_fence, current_fence}}
             else
-              payload = Map.put(payload, :source_subject, get_in(opts, [:envelope, :source_subject]))
+              payload =
+                Map.put(payload, :source_subject, get_in(opts, [:envelope, :source_subject]))
+
               with {:ok, finding} <- upsert_fn.(payload), do: {:ok, {:applied, finding}}
             end
           end

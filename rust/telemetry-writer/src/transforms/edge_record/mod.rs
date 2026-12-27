@@ -48,7 +48,7 @@ use crate::transforms::{
 };
 
 use bulk_contracts::{
-    decode_otlp_relay_frame, decode_telemetry_batch, store_records, TelemetryRecord,
+    TelemetryRecord, decode_otlp_relay_frame, decode_telemetry_batch, store_records,
 };
 use envelope::{
     LedgerRecord, decode_addon_record, decode_edge_record, emit_ledger, format_bytes_uuid_or_hex,
@@ -63,7 +63,9 @@ pub(crate) fn dead_letter_identity(payload: &[u8]) -> Option<(String, u32, Strin
         record.contract_id.to_owned(),
         record.contract_version,
         format_bytes_uuid_or_hex(record.event_id),
-        std::str::from_utf8(record.origin_principal_id).unwrap_or_default().to_owned(),
+        std::str::from_utf8(record.origin_principal_id)
+            .unwrap_or_default()
+            .to_owned(),
     ))
 }
 
@@ -161,7 +163,11 @@ pub fn transform(
 
     let has_grant = msg.late_admission_grant.is_some_and(|g| !g.is_empty());
     if (slot.delivery_mode == 5) != has_grant {
-        return Ok(refuse(msg, "late_admission_denied", "delivery mode and grant disagree"));
+        return Ok(refuse(
+            msg,
+            "late_admission_denied",
+            "delivery mode and grant disagree",
+        ));
     }
     if is_audit_route && !has_grant && rec.authority_epoch.is_none() {
         return Ok(refuse(
@@ -185,8 +191,16 @@ pub fn transform(
         ..*msg
     };
     let now_ns = msg.received_at_us.saturating_mul(1_000);
-    if !is_audit_route && grants.value.is_interval_revoked(agent_id, partition, Some(&scope_str), now_ns) {
-        return Ok(refuse(msg, "certificate_revoked_interval", "authority interval has been revoked"));
+    if !is_audit_route
+        && grants
+            .value
+            .is_interval_revoked(agent_id, partition, Some(&scope_str), now_ns)
+    {
+        return Ok(refuse(
+            msg,
+            "certificate_revoked_interval",
+            "authority interval has been revoked",
+        ));
     }
 
     let decompressed;
@@ -261,7 +275,11 @@ pub fn transform(
     let mut outcome = TransformOutcome::Stored;
     match rec.contract_id {
         "serviceradar.metrics.batch" => {
-            let record = TelemetryRecord { event_id: "", kind: 7, payload: body_bytes };
+            let record = TelemetryRecord {
+                event_id: "",
+                kind: 7,
+                payload: body_bytes,
+            };
             outcome = match store_records(&[record], None, &projected, ctx, arena, sinks, outputs) {
                 Ok(result) => result,
                 Err(reason) => return Ok(refuse(msg, "invalid_metric_batch", reason)),
@@ -273,17 +291,20 @@ pub fn transform(
                 Ok(batch) => batch,
                 Err(detail) => return Ok(refuse(msg, "invalid_telemetry_batch", detail)),
             };
-            outcome = match store_records(&batch.records, Some(batch.producer), &projected, ctx, arena, sinks, outputs) {
+            outcome = match store_records(
+                &batch.records,
+                Some(batch.producer),
+                &projected,
+                ctx,
+                arena,
+                sinks,
+                outputs,
+            ) {
                 Ok(result) => result,
                 Err(reason) => return Ok(refuse(msg, "invalid_telemetry_batch", reason)),
             };
             if batch.needs_core_state {
-                emit_ledger(
-                    msg,
-                    &ledger,
-                    "serviceradar.telemetry.batch",
-                    outputs,
-                );
+                emit_ledger(msg, &ledger, "serviceradar.telemetry.batch", outputs);
             } else {
                 emit_ledger(msg, &ledger, "", outputs);
             }
@@ -308,7 +329,7 @@ pub fn transform(
             if !ctx.starrocks_enabled {
                 outputs.unstored_records += rows.len() as u64;
             } else if let Err(err) =
-                    store_flow_attribution(&rows, agent_id, partition, ctx.msg_idx, sinks)
+                store_flow_attribution(&rows, agent_id, partition, ctx.msg_idx, sinks)
             {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));
             }

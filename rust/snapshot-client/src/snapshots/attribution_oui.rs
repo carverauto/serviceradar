@@ -1,7 +1,28 @@
 use crate::manifest::SnapshotError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::net::IpAddr;
+
+#[derive(Default)]
+struct OuiU32Hasher(u64);
+
+impl Hasher for OuiU32Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3) ^ u64::from(b);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 4. DeviceAttributionSnapshot
@@ -171,16 +192,33 @@ impl DeviceAttributionSnapshot {
             .and_then(|m| m.get(&if_index))
     }
 
-    pub fn plugin_device(&self, assignment: &str, agent: &str, partition: &str, reference: &str) -> Option<&str> {
+    pub fn plugin_device(
+        &self,
+        assignment: &str,
+        agent: &str,
+        partition: &str,
+        reference: &str,
+    ) -> Option<&str> {
         let (source, id) = reference.split_once(':')?;
-        if source == "sr" || source.is_empty() || id.is_empty() || agent.is_empty() || partition.is_empty() {
+        if source == "sr"
+            || source.is_empty()
+            || id.is_empty()
+            || agent.is_empty()
+            || partition.is_empty()
+        {
             return None;
         }
         let entry = self.plugin_assignment(assignment)?;
-        if entry.agent_id != agent || entry.partition != partition || !entry.sources.iter().any(|s| s == source) {
+        if entry.agent_id != agent
+            || entry.partition != partition
+            || !entry.sources.iter().any(|s| s == source)
+        {
             return None;
         }
-        self.identifiers.get(partition)?.get(reference).map(String::as_str)
+        self.identifiers
+            .get(partition)?
+            .get(reference)
+            .map(String::as_str)
     }
 
     pub fn plugin_assignment(&self, assignment_id: &str) -> Option<&PluginAssignmentEntry> {
@@ -188,10 +226,13 @@ impl DeviceAttributionSnapshot {
     }
 
     pub fn recent_interface(&self, device: &str, name: &str) -> Option<i32> {
-        if name.is_empty() { return None; }
-        let mut matches = self.interfaces.get(device)?.values().filter(|row| {
-            row.recent && row.if_index > 0 && row.if_name.as_deref() == Some(name)
-        });
+        if name.is_empty() {
+            return None;
+        }
+        let mut matches =
+            self.interfaces.get(device)?.values().filter(|row| {
+                row.recent && row.if_index > 0 && row.if_name.as_deref() == Some(name)
+            });
         let index = i32::try_from(matches.next()?.if_index).ok()?;
         matches.next().is_none().then_some(index)
     }
@@ -210,12 +251,13 @@ pub struct RawOuiTableSnapshot {
 /// O(1) lookup table mapping 24-bit IEEE OUI prefixes (`u32`) to vendor names.
 #[derive(Debug, Clone, Default)]
 pub struct OuiTableSnapshot {
-    entries: HashMap<u32, String>,
+    entries: HashMap<u32, String, BuildHasherDefault<OuiU32Hasher>>,
 }
 
 impl OuiTableSnapshot {
     pub fn from_raw(raw: RawOuiTableSnapshot) -> Result<Self, SnapshotError> {
-        let mut entries = HashMap::with_capacity(raw.entries.len());
+        let mut entries =
+            HashMap::with_capacity_and_hasher(raw.entries.len(), BuildHasherDefault::default());
         for (prefix_str, vendor) in raw.entries {
             let oui = Self::parse_oui_prefix(&prefix_str).ok_or_else(|| SnapshotError::Build {
                 name: "oui_table".to_string(),
@@ -271,6 +313,7 @@ impl OuiTableSnapshot {
         u32::from_str_radix(s, 16).ok().map(|v| v & 0x00FF_FFFF)
     }
 
+    #[inline]
     pub fn vendor_for_oui(&self, oui: u32) -> Option<&str> {
         self.entries.get(&(oui & 0x00FF_FFFF)).map(String::as_str)
     }

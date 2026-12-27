@@ -16,10 +16,7 @@
 
 use std::fmt::Write as _;
 
-use serviceradar_telemetry_proto::{
-    BgpRoutingObservation, NetflowInterfaceCacheEntry, StateFamily,
-    state_input,
-};
+use serviceradar_telemetry_proto::{BgpRoutingObservation, StateFamily, state_input};
 
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
@@ -28,11 +25,11 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::identity::{ExDateTime, Part, hash_observation};
+use super::identity::{ExDateTime, hash_proto_observation};
 use super::proto_scan::{scan_flow_message, try_scan_attributed, write_packed_u32_field_json};
 use super::{
-    bgp_origin, counter_i64, flow_source_label, infer_direction_label,
-    non_empty, ocsf_protocol_name, out_of_range, well_known_service, write_str_slice_json,
+    bgp_origin, counter_i64, flow_source_label, infer_direction_label, non_empty,
+    ocsf_protocol_name, out_of_range, well_known_service, write_str_slice_json,
 };
 
 pub(super) fn transform_flow_protobuf(
@@ -58,7 +55,10 @@ pub(super) fn transform_flow_protobuf(
         }
     };
 
-    let partition = attr.as_ref().and_then(|a| non_empty(a.partition)).unwrap_or("default");
+    let partition = attr
+        .as_ref()
+        .and_then(|a| non_empty(a.partition))
+        .unwrap_or("default");
 
     let mut src_ip_buf = wire::StackStr::<64>::new();
     let src_ip = wire::format_ip_bytes(flow.src_addr, &mut src_ip_buf);
@@ -76,29 +76,37 @@ pub(super) fn transform_flow_protobuf(
     let oui_snap = if flow.src_mac | flow.dst_mac == 0 {
         None
     } else {
-        ctx.snapshots.oui_table.load()
+        arena.oui_cache.get(&ctx.snapshots.oui_table)
     };
     let vendor = |mac: u64| {
         if mac == 0 {
             return None;
         }
-        oui_snap.as_deref()?.value.vendor_for_oui(((mac >> 24) & 0x00ff_ffff) as u32)
+        oui_snap?
+            .value
+            .vendor_for_oui(((mac >> 24) & 0x00ff_ffff) as u32)
     };
     let src_mac_vendor = vendor(flow.src_mac);
-    let dst_mac_vendor = if flow.src_mac != 0 && flow.dst_mac != 0
-        && flow.src_mac >> 24 == flow.dst_mac >> 24
-    {
-        src_mac_vendor
-    } else {
-        vendor(flow.dst_mac)
-    };
+    let dst_mac_vendor =
+        if flow.src_mac != 0 && flow.dst_mac != 0 && flow.src_mac >> 24 == flow.dst_mac >> 24 {
+            src_mac_vendor
+        } else {
+            vendor(flow.dst_mac)
+        };
 
-    let app_snap = ctx.snapshots.flow_app_rules.load();
     let fallback = snapshot_client::FlowAppRulesSnapshot::default();
-    let rules = app_snap.as_deref().map_or(&fallback, |r| &r.value);
-    let app = rules.classify(partition, flow.proto.try_into().ok().filter(|p| *p != 0),
-        src_ip.map(|v| v.0), dst_ip.map(|v| v.0), flow.src_port.try_into().ok().filter(|p| *p != 0),
-        flow.dst_port.try_into().ok().filter(|p| *p != 0));
+    let rules = arena
+        .app_rules_cache
+        .get(&ctx.snapshots.flow_app_rules)
+        .map_or(&fallback, |r| &r.value);
+    let app = rules.classify(
+        partition,
+        flow.proto.try_into().ok().filter(|p| *p != 0),
+        src_ip.map(|v| v.0),
+        dst_ip.map(|v| v.0),
+        flow.src_port.try_into().ok().filter(|p| *p != 0),
+        flow.dst_port.try_into().ok().filter(|p| *p != 0),
+    );
     let trie_snap = if src_ip.is_some() || dst_ip.is_some() {
         ctx.snapshots.network_tries.load()
     } else {
@@ -125,7 +133,9 @@ pub(super) fn transform_flow_protobuf(
     .into_iter()
     .find(|&ns| ns > 0);
     let from_ns = |ns: u64| ExDateTime::new((ns / 1_000) as i64, 6);
-    let time = chosen_ns.map(from_ns).unwrap_or(ExDateTime::new(msg.received_at_us, 6));
+    let time = chosen_ns
+        .map(from_ns)
+        .unwrap_or(ExDateTime::new(msg.received_at_us, 6));
     let time_us = time.unix_us;
     let endpoint_time = |ns: u64| (ns != 0).then(|| from_ns(ns));
     let start = endpoint_time(flow.time_flow_start_ns);
@@ -133,7 +143,9 @@ pub(super) fn transform_flow_protobuf(
     let start_us = start.map(|t| t.unix_us);
     let end_us = end.map(|t| t.unix_us);
 
-    if flow.src_port | flow.dst_port | flow.proto | flow.tcp_flags | flow.in_if | flow.out_if > i32::MAX as u32 {
+    if flow.src_port | flow.dst_port | flow.proto | flow.tcp_flags | flow.in_if | flow.out_if
+        > i32::MAX as u32
+    {
         for (name, v) in [
             ("src_port", flow.src_port),
             ("dst_port", flow.dst_port),
@@ -147,7 +159,14 @@ pub(super) fn transform_flow_protobuf(
             }
         }
     }
-    if flow.bytes | flow.packets | flow.bytes_in | flow.bytes_out | flow.packets_in | flow.packets_out > i64::MAX as u64 {
+    if flow.bytes
+        | flow.packets
+        | flow.bytes_in
+        | flow.bytes_out
+        | flow.packets_in
+        | flow.packets_out
+        > i64::MAX as u64
+    {
         for (name, v) in [
             ("bytes", flow.bytes),
             ("packets", flow.packets),
@@ -179,129 +198,252 @@ pub(super) fn transform_flow_protobuf(
     let (Some(bytes_i64), Some(packets_i64)) =
         (counter_i64(bytes_total), counter_i64(packets_total))
     else {
-        return Ok(out_of_range("bytes_total/packets_total", bytes_total.max(packets_total)));
+        return Ok(out_of_range(
+            "bytes_total/packets_total",
+            bytes_total.max(packets_total),
+        ));
     };
 
     let src_ip_str = src_ip.map(|(_, s)| s);
     let dst_ip_str = dst_ip.map(|(_, s)| s);
     let sampler_str = sampler_ip.map(|(_, s)| s);
-    let parts = [
-        Part::Time(time),
-        chosen_ns.map_or(Part::Nil, Part::Unsigned),
-        Part::opt_str(src_ip_str),
-        Part::nonzero(u64::from(flow.src_port)),
-        Part::opt_str(dst_ip_str),
-        Part::nonzero(u64::from(flow.dst_port)),
-        Part::nonzero(u64::from(flow.proto)),
-        Part::opt_str(sampler_str),
-        Part::Unsigned(bytes_total),
-        Part::Unsigned(packets_total),
-        Part::nonzero(flow.bytes_out),
-        Part::nonzero(flow.packets_out),
-        Part::opt_time(start),
-        Part::opt_time(end),
-        Part::Nil,
-        Part::Str(partition),
-        Part::nonzero(u64::from(flow.tcp_flags)),
-        Part::nonzero(u64::from(flow.in_if)),
-        Part::nonzero(u64::from(flow.out_if)),
-        Part::nonzero(u64::from(flow.src_as)),
-        Part::nonzero(u64::from(flow.dst_as)),
-        Part::Nil,
-        Part::Nil,
-        Part::Nil,
-    ];
+    let time_dt = (-62_167_219_200_000_000..253_402_300_800_000_000)
+        .contains(&time_us)
+        .then(|| crate::arena::datetime_bytes(time_us));
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(time_us, &parts, &mut arena.scratch_bytes, &mut obs_id_buf);
-    let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
+    hash_proto_observation(
+        time,
+        time_dt.as_ref(),
+        chosen_ns,
+        src_ip_str,
+        flow.src_port,
+        dst_ip_str,
+        flow.dst_port,
+        flow.proto,
+        sampler_str,
+        bytes_total,
+        packets_total,
+        flow.bytes_out,
+        flow.packets_out,
+        start,
+        end,
+        partition,
+        flow.tcp_flags,
+        flow.in_if,
+        flow.out_if,
+        flow.src_as,
+        flow.dst_as,
+        &mut arena.scratch_bytes,
+        &mut obs_id_buf,
+    );
+    let id = unsafe { std::str::from_utf8_unchecked(&obs_id_buf) };
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) {
-        sink.begin_row(ctx.msg_idx);
-        sink.push_str(id); // 0: id
-        sink.push_timestamp_micros(time_us); // 1: time
-        sink.push_str("unknown"); // 2: device_uid
-        sink.push_opt_str(attr.as_ref().and_then(|a| non_empty(a.agent_id))); // 3: agent_id
-        sink.push_opt_str(attr.as_ref().map(|a| a.event_type)); // 4: event_type
-        sink.push_str(flow_source); // 5: flow_source
-        sink.push_opt_i64(
-            attr.as_ref()
-                .and_then(|a| (a.uid > 0).then_some(i64::from(a.uid))),
-        ); // 6: uid
-        sink.push_opt_str(attr.as_ref().and_then(|a| non_empty(a.container_id))); // 7: container_id
-        sink.push_null(); // 8: public_endpoint
-        sink.push_opt_str(src_ip.map(|(_, s)| s)); // 9: src_endpoint_ip
-        sink.push_opt_str(dst_ip.map(|(_, s)| s)); // 10: dst_endpoint_ip
-        sink.push_opt_i32((flow.src_port > 0).then_some(flow.src_port as i32)); // 11: src_endpoint_port
-        sink.push_opt_i32((flow.dst_port > 0).then_some(flow.dst_port as i32)); // 12: dst_endpoint_port
-        sink.push_opt_i32((flow.proto > 0).then_some(flow.proto as i32)); // 13: protocol_num
-        sink.push_str(proto_name); // 14: protocol_name
-        sink.push_opt_str(direction_label); // 15: direction_label
-        sink.push_opt_str(dst_service_label); // 16: dst_service_label
-        sink.push_str(app); // 17: app
-        sink.push_i64(bytes_i64); // 18: bytes_total
-        sink.push_i64(packets_i64); // 19: packets_total
-        sink.push_opt_timestamp_micros(start_us); // 20: start_time
-        sink.push_opt_timestamp_micros(end_us); // 21: end_time
-        sink.push_opt_i64((flow.src_as > 0).then_some(i64::from(flow.src_as))); // 22: src_as_number
-        sink.push_opt_i64((flow.dst_as > 0).then_some(i64::from(flow.dst_as))); // 23: dst_as_number
-        sink.push_opt_i32((flow.tcp_flags > 0).then_some(flow.tcp_flags as i32)); // 24: tcp_flags
-        sink.push_str(partition); // 25: partition
-        sink.push_opt_i32((flow.in_if > 0).then_some(flow.in_if as i32)); // 26: input_snmp
-        sink.push_opt_i32((flow.out_if > 0).then_some(flow.out_if as i32)); // 27: output_snmp
-        sink.push_opt_str(src_mac); // 28: src_mac
-        sink.push_opt_str(dst_mac); // 29: dst_mac
-        sink.push_opt_str(src_mac_vendor); // 30: src_mac_vendor
-        sink.push_opt_str(dst_mac_vendor); // 31: dst_mac_vendor
-        sink.push_opt_str(src_provider); // 32: src_hosting_provider
-        sink.push_opt_str(dst_provider); // 33: dst_hosting_provider
-        sink.push_opt_str((flow.proto > 0).then_some("iana")); // 34: protocol_source
-        sink.push_opt_str(direction_label.map(|_| "counters")); // 35: direction_source
-        sink.push_opt_str(dst_service_label.map(|_| "well_known_port")); // 36: dst_service_source
-        if let Some(tags) = src_tags
-            && !tags.is_empty()
+        if let Some(dt) = &time_dt
+            && attr.is_none()
+            && start_us.is_none()
+            && end_us.is_none()
+            && src_provider.is_none()
+            && dst_provider.is_none()
+            && src_tags.is_none_or(|t| t.is_empty())
+            && dst_tags.is_none_or(|t| t.is_empty())
+            && (flow.bytes_in | flow.bytes_out | flow.packets_in | flow.packets_out) == 0
+            && let Some(res) = sink.try_write_csv_row(ctx.msg_idx, 384, |buf| {
+                use crate::arena::{CSV_COLUMN_SEP, write_csv_field, write_i64, write_u64};
+                use bytes::BufMut as _;
+                macro_rules! sep {
+                    () => {
+                        buf.put_u8(CSV_COLUMN_SEP);
+                    };
+                }
+                macro_rules! opt_safe {
+                    ($v:expr) => {
+                        sep!();
+                        match $v {
+                            Some(s) => buf.extend_from_slice(s.as_bytes()),
+                            None => buf.extend_from_slice(b"\\N"),
+                        }
+                    };
+                }
+                macro_rules! opt_u32 {
+                    ($v:expr) => {
+                        sep!();
+                        if $v > 0 {
+                            write_u64(buf, u64::from($v));
+                        } else {
+                            buf.extend_from_slice(b"\\N");
+                        }
+                    };
+                }
+                buf.extend_from_slice(id.as_bytes()); // 0
+                sep!();
+                buf.extend_from_slice(dt); // 1
+                buf.extend_from_slice(b"\x1funknown\x1f\\N\x1f\\N\x1f"); // 2, 3, 4
+                buf.extend_from_slice(flow_source.as_bytes()); // 5
+                buf.extend_from_slice(b"\x1f\\N\x1f\\N\x1f\\N"); // 6, 7, 8
+                opt_safe!(src_ip_str); // 9
+                opt_safe!(dst_ip_str); // 10
+                opt_u32!(flow.src_port); // 11
+                opt_u32!(flow.dst_port); // 12
+                opt_u32!(flow.proto); // 13
+                sep!();
+                if flow.protocol_name.is_empty() {
+                    buf.extend_from_slice(proto_name.as_bytes());
+                } else {
+                    write_csv_field(buf, Some(proto_name)).map_err(|f| (14, f))?;
+                } // 14
+                opt_safe!(direction_label); // 15
+                opt_safe!(dst_service_label); // 16
+                sep!();
+                write_csv_field(buf, Some(app)).map_err(|f| (17, f))?; // 17
+                sep!();
+                write_i64(buf, bytes_i64); // 18
+                sep!();
+                write_i64(buf, packets_i64); // 19
+                buf.extend_from_slice(b"\x1f\\N\x1f\\N"); // 20, 21
+                opt_u32!(flow.src_as); // 22
+                opt_u32!(flow.dst_as); // 23
+                opt_u32!(flow.tcp_flags); // 24
+                sep!();
+                write_csv_field(buf, Some(partition)).map_err(|f| (25, f))?; // 25
+                opt_u32!(flow.in_if); // 26
+                opt_u32!(flow.out_if); // 27
+                opt_safe!(src_mac); // 28
+                opt_safe!(dst_mac); // 29
+                sep!();
+                write_csv_field(buf, src_mac_vendor).map_err(|f| (30, f))?; // 30
+                sep!();
+                write_csv_field(buf, dst_mac_vendor).map_err(|f| (31, f))?; // 31
+                buf.extend_from_slice(b"\x1f\\N\x1f\\N"); // 32, 33
+                opt_safe!((flow.proto > 0).then_some("iana")); // 34
+                opt_safe!(direction_label.map(|_| "counters")); // 35
+                opt_safe!(dst_service_label.map(|_| "well_known_port")); // 36
+                buf.extend_from_slice(b"\x1f\\N\x1f\\N\x1f\\N\x1f\\N\x1f\\N\x1f\\N"); // 37..=42
+                sep!();
+                write_i64(buf, i64::from(sampling_rate)); // 43
+                buf.extend_from_slice(b"\x1f0"); // 44
+                opt_safe!(sampler_str); // 45
+                buf.extend_from_slice(b"\x1f\\N\x1f\\N\x1f\\N\x1f\\N"); // 46..=49
+                Ok(())
+            })
         {
-            write_str_slice_json(tags, &mut arena.scratch_str);
-            sink.push_json_raw(&arena.scratch_str);
+            if let Err(err) = res {
+                return Ok(super::row_rejected(&err));
+            }
         } else {
-            sink.push_null();
-        } // 37: src_prefix_tags
-        if let Some(tags) = dst_tags
-            && !tags.is_empty()
-        {
-            write_str_slice_json(tags, &mut arena.scratch_str);
-            sink.push_json_raw(&arena.scratch_str);
-        } else {
-            sink.push_null();
-        } // 38: dst_prefix_tags
-        sink.push_opt_i64(
-            (flow.bytes_in > 0).then_some(flow.bytes_in as i64),
-        ); // 39: bytes_in
-        sink.push_opt_i64(
-            (flow.bytes_out > 0).then_some(flow.bytes_out as i64),
-        ); // 40: bytes_out
-        sink.push_opt_i64(
-            (flow.packets_in > 0).then_some(flow.packets_in as i64),
-        ); // 41: packets_in
-        sink.push_opt_i64(
-            (flow.packets_out > 0).then_some(flow.packets_out as i64),
-        ); // 42: packets_out
-        sink.push_i32(sampling_rate); // 43: sampling_rate
-        sink.push_i32(0); // 44: attribution_version
-        sink.push_opt_str(sampler_ip.map(|(_, s)| s)); // 45: sampler_address
-        sink.push_opt_i32(
-            attr.as_ref()
-                .and_then(|a| (a.pid > 0).then(|| i32::try_from(a.pid).ok()).flatten()),
-        ); // 46: pid
-        sink.push_opt_str(attr.as_ref().and_then(|a| non_empty(a.comm))); // 47: comm
-        sink.push_opt_str(attr.as_ref().and_then(|a| non_empty(a.cmdline))); // 48: cmdline
-        sink.push_null(); // 49: workload_identity
-        if let Err(err) = sink.end_row() {
-            return Ok(super::row_rejected(&err));
+            sink.begin_row(ctx.msg_idx);
+            sink.push_safe_ascii(id); // 0: id
+            if let Some(dt) = &time_dt {
+                sink.push_timestamp_micros_bytes(time_us, dt); // 1: time
+            } else {
+                sink.push_timestamp_micros(time_us); // 1: time
+            }
+            sink.push_safe_ascii("unknown"); // 2: device_uid
+            if let Some(a) = attr.as_ref() {
+                sink.push_opt_str(non_empty(a.agent_id)); // 3: agent_id
+                sink.push_str(a.event_type); // 4: event_type
+                sink.push_safe_ascii(flow_source); // 5: flow_source
+                sink.push_opt_i64((a.uid > 0).then_some(i64::from(a.uid))); // 6: uid
+                sink.push_opt_str(non_empty(a.container_id)); // 7: container_id
+                sink.push_null(); // 8: public_endpoint
+            } else {
+                sink.push_nulls(2); // 3..=4: agent_id, event_type
+                sink.push_safe_ascii(flow_source); // 5: flow_source
+                sink.push_nulls(3); // 6..=8: uid, container_id, public_endpoint
+            }
+            sink.push_opt_safe_ascii(src_ip_str); // 9: src_endpoint_ip
+            sink.push_opt_safe_ascii(dst_ip_str); // 10: dst_endpoint_ip
+            sink.push_opt_i32((flow.src_port > 0).then_some(flow.src_port as i32)); // 11: src_endpoint_port
+            sink.push_opt_i32((flow.dst_port > 0).then_some(flow.dst_port as i32)); // 12: dst_endpoint_port
+            sink.push_opt_i32((flow.proto > 0).then_some(flow.proto as i32)); // 13: protocol_num
+            if flow.protocol_name.is_empty() {
+                sink.push_safe_ascii(proto_name);
+            } else {
+                sink.push_str(proto_name);
+            } // 14: protocol_name
+            sink.push_opt_safe_ascii(direction_label); // 15: direction_label
+            sink.push_opt_safe_ascii(dst_service_label); // 16: dst_service_label
+            sink.push_str(app); // 17: app
+            sink.push_i64(bytes_i64); // 18: bytes_total
+            sink.push_i64(packets_i64); // 19: packets_total
+            if start_us.is_none() && end_us.is_none() {
+                sink.push_nulls(2); // 20..=21: start_time, end_time
+            } else {
+                sink.push_opt_timestamp_micros(start_us); // 20: start_time
+                sink.push_opt_timestamp_micros(end_us); // 21: end_time
+            }
+            sink.push_opt_i64((flow.src_as > 0).then_some(i64::from(flow.src_as))); // 22: src_as_number
+            sink.push_opt_i64((flow.dst_as > 0).then_some(i64::from(flow.dst_as))); // 23: dst_as_number
+            sink.push_opt_i32((flow.tcp_flags > 0).then_some(flow.tcp_flags as i32)); // 24: tcp_flags
+            sink.push_str(partition); // 25: partition
+            sink.push_opt_i32((flow.in_if > 0).then_some(flow.in_if as i32)); // 26: input_snmp
+            sink.push_opt_i32((flow.out_if > 0).then_some(flow.out_if as i32)); // 27: output_snmp
+            sink.push_opt_safe_ascii(src_mac); // 28: src_mac
+            sink.push_opt_safe_ascii(dst_mac); // 29: dst_mac
+            sink.push_opt_str(src_mac_vendor); // 30: src_mac_vendor
+            sink.push_opt_str(dst_mac_vendor); // 31: dst_mac_vendor
+            if src_provider.is_none() && dst_provider.is_none() {
+                sink.push_nulls(2); // 32..=33: src_hosting_provider, dst_hosting_provider
+            } else {
+                sink.push_opt_str(src_provider); // 32: src_hosting_provider
+                sink.push_opt_str(dst_provider); // 33: dst_hosting_provider
+            }
+            sink.push_opt_safe_ascii((flow.proto > 0).then_some("iana")); // 34: protocol_source
+            sink.push_opt_safe_ascii(direction_label.map(|_| "counters")); // 35: direction_source
+            sink.push_opt_safe_ascii(dst_service_label.map(|_| "well_known_port")); // 36: dst_service_source
+            if src_tags.is_none_or(|t| t.is_empty())
+                && dst_tags.is_none_or(|t| t.is_empty())
+                && (flow.bytes_in | flow.bytes_out | flow.packets_in | flow.packets_out) == 0
+            {
+                sink.push_nulls(6); // 37..=42
+            } else {
+                if let Some(tags) = src_tags
+                    && !tags.is_empty()
+                {
+                    write_str_slice_json(tags, &mut arena.scratch_str);
+                    sink.push_json_raw(&arena.scratch_str);
+                } else {
+                    sink.push_null();
+                } // 37: src_prefix_tags
+                if let Some(tags) = dst_tags
+                    && !tags.is_empty()
+                {
+                    write_str_slice_json(tags, &mut arena.scratch_str);
+                    sink.push_json_raw(&arena.scratch_str);
+                } else {
+                    sink.push_null();
+                } // 38: dst_prefix_tags
+                sink.push_opt_i64((flow.bytes_in > 0).then_some(flow.bytes_in as i64)); // 39: bytes_in
+                sink.push_opt_i64((flow.bytes_out > 0).then_some(flow.bytes_out as i64)); // 40: bytes_out
+                sink.push_opt_i64((flow.packets_in > 0).then_some(flow.packets_in as i64)); // 41: packets_in
+                sink.push_opt_i64((flow.packets_out > 0).then_some(flow.packets_out as i64)); // 42: packets_out
+            }
+            sink.push_i32(sampling_rate); // 43: sampling_rate
+            sink.push_i32(0); // 44: attribution_version
+            sink.push_opt_safe_ascii(sampler_str); // 45: sampler_address
+            if let Some(a) = attr.as_ref() {
+                sink.push_opt_i32((a.pid > 0).then(|| i32::try_from(a.pid).ok()).flatten()); // 46: pid
+                sink.push_opt_str(non_empty(a.comm)); // 47: comm
+                sink.push_opt_str(non_empty(a.cmdline)); // 48: cmdline
+                sink.push_null(); // 49: workload_identity
+            } else {
+                sink.push_nulls(4); // 46..=49: pid, comm, cmdline, workload_identity
+            }
+            if let Err(err) = sink.end_row() {
+                return Ok(super::row_rejected(&err));
+            }
         }
     }
 
     if let Some((_, exporter)) = sampler_ip {
-        emit_interfaces(msg, partition, exporter, [flow.in_if as i32, flow.out_if as i32], time_us, outputs);
+        super::emit_interfaces(
+            msg,
+            partition,
+            exporter,
+            [flow.in_if as i32, flow.out_if as i32],
+            time_us,
+            outputs,
+        );
     }
 
     // Emit idempotent BGP routing observation when AS path is present.
@@ -316,24 +458,38 @@ pub(super) fn transform_flow_protobuf(
             .map(|(_, s)| s)
             .unwrap_or("");
         let mut input = TransformOutputs::observation(
-            &mut outputs.bgp_pool, msg, obs_key, StateFamily::BgpRoutingObservation,
-            || state_input::Payload::BgpRoutingObservation(BgpRoutingObservation {
-                observation_key: String::with_capacity(300),
-                router_ip: String::with_capacity(45),
-                peer_ip: String::with_capacity(45),
-                prefix: String::with_capacity(45),
-                next_hop: String::with_capacity(45),
-                metadata_json: String::with_capacity(192),
-                ..Default::default()
-            }),
+            &mut outputs.bgp_pool,
+            msg,
+            obs_key,
+            StateFamily::BgpRoutingObservation,
+            || {
+                state_input::Payload::BgpRoutingObservation(BgpRoutingObservation {
+                    observation_key: String::with_capacity(300),
+                    router_ip: String::with_capacity(45),
+                    peer_ip: String::with_capacity(45),
+                    prefix: String::with_capacity(45),
+                    next_hop: String::with_capacity(45),
+                    metadata_json: String::with_capacity(192),
+                    ..Default::default()
+                })
+            },
         );
         let Some(state_input::Payload::BgpRoutingObservation(row)) = input.payload.as_mut() else {
             unreachable!()
         };
         obs_key.clone_into(&mut row.observation_key);
-        sampler_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.router_ip);
-        src_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.peer_ip);
-        dst_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.prefix);
+        sampler_ip
+            .map(|(_, s)| s)
+            .unwrap_or("")
+            .clone_into(&mut row.router_ip);
+        src_ip
+            .map(|(_, s)| s)
+            .unwrap_or("")
+            .clone_into(&mut row.peer_ip);
+        dst_ip
+            .map(|(_, s)| s)
+            .unwrap_or("")
+            .clone_into(&mut row.prefix);
         next_hop.clone_into(&mut row.next_hop);
         bgp_origin(flow.flow_type, msg.subject).clone_into(&mut row.origin);
         row.peer_as = flow.src_as;
@@ -357,50 +513,4 @@ pub(super) fn transform_flow_protobuf(
     }
 
     Ok(TransformOutcome::Stored)
-}
-
-pub(super) fn emit_interfaces(
-    msg: &MessageView<'_>, partition: &str, exporter_ip: &str,
-    indexes: [i32; 2], time_us: i64, outputs: &mut TransformOutputs,
-) {
-    if indexes.iter().all(|&index| index <= 0) {
-        return;
-    }
-    let epoch = time_us.div_euclid(60_000_000);
-    let mut suffix = wire::StackStr::<21>::new();
-    suffix.push_byte(b':');
-    suffix.push_i64(epoch);
-    let mut key_buf = wire::StackStr::<128>::new();
-    let prefix_fits = key_buf.push_str("nfif:") && key_buf.push_str(partition)
-        && key_buf.push_byte(b':') && key_buf.push_str(exporter_ip) && key_buf.push_byte(b':');
-    let prefix_len = key_buf.as_bytes().len();
-    for if_idx in indexes {
-        if if_idx > 0 {
-            key_buf.truncate(prefix_len);
-            let fits = prefix_fits && key_buf.push_u64(if_idx as u64) && key_buf.push_str(suffix.as_str());
-            let full;
-            let key_str = if fits {
-                key_buf.as_str()
-            } else {
-                full = format!("nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}");
-                &full
-            };
-            if !wire::mark_state_input_seen(key_str, outputs) {
-                continue;
-            }
-            let mut input = TransformOutputs::observation(
-                &mut outputs.interface_pool, msg, key_str, StateFamily::NetflowInterfaceCache,
-                || state_input::Payload::NetflowInterfaceCacheEntry(NetflowInterfaceCacheEntry {
-                    metadata_json: "{}".to_owned(),
-                    ..Default::default()
-                }),
-            );
-            let Some(state_input::Payload::NetflowInterfaceCacheEntry(obs)) = &mut input.payload else { unreachable!() };
-            exporter_ip.clone_into(&mut obs.exporter_ip);
-            partition.clone_into(&mut obs.partition);
-            obs.if_index = if_idx;
-            obs.observed_at_ns = time_us.saturating_mul(1_000);
-            outputs.state_inputs.push(input);
-        }
-    }
 }

@@ -25,7 +25,8 @@ pub(super) struct LookupBuckets {
 
 impl LookupBuckets {
     pub(super) fn may_match_metric(&self, name: &str) -> bool {
-        !self.catch_all.is_empty() || !self.device_uid.is_empty()
+        !self.catch_all.is_empty()
+            || !self.device_uid.is_empty()
             || bucket_entries(&self.metric_name, name).is_some()
     }
 
@@ -165,12 +166,18 @@ fn insert_string_bucket(
 ) -> bool {
     match value {
         Some(Value::String(s)) => {
-            bucket.entry(s.chars().flat_map(char::to_lowercase).collect()).or_default().push(rule_idx);
+            bucket
+                .entry(s.chars().flat_map(char::to_lowercase).collect())
+                .or_default()
+                .push(rule_idx);
             true
         }
         Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
             for s in items.iter().filter_map(Value::as_str) {
-                bucket.entry(s.chars().flat_map(char::to_lowercase).collect()).or_default().push(rule_idx);
+                bucket
+                    .entry(s.chars().flat_map(char::to_lowercase).collect())
+                    .or_default()
+                    .push(rule_idx);
             }
             true
         }
@@ -184,7 +191,10 @@ fn lookup_ci(bucket: &HashMap<String, Vec<usize>>, value: &str, out: &mut Vec<us
     }
 }
 
-fn bucket_entries<'a>(bucket: &'a HashMap<String, Vec<usize>>, value: &str) -> Option<&'a Vec<usize>> {
+fn bucket_entries<'a>(
+    bucket: &'a HashMap<String, Vec<usize>>,
+    value: &str,
+) -> Option<&'a Vec<usize>> {
     if bucket.is_empty() {
         return None;
     }
@@ -199,6 +209,8 @@ fn bucket_entries<'a>(bucket: &'a HashMap<String, Vec<usize>>, value: &str) -> O
         return bucket.get(std::str::from_utf8(key).unwrap());
     }
     bucket.iter().find_map(|(key, entries)| {
-        key.chars().eq(value.chars().flat_map(char::to_lowercase)).then_some(entries)
+        key.chars()
+            .eq(value.chars().flat_map(char::to_lowercase))
+            .then_some(entries)
     })
 }

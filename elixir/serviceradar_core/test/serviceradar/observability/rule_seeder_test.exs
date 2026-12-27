@@ -63,19 +63,23 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
       ]
 
       for {table, _, name} <- rules do
-        assert %{num_rows: 1} = ServiceRadar.Repo.query!(
-          "UPDATE platform.#{table} SET updated_at = $1::timestamp WHERE name = $2",
-          [timestamp, name]
-        )
+        assert %{num_rows: 1} =
+                 ServiceRadar.Repo.query!(
+                   "UPDATE platform.#{table} SET updated_at = $1::timestamp WHERE name = $2",
+                   [timestamp, name]
+                 )
       end
 
       assert {:ok, %{results: %{"rule_set" => {:ok, bytes}}}} =
                ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders.load_all()
 
       snapshot = Jason.decode!(bytes)
+
       for {_, family, name} <- rules do
         rule = Enum.find(snapshot[family], &(&1["name"] == name))
-        assert rule["rule_revision"] == NaiveDateTime.diff(timestamp, ~N[1970-01-01 00:00:00], :microsecond)
+
+        assert rule["rule_revision"] ==
+                 NaiveDateTime.diff(timestamp, ~N[1970-01-01 00:00:00], :microsecond)
       end
     end
   end

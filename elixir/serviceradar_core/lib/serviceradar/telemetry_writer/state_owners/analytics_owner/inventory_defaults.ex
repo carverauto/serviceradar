@@ -75,7 +75,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
       observed_at = ns_to_datetime(observed_at_ns)
       meta = decode_json(get_field(payload, :payload_json))
       finding_id = non_empty(get_field(payload, :fence_key)) || finding_id
-      seed = <<"analytics-inv:", byte_size(entity_key)::32, entity_key::binary, finding_id::binary, version_fence::64>>
+
+      seed =
+        <<"analytics-inv:", byte_size(entity_key)::32, entity_key::binary, finding_id::binary,
+          version_fence::64>>
+
       event_uuid = deterministic_uuid_v7(DateTime.to_unix(observed_at, :millisecond), seed)
       log_name = non_empty(meta["log_name"]) || get_field(payload, :source_subject)
       kind = producer_kind(meta)
@@ -83,8 +87,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
       {class_uid, category_uid, type_uid, activity_id, activity_name, status, message} =
         finding_ocsf_fields(kind, entity_key, meta)
 
-      device_uid = non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
+      device_uid =
+        non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
           non_empty(meta["device_id"]) || entity_key
+
       severity_id = parse_severity_id(meta["severity"], meta["severity_id"])
 
       unmapped =

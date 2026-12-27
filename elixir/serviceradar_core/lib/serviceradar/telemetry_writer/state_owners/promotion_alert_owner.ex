@@ -23,6 +23,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
   """
 
   alias ServiceRadar.Ash.NotificationQueue
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.Monitoring.AlertGenerator
 
   @promotion_alert_namespace <<0xB0, 0x6A, 0x7D, 0xE9, 0xF7, 0xEA, 0x57, 0x31, 0xB2, 0x98, 0x57,
@@ -69,7 +70,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
       event_id
     ]
 
-    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, [@promotion_alert_namespace | name])
+    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, [
+      @promotion_alert_namespace | name
+    ])
   end
 
   @doc """
@@ -130,9 +133,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
   defp device_uid(_repo, nil), do: nil
 
   defp device_uid(repo, hint) do
-    sql = "SELECT uid FROM platform.ocsf_devices WHERE uid = $1 AND deleted_at IS NULL FOR KEY SHARE"
+    sql =
+      "SELECT uid FROM platform.ocsf_devices WHERE uid = $1 AND deleted_at IS NULL FOR KEY SHARE"
 
-    with uid when is_binary(uid) <- ServiceRadar.EventWriter.DeviceCorrelation.resolve(%{device_uid: hint}),
+    with uid when is_binary(uid) <-
+           ServiceRadar.EventWriter.DeviceCorrelation.resolve(%{device_uid: hint}),
          %{rows: [[live]]} <- repo.query!(sql, [uid]) do
       live
     else
@@ -187,7 +192,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
   end
 
   defp build_event(payload, event_id) do
-    %{
+    FieldParser.replace_row_nul(%{
       id: event_id,
       time: ns_to_datetime(get_field(payload, :event_timestamp_ns)),
       severity_id: non_negative_or(get_field(payload, :severity_id), 4),
@@ -197,7 +202,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
           non_empty_or_nil(get_field(payload, :title)) || "",
       log_name: non_empty_or_nil(get_field(payload, :service_name)),
       log_provider: "promotion_rule"
-    }
+    })
   end
 
   defp build_alert_config(payload, fire_key, rule_id, event_id) do
@@ -218,6 +223,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
     |> maybe_put_default("title", non_empty_or_nil(get_field(payload, :title)))
     |> maybe_put_default("description", non_empty_or_nil(get_field(payload, :description)))
     |> Map.put("metadata", metadata)
+    |> FieldParser.replace_nul()
   end
 
   defp validate_fire_key(payload, expected_key) do

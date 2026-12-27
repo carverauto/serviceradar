@@ -140,7 +140,11 @@ fn bench_case(
         group.bench_function(name, |b| b.iter(&mut run));
         group.finish();
     } else {
-        let budget = BUDGET_NS_PER_ELEMENT.iter().find(|(case, _)| *case == name).unwrap().1;
+        let budget = BUDGET_NS_PER_ELEMENT
+            .iter()
+            .find(|(case, _)| *case == name)
+            .unwrap()
+            .1;
         let limit = budget * if cfg!(debug_assertions) { 32 } else { 1 };
         let iterations = 2000 / elements;
         let mut samples = [0; 5];
@@ -152,21 +156,38 @@ fn bench_case(
             *sample = (core_time_ns() - start) / (iterations * elements);
         }
         samples.sort_unstable();
-        assert!(samples[2] <= limit, "{name}: {} ns/row exceeds {limit} ns/row", samples[2]);
+        eprintln!(
+            "{name}: median={} ns/row (limit={limit}, samples={samples:?})",
+            samples[2]
+        );
+        assert!(
+            samples[2] <= limit,
+            "{name}: {} ns/row exceeds {limit} ns/row",
+            samples[2]
+        );
     }
 }
 
 #[cfg(unix)]
 fn core_time_ns() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
+        0
+    );
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
 #[cfg(not(unix))]
 fn core_time_ns() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_nanos() as u64
 }
 
 #[test]

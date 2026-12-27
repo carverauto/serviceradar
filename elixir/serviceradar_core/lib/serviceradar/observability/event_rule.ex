@@ -14,6 +14,7 @@ defmodule ServiceRadar.Observability.EventRule do
     extensions: [AshJsonApi.Resource]
 
   alias ServiceRadar.Policies.Checks.ActorHasPermission
+  alias ServiceRadar.TelemetryWriter.QueueRuleSnapshot
 
   @event_rule_fields [
     :name,
@@ -78,21 +79,21 @@ defmodule ServiceRadar.Observability.EventRule do
     create :create do
       accept @event_rule_fields
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
     end
 
     update :update do
       accept @event_rule_fields
       atomic_upgrade_with :for_update
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
     end
 
     destroy :destroy do
       primary? true
       atomic_upgrade_with :for_destroy
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+      change QueueRuleSnapshot
     end
   end
 

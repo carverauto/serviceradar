@@ -89,15 +89,27 @@ fn derived_metrics_normalize_ids_use_metadata_timestamp_and_fill_not_null_column
         let mut message = msg(subject, &payload);
         message.otlp_signal = signal;
         let result = run_with(
-            |message, ctx, arena, sinks, out| crate::transforms::dispatch_dataset(
-                crate::tables::DatasetId::OtelMetrics, message, ctx, arena, sinks, out,
-            ),
-            &message, false, &mut sinks, &mut out,
+            |message, ctx, arena, sinks, out| {
+                crate::transforms::dispatch_dataset(
+                    crate::tables::DatasetId::OtelMetrics,
+                    message,
+                    ctx,
+                    arena,
+                    sinks,
+                    out,
+                )
+            },
+            &message,
+            false,
+            &mut sinks,
+            &mut out,
         );
         assert_eq!(result, TransformOutcome::Stored);
         let row = &rows(&sinks, TableId::OtelMetrics)[0];
         let id = check_id(row, 1_767_323_045_000);
-        if let Some(first) = previous.replace(id) { assert_eq!(first, id); }
+        if let Some(first) = previous.replace(id) {
+            assert_eq!(first, id);
+        }
         assert_eq!(row["trace_id"], "0123456789abcdef0123456789abcdef");
     }
     let m = msg("otel.metrics.derived.spans", &payload);
@@ -193,7 +205,13 @@ fn metric_points_catalog_only_resources_with_points_and_saturate_u64() {
         .iter()
         .map(|s| s.idempotency_key.as_str())
         .collect();
-    assert_eq!(catalog, [format!("svccat:metrics:svc-with-points:{}", m.received_at_us.div_euclid(60_000_000))]);
+    assert_eq!(
+        catalog,
+        [format!(
+            "svccat:metrics:svc-with-points:{}",
+            m.received_at_us.div_euclid(60_000_000)
+        )]
+    );
 }
 
 fn trace_request(span: &[u8]) -> Vec<u8> {
@@ -298,7 +316,10 @@ fn json_trace_parses_string_nanos_and_stores_null_not_literal_null() {
 
 #[test]
 fn unsupported_metric_points_are_counted_in_mixed_and_unstored_requests() {
-    for (gauge, expected) in [(false, TransformOutcome::AckUnstored), (true, TransformOutcome::Stored)] {
+    for (gauge, expected) in [
+        (false, TransformOutcome::AckUnstored),
+        (true, TransformOutcome::Stored),
+    ] {
         let mut metrics = Vec::new();
         for (tag, count) in [(10, 2), (11, 3), (5, usize::from(gauge))] {
             let mut data = Vec::new();
@@ -320,12 +341,21 @@ fn unsupported_metric_points_are_counted_in_mixed_and_unstored_requests() {
         let mut sinks = ndjson_sinks();
         let mut out = TransformOutputs::default();
         let message = msg("otel.metrics.raw", &req);
-        assert_eq!(run_with(transform_metrics, &message, true, &mut sinks, &mut out), expected);
+        assert_eq!(
+            run_with(transform_metrics, &message, true, &mut sinks, &mut out),
+            expected
+        );
         if gauge {
-            check_id(&rows(&sinks, TableId::OtelMetricPoints)[0], 1_700_000_000_000);
+            check_id(
+                &rows(&sinks, TableId::OtelMetricPoints)[0],
+                1_700_000_000_000,
+            );
         }
         assert_eq!(out.unstored_records, 5);
-        assert_eq!(sinks[TableId::OtelMetricPoints.index()].row_count(), usize::from(gauge));
+        assert_eq!(
+            sinks[TableId::OtelMetricPoints.index()].row_count(),
+            usize::from(gauge)
+        );
     }
 }
 
@@ -343,22 +373,36 @@ fn derived_span_retries_preserve_both_store_keys_and_legacy_types_are_distinct()
     for kind in ["grpc", "http", "slow_span", "span"] {
         let mut point = Vec::new();
         for (tag, key, value) in [
-            (20, "service_name", "test-service"), (20, "span_name", "test-span"),
-            (20, "http_method", "GET"), (20, "http_route", "/example"),
-            (20, "http_status_code", "200"), (20, "grpc_service", "example.Service"),
-            (20, "grpc_method", "Get"), (20, "grpc_status_code", "OK"),
-            (21, "metric_type", kind), (21, "timestamp", "2022-01-01T00:00:01+00:00"),
-            (21, "span_id", "0102030405060708"), (21, "is_slow", "true"), (21, "level", "warn"),
+            (20, "service_name", "test-service"),
+            (20, "span_name", "test-span"),
+            (20, "http_method", "GET"),
+            (20, "http_route", "/example"),
+            (20, "http_status_code", "200"),
+            (20, "grpc_service", "example.Service"),
+            (20, "grpc_method", "Get"),
+            (20, "grpc_status_code", "OK"),
+            (21, "metric_type", kind),
+            (21, "timestamp", "2022-01-01T00:00:01+00:00"),
+            (21, "span_id", "0102030405060708"),
+            (21, "is_slow", "true"),
+            (21, "level", "warn"),
         ] {
             pb::bytes(tag, &pb::string_entry(key, value), &mut point);
         }
         let payload = derived_batch(&point);
         let encode = |format| {
-            let mut sinks: Vec<_> = TableId::ALL.iter()
-                .map(|&t| TableRowSink::new(t, format, 4096, 2)).collect();
+            let mut sinks: Vec<_> = TableId::ALL
+                .iter()
+                .map(|&t| TableRowSink::new(t, format, 4096, 2))
+                .collect();
             let m = msg("otel.metrics.derived.spans", &payload);
-            let result = run_with(transform_metrics, &m, format == SinkFormat::StarRocksCsv,
-                &mut sinks, &mut TransformOutputs::default());
+            let result = run_with(
+                transform_metrics,
+                &m,
+                format == SinkFormat::StarRocksCsv,
+                &mut sinks,
+                &mut TransformOutputs::default(),
+            );
             assert_eq!(result, TransformOutcome::Stored);
             let sink = &sinks[TableId::OtelMetrics.index()];
             assert_eq!(sink.row_count(), 1);
@@ -366,9 +410,23 @@ fn derived_span_retries_preserve_both_store_keys_and_legacy_types_are_distinct()
         };
         let csv = encode(SinkFormat::StarRocksCsv);
         assert_eq!(csv, encode(SinkFormat::StarRocksCsv));
-        let fields: Vec<_> = std::str::from_utf8(&csv).unwrap().split(char::from(CSV_COLUMN_SEP)).collect();
+        let fields: Vec<_> = std::str::from_utf8(&csv)
+            .unwrap()
+            .split(char::from(CSV_COLUMN_SEP))
+            .collect();
         assert!(ids.insert(fields[0].to_owned()));
-        assert_eq!(&fields[9..16], &[kind, "GET", "/example", "200", "example.Service", "Get", "OK"]);
+        assert_eq!(
+            &fields[9..16],
+            &[
+                kind,
+                "GET",
+                "/example",
+                "200",
+                "example.Service",
+                "Get",
+                "OK"
+            ]
+        );
         if kind == "grpc" {
             let copy = encode(SinkFormat::CnpgBinaryCopy);
             assert_eq!(copy, encode(SinkFormat::CnpgBinaryCopy));

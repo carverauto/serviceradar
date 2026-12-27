@@ -16,7 +16,7 @@
 //! (`Rows.key_id`, `OtlpAttributes.attributes_hash`, and OTel trace/span ID
 //! validation).
 
-use sha2::{Digest, Sha256};
+use ring::digest::{Context as Sha256Context, SHA256, digest as sha256_digest};
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
@@ -68,9 +68,14 @@ pub const fn timestamp_ms_from_micros(us: i64) -> u64 {
 /// RFC 9562 variant bits `10xx`.
 #[inline]
 pub fn deterministic_uuid_v7_bytes(timestamp_ms: u64, seed: &[u8]) -> [u8; 16] {
-    serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
-        timestamp_ms, Sha256::new_with_prefix(seed),
-    ).into_bytes()
+    let digest = sha256_digest(&SHA256, seed);
+    let ts = timestamp_ms.to_be_bytes();
+    let mut bytes = [0u8; 16];
+    bytes[..6].copy_from_slice(&ts[2..8]);
+    bytes[6..16].copy_from_slice(&digest.as_ref()[..10]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes
 }
 
 /// Deterministic RFC 9562 UUIDv7 formatted as lowercase hyphenated ASCII into `out`.
@@ -83,20 +88,24 @@ pub fn deterministic_uuid_v7(timestamp_ms: u64, seed: &[u8], out: &mut [u8; 36])
 /// Elixir `ServiceRadar.Analytics.StarRocks.Rows.key_id/1`:
 /// lowercase hex SHA-256 of `"-"` for `None` and `"+<len>:<bytes>"` for `Some`.
 pub fn length_prefixed_key_id(parts: &[Option<&[u8]>], out: &mut [u8; 64]) {
-    encode_hex_lower(&key_hasher(parts).finalize(), out);
+    encode_hex_lower(key_hasher(parts).finish().as_ref(), out);
 }
 
 pub(super) fn metric_row_id(timestamp_us: i64, parts: &[Option<&[u8]>], out: &mut [u8; 36]) {
     let mut hash = key_hasher(parts);
-    hash.update(timestamp_us.to_be_bytes());
-    let id = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
-        timestamp_ms_from_micros(timestamp_us), hash,
-    );
-    format_uuid_bytes_lower(id.as_bytes(), out);
+    hash.update(&timestamp_us.to_be_bytes());
+    let digest = hash.finish();
+    let ts = timestamp_ms_from_micros(timestamp_us).to_be_bytes();
+    let mut bytes = [0u8; 16];
+    bytes[..6].copy_from_slice(&ts[2..8]);
+    bytes[6..16].copy_from_slice(&digest.as_ref()[..10]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format_uuid_bytes_lower(&bytes, out);
 }
 
-fn key_hasher(parts: &[Option<&[u8]>]) -> Sha256 {
-    let mut hasher = Sha256::new();
+fn key_hasher(parts: &[Option<&[u8]>]) -> Sha256Context {
+    let mut hasher = Sha256Context::new(&SHA256);
     let mut len_buf = [0u8; 20];
     for part in parts {
         match part {
@@ -331,9 +340,15 @@ impl Md5 {
             };
         }
         rounds!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-        rounds!(16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
-        rounds!(32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47);
-        rounds!(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63);
+        rounds!(
+            16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+        );
+        rounds!(
+            32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47
+        );
+        rounds!(
+            48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+        );
         self.state[0] = self.state[0].wrapping_add(a);
         self.state[1] = self.state[1].wrapping_add(b);
         self.state[2] = self.state[2].wrapping_add(c);

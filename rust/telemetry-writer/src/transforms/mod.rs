@@ -23,7 +23,6 @@ mod candidates;
 pub(crate) use candidates::{emit_json, seasonal_target};
 mod seen;
 pub use seen::{PendingSeenKeys, StagedKeys};
-mod rule_record;
 pub mod control_signals;
 pub mod edge_record;
 pub mod events;
@@ -34,6 +33,7 @@ pub mod logs;
 pub mod metrics;
 pub mod misc;
 pub mod otel;
+mod rule_record;
 
 pub use ids::{
     LeafSourceInfo, deterministic_uuid_v7, deterministic_uuid_v7_bytes, extract_leaf_source_header,
@@ -202,30 +202,78 @@ impl TransformOutputs {
         input
     }
 
-    fn emit_catalog(&mut self, msg: &MessageView<'_>, key_str: &str, signal: &str, service_name: &str, block: Option<u32>) {
-        use serviceradar_telemetry_proto::{ServiceCatalogObservation, StateFamily, state_input::Payload};
+    fn emit_catalog(
+        &mut self,
+        msg: &MessageView<'_>,
+        key_str: &str,
+        signal: &str,
+        service_name: &str,
+        block: Option<u32>,
+    ) {
+        use serviceradar_telemetry_proto::{
+            ServiceCatalogObservation, StateFamily, state_input::Payload,
+        };
         let mut input = Self::observation(
-            &mut self.catalog_pool, msg, key_str, StateFamily::ServiceCatalog,
-            || Payload::ServiceCatalogObservation(ServiceCatalogObservation {
-                signal: String::with_capacity(16),
-                service_names: vec![String::with_capacity(256)],
-                ..Default::default()
-            }),
+            &mut self.catalog_pool,
+            msg,
+            key_str,
+            StateFamily::ServiceCatalog,
+            || {
+                Payload::ServiceCatalogObservation(ServiceCatalogObservation {
+                    signal: String::with_capacity(16),
+                    service_names: vec![String::with_capacity(256)],
+                    ..Default::default()
+                })
+            },
         );
-        let Some(Payload::ServiceCatalogObservation(obs)) = &mut input.payload else { unreachable!() };
-        if let Some(block) = block { input.block = block; }
+        let Some(Payload::ServiceCatalogObservation(obs)) = &mut input.payload else {
+            unreachable!()
+        };
+        if let Some(block) = block {
+            input.block = block;
+        }
         signal.clone_into(&mut obs.signal);
         service_name.clone_into(&mut obs.service_names[0]);
         obs.seen_at_ns = input.received_at_ns;
         self.state_inputs.push(input);
     }
 
-    fn candidate_bytes(c: &Candidate) -> usize {
-        c.candidate_id.capacity() + [
-            &c.rule_id, &c.group_key, &c.group_values_json, &c.signal_type, &c.record_id,
-            &c.stored_table, &c.stored_record_ref, &c.seasonal_disposition,
-            &c.rule_read_fields_json, &c.inline_payload_json,
-        ].iter().map(|s| s.capacity()).sum::<usize>()
+    pub(crate) fn candidate_len(c: &Candidate) -> usize {
+        c.candidate_id.len()
+            + [
+                &c.rule_id,
+                &c.group_key,
+                &c.group_values_json,
+                &c.signal_type,
+                &c.record_id,
+                &c.stored_table,
+                &c.stored_record_ref,
+                &c.seasonal_disposition,
+                &c.rule_read_fields_json,
+                &c.inline_payload_json,
+            ]
+            .iter()
+            .map(|s| s.len())
+            .sum::<usize>()
+    }
+
+    pub(crate) fn candidate_bytes(c: &Candidate) -> usize {
+        c.candidate_id.capacity()
+            + [
+                &c.rule_id,
+                &c.group_key,
+                &c.group_values_json,
+                &c.signal_type,
+                &c.record_id,
+                &c.stored_table,
+                &c.stored_record_ref,
+                &c.seasonal_disposition,
+                &c.rule_read_fields_json,
+                &c.inline_payload_json,
+            ]
+            .iter()
+            .map(|s| s.capacity())
+            .sum::<usize>()
     }
 
     pub(crate) fn recycle_candidate(&mut self, candidate: Candidate) {
@@ -249,7 +297,11 @@ impl TransformOutputs {
         match &input.payload {
             Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
             Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
-            Some(Payload::ServiceCatalogObservation(_)) if self.catalog_pool.len() < MAX_POOLED_OUTPUTS => self.catalog_pool.push(input),
+            Some(Payload::ServiceCatalogObservation(_))
+                if self.catalog_pool.len() < MAX_POOLED_OUTPUTS =>
+            {
+                self.catalog_pool.push(input)
+            }
             Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
             Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
             Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
@@ -350,15 +402,9 @@ pub fn dispatch_dataset(
         }
         DatasetId::Mtr => misc::transform_mtr(msg, ctx, arena, sinks, outputs),
         DatasetId::AdhocScan => misc::transform_adhoc_scan(msg, ctx, arena, sinks, outputs),
-        DatasetId::ExposureTransitions => {
-            exposure::transform_transitions(msg, ctx, outputs)
-        }
-        DatasetId::ExposureDimensions => {
-            exposure::transform_dimensions(msg, ctx, outputs)
-        }
-        DatasetId::ExposureSnapshots => {
-            exposure::transform_snapshots(msg, ctx, outputs)
-        }
+        DatasetId::ExposureTransitions => exposure::transform_transitions(msg, ctx, outputs),
+        DatasetId::ExposureDimensions => exposure::transform_dimensions(msg, ctx, outputs),
+        DatasetId::ExposureSnapshots => exposure::transform_snapshots(msg, ctx, outputs),
         DatasetId::Trivy => control_signals::transform_trivy(msg, ctx, arena, sinks, outputs),
         DatasetId::K8sNodes => {
             control_signals::transform_k8s_nodes(msg, ctx, arena, sinks, outputs)
@@ -390,7 +436,9 @@ fn output_recycling_retains_at_most_one_queue_of_each_kind() {
         out.candidates.push(Candidate::default());
         out.deferred_candidates.push(Candidate::default());
         out.state_inputs.push(StateInput {
-            payload: Some(Payload::ServiceCatalogObservation(ServiceCatalogObservation::default())),
+            payload: Some(Payload::ServiceCatalogObservation(
+                ServiceCatalogObservation::default(),
+            )),
             ..Default::default()
         });
     }

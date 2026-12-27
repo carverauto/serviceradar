@@ -19,15 +19,12 @@ use std::fmt::Write as _;
 
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
-    DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key,
-    state_input,
+    DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key, state_input,
 };
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
 use crate::transforms::logs::wire;
-use crate::transforms::{
-    MessageView, TransformContext, TransformOutputs,
-};
+use crate::transforms::{MessageView, TransformContext, TransformOutputs};
 
 /// Borrowed SNMP fact metadata extracted from `Metric.metadata` (tag 31) and
 /// overridden by `MetricPoint.metadata` (tag 21).
@@ -76,6 +73,7 @@ pub(super) fn emit_metric_state_inputs(
     interface: &str,
     gateway: &str,
     host_id: &str,
+    ip_attributed: bool,
     outputs: &mut TransformOutputs,
 ) -> Result<(), wire::WireError> {
     let observed_at_ns = timestamp_us.saturating_mul(1_000);
@@ -97,7 +95,9 @@ pub(super) fn emit_metric_state_inputs(
         let mut input = outputs.fact_pool.pop().unwrap_or_else(|| StateInput {
             family: StateFamily::DeviceSnmpFact as i32,
             contract_version: 1,
-            payload: Some(state_input::Payload::DeviceSnmpFact(DeviceSnmpFact::default())),
+            payload: Some(state_input::Payload::DeviceSnmpFact(
+                DeviceSnmpFact::default(),
+            )),
             ..Default::default()
         });
         input.block = device_block;
@@ -131,6 +131,10 @@ pub(super) fn emit_metric_state_inputs(
         if !snmp_meta.plugin_package_id.is_empty() {
             facts.push_str(",\"plugin_package_id\":");
             wire::push_json_str(facts, snmp_meta.plugin_package_id);
+        }
+        if ip_attributed && !host_ip.is_empty() {
+            facts.push_str(",\"target_device_ip\":");
+            wire::push_json_str(facts, host_ip);
         }
         facts.push('}');
 
@@ -170,7 +174,9 @@ pub(super) fn emit_metric_state_inputs(
         let mut input = outputs.host_pool.pop().unwrap_or_else(|| StateInput {
             family: StateFamily::InterfaceHostObservation as i32,
             contract_version: 1,
-            payload: Some(state_input::Payload::InterfaceHostObservation(InterfaceHostObservation::default())),
+            payload: Some(state_input::Payload::InterfaceHostObservation(
+                InterfaceHostObservation::default(),
+            )),
             ..Default::default()
         });
         input.block = device_block;
@@ -178,7 +184,8 @@ pub(super) fn emit_metric_state_inputs(
         msg.subject.clone_into(&mut input.source_subject);
         input.source_sequence = msg.stream_seq;
         input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
-        let Some(state_input::Payload::InterfaceHostObservation(row)) = input.payload.as_mut() else {
+        let Some(state_input::Payload::InterfaceHostObservation(row)) = input.payload.as_mut()
+        else {
             unreachable!()
         };
         row.observed_at_ns = observed_at_ns;
@@ -192,7 +199,11 @@ pub(super) fn emit_metric_state_inputs(
         attrs.clear();
         super::write_merged_tags_json(metadata.as_slice(), attrs);
         attrs.pop();
-        for (key, value) in [("interface", interface), ("agent_id", agent_id), ("gateway_id", gateway)] {
+        for (key, value) in [
+            ("interface", interface),
+            ("agent_id", agent_id),
+            ("gateway_id", gateway),
+        ] {
             if !value.is_empty() && metadata.get(key).is_empty() {
                 crate::transforms::candidates::string_field(attrs, key, value);
             }
@@ -253,7 +264,11 @@ pub(super) fn evaluate_metric_rules(
 ) -> Result<(), wire::WireError> {
     let mut rec_id_buf = [0; 64];
     crate::transforms::ids::length_prefixed_key_id(
-        &[Some(gateway_id.as_bytes()), Some(series_key.as_bytes()), Some(&timestamp_us.to_be_bytes())],
+        &[
+            Some(gateway_id.as_bytes()),
+            Some(series_key.as_bytes()),
+            Some(&timestamp_us.to_be_bytes()),
+        ],
         &mut rec_id_buf,
     );
     let rec_id = std::str::from_utf8(&rec_id_buf).expect("hex record key");
@@ -270,8 +285,10 @@ pub(super) fn evaluate_metric_rules(
         string_field(dst, "metric_name", metric_name);
         string_field(dst, "metric_type", metric_type);
         for (name, text) in [
-            ("device_id", device_id), ("service_name", service_name),
-            ("agent_id", agent_id), ("partition", partition),
+            ("device_id", device_id),
+            ("service_name", service_name),
+            ("agent_id", agent_id),
+            ("partition", partition),
         ] {
             if !text.is_empty() {
                 string_field(dst, name, text);
@@ -289,12 +306,27 @@ pub(super) fn evaluate_metric_rules(
     });
     let view = RecordView::from_metric(scratch.value.root());
     let matched = loaded
-        && snap.index.visit_matches(serviceradar_rule_index::Signal::Metric, &view,
-            &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
-                emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
-                    "metric", group, rec_id, timestamp_us,
-                    scratch.value.root());
-            });
+        && snap.index.visit_matches(
+            serviceradar_rule_index::Signal::Metric,
+            &view,
+            &mut scratch.indexes,
+            |rule, rev, fields, group, violated, recovery| {
+                emit(
+                    outputs,
+                    ctx.candidate_inline_max_bytes(),
+                    rule,
+                    rev,
+                    fields,
+                    violated,
+                    recovery,
+                    "metric",
+                    group,
+                    rec_id,
+                    timestamp_us,
+                    scratch.value.root(),
+                );
+            },
+        );
     outputs.rule_records[slot] = scratch;
     if !matched {
         return Err(wire::WireError::new("invalid metric rule record"));

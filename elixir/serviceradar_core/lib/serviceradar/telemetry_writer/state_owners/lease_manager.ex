@@ -101,8 +101,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.LeaseManager do
   @impl true
   def handle_call({:acquire, family, block, holder, ttl_ms}, _from, state) do
     now_ms = System.system_time(:millisecond)
+
     case lookup(family, block, state.table) do
-      %{holder_id: ^holder, expires_at_ms: expiry} = lease when expiry > now_ms + div(ttl_ms, 2) ->
+      %{holder_id: ^holder, expires_at_ms: expiry} = lease
+      when expiry > now_ms + div(ttl_ms, 2) ->
         {:reply, {:ok, lease}, state}
 
       _ ->

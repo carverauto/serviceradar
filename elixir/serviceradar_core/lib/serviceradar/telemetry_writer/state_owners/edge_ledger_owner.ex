@@ -127,7 +127,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     with true <- route in [:primary, :audit],
          bytes when is_binary(bytes) <- get_field(input, :decoded_payload),
          {:ok, outcome} when outcome in [:inserted, :replay] <-
-           ServiceRadar.EventWriter.Processors.EdgeRecord.ingest(bytes, headers, repo, publication: route) do
+           ServiceRadar.EventWriter.Processors.EdgeRecord.ingest(bytes, headers, repo,
+             publication: route
+           ) do
       {:ok, %{status: outcome}}
     else
       {:error, _} = error -> error
@@ -230,7 +232,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   end
 
   defp empty_summary(tx_count) do
-    %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, transaction_count: tx_count, deferred: []}
+    %{
+      committed: 0,
+      bulk_only: 0,
+      projected: 0,
+      replayed: 0,
+      transaction_count: tx_count,
+      deferred: []
+    }
   end
 
   @doc """
@@ -248,6 +257,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
           _ -> [{key, value}]
         end
       end)
+
     contract = get_field(input, :contract) || "unknown"
     event_id = get_field(input, :event_id)
     agent_id = get_field(input, :agent_id)
@@ -310,11 +320,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
          record_sha256: digest,
          semantic_envelope_sha256: semantic_digest,
          contract: contract,
-         classification: case get_field(input, :decoded_contract_type) do
-           "audit" -> :bulk_only
-           "serviceradar.telemetry.batch" -> :state_bearing
-           _ -> class
-         end,
+         classification:
+           case get_field(input, :decoded_contract_type) do
+             "audit" -> :bulk_only
+             "serviceradar.telemetry.batch" -> :state_bearing
+             _ -> class
+           end,
          decoded_payload: get_field(input, :decoded_payload),
          decoded_contract_type: get_field(input, :decoded_contract_type),
          headers: List.wrap(get_field(input, :headers)),
@@ -358,8 +369,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     {:ok, %{acc | refused: [{entry.raw, {:slot_or_ledger_conflict, reason}} | acc.refused]}}
   end
 
-  defp apply_entry_outcome(%{classification: :state_bearing, contract: contract} = entry, :replay, project_fn, acc)
-       when contract not in ["serviceradar.sweep.observation", "serviceradar.sweep.unleased_results"] do
+  defp apply_entry_outcome(
+         %{classification: :state_bearing, contract: contract} = entry,
+         :replay,
+         project_fn,
+         acc
+       )
+       when contract not in [
+              "serviceradar.sweep.observation",
+              "serviceradar.sweep.unleased_results"
+            ] do
     project_entry(entry, :replay, project_fn, %{acc | replayed: acc.replayed + 1})
   end
 
@@ -378,12 +397,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   defp project_entry(entry, outcome, project_fn, acc) do
     case project_fn.(entry, outcome) do
       {:after_commit, callback} ->
-        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1,
-                       callbacks: [{entry.raw, callback} | acc.callbacks]}}
+        {:ok,
+         %{
+           acc
+           | committed: acc.committed + 1,
+             projected: acc.projected + 1,
+             callbacks: [{entry.raw, callback} | acc.callbacks]
+         }}
 
       {:defer, reason} ->
-        {:ok, %{acc | committed: acc.committed + 1, deferred: [{entry.raw, reason} | acc.deferred]}}
-
+        {:ok,
+         %{acc | committed: acc.committed + 1, deferred: [{entry.raw, reason} | acc.deferred]}}
 
       :ok ->
         {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}

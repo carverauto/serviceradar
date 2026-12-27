@@ -25,6 +25,7 @@ hex = { workspace = true }
 jetstream-pull = { path = "../jetstream-pull" }
 libc = { workspace = true }
 prost = { workspace = true }
+ring = "0.17.14"
 rustls = { workspace = true, features = ["ring"] }
 rustls-pemfile = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

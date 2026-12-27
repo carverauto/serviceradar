@@ -181,5 +181,108 @@ pub(super) fn non_empty(s: &str) -> Option<&str> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+pub(super) fn emit_interfaces(
+    msg: &MessageView<'_>,
+    partition: &str,
+    exporter_ip: &str,
+    indexes: [i32; 2],
+    time_us: i64,
+    outputs: &mut TransformOutputs,
+) {
+    use crate::transforms::logs::rules_promo::{fnv_finish, fnv_update, seen_hashes_committed};
+    use serviceradar_telemetry_proto::{NetflowInterfaceCacheEntry, StateFamily, state_input};
+
+    if indexes[0] <= 0 && indexes[1] <= 0 {
+        return;
+    }
+    let epoch = time_us.div_euclid(60_000_000);
+    let mut suffix = wire::StackStr::<21>::new();
+    suffix.push_byte(b':');
+    suffix.push_i64(epoch);
+    let suffix_bytes = suffix.as_bytes();
+
+    // Streaming FNV-1a over "nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}"
+    // matches `seen_key_for(key_str)` byte-for-byte; check both in one TLS borrow.
+    let prefix_h = fnv_update(
+        fnv_update(
+            fnv_update(
+                fnv_update(
+                    fnv_update(0xcbf2_9ce4_8422_2325u64, b"nfif:"),
+                    partition.as_bytes(),
+                ),
+                b":",
+            ),
+            exporter_ip.as_bytes(),
+        ),
+        b":",
+    );
+    let hash_for = |if_idx: i32| -> Option<u64> {
+        if if_idx <= 0 {
+            return None;
+        }
+        let mut tmp = [0u8; 20];
+        let digits = crate::arena::decimal_bytes(if_idx as u64, &mut tmp);
+        Some(fnv_finish(fnv_update(
+            fnv_update(prefix_h, digits),
+            suffix_bytes,
+        )))
+    };
+    let h0 = hash_for(indexes[0]);
+    let h1 = if indexes[1] == indexes[0] {
+        None
+    } else {
+        hash_for(indexes[1])
+    };
+    let (seen0, seen1) = seen_hashes_committed(h0, h1);
+    if (h0.is_none() || seen0) && (h1.is_none() || seen1) {
+        return;
+    }
+    let mut key_buf = wire::StackStr::<128>::new();
+    let prefix_fits = key_buf.push_str("nfif:")
+        && key_buf.push_str(partition)
+        && key_buf.push_byte(b':')
+        && key_buf.push_str(exporter_ip)
+        && key_buf.push_byte(b':');
+    let prefix_len = key_buf.as_bytes().len();
+    for (if_idx, hash, already) in [(indexes[0], h0, seen0), (indexes[1], h1, seen1)] {
+        if let Some(h) = hash
+            && !already
+            && outputs.pending_seen_keys.insert(h)
+        {
+            key_buf.truncate(prefix_len);
+            let fits =
+                prefix_fits && key_buf.push_u64(if_idx as u64) && key_buf.push_str(suffix.as_str());
+            let full;
+            let key_str = if fits {
+                key_buf.as_str()
+            } else {
+                full = format!("nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}");
+                &full
+            };
+            let mut input = TransformOutputs::observation(
+                &mut outputs.interface_pool,
+                msg,
+                key_str,
+                StateFamily::NetflowInterfaceCache,
+                || {
+                    state_input::Payload::NetflowInterfaceCacheEntry(NetflowInterfaceCacheEntry {
+                        metadata_json: "{}".to_owned(),
+                        ..Default::default()
+                    })
+                },
+            );
+            let Some(state_input::Payload::NetflowInterfaceCacheEntry(obs)) = &mut input.payload
+            else {
+                unreachable!()
+            };
+            exporter_ip.clone_into(&mut obs.exporter_ip);
+            partition.clone_into(&mut obs.partition);
+            obs.if_index = if_idx;
+            obs.observed_at_ns = time_us.saturating_mul(1_000);
+            outputs.state_inputs.push(input);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

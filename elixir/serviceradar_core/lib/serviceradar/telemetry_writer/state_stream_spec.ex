@@ -9,6 +9,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   and the Rust writer agree on every `state.v1.<family>.b<block>` subject.
   """
 
+  alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
+
   @health_stream "TELEMETRY_WRITER_HEALTH"
   @health_filter "serviceradar.telemetry_writer.health.>"
   @state_stream_name "STATE_V1"
@@ -398,7 +400,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
 
     shared =
-      for stream <- config.streams, stream.name not in @ordered, stream.name != "EDGE_RECORD_DLQ",
+      for stream <- config.streams,
+          stream.name not in @ordered,
+          stream.name != "EDGE_RECORD_DLQ",
           cutover_open or stream.name not in ~w(EDGE_RECORD EDGE_RECORD_RECOVERY) do
         ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
       end
@@ -416,15 +420,19 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   defp ordered_specs(streams, opts) do
     subjects =
       opts
-      |> Keyword.get_lazy(:otlp_subjects, &ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured/0)
-      |> ServiceRadar.TelemetryWriter.OtlpLogSubjects.filters()
+      |> Keyword.get_lazy(:otlp_subjects, &OtlpLogSubjects.configured/0)
+      |> OtlpLogSubjects.filters()
+
     for source <- streams,
         source.name in @ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
-      prefix = if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
+
+      prefix =
+        if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
+
       tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
       partitioned = "#{prefix}.v1.#{token}.#{tail}"
 
@@ -435,11 +443,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
           true -> [partitioned | legacy_filters(prefix, subjects)]
         end
 
-      %{spec |
-        stream: source.stream_name,
-        family: family,
-        durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
-        filter_subject: filters
+      %{
+        spec
+        | stream: source.stream_name,
+          family: family,
+          durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
+          filter_subject: filters
       }
     end
   end
@@ -447,24 +456,37 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   defp legacy_filters(prefix, subjects) do
     roots =
       case prefix do
-        "logs" -> ~w(auth internal normalized otel snmp syslog)
-        "events" -> ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
-        "metrics" -> ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
-        "mqtt.events" -> ~w(axis)
-        _ -> []
+        "logs" ->
+          ~w(auth internal normalized otel snmp syslog)
+
+        "events" ->
+          ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
+
+        "metrics" ->
+          ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
+
+        "mqtt.events" ->
+          ~w(axis)
+
+        _ ->
+          []
       end
 
     deep = Enum.map(roots, &"#{prefix}.#{&1}.*.>")
 
     extra =
       case prefix do
-        "arancini.updates" -> ["arancini.updates.*.*.*"]
+        "arancini.updates" ->
+          ["arancini.updates.*.*.*"]
+
         family when family in ["logs", "events"] ->
           for name <- Map.get(subjects, family, []),
               not ServiceRadar.Edge.DirectLeafScope.partitioned?(name),
               extra_filter?(String.split(name, "."), family, roots),
               do: name
-        _ -> []
+
+        _ ->
+          []
       end
 
     ["#{prefix}.*", "#{prefix}.*.*"] ++ deep ++ extra

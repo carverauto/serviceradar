@@ -405,7 +405,8 @@ pub fn transform_adhoc_scan(
     let (Some(scan_run_id), Some(agent_id), Some(target_ip), Some(mode)) = (
         non_empty_trimmed(scan.scan_run_id.as_deref()),
         non_empty_trimmed(scan.agent_id.as_deref()),
-        non_empty_trimmed(scan.target_ip.as_deref()).or_else(|| non_empty_trimmed(scan.target.as_deref())),
+        non_empty_trimmed(scan.target_ip.as_deref())
+            .or_else(|| non_empty_trimmed(scan.target.as_deref())),
         scan.mode
             .as_deref()
             .map(str::trim)

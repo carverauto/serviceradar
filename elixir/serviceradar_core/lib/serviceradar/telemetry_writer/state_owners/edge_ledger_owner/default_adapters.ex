@@ -22,8 +22,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   Dispatches a state-bearing ledger entry to its `ContractCatalog` projector.
   """
   @spec project(map(), :inserted | :replay, module()) ::
-          {:after_commit, (-> term())} | {:defer, atom()} |
-          :ok | {:settled, term()} | {:refused, term()} | {:error, term()}
+          {:after_commit, (-> term())}
+          | {:defer, atom()}
+          | :ok
+          | {:settled, term()}
+          | {:refused, term()}
+          | {:error, term()}
   def project(entry, outcome, repo \\ ServiceRadar.Repo) when is_map(entry) do
     contract = entry.contract
 
@@ -34,9 +38,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
       decoded =
         if contract == "serviceradar.telemetry.batch" do
           {batch, _body, producer} = decoded
-          records = Enum.filter(batch.records, &(&1.payload_kind in [
-            :TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1, :TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1
-          ]))
+
+          records =
+            Enum.filter(
+              batch.records,
+              &(&1.payload_kind in [
+                  :TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1,
+                  :TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1
+                ])
+            )
+
           batch = %{batch | records: records}
           {batch, batch.__struct__.encode(batch), producer}
         else
@@ -66,9 +77,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
     publish_opts =
       [
-        headers: [{"Nats-Expected-Stream", "TELEMETRY_EDGE_RECORD_DLQ_V1_" <>
-                    (subject |> String.split(".") |> Enum.at(3) |> String.upcase())}
-                  | List.wrap(Map.get(envelope, :headers))],
+        headers: [
+          {"Nats-Expected-Stream",
+           "TELEMETRY_EDGE_RECORD_DLQ_V1_" <>
+             (subject |> String.split(".") |> Enum.at(3) |> String.upcase())}
+          | List.wrap(Map.get(envelope, :headers))
+        ],
         timeout: Keyword.get(opts, :timeout, 5_000)
       ]
       |> maybe_put_msg_id(msg_id)
@@ -81,11 +95,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   @spec dlq_subject(map()) :: String.t()
   def dlq_subject(envelope) do
     contract = Map.get(envelope, :contract) || "unknown"
+
     version =
       case build_record(%{decoded_payload: envelope[:payload]}) do
         {:ok, %{output_contract: %{contract_version: v}}} -> v
         _ -> 1
       end
+
     source_subject = header_value(envelope, "Sr-Edge-Dlq-Source-Subject")
 
     case source_subject && StreamRoute.dead_letter_route(source_subject, {contract, version}) do
@@ -113,7 +129,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
           {:ok, %EdgeRecordV1{} = record} ->
             {:ok, record}
 
-          {:error, _} = error -> error
+          {:error, _} = error ->
+            error
         end
 
       _ ->
@@ -142,17 +159,24 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
       end
 
     case result do
-      success when success == :ok or is_tuple(success) and elem(success, 0) == :settled ->
+      success when success == :ok or (is_tuple(success) and elem(success, 0) == :settled) ->
         if publish? or (context.primary? and committed?) do
           {:after_commit, fn -> publish_and_commit(projector, repo, record, decoded, context) end}
         else
           success
         end
 
-      {:defer, state} = deferred when state in [:pending, :blocked] -> deferred
-      {:refused, _} = refused -> refused
-      {:error, _} = error -> error
-      other -> {:error, {:unexpected_projector_result, other}}
+      {:defer, state} = deferred when state in [:pending, :blocked] ->
+        deferred
+
+      {:refused, _} = refused ->
+        refused
+
+      {:error, _} = error ->
+        error
+
+      other ->
+        {:error, {:unexpected_projector_result, other}}
     end
   end
 
@@ -161,16 +185,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
     if context.primary? or not IdempotencyCache.seen?(:edge_projection, key) do
       case maybe_publish(projector, repo, record, decoded, context) do
-        result when result == :ok or is_tuple(result) and elem(result, 0) == :settled ->
+        result when result == :ok or (is_tuple(result) and elem(result, 0) == :settled) ->
           if function_exported?(projector, :committed, 3) do
             projector.committed(record, decoded, %{context | primary?: true})
           end
 
           IdempotencyCache.record(:edge_projection, key)
 
-        {:refused, _} = refused -> refused
-        {:error, _} = error -> error
-        other -> {:error, {:unexpected_projector_result, other}}
+        {:refused, _} = refused ->
+          refused
+
+        {:error, _} = error ->
+          error
+
+        other ->
+          {:error, {:unexpected_projector_result, other}}
       end
     end
   end

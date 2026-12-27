@@ -22,11 +22,50 @@ mod pg_array;
 mod row_error;
 mod simd_scan;
 mod sink;
+mod sink_fast;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
+use snapshot_client::{FlowAppRulesSnapshot, OuiTableSnapshot, SnapshotEntry, SnapshotSlot};
 use thiserror::Error;
 use zstd::zstd_safe::{self, DCtx, DParameter, InBuffer, OutBuffer, ResetDirective};
+
+/// Per-worker lock-free cache for an immutable [`SnapshotSlot`] entry,
+/// refreshed only when `(slot_id, active_version)` changes.
+pub(crate) struct SnapshotCache<T> {
+    slot_id: u64,
+    version: u64,
+    entry: Option<Arc<SnapshotEntry<T>>>,
+}
+
+impl<T> Default for SnapshotCache<T> {
+    fn default() -> Self {
+        Self {
+            slot_id: 0,
+            version: 0,
+            entry: None,
+        }
+    }
+}
+
+impl<T> SnapshotCache<T> {
+    #[inline]
+    pub(crate) fn get(&mut self, slot: &SnapshotSlot<T>) -> Option<&SnapshotEntry<T>> {
+        let ver = slot.active_version();
+        if ver == 0 {
+            return None;
+        }
+        let id = slot.slot_id();
+        if self.slot_id != id || self.version != ver {
+            self.entry = slot.load();
+            self.slot_id = id;
+            self.version = ver;
+        }
+        self.entry.as_deref()
+    }
+}
 
 pub(crate) use formatters::{datetime_bytes, decimal_bytes};
 pub use formatters::{
@@ -73,6 +112,8 @@ pub struct ScratchArena {
     pub(crate) event_record: serviceradar_rule_index::RecordArena,
     pub(crate) metric_metadata: String,
     pub(crate) metric_series: Vec<Option<crate::transforms::metrics::Series>>,
+    pub(crate) oui_cache: SnapshotCache<OuiTableSnapshot>,
+    pub(crate) app_rules_cache: SnapshotCache<FlowAppRulesSnapshot>,
     pub scratch_bytes: Vec<u8>,
     dctx: DCtx<'static>,
 }
@@ -90,6 +131,8 @@ impl ScratchArena {
             event_record: Default::default(),
             metric_metadata: String::with_capacity(1024),
             metric_series: (0..256).map(|_| None).collect(),
+            oui_cache: SnapshotCache::default(),
+            app_rules_cache: SnapshotCache::default(),
             scratch_bytes: Vec::with_capacity(4096),
             dctx,
         }

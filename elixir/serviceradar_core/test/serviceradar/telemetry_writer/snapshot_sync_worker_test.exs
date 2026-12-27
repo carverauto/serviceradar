@@ -68,6 +68,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
                  "rules" => [%{"key" => "syslog-norm", "jdm" => jdm}]
                }
              ] = zen["bundles"]
+
       refute Map.has_key?(Jason.decode!(jdm), "key")
 
       attr = decode_ok(results["device_attribution"])
@@ -235,7 +236,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
             kv_put: fn _b, _k, _v -> :ok end,
             kv_put_cas: fn _b, key, json, expected ->
               manifest = Jason.decode!(json)
-              entry = %{version: manifest["version"], sha256: manifest["sha256"], revision: expected + 1}
+
+              entry = %{
+                version: manifest["version"],
+                sha256: manifest["sha256"],
+                revision: expected + 1
+              }
+
               Agent.update(manifests, &Map.put(&1, key, entry))
               {:ok, expected + 1}
             end
@@ -389,7 +396,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
          }}
 
       sql =~ "FROM platform.device_identifiers" ->
-        {:ok, %{columns: ~w(partition ref uid priority), rows: [["default", "demo:a", "dev-1", 1]]}}
+        {:ok,
+         %{columns: ~w(partition ref uid priority), rows: [["default", "demo:a", "dev-1", 1]]}}
 
       sql =~ "FROM platform.device_alias_states" ->
         {:ok,
@@ -403,7 +411,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
          }}
 
       sql =~ "FROM platform.ocsf_agents" ->
-        {:ok, %{columns: ~w(agent_id device_uid deleted_at), rows: [["agent-1", "dev-1", nil], ["agent-2", "gone", ~U[2026-01-01 00:00:00Z]]]}}
+        {:ok,
+         %{
+           columns: ~w(agent_id device_uid deleted_at),
+           rows: [["agent-1", "dev-1", nil], ["agent-2", "gone", ~U[2026-01-01 00:00:00Z]]]
+         }}
 
       sql =~ "FROM platform.discovered_interfaces" ->
         {:ok,

@@ -28,13 +28,12 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::match_row;
 use super::helpers::{
-    EventRowFields, OCSF_ACTIVITY_CREATE,
-    non_empty_trimmed, normalize_raw_utf8, parse_lazy_timestamp_micros, severity_name, sha256_hex,
-    sink_for, status_name, write_event_row,
+    EventRowFields, OCSF_ACTIVITY_CREATE, non_empty_trimmed, normalize_raw_utf8,
+    parse_lazy_timestamp_micros, severity_name, sha256_hex, sink_for, status_name, write_event_row,
 };
 use super::lazy_json::{is_json_object, lazy_non_empty_str, normalize_mac, push_kv_str};
+use super::match_row;
 
 const OCSF_CLASS_EVENT_LOG_ACTIVITY: i32 = 1008;
 const OCSF_CATEGORY_SYSTEM_ACTIVITY: i32 = 1;
@@ -337,12 +336,22 @@ pub fn transform_axis_mqtt(
     unmapped_json.push_str(data_raw);
     unmapped_json.push_str("}}");
 
+    use crate::transforms::logs::nul;
     let raw_utf8 = normalize_raw_utf8(msg.payload);
+    let raw_clean = nul::replace_json_nul_cow(raw_utf8.as_ref());
     let actor_json = r#"{"app_name":"axis-camera"}"#;
 
-    let msg_text = lazy_non_empty_str(data_msg_lv.as_ref())
-        .or_else(|| lazy_non_empty_str(data_state_lv.as_ref()))
-        .unwrap_or(topic);
+    let msg_text = nul::replace_nul_cow(
+        lazy_non_empty_str(data_msg_lv.as_ref())
+            .or_else(|| lazy_non_empty_str(data_state_lv.as_ref()))
+            .unwrap_or(topic),
+    );
+    let ip_clean = nul::replace_nul_opt(ip);
+    let metadata_clean = nul::replace_json_nul_cow(&metadata_json);
+    let unmapped_clean = nul::replace_json_nul_cow(&unmapped_json);
+    let device_clean = nul::replace_json_nul_cow(&device_json);
+    let observables_clean = nul::replace_json_nul_cow(&observables_json);
+    let src_ep_clean = nul::replace_json_nul_cow(&src_ep_json);
 
     let row = EventRowFields {
         id: id_bytes,
@@ -354,10 +363,10 @@ pub fn transform_axis_mqtt(
         severity_id,
         severity: Some(severity),
         source: Some("axis-camera"),
-        src_endpoint_ip: ip,
+        src_endpoint_ip: ip_clean.as_deref(),
         firewall_rule_name: None,
         source_type: Some("axis-camera"),
-        message: Some(msg_text),
+        message: Some(msg_text.as_ref()),
         activity_name: Some("Create"),
         status: Some(status_name(OCSF_STATUS_SUCCESS)),
         status_id: Some(OCSF_STATUS_SUCCESS),
@@ -366,17 +375,17 @@ pub fn transform_axis_mqtt(
         trace_id: None,
         span_id: None,
         log_level: Some(&log_level),
-        metadata_json: &metadata_json,
-        unmapped_json: &unmapped_json,
-        device_json: &device_json,
-        observables_json: &observables_json,
+        metadata_json: metadata_clean.as_ref(),
+        unmapped_json: unmapped_clean.as_ref(),
+        device_json: device_clean.as_ref(),
+        observables_json: observables_clean.as_ref(),
         status_code: None,
         status_detail: None,
         log_version: Some("1.0"),
         actor_json,
-        src_endpoint_json: &src_ep_json,
+        src_endpoint_json: src_ep_clean.as_ref(),
         dst_endpoint_json: "{}",
-        raw_data: Some(raw_utf8.as_ref()),
+        raw_data: Some(raw_clean.as_ref()),
         created_at_us: msg.received_at_us,
         event_type: Some(event_type),
     };

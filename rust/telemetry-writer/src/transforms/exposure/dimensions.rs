@@ -20,9 +20,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::rows::{
-    DimensionRow, ExposureDimensionPayload, dead_letter, parse_dimension,
-};
+use super::rows::{DimensionRow, ExposureDimensionPayload, dead_letter, parse_dimension};
 use super::{CVE_LANE, PACKAGE_LANE, emit_exposure_state_input};
 
 pub fn transform_dimensions(
@@ -56,16 +54,10 @@ pub fn transform_dimensions(
         Err(invalid) => return Ok(dead_letter(invalid)),
     };
     let (lane, batch_id) = match row {
-        DimensionRow::Cve { cve_ord, seq } => (
-            CVE_LANE,
-            format!("exp:dim:cve:{cve_ord}:{seq}"),
-        ),
-        DimensionRow::Package {
-            pkgver_ord, seq
-        } => (
-            PACKAGE_LANE,
-            format!("exp:dim:pkg:{pkgver_ord}:{seq}"),
-        ),
+        DimensionRow::Cve { cve_ord, seq } => (CVE_LANE, format!("exp:dim:cve:{cve_ord}:{seq}")),
+        DimensionRow::Package { pkgver_ord, seq } => {
+            (PACKAGE_LANE, format!("exp:dim:pkg:{pkgver_ord}:{seq}"))
+        }
     };
     emit_exposure_state_input(
         msg,

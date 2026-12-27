@@ -27,8 +27,9 @@ defmodule ServiceRadar.EventWriter.StableId do
   """
   @spec message_identity(map()) :: String.t() | nil
   def message_identity(metadata) when is_map(metadata) do
-    identity = msg_id_header(metadata[:headers]) || leaf_position(metadata[:headers]) ||
-      stream_position(metadata[:jetstream_ack])
+    identity =
+      msg_id_header(metadata[:headers]) || leaf_position(metadata[:headers]) ||
+        stream_position(metadata[:jetstream_ack])
 
     if is_binary(identity) and byte_size(identity) > 256 do
       "sha256:" <> Base.encode16(:crypto.hash(:sha256, identity), case: :lower)

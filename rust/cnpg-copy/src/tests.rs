@@ -220,32 +220,40 @@ fn sql_generation_and_identifier_quoting() {
 
 #[test]
 fn sqlstate_classification_matches_transient_failure() {
-    // Transient classes: 08, 40, 53, 57, 58
+    // Transient/operational classes: 08, 40, 42 (syntax/access/schema/DDL), 53, 57, 58
     for code in [
-        "08006", "08003", "40001", "40P01", "53300", "57P01", "57014", "58000",
+        "08006", "08003", "40001", "40P01", "42501", "42601", "42703", "42883", "42P01", "42P07",
+        "53300", "57P01", "57014", "58000",
     ] {
+        let class = classify_sqlstate(code);
         assert_eq!(
-            classify_sqlstate(code),
+            class,
             PgErrorClass::Transient,
             "expected {code} to be Transient"
         );
+        assert!(class.is_retryable(), "expected {code} to be retryable");
     }
 
     // Specific transient codes: lock_not_available & read_only_sql_transaction
-    assert_eq!(classify_sqlstate("55P03"), PgErrorClass::Transient);
-    assert_eq!(classify_sqlstate("42501"), PgErrorClass::Transient);
-    assert_eq!(classify_sqlstate("25006"), PgErrorClass::Transient);
-
-    // Unique violation
-    assert_eq!(classify_sqlstate("23505"), PgErrorClass::DataError);
-
-    // Data/schema errors
-    for code in ["22001", "22P02", "23502", "23503", "23514", "42P01"] {
+    for code in ["55P03", "25006"] {
+        let class = classify_sqlstate(code);
         assert_eq!(
-            classify_sqlstate(code),
+            class,
+            PgErrorClass::Transient,
+            "expected {code} to be Transient"
+        );
+        assert!(class.is_retryable(), "expected {code} to be retryable");
+    }
+
+    // Row-level data and constraint errors stay DataError (non-retryable poison isolation)
+    for code in ["22001", "22P02", "23502", "23503", "23505", "23514"] {
+        let class = classify_sqlstate(code);
+        assert_eq!(
+            class,
             PgErrorClass::DataError,
             "expected {code} to be DataError"
         );
+        assert!(!class.is_retryable(), "expected {code} not to be retryable");
     }
 }
 

@@ -71,7 +71,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
         {device_uid, get_field(payload, :partition), get_field(payload, :agent_id),
          get_field(payload, :observed_at_ns)}
 
-      persist(key, payload, opts, &Persist.device_snmp_fact/1)
+      persist(key, payload, opts, fn p -> Persist.device_snmp_fact(p, opts) end)
     end
   end
 
@@ -87,7 +87,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
         {device_uid, get_field(payload, :interface_uid), host_ip,
          get_field(payload, :observed_at_ns)}
 
-      persist(key, payload, opts, &Persist.interface_host_observation/1)
+      persist(key, payload, opts, fn p -> Persist.interface_host_observation(p, opts) end)
     end
   end
 
@@ -112,7 +112,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
   def bgp_routing(payload, opts) when is_map(payload), do: bgp_routing([payload], opts)
 
   def bgp_routing(payloads, opts) when is_list(payloads) do
-    upsert_fn = Keyword.get(opts, :upsert_fn, fn _keys, attrs -> Ingestor.upsert_prepared_batch(attrs) end)
+    upsert_fn =
+      Keyword.get(opts, :upsert_fn, fn _keys, attrs -> Ingestor.upsert_prepared_batch(attrs) end)
 
     with {:ok, attrs} <- collect(payloads, &bgp_attrs/1),
          {:ok, sorted} <- Ingestor.prepare_batch(attrs) do

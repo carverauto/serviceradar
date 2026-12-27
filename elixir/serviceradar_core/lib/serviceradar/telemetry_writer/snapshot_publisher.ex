@@ -166,10 +166,16 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   end
 
   def reclaim(name, version, storage, opts) do
-    unless Keyword.has_key?(opts, :kv_put) do
+    if !Keyword.has_key?(opts, :kv_put) do
       with {:ok, conn} <- connect(opts) do
-        ManifestKV.reclaim(conn, name, version, storage, manifest_bucket(opts),
-          Keyword.get(opts, :payload_bucket, @payload_bucket))
+        ManifestKV.reclaim(
+          conn,
+          name,
+          version,
+          storage,
+          manifest_bucket(opts),
+          Keyword.get(opts, :payload_bucket, @payload_bucket)
+        )
       end
     end
   catch
@@ -216,7 +222,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
 
   @spec default_kv_put(String.t(), String.t(), binary()) :: :ok | {:error, term()}
   defp default_kv_put(bucket, key, payload)
-      when is_binary(bucket) and is_binary(key) and is_binary(payload) do
+       when is_binary(bucket) and is_binary(key) and is_binary(payload) do
     case JetStreamPublish.publish_acked("$KV.#{bucket}.#{key}", payload,
            timeout: @default_timeout_ms
          ) do
@@ -290,7 +296,12 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
 
   @doc "Encodes `Settings` into JSON matching `TelemetryWriterSettingsSnapshot`."
   @spec encode_settings_snapshot(Settings.t() | map()) :: binary()
-  def encode_settings_snapshot(settings), do: encode_settings_snapshot(settings, ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured())
+  def encode_settings_snapshot(settings),
+    do:
+      encode_settings_snapshot(
+        settings,
+        ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured()
+      )
 
   def encode_settings_snapshot(%{} = settings, subjects) do
     settings

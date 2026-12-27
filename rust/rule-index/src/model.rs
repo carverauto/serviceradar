@@ -125,7 +125,6 @@ impl RuleSetSnapshot {
 
         format!("sha256:{}", hex::encode(hasher.finalize()))
     }
-
 }
 
 /// Errors produced when compiling or validating a [`RuleSetSnapshot`].
@@ -278,13 +277,19 @@ pub struct ReadFields {
 
 impl ReadFields {
     pub fn projections(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.names.iter().enumerate().map(|(i, name)| (name.as_str(), i >= self.template_start))
+        self.names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i >= self.template_start))
     }
 }
 
 impl From<Vec<String>> for ReadFields {
     fn from(names: Vec<String>) -> Self {
-        Self { template_start: names.len(), names: names.into() }
+        Self {
+            template_start: names.len(),
+            names: names.into(),
+        }
     }
 }
 

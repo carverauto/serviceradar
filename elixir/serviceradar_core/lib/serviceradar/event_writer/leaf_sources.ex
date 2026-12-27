@@ -204,7 +204,13 @@ defmodule ServiceRadar.EventWriter.LeafSources do
         prev = Map.get(acc, key)
         status = classify(source, prev, now)
         notify(health_mod, stream_name, source, status, prev && prev.status)
-        Map.put(acc, key, %{lag: source_lag(source), active: source.active, status: status, at: now})
+
+        Map.put(acc, key, %{
+          lag: source_lag(source),
+          active: source.active,
+          status: status,
+          at: now
+        })
       end)
 
     prune_stream(next, stream_name, Enum.map(leaf_statuses, &status_key(stream_name, &1)))

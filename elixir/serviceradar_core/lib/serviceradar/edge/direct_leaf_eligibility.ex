@@ -56,6 +56,7 @@ defmodule ServiceRadar.Edge.DirectLeafEligibility do
          :ok <- ensure_mtls_only(nats),
          :ok <- ensure_subject_scope(params) do
       key = if Map.has_key?(params, :nats), do: :nats, else: "nats"
+
       if value(nats, :subject) do
         {:ok, params}
       else

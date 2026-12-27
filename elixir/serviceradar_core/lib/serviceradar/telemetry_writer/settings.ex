@@ -140,7 +140,6 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     field :candidate_inline_max_bytes, :integer,
       default: @default_values.candidate_inline_max_bytes
 
-
     field :ack_wait_ms, :integer, default: @default_values.ack_wait_ms
     field :progress_interval_ms, :integer, default: @default_values.progress_interval_ms
     field :pull_batch_size, :integer, default: @default_values.pull_batch_size
@@ -281,7 +280,9 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     |> validate_concurrency_bounds()
     |> validate_number(:default_flush_max_rows, less_than_or_equal_to: 2_147_483_647)
     |> validate_number(:default_flush_max_bytes, less_than_or_equal_to: 9_223_372_036_854_775_807)
-    |> validate_number(:default_flush_max_age_ms, less_than_or_equal_to: 9_223_372_036_854_775_807)
+    |> validate_number(:default_flush_max_age_ms,
+      less_than_or_equal_to: 9_223_372_036_854_775_807
+    )
     |> validate_dataset_flush()
     |> validate_bucket_counts()
     |> normalize_redaction_extra_keys()
@@ -346,7 +347,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     value = fn key -> settings |> Map.get(key) |> default_if_nil(key) end
     limit = value.(:candidate_inline_max_bytes)
 
-    unless limit in 1..@max_candidate_bytes do
+    if limit not in 1..@max_candidate_bytes do
       raise ArgumentError, "invalid candidate_inline_max_bytes"
     end
 

@@ -412,7 +412,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
 
   def log_uuid(observation_id, observed_ts_ms)
       when is_binary(observation_id) and is_integer(observed_ts_ms) do
-    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(observed_ts_ms, "#{String.downcase(observation_id)}:log")
+    ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(
+      observed_ts_ms,
+      "#{String.downcase(observation_id)}:log"
+    )
   end
 
   defp decode_report(json) when is_binary(json) do

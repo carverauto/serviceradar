@@ -33,8 +33,11 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
   end
 
   test "uses the configured base subject for the derived logs subject" do
-    for {prefix, expected} <- [{"otel", "logs.otel"}, {"events.otlp", "events.otlp.logs"},
-                               {"edge.telemetry", "edge.telemetry.logs"}] do
+    for {prefix, expected} <- [
+          {"otel", "logs.otel"},
+          {"events.otlp", "events.otlp.logs"},
+          {"edge.telemetry", "edge.telemetry.logs"}
+        ] do
       assert {:ok, scope} = DirectLeafScope.build(%{"nats" => %{"subject" => prefix}})
       assert Enum.at(scope["publish"], 2) == expected
     end
@@ -56,7 +59,8 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
       assert {:error, :invalid_subject_scope} = DirectLeafScope.subjects("otel", name)
     end
 
-    for prefix <- ~w(otel.metrics otel.traces rum.beacons availability.transitions bmp.events siem.events) do
+    for prefix <-
+          ~w(otel.metrics otel.traces rum.beacons availability.transitions bmp.events siem.events) do
       assert {:error, :invalid_subject_scope} = DirectLeafScope.subjects(prefix, "logs.example")
     end
 
@@ -65,9 +69,11 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
   end
 
   test "only admits routable OTLP subjects and hub-sourced streams" do
-    for name <- ~w(metrics.custom traps.snmp.v1.example arancini.updates.example logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
+    for name <-
+          ~w(metrics.custom traps.snmp.v1.example arancini.updates.example logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
       for key <- ~w(subject logs_subject) do
-        assert {:error, :invalid_subject_scope} = DirectLeafScope.build(%{"nats" => %{key => name}})
+        assert {:error, :invalid_subject_scope} =
+                 DirectLeafScope.build(%{"nats" => %{key => name}})
       end
     end
 
@@ -76,7 +82,8 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
       assert name in scope["publish"]
     end
 
-    assert {:error, :invalid_subject_scope} = DirectLeafScope.build(%{nats: %{stream: "edge_events"}})
+    assert {:error, :invalid_subject_scope} =
+             DirectLeafScope.build(%{nats: %{stream: "edge_events"}})
 
     assert {:error, :invalid_subject_scope} =
              DirectLeafScope.build(%{"nats" => %{"stream" => "events.>"}})

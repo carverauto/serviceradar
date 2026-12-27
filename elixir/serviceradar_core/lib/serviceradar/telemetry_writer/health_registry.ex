@@ -21,8 +21,9 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   use GenServer
 
   alias ServiceRadar.TelemetryWriter.NatsSubscription
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
-  @default_heartbeat_subject ServiceRadar.TelemetryWriter.StateStreamSpec.health_delivery_subject()
+  @default_heartbeat_subject StateStreamSpec.health_delivery_subject()
   @default_stale_after_ms 90_000
   @default_prune_interval_ms 30_000
 
@@ -69,7 +70,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
 
   defp inventory(opts, open) do
     opts
-    |> Keyword.get_lazy(:required_streams, fn -> ServiceRadar.TelemetryWriter.StateStreamSpec.writer_durables(open) end)
+    |> Keyword.get_lazy(:required_streams, fn -> StateStreamSpec.writer_durables(open) end)
     |> normalize_string_list()
   end
 
@@ -129,8 +130,11 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       last_seen_at_ms: seen_at_ms
     }
 
-    %{state | replicas: Map.put(state.replicas, replica_id, entry),
-              cutover_open: state.cutover_open or entry.cutover_open == true}
+    %{
+      state
+      | replicas: Map.put(state.replicas, replica_id, entry),
+        cutover_open: state.cutover_open or entry.cutover_open == true
+    }
   end
 
   @doc "Removes replicas whose heartbeat is older than `stale_after_ms`."
@@ -182,7 +186,8 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       end)
       |> MapSet.new(&to_string/1)
 
-    streams_without_consumers = Enum.reject(required_streams, &MapSet.member?(covered_streams, &1))
+    streams_without_consumers =
+      Enum.reject(required_streams, &MapSet.member?(covered_streams, &1))
 
     healthy? = live_ready != [] and streams_without_consumers == []
 
@@ -216,7 +221,10 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   end
 
   @impl true
-  def handle_info({:msg, %{topic: @seasonal, reply_to: "_INBOX." <> _ = reply, body: body}}, state) do
+  def handle_info(
+        {:msg, %{topic: @seasonal, reply_to: "_INBOX." <> _ = reply, body: body}},
+        state
+      ) do
     Gnat.pub(state.conn, reply, ServiceRadar.TelemetryWriter.SeasonalLookup.answer(body))
     {:noreply, state}
   end

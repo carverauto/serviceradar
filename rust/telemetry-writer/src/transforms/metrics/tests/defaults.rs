@@ -10,7 +10,11 @@ fn plugin_gauge_defaults_match_explicit_metric_envelope_and_keep_group_source() 
                  "attribute_equals":{"metric_name":"altitude"},
                  "tag_equals":{"metric_name":"tagged"}}
     }]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     for edge in [Some(("plugin", "example")), None] {
         let mut first = None;
         for explicit in [None, Some(" "), Some("gauge")] {
@@ -23,7 +27,11 @@ fn plugin_gauge_defaults_match_explicit_metric_envelope_and_keep_group_source() 
                 pb::str(2, if kind == " " { " " } else { "unknown" }, &mut resource);
             }
             pb::bytes(30, &pb::string_entry("metric_name", "tagged"), &mut metric);
-            pb::bytes(30, &pb::string_entry("extra", &"x".repeat(700)), &mut metric);
+            pb::bytes(
+                30,
+                &pb::string_entry("extra", &"x".repeat(700)),
+                &mut metric,
+            );
             let mut point = Vec::new();
             pb::fixed64(1, 42.0f64.to_bits(), &mut point);
             pb::bytes(20, &point, &mut metric);
@@ -35,15 +43,22 @@ fn plugin_gauge_defaults_match_explicit_metric_envelope_and_keep_group_source() 
             let mut sinks = ndjson_sinks();
             let mut out = TransformOutputs::default();
             let result = super::super::transform_projected(
-                &msg("metrics.example", &payload), &ctx, &mut ScratchArena::with_defaults(),
-                &mut sinks, &mut out, edge,
-            ).unwrap();
+                &msg("metrics.example", &payload),
+                &ctx,
+                &mut ScratchArena::with_defaults(),
+                &mut sinks,
+                &mut out,
+                edge,
+            )
+            .unwrap();
             assert_eq!(result, TransformOutcome::Stored);
             let row = &rows(&sinks, TableId::TimeseriesMetrics)[0];
             assert_eq!(row["gateway_id"], "unknown");
             assert_eq!(row["metric_type"], "gauge");
             assert_eq!(row["is_delta"], false);
-            let [c] = out.deferred_candidates.as_slice() else { panic!("expected gauge match") };
+            let [c] = out.deferred_candidates.as_slice() else {
+                panic!("expected gauge match")
+            };
             let key: serde_json::Value = serde_json::from_str(&c.stored_record_ref).unwrap();
             assert_eq!(key["gateway_id"], "unknown");
             assert_eq!(key["series_key"], row["series_key"]);
@@ -53,7 +68,9 @@ fn plugin_gauge_defaults_match_explicit_metric_envelope_and_keep_group_source() 
             assert_eq!(fields["tags.metric_name"], "tagged");
             assert_eq!(fields["group.metric_name"], "tagged");
             let identity = (key, c.candidate_id.clone());
-            if let Some(prior) = first.replace(identity.clone()) { assert_eq!(prior, identity); }
+            if let Some(prior) = first.replace(identity.clone()) {
+                assert_eq!(prior, identity);
+            }
         }
     }
 }

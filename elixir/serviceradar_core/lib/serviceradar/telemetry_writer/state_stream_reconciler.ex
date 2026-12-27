@@ -15,6 +15,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   use GenServer
 
   alias ServiceRadar.Cluster.ClusterStatus
+  alias ServiceRadar.Edge.DirectLeafScope
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
@@ -115,7 +116,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, dlq_cfg),
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
-         :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
+         :ok <-
+           ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
          ordered = StateStreamSpec.ordered_specs(Keyword.merge(opts, pull_opts)),
          {:ok, ordered} <- retain_routes(request_fun, ordered),
          :ok <- ensure_ordered_subjects(request_fun, ordered) do
@@ -179,12 +181,13 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     with true <- ClusterStatus.coordinator?(),
          {:ok, request_fun} <- resolve_request_fun(state),
          {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(),
-         :ok <- reconcile_settings(request_fun, Settings.get_settings(),
-           otlp_subjects: subjects,
-           profile: state.profile,
-           replicas: state.replicas,
-           snmp_traps_max_bytes: state.snmp_traps_max_bytes
-         ) do
+         :ok <-
+           reconcile_settings(request_fun, Settings.get_settings(),
+             otlp_subjects: subjects,
+             profile: state.profile,
+             replicas: state.replicas,
+             snmp_traps_max_bytes: state.snmp_traps_max_bytes
+           ) do
       {:ok, %{state | reconciled_count: state.reconciled_count + 1, last_error: nil}}
     else
       false ->
@@ -200,7 +203,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   def reconcile_settings(request, {:ok, nil}, opts), do: reconcile_with(request, opts)
 
   def reconcile_settings(request, {:ok, %Settings{} = settings}, opts) do
-    reconcile_with(request,
+    reconcile_with(
+      request,
       Keyword.merge(opts,
         max_bytes: settings.state_stream_max_bytes,
         ack_wait_ms: settings.ack_wait_ms,
@@ -232,27 +236,34 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp retain_routes(request, specs) do
     owners = Enum.filter(specs, &(&1.block == 0 and &1.family in ["logs", "events"]))
     filters = Enum.flat_map(owners, & &1.filter_subject)
-    patterns = ServiceRadar.Edge.DirectLeafScope.competing_subjects()
+    patterns = DirectLeafScope.competing_subjects()
+
     Enum.reduce_while(owners, {:ok, specs}, fn owner, {:ok, current} ->
       subject = "$JS.API.CONSUMER.INFO.#{owner.stream}.#{owner.durable_name}"
+
       with {:ok, body} <- request.(subject, ""),
            {:ok, info} <- Jason.decode(body) do
         case info do
-          %{"error" => %{"code" => 404}} -> {:cont, {:ok, current}}
+          %{"error" => %{"code" => 404}} ->
+            {:cont, {:ok, current}}
+
           %{"config" => config} ->
             retained =
               for name <- Map.get(config, "filter_subjects", []),
-                  ServiceRadar.Edge.DirectLeafScope.available?(name, patterns),
-                  not Enum.any?(filters, &ServiceRadar.Edge.DirectLeafScope.subject_within_scope?(name, &1)),
+                  DirectLeafScope.available?(name, patterns),
+                  not Enum.any?(filters, &DirectLeafScope.subject_within_scope?(name, &1)),
                   do: name
 
-            updated = Enum.map(current, fn
-              ^owner -> %{owner | filter_subject: owner.filter_subject ++ retained}
-              spec -> spec
-            end)
+            updated =
+              Enum.map(current, fn
+                ^owner -> %{owner | filter_subject: owner.filter_subject ++ retained}
+                spec -> spec
+              end)
+
             {:cont, {:ok, updated}}
 
-          _ -> {:halt, {:error, {:consumer_info, info}}}
+          _ ->
+            {:halt, {:error, {:consumer_info, info}}}
         end
       else
         err -> {:halt, err}
@@ -266,7 +277,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       %{block: 0, stream: stream, filter_subject: [subject, _]} ->
         [{stream, "#{subject}.v1.>"}]
 
-      %{block: 0, family: family, stream: stream, filter_subject: filters} when family in ["logs", "events"] ->
+      %{block: 0, family: family, stream: stream, filter_subject: filters}
+      when family in ["logs", "events"] ->
         for name <- filters, not String.contains?(name, ["*", ">"]), do: {stream, name}
 
       _ ->
@@ -284,9 +296,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp extend_subjects(request_fun, stream, extra) do
     with {:ok, body} <- request_fun.("$JS.API.STREAM.INFO.#{stream}", ""),
          {:ok, %{"config" => %{"subjects" => subjects} = config}} <- Jason.decode(body) do
-      merged = Enum.reduce(extra, subjects, fn subject, acc ->
-        ServiceRadar.NATS.JetstreamConsumer.normalized_subjects(acc, subject)
-      end)
+      merged =
+        Enum.reduce(extra, subjects, fn subject, acc ->
+          ServiceRadar.NATS.JetstreamConsumer.normalized_subjects(acc, subject)
+        end)
 
       if merged == subjects do
         :ok
@@ -313,7 +326,11 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       num_replicas: replicas
     }
 
-    config = if bucket == "telemetry_block_leases", do: Map.put(config, :max_age, 60_000_000_000), else: config
+    config =
+      if bucket == "telemetry_block_leases",
+        do: Map.put(config, :max_age, 60_000_000_000),
+        else: config
+
     ensure_stream(request_fun, config)
   end
 
@@ -399,8 +416,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp ensure_durable(request_fun, %{stream: stream, durable_name: durable} = spec) do
     config =
       Map.take(spec, [
-        :durable_name, :filter_subject, :ack_policy, :deliver_policy, :deliver_subject,
-        :ack_wait, :max_deliver, :backoff, :max_ack_pending
+        :durable_name,
+        :filter_subject,
+        :ack_policy,
+        :deliver_policy,
+        :deliver_subject,
+        :ack_wait,
+        :max_deliver,
+        :backoff,
+        :max_ack_pending
       ])
 
     config =

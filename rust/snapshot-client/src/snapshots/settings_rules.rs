@@ -45,11 +45,15 @@ pub struct TelemetryWriterSettingsSnapshot {
 
 pub const MAX_CANDIDATE_BYTES: usize = 524_288;
 
-fn candidate_limit<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<usize>, D::Error> {
+fn candidate_limit<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<usize>, D::Error> {
     match Option::<usize>::deserialize(decoder)? {
         Some(n @ 1..=MAX_CANDIDATE_BYTES) => Ok(Some(n)),
         None => Ok(None),
-        _ => Err(serde::de::Error::custom("invalid candidate_inline_max_bytes")),
+        _ => Err(serde::de::Error::custom(
+            "invalid candidate_inline_max_bytes",
+        )),
     }
 }
 
@@ -57,7 +61,10 @@ fn candidate_limit<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Optio
 fn candidate_limits_reject_out_of_range_snapshots() {
     for (limit, valid) in [(0, false), (1, true), (524_288, true), (524_289, false)] {
         let json = serde_json::json!({"candidate_inline_max_bytes": limit});
-        assert_eq!(serde_json::from_value::<TelemetryWriterSettingsSnapshot>(json).is_ok(), valid);
+        assert_eq!(
+            serde_json::from_value::<TelemetryWriterSettingsSnapshot>(json).is_ok(),
+            valid
+        );
     }
 }
 
@@ -147,8 +154,8 @@ impl RuleSetSnapshot {
             version: 0,
             reason,
         };
-        let rules: serviceradar_rule_index::RuleSetSnapshot = serde_json::from_slice(payload)
-            .map_err(|err| invalid(err.to_string()))?;
+        let rules: serviceradar_rule_index::RuleSetSnapshot =
+            serde_json::from_slice(payload).map_err(|err| invalid(err.to_string()))?;
         for (typed, signal) in [
             (&rules.event_rules, Signal::Event),
             (&rules.metric_rules, Signal::Metric),
@@ -158,13 +165,19 @@ impl RuleSetSnapshot {
                 return Err(invalid("inconsistent signal rules".to_owned()));
             }
         }
-        if rules.log_rules.iter().chain(&rules.metric_rules).chain(&rules.event_rules)
+        if rules
+            .log_rules
+            .iter()
+            .chain(&rules.metric_rules)
+            .chain(&rules.event_rules)
             .any(|rule| rule.rule_id.len() > 131_072)
         {
             return Err(invalid("candidate rule identifier too large".into()));
         }
         let index = CompiledRuleIndex::compile(rules).map_err(|err| invalid(err.to_string()))?;
-        Ok(Self { index: Arc::new(index) })
+        Ok(Self {
+            index: Arc::new(index),
+        })
     }
 }
 
@@ -192,15 +205,23 @@ impl std::fmt::Debug for ZenBundleSnapshot {
 impl ZenBundleSnapshot {
     pub fn from_bytes(payload: &[u8]) -> Result<Self, SnapshotError> {
         let invalid = |reason: String| SnapshotError::Decode {
-            name: "zen_bundle".into(), version: 0, reason,
+            name: "zen_bundle".into(),
+            version: 0,
+            reason,
         };
         let raw: RawZenBundleSnapshot =
             serde_json::from_slice(payload).map_err(|err| invalid(err.to_string()))?;
-        let mut snapshot = Self { bundles: HashMap::new() };
+        let mut snapshot = Self {
+            bundles: HashMap::new(),
+        };
         for document in raw.bundles {
-            let entry = serviceradar_zen_normalize::RuleBundle::parse(document.to_string().as_bytes())
-                .map_err(|err| invalid(err.to_string()))?;
-            let subjects = snapshot.bundles.entry(entry.stream_name.clone()).or_default();
+            let entry =
+                serviceradar_zen_normalize::RuleBundle::parse(document.to_string().as_bytes())
+                    .map_err(|err| invalid(err.to_string()))?;
+            let subjects = snapshot
+                .bundles
+                .entry(entry.stream_name.clone())
+                .or_default();
             if subjects.insert(entry.subject.clone(), entry).is_some() {
                 return Err(invalid("duplicate Zen stream and subject".into()));
             }
@@ -208,7 +229,11 @@ impl ZenBundleSnapshot {
         Ok(snapshot)
     }
 
-    pub fn bundle_for(&self, stream: &str, subject: &str) -> Option<&serviceradar_zen_normalize::RuleBundle> {
+    pub fn bundle_for(
+        &self,
+        stream: &str,
+        subject: &str,
+    ) -> Option<&serviceradar_zen_normalize::RuleBundle> {
         self.bundles.get(stream)?.get(subject)
     }
 }

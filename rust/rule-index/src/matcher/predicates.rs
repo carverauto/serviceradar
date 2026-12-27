@@ -14,7 +14,9 @@ pub(crate) struct CompiledPredicates {
 
 impl CompiledPredicates {
     pub(crate) fn compile(clause: &Map<String, Value>) -> Self {
-        let body_contains = clause.get("body_contains").and_then(Value::as_str)
+        let body_contains = clause
+            .get("body_contains")
+            .and_then(Value::as_str)
             .map(|text| text.chars().flat_map(char::to_lowercase).collect());
         Self { body_contains }
     }
@@ -120,7 +122,9 @@ pub(crate) fn match_body_value(
     };
     let text = body.and_then(Node::as_str).unwrap_or("");
     if needle.is_ascii() && text.is_ascii() {
-        return text.as_bytes().windows(needle.len())
+        return text
+            .as_bytes()
+            .windows(needle.len())
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
     }
     match compiled.and_then(|p| p.body_contains.as_deref()) {
@@ -145,7 +149,9 @@ pub(crate) fn match_value(actual: Option<Node<'_>>, expected: &Value) -> bool {
         return items.iter().any(|item| match_value(actual, item));
     }
 
-    if let Some(value) = actual && value.scalar().is_none() {
+    if let Some(value) = actual
+        && value.scalar().is_none()
+    {
         return value.eq(expected);
     }
     match (actual.and_then(Node::scalar), expected) {
@@ -153,19 +159,24 @@ pub(crate) fn match_value(actual: Option<Node<'_>>, expected: &Value) -> bool {
             if a.is_ascii() && e.is_ascii() {
                 a.eq_ignore_ascii_case(e)
             } else {
-                a.chars().flat_map(char::to_lowercase).eq(e.chars().flat_map(char::to_lowercase))
+                a.chars()
+                    .flat_map(char::to_lowercase)
+                    .eq(e.chars().flat_map(char::to_lowercase))
             }
         }
         (Some(Value::Number(a)), Value::Number(e)) => {
             let integer = |n: &serde_json::Number| {
-                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+                n.as_i64()
+                    .map(i128::from)
+                    .or_else(|| n.as_u64().map(i128::from))
             };
             match (integer(a), integer(e)) {
                 (Some(x), Some(y)) => x == y,
                 (None, None) => a == e,
                 (Some(n), None) | (None, Some(n)) => {
                     let f = if a.is_f64() { a } else { e };
-                    f.as_f64().is_some_and(|v| v.fract() == 0.0 && v as i128 == n)
+                    f.as_f64()
+                        .is_some_and(|v| v.fract() == 0.0 && v as i128 == n)
                 }
             }
         }
@@ -235,16 +246,15 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
             continue;
         }
         match k.as_str() {
-            "attribute_equals"
-            | "resource_attribute_equals"
-            | "tag_equals"
-            | "metadata_equals" => {
+            "attribute_equals" | "resource_attribute_equals" | "tag_equals" | "metadata_equals" => {
                 if let Some(map) = v.as_object() {
                     for attr_key in map.keys() {
                         out.insert(match k.as_str() {
                             "tag_equals" => format!("tags.{attr_key}"),
                             "metadata_equals" => format!("metadata.{attr_key}"),
-                            "resource_attribute_equals" => format!("resource_attributes.{attr_key}"),
+                            "resource_attribute_equals" => {
+                                format!("resource_attributes.{attr_key}")
+                            }
                             _ => format!("attributes.{attr_key}"),
                         });
                     }

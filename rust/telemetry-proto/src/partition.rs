@@ -134,11 +134,13 @@ pub fn state_input_subject(family: StateFamily, block: u8) -> String {
 pub fn state_input_subject_into(out: &mut String, family: StateFamily, block: u8) {
     out.clear();
     debug_assert!(block < BLOCK_COUNT);
-    write!(out,
+    write!(
+        out,
         "{STATE_INPUT_SUBJECT_PREFIX}.{}.b{:03}",
         family.subject_token(),
         block % BLOCK_COUNT
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 /// Formats the candidate subject `alerts.candidates.v1.b<block>.v<vp>`.
@@ -152,11 +154,13 @@ pub fn candidate_subject_into(out: &mut String, block: u8, vp: u16) {
     out.clear();
     debug_assert!(block < BLOCK_COUNT);
     debug_assert!(vp < VIRTUAL_PARTITION_COUNT);
-    write!(out,
+    write!(
+        out,
         "{CANDIDATE_SUBJECT_PREFIX}.b{:03}.v{:04}",
         block % BLOCK_COUNT,
         vp % VIRTUAL_PARTITION_COUNT
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 /// Formats the plain-NATS flush notification subject `notify.v1.<dataset>`.
@@ -177,6 +181,7 @@ pub fn uuid_v7_timestamp_ms(uuid: &Uuid) -> Option<u64> {
     ]))
 }
 
+#[inline]
 pub fn finish_deterministic_uuidv7(timestamp_ms: u64, hasher: Sha256) -> Uuid {
     let digest = hasher.finalize();
     let ts = timestamp_ms.to_be_bytes();

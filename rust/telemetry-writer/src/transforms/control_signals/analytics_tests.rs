@@ -232,20 +232,42 @@ fn inventory_package_change_accepts_event_id_and_prediction_envelope_parses() {
 #[test]
 fn collector_route_and_peer_events_preserve_cidr_direction_and_source_time() {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut arena = ScratchArena::with_defaults();
     for (subject, fields, expected) in [
-        ("arancini.updates.router.64496.ipv4", r#""announced":true"#, "route_update"),
-        ("arancini.updates.router.64496.ipv4", r#""announced":false"#, "route_withdraw"),
+        (
+            "arancini.updates.router.64496.ipv4",
+            r#""announced":true"#,
+            "route_update",
+        ),
+        (
+            "arancini.updates.router.64496.ipv4",
+            r#""announced":false"#,
+            "route_withdraw",
+        ),
         ("arancini.peers.router.64496", r#""state":"up""#, "peer_up"),
-        ("arancini.peers.router.64496", r#""state":"down""#, "peer_down"),
+        (
+            "arancini.peers.router.64496",
+            r#""state":"down""#,
+            "peer_down",
+        ),
     ] {
-        let payload = format!(r#"{{{fields},"prefix_addr":"192.0.2.0","prefix_len":24,"time_bmp_header_ns":"2026-01-02T03:04:05.123456Z","time_received_ns":"2026-01-02T03:04:06Z"}}"#);
+        let payload = format!(
+            r#"{{{fields},"prefix_addr":"192.0.2.0","prefix_len":24,"time_bmp_header_ns":"2026-01-02T03:04:05.123456Z","time_received_ns":"2026-01-02T03:04:06Z"}}"#
+        );
         let mut sinks = make_sinks();
         let outcome = transform_analytics_signals(
-            &base_msg(subject, payload.as_bytes()), &ctx, &mut arena, &mut sinks,
+            &base_msg(subject, payload.as_bytes()),
+            &ctx,
+            &mut arena,
+            &mut sinks,
             &mut TransformOutputs::default(),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(outcome, TransformOutcome::Stored);
         let row: serde_json::Value =
             serde_json::from_slice(sinks[TableId::BmpRoutingEvents.index()].bytes()).unwrap();
@@ -268,34 +290,57 @@ fn binary_arancini_withdrawal_preserves_prefix_and_header_time() {
     update.set_announced(false);
     let payload = capnp::serialize::write_message_to_words(&message);
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut sinks = make_sinks();
     let result = transform_analytics_signals(
-        &base_msg("arancini.updates.router.64496.ipv4",&payload),
-        &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut TransformOutputs::default()
-    ).unwrap();
-    assert_eq!(result,TransformOutcome::Stored);
+        &base_msg("arancini.updates.router.64496.ipv4", &payload),
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut sinks,
+        &mut TransformOutputs::default(),
+    )
+    .unwrap();
+    assert_eq!(result, TransformOutcome::Stored);
     let row: serde_json::Value =
         serde_json::from_slice(sinks[TableId::BmpRoutingEvents.index()].bytes()).unwrap();
-    assert_eq!(row["prefix"],"198.51.100.0/24");
-    assert_eq!(row["event_type"],"route_withdraw");
-    assert_eq!(row["time"],"2025-01-01 00:00:00.000000");
+    assert_eq!(row["prefix"], "198.51.100.0/24");
+    assert_eq!(row["event_type"], "route_withdraw");
+    assert_eq!(row["time"], "2025-01-01 00:00:00.000000");
 }
 
 #[test]
 fn nested_prediction_clear_reaches_the_episode_owner_as_a_clear() {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut out = TransformOutputs::default();
-    let json = br#"{"event_type":"anomaly","anomaly":{"state":"anomaly_clear","series_key":"cpu-a"}}"#;
+    let json =
+        br#"{"event_type":"anomaly","anomaly":{"state":"anomaly_clear","series_key":"cpu-a"}}"#;
     let msg = base_msg("signals.analytics.predictions.example", json);
     let result = transform_analytics_signals(
-        &msg, &ctx, &mut ScratchArena::with_defaults(), &mut make_sinks(), &mut out,
-    ).unwrap();
+        &msg,
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut make_sinks(),
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(result, TransformOutcome::Stored);
     let input = &out.state_inputs[0];
-    assert_eq!(input.source_subject, "signals.analytics.predictions.example");
-    let Some(Payload::AnalyticsPredictionInput(pred)) = &input.payload else { panic!() };
+    assert_eq!(
+        input.source_subject,
+        "signals.analytics.predictions.example"
+    );
+    let Some(Payload::AnalyticsPredictionInput(pred)) = &input.payload else {
+        panic!()
+    };
     assert_eq!(pred.series_key, "cpu-a");
     assert_eq!(pred.transition_kind, "anomaly_clear");
 }
@@ -303,7 +348,11 @@ fn nested_prediction_clear_reaches_the_episode_owner_as_a_clear() {
 #[test]
 fn inventory_uuid_fence_survives_reopen_and_replay() {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let key = "019b1000-0000-7000-8000-0000000000a1";
@@ -316,8 +365,12 @@ fn inventory_uuid_fence_survives_reopen_and_replay() {
         let payload = serde_json::json!({
             "entity_key": "sr:dev-1", "finding_id": key, "finding_version": version,
             "timestamp": 1765500000123_i64, "status": if version == 2 { "resolved" } else { "open" }
-        }).to_string();
-        let msg = base_msg("signals.analytics.inventory.vulnerability_assessment", payload.as_bytes());
+        })
+        .to_string();
+        let msg = base_msg(
+            "signals.analytics.inventory.vulnerability_assessment",
+            payload.as_bytes(),
+        );
         let mut out = TransformOutputs::default();
         transform_analytics_signals(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
         assert_eq!(inv(&out).fence_key, key);

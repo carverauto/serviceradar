@@ -88,9 +88,13 @@ pub(crate) fn row_rejected(err: &RowError) -> TransformOutcome {
     }
 }
 
-/// Finds the mutable sink for `table` without allocating.
+/// Finds the mutable sink for `table` without allocating (O(1) when ordered by `TableId::ALL`).
 #[inline]
 pub(crate) fn find_sink(sinks: &mut [TableRowSink], table: TableId) -> Option<&mut TableRowSink> {
+    let idx = table.index();
+    if sinks.get(idx).is_some_and(|s| s.table() == table) {
+        return Some(&mut sinks[idx]);
+    }
     sinks.iter_mut().find(|s| s.table() == table)
 }
 
@@ -402,7 +406,11 @@ pub(crate) fn emit_service_catalog_observation(
         && !write_digest_key(
             &mut key_buf,
             "svccat:",
-            &[signal.as_bytes(), service_name.as_bytes(), &msg.received_at_us.div_euclid(60_000_000).to_be_bytes()],
+            &[
+                signal.as_bytes(),
+                service_name.as_bytes(),
+                &msg.received_at_us.div_euclid(60_000_000).to_be_bytes(),
+            ],
         )
     {
         return;

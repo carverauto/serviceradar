@@ -52,7 +52,9 @@ pub(crate) fn format_msg_identity<'a>(
     };
     if let Some(id) = msg.nats_msg_id_nonempty() {
         render(format_args!("msg:{id}"));
-    } else if let Some(leaf) = msg.leaf_source && let Some(seq) = leaf.sequence {
+    } else if let Some(leaf) = msg.leaf_source
+        && let Some(seq) = leaf.sequence
+    {
         match leaf.domain {
             Some(domain) => render(format_args!("seq:{domain}:{}:{seq}", leaf.stream)),
             None => render(format_args!("seq:{}:{seq}", leaf.stream)),
@@ -82,14 +84,20 @@ pub(crate) fn format_ip_bytes<'a>(
                     let len = 1 + (n >= 10) as usize + (n >= 100) as usize;
                     let mut digits = [b'.'; 4];
                     digits[len - 1] = b'0' + n % 10;
-                    if len >= 2 { digits[len - 2] = b'0' + n / 10 % 10; }
-                    if len == 3 { digits[0] = b'0' + n / 100; }
+                    if len >= 2 {
+                        digits[len - 2] = b'0' + n / 10 % 10;
+                    }
+                    if len == 3 {
+                        digits[0] = b'0' + n / 100;
+                    }
                     entries[i] = (digits, len as u8 + 1);
                     i += 1;
                 }
                 entries
             };
-            if out.len > 48 { return None; }
+            if out.len > 48 {
+                return None;
+            }
             for octet in ip.octets() {
                 let (digits, len) = OCTETS[octet as usize];
                 out.buf[out.len..out.len + 4].copy_from_slice(&digits);
@@ -203,7 +211,8 @@ pub(crate) fn looks_like_json(data: &[u8]) -> bool {
         .copied()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|b| matches!(b, b'{' | b'['))
-        && (data.first() != Some(&10) || sonic_rs::from_slice::<sonic_rs::LazyValue<'_>>(data).is_ok())
+        && (data.first() != Some(&10)
+            || sonic_rs::from_slice::<sonic_rs::LazyValue<'_>>(data).is_ok())
 }
 
 /// Writes a JSON-escaped string directly into a reusable `String`.

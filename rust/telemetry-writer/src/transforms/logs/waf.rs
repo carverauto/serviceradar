@@ -1,5 +1,5 @@
-use serviceradar_rule_index::Node;
 use crate::transforms::candidates::{node_field, string_field};
+use serviceradar_rule_index::Node;
 
 pub(super) fn project<'a>(
     attrs: Node<'a>,
@@ -29,11 +29,14 @@ pub(super) fn project<'a>(
     let nested = attrs.get("waf");
     attrs.for_each_field(|key, value| {
         if let Some(name) = key.strip_prefix("waf.") {
-            emit(name, if value.is_null() {
-                nested.and_then(|obj| obj.get(name)).unwrap_or(value)
-            } else {
-                value
-            });
+            emit(
+                name,
+                if value.is_null() {
+                    nested.and_then(|obj| obj.get(name)).unwrap_or(value)
+                } else {
+                    value
+                },
+            );
         }
     });
     if let Some(obj) = nested {
@@ -80,7 +83,10 @@ pub(super) fn project<'a>(
     }
     metadata.push_str(r#""security_signal":{"kind":"waf""#);
     for (key, value) in [
-        ("source", source.or_else(|| attrs.get("security.signal.source"))),
+        (
+            "source",
+            source.or_else(|| attrs.get("security.signal.source")),
+        ),
         ("request_id", request),
     ] {
         if let Some(value) = value.filter(populated) {

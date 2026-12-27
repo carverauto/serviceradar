@@ -173,7 +173,7 @@ pub fn build_flow_message_payload() -> Vec<u8> {
 
 pub fn build_ocsf_event_json() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "id": "00000000-0000-4000-8000-000000000010",
+        "id": "019bc18c-0a00-7000-8000-000000000010",
         "time": "2026-01-15T12:00:00.123456Z",
         "class_uid": 4003,
         "category_uid": 4,

@@ -24,6 +24,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners
   alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows
@@ -35,6 +36,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
   @semantic_digest String.duplicate("cd", 32)
 
   defmodule Projector do
+    @moduledoc false
     def publish(_, attempt, _) do
       send(self(), {:published, attempt})
       :ok
@@ -103,13 +105,23 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert {:ok, result} =
                EdgeLedgerOwner.apply_batch(
-                 [input(event: uuid(11), contract: "serviceradar.mapper.devices.batch"), input(event: conflicted)],
+                 [
+                   input(event: uuid(11), contract: "serviceradar.mapper.devices.batch"),
+                   input(event: conflicted)
+                 ],
                  project_fn: fn _, _ ->
                    attempt = Process.get(:fake_repo_transactions)
-                   ServiceRadar.Ash.NotificationQueue.after_commit(fn -> send(self(), {:nested, attempt}) end)
+
+                   ServiceRadar.Ash.NotificationQueue.after_commit(fn ->
+                     send(self(), {:nested, attempt})
+                   end)
+
                    EdgeLedgerOwner.DefaultAdapters.run_projector(
-                     Projector, FakeRepo, %{network_scope_id: @scope, event_id: uuid(11)},
-                     attempt, %{primary?: true, gateway_id: "example"}
+                     Projector,
+                     FakeRepo,
+                     %{network_scope_id: @scope, event_id: uuid(11)},
+                     attempt,
+                     %{primary?: true, gateway_id: "example"}
                    )
                  end,
                  repo: FakeRepo,
@@ -133,19 +145,30 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
     test "deferred recovery commits with its peers and projects again on replay" do
       recovery = input(event: uuid(25), contract: "serviceradar.edge.recovery_control")
+
       opts = [
         repo: FakeRepo,
-        project_fn: fn _, :inserted -> {:defer, :pending}
-                       _, :replay -> :ok end
+        project_fn: fn
+          _, :inserted -> {:defer, :pending}
+          _, :replay -> :ok
+        end
       ]
 
-      claim = fn outcome, entries -> {:ok, Map.new(entries, &{SlotLedger.ledger_key(&1), outcome})} end
+      claim = fn outcome, entries ->
+        {:ok, Map.new(entries, &{SlotLedger.ledger_key(&1), outcome})}
+      end
+
       assert {:ok, %{committed: 2, retained: [{^recovery, :pending}], refused: []}} =
-               EdgeLedgerOwner.apply_batch([recovery, input(event: uuid(26), sequence: 2)],
-                 Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:inserted, &1)))
+               EdgeLedgerOwner.apply_batch(
+                 [recovery, input(event: uuid(26), sequence: 2)],
+                 Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:inserted, &1))
+               )
 
       assert {:ok, %{replayed: 1, projected: 1, retained: []}} =
-               EdgeLedgerOwner.apply(recovery, Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:replay, &1)))
+               EdgeLedgerOwner.apply(
+                 recovery,
+                 Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:replay, &1))
+               )
     end
 
     test "default projector refuses undecodable state-bearing records and retains DLQ failures" do
@@ -230,29 +253,51 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
   end
 
   test "only live correlated devices reach promotion and Trivy alerts" do
-    unless Process.whereis(DeviceCorrelationCache), do: start_supervised!(DeviceCorrelationCache)
+    if !Process.whereis(DeviceCorrelationCache), do: start_supervised!(DeviceCorrelationCache)
 
     Process.put(:fake_repo_query, fn sql, params ->
       rows = if sql =~ "ocsf_devices" and params == ["sr:live"], do: [params], else: []
       {:ok, %{rows: rows}}
     end)
 
-    for {hint, cached, expected} <- [{"host.example.com", "sr:live", "sr:live"}, {"sr:stale", "sr:stale", nil}] do
+    for {hint, cached, expected} <- [
+          {"host.example.com", "sr:live", "sr:live"},
+          {"sr:stale", "sr:stale", nil}
+        ] do
       DeviceCorrelationCache.put(DeviceCorrelationCache.cache_key(%{device_uid: hint}), cached)
+
       creator = fn _, opts ->
         assert opts[:device_uid] == expected
         {:ok, :skipped}
       end
 
-      promo = %{promotion_rule_id: "rule-1", event_id: uuid(33), event_timestamp_ns: 1_700_000_000_000_000_000,
-                device_uid: hint}
-      assert {:ok, :skipped, _} = PromotionAlertOwner.apply(promo, repo: FakeRepo, alert_creator: creator)
-      payload = %{report_key: uuid(51), observation_id: uuid(52), severity_id: 5, finding_count: 2,
-                  observed_at_ns: promo.event_timestamp_ns, device_uid: hint}
+      promo = %{
+        promotion_rule_id: "rule-1",
+        event_id: uuid(33),
+        event_timestamp_ns: 1_700_000_000_000_000_000,
+        device_uid: hint
+      }
+
+      assert {:ok, :skipped, _} =
+               PromotionAlertOwner.apply(promo, repo: FakeRepo, alert_creator: creator)
+
+      payload = %{
+        report_key: uuid(51),
+        observation_id: uuid(52),
+        severity_id: 5,
+        finding_count: 2,
+        observed_at_ns: promo.event_timestamp_ns,
+        device_uid: hint
+      }
+
       assert {:ok, %{transition: :new}} =
-               TrivyOwner.apply(payload, repo: FakeRepo, create_alert_fn: creator,
+               TrivyOwner.apply(payload,
+                 repo: FakeRepo,
+                 create_alert_fn: creator,
                  upsert_report_fn: fn _, _ -> {:ok, %{previous_promoted_digest: nil}} end,
-                 publish_transition_fn: fn _, _ -> :ok end, advance_digest_fn: fn _, _ -> :ok end)
+                 publish_transition_fn: fn _, _ -> :ok end,
+                 advance_digest_fn: fn _, _ -> :ok end
+               )
     end
   end
 
@@ -300,7 +345,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
           {:ok, :skipped}
         end
 
-        assert {:ok, :skipped, _} = PromotionAlertOwner.apply(payload, repo: FakeRepo, alert_creator: creator)
+        assert {:ok, :skipped, _} =
+                 PromotionAlertOwner.apply(payload, repo: FakeRepo, alert_creator: creator)
       end
     end
 
@@ -386,7 +432,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       assert event.id == "018bcfe5-6800-72b5-b47c-a3a10c2909ca"
       assert resolved.activity_id == 3 and resolved.message =~ "Resolved below High"
       assert resolved.id == "018bcfe5-6800-7a37-b74b-f1293424f67d"
-      assert event.metadata["service_radar"]["source_log_id"] == "018bcfe5-6800-7a98-b041-490c7af3f8d1"
+
+      assert event.metadata["service_radar"]["source_log_id"] ==
+               "018bcfe5-6800-7a98-b041-490c7af3f8d1"
+
       assert ReportRows.log_uuid(uuid(50), event.time) == "018bcfe5-6800-7a98-b041-490c7af3f8d1"
 
       assert TrivyOwner.transition_event_id(uuid(50), "s5:n3", "2023-11-14T22:13:20.001000Z") ==
@@ -400,8 +449,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
     test "advances the digest only after publish and the Critical alert succeed" do
       parent = self()
-      payload = %{report_key: uuid(51), observation_id: uuid(52), severity_id: 5, finding_count: 2,
-                  observed_at_ns: 1_700_000_000_000_000_000}
+
+      payload = %{
+        report_key: uuid(51),
+        observation_id: uuid(52),
+        severity_id: 5,
+        finding_count: 2,
+        observed_at_ns: 1_700_000_000_000_000_000
+      }
 
       Process.put(:fake_repo_query, fn sql, params ->
         cond do
@@ -432,7 +487,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       refute_received {:advanced, _}
 
-      failure = Keyword.put(opts.(fn _, _ -> :ok end), :advance_digest_fn, fn _, _ -> {:error, :digest} end)
+      failure =
+        Keyword.put(opts.(fn _, _ -> :ok end), :advance_digest_fn, fn _, _ ->
+          {:error, :digest}
+        end)
+
       assert {:error, :digest} = TrivyOwner.apply(payload, failure)
       assert_received :alerted
 
@@ -442,8 +501,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       refute_received :alerted
       assert_received {:advanced, "s5:n2"}
 
-      resolved = %{payload | observation_id: uuid(53), severity_id: 1, finding_count: 0,
-                             observed_at_ns: 1_700_000_100_000_000_000}
+      resolved = %{
+        payload
+        | observation_id: uuid(53),
+          severity_id: 1,
+          finding_count: 0,
+          observed_at_ns: 1_700_000_100_000_000_000
+      }
+
       lookup = fn input, _ ->
         assert input.report_key == payload.report_key
         {:ok, %{previous_promoted_digest: "s5:n2"}}
@@ -451,7 +516,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       publish = fn _, event ->
         assert event.activity_id == 3
-        assert event.metadata["service_radar"]["source_log_id"] == ReportRows.log_uuid(uuid(53), event.time)
+
+        assert event.metadata["service_radar"]["source_log_id"] ==
+                 ReportRows.log_uuid(uuid(53), event.time)
+
         :ok
       end
 
@@ -459,6 +527,272 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
                TrivyOwner.apply(resolved, Keyword.put(opts.(publish), :upsert_report_fn, lookup))
 
       assert_received {:advanced, nil}
+    end
+  end
+
+  describe "fenced SNMP fact and host interface persistence" do
+    test "writes matching identity with trimmed partition and rejects stale, tombstoned, or rebound devices" do
+      handler = "state-owners-fence-#{inspect(make_ref())}"
+      parent = self()
+
+      events = [
+        [:serviceradar, :identity_fence, :stale],
+        [:serviceradar, :identity_fence, :retained],
+        [:serviceradar, :identity_fence, :abandoned]
+      ]
+
+      :telemetry.attach_many(
+        handler,
+        events,
+        fn ev, _m, meta, _ -> send(parent, {ev, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      state =
+        start_supervised!(
+          {Agent,
+           fn ->
+             %{
+               pins: %{"sr:a" => 1, "sr:b" => 1},
+               stale: MapSet.new(),
+               tombstones: [],
+               ips: %{{"alpha", "192.0.2.10"} => "sr:a", {"default", "192.0.2.10"} => "sr:b"},
+               agents: %{"agent-1" => "sr:a"}
+             }
+           end}
+        )
+
+      defmodule StubFence do
+        @moduledoc false
+        def pin_batch(uids) do
+          pins = Agent.get(Process.get(:fence_state), & &1.pins)
+          if pins == :raise, do: raise("pin unavailable")
+          Map.new(uids, &{&1, Map.get(pins, &1, :absent)})
+        end
+
+        def take_retained(pins, pipeline) do
+          {ret, rest} = Map.split_with(pins, fn {_u, p} -> p == :retained end)
+
+          Enum.each(
+            Map.keys(ret),
+            &send(
+              Process.get(:fence_parent),
+              {[:serviceradar, :identity_fence, :retained],
+               %{pipeline: pipeline, device_id: &1, reason: :retained}}
+            )
+          )
+
+          {rest, MapSet.new(Map.keys(ret))}
+        end
+
+        def fenced_write(pins, pipeline, fun) do
+          merged_or_retained =
+            for {uid, pin} <- pins, pin in [:merged, :retained], into: MapSet.new(), do: uid
+
+          stale =
+            :fence_state
+            |> Process.get()
+            |> Agent.get(& &1.stale)
+            |> MapSet.intersection(MapSet.new(Map.keys(pins)))
+            |> MapSet.union(merged_or_retained)
+
+          Enum.each(
+            stale,
+            &send(
+              Process.get(:fence_parent),
+              {[:serviceradar, :identity_fence, :stale], %{pipeline: pipeline, device_id: &1}}
+            )
+          )
+
+          case fun.(stale) do
+            {:ok, value} -> {:ok, {value, stale}}
+            {:error, _} = err -> err
+          end
+        end
+
+        def abandon(pins, pipeline) do
+          Enum.each(
+            Map.keys(pins),
+            &send(
+              Process.get(:fence_parent),
+              {[:serviceradar, :identity_fence, :abandoned], %{pipeline: pipeline, device_id: &1}}
+            )
+          )
+
+          :ok
+        end
+      end
+
+      Process.put(:fence_state, state)
+      Process.put(:fence_parent, parent)
+
+      Process.put(:fake_repo_query, fn sql, [ids] ->
+        rows =
+          if sql =~ "deleted_reason <> 'merged'" do
+            t = Agent.get(state, & &1.tombstones)
+            for id <- ids, id in t, do: [id]
+          else
+            []
+          end
+
+        {:ok, %{rows: rows}}
+      end)
+
+      opts = [
+        repo: FakeRepo,
+        fence_mod: StubFence,
+        device_lookup_fn: fn ips, part ->
+          assert part == String.trim(part)
+          map = Agent.get(state, & &1.ips)
+          Map.new(ips, fn ip -> {ip, %{canonical_device_id: Map.get(map, {part, ip})}} end)
+        end,
+        follow_canonical_fn: fn
+          "sr:old" -> "sr:survivor"
+          uid -> uid
+        end,
+        agent_lookup_fn: fn _ids -> Agent.get(state, & &1.agents) end,
+        locked_agent_lookup_fn: fn _ids -> Agent.get(state, & &1.agents) end,
+        write_snmp_fn: fn rows ->
+          send(parent, {:snmp_written, rows})
+          :ok
+        end,
+        write_host_fn: fn row ->
+          send(parent, {:host_written, row})
+          {:ok, 1}
+        end
+      ]
+
+      snmp = fn uid, part, ip ->
+        fact = %{"oid" => "1.3.6.1.2.1.1.5.0", "oid_name" => "sysName", "value" => "rtr"}
+        fact = if ip, do: Map.put(fact, "target_device_ip", ip), else: fact
+
+        %{
+          device_uid: uid,
+          partition: part,
+          observed_at_ns: 1_750_000_000_000_000_000,
+          facts_json: Jason.encode!(fact)
+        }
+      end
+
+      host = fn uid, part, agent ->
+        %{
+          device_uid: uid,
+          partition: part,
+          if_index: 7,
+          host_ip: "192.0.2.10",
+          observed_at_ns: 1_750_000_000_000_000_000,
+          attributes_json:
+            Jason.encode!(%{
+              "if_name" => "eth0",
+              "interface_kind" => "physical",
+              "oper_state" => "up",
+              "agent_id" => agent
+            })
+        }
+      end
+
+      # 1. Healthy match with padded partition trims cleanly and emits no fence events.
+      assert {:ok, %{result: 1}} =
+               InventoryAndTelemetryOwners.device_snmp_fact(
+                 snmp.("sr:a", "  alpha  ", "192.0.2.10"),
+                 opts
+               )
+
+      assert_received {:snmp_written,
+                       [
+                         %{
+                           device_id: "sr:a",
+                           metric_type: "snmp",
+                           metadata: %{"oid" => "1.3.6.1.2.1.1.5.0"}
+                         }
+                       ]}
+
+      assert {:ok, %{result: 1}} =
+               InventoryAndTelemetryOwners.interface_host_observation(
+                 host.("sr:a", "   ", "agent-1"),
+                 opts
+               )
+
+      assert_received {:host_written, %{device_id: "sr:a", partition: "default"}}
+      refute_received {[:serviceradar, :identity_fence, _], _}
+
+      # 2. Blank partition trims to "default" and isolates from "alpha"; IP move redirects A -> B.
+      Agent.update(state, &%{&1 | ips: %{{"default", "192.0.2.10"} => "sr:b"}})
+
+      assert {:ok, %{result: 1}} =
+               InventoryAndTelemetryOwners.device_snmp_fact(
+                 snmp.("sr:a", "   ", "192.0.2.10"),
+                 opts
+               )
+
+      assert_received {:snmp_written, [%{device_id: "sr:b"}]}
+
+      assert_received {[:serviceradar, :identity_fence, :stale],
+                       %{device_id: "sr:a", reason: :binding_changed}}
+
+      # 3. Merged explicit SNMP fact follows canonical survivor.
+      Agent.update(state, &%{&1 | pins: %{"sr:old" => :merged, "sr:survivor" => 2}})
+
+      assert {:ok, %{result: 1}} =
+               InventoryAndTelemetryOwners.device_snmp_fact(snmp.("sr:old", "default", nil), opts)
+
+      assert_received {:snmp_written, [%{device_id: "sr:survivor"}]}
+      assert_received {[:serviceradar, :identity_fence, :stale], %{device_id: "sr:old"}}
+
+      # 4. Non-merge tombstone with no replacement is withheld.
+      Agent.update(state, &%{&1 | pins: %{"sr:dead" => 3}, tombstones: ["sr:dead"]})
+
+      assert {:ok, %{result: 0}} =
+               InventoryAndTelemetryOwners.device_snmp_fact(
+                 snmp.("sr:dead", "default", nil),
+                 opts
+               )
+
+      refute_received {:snmp_written, _}
+
+      assert_received {[:serviceradar, :identity_fence, :retained],
+                       %{device_id: "sr:dead", reason: :tombstoned}}
+
+      # 5. Rebound agent link redirects host interface observation to the live target.
+      Agent.update(
+        state,
+        &%{&1 | pins: %{"sr:a" => 1, "sr:b" => 1}, tombstones: [], agents: %{"agent-1" => "sr:b"}}
+      )
+
+      assert {:ok, %{result: 1}} =
+               InventoryAndTelemetryOwners.interface_host_observation(
+                 host.("sr:a", "default", "agent-1"),
+                 opts
+               )
+
+      assert_received {:host_written, %{device_id: "sr:b"}}
+
+      assert_received {[:serviceradar, :identity_fence, :stale],
+                       %{device_id: "sr:a", reason: :binding_changed}}
+
+      # 6. Second stale transition abandons the write; pin failure fails closed.
+      Agent.update(
+        state,
+        &%{&1 | pins: %{"sr:a" => 1}, stale: MapSet.new(["sr:a"]), agents: %{"agent-1" => "sr:a"}}
+      )
+
+      assert {:ok, %{result: 0}} =
+               InventoryAndTelemetryOwners.interface_host_observation(
+                 host.("sr:a", "default", "agent-1"),
+                 opts
+               )
+
+      refute_received {:host_written, _}
+      assert_received {[:serviceradar, :identity_fence, :abandoned], %{device_id: "sr:a"}}
+
+      Agent.update(state, &%{&1 | pins: :raise})
+
+      assert {:ok, %{result: 0}} =
+               InventoryAndTelemetryOwners.device_snmp_fact(snmp.("sr:a", "default", nil), opts)
+
+      refute_received {:snmp_written, _}
     end
   end
 

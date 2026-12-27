@@ -3,8 +3,8 @@
 
 use crate::Node;
 use crate::matcher::{
-    CompiledPredicates, get_nested_value, match_body_value, match_map,
-    match_service_name_value, match_severity_values, match_subject_prefix, match_value,
+    CompiledPredicates, get_nested_value, match_body_value, match_map, match_service_name_value,
+    match_severity_values, match_subject_prefix, match_value,
 };
 use crate::model::{OCSF_SEVERITY_HIGH, PromotionRule, extract_ingest_subject};
 use serde_json::{Map, Value};
@@ -76,8 +76,15 @@ fn match_event_type(attrs: Node<'_>, match_clause: &Map<String, Value>) -> bool 
 /// Resolves the OCSF severity ID for a promoted event.
 ///
 /// Mirrors `LogPromotion.resolve_severity/2`.
-pub fn resolve_promotion_severity<'a>(log: impl Into<Node<'a>>, event_overrides: &Map<String, Value>) -> i64 {
-    if let Some(id) = event_overrides.get("severity_id").and_then(Value::as_str).and_then(|v| v.parse().ok()) {
+pub fn resolve_promotion_severity<'a>(
+    log: impl Into<Node<'a>>,
+    event_overrides: &Map<String, Value>,
+) -> i64 {
+    if let Some(id) = event_overrides
+        .get("severity_id")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+    {
         return id;
     }
     if let Some(id) = event_overrides.get("severity_id").and_then(Value::as_f64) {
@@ -99,9 +106,19 @@ pub fn resolve_promotion_severity<'a>(log: impl Into<Node<'a>>, event_overrides:
 
 fn severity_from_text(text: &str) -> i64 {
     [
-        ("fatal", 6), ("critical", 5), ("high", 4), ("error", 4), ("warn", 3),
-        ("warning", 3), ("info", 1), ("debug", 2), ("trace", 2),
-    ].into_iter().find_map(|(name, id)| text.eq_ignore_ascii_case(name).then_some(id)).unwrap_or(0)
+        ("fatal", 6),
+        ("critical", 5),
+        ("high", 4),
+        ("error", 4),
+        ("warn", 3),
+        ("warning", 3),
+        ("info", 1),
+        ("debug", 2),
+        ("trace", 2),
+    ]
+    .into_iter()
+    .find_map(|(name, id)| text.eq_ignore_ascii_case(name).then_some(id))
+    .unwrap_or(0)
 }
 
 fn severity_from_otel_number(number: f64) -> i64 {
@@ -131,7 +148,11 @@ pub fn should_create_promotion_alert(
 ) -> (bool, Option<Map<String, Value>>) {
     let enabled = promotion_alert_enabled(event_overrides, resolved_severity_id);
     let config = enabled.then(|| {
-        event_overrides.get("alert").and_then(Value::as_object).cloned().unwrap_or_default()
+        event_overrides
+            .get("alert")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
     });
     (enabled, config)
 }

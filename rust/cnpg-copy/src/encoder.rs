@@ -28,6 +28,77 @@ const PG_TEXT_OID: i32 = 25;
 /// Version byte prefixed to every PostgreSQL binary `jsonb` value.
 const PG_JSONB_BINARY_VERSION: u8 = 1;
 
+/// UTF-8 encoding of U+FFFD (REPLACEMENT CHARACTER) substituted for NUL.
+const UTF8_REPLACEMENT: &[u8] = b"\xef\xbf\xbd";
+
+#[inline]
+fn sanitized_text_len(bytes: &[u8]) -> Result<usize, EncodeError> {
+    if !bytes.contains(&0) {
+        return Ok(bytes.len());
+    }
+    let nul_count = bytes.iter().filter(|&&b| b == 0).count();
+    nul_count
+        .checked_mul(UTF8_REPLACEMENT.len() - 1)
+        .and_then(|extra| bytes.len().checked_add(extra))
+        .ok_or(EncodeError::ValueTooLarge { len: usize::MAX })
+}
+
+#[inline]
+fn write_sanitized_text(buf: &mut BytesMut, bytes: &[u8]) {
+    if !bytes.contains(&0) {
+        buf.extend_from_slice(bytes);
+        return;
+    }
+    for (idx, chunk) in bytes.split(|&b| b == 0).enumerate() {
+        if idx > 0 {
+            buf.extend_from_slice(UTF8_REPLACEMENT);
+        }
+        buf.extend_from_slice(chunk);
+    }
+}
+
+#[inline]
+fn json_may_contain_nul(bytes: &[u8]) -> bool {
+    bytes.contains(&0) || bytes.windows(6).any(|w| w == b"\\u0000")
+}
+
+/// Visits sanitized JSON slices, replacing raw `0x00` and unescaped `\u0000`
+/// escapes with UTF-8 U+FFFD while leaving literal `\\u0000` intact.
+fn for_each_json_sanitized_chunk(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            0 => {
+                if i > start {
+                    emit(&bytes[start..i]);
+                }
+                emit(UTF8_REPLACEMENT);
+                i += 1;
+                start = i;
+            }
+            b'\\' => {
+                if bytes[i..].starts_with(b"\\u0000") {
+                    if i > start {
+                        emit(&bytes[start..i]);
+                    }
+                    emit(UTF8_REPLACEMENT);
+                    i += 6;
+                    start = i;
+                } else if i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        emit(&bytes[start..]);
+    }
+}
+
 /// Errors emitted while encoding binary COPY payloads.
 #[derive(Debug, Error)]
 pub enum EncodeError {
@@ -227,10 +298,21 @@ impl PgBinaryCopyEncoder {
         Ok(())
     }
 
-    /// Encodes a PostgreSQL `text` / `varchar` UTF-8 string.
+    /// Encodes a PostgreSQL `text` / `varchar` UTF-8 string, replacing any NUL
+    /// byte with U+FFFD without allocating on the clean fast path.
     #[inline]
     pub fn write_text(&mut self, value: &str) -> Result<(), EncodeError> {
-        self.write_bytea(value.as_bytes())
+        let bytes = value.as_bytes();
+        if !bytes.contains(&0) {
+            return self.write_bytea(bytes);
+        }
+        self.start_field()?;
+        let total = sanitized_text_len(bytes)?;
+        let len = i32::try_from(total).map_err(|_| EncodeError::ValueTooLarge { len: total })?;
+        self.buf.put_i32(len);
+        write_sanitized_text(&mut self.buf, bytes);
+        self.record_field();
+        Ok(())
     }
 
     /// Encodes a PostgreSQL `bytea` value.
@@ -251,20 +333,47 @@ impl PgBinaryCopyEncoder {
         self.write_jsonb_raw(&encoded)
     }
 
-    /// Encodes already-serialized JSON UTF-8 bytes as PostgreSQL binary `jsonb`.
+    /// Encodes already-serialized JSON UTF-8 bytes as PostgreSQL binary `jsonb`,
+    /// replacing raw `0x00` bytes and JSON-escaped `\u0000` sequences with U+FFFD
+    /// without allocating on the clean fast path.
     #[inline]
     pub fn write_jsonb_raw(&mut self, json_bytes: &[u8]) -> Result<(), EncodeError> {
         self.start_field()?;
-        let total = json_bytes
-            .len()
+        if !json_may_contain_nul(json_bytes) {
+            let total = json_bytes
+                .len()
+                .checked_add(1)
+                .ok_or(EncodeError::ValueTooLarge {
+                    len: json_bytes.len(),
+                })?;
+            let len =
+                i32::try_from(total).map_err(|_| EncodeError::ValueTooLarge { len: total })?;
+            self.buf.put_i32(len);
+            self.buf.put_u8(PG_JSONB_BINARY_VERSION);
+            self.buf.extend_from_slice(json_bytes);
+            self.record_field();
+            return Ok(());
+        }
+        let mut payload_len: usize = 0;
+        let mut overflow = false;
+        for_each_json_sanitized_chunk(json_bytes, |chunk| {
+            match payload_len.checked_add(chunk.len()) {
+                Some(next) => payload_len = next,
+                None => overflow = true,
+            }
+        });
+        if overflow {
+            return Err(EncodeError::ValueTooLarge { len: usize::MAX });
+        }
+        let total = payload_len
             .checked_add(1)
-            .ok_or(EncodeError::ValueTooLarge {
-                len: json_bytes.len(),
-            })?;
+            .ok_or(EncodeError::ValueTooLarge { len: payload_len })?;
         let len = i32::try_from(total).map_err(|_| EncodeError::ValueTooLarge { len: total })?;
         self.buf.put_i32(len);
         self.buf.put_u8(PG_JSONB_BINARY_VERSION);
-        self.buf.extend_from_slice(json_bytes);
+        for_each_json_sanitized_chunk(json_bytes, |chunk| {
+            self.buf.extend_from_slice(chunk);
+        });
         self.record_field();
         Ok(())
     }
@@ -311,8 +420,9 @@ impl PgBinaryCopyEncoder {
                 .checked_add(4)
                 .ok_or(EncodeError::ValueTooLarge { len: usize::MAX })?;
             if let Some(s) = elem {
+                let elem_len = sanitized_text_len(s.as_bytes())?;
                 total_bytes = total_bytes
-                    .checked_add(s.len())
+                    .checked_add(elem_len)
                     .ok_or(EncodeError::ValueTooLarge { len: usize::MAX })?;
             }
         }
@@ -329,10 +439,11 @@ impl PgBinaryCopyEncoder {
         for elem in elements {
             match elem {
                 Some(s) => {
-                    let el_len = i32::try_from(s.len())
-                        .map_err(|_| EncodeError::ValueTooLarge { len: s.len() })?;
+                    let elem_len = sanitized_text_len(s.as_bytes())?;
+                    let el_len = i32::try_from(elem_len)
+                        .map_err(|_| EncodeError::ValueTooLarge { len: elem_len })?;
                     self.buf.put_i32(el_len);
-                    self.buf.extend_from_slice(s.as_bytes());
+                    write_sanitized_text(&mut self.buf, s.as_bytes());
                 }
                 None => self.buf.put_i32(-1),
             }
@@ -365,3 +476,7 @@ impl PgBinaryCopyEncoder {
         self.current_row_written = 0;
     }
 }
+
+#[cfg(test)]
+#[path = "encoder_tests.rs"]
+mod encoder_tests;

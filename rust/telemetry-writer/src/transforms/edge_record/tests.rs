@@ -35,7 +35,9 @@ fn make_sinks() -> Vec<TableRowSink> {
 fn edge_registry() -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
     crate::transforms::metrics::tests::apply_test_snapshot(
-        &reg, "edge_grants", br#"{"partitions":{"02020202-0202-0202-0202-020202020202":"example"}}"#,
+        &reg,
+        "edge_grants",
+        br#"{"partitions":{"02020202-0202-0202-0202-020202020202":"example"}}"#,
     );
     reg
 }
@@ -269,10 +271,7 @@ fn state_bearing_contract_forwards_decoded_payload() {
     assert_eq!(res, TransformOutcome::Stored);
     match out.state_inputs[0].payload.as_ref().unwrap() {
         state_input::Payload::EdgeRecordLedgerInput(inp) => {
-            assert_eq!(
-                inp.decoded_payload.as_deref(),
-                Some(frame.as_slice())
-            );
+            assert_eq!(inp.decoded_payload.as_deref(), Some(frame.as_slice()));
             assert_eq!(inp.decoded_contract_type, "serviceradar.sweep.observation");
         }
         _ => panic!("expected EdgeRecordLedgerInput"),
@@ -288,10 +287,17 @@ fn run_bulk(frame: &[u8]) -> (TransformOutcome, TransformOutputs, Vec<TableRowSi
     run_bulk_with_store(frame, true)
 }
 
-fn run_bulk_with_store(frame: &[u8], starrocks_enabled: bool) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
+fn run_bulk_with_store(
+    frame: &[u8],
+    starrocks_enabled: bool,
+) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
     let reg = edge_registry();
     crate::transforms::metrics::tests::apply_test_snapshot(&reg, "device_attribution", br#"{"plugin_assignments":[{"assignment_id":"p","agent_id":"ag-1","partition":"example","sources":["example"],"plugin_name":"test"}],"identifiers":{"example":{"example:1":"sr:ok"}},"addresses":[{"partition":"example","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled,
+        msg_idx: 0,
+    };
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
     let res = transform(

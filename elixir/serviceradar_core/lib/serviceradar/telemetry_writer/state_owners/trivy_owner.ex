@@ -20,6 +20,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   retries the exact same transition.
   """
 
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.Processors.TrivyReports
   alias ServiceRadar.Monitoring.AlertGenerator
@@ -151,17 +152,23 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     report_kind = non_empty_or_nil(get_field(payload, :report_kind)) || "Report"
     severity_label = non_empty_or_nil(get_field(payload, :max_severity)) || "Critical"
 
-    alert = %{
-      "title" => "Trivy #{severity_label}: #{report_kind} on #{target}",
-      "description" => event.message
-    }
+    alert =
+      FieldParser.replace_nul(%{
+        "title" => "Trivy #{severity_label}: #{report_kind} on #{target}",
+        "description" => event.message
+      })
 
     creator = Keyword.get(options, :create_alert_fn, &AlertGenerator.from_event/2)
     hint = get_field(payload, :device_uid)
 
-    case ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner.create_once(event.id, hint, options, fn uid ->
-           creator.(event, device_uid: uid, alert: alert, return_notifications?: true)
-         end) do
+    case ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner.create_once(
+           event.id,
+           hint,
+           options,
+           fn uid ->
+             creator.(event, device_uid: uid, alert: alert, return_notifications?: true)
+           end
+         ) do
       {:ok, outcome, _} -> {:ok, outcome == :created}
       {:error, {:alert_creation_failed, reason}} -> {:error, {:critical_alert_failed, reason}}
       {:error, reason} -> {:error, {:critical_alert_failed, reason}}
@@ -200,7 +207,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
       base.metadata
       |> Map.get("service_radar", %{})
       |> Map.merge(%{
-        "source_log_id" => ReportRows.log_uuid(get_field(payload, :observation_id), ns_to_datetime(get_field(payload, :observed_at_ns))),
+        "source_log_id" =>
+          ReportRows.log_uuid(
+            get_field(payload, :observation_id),
+            ns_to_datetime(get_field(payload, :observed_at_ns))
+          ),
         "transition" => Atom.to_string(kind),
         "promoted_digest" => next_digest,
         "previous_promoted_digest" => prev_digest
@@ -215,7 +226,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
         "resource" => non_empty_or_nil(get_field(payload, :resource_name)) || report_key
       })
 
-    %{
+    FieldParser.replace_row_nul(%{
       base
       | id: transition_event_id(report_key, next_digest, DateTime.to_iso8601(time)),
         activity_id: activity_id,
@@ -223,7 +234,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
         type_uid: OCSF.type_uid(base.class_uid, activity_id),
         message: transition_message(kind, base.message),
         metadata: metadata
-    }
+    })
   end
 
   defp base_event_row(payload, report_key, subject) do

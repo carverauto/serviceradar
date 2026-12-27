@@ -39,6 +39,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   alias ServiceRadar.Inventory.ExposureTransitionRelay
   alias ServiceRadar.Repo
   alias ServiceRadar.Repo.DirectSession
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.ExposureBroker
   alias ServiceRadar.TestSupport.ExposureTransitionCleanup
@@ -2600,9 +2601,13 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       assert {:ok, ^position, body} = ExposureRecovery.fetch_envelope(subject, hash, position)
 
       copy = fn seq ->
-        ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.exposure_delivery(
+        InventoryAndTelemetryOwners.exposure_delivery(
           %{kind: :EXPOSURE_DELIVERY_KIND_SNAPSHOT, payload_json: body},
-          envelope: %{source_stream: "EXPOSURE_RECOVERY", source_sequence: seq, source_subject: subject}
+          envelope: %{
+            source_stream: "EXPOSURE_RECOVERY",
+            source_sequence: seq,
+            source_subject: subject
+          }
         )
       end
 
@@ -3181,7 +3186,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   defp deliver_transition!(ctx, payload) do
     task =
       Task.async(fn ->
-        ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.exposure_delivery(
+        InventoryAndTelemetryOwners.exposure_delivery(
           %{kind: :EXPOSURE_DELIVERY_KIND_TRANSITIONS, payload_json: Jason.encode!(payload)},
           envelope: %{
             source_subject: ExposureTransitionRelay.subject(ctx.device_uid),

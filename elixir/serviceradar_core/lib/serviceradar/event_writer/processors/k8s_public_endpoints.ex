@@ -208,21 +208,22 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
         %{mode: :agent, agent_id: agent, partition_id: partition} -> {"agent", agent, partition}
       end
 
-    %{num_rows: count} = Repo.query!(
-      """
-      INSERT INTO #{@prefix}.k8s_public_endpoint_snapshots AS current
-        (cluster_id, snapshot_at, source_mode, agent_id, partition_id, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $2)
-      ON CONFLICT (cluster_id) DO UPDATE
-      SET snapshot_at = EXCLUDED.snapshot_at,
-          source_mode = EXCLUDED.source_mode,
-          agent_id = EXCLUDED.agent_id,
-          partition_id = EXCLUDED.partition_id,
-          updated_at = EXCLUDED.updated_at
-      WHERE current.snapshot_at < EXCLUDED.snapshot_at
-      """,
-      [cluster_id, snapshot_at, source_mode, agent_id, partition_id]
-    )
+    %{num_rows: count} =
+      Repo.query!(
+        """
+        INSERT INTO #{@prefix}.k8s_public_endpoint_snapshots AS current
+          (cluster_id, snapshot_at, source_mode, agent_id, partition_id, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $2)
+        ON CONFLICT (cluster_id) DO UPDATE
+        SET snapshot_at = EXCLUDED.snapshot_at,
+            source_mode = EXCLUDED.source_mode,
+            agent_id = EXCLUDED.agent_id,
+            partition_id = EXCLUDED.partition_id,
+            updated_at = EXCLUDED.updated_at
+        WHERE current.snapshot_at < EXCLUDED.snapshot_at
+        """,
+        [cluster_id, snapshot_at, source_mode, agent_id, partition_id]
+      )
 
     count == 1
   end

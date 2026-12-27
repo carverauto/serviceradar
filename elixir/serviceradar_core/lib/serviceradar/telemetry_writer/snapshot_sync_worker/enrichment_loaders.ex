@@ -221,14 +221,18 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
          {:ok, plugin_rows} <- query_maps.(q, @plugin_assignments_sql),
          {:ok, identifiers} <- query_maps.(q, @identifiers_sql) do
       live = fn rows -> Enum.filter(rows, &is_nil(&1["deleted_at"])) end
+
       refs =
         identifiers
         |> Enum.filter(&(&1["partition"] && &1["ref"]))
         |> Enum.group_by(& &1["partition"])
-        |> Map.new(fn {partition, rows} -> {partition, Map.new(rows, &{&1["ref"], &1["uid"]})} end)
+        |> Map.new(fn {partition, rows} ->
+          {partition, Map.new(rows, &{&1["ref"], &1["uid"]})}
+        end)
 
       addresses =
-        live.(addr_rows)
+        addr_rows
+        |> live.()
         |> Enum.filter(&valid_ip?(&1["ip"]))
         |> Enum.map(fn row ->
           %{
@@ -284,7 +288,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
         |> Enum.map(& &1["source"])
         |> Enum.filter(&is_binary/1)
 
-      _ -> []
+      _ ->
+        []
     end
   end
 
@@ -361,7 +366,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
 
       prefix_tags =
         tag_rows
-        |> Enum.reject(&(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?()))
+        |> Enum.reject(
+          &(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?())
+        )
         |> Enum.map(fn row ->
           %{"cidr" => to_string(row["cidr"]), "tags" => string_list(row["tags"])}
         end)
@@ -372,7 +379,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
        Jason.encode!(%{
          "prefix_tag_enrichment_enabled" => FlowEnrichment.prefix_tag_enrichment_enabled?(),
          "geo_tag_derivation_enabled" => FlowEnrichment.geo_tag_derivation_enabled?(),
-         "providers" => providers, "prefix_tags" => prefix_tags, "geo" => geo
+         "providers" => providers,
+         "prefix_tags" => prefix_tags,
+         "geo" => geo
        })}
     end
   end
@@ -407,7 +416,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   @doc "Loads terminal revoked authority intervals from `platform.edge_authority_history`."
   @spec load_edge_grants(function(), function()) :: {:ok, binary()} | {:error, term()}
   def load_edge_grants(query_maps, q) do
-    with {:ok, scopes} <- query_maps.(q, "SELECT id::text AS scope_id, slug FROM platform.partitions"),
+    with {:ok, scopes} <-
+           query_maps.(q, "SELECT id::text AS scope_id, slug FROM platform.partitions"),
          {:ok, revoked} <- query_maps.(q, @revoked_intervals_sql) do
       partitions = Map.new(scopes, &{&1["scope_id"], &1["slug"]})
       {:ok, SnapshotPublisher.encode_edge_grants_snapshot(revoked, partitions)}
@@ -447,8 +457,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
 
   defp positive_int_or_nil(v) when is_integer(v) and v > 0, do: v
   defp positive_int_or_nil(_), do: nil
-
-
 
   defp valid_ip?(ip) when is_binary(ip) do
     match?({:ok, _}, ip |> String.trim() |> String.to_charlist() |> :inet.parse_address())

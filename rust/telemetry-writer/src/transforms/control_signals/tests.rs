@@ -299,9 +299,15 @@ fn trivy_resolution_shares_report_and_block_but_has_a_new_observation() {
     assert!(first.severity_id >= 5 && next.severity_id < 4);
     assert_eq!(first.report_key, next.report_key);
     assert_ne!(first.observation_id, next.observation_id);
-    assert_ne!(first.report_key, trivy_report_input(&observe("11", 0, "example-b")).report_key);
+    assert_ne!(
+        first.report_key,
+        trivy_report_input(&observe("11", 0, "example-b")).report_key
+    );
     assert_eq!(opened.state_inputs[1].block, resolved.state_inputs[1].block);
-    assert_ne!(opened.state_inputs[1].idempotency_key, resolved.state_inputs[1].idempotency_key);
+    assert_ne!(
+        opened.state_inputs[1].idempotency_key,
+        resolved.state_inputs[1].idempotency_key
+    );
 }
 
 #[test]
@@ -404,9 +410,11 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
 
 #[test]
 fn sidecar_correlation_overrides_report_identity() {
-    let (_, out) = run_trivy(br#"{"report_kind":"VulnerabilityReport","name":"report","device_uid":"old",
+    let (_, out) = run_trivy(
+        br#"{"report_kind":"VulnerabilityReport","name":"report","device_uid":"old",
         "correlation":{"resource_name":"app","resource_kind":"Pod","device_uid":"sr:node"},
-        "summary":{"criticalCount":1}}"#);
+        "summary":{"criticalCount":1}}"#,
+    );
     let row = trivy_report_input(&out);
     assert_eq!(row.resource_name, "app");
     assert_eq!(row.resource_kind, "Pod");
@@ -420,28 +428,47 @@ fn falco_and_trivy_reuse_one_catalog_entry_without_changing_routes() {
     use serviceradar_telemetry_proto::state_input::Payload;
 
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
     let id = "019b1000-177b-7e95-84aa-aea84f94fc1f";
     let falco = format!(r#"{{"uuid":"{id}","rule":"Rule A","priority":"Warning","output":"hit"}}"#);
-    let trivy = format!(r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    let trivy =
+        format!(r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
     for _ in 0..8 {
         for (dataset, subject, body, service, key) in [
-            (DatasetId::Falco, "falco.logs", &falco, "falco", format!("svc:logs:falco:{id}")),
-            (DatasetId::Trivy, "trivy.report.vuln", &trivy, "trivy-operator",
-                format!("svc:logs:trivy-operator:{id}:1750000000000000")),
+            (
+                DatasetId::Falco,
+                "falco.logs",
+                &falco,
+                "falco",
+                format!("svc:logs:falco:{id}"),
+            ),
+            (
+                DatasetId::Trivy,
+                "trivy.report.vuln",
+                &trivy,
+                "trivy-operator",
+                format!("svc:logs:trivy-operator:{id}:1750000000000000"),
+            ),
         ] {
             let msg = base_msg(subject, body.as_bytes());
-            let result = dispatch_dataset(dataset, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+            let result =
+                dispatch_dataset(dataset, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
             assert_eq!(result, TransformOutcome::Stored);
             let input = &out.state_inputs[0];
             assert_eq!(input.family, StateFamily::ServiceCatalog as i32);
             assert_eq!(input.block, 0);
             assert_eq!(input.source_subject, subject);
             assert_eq!(input.idempotency_key, key);
-            let Some(Payload::ServiceCatalogObservation(obs)) = &input.payload else { panic!() };
+            let Some(Payload::ServiceCatalogObservation(obs)) = &input.payload else {
+                panic!()
+            };
             assert_eq!(obs.service_names, [service]);
             assert_eq!(obs.seen_at_ns, 1_750_000_000_000_000_000);
             out.clear();

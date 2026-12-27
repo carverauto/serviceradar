@@ -14,9 +14,9 @@
 
 use super::*;
 use crate::arena::{ScratchArena, SinkFormat, TableRowSink};
+use crate::tables::DatasetId;
 use crate::tables::TableId;
 use crate::transforms::dispatch_dataset;
-use crate::tables::DatasetId;
 use crate::transforms::{TransformContext, TransformOutcome};
 use snapshot_client::SnapshotRegistry;
 
@@ -60,7 +60,8 @@ fn acks_unstored_when_starrocks_disabled() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let res = dispatch_dataset(DatasetId::ExposureTransitions,
+    let res = dispatch_dataset(
+        DatasetId::ExposureTransitions,
         &base_msg("vulnerability.assessment.transitions.1", b"{}"),
         &ctx,
         &mut arena,
@@ -89,22 +90,52 @@ fn dispatch_routes_live_payloads_to_the_delivery_journal() {
     let cve = br#"{"schema_version":1,"dimension":"cve","cve_ord":1,"cve_id":"CVE-2026-0001","epss_score":0.42,"transition_seq":1,"updated_at":"2026-01-01T00:00:00"}"#;
     let pkg = br#"{"schema_version":1,"dimension":"package","pkgver_ord":2,"pkg_ord":1,"package_identity_key":"deb:openssl","package_name":"openssl","installed_version":"3.0.1","transition_seq":2,"updated_at":"2026-01-01T00:00:00"}"#;
     for (dataset, subject, bytes, lane) in [
-        (ExposureTransitions,"vulnerability.assessment.transitions.3",fact.as_slice(),3),
-        (ExposureTransitions,"vulnerability.assessment.transitions.3",retired.as_slice(),3),
-        (ExposureDimensions,"exposure.dimensions.cve",cve.as_slice(),16),
-        (ExposureDimensions,"exposure.dimensions.package",pkg.as_slice(),17),
+        (
+            ExposureTransitions,
+            "vulnerability.assessment.transitions.3",
+            fact.as_slice(),
+            3,
+        ),
+        (
+            ExposureTransitions,
+            "vulnerability.assessment.transitions.3",
+            retired.as_slice(),
+            3,
+        ),
+        (
+            ExposureDimensions,
+            "exposure.dimensions.cve",
+            cve.as_slice(),
+            16,
+        ),
+        (
+            ExposureDimensions,
+            "exposure.dimensions.package",
+            pkg.as_slice(),
+            17,
+        ),
     ] {
         let mut out = TransformOutputs::default();
         let mut sinks = make_sinks();
-        let result = dispatch_dataset(dataset,&base_msg(subject,bytes),&live_ctx(&reg),
-            &mut ScratchArena::with_defaults(),&mut sinks,&mut out).unwrap();
+        let result = dispatch_dataset(
+            dataset,
+            &base_msg(subject, bytes),
+            &live_ctx(&reg),
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(result, TransformOutcome::Stored);
         assert!(sinks.iter().all(|s| s.bytes().is_empty()));
         assert_eq!(out.state_inputs.len(), 1);
-        let Some(state_input::Payload::ExposureDeliveryInput(input)) = &out.state_inputs[0].payload else { panic!() };
-        assert_eq!(input.bucket_id,lane);
-        assert_eq!(input.generation,0);
-        assert_eq!(input.payload_json,bytes);
+        let Some(state_input::Payload::ExposureDeliveryInput(input)) = &out.state_inputs[0].payload
+        else {
+            panic!()
+        };
+        assert_eq!(input.bucket_id, lane);
+        assert_eq!(input.generation, 0);
+        assert_eq!(input.payload_json, bytes);
     }
 }
 
@@ -122,7 +153,8 @@ const FACT_RECORD: &str = r#"{"schema_version":1,"device_uid":"sr:dev-01","devic
 fn transition_array_payload_is_dead_lettered() {
     let reg = SnapshotRegistry::new();
     let mut sinks = make_sinks();
-    let res = dispatch_dataset(DatasetId::ExposureTransitions,
+    let res = dispatch_dataset(
+        DatasetId::ExposureTransitions,
         &base_msg("vulnerability.assessment.transitions.7", b"[1,7,3]"),
         &live_ctx(&reg),
         &mut ScratchArena::with_defaults(),
@@ -137,7 +169,8 @@ fn run_snapshot(payload: &str) -> (TransformOutcome, TransformOutputs, Vec<Table
     let reg = SnapshotRegistry::new();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let res = dispatch_dataset(DatasetId::ExposureSnapshots,
+    let res = dispatch_dataset(
+        DatasetId::ExposureSnapshots,
         &base_msg("exposure.snapshots.5.x.1", payload.as_bytes()),
         &live_ctx(&reg),
         &mut ScratchArena::with_defaults(),

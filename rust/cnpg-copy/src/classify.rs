@@ -3,12 +3,13 @@
 /// Classification of a PostgreSQL / CNPG error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PgErrorClass {
-    /// Connection, transaction rollback, resource exhaustion, operator
-    /// intervention, system error, lock/read-only transition, or transport
-    /// disconnect. Must always retry with backoff and never terminate delivery.
+    /// Connection, transaction rollback, schema/access/DDL (`42*`), resource
+    /// exhaustion, operator intervention, system error, lock/read-only
+    /// transition, or transport disconnect. Must always retry with backoff and
+    /// never terminate delivery or treat rows as poison.
     Transient,
-    /// Statement, schema, constraint, or value error (`22`, other `23`, etc.).
-    /// Coalescer bisects to isolate poison messages.
+    /// Row-level data or constraint error (`22*`, `23*`, COPY row parse errors,
+    /// etc.). Coalescer bisects to isolate poison messages.
     DataError,
 }
 
@@ -20,18 +21,22 @@ impl PgErrorClass {
     }
 }
 
-/// SQLSTATE 2-character classes representing transient PostgreSQL conditions:
+/// SQLSTATE 2-character classes representing transient/operational PostgreSQL conditions:
 /// - `08`: connection exception
 /// - `40`: transaction rollback (deadlock, serialization failure)
+/// - `42`: syntax error, access rule violation, or schema/DDL mismatch
+///   (`42501` insufficient_privilege, `42P01` undefined_table,
+///   `42703` undefined_column, `42P07` duplicate_table,
+///   `42883` undefined_function, etc.)
 /// - `53`: insufficient resources
 /// - `57`: operator intervention (admin/crash shutdown, query cancel, starting up)
 /// - `58`: system error
-pub const TRANSIENT_SQLSTATE_CLASSES: &[&str] = &["08", "40", "53", "57", "58"];
+pub const TRANSIENT_SQLSTATE_CLASSES: &[&str] = &["08", "40", "42", "53", "57", "58"];
 
 /// Individual SQLSTATE codes classified as transient:
 /// - `55P03`: `lock_not_available`
 /// - `25006`: `read_only_sql_transaction` (demoted primary during failover)
-pub const TRANSIENT_SQLSTATES: &[&str] = &["55P03", "25006", "42501"];
+pub const TRANSIENT_SQLSTATES: &[&str] = &["55P03", "25006"];
 
 /// Classifies a 5-character PostgreSQL SQLSTATE code.
 #[must_use]

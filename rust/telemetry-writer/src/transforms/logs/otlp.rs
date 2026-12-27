@@ -159,13 +159,7 @@ fn walk_resource_logs(
     let mut rl = wire::WireReader::new(rl_bytes);
     while let Some((tag, wt)) = rl.next_tag()? {
         if tag == 2 && wt == wire::WIRE_LEN_DELIM {
-            walk_scope_logs(
-                rl.read_len_delimited()?,
-                resource_end,
-                res_fields,
-                env,
-                out,
-            )?;
+            walk_scope_logs(rl.read_len_delimited()?, resource_end, res_fields, env, out)?;
         } else {
             rl.skip(wt)?;
         }

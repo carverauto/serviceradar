@@ -73,7 +73,10 @@ defmodule ServiceRadar.Edge.Workers.ProvisionLeafWorkerTest do
     assert is_binary(provisioned.config_checksum)
     expected_domain = "edge_" <> Base.encode16(Ecto.UUID.dump!(site.id), case: :lower)
     config = ServiceRadar.Edge.NatsLeafConfigGenerator.generate_config(site, provisioned)
-    assert %{jetstream_domain: ^expected_domain} = ProvisionLeafWorker.config_identity(provisioned, site)
+
+    assert %{jetstream_domain: ^expected_domain} =
+             ProvisionLeafWorker.config_identity(provisioned, site)
+
     assert leaf_settings(config).domain == expected_domain
     assert %DateTime{} = provisioned.cert_expires_at
 

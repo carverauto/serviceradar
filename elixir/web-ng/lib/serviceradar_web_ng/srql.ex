@@ -109,10 +109,30 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
+  @doc false
+  # Internal server-side helper for rule preview evaluation. Fetches rows
+  # without read-time redaction, runs `matcher.(rows)` server-side, and redacts
+  # the matched rows before returning. Never reachable via `query/2`,
+  # `query_request/1`, HTTP, or MCP.
+  def preview_match(query, opts \\ %{}, matcher) when is_binary(query) and is_function(matcher, 1) do
+    limit = parse_limit(Map.get(opts, :limit))
+    cursor = normalize_optional_string(Map.get(opts, :cursor))
+    direction = normalize_direction(Map.get(opts, :direction))
+    scope = Map.get(opts, :scope)
+    deadline = statement_deadline(opts)
+
+    with {:ok, %{"results" => rows} = response} <-
+           execute_query(query, limit, cursor, direction, scope, deadline, false),
+         {:ok, %{"results" => matched}} <- matcher.(rows),
+         {:ok, redacted} <- Redaction.redact_rows(matched, query, default_redaction_policy()) do
+      {:ok, Map.put(response, "results", redacted)}
+    end
+  end
+
   defp statement_deadline(%{deadline: deadline}) when is_integer(deadline), do: deadline
   defp statement_deadline(_), do: nil
 
-  defp execute_query(query, limit, cursor, direction, scope, statement_deadline) do
+  defp execute_query(query, limit, cursor, direction, scope, statement_deadline, redact? \\ true) do
     entity = EntityAccess.extract_entity(query)
     start_time = System.monotonic_time()
     deadline = statement_deadline || System.monotonic_time(:millisecond) + srql_query_timeout_ms()
@@ -148,6 +168,7 @@ defmodule ServiceRadarWebNG.SRQL do
                 |> Map.put("_statement_deadline", statement_deadline)
                 |> Map.put("_query", query)
                 |> Map.put("_scope", scope)
+                |> Map.put("_redact", redact?)
                 |> execute_backend(mode)
               end
           end
@@ -494,7 +515,7 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
     with {:ok, pagination} <- build_pagination(translation, result),
-         {:ok, results} <- redact(results, translation) do
+         {:ok, results} <- maybe_redact(results, translation) do
       {:ok,
        %{
          "results" => results,
@@ -505,6 +526,9 @@ defmodule ServiceRadarWebNG.SRQL do
        }}
     end
   end
+
+  defp maybe_redact(results, %{"_redact" => false}), do: {:ok, results}
+  defp maybe_redact(results, translation), do: redact(results, translation)
 
   # A warehouse event row carries its documents as JSON text; CNPG hands back
   # maps. Rows are reshaped where they are built, so neither the JSON nor the

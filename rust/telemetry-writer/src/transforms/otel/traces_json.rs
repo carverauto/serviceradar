@@ -278,28 +278,46 @@ pub(super) fn transform_json_trace(
     };
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelTraces) {
+        use crate::transforms::logs::nul;
+        let trace_state = nul::replace_nul_opt(non_empty_field("trace_state", "traceState"));
+        let name = nul::replace_nul_opt(obj.get("name").and_then(Value::as_str));
+        let service_name_clean = nul::replace_nul_cow(service_name);
+        let service_version = nul::replace_nul_opt(
+            field(obj, "service_version", "serviceVersion").and_then(Value::as_str),
+        );
+        let service_instance = nul::replace_nul_opt(
+            field(obj, "service_instance", "serviceInstance").and_then(Value::as_str),
+        );
+        let service_ns_clean = nul::replace_nul_cow(service_ns);
+        let deploy_env_clean = nul::replace_nul_cow(deploy_env);
+        let scope_name =
+            nul::replace_nul_opt(field(obj, "scope_name", "scopeName").and_then(Value::as_str));
+        let scope_version = nul::replace_nul_opt(
+            field(obj, "scope_version", "scopeVersion").and_then(Value::as_str),
+        );
+        let status_message = nul::replace_nul_opt(
+            field(obj, "status_message", "statusMessage").and_then(Value::as_str),
+        );
         sink.begin_row(ctx.msg_idx);
         sink.push_str(trace_id); // 0
         sink.push_str(span_id); // 1
         sink.push_timestamp_micros(ts_us); // 2
         sink.push_opt_str(parent_id); // 3
-        sink.push_opt_str(non_empty_field("trace_state", "traceState")); // 4
-        sink.push_opt_str(obj.get("name").and_then(Value::as_str)); // 5
+        sink.push_opt_str(trace_state.as_deref()); // 4
+        sink.push_opt_str(name.as_deref()); // 5
         sink.push_opt_i32(json_i32(obj.get("kind"))); // 6
         sink.push_opt_i64(start_ns); // 7
         sink.push_opt_i64(end_ns); // 8
-        sink.push_str(service_name); // 9
-        sink.push_opt_str(field(obj, "service_version", "serviceVersion").and_then(Value::as_str)); // 10
-        sink.push_opt_str(
-            field(obj, "service_instance", "serviceInstance").and_then(Value::as_str),
-        ); // 11
-        sink.push_str(service_ns); // 12
-        sink.push_str(deploy_env); // 13
-        sink.push_opt_str(field(obj, "scope_name", "scopeName").and_then(Value::as_str)); // 14
-        sink.push_opt_str(field(obj, "scope_version", "scopeVersion").and_then(Value::as_str)); // 15
+        sink.push_str(&service_name_clean); // 9
+        sink.push_opt_str(service_version.as_deref()); // 10
+        sink.push_opt_str(service_instance.as_deref()); // 11
+        sink.push_str(&service_ns_clean); // 12
+        sink.push_str(&deploy_env_clean); // 13
+        sink.push_opt_str(scope_name.as_deref()); // 14
+        sink.push_opt_str(scope_version.as_deref()); // 15
         sink.push_opt_json_raw(scope_attrs.as_deref()); // 16
         sink.push_i32(json_i32(field(obj, "status_code", "statusCode")).unwrap_or(0)); // 17
-        sink.push_opt_str(field(obj, "status_message", "statusMessage").and_then(Value::as_str)); // 18
+        sink.push_opt_str(status_message.as_deref()); // 18
         sink.push_opt_json_raw(attrs_json.as_deref()); // 19
         sink.push_opt_json_raw(res_json.as_deref()); // 20
         sink.push_opt_json_raw(events_json.as_deref()); // 21

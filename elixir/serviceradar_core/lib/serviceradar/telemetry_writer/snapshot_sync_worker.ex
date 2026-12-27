@@ -97,8 +97,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   defp load_for_sync do
     case ServiceRadar.TelemetryWriter.DbRoleGrants.ensure() do
-      {:ok, _} -> :ok
-      {:error, reason} -> Logger.warning("Writer database grants deferred", reason: inspect(reason))
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Writer database grants deferred", reason: inspect(reason))
     end
 
     Loaders.load_all()
@@ -106,7 +109,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   defp run_sync(state) do
     with {:ok, state} <- ensure_buckets(state),
-         manifests = Map.new(SnapshotPublisher.snapshot_names(), &{&1, state.fetch_manifest_fun.(&1)}),
+         manifests =
+           Map.new(SnapshotPublisher.snapshot_names(), &{&1, state.fetch_manifest_fun.(&1)}),
          {:ok, results, settings} <- invoke_loader(state.loader_fun) do
       acc0 = %{
         settings: settings,
@@ -221,10 +225,12 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       end
 
     next_version = max(base_version, Map.get(acc.versions, name, 0)) + 1
-    opts = Keyword.merge(state.publish_opts,
-      expected_revision: expected_rev,
-      previous: existing && Map.get(existing, :manifest)
-    )
+
+    opts =
+      Keyword.merge(state.publish_opts,
+        expected_revision: expected_rev,
+        previous: existing && Map.get(existing, :manifest)
+      )
 
     case SnapshotPublisher.publish_with_revision(name, next_version, payload, opts) do
       {:ok, _manifest, _new_rev} ->

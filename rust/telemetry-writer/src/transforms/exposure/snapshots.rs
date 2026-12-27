@@ -26,8 +26,8 @@ use crate::transforms::{
 };
 
 use super::rows::{
-    DimensionRow, ExposureDimensionPayload, TransitionRow, dead_letter,
-    parse_dimension, parse_transition,
+    DimensionRow, ExposureDimensionPayload, TransitionRow, dead_letter, parse_dimension,
+    parse_transition,
 };
 use super::{CVE_LANE, ExposureTransitionPayload, PACKAGE_LANE};
 
@@ -95,12 +95,18 @@ fn validate_page<'a>(
     };
     for (idx, record) in decoded.iter().enumerate() {
         let valid = match record {
-            Decoded::Transition(p) => matches!((phase, parse_transition(p).map_err(dead_letter)?),
-                ("facts", TransitionRow::Fact(_)) | ("lifecycle", TransitionRow::Lifecycle(_))),
-            Decoded::Dimension(p) => matches!((bucket, parse_dimension(p).map_err(dead_letter)?),
-                (CVE_LANE, DimensionRow::Cve { .. }) | (PACKAGE_LANE, DimensionRow::Package { .. })),
+            Decoded::Transition(p) => matches!(
+                (phase, parse_transition(p).map_err(dead_letter)?),
+                ("facts", TransitionRow::Fact(_)) | ("lifecycle", TransitionRow::Lifecycle(_))
+            ),
+            Decoded::Dimension(p) => matches!(
+                (bucket, parse_dimension(p).map_err(dead_letter)?),
+                (CVE_LANE, DimensionRow::Cve { .. }) | (PACKAGE_LANE, DimensionRow::Package { .. })
+            ),
         };
-        if !valid { return Err(conflict(idx)); }
+        if !valid {
+            return Err(conflict(idx));
+        }
     }
     Ok(())
 }
@@ -115,8 +121,12 @@ pub fn transform_snapshots(
     }
     if msg.subject.starts_with("exposure.delivery.recovery.") || msg.subject.contains(".plan.") {
         super::emit_exposure_state_input(
-            msg, ExposureDeliveryKind::Snapshot, 0, 0,
-            format!("exp:recovery:{}:{}", msg.stream, msg.stream_seq), outputs,
+            msg,
+            ExposureDeliveryKind::Snapshot,
+            0,
+            0,
+            format!("exp:recovery:{}:{}", msg.stream, msg.stream_seq),
+            outputs,
         );
         return Ok(TransformOutcome::Stored);
     }

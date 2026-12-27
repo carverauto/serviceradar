@@ -46,7 +46,8 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
       end
 
     children =
-      [{ConsumerReconciler, config: owned}] ++ local_children ++
+      [{ConsumerReconciler, config: owned}] ++
+        local_children ++
         [
           {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
           ServiceRadar.FlowAttribution.Correlator,

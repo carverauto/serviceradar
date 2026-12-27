@@ -17,9 +17,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use serviceradar_telemetry_proto::{
-    StateFamily, TraceSummaryRefreshRequest, state_input,
-};
+use serviceradar_telemetry_proto::{StateFamily, TraceSummaryRefreshRequest, state_input};
 
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
@@ -259,26 +257,39 @@ fn emit_span(
     let scope_attrs = Some(&s[scope_range]).filter(|j| !j.is_empty() && *j != "{}");
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelTraces) {
+        use crate::transforms::logs::nul;
+        let trace_state = nul::replace_nul_opt(trace_state);
+        let name = nul::replace_nul_opt(name);
+        let service_name = nul::replace_nul_cow(scope.service_name);
+        let service_version = nul::replace_nul_opt(scope.res_fields.service_version);
+        let service_instance = nul::replace_nul_opt(scope.res_fields.service_instance);
+        let service_namespace =
+            nul::replace_nul_cow(scope.res_fields.service_namespace.unwrap_or(""));
+        let deployment_environment =
+            nul::replace_nul_cow(scope.res_fields.deployment_environment.unwrap_or(""));
+        let scope_name = nul::replace_nul_opt(scope.scope_name);
+        let scope_version = nul::replace_nul_opt(scope.scope_version);
+        let status_msg = nul::replace_nul_opt(status_msg);
         sink.begin_row(run.ctx.msg_idx);
         sink.push_str(trace_id); // 0: trace_id
         sink.push_str(span_id); // 1: span_id
         sink.push_timestamp_micros(timestamp_us); // 2: timestamp
         sink.push_opt_str(parent_id); // 3: parent_span_id
-        sink.push_opt_str(trace_state); // 4: trace_state
-        sink.push_opt_str(name); // 5: name
+        sink.push_opt_str(trace_state.as_deref()); // 4: trace_state
+        sink.push_opt_str(name.as_deref()); // 5: name
         sink.push_opt_i32(Some(kind)); // 6: kind
         sink.push_opt_i64(Some(saturating_i64(start_ns))); // 7: start_time_unix_nano
         sink.push_opt_i64(Some(saturating_i64(end_ns))); // 8: end_time_unix_nano
-        sink.push_str(scope.service_name); // 9: service_name
-        sink.push_opt_str(scope.res_fields.service_version); // 10: service_version
-        sink.push_opt_str(scope.res_fields.service_instance); // 11: service_instance
-        sink.push_str(scope.res_fields.service_namespace.unwrap_or("")); // 12: service_namespace
-        sink.push_str(scope.res_fields.deployment_environment.unwrap_or("")); // 13: deployment_environment
-        sink.push_opt_str(scope.scope_name); // 14: scope_name
-        sink.push_opt_str(scope.scope_version); // 15: scope_version
+        sink.push_str(&service_name); // 9: service_name
+        sink.push_opt_str(service_version.as_deref()); // 10: service_version
+        sink.push_opt_str(service_instance.as_deref()); // 11: service_instance
+        sink.push_str(&service_namespace); // 12: service_namespace
+        sink.push_str(&deployment_environment); // 13: deployment_environment
+        sink.push_opt_str(scope_name.as_deref()); // 14: scope_name
+        sink.push_opt_str(scope_version.as_deref()); // 15: scope_version
         sink.push_opt_json_raw(scope_attrs); // 16: scope_attributes
         sink.push_i32(status_code); // 17: status_code
-        sink.push_opt_str(status_msg); // 18: status_message
+        sink.push_opt_str(status_msg.as_deref()); // 18: status_message
         sink.push_json_raw(&s[attrs_range]); // 19: attributes
         sink.push_json_raw(&s[res_range]); // 20: resource_attributes
         sink.push_json_raw(&s[events_range]); // 21: events
@@ -315,13 +326,20 @@ pub(super) fn emit_trace_summary_refresh(
         return;
     }
     let mut input = TransformOutputs::observation(
-        &mut outputs.trace_pool, msg, key_str, StateFamily::TraceSummaryRefresh,
-        || state_input::Payload::TraceSummaryRefreshRequest(TraceSummaryRefreshRequest {
-            reason: "ingest".to_owned(),
-            ..Default::default()
-        }),
+        &mut outputs.trace_pool,
+        msg,
+        key_str,
+        StateFamily::TraceSummaryRefresh,
+        || {
+            state_input::Payload::TraceSummaryRefreshRequest(TraceSummaryRefreshRequest {
+                reason: "ingest".to_owned(),
+                ..Default::default()
+            })
+        },
     );
-    let Some(state_input::Payload::TraceSummaryRefreshRequest(req)) = &mut input.payload else { unreachable!() };
+    let Some(state_input::Payload::TraceSummaryRefreshRequest(req)) = &mut input.payload else {
+        unreachable!()
+    };
     req.window_start_ns = start_ns;
     req.window_end_ns = end_ns;
     outputs.state_inputs.push(input);

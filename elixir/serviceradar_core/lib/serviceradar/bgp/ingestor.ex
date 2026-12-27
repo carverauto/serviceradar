@@ -74,7 +74,7 @@ defmodule ServiceRadar.BGP.Ingestor do
     timestamp,
     source_protocol,
     as_path,
-    COALESCE(bgp_communities, ARRAY[]::integer[]),
+    COALESCE(bgp_communities, ARRAY[]::bigint[]),
     COALESCE(src_ip::text, ''),
     COALESCE(dst_ip::text, '')
   )
@@ -131,7 +131,7 @@ defmodule ServiceRadar.BGP.Ingestor do
     timestamp,
     source_protocol,
     as_path,
-    COALESCE(bgp_communities, ARRAY[]::integer[]),
+    COALESCE(bgp_communities, ARRAY[]::bigint[]),
     COALESCE(src_ip::text, ''),
     COALESCE(dst_ip::text, '')
   )
@@ -148,7 +148,7 @@ defmodule ServiceRadar.BGP.Ingestor do
   WHERE timestamp = $1
     AND source_protocol = $2
     AND as_path = $3
-    AND COALESCE(bgp_communities, ARRAY[]::integer[]) = COALESCE($4::integer[], ARRAY[]::integer[])
+    AND COALESCE(bgp_communities, ARRAY[]::bigint[]) = COALESCE($4::bigint[], ARRAY[]::bigint[])
     AND COALESCE(src_ip::text, '') = COALESCE((($5::text)::inet)::text, '')
     AND COALESCE(dst_ip::text, '') = COALESCE((($6::text)::inet)::text, '')
   LIMIT 1

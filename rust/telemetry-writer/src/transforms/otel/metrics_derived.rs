@@ -190,6 +190,20 @@ fn emit_derived_point(
     let id = std::str::from_utf8(&key_hex).unwrap();
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelMetrics) {
+        use crate::transforms::logs::nul;
+        let service_name = nul::replace_nul_cow(service_name);
+        let span_name = nul::replace_nul_cow(span_name);
+        let span_kind = nul::replace_nul_opt(span_kind);
+        let metric_type = nul::replace_nul_opt(metric_type);
+        let http_method = nul::replace_nul_opt(http_method);
+        let http_route = nul::replace_nul_opt(http_route);
+        let http_status_code = nul::replace_nul_cow(http_status_code);
+        let grpc_service = nul::replace_nul_opt(grpc_service);
+        let grpc_method = nul::replace_nul_opt(grpc_method);
+        let grpc_status_code = nul::replace_nul_cow(grpc_status_code);
+        let component = nul::replace_nul_opt(component);
+        let level = nul::replace_nul_opt(level);
+        let unit = nul::replace_nul_opt(unit);
         sink.begin_row(ctx.msg_idx);
         sink.push_str(id); // 0: id
         sink.push_timestamp_micros(timestamp_us); // 1: timestamp
@@ -199,22 +213,22 @@ fn emit_derived_point(
         } else {
             sink.push_str(span_id.unwrap_or("")); // 3: span_id (CNPG NOT NULL key column)
         }
-        sink.push_str(service_name); // 4: service_name
-        sink.push_str(span_name); // 5: span_name
-        sink.push_opt_str(span_kind); // 6: span_kind
+        sink.push_str(&service_name); // 4: service_name
+        sink.push_str(&span_name); // 5: span_name
+        sink.push_opt_str(span_kind.as_deref()); // 6: span_kind
         sink.push_opt_f64(Some(value)); // 7: duration_ms
         sink.push_opt_f64(duration_seconds); // 8: duration_seconds
-        sink.push_opt_str(metric_type); // 9: metric_type
-        sink.push_opt_str(http_method); // 10: http_method
-        sink.push_opt_str(http_route); // 11: http_route
-        sink.push_str(http_status_code); // 12: http_status_code
-        sink.push_opt_str(grpc_service); // 13: grpc_service
-        sink.push_opt_str(grpc_method); // 14: grpc_method
-        sink.push_str(grpc_status_code); // 15: grpc_status_code
+        sink.push_opt_str(metric_type.as_deref()); // 9: metric_type
+        sink.push_opt_str(http_method.as_deref()); // 10: http_method
+        sink.push_opt_str(http_route.as_deref()); // 11: http_route
+        sink.push_str(&http_status_code); // 12: http_status_code
+        sink.push_opt_str(grpc_service.as_deref()); // 13: grpc_service
+        sink.push_opt_str(grpc_method.as_deref()); // 14: grpc_method
+        sink.push_str(&grpc_status_code); // 15: grpc_status_code
         sink.push_bool(is_slow); // 16: is_slow
-        sink.push_opt_str(component); // 17: component
-        sink.push_opt_str(level); // 18: level
-        sink.push_opt_str(unit); // 19: unit
+        sink.push_opt_str(component.as_deref()); // 17: component
+        sink.push_opt_str(level.as_deref()); // 18: level
+        sink.push_opt_str(unit.as_deref()); // 19: unit
         sink.push_str(msg.ingest_identity); // 20: ingest_identity
         sink.push_str(msg.ingest_agent_id); // 21: ingest_agent_id
         sink.push_str(msg.ingest_partition); // 22: ingest_partition

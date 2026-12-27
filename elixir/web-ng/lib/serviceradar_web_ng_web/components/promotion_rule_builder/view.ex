@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.View do
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm, only: [stringify: 1]
+
   alias ServiceRadar.Logging.SecretRedaction
 
   @severity_options [

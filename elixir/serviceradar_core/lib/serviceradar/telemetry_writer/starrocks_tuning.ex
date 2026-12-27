@@ -202,7 +202,8 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
           {:ok, non_neg_integer()} | {:error, term()}
   def apply_bucket_counts(query_fun, database, bucket_counts)
       when is_function(query_fun, 1) and is_binary(database) and is_map(bucket_counts) do
-    with {:ok, statements} <- future_partition_bucket_ddl(database, valid_bucket_counts(bucket_counts)) do
+    with {:ok, statements} <-
+           future_partition_bucket_ddl(database, valid_bucket_counts(bucket_counts)) do
       Enum.reduce_while(statements, {:ok, 0}, fn sql, {:ok, applied} ->
         case query_fun.(sql) do
           {:ok, _result} -> {:cont, {:ok, applied + 1}}

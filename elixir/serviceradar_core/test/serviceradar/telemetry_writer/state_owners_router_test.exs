@@ -328,7 +328,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert event_id == "019b1000-177b-7a1e-bab5-602e422df0f9"
 
       assert_received {:upsert_finding, _sql,
-                       [id_bin, _, 2002, 2, 200_203, 3, "Close", 4, "resolved", _, _, unmapped, nil]}
+                       [
+                         id_bin,
+                         _,
+                         2002,
+                         2,
+                         200_203,
+                         3,
+                         "Close",
+                         4,
+                         "resolved",
+                         _,
+                         _,
+                         unmapped,
+                         nil
+                       ]}
 
       assert Ecto.UUID.load!(id_bin) == event_id
       assert unmapped["finding_id"] == "CVE-2026-0001"
@@ -343,7 +357,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
             {1, "019b1000-177b-7817-8d1e-b0b6f4fbc340"}
           ] do
         payload = %{vuln_payload | finding_id: key, version_fence: version}
-        assert {:ok, %{id: ^expected, finding_id: ^key}} = InventoryDefaults.upsert_finding(payload, FakeRepo)
+
+        assert {:ok, %{id: ^expected, finding_id: ^key}} =
+                 InventoryDefaults.upsert_finding(payload, FakeRepo)
+
         assert_received {:upsert_finding, _, _}
       end
 
@@ -362,7 +379,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert String.at(pkg_id, 19) in ["8", "9", "a", "b"]
 
       assert_received {:upsert_finding, _sql,
-                       [_, _, 1008, 1, 100_801, 1, "Causal Signal", _, "added", "pkg added", _, _, nil]}
+                       [
+                         _,
+                         _,
+                         1008,
+                         1,
+                         100_801,
+                         1,
+                         "Causal Signal",
+                         _,
+                         "added",
+                         "pkg added",
+                         _,
+                         _,
+                         nil
+                       ]}
     end
 
     test "replay emits only committed transitions and duplicate inserts are idempotent" do

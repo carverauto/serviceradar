@@ -1,5 +1,5 @@
-use serde_json::Value;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
+use serde_json::Value;
 
 #[derive(Default, Debug)]
 struct Slot {
@@ -75,7 +75,9 @@ impl<'a> Node<'a> {
     }
 
     pub fn raw_container(self, json: &'a str) -> Option<&'a str> {
-        let Repr::Flat(slots) = self.0 else { return None };
+        let Repr::Flat(slots) = self.0 else {
+            return None;
+        };
         json.get(slots[0].span.clone())
     }
 
@@ -98,10 +100,13 @@ impl<'a> Node<'a> {
         struct Output<'a>(&'a mut String);
         impl std::io::Write for Output<'_> {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.push_str(std::str::from_utf8(bytes).map_err(std::io::Error::other)?);
+                self.0
+                    .push_str(std::str::from_utf8(bytes).map_err(std::io::Error::other)?);
                 Ok(bytes.len())
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
         serde_json::to_writer(Output(dst), &self).expect("JSON record");
     }
@@ -125,8 +130,9 @@ impl<'a> Node<'a> {
     pub fn get(self, key: &str) -> Option<Self> {
         match self.0 {
             Repr::Json(v) => v.get(key).map(Self::from),
-            Repr::Flat(s) if s[0].kind == b'{' => children(s)
-                .find_map(|(k,v)| (k == key).then_some(v)),
+            Repr::Flat(s) if s[0].kind == b'{' => {
+                children(s).find_map(|(k, v)| (k == key).then_some(v))
+            }
             _ => None,
         }
     }
@@ -135,7 +141,9 @@ impl<'a> Node<'a> {
 fn children(slots: &[Slot]) -> impl Iterator<Item = (&str, Node<'_>)> {
     let mut i = slots[0].first;
     std::iter::from_fn(move || {
-        if i == 0 { return None; }
+        if i == 0 {
+            return None;
+        }
         let child = &slots[i..];
         i = child[0].next;
         Some((child[0].key.as_str(), Node::flat(child)))
@@ -148,11 +156,11 @@ impl PartialEq<Value> for Node<'_> {
             Repr::Json(v) => v == other,
             Repr::Flat(s) if self.is_object() => other.as_object().is_some_and(|map| {
                 children(s).count() == map.len()
-                    && children(s).all(|(k,v)| map.get(k).is_some_and(|expected| v.eq(expected)))
+                    && children(s).all(|(k, v)| map.get(k).is_some_and(|expected| v.eq(expected)))
             }),
             Repr::Flat(s) => other.as_array().is_some_and(|a| {
                 children(s).count() == a.len()
-                    && children(s).zip(a).all(|((_,v), expected)| v.eq(expected))
+                    && children(s).zip(a).all(|((_, v), expected)| v.eq(expected))
             }),
         }
     }
@@ -182,14 +190,20 @@ impl Serialize for Node<'_> {
 
 impl RecordArena {
     pub fn root(&self) -> Node<'_> {
-        if self.used == 0 { return Node::from(&Value::Null); }
+        if self.used == 0 {
+            return Node::from(&Value::Null);
+        }
         Node::flat(&self.slots[..self.used])
     }
 
     pub fn decode(&mut self, json: &str) -> bool {
         self.used = 0;
         self.duplicate_root_keys = false;
-        let mut decoder = Decoder { rest: json, size: json.len(), arena: self };
+        let mut decoder = Decoder {
+            rest: json,
+            size: json.len(),
+            arena: self,
+        };
         if decoder.read(0, false).is_some() && decoder.peek().is_none() {
             true
         } else {
@@ -208,7 +222,7 @@ impl RecordArena {
             child += slots[child].len;
         }
         if slots[index].kind == b'{' {
-            order.sort_unstable_by(|&a,&b| slots[a].key.cmp(&slots[b].key).then(b.cmp(&a)));
+            order.sort_unstable_by(|&a, &b| slots[a].key.cmp(&slots[b].key).then(b.cmp(&a)));
             let count = order.len();
             order.dedup_by(|a, b| slots[*a].key == slots[*b].key);
             if index == 0 {
@@ -253,15 +267,21 @@ impl Decoder<'_> {
         if keyed {
             self.peek()?;
             read_string(&mut self.rest, &mut self.arena.slots[index].key)?;
-            if !self.take(b':') { return None; }
+            if !self.take(b':') {
+                return None;
+            }
         }
         let kind = self.peek()?;
         self.arena.slots[index].kind = kind;
         match kind {
             b'"' => {
                 let text = &mut self.arena.slots[index].text;
-                if text.is_null() { *text = Value::String(String::new()); }
-                let Value::String(dst) = text else { unreachable!() };
+                if text.is_null() {
+                    *text = Value::String(String::new());
+                }
+                let Value::String(dst) = text else {
+                    unreachable!()
+                };
                 read_string(&mut self.rest, dst)?;
             }
             b'{' | b'[' if depth >= 127 => return None,
@@ -303,7 +323,9 @@ fn read_string(rest: &mut &str, dst: &mut String) -> Option<()> {
     *rest = rest.strip_prefix('"')?;
     dst.clear();
     loop {
-        let n = rest.bytes().position(|b| matches!(b, b'"' | b'\\' | 0..=31))?;
+        let n = rest
+            .bytes()
+            .position(|b| matches!(b, b'"' | b'\\' | 0..=31))?;
         dst.push_str(&rest[..n]);
         let delimiter = rest.as_bytes()[n];
         *rest = &rest[n + 1..];
@@ -334,4 +356,3 @@ fn read_string(rest: &mut &str, dst: &mut String) -> Option<()> {
         });
     }
 }
-

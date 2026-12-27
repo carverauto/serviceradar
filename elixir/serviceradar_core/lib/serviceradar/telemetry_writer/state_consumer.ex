@@ -148,6 +148,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   def handle_info({ref, {acked, nacked}}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
     {spec, polling} = Map.pop!(state.polling, ref)
+
     waiting =
       if acked > 0 do
         :queue.in(spec, state.waiting)
@@ -156,8 +157,14 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         state.waiting
       end
 
-    {:noreply, start_pulls(%{state | polling: polling, waiting: waiting,
-                                      acked: state.acked + acked, nacked: state.nacked + nacked})}
+    {:noreply,
+     start_pulls(%{
+       state
+       | polling: polling,
+         waiting: waiting,
+         acked: state.acked + acked,
+         nacked: state.nacked + nacked
+     })}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -174,20 +181,22 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   defp start_pull(spec, state) do
     opts = Map.take(state, [:route_fun, :lease_manager, :holder_id, :batch_size, :expires_ms])
     connect = state.connect_fun
-    task = Task.async(fn ->
-      try do
-        case connect.() do
-          {:ok, conn} -> poll_durable(conn, spec, opts)
-          {:error, _} -> :offline
+
+    task =
+      Task.async(fn ->
+        try do
+          case connect.() do
+            {:ok, conn} -> poll_durable(conn, spec, opts)
+            {:error, _} -> :offline
+          end
+        rescue
+          error ->
+            Logger.warning("State pull failed", durable: spec.durable_name, error: inspect(error))
+            {0, 0}
+        catch
+          :exit, _ -> {0, 0}
         end
-      rescue
-        error ->
-          Logger.warning("State pull failed", durable: spec.durable_name, error: inspect(error))
-          {0, 0}
-      catch
-        :exit, _ -> {0, 0}
-      end
-    end)
+      end)
 
     start_pulls(%{state | polling: Map.put(state.polling, task.ref, spec)})
   end
@@ -229,33 +238,36 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         no_wait: true
       })
 
-    with {:ok, sid} <- Gnat.sub(conn, self(), inbox) do
-      try do
-        case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
-          :ok ->
-            if edge do
-              messages = collect_edge(state.batch_size, [])
-              results = Router.route_edge_batch(Enum.map(messages, & &1.body))
+    case Gnat.sub(conn, self(), inbox) do
+      {:ok, sid} ->
+        try do
+          case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
+            :ok ->
+              if edge do
+                messages = collect_edge(state.batch_size, [])
+                results = Router.route_edge_batch(Enum.map(messages, & &1.body))
 
-              Enum.zip(messages, results)
-              |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
-                case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
-                  :ok when ok -> {a + 1, n}
-                  _ -> {a, n + 1}
-                end
-              end)
-            else
-              drain_messages(conn, state, preacquired_lease, 0, 0)
-            end
+                messages
+                |> Enum.zip(results)
+                |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
+                  case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
+                    :ok when ok -> {a + 1, n}
+                    _ -> {a, n + 1}
+                  end
+                end)
+              else
+                drain_messages(conn, state, preacquired_lease, 0, 0)
+              end
 
-          _ ->
-            {0, 0}
+            _ ->
+              {0, 0}
+          end
+        after
+          Gnat.unsub(conn, sid)
         end
-      after
-        Gnat.unsub(conn, sid)
-      end
-    else
-      _ -> {0, 0}
+
+      _ ->
+        {0, 0}
     end
   end
 
@@ -266,14 +278,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       {:msg, %{reply_to: reply, body: _} = msg} when is_binary(reply) and reply != "" ->
         collect_edge(left - 1, [msg | acc])
 
-      {:msg, _status} -> Enum.reverse(acc)
+      {:msg, _status} ->
+        Enum.reverse(acc)
     after
       100 -> Enum.reverse(acc)
     end
   end
 
   defp drain_messages(_conn, state, lease, acked, nacked)
-       when (not is_nil(lease) and acked + nacked > 0) or acked + nacked >= state.batch_size, do: {acked, nacked}
+       when (not is_nil(lease) and acked + nacked > 0) or acked + nacked >= state.batch_size,
+       do: {acked, nacked}
 
   defp drain_messages(conn, state, lease, acked, nacked) do
     receive do

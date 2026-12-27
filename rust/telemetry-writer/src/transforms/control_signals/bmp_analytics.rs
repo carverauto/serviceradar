@@ -27,8 +27,8 @@ use serviceradar_telemetry_proto::{
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    EventRowFields, match_row, make_state_input, non_empty_trimmed,
-    parse_uuid_v7_bytes, parse_value_timestamp_micros, severity_name, sink_for, write_event_row,
+    EventRowFields, make_state_input, match_row, non_empty_trimmed, parse_uuid_v7_bytes,
+    parse_value_timestamp_micros, severity_name, sink_for, write_event_row,
 };
 use crate::transforms::ids::{
     deterministic_uuid_v7_bytes, format_uuid_bytes_lower, timestamp_ms_from_micros,
@@ -131,7 +131,7 @@ pub fn transform_analytics_signals(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let payload: Value = match serde_json::from_slice::<Value>(msg.payload) {
+    let mut payload: Value = match serde_json::from_slice::<Value>(msg.payload) {
         Ok(v) if v.is_object() => v,
         Ok(_) => {
             return Ok(TransformOutcome::DeadLetter {
@@ -142,9 +142,12 @@ pub fn transform_analytics_signals(
         Err(_) if msg.subject.starts_with("arancini.updates.") => {
             match crate::arancini::decode_capnp_payload(msg.payload) {
                 Ok(update) => update,
-                Err(err) => return Ok(TransformOutcome::DeadLetter {
-                    reason: "invalid_capnp".to_owned(), detail: err.to_string(),
-                }),
+                Err(err) => {
+                    return Ok(TransformOutcome::DeadLetter {
+                        reason: "invalid_capnp".to_owned(),
+                        detail: err.to_string(),
+                    });
+                }
             }
         }
         Err(err) => {
@@ -154,6 +157,7 @@ pub fn transform_analytics_signals(
             });
         }
     };
+    crate::transforms::logs::nul::replace_nul_in_value(&mut payload);
     let obj = payload.as_object().unwrap();
     let observed_at_us = obj
         .get("timestamp")
@@ -162,11 +166,23 @@ pub fn transform_analytics_signals(
         .or_else(|| obj.get("event_time"))
         .or_else(|| obj.get("transition_at"))
         .and_then(parse_value_timestamp_micros)
-        .or_else(|| obj.get("time_bmp_header_ns").and_then(parse_value_timestamp_micros))
-        .or_else(|| obj.get("time_received_ns").and_then(parse_value_timestamp_micros))
+        .or_else(|| {
+            obj.get("time_bmp_header_ns")
+                .and_then(parse_value_timestamp_micros)
+        })
+        .or_else(|| {
+            obj.get("time_received_ns")
+                .and_then(parse_value_timestamp_micros)
+        })
         .unwrap_or(msg.received_at_us);
     let compact_json = payload.to_string();
-    let raw_json = std::str::from_utf8(msg.payload).ok().filter(|s| s.trim_start().starts_with('{')).unwrap_or(&compact_json);
+    let raw_clean = crate::transforms::logs::nul::replace_json_nul_cow(
+        std::str::from_utf8(msg.payload)
+            .ok()
+            .filter(|s| s.trim_start().starts_with('{'))
+            .unwrap_or(&compact_json),
+    );
+    let raw_json = raw_clean.as_ref();
 
     // Lifecycle stream: anomaly predictions -> Core owns episodes.
     if msg.subject.starts_with("signals.analytics.predictions.") {
@@ -292,7 +308,8 @@ pub fn transform_analytics_signals(
             .chain_update(&fence_key)
             .chain_update(version_fence.to_be_bytes());
         let finding_uuid = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
-            timestamp_ms_from_micros(observed_at_us), seed,
+            timestamp_ms_from_micros(observed_at_us),
+            seed,
         );
         let block = u32::from(block_for_key(&fence_key));
         outputs.state_inputs.push(make_state_input(
@@ -321,17 +338,21 @@ pub fn transform_analytics_signals(
         .get("event_type")
         .or_else(|| obj.get("event"))
         .and_then(Value::as_str)
-        .unwrap_or_else(|| match (is_bmp, obj.get("announced").and_then(Value::as_bool)) {
-            (false, _) => "siem_event",
-            (_, Some(true)) => "route_update",
-            (_, Some(false)) => "route_withdraw",
-            _ if msg.subject.starts_with("arancini.peers.") => match obj.get("state").and_then(Value::as_str) {
-                Some("up") => "peer_up",
-                Some("down") => "peer_down",
+        .unwrap_or_else(
+            || match (is_bmp, obj.get("announced").and_then(Value::as_bool)) {
+                (false, _) => "siem_event",
+                (_, Some(true)) => "route_update",
+                (_, Some(false)) => "route_withdraw",
+                _ if msg.subject.starts_with("arancini.peers.") => {
+                    match obj.get("state").and_then(Value::as_str) {
+                        Some("up") => "peer_up",
+                        Some("down") => "peer_down",
+                        _ => "bmp_update",
+                    }
+                }
                 _ => "bmp_update",
             },
-            _ => "bmp_update",
-        });
+        );
     let severity_id = obj
         .get("severity_id")
         .and_then(Value::as_i64)
@@ -370,14 +391,17 @@ pub fn transform_analytics_signals(
     };
     let peer_asn = asn("peer_asn");
     let local_asn = asn("local_asn");
-    let cidr = obj.get("prefix_addr").and_then(Value::as_str)
+    let cidr = obj
+        .get("prefix_addr")
+        .and_then(Value::as_str)
         .zip(obj.get("prefix_len").and_then(Value::as_u64))
         .map(|(addr, len)| format!("{addr}/{len}"));
     let prefix = obj
         .get("prefix")
         .or_else(|| obj.get("nlri"))
         .or_else(|| obj.get("announced_prefix"))
-        .and_then(Value::as_str).or(cidr.as_deref());
+        .and_then(Value::as_str)
+        .or(cidr.as_deref());
     let message = obj
         .get("message")
         .or_else(|| obj.get("description"))

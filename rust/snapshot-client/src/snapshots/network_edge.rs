@@ -211,7 +211,13 @@ impl NetworkTriesSnapshot {
             })?;
             if raw.prefix_tag_enrichment_enabled && raw.geo_tag_derivation_enabled {
                 let mut tags = Vec::new();
-                if let Some(country) = entry.geo.country_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(country) = entry
+                    .geo
+                    .country_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     tags.push(format!("geo:country:{}", country.to_lowercase()));
                 }
                 if let Some(asn) = entry.geo.asn {
@@ -388,7 +394,10 @@ impl EdgeGrantsSnapshot {
     }
 
     pub fn partition(&self, scope: &str) -> Option<&str> {
-        self.partitions.get(scope).map(String::as_str).filter(|s| !s.is_empty())
+        self.partitions
+            .get(scope)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
     }
 
     pub fn is_interval_revoked(
@@ -423,9 +432,20 @@ fn prefix_settings_merge_active_sources_and_geo_once() {
         "geo_tag_derivation_enabled":true
     }"#).unwrap();
     let ip = "192.0.2.1".parse().unwrap();
-    assert!(NetworkTriesSnapshot::from_raw(raw.clone()).unwrap().prefix_tags_for(ip).is_none());
+    assert!(
+        NetworkTriesSnapshot::from_raw(raw.clone())
+            .unwrap()
+            .prefix_tags_for(ip)
+            .is_none()
+    );
     raw.prefix_tag_enrichment_enabled = true;
     let tries = NetworkTriesSnapshot::from_raw(raw).unwrap();
-    assert_eq!(tries.prefix_tags_for(ip).unwrap(), ["a", "b", "geo:country:zz", "geo:asn:64503"]);
-    assert_eq!(tries.prefix_tags_for("192.0.2.2".parse().unwrap()).unwrap(), ["a", "b"]);
+    assert_eq!(
+        tries.prefix_tags_for(ip).unwrap(),
+        ["a", "b", "geo:country:zz", "geo:asn:64503"]
+    );
+    assert_eq!(
+        tries.prefix_tags_for("192.0.2.2".parse().unwrap()).unwrap(),
+        ["a", "b"]
+    );
 }

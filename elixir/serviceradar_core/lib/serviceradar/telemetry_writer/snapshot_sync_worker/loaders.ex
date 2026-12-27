@@ -173,10 +173,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
   end
 
   defp build_zen_bundle_entry(stream, subject, group) do
-    rules = Enum.map(group, fn row ->
-      jdm = non_empty_map(row["compiled_jdm"]) || non_empty_map(row["jdm_definition"])
-      {to_string(row["name"] || ""), Jason.encode!(jdm)}
-    end)
+    rules =
+      Enum.map(group, fn row ->
+        jdm = non_empty_map(row["compiled_jdm"]) || non_empty_map(row["jdm_definition"])
+        {to_string(row["name"] || ""), Jason.encode!(jdm)}
+      end)
 
     {:ok, encoded} = RuleBundle.encode(stream, subject, rules)
     [Jason.decode!(encoded)]

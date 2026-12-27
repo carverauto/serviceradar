@@ -4,17 +4,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   directly to core Repo/Ash writers (never EventWriter `.process_batch/1`).
   """
 
-  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.Processors.K8sNodes
   alias ServiceRadar.EventWriter.Processors.K8sPublicEndpoints
   alias ServiceRadar.EventWriter.ServiceCatalog
-  alias ServiceRadar.Inventory.DeviceSNMPFact
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
-  alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.FencedMetrics
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
   @oper_statuses %{
@@ -26,8 +24,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     "notpresent" => 6,
     "lowerlayerdown" => 7
   }
-  import Ecto.Query, only: [from: 2]
-
   @doc "Records service names for a signal in `platform.otel_service_catalog`."
   @spec service_catalog(String.t(), [String.t()], integer() | nil) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -202,28 +198,30 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   @doc """
   Upserts SNMP device facts decoded from `facts_json` into
-  `platform.device_snmp_facts` (`ServiceRadar.Inventory.DeviceSNMPFact`).
+  `platform.device_snmp_facts` (`ServiceRadar.Inventory.DeviceSNMPFact`) under
+  the device identity fence and `DeviceSNMPFactWriter`.
   """
-  @spec device_snmp_fact(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def device_snmp_fact(payload) do
-    device_uid = field(payload, :device_uid)
+  @spec device_snmp_fact(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def device_snmp_fact(payload, opts \\ []) do
+    device_uid = blank_to(field(payload, :device_uid), "")
+    partition = FencedMetrics.normalize_partition(field(payload, :partition))
     collected_at = ns_time(field(payload, :observed_at_ns))
-    now = DateTime.utc_now()
+    payload_ip = blank_to(field(payload, :target_device_ip), nil)
 
     case decode_json_any(field(payload, :facts_json)) do
       facts when is_list(facts) ->
-        upsert_snmp_facts(facts, device_uid, collected_at, now)
+        write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts)
 
       %{} = fact ->
-        upsert_snmp_facts([fact], device_uid, collected_at, now)
+        write_snmp_entries([fact], device_uid, partition, payload_ip, collected_at, opts)
 
       _ ->
         {:error, {:invalid_facts_json, device_uid}}
     end
   end
 
-  defp upsert_snmp_facts(facts, device_uid, collected_at, now) do
-    rows =
+  defp write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts) do
+    entries =
       facts
       |> Enum.filter(&is_map/1)
       |> Enum.flat_map(fn fact ->
@@ -232,64 +230,44 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             []
 
           oid ->
-            oid_index = to_string(field(fact, :oid_index) || "")
+            target_ip = blank_to(field(fact, :target_device_ip), nil) || payload_ip
+            source = if target_ip, do: {:ip, {partition, target_ip}}, else: :explicit
 
-            [
-              %{
-                id:
-                  ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(
-                    dt_to_ms(collected_at),
-                    "device-snmp-fact:#{device_uid}:#{oid}:#{oid_index}"
-                  ),
-                device_uid: device_uid,
-                oid: oid,
-                oid_index: oid_index,
-                oid_name: blank_to(field(fact, :oid_name), oid),
-                data_type: blank_to(field(fact, :data_type), "unknown"),
-                value: to_string(field(fact, :value) || ""),
-                snmp_profile_id: parse_uuid(field(fact, :snmp_profile_id)),
-                plugin_package_id: parse_uuid(field(fact, :plugin_package_id)),
-                collected_at: collected_at,
-                inserted_at: now,
-                updated_at: now
+            row = %{
+              metric_type: "snmp",
+              device_id: device_uid,
+              metric_name: blank_to(field(fact, :oid_name), oid),
+              value: nil,
+              timestamp: collected_at,
+              metadata: %{
+                "oid" => oid,
+                "oid_index" => to_string(field(fact, :oid_index) || ""),
+                "data_type" => blank_to(field(fact, :data_type), "unknown"),
+                "raw_value" => to_string(field(fact, :value) || ""),
+                "snmp_profile_id" => field(fact, :snmp_profile_id),
+                "plugin_package_id" => field(fact, :plugin_package_id)
               }
-            ]
+            }
+
+            [{row, source}]
         end
       end)
-      |> Enum.uniq_by(&{&1.device_uid, &1.oid, &1.oid_index})
 
-    if rows == [] do
+    if entries == [] do
       {:error, {:missing_oid, device_uid}}
     else
-      {count, _} =
-        Repo.insert_all(DeviceSNMPFact, rows,
-          on_conflict:
-            from(f in DeviceSNMPFact,
-              where: fragment("EXCLUDED.collected_at >= ?", f.collected_at),
-              update: [set: [
-                oid_name: fragment("EXCLUDED.oid_name"),
-                value: fragment("EXCLUDED.value"),
-                data_type: fragment("EXCLUDED.data_type"),
-                snmp_profile_id: fragment("EXCLUDED.snmp_profile_id"),
-                plugin_package_id: fragment("EXCLUDED.plugin_package_id"),
-                collected_at: fragment("EXCLUDED.collected_at"),
-                updated_at: fragment("EXCLUDED.updated_at")
-              ]]
-            ),
-          conflict_target: [:device_uid, :oid, :oid_index],
-          returning: false
-        )
-
-      {:ok, count}
+      FencedMetrics.write_snmp_facts(entries, opts)
     end
   end
 
   @doc """
   Persists a host interface observation decoded from `attributes_json` via
-  `ServiceRadar.Inventory.Interface` `:observe_host`.
+  `ServiceRadar.Inventory.Interface` `:observe_host` under the device identity
+  fence.
   """
-  @spec interface_host_observation(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def interface_host_observation(payload) do
+  @spec interface_host_observation(map(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def interface_host_observation(payload, opts \\ []) do
     attrs = decode_json(field(payload, :attributes_json))
     if_name = blank_to(attrs["if_name"] || attrs["interface"], nil)
     kind = blank_to(attrs["interface_kind"], nil)
@@ -305,13 +283,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
         {:error, {:invalid_if_index, if_index}}
 
       true ->
+        agent_id = blank_to(attrs["agent_id"], nil)
+
         row =
           Map.merge(
             %{
-              device_id: field(payload, :device_uid),
-              agent_id: blank_to(attrs["agent_id"], nil),
+              device_id: blank_to(field(payload, :device_uid), ""),
+              agent_id: agent_id,
               gateway_id: blank_to(attrs["gateway_id"], nil),
-              partition: blank_to(field(payload, :partition), "default"),
+              partition: FencedMetrics.normalize_partition(field(payload, :partition)),
               timestamp: seen,
               created_at: seen,
               interface_uid: blank_to(field(payload, :interface_uid), "ifindex:#{if_index}"),
@@ -325,32 +305,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             Interface.initial_oper_status_timestamps(oper_state, seen)
           )
 
-        case Ash.bulk_create([row], Interface, :observe_host,
-               actor: SystemActor.system(:telemetry_writer_state_owner),
-               return_errors?: true,
-               stop_on_error?: false
-             ) do
-          %Ash.BulkResult{error_count: 0, records: records} ->
-            {:ok, length(List.wrap(records))}
-
-          %Ash.BulkResult{error_count: count, errors: errors} ->
-            {:error, {:interface_host_observation_failed, count, errors}}
-        end
+        FencedMetrics.write_host_interface(row, agent_id, opts)
     end
   end
 
-  defp dt_to_ms(%DateTime{} = dt), do: dt |> DateTime.to_unix(:millisecond) |> max(0)
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
-
-  defp parse_uuid(value) when is_binary(value),
-    do:
-      (case Ecto.UUID.cast(value) do
-         {:ok, uuid} -> uuid
-         _ -> nil
-       end)
-
-  defp parse_uuid(_), do: nil
 
   defp source_headers("agent:" <> agent_id = identity),
     do: [{"sr-ingest-identity", identity}, {"sr-agent-id", agent_id}]

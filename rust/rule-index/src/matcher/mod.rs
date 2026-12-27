@@ -12,9 +12,8 @@ use serde_json::{Map, Value};
 pub use self::metric::{metric_condition_result, metric_matches};
 pub use self::predicates::unknown_match_keys;
 pub(crate) use self::predicates::{
-    CompiledPredicates, collect_read_fields, get_nested_value,
-    match_body_value, match_map, match_service_name_value, match_severity_values,
-    match_subject_prefix, match_value,
+    CompiledPredicates, collect_read_fields, get_nested_value, match_body_value, match_map,
+    match_service_name_value, match_severity_values, match_subject_prefix, match_value,
 };
 use crate::model::{RecordView, Signal, StatefulRule, extract_ingest_subject};
 
@@ -110,12 +109,16 @@ pub fn anomaly_open_rule(rule: &StatefulRule) -> bool {
 /// Exact parity with `RuleMatcher.event_candidate?/2`.
 impl RecordView<'_> {
     pub(crate) fn engine_generated(&self) -> bool {
-        (self.subject == Some("alert.rule.threshold") && self.service_name == Some("serviceradar.core"))
-            || self.raw.get("metadata")
+        (self.subject == Some("alert.rule.threshold")
+            && self.service_name == Some("serviceradar.core"))
+            || self
+                .raw
+                .get("metadata")
                 .and_then(|m| m.get("serviceradar"))
                 .and_then(|m| m.get("stateful_rule"))
                 .and_then(Node::scalar)
-                .and_then(Value::as_bool) == Some(true)
+                .and_then(Value::as_bool)
+                == Some(true)
     }
 }
 
@@ -208,10 +211,7 @@ pub(crate) fn is_always_true(match_clause: &Map<String, Value>) -> bool {
     match_clause.get("always").and_then(Value::as_bool) == Some(true)
 }
 
-fn event_match_sources<'a>(
-    event: Node<'a>,
-    empty: Node<'a>,
-) -> (Node<'a>, Node<'a>) {
+fn event_match_sources<'a>(event: Node<'a>, empty: Node<'a>) -> (Node<'a>, Node<'a>) {
     let unmapped = event
         .get("unmapped")
         .and_then(Node::as_object)
@@ -253,15 +253,19 @@ impl<'a> RecordView<'a> {
                             let (attrs, res) = event_match_sources(obj, Node::empty());
                             if resource { res } else { attrs }
                         }
-                        Signal::Metric => return if resource {
-                            metric::resource_field(obj, name)
-                        } else {
-                            metric::metric_field(obj, name)
-                        },
+                        Signal::Metric => {
+                            return if resource {
+                                metric::resource_field(obj, name)
+                            } else {
+                                metric::metric_field(obj, name)
+                            };
+                        }
                     };
                     return get_nested_value(map, name);
                 }
-                "tags" | "metadata" => return get_nested_value(obj.get(source)?.as_object()?, name),
+                "tags" | "metadata" => {
+                    return get_nested_value(obj.get(source)?.as_object()?, name);
+                }
                 _ => {}
             }
         }
@@ -283,14 +287,22 @@ pub(crate) fn group_scalar<'a>(record: Node<'a>, key: &str) -> Option<Node<'a>> 
         unmapped,
         record.get("tags"),
         record.get("metadata"),
-    ].into_iter().flatten().find_map(|source| {
-        get_nested_value(source.as_object()?, key)
-            .filter(|v| v.scalar().is_some_and(|s| s.is_string() || s.is_boolean() || s.is_number()))
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|source| {
+        get_nested_value(source.as_object()?, key).filter(|v| {
+            v.scalar()
+                .is_some_and(|s| s.is_string() || s.is_boolean() || s.is_number())
+        })
     })
 }
 
 /// Builds a group key and map of resolved group values matching `Record.build_group/2`.
-pub fn build_group<'a>(keys: &[String], record: impl Into<Node<'a>>) -> Option<(String, BTreeMap<String, String>)> {
+pub fn build_group<'a>(
+    keys: &[String],
+    record: impl Into<Node<'a>>,
+) -> Option<(String, BTreeMap<String, String>)> {
     if keys.is_empty() {
         return Some(("global".to_owned(), BTreeMap::new()));
     }
@@ -309,10 +321,68 @@ pub fn build_group<'a>(keys: &[String], record: impl Into<Node<'a>>) -> Option<(
     Some((key, values))
 }
 
+/// Fixed canonical byte cap for a candidate `group_key`.
+///
+/// Independent of `candidate_inline_max_bytes` so incident identity stays
+/// stable and bounded even when grouping on large fields such as `body`.
+pub const MAX_GROUP_KEY_BYTES: usize = 512;
+
 pub fn canonicalize_group_key(key: &mut String) {
     use sha2::{Digest, Sha256};
-    if key.len() > 256 * 1024 {
-        *key = format!("sha256:{}", hex::encode(Sha256::digest(key.as_bytes())));
+    if key.len() > MAX_GROUP_KEY_BYTES {
+        *key = format!("grp-sha256:{}", hex::encode(Sha256::digest(key.as_bytes())));
+    }
+}
+
+/// Incrementally builds a canonical `group_key` without growing `buf` past
+/// [`MAX_GROUP_KEY_BYTES`].
+pub struct GroupKeyBuilder<'a> {
+    buf: &'a mut String,
+    hasher: Option<sha2::Sha256>,
+}
+
+impl<'a> GroupKeyBuilder<'a> {
+    pub fn new(buf: &'a mut String) -> Self {
+        buf.clear();
+        Self { buf, hasher: None }
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        use sha2::Digest;
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(text.as_bytes());
+            return;
+        }
+        if self.buf.len().saturating_add(text.len()) > MAX_GROUP_KEY_BYTES {
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(self.buf.as_bytes());
+            hasher.update(text.as_bytes());
+            self.buf.clear();
+            self.hasher = Some(hasher);
+        } else {
+            self.buf.push_str(text);
+        }
+    }
+
+    pub fn finish(self) {
+        use sha2::Digest;
+        if let Some(hasher) = self.hasher {
+            use std::fmt::Write;
+            self.buf.clear();
+            self.buf.push_str("grp-sha256:");
+            for byte in hasher.finalize() {
+                let _ = write!(self.buf, "{byte:02x}");
+            }
+        } else if self.buf.is_empty() {
+            self.buf.push_str("global");
+        }
+    }
+}
+
+impl std::fmt::Write for GroupKeyBuilder<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.push_str(s);
+        Ok(())
     }
 }
 
@@ -405,9 +475,18 @@ fn group_value<'a>(record: Node<'a>, key: &str) -> Option<GroupValue<'a>> {
             .or_else(|| record_device_uid(obj)),
         "agent_id" | "serviceradar.agent_id" => {
             let empty = Node::empty();
-            let unmapped = obj.get("unmapped").and_then(Node::as_object).unwrap_or(empty);
-            let log_attributes = unmapped.get("log_attributes").and_then(Node::as_object).unwrap_or(empty);
-            let metadata = obj.get("metadata").and_then(Node::as_object).unwrap_or(empty);
+            let unmapped = obj
+                .get("unmapped")
+                .and_then(Node::as_object)
+                .unwrap_or(empty);
+            let log_attributes = unmapped
+                .get("log_attributes")
+                .and_then(Node::as_object)
+                .unwrap_or(empty);
+            let metadata = obj
+                .get("metadata")
+                .and_then(Node::as_object)
+                .unwrap_or(empty);
             non_empty_str(obj.get("agent_id"))
                 .or_else(|| record_agent_id(log_attributes, unmapped, metadata))
                 .map(GroupValue::Text)

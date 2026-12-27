@@ -27,23 +27,59 @@ use crate::transforms::{
 
 #[derive(Deserialize)]
 struct AvailabilityTransitionJson<'a> {
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     device_uid: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     from_state: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     to_state: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     changed_at: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     from_since: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     authority_class: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     source_kind: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     reporter_agent_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "crate::transforms::events::optional_text"
+    )]
     rule: Option<Cow<'a, str>>,
     #[serde(default)]
     conflict: Option<bool>,

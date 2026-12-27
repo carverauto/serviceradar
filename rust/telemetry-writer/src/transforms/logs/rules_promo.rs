@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use serviceradar_rule_index::Node;
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
-    CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
-    fire_key_uuidv7, state_input,
+    CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key, fire_key_uuidv7,
+    state_input,
 };
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
@@ -49,18 +49,42 @@ thread_local! {
     static STATE_INPUT_SEEN: RefCell<Option<SeenSet>> = const { RefCell::new(None) };
 }
 
-/// Computes the stable 64-bit hash key used for `STATE_INPUT_SEEN` staging.
+/// Incremental FNV-1a + splitmix64 helper matching `seen_key_for` byte-for-byte.
 #[inline]
-pub(crate) fn seen_key_for(key: &str) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in key.as_bytes() {
+pub(crate) fn fnv_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100_0000_01b3);
     }
-    // splitmix64 avalanche finalizer (zero heap allocations).
+    h
+}
+
+#[inline]
+pub(crate) fn fnv_finish(mut h: u64) -> u64 {
     h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     h ^ (h >> 31)
+}
+
+/// Computes the stable 64-bit hash key used for `STATE_INPUT_SEEN` staging.
+#[inline]
+pub(crate) fn seen_key_for(key: &str) -> u64 {
+    fnv_finish(fnv_update(0xcbf2_9ce4_8422_2325u64, key.as_bytes()))
+}
+
+/// Checks up to two precomputed hashes against `STATE_INPUT_SEEN` in a single TLS borrow.
+#[inline]
+pub(crate) fn seen_hashes_committed(h0: Option<u64>, h1: Option<u64>) -> (bool, bool) {
+    STATE_INPUT_SEEN.with(|cell| {
+        let guard = cell.borrow();
+        match guard.as_ref() {
+            Some(seen) => (
+                h0.is_some_and(|h| seen.contains(h)),
+                h1.is_some_and(|h| seen.contains(h)),
+            ),
+            None => (false, false),
+        }
+    })
 }
 
 /// Checks whether `key` is already committed in `STATE_INPUT_SEEN` or staged in
@@ -153,7 +177,13 @@ pub(super) fn evaluate_log_rules(
     let match_out = snap.index.match_log(&view);
 
     crate::transforms::candidates::emit_json(
-        outputs, ctx.candidate_inline_max_bytes(), match_out.candidates, "log", log_id, timestamp_us, &rec_val,
+        outputs,
+        ctx.candidate_inline_max_bytes(),
+        match_out.candidates,
+        "log",
+        log_id,
+        timestamp_us,
+        &rec_val,
     );
 
     // Emit promoted OCSF events and optional PromotionAlertRequest state inputs.
@@ -163,7 +193,9 @@ pub(super) fn evaluate_log_rules(
             ctx,
             sinks,
             outputs,
-            &pm.rule_id, &pm.rule_name, &pm.event_overrides,
+            &pm.rule_id,
+            &pm.rule_name,
+            &pm.event_overrides,
             log_id,
             timestamp_us,
             body,
@@ -212,17 +244,28 @@ pub(super) fn emit_promoted_event(
     let event_id = std::str::from_utf8(&event_id_buf).unwrap_or("");
 
     let text = |key: &str| ov.get(key).and_then(Value::as_str);
-    let number = |key: &str| ov.get(key).and_then(|v| v.as_i64().and_then(|n| i32::try_from(n).ok())
-        .or_else(|| v.as_str()?.parse::<i32>().ok()));
+    let number = |key: &str| {
+        ov.get(key).and_then(|v| {
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .or_else(|| v.as_str()?.parse::<i32>().ok())
+        })
+    };
     let class_uid = number("class_uid").unwrap_or(1008);
     let category_uid = number("category_uid").unwrap_or(1);
     let activity_id = number("activity_id").unwrap_or(1);
     let activity = match activity_id {
-        1 => "Create", 2 => "Read", 3 => "Update", 4 => "Delete", _ => "Unknown",
+        1 => "Create",
+        2 => "Read",
+        3 => "Update",
+        4 => "Delete",
+        _ => "Unknown",
     };
-    let type_uid = number("type_uid").unwrap_or_else(|| class_uid.saturating_mul(100).saturating_add(activity_id));
+    let type_uid = number("type_uid")
+        .unwrap_or_else(|| class_uid.saturating_mul(100).saturating_add(activity_id));
     let status_id = number("status_id").unwrap_or(1);
-    let severity_id = serviceradar_rule_index::resolve_promotion_severity(log_val, ov).clamp(0, 6) as i32;
+    let severity_id =
+        serviceradar_rule_index::resolve_promotion_severity(log_val, ov).clamp(0, 6) as i32;
     let severity = match severity_id {
         1 => "Informational",
         2 => "Low",
@@ -232,13 +275,23 @@ pub(super) fn emit_promoted_event(
         6 => "Fatal",
         _ => "Unknown",
     };
-    let message = text("message").or(body).unwrap_or("Log promotion event");
-    let attributes = log_val.get("attributes").unwrap_or_else(|| Node::from(&Value::Null));
+    let message_clean =
+        super::nul::replace_nul_cow(text("message").or(body).unwrap_or("Log promotion event"));
+    let message = message_clean.as_ref();
+    let attributes = log_val
+        .get("attributes")
+        .unwrap_or_else(|| Node::from(&Value::Null));
     let event_type = text("event_type").or_else(|| attributes.get("event_type")?.as_str());
-    let device_override = ov.get("device").map(Node::from).or_else(|| attributes.get("device")).filter(|v| v.is_object());
-    let device_uid = device_override.and_then(|v| v.get("uid")?.as_str())
+    let device_override = ov
+        .get("device")
+        .map(Node::from)
+        .or_else(|| attributes.get("device"))
+        .filter(|v| v.is_object());
+    let device_uid = device_override
+        .and_then(|v| v.get("uid")?.as_str())
         .or_else(|| attributes.get("device_uid")?.as_str())
-        .or_else(|| attributes.get("device.uid")?.as_str()).or(device_uid);
+        .or_else(|| attributes.get("device.uid")?.as_str())
+        .or(device_uid);
     let device_json = &mut outputs.promotion_device;
     device_json.clear();
     if let Some(device) = device_override {
@@ -270,12 +323,18 @@ pub(super) fn emit_promoted_event(
 
     let mut unmapped = std::mem::take(&mut outputs.promotion_unmapped);
     unmapped.clear();
-    write!(unmapped, "{{\"log_attributes\":{attrs},\"log_resource_attributes\":{resource}}}").unwrap();
+    write!(
+        unmapped,
+        "{{\"log_attributes\":{attrs},\"log_resource_attributes\":{resource}}}"
+    )
+    .unwrap();
     let mut docs = std::mem::take(&mut outputs.promotion_docs);
     let [actor, src, dst, observables] = &mut docs;
     for (field, key, default) in [
-        (&mut *actor, "actor", "{}"), (&mut *src, "src_endpoint", "{}"),
-        (&mut *dst, "dst_endpoint", "{}"), (&mut *observables, "observables", "[]"),
+        (&mut *actor, "actor", "{}"),
+        (&mut *src, "src_endpoint", "{}"),
+        (&mut *dst, "dst_endpoint", "{}"),
+        (&mut *observables, "observables", "[]"),
     ] {
         field.clear();
         if let Some(value) = ov.get(key).filter(|v| !v.is_null()) {
@@ -284,7 +343,9 @@ pub(super) fn emit_promoted_event(
             field.push_str(default);
         }
     }
-    if !ov.contains_key("actor") && let Some(name) = service_name {
+    if !ov.contains_key("actor")
+        && let Some(name) = service_name
+    {
         actor.pop();
         super::super::candidates::string_field(actor, "app_name", name);
         actor.push('}');
@@ -292,22 +353,52 @@ pub(super) fn emit_promoted_event(
     let source_ip = if is_waf {
         super::waf::project(attributes, &mut unmapped, meta_json, src, observables)
     } else {
-        ov.get("src_endpoint").and_then(|v| v.get("ip")?.as_str()).or(source_ip)
+        ov.get("src_endpoint")
+            .and_then(|v| v.get("ip")?.as_str())
+            .or(source_ip)
     };
     meta_json.push('}');
     let metadata = std::mem::take(meta_json);
     let device = std::mem::take(device_json);
     let row = crate::transforms::events::EventRowFields {
-        id: event_uuid, time_us: timestamp_us, class_uid, category_uid, type_uid, activity_id,
-        severity_id, severity: Some(severity), source, src_endpoint_ip: source_ip,
-        firewall_rule_name: None, source_type: Some("log"), message: Some(message),
+        id: event_uuid,
+        time_us: timestamp_us,
+        class_uid,
+        category_uid,
+        type_uid,
+        activity_id,
+        severity_id,
+        severity: Some(severity),
+        source,
+        src_endpoint_ip: source_ip,
+        firewall_rule_name: None,
+        source_type: Some("log"),
+        message: Some(message),
         activity_name: text("activity_name").or(Some(activity)),
-        status: text("status").or(Some(crate::transforms::events::status_name(status_id))), status_id: Some(status_id),
-        log_name: ov.get("log_name").and_then(Value::as_str).filter(|v| !v.is_empty()).or(Some(msg.subject)), log_provider: text("log_provider").or(service_name).or(Some("unknown")), trace_id, span_id,
-        log_level: text("log_level").or_else(|| log_val.get("severity_text")?.as_str()), metadata_json: &metadata, unmapped_json: &unmapped,
-        device_json: &device, observables_json: observables, status_code: text("status_code"), status_detail: text("status_detail"),
-        log_version: text("log_version"), actor_json: actor, src_endpoint_json: src, dst_endpoint_json: dst,
-        raw_data: body, created_at_us: msg.received_at_us, event_type,
+        status: text("status").or(Some(crate::transforms::events::status_name(status_id))),
+        status_id: Some(status_id),
+        log_name: ov
+            .get("log_name")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .or(Some(msg.subject)),
+        log_provider: text("log_provider").or(service_name).or(Some("unknown")),
+        trace_id,
+        span_id,
+        log_level: text("log_level").or_else(|| log_val.get("severity_text")?.as_str()),
+        metadata_json: &metadata,
+        unmapped_json: &unmapped,
+        device_json: &device,
+        observables_json: observables,
+        status_code: text("status_code"),
+        status_detail: text("status_detail"),
+        log_version: text("log_version"),
+        actor_json: actor,
+        src_endpoint_json: src,
+        dst_endpoint_json: dst,
+        raw_data: body,
+        created_at_us: msg.received_at_us,
+        event_type,
     };
     if let Some(sink) = wire::find_sink(sinks, TableId::Events) {
         crate::transforms::events::write_event_row(sink, ctx.msg_idx, &row)?;
@@ -322,27 +413,39 @@ pub(super) fn emit_promoted_event(
         let mut input = outputs.alert_pool.pop().unwrap_or_else(|| StateInput {
             family: StateFamily::PromotionAlert as i32,
             contract_version: 1,
-            payload: Some(state_input::Payload::PromotionAlertRequest(PromotionAlertRequest::default())),
+            payload: Some(state_input::Payload::PromotionAlertRequest(
+                PromotionAlertRequest::default(),
+            )),
             ..Default::default()
         });
         let Some(state_input::Payload::PromotionAlertRequest(req)) = input.payload.as_mut() else {
             unreachable!()
         };
         req.fire_key.clear();
-        write!(req.fire_key, "{}", fire_key_uuidv7(ts_ms, rule_id, event_id)).unwrap();
+        write!(
+            req.fire_key,
+            "{}",
+            fire_key_uuidv7(ts_ms, rule_id, event_id)
+        )
+        .unwrap();
         input.block = u32::from(block_for_key(&req.fire_key));
         input.idempotency_key.clone_from(&req.fire_key);
         input.source_sequence = msg.stream_seq;
         input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
         for (dst, value) in [
-            (&mut input.source_stream, msg.stream), (&mut input.source_subject, msg.subject),
-            (&mut req.promotion_rule_id, rule_id), (&mut req.event_id, event_id),
-            (&mut req.title, rule_name), (&mut req.description, message),
-            (&mut req.severity, severity), (&mut req.device_uid, device_uid.unwrap_or("")),
+            (&mut input.source_stream, msg.stream),
+            (&mut input.source_subject, msg.subject),
+            (&mut req.promotion_rule_id, rule_id),
+            (&mut req.event_id, event_id),
+            (&mut req.title, rule_name),
+            (&mut req.description, message),
+            (&mut req.severity, severity),
+            (&mut req.device_uid, device_uid.unwrap_or("")),
             (&mut req.service_name, service_name.unwrap_or("")),
         ] {
             dst.clear();
             dst.push_str(value);
+            super::nul::replace_nul_in_place(dst);
         }
         req.severity_id = severity_id;
         req.event_timestamp_ns = timestamp_us.saturating_mul(1_000);
@@ -351,6 +454,10 @@ pub(super) fn emit_promoted_event(
             let mut bytes = std::mem::take(&mut req.alert_config_json).into_bytes();
             serde_json::to_writer(&mut bytes, config).unwrap();
             req.alert_config_json = String::from_utf8(bytes).unwrap();
+            if super::nul::json_may_contain_nul(&req.alert_config_json) {
+                req.alert_config_json =
+                    super::nul::replace_json_nul_cow(&req.alert_config_json).into_owned();
+            }
         } else {
             req.alert_config_json.push_str("{}");
         }

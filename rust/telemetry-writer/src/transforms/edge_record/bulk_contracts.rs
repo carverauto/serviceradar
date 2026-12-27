@@ -16,10 +16,10 @@
 //! and `otlp.relay`. Every decoder validates the whole payload before the
 //! caller writes a row or queues a republish.
 
+use super::envelope::{DecodeResult, wire_err};
 use crate::arena::TableRowSink;
 use crate::transforms::logs::wire::{WIRE_LEN_DELIM, WIRE_VARINT, WireReader};
 use crate::transforms::{MessageView, TransformOutputs};
-use super::envelope::{DecodeResult, wire_err};
 
 /// One `TelemetryRecord` of a batch.
 pub(super) struct TelemetryRecord<'a> {
@@ -157,7 +157,8 @@ pub(super) fn store_records(
             use sha2::{Digest, Sha256};
 
             let mut fallback = StackStr::<256>::new();
-            let event = msg.nats_msg_id_nonempty()
+            let event = msg
+                .nats_msg_id_nonempty()
                 .or_else(|| format_msg_identity(msg, &mut fallback))
                 .ok_or("missing_batch_identity")?;
             let mut ordinal = [0; 20];
@@ -166,7 +167,8 @@ pub(super) fn store_records(
             hash.update(b":");
             hash.update(crate::arena::decimal_bytes(index as u64, &mut ordinal));
             let uuid = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
-                timestamp_ms_from_micros(msg.received_at_us), hash,
+                timestamp_ms_from_micros(msg.received_at_us),
+                hash,
             );
             format_uuid_bytes_lower(uuid.as_bytes(), &mut id);
             std::str::from_utf8(&id).unwrap()
@@ -187,7 +189,11 @@ pub(super) fn store_records(
             }
             crate::transforms::metrics::transform_projected(
                 &nested,
-                ctx, arena, sinks, outputs, Some(producer.unwrap_or(("agent", ""))),
+                ctx,
+                arena,
+                sinks,
+                outputs,
+                Some(producer.unwrap_or(("agent", ""))),
             )
         } else {
             dispatch_dataset(dataset, &nested, ctx, arena, sinks, outputs)

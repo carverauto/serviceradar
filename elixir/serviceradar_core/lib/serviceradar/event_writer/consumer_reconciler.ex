@@ -111,6 +111,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   def handle_call(:status, _from, state) do
     failed = Map.keys(state.failed)
     registry = ServiceRadar.TelemetryWriter.HealthRegistry
+
     writer =
       if Process.whereis(registry) do
         registry.summary()
@@ -482,6 +483,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   # durable's server-side ceiling is that times the pipelines bound to it.
   def ensure_opts(%Config{} = config, stream) do
     flow? = Config.flows_stream_consumer?(stream)
+
     ack_wait_ns =
       Map.get(stream, :consumer_ack_wait_ns) || config.ack_wait_ns || Config.default_ack_wait_ns()
 

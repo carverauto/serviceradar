@@ -176,4 +176,87 @@ defmodule ServiceRadar.BGP.IngestorDbTest do
     assert total_packets == Decimal.new(10)
     assert flow_count == 2
   end
+
+  test "stores, aggregates, and deduplicates 4-byte ASNs and unsigned 32-bit communities" do
+    as_path = [64_512, 4_200_000_001]
+    communities = [4_227_072_001]
+
+    observation = %{
+      timestamp: ~U[2026-02-15 12:38:10Z],
+      source_protocol: "netflow",
+      as_path: as_path,
+      bgp_communities: communities,
+      src_ip: "192.0.2.60",
+      dst_ip: "198.51.100.60",
+      bytes: 900,
+      packets: 9,
+      metadata: %{"sampler_address" => "192.0.2.1"}
+    }
+
+    assert {:ok, first_id} = Ingestor.upsert_observation(observation)
+
+    assert {:ok, conflict_id} =
+             Ingestor.upsert_observation(%{
+               observation
+               | timestamp: ~U[2026-02-15 12:38:40Z],
+                 bytes: 300,
+                 packets: 3
+             })
+
+    assert conflict_id == first_id
+
+    idempotent = %{
+      observation
+      | timestamp: ~U[2026-02-15 12:39:15Z],
+        src_ip: "192.0.2.61",
+        dst_ip: "203.0.113.61",
+        bytes: 400,
+        packets: 4,
+        idempotency_key: "bgp:seq:FLOWS:4001"
+    }
+
+    assert {:ok, idempotent_id} = Ingestor.upsert_observation(idempotent)
+    assert {:ok, redelivered_id} = Ingestor.upsert_observation(idempotent)
+    assert redelivered_id == idempotent_id
+
+    assert {:ok,
+            %{
+              rows: [
+                [stored_as_path, stored_communities, total_bytes, total_packets, flow_count]
+              ]
+            }} =
+             Repo.query(
+               """
+               SELECT as_path, bgp_communities, total_bytes, total_packets, flow_count
+               FROM platform.bgp_routing_info
+               WHERE timestamp = $1
+                 AND source_protocol = 'netflow'
+                 AND as_path = $2
+                 AND COALESCE(bgp_communities, ARRAY[]::bigint[]) = $3::bigint[]
+               """,
+               [~U[2026-02-15 12:38:00Z], as_path, communities]
+             )
+
+    assert stored_as_path == as_path
+    assert stored_communities == communities
+    assert total_bytes == 1_200
+    assert total_packets == 12
+    assert flow_count == 2
+
+    assert {:ok, %{rows: [[idempotent_flow_count, idempotent_as_path, idempotent_communities]]}} =
+             Repo.query(
+               """
+               SELECT flow_count, as_path, bgp_communities
+               FROM platform.bgp_routing_info
+               WHERE timestamp = $1
+                 AND source_protocol = 'netflow'
+                 AND as_path = $2
+               """,
+               [~U[2026-02-15 12:39:00Z], as_path]
+             )
+
+    assert idempotent_flow_count == 1
+    assert idempotent_as_path == as_path
+    assert idempotent_communities == communities
+  end
 end

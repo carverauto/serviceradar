@@ -72,7 +72,9 @@ pub(super) fn transform_flow_json(
     let dst_ip_parsed = dst_ip_str.and_then(|s| s.parse::<IpAddr>().ok());
     let number = |v: &Value| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok());
     let protocol = obj.get("protocol").and_then(number);
-    let proto = protocol.and_then(|v| u32::try_from(v).ok()).unwrap_or_default();
+    let proto = protocol
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or_default();
     let src_mac = obj
         .get("src_mac")
         .or_else(|| obj.get("srcMac"))
@@ -130,8 +132,16 @@ pub(super) fn transform_flow_json(
         }
     }
     let [bytes, packets, bytes_in, bytes_out, packets_in, packets_out] = counters;
-    let bytes = super::counter_total(bytes.unwrap_or(0), bytes_in.unwrap_or(0), bytes_out.unwrap_or(0));
-    let packets = super::counter_total(packets.unwrap_or(0), packets_in.unwrap_or(0), packets_out.unwrap_or(0));
+    let bytes = super::counter_total(
+        bytes.unwrap_or(0),
+        bytes_in.unwrap_or(0),
+        bytes_out.unwrap_or(0),
+    );
+    let packets = super::counter_total(
+        packets.unwrap_or(0),
+        packets_in.unwrap_or(0),
+        packets_out.unwrap_or(0),
+    );
     let (Some(bytes_i64), Some(packets_i64)) = (counter_i64(bytes), counter_i64(packets)) else {
         return Ok(out_of_range("bytes/packets", bytes.max(packets)));
     };
@@ -143,7 +153,11 @@ pub(super) fn transform_flow_json(
         .filter(|&v| v > 0)
         .and_then(|v| i32::try_from(v).ok())
         .unwrap_or(1);
-    let partition = obj.get("partition").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or("default");
+    let partition = obj
+        .get("partition")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("default");
     let sampler = first(&["sampler_address", "samplerAddress"]);
     let tcp_flags = obj.get("tcp_flags");
     let input_snmp = first(&["input_snmp", "inputSnmp"]);
@@ -152,9 +166,17 @@ pub(super) fn transform_flow_json(
     let dst_port_v = first(&["dst_port", "dstPort", "destinationPort"]).and_then(number);
     let fallback = snapshot_client::FlowAppRulesSnapshot::default();
     let rules = app_snap.as_deref().map_or(&fallback, |r| &r.value);
-    let dst_port = dst_port_v.and_then(|p| u32::try_from(p).ok()).unwrap_or_default();
-    let app = rules.classify(partition, protocol.and_then(|n| n.try_into().ok()),
-        src_ip_parsed, dst_ip_parsed, src_port_v.and_then(|n| n.try_into().ok()), dst_port_v.and_then(|n| n.try_into().ok()));
+    let dst_port = dst_port_v
+        .and_then(|p| u32::try_from(p).ok())
+        .unwrap_or_default();
+    let app = rules.classify(
+        partition,
+        protocol.and_then(|n| n.try_into().ok()),
+        src_ip_parsed,
+        dst_ip_parsed,
+        src_port_v.and_then(|n| n.try_into().ok()),
+        dst_port_v.and_then(|n| n.try_into().ok()),
+    );
     let parts = [
         Part::Time(time),
         opt_json(timestamp),
@@ -188,10 +210,7 @@ pub(super) fn transform_flow_json(
     let mut obs_id_buf = [0u8; 36];
     hash_observation(time_us, &parts, &mut arena.scratch_bytes, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
-    let direction_label = infer_direction_label(
-        bytes_in.unwrap_or(0),
-        bytes_out.unwrap_or(0),
-    );
+    let direction_label = infer_direction_label(bytes_in.unwrap_or(0), bytes_out.unwrap_or(0));
     let fit_i32 = |v: Option<&Value>| {
         v.and_then(Value::as_i64)
             .and_then(|v| i32::try_from(v).ok())
@@ -279,9 +298,17 @@ pub(super) fn transform_flow_json(
     }
 
     if let Some(exporter) = sampler.and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        super::proto_decode::emit_interfaces(msg, partition, exporter,
-            [fit_i32(input_snmp).unwrap_or_default(), fit_i32(output_snmp).unwrap_or_default()],
-            time_us, outputs);
+        super::emit_interfaces(
+            msg,
+            partition,
+            exporter,
+            [
+                fit_i32(input_snmp).unwrap_or_default(),
+                fit_i32(output_snmp).unwrap_or_default(),
+            ],
+            time_us,
+            outputs,
+        );
     }
     Ok(TransformOutcome::Stored)
 }

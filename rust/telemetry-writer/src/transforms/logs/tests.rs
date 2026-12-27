@@ -351,7 +351,8 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     ] {
         let mut m = msg(subject, &req);
         m.log_schema = schema;
-        m.content_type = (subject != "logs.otel" && schema.is_none()).then_some("application/x-protobuf");
+        m.content_type =
+            (subject != "logs.otel" && schema.is_none()).then_some("application/x-protobuf");
         let mut sinks_a = ndjson_sinks();
         let mut sinks_b = ndjson_sinks();
         assert_eq!(run(&m, &mut sinks_a), TransformOutcome::Stored);
@@ -391,10 +392,16 @@ fn uncommitted_seen_keys_do_not_suppress_retry_until_committed() {
     assert!(out3.state_inputs.is_empty());
     assert!(out3.pending_seen_keys.is_empty());
 
-    let later = MessageView { received_at_us: m.received_at_us + 60_000_000, ..m };
+    let later = MessageView {
+        received_at_us: m.received_at_us + 60_000_000,
+        ..m
+    };
     wire::emit_service_catalog_observation(&later, "logs", "svc-retry-test", &mut out3);
     assert_eq!(out3.state_inputs.len(), 1);
-    assert_ne!(out3.state_inputs[0].idempotency_key, out1.state_inputs[0].idempotency_key);
+    assert_ne!(
+        out3.state_inputs[0].idempotency_key,
+        out1.state_inputs[0].idempotency_key
+    );
 }
 
 #[test]
@@ -472,27 +479,45 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
     apply_test_snapshot(&reg, "rule_set", &rule_bytes);
 
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
     let payload = serde_json::to_vec(&serde_json::json!({
         "attributes":{"body":"matched","service_name":"inner"},
         "service_name":"svc-a","severity_text":"ERROR","body":"authentication failed ".repeat(50)
-    })).unwrap();
+    }))
+    .unwrap();
     let m = msg("logs.auth.sshd", &payload);
     let mut arena = ScratchArena::with_defaults();
     for _ in 0..8 {
         out.clear();
         assert!(out.candidate_pool.len() <= 1);
-        assert_eq!(transform(&m, &ctx, &mut arena, &mut sinks, &mut out).unwrap(), TransformOutcome::Stored);
+        assert_eq!(
+            transform(&m, &ctx, &mut arena, &mut sinks, &mut out).unwrap(),
+            TransformOutcome::Stored
+        );
         assert_eq!(out.deferred_candidates.len(), 1);
     }
     assert!(out.candidates.is_empty());
-    let [c] = out.deferred_candidates.as_slice() else { panic!("expected one reference") };
-    assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 460);
-    assert_eq!(serde_json::from_str::<Value>(&c.rule_read_fields_json).unwrap(), serde_json::json!({
-        "attributes.body":"matched","attributes.service_name":"inner","service_name":"svc-a","group.service_name":"inner"
-    }));
+    let [c] = out.deferred_candidates.as_slice() else {
+        panic!("expected one reference")
+    };
+    assert!(
+        c.truncated_to_reference
+            && c.inline_payload_json.is_empty()
+            && prost::Message::encoded_len(c) <= 460
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&c.rule_read_fields_json).unwrap(),
+        serde_json::json!({
+            "attributes.body":"matched","attributes.service_name":"inner","service_name":"svc-a","group.service_name":"inner"
+        })
+    );
 }
 
+mod nul_and_snmp;
 mod promotions;

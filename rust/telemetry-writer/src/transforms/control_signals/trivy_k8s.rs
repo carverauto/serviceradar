@@ -20,8 +20,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serviceradar_telemetry_proto::partition::block_for_key;
 use serviceradar_telemetry_proto::{
-    K8sNodeSnapshotInput, K8sPublicEndpointsInput, StateFamily,
-    TrivyReportInput, state_input,
+    K8sNodeSnapshotInput, K8sPublicEndpointsInput, StateFamily, TrivyReportInput, state_input,
 };
 use sonic_rs::{JsonValueTrait, LazyValue};
 
@@ -78,7 +77,7 @@ pub fn transform_trivy(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let document = match serde_json::from_slice::<serde_json::Value>(msg.payload) {
+    let mut document = match serde_json::from_slice::<serde_json::Value>(msg.payload) {
         Ok(v @ serde_json::Value::Object(_)) => v,
         Ok(_) => {
             return Ok(TransformOutcome::DeadLetter {
@@ -143,18 +142,34 @@ pub fn transform_trivy(
     let _ = write!(arena.scratch_str, "{observation_id}:log");
     let log_uuid_bytes = deterministic_uuid_v7_bytes(observed_ts_ms, arena.scratch_str.as_bytes());
 
+    use crate::transforms::logs::nul;
+    nul::replace_nul_in_value(&mut document);
     let (severity_id, finding_count) = trivy_severity(&document);
     let max_sev_text = severity_name(severity_id);
-    let report_kind = non_empty_trimmed(payload.report_kind.as_deref()).unwrap_or("TrivyReport");
-    let cluster_id = non_empty_trimmed(payload.cluster_id.as_deref()).unwrap_or("");
-    let namespace = non_empty_trimmed(payload.namespace.as_deref()).unwrap_or("");
+    let report_kind = nul::replace_nul_cow(
+        non_empty_trimmed(payload.report_kind.as_deref()).unwrap_or("TrivyReport"),
+    );
+    let cluster_id =
+        nul::replace_nul_cow(non_empty_trimmed(payload.cluster_id.as_deref()).unwrap_or(""));
+    let namespace =
+        nul::replace_nul_cow(non_empty_trimmed(payload.namespace.as_deref()).unwrap_or(""));
     let correlated = |key: &str| non_empty_trimmed(document.get("correlation")?.get(key)?.as_str());
-    let resource_name = correlated("resource_name")
-        .or_else(|| non_empty_trimmed(payload.resource_name.as_deref()))
-        .or_else(|| non_empty_trimmed(payload.name.as_deref()))
-        .unwrap_or("");
-    let resource_kind = correlated("resource_kind").or_else(|| non_empty_trimmed(payload.resource_kind.as_deref())).unwrap_or("");
-    let device_uid = correlated("device_uid").or_else(|| non_empty_trimmed(payload.device_uid.as_deref())).unwrap_or("");
+    let resource_name = nul::replace_nul_cow(
+        correlated("resource_name")
+            .or_else(|| non_empty_trimmed(payload.resource_name.as_deref()))
+            .or_else(|| non_empty_trimmed(payload.name.as_deref()))
+            .unwrap_or(""),
+    );
+    let resource_kind = nul::replace_nul_cow(
+        correlated("resource_kind")
+            .or_else(|| non_empty_trimmed(payload.resource_kind.as_deref()))
+            .unwrap_or(""),
+    );
+    let device_uid = nul::replace_nul_cow(
+        correlated("device_uid")
+            .or_else(|| non_empty_trimmed(payload.device_uid.as_deref()))
+            .unwrap_or(""),
+    );
 
     let object = correlated("container_name")
         .or_else(|| non_empty_trimmed(payload.name.as_deref()))
@@ -164,7 +179,14 @@ pub fn transform_trivy(
         observation_id.to_owned()
     } else {
         arena.reset_scratch();
-        for field in [cluster_id, namespace, report_kind, resource_kind, resource_name, object] {
+        for field in [
+            cluster_id.as_ref(),
+            namespace.as_ref(),
+            report_kind.as_ref(),
+            resource_kind.as_ref(),
+            resource_name.as_ref(),
+            object,
+        ] {
             write!(arena.scratch_str, "{}:{field}", field.len()).unwrap();
         }
         let key = deterministic_uuid_v7_bytes(0, arena.scratch_str.as_bytes());
@@ -207,19 +229,19 @@ pub fn transform_trivy(
                 ingest_identity: msg.ingest_identity,
                 severity_text: Some(max_sev_text),
                 severity_number: Some(otel_sev),
-                body: Some(report_kind),
+                body: Some(report_kind.as_ref()),
                 service_name: Some("trivy-operator"),
                 source: Some("trivy"),
                 ingest_agent_id: msg.ingest_agent_id,
                 ingest_partition: msg.ingest_partition,
                 trace_id: None,
                 span_id: None,
-                event_name: Some(report_kind),
+                event_name: Some(report_kind.as_ref()),
                 source_ip: None,
                 service_version: None,
                 observed_timestamp_us: Some(msg.received_at_us),
                 trace_flags: None,
-                service_instance: non_empty_trimmed(payload.cluster_id.as_deref()),
+                service_instance: (!cluster_id.is_empty()).then_some(cluster_id.as_ref()),
                 scope_name: Some("trivy-sidecar"),
                 scope_version: None,
                 scope_attributes_json: &scope_attrs,
@@ -236,7 +258,11 @@ pub fn transform_trivy(
     }
 
     outputs.emit_catalog(
-        msg, &format!("svc:logs:trivy-operator:{observation_id}:{observed_at_us}"), "logs", "trivy-operator", Some(0),
+        msg,
+        &format!("svc:logs:trivy-operator:{observation_id}:{observed_at_us}"),
+        "logs",
+        "trivy-operator",
+        Some(0),
     );
 
     let block = u32::from(block_for_key(&report_key));
@@ -248,12 +274,12 @@ pub fn transform_trivy(
         state_input::Payload::TrivyReportInput(TrivyReportInput {
             report_key,
             observation_id: observation_id.to_owned(),
-            report_kind: report_kind.to_owned(),
-            cluster_id: cluster_id.to_owned(),
-            namespace: namespace.to_owned(),
-            resource_name: resource_name.to_owned(),
-            resource_kind: resource_kind.to_owned(),
-            device_uid: device_uid.to_owned(),
+            report_kind: report_kind.into_owned(),
+            cluster_id: cluster_id.into_owned(),
+            namespace: namespace.into_owned(),
+            resource_name: resource_name.into_owned(),
+            resource_kind: resource_kind.into_owned(),
+            device_uid: device_uid.into_owned(),
             content_digest,
             max_severity: max_sev_text.to_owned(),
             severity_id,

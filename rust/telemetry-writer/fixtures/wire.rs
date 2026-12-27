@@ -50,4 +50,3 @@ pub fn encode_string_map_entry(key: &str, value: &str) -> Vec<u8> {
     encode_str_field(2, value, &mut entry);
     entry
 }
-

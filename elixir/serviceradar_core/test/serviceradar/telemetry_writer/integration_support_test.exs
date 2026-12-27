@@ -12,12 +12,19 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   describe "Settings" do
     test "flush overrides require a coalesced dataset" do
       settings = Settings.defaults()
-      excluded = ~w(k8s_nodes k8s_public_endpoints bmp_router_state exposure_transitions exposure_dimensions
+
+      excluded =
+        ~w(k8s_nodes k8s_public_endpoints bmp_router_state exposure_transitions exposure_dimensions
                     exposure_snapshots edge_record_audit edge_record_quarantine edge_record_dlq default telemetry)
-      for dataset <- excluded ++ ~w(metrics logs flows edge_record), field <- ~w(rows bytes age_ms) do
+
+      for dataset <- excluded ++ ~w(metrics logs flows edge_record),
+          field <- ~w(rows bytes age_ms) do
         attrs = %{dataset_flush: %{dataset => %{"max_#{field}" => 1}}}
-        assert Settings.to_snapshot_map(attrs)["flush_#{field}"][dataset] == if(dataset in excluded, do: nil, else: 1)
-        assert Settings.changeset(settings, attrs).valid? == (dataset not in excluded)
+
+        assert Settings.to_snapshot_map(attrs)["flush_#{field}"][dataset] ==
+                 if(dataset in excluded, do: nil, else: 1)
+
+        assert Settings.changeset(settings, attrs).valid? == dataset not in excluded
       end
     end
 
@@ -26,10 +33,15 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       flush = %{"logs" => %{"max_rows" => 4_294_967_296, "max_bytes" => 4096}}
       settings = Settings.defaults()
       attrs = %{dataset_flush: flush, bucket_counts: counts}
-      assert %{dataset_flush: [_], bucket_counts: [_]} = errors_on(Settings.changeset(settings, attrs))
 
-      for invalid <- [%{"unknown" => %{"max_rows" => 1}}, %{"logs" => %{"rows" => 1}},
-                      %{"logs" => %{"max_age_ms" => 18_446_744_073_709_551_616}}] do
+      assert %{dataset_flush: [_], bucket_counts: [_]} =
+               errors_on(Settings.changeset(settings, attrs))
+
+      for invalid <- [
+            %{"unknown" => %{"max_rows" => 1}},
+            %{"logs" => %{"rows" => 1}},
+            %{"logs" => %{"max_age_ms" => 18_446_744_073_709_551_616}}
+          ] do
         refute Settings.changeset(settings, %{dataset_flush: invalid}).valid?
       end
 
@@ -40,7 +52,9 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
 
       query = fn sql -> {:ok, send(self(), {:ddl, sql})} end
       assert {:ok, 1} = StarRocksTuning.apply_bucket_counts(query, "serviceradar", counts)
-      assert_received {:ddl, "ALTER TABLE serviceradar.events DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"}
+
+      assert_received {:ddl,
+                       "ALTER TABLE serviceradar.events DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"}
     end
 
     test "defaults match TelemetryWriterSettings and keep read-time redaction disabled" do
@@ -168,7 +182,10 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       digest = Base.encode16(:crypto.hash(:sha256, payload), case: :lower)
       key = "oui_table.v3.#{digest}.payload"
       assert_receive {:write, kind, bucket, first, bytes}
-      assert {kind, bucket, first, bytes} == {:payload, "SERVICERADAR_WRITER_SNAPSHOTS", key, payload}
+
+      assert {kind, bucket, first, bytes} ==
+               {:payload, "SERVICERADAR_WRITER_SNAPSHOTS", key, payload}
+
       assert_receive {:write, :cas, ^bucket, "oui_table", manifest_json}
       assert Jason.decode!(manifest_json) == manifest
     end
@@ -222,7 +239,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert custom_json["max_ack_pending"] == 512
 
       grants_json =
-        SnapshotPublisher.encode_edge_grants_snapshot([
+        [
           %{
             revocation_id: "r-1",
             agent_id: "agent-1",
@@ -230,7 +247,8 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
             start_ns: 150,
             end_ns: 160
           }
-        ], %{"scope" => "default"})
+        ]
+        |> SnapshotPublisher.encode_edge_grants_snapshot(%{"scope" => "default"})
         |> Jason.decode!()
 
       assert grants_json["grants"] == []
@@ -412,16 +430,34 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       live = HealthRegistry.record_heartbeat(state, "example", report)
       assert HealthRegistry.cluster_health(live).healthy
       opened = HealthRegistry.record_heartbeat(live, "example", %{report | cutover_open: true})
+
       assert "serviceradar-event-writer-logs-b127" in HealthRegistry.cluster_health(opened).streams_without_consumers
     end
 
     test "unhealthy replicas retain heartbeat diagnostics" do
       for {reason, store} <- [{"store_unready", false}, {"missing_durables", true}] do
-        payload = %{"ready" => false, "store_ready" => store, "bindings_ok" => not store,
-                    "nats_ok" => true, "snapshots_ok" => true, "readiness_reason" => reason}
+        payload = %{
+          "ready" => false,
+          "store_ready" => store,
+          "bindings_ok" => not store,
+          "nats_ok" => true,
+          "snapshots_ok" => true,
+          "readiness_reason" => reason
+        }
+
         state = HealthRegistry.record_heartbeat(HealthRegistry.new(), "example", payload)
-        assert %{healthy: false, replicas: [%{readiness_reason: ^reason, store_ready: ^store,
-                snapshots_ok: true, nats_ok: true}]} = HealthRegistry.cluster_health(state)
+
+        assert %{
+                 healthy: false,
+                 replicas: [
+                   %{
+                     readiness_reason: ^reason,
+                     store_ready: ^store,
+                     snapshots_ok: true,
+                     nats_ok: true
+                   }
+                 ]
+               } = HealthRegistry.cluster_health(state)
       end
     end
 
@@ -432,7 +468,13 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       refute "serviceradar-event-writer-edge-record-dlq" in state.required_streams
       assert "serviceradar-event-writer-logs-b127" in state.required_streams
       assert "serviceradar-event-writer-snmp-traps-b064" in state.required_streams
-      {upper, lower} = Enum.split_with(state.required_streams, &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1))
+
+      {upper, lower} =
+        Enum.split_with(
+          state.required_streams,
+          &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1)
+        )
+
       heartbeat = fn names -> %{ready: true, cutover_open: true, active_streams: names} end
 
       live =
@@ -442,8 +484,10 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
 
       assert HealthRegistry.cluster_health(live, now_ms: 80).healthy
 
-      for partial <- [HealthRegistry.record_heartbeat(live, "upper", %{ready: false}, 80),
-                      HealthRegistry.prune_stale(live, 120)] do
+      for partial <- [
+            HealthRegistry.record_heartbeat(live, "upper", %{ready: false}, 80),
+            HealthRegistry.prune_stale(live, 120)
+          ] do
         report = HealthRegistry.cluster_health(partial, now_ms: 120)
         refute report.healthy
         assert report.streams_without_consumers == upper

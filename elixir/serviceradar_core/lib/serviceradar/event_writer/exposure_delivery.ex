@@ -121,9 +121,11 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
     if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
       payload = Jason.encode!(%{table: table, rows: chunk, label: opts[:label]})
 
-      with {:ok, conn} <- ServiceRadar.NATS.Connection.get(),
+      with {:ok, conn} <- Connection.get(),
            {:ok, %{body: "ok"}} <-
-             Gnat.request(conn, "telemetry.writer.exposure.load", payload, receive_timeout: 60_000) do
+             Gnat.request(conn, "telemetry.writer.exposure.load", payload,
+               receive_timeout: 60_000
+             ) do
         {:ok, %{loaded: length(chunk), label: opts[:label]}}
       else
         _ -> {:error, :exposure_load_unconfirmed}

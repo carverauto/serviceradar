@@ -22,8 +22,15 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
         }]
     });
     apply_test_snapshot(&reg, "rule_set", &serde_json::to_vec(&rules).unwrap());
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
-    for (state, kind) in [("unhealthy", CandidateKind::Match), ("healthy", CandidateKind::RecoveryMatch)] {
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    for (state, kind) in [
+        ("unhealthy", CandidateKind::Match),
+        ("healthy", CandidateKind::RecoveryMatch),
+    ] {
         let attrs = serde_json::json!({
             "serviceradar.ingest.subject":"forged","serviceradar.ingest":"forged",
             "serviceradar":{"ingest":{"subject":"forged"},"keep":"example"},
@@ -59,8 +66,17 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
         for m in [msg("logs.internal.health", &json), msg("logs.otel", &req)] {
             let mut sinks = ndjson_sinks();
             let mut out = TransformOutputs::default();
-            assert_eq!(transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out)
-                .unwrap(), TransformOutcome::Stored);
+            assert_eq!(
+                transform(
+                    &m,
+                    &ctx,
+                    &mut ScratchArena::with_defaults(),
+                    &mut sinks,
+                    &mut out
+                )
+                .unwrap(),
+                TransformOutcome::Stored
+            );
             let attrs = &rows(&sinks, TableId::Logs)[0]["attributes"];
             assert_eq!(attrs["serviceradar.ingest"]["subject"], m.subject);
             assert!(attrs.get("serviceradar.ingest.subject").is_none());
@@ -74,21 +90,30 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             assert_eq!(stored["observables"][0]["name"], "192.0.2.2");
             assert_eq!(stored["unmapped"]["waf"]["client_ip"], "192.0.2.2");
             assert_eq!(stored["observables"][1]["name"], "example");
-            assert_eq!(stored["metadata"]["security_signal"]["request_id"], "req-example");
+            assert_eq!(
+                stored["metadata"]["security_signal"]["request_id"],
+                "req-example"
+            );
             assert_eq!(stored["unmapped"]["waf"]["request_path"], "/example");
             let summary: Value = serde_json::from_str(&out.event_rows[0]).unwrap();
             assert_eq!(summary["id"], stored["id"]);
             assert_eq!(summary["id"].as_str().unwrap().as_bytes()[14], b'7');
             assert!(summary["time"].as_str().unwrap().ends_with('Z'));
             assert_eq!(stored["log_name"], "health.core.state_change");
-            assert_eq!(stored["unmapped"]["log_attributes"]["health.new_state"], state);
+            assert_eq!(
+                stored["unmapped"]["log_attributes"]["health.new_state"],
+                state
+            );
             assert_eq!(out.candidates.len(), 1);
             let c = &out.candidates[0];
             assert_eq!(c.rule_id, "core_health_check_unhealthy");
             assert_eq!(c.group_key, "health.entity_id=check-a");
             assert_eq!(c.kind_enum(), kind);
             let event: Value = serde_json::from_str(&c.inline_payload_json).unwrap();
-            assert_eq!(stored["unmapped"]["log_resource_attributes"]["service.name"], "svc-swapped");
+            assert_eq!(
+                stored["unmapped"]["log_resource_attributes"]["service.name"],
+                "svc-swapped"
+            );
             assert_eq!(event["attributes.health.new_state"], state);
             assert!(event.get("unmapped").is_none());
         }
@@ -101,8 +126,10 @@ fn long_source_identities_preserve_the_entire_message_id() {
     let id = "a".repeat(300);
     let mut buf = wire::StackStr::new();
     m.nats_msg_id = Some(&id);
-    assert_eq!(wire::format_msg_identity(&m, &mut buf),
-        Some("sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"));
+    assert_eq!(
+        wire::format_msg_identity(&m, &mut buf),
+        Some("sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4")
+    );
 }
 
 #[test]
@@ -117,9 +144,12 @@ fn normalized_transport_fields_are_recorded_from_delivery() {
     let mut sinks = ndjson_sinks();
     assert_eq!(run(&m, &mut sinks), TransformOutcome::Stored);
     let row = &rows(&sinks, TableId::Logs)[0];
-    assert_eq!(row["attributes"]["serviceradar.ingest"], serde_json::json!({
-        "subject": "logs.normalized.syslog", "source_kind": "syslog",
-        "received_at": "2025-06-15T15:06:40.000000Z",
-        "reply_to": "example.reply", "ruleset_id": "example-rules"
-    }));
+    assert_eq!(
+        row["attributes"]["serviceradar.ingest"],
+        serde_json::json!({
+            "subject": "logs.normalized.syslog", "source_kind": "syslog",
+            "received_at": "2025-06-15T15:06:40.000000Z",
+            "reply_to": "example.reply", "ruleset_id": "example-rules"
+        })
+    );
 }

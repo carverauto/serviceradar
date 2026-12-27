@@ -248,7 +248,9 @@ impl CompiledRuleIndex {
                     continue;
                 }
                 let severity_id = resolve_promotion_severity(record.raw, &rule.event);
-                output.promotions.push(promotion(rule, &compiled.read_fields, severity_id));
+                output
+                    .promotions
+                    .push(promotion(rule, &compiled.read_fields, severity_id));
                 // Match LogPromotion's Enum.find first-match semantics.
                 break;
             }
@@ -264,8 +266,13 @@ fn compile_stateful_rules(
     let mut active: Vec<(usize, StatefulRule)> = rules
         .into_iter()
         .enumerate()
-        .filter(|(_, r)| r.enabled && r.group_by.iter().enumerate()
-            .all(|(idx, key)| !r.group_by[..idx].contains(key)))
+        .filter(|(_, r)| {
+            r.enabled
+                && r.group_by
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, key)| !r.group_by[..idx].contains(key))
+        })
         .collect();
     active.sort_by_key(|(orig, r)| (r.priority, *orig));
 
@@ -275,8 +282,11 @@ fn compile_stateful_rules(
 
     for (idx, (_, rule)) in active.into_iter().enumerate() {
         let predicates = CompiledPredicates::compile(&rule.match_clause);
-        let recovery_predicates = rule.match_clause.get("recovery")
-            .and_then(Value::as_object).map(CompiledPredicates::compile);
+        let recovery_predicates = rule
+            .match_clause
+            .get("recovery")
+            .and_then(Value::as_object)
+            .map(CompiledPredicates::compile);
         let read_fields =
             collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert);
 
@@ -335,9 +345,12 @@ fn compile_promotion_rules(
     (compiled, buckets, catch_all_count)
 }
 
-fn promotion(rule: &PromotionRule, read_fields: &Arc<[String]>, severity_id: i64) -> PromotionMatch {
-    let (should_alert, alert_config) =
-        should_create_promotion_alert(&rule.event, severity_id);
+fn promotion(
+    rule: &PromotionRule,
+    read_fields: &Arc<[String]>,
+    severity_id: i64,
+) -> PromotionMatch {
+    let (should_alert, alert_config) = should_create_promotion_alert(&rule.event, severity_id);
     PromotionMatch {
         rule_id: rule.rule_id.clone(),
         rule_revision: rule.rule_revision,

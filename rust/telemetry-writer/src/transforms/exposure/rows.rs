@@ -19,7 +19,6 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::Value;
 
-
 use crate::transforms::TransformOutcome;
 use crate::transforms::events::{non_empty_trimmed, parse_timestamp_micros};
 
@@ -74,7 +73,9 @@ pub(super) fn parse_transition<'a>(
             format!("device_ord out of range: {device_ord}"),
         ));
     }
-    p.changed_at.as_deref().and_then(parse_timestamp_micros)
+    p.changed_at
+        .as_deref()
+        .and_then(parse_timestamp_micros)
         .ok_or_else(|| invalid("invalid_changed_at", "changed_at timestamp required"))?;
     let (Some(transition_seq), Some(transition_xid)) = (
         p.transition_seq.filter(|&v| v > 0),
@@ -115,7 +116,9 @@ pub(super) fn parse_transition<'a>(
                 ),
             ));
         }
-        p.retired_at.as_deref().and_then(parse_timestamp_micros)
+        p.retired_at
+            .as_deref()
+            .and_then(parse_timestamp_micros)
             .ok_or_else(|| invalid("invalid_retired_at", "retired_at timestamp required"))?;
         return Ok(TransitionRow::Lifecycle(LifecycleRow {
             device_ord,
@@ -142,7 +145,7 @@ pub(super) fn parse_transition<'a>(
         ));
     };
     match p.state.as_deref() {
-        Some("active" | "resolved") => {},
+        Some("active" | "resolved") => {}
         other => {
             return Err(invalid(
                 "invalid_fact_state",
@@ -165,10 +168,16 @@ pub(super) fn parse_transition<'a>(
         ));
     }
     if !matches!(p.severity, None | Some(Value::Null | Value::String(_))) {
-        return Err(invalid("invalid_severity", "severity must be null or string"));
+        return Err(invalid(
+            "invalid_severity",
+            "severity must be null or string",
+        ));
     }
     Ok(TransitionRow::Fact(FactRow {
-        device_ord, cve_ord, pkg_ord, transition_seq,
+        device_ord,
+        cve_ord,
+        pkg_ord,
+        transition_seq,
     }))
 }
 
@@ -218,7 +227,9 @@ pub(super) fn parse_dimension<'a>(
         .transition_seq
         .filter(|&v| v > 0)
         .ok_or_else(|| invalid("invalid_transition_seq", "positive transition_seq required"))?;
-    p.updated_at.as_deref().and_then(parse_timestamp_micros)
+    p.updated_at
+        .as_deref()
+        .and_then(parse_timestamp_micros)
         .ok_or_else(|| invalid("invalid_updated_at", "updated_at timestamp required"))?;
     match p.dimension.as_deref() {
         Some("cve") => {
@@ -241,10 +252,7 @@ pub(super) fn parse_dimension<'a>(
                     format!("epss_score out of [0, 1]: {score}"),
                 ));
             }
-            Ok(DimensionRow::Cve {
-                cve_ord,
-                seq,
-            })
+            Ok(DimensionRow::Cve { cve_ord, seq })
         }
         Some("package") => {
             let (Some(pkgver_ord), Some(_), Some(_), Some(_), Some(_)) = (
@@ -259,10 +267,7 @@ pub(super) fn parse_dimension<'a>(
                     "pkgver_ord, pkg_ord, package_identity_key, package_name, installed_version required",
                 ));
             };
-            Ok(DimensionRow::Package {
-                pkgver_ord,
-                seq,
-            })
+            Ok(DimensionRow::Package { pkgver_ord, seq })
         }
         other => Err(invalid(
             "invalid_dimension_kind",

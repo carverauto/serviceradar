@@ -90,10 +90,14 @@ defmodule ServiceRadar.TelemetryWriter.NatsSubscription do
   defp subscribe(conn, subject, state) do
     with {:ok, sid} <- Gnat.sub(conn, self(), subject) do
       case Map.get(state, :rpc_subject) do
-        nil -> {:ok, sid}
+        nil ->
+          {:ok, sid}
+
         rpc ->
           case Gnat.sub(conn, self(), rpc, queue_group: "writer-seasonal") do
-            {:ok, _} -> {:ok, sid}
+            {:ok, _} ->
+              {:ok, sid}
+
             error ->
               Gnat.unsub(conn, sid)
               error

@@ -39,14 +39,27 @@ pub fn metric_matches<'a>(metric: impl Into<Node<'a>>, match_clause: &Map<String
         }
     }
 
-    if let Some(expected) = match_clause.get("attribute_equals").filter(|v| !v.is_null()) {
-        let Some(fields) = expected.as_object() else { return false };
-        if !fields.iter().all(|(key, value)| match_value(metric_field(obj, key), value)) {
+    if let Some(expected) = match_clause
+        .get("attribute_equals")
+        .filter(|v| !v.is_null())
+    {
+        let Some(fields) = expected.as_object() else {
+            return false;
+        };
+        if !fields
+            .iter()
+            .all(|(key, value)| match_value(metric_field(obj, key), value))
+        {
             return false;
         }
     }
-    if let Some(expected) = match_clause.get("resource_attribute_equals").filter(|v| !v.is_null()) {
-        let Some(fields) = expected.as_object() else { return false };
+    if let Some(expected) = match_clause
+        .get("resource_attribute_equals")
+        .filter(|v| !v.is_null())
+    {
+        let Some(fields) = expected.as_object() else {
+            return false;
+        };
         for (key, value) in fields {
             if !match_value(resource_field(obj, key), value) {
                 return false;
@@ -59,8 +72,11 @@ pub fn metric_matches<'a>(metric: impl Into<Node<'a>>, match_clause: &Map<String
 pub(super) fn resource_field<'a>(obj: Node<'a>, key: &str) -> Option<Node<'a>> {
     let field = match key {
         "serviceradar.metric" | "serviceradar.metric_name" => Some("metric_name"),
-        "serviceradar.metric_type" | "serviceradar.device_id" | "serviceradar.agent_id"
-        | "serviceradar.gateway_id" | "serviceradar.partition" => key.strip_prefix("serviceradar."),
+        "serviceradar.metric_type"
+        | "serviceradar.device_id"
+        | "serviceradar.agent_id"
+        | "serviceradar.gateway_id"
+        | "serviceradar.partition" => key.strip_prefix("serviceradar."),
         _ => None,
     };
     field.and_then(|name| obj.get(name))
@@ -70,9 +86,11 @@ pub(super) fn metric_field<'a>(obj: Node<'a>, key: &str) -> Option<Node<'a>> {
     match key {
         "metric_name" | "metric_type" | "unit" | "value" | "device_id" | "agent_id"
         | "gateway_id" | "partition" | "series_key" => obj.get(key),
-        "tags" | "metadata" => {
-            Some(obj.get(key).filter(|v| v.is_object()).unwrap_or_else(Node::empty))
-        }
+        "tags" | "metadata" => Some(
+            obj.get(key)
+                .filter(|v| v.is_object())
+                .unwrap_or_else(Node::empty),
+        ),
         _ => {
             let (root, path) = key.split_once('.')?;
             if !matches!(root, "tags" | "metadata") {
@@ -131,7 +149,10 @@ pub(crate) fn evaluate_condition(
     }
 
     let obj = metric.as_object();
-    let value = obj.and_then(|m| m.get("value")).and_then(Node::scalar).and_then(metric_number);
+    let value = obj
+        .and_then(|m| m.get("value"))
+        .and_then(Node::scalar)
+        .and_then(metric_number);
     let baseline = metric_baseline(obj, condition);
     let multiplier = condition_number(condition, "baseline_multiplier").unwrap_or(1.0);
     let offset = condition_number(condition, "baseline_offset").unwrap_or(0.0);
@@ -152,7 +173,10 @@ pub(crate) fn evaluate_condition(
         details.insert("value".to_owned(), Value::Number(v));
     }
     if !comparison.is_empty() {
-        details.insert("comparison".to_owned(), Value::String(comparison.to_ascii_lowercase()));
+        details.insert(
+            "comparison".to_owned(),
+            Value::String(comparison.to_ascii_lowercase()),
+        );
     }
     if let Some(t) = threshold.and_then(serde_json::Number::from_f64) {
         details.insert("threshold".to_owned(), Value::Number(t));
@@ -170,16 +194,15 @@ pub(crate) fn evaluate_condition(
     (violated, details)
 }
 
-fn metric_baseline(
-    metric: Option<Node<'_>>,
-    condition: &Map<String, Value>,
-) -> Option<f64> {
+fn metric_baseline(metric: Option<Node<'_>>, condition: &Map<String, Value>) -> Option<f64> {
     condition_number(condition, "baseline_value")
         .or_else(|| condition_number(condition, "baseline"))
         .or_else(|| {
             let path = condition.get("baseline_path").and_then(Value::as_str)?;
             let obj = metric?;
-            metric_field(obj, path).and_then(Node::scalar).and_then(metric_number)
+            metric_field(obj, path)
+                .and_then(Node::scalar)
+                .and_then(metric_number)
         })
 }
 
@@ -241,7 +264,9 @@ fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: 
         return false;
     };
     let mut buf = [0; 3];
-    let Some(key) = buf.get_mut(..comparison.len()) else { return false };
+    let Some(key) = buf.get_mut(..comparison.len()) else {
+        return false;
+    };
     key.copy_from_slice(comparison.as_bytes());
     key.make_ascii_lowercase();
     match std::str::from_utf8(key).unwrap() {

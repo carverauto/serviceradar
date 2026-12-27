@@ -12,6 +12,9 @@ use parking_lot::RwLock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -76,29 +79,49 @@ impl<T> Default for SlotState<T> {
 /// read lock (typically ~10 ns), while digest verification, deserialization, and
 /// index construction happen completely outside the lock before the pointer swap.
 pub struct SnapshotSlot<T> {
+    id: u64,
     name: String,
+    active_version: AtomicU64,
     state: RwLock<SlotState<T>>,
 }
 
 impl<T> SnapshotSlot<T> {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            id: NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed),
             name: name.into(),
+            active_version: AtomicU64::new(0),
             state: RwLock::new(SlotState::default()),
         }
+    }
+
+    #[inline]
+    pub fn slot_id(&self) -> u64 {
+        self.id
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Lock-free active version (`0` before the first valid load).
+    #[inline]
+    pub fn active_version(&self) -> u64 {
+        self.active_version.load(Ordering::Acquire)
+    }
+
     /// Returns the currently active snapshot entry, or `None` before the first valid load.
+    #[inline]
     pub fn load(&self) -> Option<Arc<SnapshotEntry<T>>> {
+        if self.active_version.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         self.state.read().current.clone()
     }
 
+    #[inline]
     pub fn is_ready(&self) -> bool {
-        self.state.read().current.is_some()
+        self.active_version.load(Ordering::Acquire) != 0
     }
 
     pub fn version(&self) -> Option<u64> {
@@ -253,9 +276,11 @@ impl<T> SnapshotSlot<T> {
             }
         }
 
+        let ver = entry.version.max(1);
         guard.current = Some(Arc::clone(&entry));
         guard.rejected_version = None;
         guard.rejected_reason = None;
+        self.active_version.store(ver, Ordering::Release);
         Ok(entry)
     }
 
@@ -366,7 +391,8 @@ impl NatsSnapshotWatcher {
         let name = manifest.snapshot_name()?;
         let digest = manifest.normalized_sha256()?;
         if self.registry.health_report().iter().any(|slot| {
-            slot.name == manifest.name && slot.version == Some(manifest.version)
+            slot.name == manifest.name
+                && slot.version == Some(manifest.version)
                 && slot.sha256.as_deref() == Some(digest.as_str())
         }) {
             return Ok(());

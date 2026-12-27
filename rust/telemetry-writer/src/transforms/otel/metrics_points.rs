@@ -142,7 +142,9 @@ fn emit_metric(
                 let u = m.read_str()?;
                 unit = (!u.is_empty()).then_some(u);
             }
-            (5 | 7 | 9 | 10 | 11, wire::WIRE_LEN_DELIM) => data = Some((mtag, m.read_len_delimited()?)),
+            (5 | 7 | 9 | 10 | 11, wire::WIRE_LEN_DELIM) => {
+                data = Some((mtag, m.read_len_delimited()?))
+            }
             _ => m.skip(mwt)?,
         }
     }

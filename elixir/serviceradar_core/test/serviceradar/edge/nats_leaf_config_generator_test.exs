@@ -93,6 +93,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
 
   test "a slug cannot replace the site ID" do
     leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
+
     assert_raise ArgumentError, fn ->
       NatsLeafConfigGenerator.generate_config(%{name: "Lab", slug: "lab-west"}, leaf)
     end
@@ -181,7 +182,12 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
   end
 
   describe "edge-site leaf bundle templates" do
-    @site %{id: "00000000-0000-4000-8000-000000000198", name: "NYC Office", slug: "nyc-office", nats_leaf_url: "tls://192.0.2.50:4222"}
+    @site %{
+      id: "00000000-0000-4000-8000-000000000198",
+      name: "NYC Office",
+      slug: "nyc-office",
+      nats_leaf_url: "tls://192.0.2.50:4222"
+    }
     @leaf %{upstream_url: "tls://acme.nats.serviceradar.cloud:7422", local_listen: "0.0.0.0:4222"}
 
     test "the leaf remote dials the leaf server's upstream URL" do

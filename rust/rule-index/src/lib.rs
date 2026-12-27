@@ -17,17 +17,18 @@ mod trie;
 
 pub use compiler::{CompiledRuleIndex, IndexStats};
 pub use matcher::{
-    GroupValue,
-    anomaly_open_rule, build_group, canonicalize_group_key, event_candidate, event_matches, log_matches,
-    metric_condition_result, metric_matches, rule_matches_event, rule_matches_log,
-    rule_matches_metric, rule_recovers_event, unknown_match_keys,
+    GroupKeyBuilder, GroupValue, MAX_GROUP_KEY_BYTES, anomaly_open_rule, build_group,
+    canonicalize_group_key, event_candidate, event_matches, log_matches, metric_condition_result,
+    metric_matches, rule_matches_event, rule_matches_log, rule_matches_metric, rule_recovers_event,
+    unknown_match_keys,
 };
 pub use model::{
-    CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, ReadFields, RecordView,
-    RuleSetSnapshot, Signal, StatefulRule,
+    CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, ReadFields,
+    RecordView, RuleSetSnapshot, Signal, StatefulRule,
 };
 pub use promotion::{
-    promotion_alert_enabled, resolve_promotion_severity, rule_matches_promotion, should_create_promotion_alert,
+    promotion_alert_enabled, resolve_promotion_severity, rule_matches_promotion,
+    should_create_promotion_alert,
 };
 pub use trie::SubjectTrie;
 

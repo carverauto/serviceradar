@@ -99,7 +99,15 @@ pub(super) fn emit_number_point(
 
     let mut attr_hash_hex = [0u8; 32];
     let mut id_hex = [0u8; 36];
-    point_keys(dp, 7, timestamp_us, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
+    point_keys(
+        dp,
+        7,
+        timestamp_us,
+        ident,
+        arena,
+        &mut attr_hash_hex,
+        &mut id_hex,
+    )?;
     let attr_hash = unsafe { std::str::from_utf8_unchecked(&attr_hash_hex[..]) };
     let id = unsafe { std::str::from_utf8_unchecked(&id_hex[..]) };
 
@@ -107,15 +115,21 @@ pub(super) fn emit_number_point(
     wire::write_sorted_kv_slices_json(dp, 7, &mut arena.scratch_str, 0)?;
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelMetricPoints) {
+        use crate::transforms::logs::nul;
+        let metric_name = nul::replace_nul_cow(ident.metric_name);
+        let unit = nul::replace_nul_opt(ident.unit);
+        let service_name = nul::replace_nul_cow(ident.service_name);
+        let scope_name = nul::replace_nul_cow(ident.scope_name);
+        let service_instance_id = nul::replace_nul_cow(ident.service_instance_id);
         sink.begin_row(ctx.msg_idx);
         sink.push_str(id); // 0: id
         sink.push_timestamp_micros(timestamp_us); // 1: timestamp
-        sink.push_str(ident.metric_name); // 2: metric_name
+        sink.push_str(&metric_name); // 2: metric_name
         sink.push_str(metric_type); // 3: metric_type
-        sink.push_opt_str(ident.unit); // 4: unit
+        sink.push_opt_str(unit.as_deref()); // 4: unit
         sink.push_opt_str(temporality); // 5: temporality
         sink.push_opt_bool(is_monotonic); // 6: is_monotonic
-        sink.push_str(ident.service_name); // 7: service_name
+        sink.push_str(&service_name); // 7: service_name
         sink.push_json_raw(&arena.scratch_str); // 8: attributes
         sink.push_str(attr_hash); // 9: attributes_hash
         sink.push_opt_f64(value); // 10: value
@@ -124,8 +138,8 @@ pub(super) fn emit_number_point(
         sink.push_null(); // 13: bucket_counts
         sink.push_null(); // 14: explicit_bounds
         sink.push_opt_i64((start_ns > 0).then(|| saturating_i64(start_ns))); // 15: start_time_unix_nano
-        sink.push_str(ident.scope_name); // 16: scope_name
-        sink.push_str(ident.service_instance_id); // 17: service_instance_id
+        sink.push_str(&scope_name); // 16: scope_name
+        sink.push_str(&service_instance_id); // 17: service_instance_id
         sink.push_str(msg.ingest_identity); // 18: ingest_identity
         sink.push_str(msg.ingest_agent_id); // 19: ingest_agent_id
         sink.push_str(msg.ingest_partition); // 20: ingest_partition
@@ -168,7 +182,15 @@ pub(super) fn emit_histogram_point(
 
     let mut attr_hash_hex = [0u8; 32];
     let mut id_hex = [0u8; 36];
-    point_keys(dp, 9, timestamp_us, ident, arena, &mut attr_hash_hex, &mut id_hex)?;
+    point_keys(
+        dp,
+        9,
+        timestamp_us,
+        ident,
+        arena,
+        &mut attr_hash_hex,
+        &mut id_hex,
+    )?;
     let attr_hash = unsafe { std::str::from_utf8_unchecked(&attr_hash_hex[..]) };
     let id = unsafe { std::str::from_utf8_unchecked(&id_hex[..]) };
 
@@ -190,15 +212,21 @@ pub(super) fn emit_histogram_point(
     })?;
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OtelMetricPoints) {
+        use crate::transforms::logs::nul;
+        let metric_name = nul::replace_nul_cow(ident.metric_name);
+        let unit = nul::replace_nul_opt(ident.unit);
+        let service_name = nul::replace_nul_cow(ident.service_name);
+        let scope_name = nul::replace_nul_cow(ident.scope_name);
+        let service_instance_id = nul::replace_nul_cow(ident.service_instance_id);
         sink.begin_row(ctx.msg_idx);
         sink.push_str(id); // 0: id
         sink.push_timestamp_micros(timestamp_us); // 1: timestamp
-        sink.push_str(ident.metric_name); // 2: metric_name
+        sink.push_str(&metric_name); // 2: metric_name
         sink.push_str("histogram"); // 3: metric_type
-        sink.push_opt_str(ident.unit); // 4: unit
+        sink.push_opt_str(unit.as_deref()); // 4: unit
         sink.push_str(temporality); // 5: temporality
         sink.push_null(); // 6: is_monotonic
-        sink.push_str(ident.service_name); // 7: service_name
+        sink.push_str(&service_name); // 7: service_name
         sink.push_json_raw(&s[..attrs_end]); // 8: attributes
         sink.push_str(attr_hash); // 9: attributes_hash
         sink.push_null(); // 10: value
@@ -207,8 +235,8 @@ pub(super) fn emit_histogram_point(
         sink.push_str(&s[attrs_end..buckets_end]); // 13: bucket_counts
         sink.push_str(&s[buckets_end..]); // 14: explicit_bounds
         sink.push_opt_i64((start_ns > 0).then(|| saturating_i64(start_ns))); // 15: start_time_unix_nano
-        sink.push_str(ident.scope_name); // 16: scope_name
-        sink.push_str(ident.service_instance_id); // 17: service_instance_id
+        sink.push_str(&scope_name); // 16: scope_name
+        sink.push_str(&service_instance_id); // 17: service_instance_id
         sink.push_str(msg.ingest_identity); // 18: ingest_identity
         sink.push_str(msg.ingest_agent_id); // 19: ingest_agent_id
         sink.push_str(msg.ingest_partition); // 20: ingest_partition

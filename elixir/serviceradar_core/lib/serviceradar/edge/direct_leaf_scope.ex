@@ -21,7 +21,8 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   @spec build(map()) :: {:ok, scope()} | {:error, atom()}
   def build(params) when is_map(params) do
     with nats when is_map(nats) <- map_value(params, :nats),
-         {:ok, subject, logs_subject} <- subjects(map_value(nats, :subject), map_value(nats, :logs_subject)),
+         {:ok, subject, logs_subject} <-
+           subjects(map_value(nats, :subject), map_value(nats, :logs_subject)),
          stream when stream == @default_stream <- map_value(nats, :stream) || @default_stream do
       {:ok,
        %{
@@ -72,13 +73,21 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   def competing_subjects do
     streams = Config.load().streams ++ Config.load_flow().streams
+
     sources =
       for stream <- streams,
-          Config.jetstream_stream_name(stream) != "events" or stream.name not in ["EVENTS", "LOGS"],
+          Config.jetstream_stream_name(stream) != "events" or
+            stream.name not in ["EVENTS", "LOGS"],
           pattern <- consumer_patterns(stream),
           do: pattern
-    writer = [StateStreamSpec.state_stream_config(), StateStreamSpec.dlq_stream_config(),
-              StateStreamSpec.snmp_traps_stream_config(), StateStreamSpec.health_stream_config(1)]
+
+    writer = [
+      StateStreamSpec.state_stream_config(),
+      StateStreamSpec.dlq_stream_config(),
+      StateStreamSpec.snmp_traps_stream_config(),
+      StateStreamSpec.health_stream_config(1)
+    ]
+
     sources ++ Enum.flat_map(writer, & &1.subjects)
   end
 
@@ -92,12 +101,15 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   end
 
   def custom_signals("otel"), do: []
-  def custom_signals(prefix), do: for(suffix <- ~w(traces.raw metrics.raw metrics.derived), do: "#{prefix}.#{suffix}")
+
+  def custom_signals(prefix),
+    do: for(suffix <- ~w(traces.raw metrics.raw metrics.derived), do: "#{prefix}.#{suffix}")
 
   def subjects(prefix, explicit, patterns \\ competing_subjects()) do
     subject = prefix || @default_subject
 
-    with true <- is_binary(subject) and Enum.all?(custom_signals(subject), &available?(&1, patterns)),
+    with true <-
+           is_binary(subject) and Enum.all?(custom_signals(subject), &available?(&1, patterns)),
          logs = explicit || default_logs_subject(subject),
          true <- available?(logs, patterns) do
       {:ok, subject, logs}
@@ -109,12 +121,17 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   defp default_logs_subject("otel"), do: "logs.otel"
   defp default_logs_subject(subject), do: "#{subject}.logs"
 
-  def partitioned?(name), do: Regex.match?(~r/\A(?:logs|events)\.v1\.b(?:0[0-9]{2}|1[01][0-9]|12[0-7])\./, name)
+  def partitioned?(name),
+    do: Regex.match?(~r/\A(?:logs|events)\.v1\.b(?:0[0-9]{2}|1[01][0-9]|12[0-7])\./, name)
 
   def valid_subject_name?(value) when is_binary(value) do
-    not Regex.match?(~r/\Aevents\.(?:v1\.b[0-9]{3}\.)?(?:analytics|flow|ocsf|syslog|snmp)(?:\.|\z)/, value) and
+    not Regex.match?(
+      ~r/\Aevents\.(?:v1\.b[0-9]{3}\.)?(?:analytics|flow|ocsf|syslog|snmp)(?:\.|\z)/,
+      value
+    ) and
       not Regex.match?(~r/\Alogs\.(?:v1\.b[0-9]{3}\.)?normalized\./, value) and
-      (not Regex.match?(~r/\A(?:logs|events)\.v1\.b[0-9]{3}(?:\.|\z)/, value) or partitioned?(value)) and
+      (not Regex.match?(~r/\A(?:logs|events)\.v1\.b[0-9]{3}(?:\.|\z)/, value) or
+         partitioned?(value)) and
       Enum.all?(String.split(value, "."), &valid_subject_token?/1)
   end
 
@@ -122,6 +139,5 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   defp valid_subject_token?(token), do: Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, token)
 
-  defp map_value(map, key),
-    do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  defp map_value(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
 end

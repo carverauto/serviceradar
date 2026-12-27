@@ -60,11 +60,16 @@ impl<'a> TagSet<'a> {
 
     #[inline]
     pub(super) fn get(&self, name: &str) -> &'a str {
-        self.as_slice().iter().find(|(k, _)| *k == name).map_or("", |(_, v)| *v)
+        self.as_slice()
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map_or("", |(_, v)| *v)
     }
 
     pub(super) fn add_default(&mut self, name: &'a str, value: &'a str) -> bool {
-        value.is_empty() || self.as_slice().iter().any(|(k, _)| *k == name) || self.insert(name, value)
+        value.is_empty()
+            || self.as_slice().iter().any(|(k, _)| *k == name)
+            || self.insert(name, value)
     }
 
     pub(super) fn clear(&mut self) {
@@ -245,8 +250,11 @@ pub(super) fn finalize_series_key<'a>(
     let mut key = wire::StackStr::new();
     if key.push_str(json) {
         *slot = Some(Series {
-            prefix: prefix_hasher, first: prefix_first, interface: if_index,
-            tags: key, hex: *out_hex,
+            prefix: prefix_hasher,
+            first: prefix_first,
+            interface: if_index,
+            tags: key,
+            hex: *out_hex,
         });
     }
 }
@@ -257,7 +265,12 @@ pub(super) fn write_merged_tags_json(merged_tags: &[(&str, &str)], dst: &mut Str
     append_tags(merged_tags, dst);
 }
 
-pub(super) fn point_json(base: &TagSet<'_>, merged: &TagSet<'_>, prefix: &mut usize, dst: &mut String) {
+pub(super) fn point_json(
+    base: &TagSet<'_>,
+    merged: &TagSet<'_>,
+    prefix: &mut usize,
+    dst: &mut String,
+) {
     let tags = merged.as_slice();
     let base = base.as_slice();
     if !tags.starts_with(base) {

@@ -12,7 +12,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateTelemetryWriterSettings do
 
   def up do
     create_if_not_exists table(@table, primary_key: false, prefix: @prefix) do
-      add :id, :uuid, primary_key: true, null: false, default: fragment("gen_random_uuid()")
+      add :id, :uuid, primary_key: true, null: false
       add :singleton, :boolean, null: false, default: true
       add :version, :bigint, null: false, default: 1
 
@@ -30,7 +30,6 @@ defmodule ServiceRadar.Repo.Migrations.CreateTelemetryWriterSettings do
 
       add :bucket_counts, :map, null: false, default: %{}
       add :candidate_inline_max_bytes, :bigint, null: false, default: 524_288
-      add :starrocks_enabled, :boolean, null: false, default: false
 
       add :ack_wait_ms, :bigint, null: false, default: 15_000
       add :progress_interval_ms, :bigint, null: false, default: 5_000

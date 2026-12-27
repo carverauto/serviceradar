@@ -1,6 +1,8 @@
 defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.EventWriter.ConsumerReconciler
+  alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
   alias ServiceRadar.TelemetryWriter.StateConsumer
   alias ServiceRadar.TelemetryWriter.StateOwners.BlockLease
   alias ServiceRadar.TelemetryWriter.StateOwners.LeaseManager
@@ -16,8 +18,10 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       lease = %{family: :trivy_report, block: 1, fencing_token: 7, holder_id: "core-a"}
       assert {:ok, ^lease} = BlockLease.verify(lease, current_lease: lease)
+
       assert {:error, {:stale_fencing_token, _}} =
                BlockLease.verify(%{lease | fencing_token: 8}, current_lease: lease)
+
       assert {:error, {:lease_holder_mismatch, _}} =
                BlockLease.verify(lease, current_lease: Map.delete(lease, :holder_id))
 
@@ -67,9 +71,13 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
     test "a productive durable is polled again before the idle interval" do
       parent = self()
       ref = make_ref()
+
       state = %StateConsumer{
         polling: %{ref => %{durable_name: "busy"}},
-        connect_fun: fn -> send(parent, :polled); {:error, :offline} end,
+        connect_fun: fn ->
+          send(parent, :polled)
+          {:error, :offline}
+        end,
         retry_ms: 0,
         pull_interval_ms: 500
       }
@@ -94,7 +102,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
     test "failed ACK publication does not count as progress" do
       assert {:error, :offline} =
-               StateConsumer.handle_delivery(%{body: "example"}, fn "+ACK" -> {:error, :offline} end,
+               StateConsumer.handle_delivery(
+                 %{body: "example"},
+                 fn "+ACK" -> {:error, :offline} end,
                  route_fun: fn _, _ -> {:ok, %{}} end
                )
     end
@@ -107,9 +117,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         )
 
       durables = StateConsumer.durables(pid)
-      shared = ~w(service_catalog promotion_alert device_snmp_fact interface_host_observation
+
+      shared =
+        ~w(service_catalog promotion_alert device_snmp_fact interface_host_observation
                   trace_summary_refresh netflow_interface_cache bgp_routing_observation
                   mtr_path_observation adhoc_scan_result exposure_delivery k8s_node_snapshot edge_record_ledger)
+
       leased = ~w(trivy_report k8s_public_endpoints bmp_router_state bmp_peer_session
                   analytics_prediction analytics_inventory)
 
@@ -121,7 +134,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       leased_routes =
         for family <- leased, block <- 0..127 do
           token = "b" <> String.pad_leading(Integer.to_string(block), 3, "0")
-          {:leased_block, family, block, "state-v1-#{family}-#{token}", "state.v1.#{family}.#{token}"}
+
+          {:leased_block, family, block, "state-v1-#{family}-#{token}",
+           "state.v1.#{family}.#{token}"}
         end
 
       assert length(durables) == 780
@@ -169,9 +184,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   end
 
   test "shared source broker payload starts unlimited retries at the stream ack wait" do
-    config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
+    config = ConsumerReconciler.default_config()
     stream = Map.put(hd(config.streams), :consumer_ack_wait_ns, 8_000_000_000)
-    opts = ServiceRadar.EventWriter.ConsumerReconciler.ensure_opts(config, stream)
+    opts = ConsumerReconciler.ensure_opts(config, stream)
 
     payload =
       ServiceRadar.NATS.JetstreamConsumer.consumer_payload(
@@ -191,27 +206,41 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   describe "StateStreamReconciler" do
     test "settings read errors leave configured streams and durables untouched" do
       request = fn _, _ -> flunk("unexpected JetStream request") end
+
       assert {:error, :repo_unavailable} =
                StateStreamReconciler.reconcile_settings(request, {:error, :repo_unavailable}, [])
     end
 
     test "passive replicas skip boot, periodic and manual topology requests" do
       refute ServiceRadar.Cluster.ClusterStatus.coordinator?()
-      pid = start_supervised!({StateStreamReconciler,
-        name: :passive_writer_reconciler, interval_ms: 0, initial_delay_ms: 0,
-        connect_fun: fn -> flunk("passive replica connected") end})
+
+      pid =
+        start_supervised!(
+          {StateStreamReconciler,
+           name: :passive_writer_reconciler,
+           interval_ms: 0,
+           initial_delay_ms: 0,
+           connect_fun: fn -> flunk("passive replica connected") end}
+        )
+
       send(pid, :reconcile)
       assert :ok = StateStreamReconciler.reconcile(pid)
     end
 
-
     test "uses active profile, provisions SNMP_TRAPS per-block durables, and updates max_bytes" do
-      existing = Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
-        {source.stream_name, %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
-      end)
-      streams = start_supervised!({Agent, fn ->
-        %{streams: existing, durables: %{}, updates: []}
-      end})
+      existing =
+        Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
+          {source.stream_name,
+           %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
+        end)
+
+      streams =
+        start_supervised!(
+          {Agent,
+           fn ->
+             %{streams: existing, durables: %{}, updates: []}
+           end}
+        )
 
       request = fn subject, body ->
         case subject do
@@ -257,22 +286,43 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
           ] do
         previous = System.get_env(key)
         System.put_env(key, value)
-        on_exit(fn -> if previous, do: System.put_env(key, previous), else: System.delete_env(key) end)
+
+        on_exit(fn ->
+          if previous, do: System.put_env(key, previous), else: System.delete_env(key)
+        end)
       end
 
       query = fn _, [] ->
-        {:ok, %{rows: [["invalid.example", "otel.metrics.raw"], ["rum.beacons", nil],
-                       ["invalid.example", "events.analytics.inventory.lifecycle"],
-                       ["invalid.example", "events.v1.b017.flow.attribution"],
-                       ["invalid.example", "logs.*"], ["metrics.custom", nil],
-                       ["invalid.example", "metrics.custom"], ["events.otlp", "logs.collector.only.example"],
-                       ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"],
-                       ["events.custom", "logs.v1.b127.example"], ["invalid.example", "logs.v1.b128.example"]]}}
+        {:ok,
+         %{
+           rows: [
+             ["invalid.example", "otel.metrics.raw"],
+             ["rum.beacons", nil],
+             ["invalid.example", "events.analytics.inventory.lifecycle"],
+             ["invalid.example", "events.v1.b017.flow.attribution"],
+             ["invalid.example", "logs.*"],
+             ["metrics.custom", nil],
+             ["invalid.example", "metrics.custom"],
+             ["events.otlp", "logs.collector.only.example"],
+             ["edge.example", "collectorlogs"],
+             ["events.custom", "logs.otel"],
+             ["events.custom", "logs.v1.b127.example"],
+             ["invalid.example", "logs.v1.b128.example"]
+           ]
+         }}
       end
+
       assert {:error, :offline} =
-               ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(fn _, [] -> {:error, :offline} end)
-      assert {:ok, subjects} = ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(query)
-      assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact, otlp_subjects: subjects)
+               OtlpLogSubjects.load(fn _, [] -> {:error, :offline} end)
+
+      assert {:ok, subjects} = OtlpLogSubjects.load(query)
+
+      assert :ok =
+               StateStreamReconciler.reconcile_with(request,
+                 profile: :compact,
+                 otlp_subjects: subjects
+               )
+
       snapshot =
         ServiceRadar.TelemetryWriter.Settings.defaults()
         |> ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_settings_snapshot(subjects)
@@ -291,8 +341,11 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
-      for key <- ["events.serviceradar-event-writer-logs-b000",
-                  "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"] do
+
+      for key <- [
+            "events.serviceradar-event-writer-logs-b000",
+            "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"
+          ] do
         durable = Map.fetch!(st.durables, key)
         assert durable["max_deliver"] == -1
         assert durable["ack_wait"] == 15_000_000_000
@@ -312,6 +365,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1
+
       for bucket <- ~w(telemetry_block_leases SERVICERADAR_WRITER_LEASES) do
         config = st.streams["KV_#{bucket}"]["config"]
         assert config["subjects"] == ["$KV.#{bucket}.>"]
@@ -339,6 +393,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         filters = st.durables[key]["filter_subjects"]
         assert "#{prefix}.v1.b000.#{tail}" in filters
         refute subject in filters
+
         for block <- 1..127 do
           token = String.pad_leading(Integer.to_string(block), 3, "0")
           durable = st.durables["#{stream}.serviceradar-event-writer-#{family}-b#{token}"]
@@ -353,27 +408,41 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end
 
       assert "collectorlogs" in st.streams["events"]["config"]["subjects"]
+
       for prefix <- ~w(events.otlp events.custom edge.example),
           suffix <- ~w(traces.raw metrics.raw metrics.derived) do
         subject = "#{prefix}.#{suffix}"
-        if prefix == "edge.example", do: assert(subject in st.streams["events"]["config"]["subjects"])
+
+        if prefix == "edge.example",
+          do: assert(subject in st.streams["events"]["config"]["subjects"])
+
         owners =
           for family <- ~w(events logs),
-              filter <- st.durables["events.serviceradar-event-writer-#{family}-b000"]["filter_subjects"],
+              filter <-
+                st.durables["events.serviceradar-event-writer-#{family}-b000"]["filter_subjects"],
               matches?(String.split(filter, "."), String.split(subject, ".")),
               do: family
 
         assert owners == ["events"]
       end
 
-      for {subject, expected} <- [{"collectorlogs", [0]}, {"logs.collector.only.example", [0]}, {"logs.deployed.custom.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
-                                  {"logs.v1.b017.example", [17]}, {"logs.v1.b127.example", [127]}] do
-        matches = for block <- 0..127,
-                      token = String.pad_leading(Integer.to_string(block), 3, "0"),
-                      config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
-                      filter <- config["filter_subjects"] || [config["filter_subject"]],
-                      matches?(String.split(filter, "."), String.split(subject, ".")),
-                      do: block
+      for {subject, expected} <- [
+            {"collectorlogs", [0]},
+            {"logs.collector.only.example", [0]},
+            {"logs.deployed.custom.example", [0]},
+            {"logs.custom.region.example", [0]},
+            {"logs.v1.b000.example", [0]},
+            {"logs.v1.b017.example", [17]},
+            {"logs.v1.b127.example", [127]}
+          ] do
+        matches =
+          for block <- 0..127,
+              token = String.pad_leading(Integer.to_string(block), 3, "0"),
+              config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
+              filter <- config["filter_subjects"] || [config["filter_subject"]],
+              matches?(String.split(filter, "."), String.split(subject, ".")),
+              do: block
+
         assert matches == expected
       end
 
@@ -383,6 +452,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
                "traps.snmp.v1.*.b000"
 
       logs_key = "events.serviceradar-event-writer-logs-b000"
+
       Agent.update(streams, fn state ->
         update_in(state, [:durables, logs_key, "filter_subjects"], &["otel.metrics.raw" | &1])
       end)
@@ -397,14 +467,24 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert Agent.get(streams, & &1.streams["STATE_V1"]["config"]["max_bytes"]) == 512_000_000
       assert "STATE_V1" in Agent.get(streams, & &1.updates)
       updated = Agent.get(streams, & &1.durables)
-      assert "edge.example.metrics.raw" in updated["events.serviceradar-event-writer-events-b000"]["filter_subjects"]
+
+      assert "edge.example.metrics.raw" in updated["events.serviceradar-event-writer-events-b000"][
+               "filter_subjects"
+             ]
+
       refute "otel.metrics.raw" in updated[logs_key]["filter_subjects"]
-      assert "collectorlogs" in updated["events.serviceradar-event-writer-logs-b000"]["filter_subjects"]
+
+      assert "collectorlogs" in updated["events.serviceradar-event-writer-logs-b000"][
+               "filter_subjects"
+             ]
     end
   end
 
   defp matches?([">"], [_ | _]), do: true
-  defp matches?([head | rest], [token | tail]) when head == "*" or head == token, do: matches?(rest, tail)
+
+  defp matches?([head | rest], [token | tail]) when head == "*" or head == token,
+    do: matches?(rest, tail)
+
   defp matches?([], []), do: true
   defp matches?(_, _), do: false
 

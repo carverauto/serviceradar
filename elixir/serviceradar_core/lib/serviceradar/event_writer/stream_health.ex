@@ -94,7 +94,9 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
     domain = LeafSources.source_domain(source)
 
     measurements = %{count: 1, lag: lag}
-    measurements = if is_integer(active), do: Map.put(measurements, :active, active), else: measurements
+
+    measurements =
+      if is_integer(active), do: Map.put(measurements, :active, active), else: measurements
 
     :telemetry.execute(
       [:serviceradar, :event_writer, :leaf_source, status],

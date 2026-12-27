@@ -28,14 +28,13 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::match_row;
 use super::helpers::{
-    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE,
-    non_empty_trimmed, normalize_raw_utf8,
+    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE, non_empty_trimmed, normalize_raw_utf8,
     parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
 };
 use super::lazy_json::{is_json_object, lazy_non_empty_str, push_kv_str};
+use super::match_row;
 
 const OCSF_CATEGORY_FINDINGS: i32 = 2;
 const OCSF_STATUS_FAILURE: i32 = 2;
@@ -275,6 +274,15 @@ pub fn transform_falco(
     }
     res_attrs_json.push('}');
 
+    use crate::transforms::logs::nul;
+    let priority_clean = nul::replace_nul_opt(priority);
+    let message_clean = nul::replace_nul_cow(message);
+    let rule_name_clean = nul::replace_nul_opt(rule_name);
+    let hostname_clean = nul::replace_nul_opt(payload_hostname);
+    let scope_attrs_clean = nul::replace_json_nul_cow(&scope_attrs_json);
+    let log_attrs_clean = nul::replace_json_nul_cow(&log_attrs_json);
+    let res_attrs_clean = nul::replace_json_nul_cow(&res_attrs_json);
+
     if let Some(log_sink) = sink_for(sinks, TableId::Logs)
         && let Err(err) = write_log_row(
             log_sink,
@@ -283,26 +291,26 @@ pub fn transform_falco(
                 id: log_uuid_bytes,
                 timestamp_us: event_time_us,
                 ingest_identity: msg.ingest_identity,
-                severity_text: priority,
+                severity_text: priority_clean.as_deref(),
                 severity_number: Some(severity_to_otel_number(severity_id)),
-                body: Some(message),
+                body: Some(message_clean.as_ref()),
                 service_name: Some("falco"),
                 source: Some("falco"),
                 ingest_agent_id: msg.ingest_agent_id,
                 ingest_partition: msg.ingest_partition,
                 trace_id: None,
                 span_id: None,
-                event_name: rule_name,
+                event_name: rule_name_clean.as_deref(),
                 source_ip: None,
                 service_version: None,
                 observed_timestamp_us: Some(msg.received_at_us),
                 trace_flags: None,
-                service_instance: payload_hostname,
+                service_instance: hostname_clean.as_deref(),
                 scope_name: Some("falcosidekick"),
                 scope_version: None,
-                scope_attributes_json: &scope_attrs_json,
-                attributes_json: &log_attrs_json,
-                resource_attributes_json: &res_attrs_json,
+                scope_attributes_json: scope_attrs_clean.as_ref(),
+                attributes_json: log_attrs_clean.as_ref(),
+                resource_attributes_json: res_attrs_clean.as_ref(),
                 created_at_us: msg.received_at_us,
             },
         )
@@ -328,8 +336,14 @@ pub fn transform_falco(
     actor_json.push('}');
 
     let raw_utf8 = normalize_raw_utf8(msg.payload);
+    let raw_clean = nul::replace_json_nul_cow(raw_utf8.as_ref());
     // The payload is a sonic-validated JSON object, so its text is the `unmapped` document.
-    let unmapped_json = std::str::from_utf8(msg.payload).unwrap_or("{}");
+    let unmapped_clean =
+        nul::replace_json_nul_cow(std::str::from_utf8(msg.payload).unwrap_or("{}"));
+    let event_meta_clean = nul::replace_json_nul_cow(&event_meta_json);
+    let device_clean = nul::replace_json_nul_cow(&device_json);
+    let observables_clean = nul::replace_json_nul_cow(&observables);
+    let actor_clean = nul::replace_json_nul_cow(&actor_json);
     let event_row = EventRowFields {
         id: event_uuid_bytes,
         time_us: event_time_us,
@@ -343,7 +357,7 @@ pub fn transform_falco(
         src_endpoint_ip: None,
         firewall_rule_name: None,
         source_type: Some("falco"),
-        message: Some(message),
+        message: Some(message_clean.as_ref()),
         activity_name: Some("Create"),
         status: Some(status_name(status_id)),
         status_id: Some(status_id),
@@ -351,20 +365,20 @@ pub fn transform_falco(
         log_provider: Some("falco"),
         trace_id: None,
         span_id: None,
-        log_level: priority,
-        metadata_json: &event_meta_json,
-        unmapped_json,
-        device_json: &device_json,
-        observables_json: &observables,
+        log_level: priority_clean.as_deref(),
+        metadata_json: event_meta_clean.as_ref(),
+        unmapped_json: unmapped_clean.as_ref(),
+        device_json: device_clean.as_ref(),
+        observables_json: observables_clean.as_ref(),
         status_code: None,
         status_detail: None,
         log_version: Some("1.0"),
-        actor_json: &actor_json,
+        actor_json: actor_clean.as_ref(),
         src_endpoint_json: "{}",
         dst_endpoint_json: "{}",
-        raw_data: Some(raw_utf8.as_ref()),
+        raw_data: Some(raw_clean.as_ref()),
         created_at_us: msg.received_at_us,
-        event_type: rule_name,
+        event_type: rule_name_clean.as_deref(),
     };
 
     if let Some(event_sink) = sink_for(sinks, TableId::Events)
@@ -375,7 +389,11 @@ pub fn transform_falco(
 
     // Emit ServiceCatalogObservation state input for service "falco".
     outputs.emit_catalog(
-        msg, &format!("svc:logs:falco:{event_uuid_str}"), "logs", "falco", Some(0),
+        msg,
+        &format!("svc:logs:falco:{event_uuid_str}"),
+        "logs",
+        "falco",
+        Some(0),
     );
 
     match_row(ctx, &event_row, event_uuid_str, outputs);

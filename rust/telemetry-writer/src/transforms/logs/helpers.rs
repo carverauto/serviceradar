@@ -433,7 +433,8 @@ pub(super) fn put_ingest(
     dst.push_str(r#","received_at":""#);
     dst.push_str(std::str::from_utf8(&time).unwrap());
     dst.push_str("Z\"");
-    if let Some(kind) = source_kind(msg.subject).filter(|_| msg.subject.trim().starts_with("logs.")) {
+    if let Some(kind) = source_kind(msg.subject).filter(|_| msg.subject.trim().starts_with("logs."))
+    {
         string_field(dst, "source_kind", kind);
     }
     if msg.subject.starts_with(super::NORMALIZED_SUBJECT_PREFIX)

@@ -27,9 +27,7 @@ use uuid::Uuid;
 use crate::arena::{RowError, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::encode_hex_lower;
-use crate::transforms::{
-    MessageView, TransformContext, TransformOutputs,
-};
+use crate::transforms::{MessageView, TransformContext, TransformOutputs};
 
 pub(super) const OCSF_ACTIVITY_CREATE: i32 = 1;
 
@@ -363,7 +361,13 @@ pub(super) fn emit_event_candidates(
     let view = RecordView::from_event(event_json);
     let matches = rule_snap.value.index.match_event(&view);
     crate::transforms::candidates::emit_json(
-        outputs, ctx.candidate_inline_max_bytes(), matches, "event", event_id_str, event_time_us, event_json,
+        outputs,
+        ctx.candidate_inline_max_bytes(),
+        matches,
+        "event",
+        event_id_str,
+        event_time_us,
+        event_json,
     );
 }
 

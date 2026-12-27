@@ -59,18 +59,18 @@ pub struct RowSlice {
 /// return the [`RowError`], and record it in [`rejected`](Self::rejected).
 pub struct TableRowSink {
     table: TableId,
-    format: SinkFormat,
-    columns: &'static [&'static str],
+    pub(super) format: SinkFormat,
+    pub(super) columns: &'static [&'static str],
     cnpg: Option<CnpgPlan>,
-    buf: BytesMut,
-    slices: Vec<RowSlice>,
+    pub(super) buf: BytesMut,
+    pub(super) slices: Vec<RowSlice>,
     rejected: Vec<RejectedRow>,
-    row_count: usize,
-    active_msg_idx: u32,
-    active_row_start: usize,
-    active_field_idx: usize,
-    in_row: bool,
-    row_error: Option<RowError>,
+    pub(super) row_count: usize,
+    pub(super) active_msg_idx: u32,
+    pub(super) active_row_start: usize,
+    pub(super) active_field_idx: usize,
+    pub(super) in_row: bool,
+    pub(super) row_error: Option<RowError>,
 }
 
 impl TableRowSink {
@@ -251,6 +251,10 @@ impl TableRowSink {
 
     #[inline]
     pub fn push_i64(&mut self, value: i64) {
+        if self.csv_fast_slot() {
+            write_i64(&mut self.buf, value);
+            return;
+        }
         match self.begin_field() {
             Slot::Skip => {}
             Slot::Csv(_) | Slot::NdJson(_) => write_i64(&mut self.buf, value),
@@ -324,6 +328,10 @@ impl TableRowSink {
 
     #[inline]
     pub fn push_timestamp_micros(&mut self, unix_micros: i64) {
+        if self.csv_fast_slot() {
+            write_datetime_micros(&mut self.buf, unix_micros);
+            return;
+        }
         match self.begin_field() {
             Slot::Skip => {}
             Slot::Csv(_) => write_datetime_micros(&mut self.buf, unix_micros),
@@ -398,11 +406,14 @@ impl TableRowSink {
 
     #[inline]
     pub fn push_null(&mut self) {
-        if self.format == SinkFormat::StarRocksCsv && self.in_row && self.row_error.is_none()
+        if self.format == SinkFormat::StarRocksCsv
+            && self.in_row
+            && self.row_error.is_none()
             && (1..self.columns.len()).contains(&self.active_field_idx)
         {
             self.active_field_idx += 1;
-            self.buf.extend_from_slice(&[CSV_COLUMN_SEP, CSV_NULL_LITERAL[0], CSV_NULL_LITERAL[1]]);
+            self.buf
+                .extend_from_slice(&[CSV_COLUMN_SEP, CSV_NULL_LITERAL[0], CSV_NULL_LITERAL[1]]);
             return;
         }
         match self.begin_field() {
@@ -413,8 +424,12 @@ impl TableRowSink {
         }
     }
 
-    pub(crate) fn repeat_fields(&mut self, span: &mut Option<(usize, usize, usize)>,
-                                reusable: bool, write: impl FnOnce(&mut Self)) {
+    pub(crate) fn repeat_fields(
+        &mut self,
+        span: &mut Option<(usize, usize, usize)>,
+        reusable: bool,
+        write: impl FnOnce(&mut Self),
+    ) {
         let start = self.buf.len();
         if reusable && let Some((offset, len, count)) = *span {
             self.buf.resize(start + len, 0);
@@ -425,11 +440,15 @@ impl TableRowSink {
         let column = self.active_field_idx;
         write(self);
         if reusable && self.row_error.is_none() {
-            *span = Some((start, self.buf.len() - start, self.active_field_idx - column));
+            *span = Some((
+                start,
+                self.buf.len() - start,
+                self.active_field_idx - column,
+            ));
         }
     }
 
-    fn reject_active(&mut self, error: RowError) {
+    pub(super) fn reject_active(&mut self, error: RowError) {
         self.buf.truncate(self.active_row_start);
         self.in_row = false;
         self.row_error = None;
@@ -479,7 +498,11 @@ impl TableRowSink {
 
     /// Writes the current lowercase SHA-256 content digest into `out`.
     pub fn digest_hex(&self, out: &mut [u8; 64]) {
-        let end = if self.in_row { self.active_row_start } else { self.buf.len() };
+        let end = if self.in_row {
+            self.active_row_start
+        } else {
+            self.buf.len()
+        };
         let digest = Sha256::digest(&self.buf[..end]);
         encode_hex_lower(&digest, out);
     }

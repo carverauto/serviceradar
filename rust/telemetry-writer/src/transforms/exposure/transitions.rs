@@ -40,13 +40,16 @@ pub fn transform_transitions(
         return Ok(TransformOutcome::AckUnstored);
     }
 
-    let Some(bucket) = msg.subject.strip_prefix("vulnerability.assessment.transitions.")
-        .and_then(|tail| tail.parse::<u32>().ok()).filter(|id| *id < 16)
+    let Some(bucket) = msg
+        .subject
+        .strip_prefix("vulnerability.assessment.transitions.")
+        .and_then(|tail| tail.parse::<u32>().ok())
+        .filter(|id| *id < 16)
     else {
         return Ok(invalid_json("missing exposure delivery bucket"));
     };
     match serde_json::from_slice::<Value>(msg.payload) {
-        Ok(Value::Object(_)) => {},
+        Ok(Value::Object(_)) => {}
         Ok(_) => return Ok(invalid_json("transition payload must be a JSON object")),
         Err(err) => return Ok(invalid_json(err.to_string())),
     };

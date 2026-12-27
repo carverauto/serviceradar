@@ -660,8 +660,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     with :ok <- state.write_gate.pause_cluster.(state.pause_bound_ms) do
       try do
         case state.write_gate do
-          %{with_writer_lock: lock} -> lock.(min(state.pause_bound_ms, state.drain_timeout_ms), fun)
-          _ -> fun.()
+          %{with_writer_lock: lock} ->
+            lock.(min(state.pause_bound_ms, state.drain_timeout_ms), fun)
+
+          _ ->
+            fun.()
         end
       after
         _ = state.write_gate.resume_cluster.()
@@ -671,15 +674,20 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
 
   defp with_writer_lock(budget, fun) do
     DirectSession.run(fn session ->
-      case Postgrex.transaction(session, fn tx ->
-             Postgrex.query!(tx, "SET LOCAL lock_timeout = '#{max(1, budget)}ms'", [])
-             case Postgrex.query(tx, "SELECT pg_advisory_xact_lock($1)", [7_203_950_116],
-                    timeout: budget + @lock_timeout_ms
-                  ) do
-               {:ok, _} -> fun.()
-               {:error, _} -> Postgrex.rollback(tx, :pause_bound_exceeded)
-             end
-           end, timeout: :infinity) do
+      case Postgrex.transaction(
+             session,
+             fn tx ->
+               Postgrex.query!(tx, "SET LOCAL lock_timeout = '#{max(1, budget)}ms'", [])
+
+               case Postgrex.query(tx, "SELECT pg_advisory_xact_lock($1)", [7_203_950_116],
+                      timeout: budget + @lock_timeout_ms
+                    ) do
+                 {:ok, _} -> fun.()
+                 {:error, _} -> Postgrex.rollback(tx, :pause_bound_exceeded)
+               end
+             end,
+             timeout: :infinity
+           ) do
         {:ok, result} -> result
         {:error, reason} -> {:error, reason}
       end

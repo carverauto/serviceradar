@@ -14,8 +14,8 @@
 
 //! OCSF Events (`events.>`) and PowerDNS (`pdns.ocsf`) transform.
 
-use serviceradar_rule_index::Node;
 use serde_json::Value;
+use serviceradar_rule_index::Node;
 use sonic_rs::{JsonValueTrait, LazyValue};
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -26,14 +26,13 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::match_row;
 use super::helpers::{
-    EventRowFields,  non_empty_trimmed,
-    parse_value_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
-    write_event_row,
+    EventRowFields, non_empty_trimmed, parse_uuid_v7_bytes, parse_value_timestamp_micros,
+    severity_name, sink_for, write_event_row,
 };
 use super::horizon::project_horizon_event;
 use super::lazy_json::is_json_object;
+use super::match_row;
 
 const OCSF_CLASS_DNS_ACTIVITY: i32 = 4003;
 
@@ -128,10 +127,13 @@ pub fn transform_events(
     let mut invalid = arena.event_record.duplicate_root_keys;
     let mut trace_seen = false;
     let mut span_seen = false;
+    let mut explicit_raw_data = false;
     payload.log_name = non_empty_trimmed(Some(msg.subject));
     payload.raw_data = Some(json);
-    arena.event_record.root().for_each_field(|key, value| {
-        match key {
+    arena
+        .event_record
+        .root()
+        .for_each_field(|key, value| match key {
             "class_uid" => payload.class_uid = integer(value),
             "category_uid" => payload.category_uid = integer(value),
             "type_uid" => payload.type_uid = integer(value),
@@ -146,7 +148,10 @@ pub fn transform_events(
             "actor" => payload.actor = Some(value),
             "src_endpoint" => payload.src_endpoint = Some(value),
             "dst_endpoint" => payload.dst_endpoint = Some(value),
-            "raw_data" => payload.raw_data = value.as_str(),
+            "raw_data" => {
+                explicit_raw_data = true;
+                payload.raw_data = value.as_str();
+            }
             "temporality" | "points" => payload.metric |= !value.is_null(),
             _ => {
                 let target = match key {
@@ -182,8 +187,7 @@ pub fn transform_events(
                 *target = value.as_str();
                 invalid |= target.is_none() && !value.is_null();
             }
-        }
-    });
+        });
     if invalid {
         return Ok(TransformOutcome::DeadLetter {
             reason: "invalid_json".to_owned(),
@@ -192,7 +196,8 @@ pub fn transform_events(
     }
 
     // Reject mis-bucketed metric payloads on the OCSF events stream.
-    if payload.schema
+    if payload
+        .schema
         .is_some_and(|s| s.starts_with("serviceradar.metric"))
         || payload.metric
     {
@@ -230,7 +235,8 @@ pub fn transform_events(
         });
     }
 
-    let time_us = payload.time
+    let time_us = payload
+        .time
         .and_then(Node::scalar)
         .and_then(parse_value_timestamp_micros)
         .unwrap_or(msg.received_at_us);
@@ -241,22 +247,77 @@ pub fn transform_events(
     crate::transforms::ids::format_uuid_bytes_lower(&id_bytes, &mut id_buf);
     let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
     let severity_id = payload.severity_id.unwrap_or(1);
-    let severity = non_empty_trimmed(payload.severity)
-        .unwrap_or_else(|| severity_name(severity_id));
-
-    let log_name = payload.log_name;
-    let raw_data = payload.raw_data;
-    let metadata_json = payload.metadata.and_then(|v| container(v, json)).unwrap_or("{}");
-    let unmapped_json = payload.unmapped.and_then(|v| container(v, json)).unwrap_or("{}");
-    let device_json = payload.device.and_then(|v| container(v, json)).unwrap_or("{}");
-    let observables_json = payload.observables.and_then(|v| container(v, json)).unwrap_or("[]");
-    let actor_json = payload.actor.and_then(|v| container(v, json)).unwrap_or("{}");
-    let src_endpoint_json = payload.src_endpoint.and_then(|v| container(v, json)).unwrap_or("{}");
-    let dst_endpoint_json = payload.dst_endpoint.and_then(|v| container(v, json)).unwrap_or("{}");
-    let src_endpoint_ip = payload.src_endpoint_ip
-        .or_else(|| payload.src_endpoint?.get("ip")?.as_str());
-    let event_type = payload.event_type
-        .or_else(|| payload.metadata?.get("event_type")?.as_str());
+    use crate::transforms::logs::nul;
+    let severity = nul::replace_nul_cow(
+        non_empty_trimmed(payload.severity).unwrap_or_else(|| severity_name(severity_id)),
+    );
+    let source = nul::replace_nul_opt(payload.source);
+    let src_endpoint_ip = nul::replace_nul_opt(
+        payload
+            .src_endpoint_ip
+            .or_else(|| payload.src_endpoint?.get("ip")?.as_str()),
+    );
+    let firewall_rule_name = nul::replace_nul_opt(payload.firewall_rule_name);
+    let source_type = nul::replace_nul_opt(payload.source_type);
+    let message = nul::replace_nul_opt(payload.message);
+    let activity_name = nul::replace_nul_opt(payload.activity_name);
+    let status = nul::replace_nul_opt(payload.status);
+    let log_name = nul::replace_nul_opt(payload.log_name);
+    let log_provider = nul::replace_nul_opt(payload.log_provider);
+    let trace_id = nul::replace_nul_opt(payload.trace_id);
+    let span_id = nul::replace_nul_opt(payload.span_id);
+    let log_level = nul::replace_nul_opt(payload.log_level);
+    let status_code = nul::replace_nul_opt(payload.status_code);
+    let status_detail = nul::replace_nul_opt(payload.status_detail);
+    let log_version = nul::replace_nul_opt(payload.log_version);
+    let event_type = nul::replace_nul_opt(
+        payload
+            .event_type
+            .or_else(|| payload.metadata?.get("event_type")?.as_str()),
+    );
+    let raw_data = payload.raw_data.map(|r| {
+        if explicit_raw_data {
+            nul::replace_nul_cow(r)
+        } else {
+            nul::replace_json_nul_cow(r)
+        }
+    });
+    use std::borrow::Cow;
+    let metadata_json = payload
+        .metadata
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
+    let unmapped_json = payload
+        .unmapped
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
+    let device_json = payload
+        .device
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
+    let observables_json = payload
+        .observables
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("[]"));
+    let actor_json = payload
+        .actor
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
+    let src_endpoint_json = payload
+        .src_endpoint
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
+    let dst_endpoint_json = payload
+        .dst_endpoint
+        .and_then(|v| container(v, json))
+        .map(nul::replace_json_nul_cow)
+        .unwrap_or(Cow::Borrowed("{}"));
 
     let row = EventRowFields {
         id: id_bytes,
@@ -266,33 +327,33 @@ pub fn transform_events(
         type_uid,
         activity_id,
         severity_id,
-        severity: Some(severity),
-        source: payload.source,
-        src_endpoint_ip,
-        firewall_rule_name: payload.firewall_rule_name,
-        source_type: payload.source_type,
-        message: payload.message,
-        activity_name: payload.activity_name,
-        status: payload.status,
+        severity: Some(severity.as_ref()),
+        source: source.as_deref(),
+        src_endpoint_ip: src_endpoint_ip.as_deref(),
+        firewall_rule_name: firewall_rule_name.as_deref(),
+        source_type: source_type.as_deref(),
+        message: message.as_deref(),
+        activity_name: activity_name.as_deref(),
+        status: status.as_deref(),
         status_id: payload.status_id,
-        log_name,
-        log_provider: payload.log_provider,
-        trace_id: payload.trace_id,
-        span_id: payload.span_id,
-        log_level: payload.log_level,
-        metadata_json,
-        unmapped_json,
-        device_json,
-        observables_json,
-        status_code: payload.status_code,
-        status_detail: payload.status_detail,
-        log_version: payload.log_version,
-        actor_json,
-        src_endpoint_json,
-        dst_endpoint_json,
-        raw_data,
+        log_name: log_name.as_deref(),
+        log_provider: log_provider.as_deref(),
+        trace_id: trace_id.as_deref(),
+        span_id: span_id.as_deref(),
+        log_level: log_level.as_deref(),
+        metadata_json: metadata_json.as_ref(),
+        unmapped_json: unmapped_json.as_ref(),
+        device_json: device_json.as_ref(),
+        observables_json: observables_json.as_ref(),
+        status_code: status_code.as_deref(),
+        status_detail: status_detail.as_deref(),
+        log_version: log_version.as_deref(),
+        actor_json: actor_json.as_ref(),
+        src_endpoint_json: src_endpoint_json.as_ref(),
+        dst_endpoint_json: dst_endpoint_json.as_ref(),
+        raw_data: raw_data.as_deref(),
         created_at_us: msg.received_at_us,
-        event_type,
+        event_type: event_type.as_deref(),
     };
 
     if let Some(sink) = sink_for(sinks, TableId::Events)
@@ -302,16 +363,18 @@ pub fn transform_events(
     }
 
     // Fail-open Horizon projection when `log_name` starts with `"horizon."`.
-    if let Some(ln) = log_name
+    if let Some(ln) = log_name.as_deref()
         && payload.unmapped.is_some_and(|v| !v.is_null())
         && ln.starts_with("horizon.")
-        && let Ok(unmapped_val) = serde_json::from_str::<serde_json::Value>(unmapped_json)
+        && let Ok(unmapped_val) = serde_json::from_str::<serde_json::Value>(unmapped_json.as_ref())
         && let Err(err) = project_horizon_event(
             ln,
             time_us,
             &unmapped_val,
-            unmapped_json,
-            outputs.processing_time_us.unwrap_or_else(|| chrono::Utc::now().timestamp_micros()),
+            unmapped_json.as_ref(),
+            outputs
+                .processing_time_us
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_micros()),
             ctx,
             sinks,
             outputs,

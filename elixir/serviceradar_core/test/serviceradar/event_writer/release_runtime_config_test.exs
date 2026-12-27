@@ -60,12 +60,13 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
   }
 
   test "writer-only release supplies Core coordinator connection and shared durable settings" do
-    config = event_writer_config(%{
-      "EVENT_WRITER_ENABLED" => "false",
-      "TELEMETRY_WRITER_ENABLED" => "true",
-      "EVENT_WRITER_CONSUMER_NAME" => "example-writer",
-      "NATS_URL" => "nats://broker.example.com:4222"
-    })
+    config =
+      event_writer_config(%{
+        "EVENT_WRITER_ENABLED" => "false",
+        "TELEMETRY_WRITER_ENABLED" => "true",
+        "EVENT_WRITER_CONSUMER_NAME" => "example-writer",
+        "NATS_URL" => "nats://broker.example.com:4222"
+      })
 
     assert config[:enabled] == false
     assert config[:consumer_name] == "example-writer"

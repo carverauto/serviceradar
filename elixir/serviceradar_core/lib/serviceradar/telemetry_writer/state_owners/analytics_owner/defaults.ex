@@ -153,6 +153,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
 
       if replayed? do
         record = build_transition_record(payload, ctx, decision)
+
         sql = """
         SELECT EXISTS(SELECT 1 FROM platform.anomaly_transitions
           WHERE episode_uid = $1 AND observed_at = $2 AND producer_uid = $3 AND transition = $4)
@@ -163,7 +164,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
           {:ok, Map.put(decision, :emit_transition?, exists)}
         end
       else
-        {:ok, Map.put(decision, :emit_transition?, ctx.transition == "clear" or prev_status != "open")}
+        {:ok,
+         Map.put(decision, :emit_transition?, ctx.transition == "clear" or prev_status != "open")}
       end
     end
   end

@@ -8,7 +8,10 @@ pub struct StagedKeys {
 
 impl StagedKeys {
     pub(super) fn with_capacity(cap: usize) -> Self {
-        Self { keys: Vec::with_capacity(cap), index: HashSet::with_capacity(cap) }
+        Self {
+            keys: Vec::with_capacity(cap),
+            index: HashSet::with_capacity(cap),
+        }
     }
 
     pub(super) fn insert(&mut self, key: u64) -> bool {
@@ -45,7 +48,10 @@ impl PendingSeenKeys {
             keys.clear();
             return;
         }
-        let mut slot = self.free.pop().unwrap_or_else(|| Vec::with_capacity(keys.keys.capacity()));
+        let mut slot = self
+            .free
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(keys.keys.capacity()));
         slot.clear();
         std::mem::swap(&mut keys.keys, &mut slot);
         keys.index.clear();

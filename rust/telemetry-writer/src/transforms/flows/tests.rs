@@ -40,7 +40,12 @@ fn run(
     subject: &str,
     payload: &[u8],
 ) -> (TransformOutcome, Vec<TableRowSink>) {
-    run_with_outputs(transform, subject, payload, &mut TransformOutputs::default())
+    run_with_outputs(
+        transform,
+        subject,
+        payload,
+        &mut TransformOutputs::default(),
+    )
 }
 
 fn run_with_outputs(
@@ -55,17 +60,31 @@ fn run_with_outputs(
 #[test]
 fn disabled_observations_count_rows_without_writes() {
     let mut out = TransformOutputs::default();
-    let (result, sinks) = run_with_store(transform_attribution_observations,
-        "flows.attribution.observations", br#"{"rows":[{}, {}, {}]}"#, &mut out, false);
+    let (result, sinks) = run_with_store(
+        transform_attribution_observations,
+        "flows.attribution.observations",
+        br#"{"rows":[{}, {}, {}]}"#,
+        &mut out,
+        false,
+    );
     assert_eq!(result, TransformOutcome::AckUnstored);
     assert_eq!(out.unstored_records, 3);
     assert!(sinks.iter().all(TableRowSink::is_empty));
 }
 
-fn run_with_store(transform: Transform, subject: &str, payload: &[u8], outputs: &mut TransformOutputs,
-                  starrocks_enabled: bool) -> (TransformOutcome, Vec<TableRowSink>) {
+fn run_with_store(
+    transform: Transform,
+    subject: &str,
+    payload: &[u8],
+    outputs: &mut TransformOutputs,
+    starrocks_enabled: bool,
+) -> (TransformOutcome, Vec<TableRowSink>) {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled,
+        msg_idx: 0,
+    };
     let msg = MessageView {
         subject,
         payload,
@@ -134,9 +153,13 @@ fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
     for (port, expected) in [(443, "https"), (65979, "unknown")] {
         let data = serde_json::to_vec(&serde_json::json!({
             "timestamp":1750000000,"protocol":6,"dst_port":port
-        })).unwrap();
+        }))
+        .unwrap();
         let (_, mut sinks) = run(transform_flows, "flows.raw.netflow", &data);
-        assert_eq!(only_row(&mut sinks, TableId::OcsfNetworkActivity)["app"], expected);
+        assert_eq!(
+            only_row(&mut sinks, TableId::OcsfNetworkActivity)["app"],
+            expected
+        );
     }
 }
 
@@ -149,10 +172,18 @@ fn json_flow_uuidv7_is_preserved_by_attribution() {
     assert_eq!(row["id"], "01977420-dc00-79eb-a188-63679c999570");
     let update = serde_json::to_vec(&serde_json::json!({
         "id": row["id"], "time": "2025-06-15T15:06:40Z", "attribution_version": 1, "pid": 42
-    })).unwrap();
-    let (result, mut updates) = run(transform_attribution_updates, "events.flow.attribution", &update);
+    }))
+    .unwrap();
+    let (result, mut updates) = run(
+        transform_attribution_updates,
+        "events.flow.attribution",
+        &update,
+    );
     assert_eq!(result, TransformOutcome::Stored);
-    assert_eq!(only_row(&mut updates, TableId::FlowAttributionUpdate)["id"], row["id"]);
+    assert_eq!(
+        only_row(&mut updates, TableId::FlowAttributionUpdate)["id"],
+        row["id"]
+    );
     assert_eq!(row["src_endpoint_port"], 443);
     assert_eq!(row["dst_endpoint_port"], 51000);
     assert_eq!(row["bytes_total"], 1000);
@@ -164,8 +195,14 @@ fn ipfix_initiator_and_responder_both_count_toward_totals_and_identity() {
     let sample = |inbound, packets| {
         let mut flow = Vec::new();
         for (field, value) in [
-            (1, 4), (9, 100), (10, 7), (110, 1_750_000_000_000_000_000),
-            (113, inbound), (114, 100), (115, packets), (116, 7),
+            (1, 4),
+            (9, 100),
+            (10, 7),
+            (110, 1_750_000_000_000_000_000),
+            (113, inbound),
+            (114, 100),
+            (115, packets),
+            (116, 7),
         ] {
             pb::uint(field, value, &mut flow);
         }
@@ -186,7 +223,8 @@ fn json_directional_counters_supply_totals_and_identity_without_base_fields() {
         let payload = serde_json::to_vec(&serde_json::json!({
             "timestamp": 1750000000, "bytes_in": inbound, "bytesOut": 100,
             "packetsIn": packets, "packets_out": 7
-        })).unwrap();
+        }))
+        .unwrap();
         let (result, mut sinks) = run(transform_flows, "flows.raw.netflow", &payload);
         assert_eq!(result, TransformOutcome::Stored);
         only_row(&mut sinks, TableId::OcsfNetworkActivity)
@@ -393,7 +431,9 @@ fn json_flow_reports_both_exporter_interfaces() {
     assert_eq!(result, TransformOutcome::Stored);
     assert_eq!(outputs.state_inputs.len(), 2);
     for (state, expected) in outputs.state_inputs.iter().zip([7, 8]) {
-        let Some(Payload::NetflowInterfaceCacheEntry(entry)) = &state.payload else { panic!() };
+        let Some(Payload::NetflowInterfaceCacheEntry(entry)) = &state.payload else {
+            panic!()
+        };
         assert_eq!(entry.if_index, expected);
         assert_eq!(entry.exporter_ip, "203.0.113.5");
         assert_eq!(entry.observed_at_ns, 1_750_000_000_000_000_000);

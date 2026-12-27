@@ -33,9 +33,6 @@ defmodule ServiceRadar.Repo.Migrations.CreateTelemetryWriterDbRole do
     "mtr_hops"
   ]
 
-  def role_name, do: @role
-  def telemetry_tables, do: @telemetry_tables
-
   def up do
     execute("""
     DO $$

@@ -64,12 +64,28 @@ fn events_rejects_metric_payload_and_writes_34_columns() {
         "events.ocsf",
         br#"{"schema":"serviceradar.metric.v1","id":"1"}"#,
     );
-    let res = transform_events(DatasetId::Events, &metric_msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(
+        DatasetId::Events,
+        &metric_msg,
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
 
     let valid = br#"{"id":"evt-1","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"severity_id":3,"message":"hello"}"#;
     let msg = base_msg("events.ocsf", valid);
-    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(
+        DatasetId::Events,
+        &msg,
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(res, TransformOutcome::Stored);
 
     let sink = sink_for(&mut sinks, TableId::Events).unwrap();
@@ -95,16 +111,29 @@ fn pdns_requires_class_4003() {
 
     let wrong =
         br#"{"id":"1","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}"#;
-    for name in ["pdns.ocsf", "pdns.ocsf.v1.b017.example", "pdns.ocsf.example"] {
+    for name in [
+        "pdns.ocsf",
+        "pdns.ocsf.v1.b017.example",
+        "pdns.ocsf.example",
+    ] {
         let res = crate::transforms::dispatch_dataset(
-            DatasetId::PowerDns, &base_msg(name, wrong), &ctx, &mut arena, &mut sinks, &mut out,
-        ).unwrap();
-        assert!(matches!(res, TransformOutcome::DeadLetter { reason, .. } if reason == "non_dns_event_on_pdns"));
+            DatasetId::PowerDns,
+            &base_msg(name, wrong),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            matches!(res, TransformOutcome::DeadLetter { reason, .. } if reason == "non_dns_event_on_pdns")
+        );
         assert_eq!(sinks[TableId::Events.index()].row_count(), 0);
     }
 
     let ok = br#"{"id":"1","class_uid":4003,"category_uid":4,"type_uid":400301,"activity_id":1}"#;
-    let res = transform_events(DatasetId::PowerDns,
+    let res = transform_events(
+        DatasetId::PowerDns,
         &base_msg("pdns.ocsf", ok),
         &ctx,
         &mut arena,
@@ -136,7 +165,15 @@ fn horizon_projects_outage_and_republishes_fresh() {
     msg.received_at_us = parse_timestamp_micros("2025-06-15T10:00:10Z").unwrap();
     out.processing_time_us = Some(msg.received_at_us);
 
-    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(
+        DatasetId::Events,
+        &msg,
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(res, TransformOutcome::Stored);
     assert_eq!(
         sink_for(&mut sinks, TableId::HorizonOutages)
@@ -152,31 +189,57 @@ fn horizon_projects_outage_and_republishes_fresh() {
 
     out.clear();
     out.processing_time_us = Some(msg.received_at_us + 3_600_000_000);
-    let res = transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+    let res = transform_events(
+        DatasetId::Events,
+        &msg,
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(res, TransformOutcome::Stored);
     assert!(out.republishes.is_empty());
     let events = &sinks[TableId::Events.index()];
     let rows = events.slices();
     assert_eq!(rows.len(), 2);
-    assert_eq!(&events.bytes()[..rows[0].end], &events.bytes()[rows[1].start..]);
+    assert_eq!(
+        &events.bytes()[..rows[0].end],
+        &events.bytes()[rows[1].start..]
+    );
 }
 
 #[test]
 fn falco_attributes_and_decomposes_findings() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "device_attribution",
-        br#"{"agents":[{"agent_id":"a1","device_uid":"sr:example"}]}"#);
-    for (tag, class, expected) in [("vuln", None, 2002), ("cis", None, 2003),
-        ("runtime", None, 2004), ("vuln", Some("2003"), 2003)] {
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{"agents":[{"agent_id":"a1","device_uid":"sr:example"}]}"#,
+    );
+    for (tag, class, expected) in [
+        ("vuln", None, 2002),
+        ("cis", None, 2003),
+        ("runtime", None, 2004),
+        ("vuln", Some("2003"), 2003),
+    ] {
         let payload = serde_json::to_vec(&serde_json::json!({
             "hostname":"node.example.com","rule":"Example","priority":"Warning","class_uid":class,
             "tags":[tag,"mitre_execution","T1059"],"output_fields":{"proc.name":"example"}
-        })).unwrap();
+        }))
+        .unwrap();
         let mut sinks = make_sinks();
         let mut out = TransformOutputs::default();
-        transform_falco(&base_msg("falco.logs", &payload), &ctx_for(&reg),
-            &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap();
-        let row: Value = serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+        transform_falco(
+            &base_msg("falco.logs", &payload),
+            &ctx_for(&reg),
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
+        let row: Value =
+            serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
         assert_eq!(row["class_uid"], expected);
         assert_eq!(json_col(&row, "device")["uid"], "sr:example");
         assert_eq!(json_col(&row, "observables")[0]["name"], "node.example.com");
@@ -184,7 +247,10 @@ fn falco_attributes_and_decomposes_findings() {
         assert_eq!(meta["finding_info"]["title"], "Example");
         assert_eq!(meta["attacks"][0]["technique"]["uid"], "T1059");
         assert_eq!(meta["attacks"][0]["tactic"]["uid"], "TA0002");
-        assert_eq!(meta["security_signal"]["diagnostics"]["process"]["name"], "example");
+        assert_eq!(
+            meta["security_signal"]["diagnostics"]["process"]["name"],
+            "example"
+        );
     }
 }
 
@@ -475,24 +541,43 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down","body":"inner","detail":"example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail example interface detail "}}}"#;
     let mut arena = ScratchArena::with_defaults();
     let msg = base_msg("events.ocsf", payload);
-    assert_eq!(transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap(),
-        TransformOutcome::Stored);
+    assert_eq!(
+        transform_events(
+            DatasetId::Events,
+            &msg,
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut out
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
     assert!(out.candidates.is_empty());
     assert_eq!(out.deferred_candidates.len(), 1);
     let cand = &out.deferred_candidates[0];
     assert!(cand.truncated_to_reference);
     assert!(cand.inline_payload_json.is_empty());
     let read_fields: Value = serde_json::from_str(&cand.rule_read_fields_json).unwrap();
-    assert_eq!(read_fields, serde_json::json!({
-        "attributes.link_state":"down","attributes.body":"inner","group.link_state":"down",
-        "subject_prefix":"events.ocsf","body":"link down on ge-0/0/1"
-    }));
+    assert_eq!(
+        read_fields,
+        serde_json::json!({
+            "attributes.link_state":"down","attributes.body":"inner","group.link_state":"down",
+            "subject_prefix":"events.ocsf","body":"link down on ge-0/0/1"
+        })
+    );
     assert!(prost::Message::encoded_len(cand) <= 400);
     let event = serde_json::from_slice(payload).unwrap();
     for _ in 0..8 {
         out.clear();
         assert_eq!(out.candidate_pool.len(), 1);
-        helpers::emit_event_candidates(&ctx, "019b1000-177b-7e95-84aa-aea84f94fc1f", msg.received_at_us, &event, &mut out);
+        helpers::emit_event_candidates(
+            &ctx,
+            "019b1000-177b-7e95-84aa-aea84f94fc1f",
+            msg.received_at_us,
+            &event,
+            &mut out,
+        );
         assert_eq!(out.deferred_candidates.len(), 1);
     }
 }

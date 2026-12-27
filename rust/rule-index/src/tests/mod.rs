@@ -257,8 +257,12 @@ fn anomaly_open_rule_admits_on_subject_only_and_stamps_seasonal_flag() {
     // On-subject finding that does not yet match is admitted for seasonal disposition.
     let pending = anomaly_finding_row("pending_seasonal_disposition");
     let view = RecordView::from_event(&pending);
-    assert!(!idx.visit_matches(Signal::Event, &view, &mut Vec::new(),
-        |_, _, _, _, _, _| panic!("seasonal candidate emitted before fallback")));
+    assert!(!idx.visit_matches(
+        Signal::Event,
+        &view,
+        &mut Vec::new(),
+        |_, _, _, _, _, _| panic!("seasonal candidate emitted before fallback")
+    ));
     let matches = idx.match_event(&view);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].rule_id, "causal-anomaly");
@@ -268,8 +272,12 @@ fn anomaly_open_rule_admits_on_subject_only_and_stamps_seasonal_flag() {
     let mut inventory = pending.clone();
     inventory["log_name"] = json!("signals.analytics.inventory.vulnerability_assessment");
     let view = RecordView::from_event(&inventory);
-    assert!(idx.visit_matches(Signal::Event, &view, &mut Vec::new(),
-        |_, _, _, _, _, _| panic!("off-subject anomaly admitted")));
+    assert!(idx.visit_matches(
+        Signal::Event,
+        &view,
+        &mut Vec::new(),
+        |_, _, _, _, _, _| panic!("off-subject anomaly admitted")
+    ));
 
     // Off-subject event is not admitted by the anomaly rule.
     let falco = json!({

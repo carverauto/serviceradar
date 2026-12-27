@@ -7280,6 +7280,7 @@ dependencies = [
  "jetstream-pull",
  "libc",
  "prost",
+ "ring",
  "runfiles",
  "rustls",
  "rustls-pemfile",

@@ -75,7 +75,10 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
     let mut header = BatchHeader {
         resource: MetricResource::default(),
         emitted_at_ns: 0,
-        identity: [""; 5], ingress_id: "", ingress_ns: 0, has_schema: false,
+        identity: [""; 5],
+        ingress_id: "",
+        ingress_ns: 0,
+        has_schema: false,
     };
     while let Some((tag, wt)) = batch.next_tag()? {
         match (tag, wt) {
@@ -90,7 +93,9 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
                 while let Some((field, typ)) = identity.next_tag()? {
                     if (1..=5).contains(&field) && typ == wire::WIRE_LEN_DELIM {
                         header.identity[field as usize - 1] = identity.read_str()?;
-                    } else { identity.skip(typ)?; }
+                    } else {
+                        identity.skip(typ)?;
+                    }
                 }
             }
             (4, wire::WIRE_LEN_DELIM) => header.ingress_id = batch.read_str()?,
@@ -126,7 +131,8 @@ pub(super) fn transform_projected(
     };
     if !header.has_schema {
         return Ok(TransformOutcome::DeadLetter {
-            reason: "unsupported_metric_schema".into(), detail: "expected serviceradar.metric.v1".into()
+            reason: "unsupported_metric_schema".into(),
+            detail: "expected serviceradar.metric.v1".into(),
         });
     }
     if let Some((producer, id)) = edge {
@@ -167,7 +173,7 @@ pub(super) fn transform_projected(
         resource,
         projected: edge.is_some(),
         header,
-        partition: or_default(resource.partition, msg.ingest_partition),
+        partition: or_default(resource.partition.trim(), msg.ingest_partition.trim()),
         agent_id: or_default(resource.agent_id, msg.ingest_agent_id),
         gateway_id: or_default(resource.gateway_id.trim(), "unknown"),
         target_ip: or_default(resource.target_device_ip, resource.host_ip),
@@ -210,14 +216,32 @@ fn emit_metrics(
     let attribution = env.ctx.snapshots.device_attribution.load();
     let [source, _, assignment, _, attestor] = env.header.identity;
     let host = source == "sysmon-metrics";
-    let linked = attribution.as_ref().filter(|_| host).and_then(|a| a.value.device_by_agent_id(env.agent_id));
-    let fixed_device = linked.or_else(|| non_empty(env.resource.device_id).map(|reference| {
-                if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
-                    attribution.as_ref().and_then(|index| index.value.plugin_device(
-                        assignment.trim(), env.agent_id, env.partition, reference.trim()
-                    )).unwrap_or(reference)
-                } else { reference }
-            }));
+    let linked = attribution
+        .as_ref()
+        .filter(|_| host)
+        .and_then(|a| a.value.device_by_agent_id(env.agent_id));
+    let fixed_device = linked.or_else(|| {
+        non_empty(env.resource.device_id).map(|reference| {
+            if source == "wasm-plugin"
+                && !attestor.trim().is_empty()
+                && !assignment.trim().is_empty()
+            {
+                attribution
+                    .as_ref()
+                    .and_then(|index| {
+                        index.value.plugin_device(
+                            assignment.trim(),
+                            env.agent_id,
+                            env.partition,
+                            reference.trim(),
+                        )
+                    })
+                    .unwrap_or(reference)
+            } else {
+                reference
+            }
+        })
+    });
     let mut metric_sink = wire::find_sink(sinks, TableId::TimeseriesMetrics);
     let mut metric_idx: usize = 0;
     let mut series_slot = 0;
@@ -264,20 +288,34 @@ fn emit_metrics(
                 }
                 (31, wire::WIRE_LEN_DELIM) => {
                     let (k, v) = wire::read_string_map_entry(mr.read_len_delimited()?)?;
-                    if env.projected && k == "ingress_timestamp_unix_nano" { continue; }
-                    if !metadata.insert(k, v) { return Err(MetricFailure::TagLimit); }
+                    if env.projected && k == "ingress_timestamp_unix_nano" {
+                        continue;
+                    }
+                    if !metadata.insert(k, v) {
+                        return Err(MetricFailure::TagLimit);
+                    }
                     metric_snmp_meta.apply(k, v);
                 }
                 _ => mr.skip(mwt)?,
             }
         }
-        for (name, value) in ["source","payload_kind","producer_id","producer_kind"].into_iter().zip(env.header.identity) {
-            if !env.projected && !metric_tags.add_default(name, value) { return Err(MetricFailure::TagLimit); }
+        for (name, value) in ["source", "payload_kind", "producer_id", "producer_kind"]
+            .into_iter()
+            .zip(env.header.identity)
+        {
+            if !env.projected && !metric_tags.add_default(name, value) {
+                return Err(MetricFailure::TagLimit);
+            }
         }
         let metric_name = or_default(metric_name.trim(), "unknown");
-        let metric_type = or_default(metric_type.trim(), match kind {
-            2 => "sum", 3 => "histogram", _ => "gauge",
-        });
+        let metric_type = or_default(
+            metric_type.trim(),
+            match kind {
+                2 => "sum",
+                3 => "histogram",
+                _ => "gauge",
+            },
+        );
         let is_delta = temporality == TEMPORALITY_DELTA;
         let mut prefix_hasher = Md5::new();
         let mut prefix_first = true;
@@ -291,7 +329,9 @@ fn emit_metrics(
         ] {
             feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
         }
-        let matching = rule_snap.as_ref().filter(|snap| snap.value.index.may_match_metric(metric_name));
+        let matching = rule_snap
+            .as_ref()
+            .filter(|snap| snap.value.index.may_match_metric(metric_name));
         let mut tag_prefix = 0;
         let mut shared_metadata = false;
         let (mut identity, mut dimensions, mut metadata_span) = (None, None, None);
@@ -343,8 +383,12 @@ fn emit_metrics(
                     (21, wire::WIRE_LEN_DELIM) => {
                         point_fields = true;
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
-                        if env.projected && k == "ingress_timestamp_unix_nano" { continue; }
-                        if !point_meta.insert(k, v) { return Err(MetricFailure::TagLimit); }
+                        if env.projected && k == "ingress_timestamp_unix_nano" {
+                            continue;
+                        }
+                        if !point_meta.insert(k, v) {
+                            return Err(MetricFailure::TagLimit);
+                        }
                         snmp_meta.apply(k, v);
                     }
                     _ => pr.skip(pwt)?,
@@ -356,9 +400,12 @@ fn emit_metrics(
 
             if env.projected {
                 for (name, value) in ["source", "payload_kind", "producer_id", "producer_kind"]
-                    .into_iter().zip(env.header.identity)
+                    .into_iter()
+                    .zip(env.header.identity)
                 {
-                    if !merged.insert(name, value) { return Err(MetricFailure::TagLimit); }
+                    if !merged.insert(name, value) {
+                        return Err(MetricFailure::TagLimit);
+                    }
                 }
                 if !point_meta.insert("ingress_id", env.header.ingress_id) {
                     return Err(MetricFailure::TagLimit);
@@ -373,30 +420,75 @@ fn emit_metrics(
             };
 
             if !merged.add_default("interface_uid", interface_uid)
-                || (!env.resource.host_id.is_empty() && !merged.insert("host_id", env.resource.host_id)) {
+                || (!env.resource.host_id.is_empty()
+                    && !merged.insert("host_id", env.resource.host_id))
+            {
                 return Err(MetricFailure::TagLimit);
             }
             let target = if env.target_ip.is_empty() {
-                [merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
-                    .into_iter().find(|v| !v.is_empty()).unwrap_or_default()
-            } else { env.target_ip };
-            let device = fixed_device.or_else(|| {
-                if host || !merged.get("web_property_id").trim().is_empty() {
-                    return None;
-                }
-                attribution.as_ref()?.value.device_by_confirmed_ip_str(env.partition, target)
-            }).unwrap_or_default();
+                [
+                    merged.get("host"),
+                    point_meta.get("target_device_ip"),
+                    merged.get("target"),
+                ]
+                .into_iter()
+                .find(|v| !v.is_empty())
+                .unwrap_or_default()
+            } else {
+                env.target_ip
+            };
+            let state_partition = or_default(env.partition, "default");
+            let ip_device = if fixed_device.is_none()
+                && !host
+                && merged.get("web_property_id").trim().is_empty()
+            {
+                attribution
+                    .as_ref()
+                    .and_then(|a| a.value.device_by_confirmed_ip_str(state_partition, target))
+            } else {
+                None
+            };
+            let device = fixed_device.or(ip_device).unwrap_or_default();
             let producer_index = (if_index > 0).then_some(if_index);
-            if linked.is_some() && if_index == 0 && matches!(metric_name,
-                "network.bytes_recv" | "network.bytes_sent" | "network.packets_recv" | "network.packets_sent") {
-                if_index = attribution.as_ref().and_then(|a| a.value.recent_interface(device, merged.get("interface"))).unwrap_or(0);
+            if linked.is_some()
+                && if_index == 0
+                && matches!(
+                    metric_name,
+                    "network.bytes_recv"
+                        | "network.bytes_sent"
+                        | "network.packets_recv"
+                        | "network.packets_sent"
+                )
+            {
+                if_index = attribution
+                    .as_ref()
+                    .and_then(|a| a.value.recent_interface(device, merged.get("interface")))
+                    .unwrap_or(0);
             }
             let opt_if_index = (if_index > 0).then_some(if_index);
             let text = !point_meta.as_slice().is_empty() && point_meta.get("non_numeric") == "true";
-            let interface = !text && host && metric_name == "network.bytes_recv" && if_index > 0 && !device.is_empty()
+            let interface = !text
+                && host
+                && metric_name == "network.bytes_recv"
+                && if_index > 0
+                && !device.is_empty()
                 && !point_meta.get("interface_kind").is_empty()
-                && matches!(point_meta.get("oper_state"), "up"|"down"|"testing"|"unknown"|"dormant"|"notpresent"|"lowerlayerdown")
-                && ![point_meta.get("if_name"),point_meta.get("interface"),merged.get("interface")].iter().all(|s| s.is_empty());
+                && matches!(
+                    point_meta.get("oper_state"),
+                    "up" | "down"
+                        | "testing"
+                        | "unknown"
+                        | "dormant"
+                        | "notpresent"
+                        | "lowerlayerdown"
+                )
+                && ![
+                    point_meta.get("if_name"),
+                    point_meta.get("interface"),
+                    merged.get("interface"),
+                ]
+                .iter()
+                .all(|s| s.is_empty());
             if interface || !snmp_meta.oid.is_empty() {
                 let before = outputs.state_inputs.len();
                 let mut number = wire::StackStr::<384>::new();
@@ -404,17 +496,55 @@ fn emit_metrics(
                     use std::fmt::Write as _;
                     write!(&mut number, "{value}").unwrap();
                     number.as_str()
-                } else { raw_value };
-                emit_metric_state_inputs(msg, device, env.partition, env.agent_id, metric_name, raw,
-                    snmp_meta, metric_idx, cur_point_idx, if_index, interface_uid, target, timestamp_us,
-                    interface, &point_meta, merged.get("interface"), env.gateway_id, env.resource.host_id, outputs)?;
+                } else {
+                    raw_value
+                };
+                emit_metric_state_inputs(
+                    msg,
+                    device,
+                    state_partition,
+                    env.agent_id,
+                    metric_name,
+                    raw,
+                    snmp_meta,
+                    metric_idx,
+                    cur_point_idx,
+                    if_index,
+                    interface_uid,
+                    target,
+                    timestamp_us,
+                    interface,
+                    &point_meta,
+                    merged.get("interface"),
+                    env.gateway_id,
+                    env.resource.host_id,
+                    ip_device.is_some(),
+                    outputs,
+                )?;
                 produced |= outputs.state_inputs.len() > before;
             }
-            if text { continue; }
-            let shared = !point_fields && raw_value.is_empty() && raw_type == 0 && start_ns == 0 && reset.is_empty();
+            if text {
+                continue;
+            }
+            let shared = !point_fields
+                && raw_value.is_empty()
+                && raw_type == 0
+                && start_ns == 0
+                && reset.is_empty();
             if !shared || !shared_metadata {
-                projection::metadata(&mut point_meta, &mut arena.metric_metadata, &env.header,
-                    kind, temporality, monotonic, counter_width, raw_value, raw_type, start_ns, reset)?;
+                projection::metadata(
+                    &mut point_meta,
+                    &mut arena.metric_metadata,
+                    &env.header,
+                    kind,
+                    temporality,
+                    monotonic,
+                    counter_width,
+                    raw_value,
+                    raw_type,
+                    start_ns,
+                    reset,
+                )?;
             }
             shared_metadata = shared;
             let mut hasher = prefix_hasher;
@@ -423,11 +553,20 @@ fn emit_metrics(
                 feed_md5_component(&mut hasher, &mut first, "target_device_ip", target);
             }
             let mut series_key_hex = [0u8; 32];
-            series_key::point_json(&metric_tags, &merged, &mut tag_prefix, &mut arena.scratch_str);
+            series_key::point_json(
+                &metric_tags,
+                &merged,
+                &mut tag_prefix,
+                &mut arena.scratch_str,
+            );
             finalize_series_key(
-                hasher, first, producer_index,
-                merged.as_slice(), &mut sorted_tags,
-                &mut series_key_hex, &arena.scratch_str,
+                hasher,
+                first,
+                producer_index,
+                merged.as_slice(),
+                &mut sorted_tags,
+                &mut series_key_hex,
+                &arena.scratch_str,
                 &mut arena.metric_series[series_slot],
             );
             series_slot = (series_slot + 1) % arena.metric_series.len();
@@ -446,15 +585,19 @@ fn emit_metrics(
                     sink.push_opt_str(non_empty(device)); // 6: device_id
                 });
                 sink.push_f64(value); // 7: value
-                sink.repeat_fields(&mut dimensions, opt_if_index.is_none() && !env.target_ip.is_empty(), |sink| {
-                    sink.push_opt_str(unit); // 8: unit
-                    sink.push_opt_i32(opt_if_index); // 9: if_index
-                    sink.push_opt_str(non_empty(env.partition)); // 10: partition
-                    sink.push_opt_f64(scale); // 11: scale
-                    sink.push_bool(is_delta); // 12: is_delta
-                    sink.push_opt_i32(counter_width); // 13: counter_width
-                    sink.push_opt_str(non_empty(target)); // 14: target_device_ip
-                });
+                sink.repeat_fields(
+                    &mut dimensions,
+                    opt_if_index.is_none() && !env.target_ip.is_empty(),
+                    |sink| {
+                        sink.push_opt_str(unit); // 8: unit
+                        sink.push_opt_i32(opt_if_index); // 9: if_index
+                        sink.push_opt_str(non_empty(env.partition)); // 10: partition
+                        sink.push_opt_f64(scale); // 11: scale
+                        sink.push_bool(is_delta); // 12: is_delta
+                        sink.push_opt_i32(counter_width); // 13: counter_width
+                        sink.push_opt_str(non_empty(target)); // 14: target_device_ip
+                    },
+                );
                 sink.push_json_raw(&arena.scratch_str);
                 sink.repeat_fields(&mut metadata_span, shared, |sink| {
                     sink.push_json_raw(&arena.metric_metadata);

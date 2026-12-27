@@ -13,8 +13,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
 
   use ExUnit.Case, async: true
 
-  import ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm, only: [build_preview_query: 1]
   import Phoenix.LiveViewTest, only: [render_component: 2]
+  import ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm, only: [build_preview_query: 1]
 
   alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNGWeb.BrowserClick
@@ -354,9 +354,6 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
     end
   end
 
-  # Helper functions that mirror the component's private functions for testing
-  # These are simplified implementations for unit testing
-
   defp parse_attributes(nil), do: nil
   defp parse_attributes(""), do: nil
   defp parse_attributes(value) when is_map(value), do: value
@@ -392,6 +389,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
             _ -> Map.put(acc, key, json_value)
           end
 
+        # Helper functions that mirror the component's private functions for testing
+        # These are simplified implementations for unit testing
         [_full, key, plain_value], acc ->
           Map.put(acc, key, String.trim(plain_value))
       end)

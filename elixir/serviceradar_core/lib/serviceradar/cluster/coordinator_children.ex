@@ -498,7 +498,8 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
   # Only EventWriter's single-owner duties: every core replica runs the workers
   # (see ServiceRadar.Application).
   defp writer_enabled? do
-    ServiceRadar.EventWriter.Supervisor.enabled?() or ServiceRadar.TelemetryWriter.Supervisor.enabled?()
+    ServiceRadar.EventWriter.Supervisor.enabled?() or
+      ServiceRadar.TelemetryWriter.Supervisor.enabled?()
   end
 
   defp event_writer_child do
