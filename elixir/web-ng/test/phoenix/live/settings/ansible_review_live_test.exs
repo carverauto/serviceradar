@@ -472,7 +472,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     render_async(view)
     assert_receive {:prepare, _user_id, _request}
 
-    assert has_element?(view, "#ansible-binding-review", "Patch hosts")
+    assert has_element?(view, "#ansible-binding-review", "Patch hosts (verified)")
     assert has_element?(view, "#ansible-binding-review-ready", "Not saved")
 
     render_click(view, "show_binding_review", %{"display" => "closed"})
@@ -483,7 +483,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     view |> element("#ansible-binding-show-inline") |> render_click()
 
-    assert has_element?(view, "#ansible-binding-review-inline", "Patch hosts")
+    assert has_element?(view, "#ansible-binding-review-inline", "Patch hosts (verified)")
 
     assert has_element?(
              view,
@@ -881,7 +881,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
         "inventory_group_names" => ["group01"],
         "input_schema" => %{},
         "content_sha256" => @content_sha,
-        "review_metadata" => %{"review_ticket" => "CHG-0001"}
+        "review_metadata" => %{"review_ticket" => "CHG-0001"},
+        "reviewed_launch_snapshot" => %{"template" => %{"id" => 42, "name" => "Patch hosts (verified)"}}
       },
       "approval_ttl_seconds" => 3_600
     }

@@ -275,13 +275,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   defp apply_prepared(socket, request, {:ok, %{review: review, review_digest: digest}}, changed?)
        when is_map(review) and is_binary(digest) do
     labels = socket.assigns.binding_host_labels
-    template = Enum.find(socket.assigns.binding_templates, &(&1.job_template_id == request["template_id"]))
 
     socket
     |> assign(:binding_error, nil)
     |> assign(:binding_review_display, :modal)
     |> assign(:binding_review, %{
-      template_name: template && template.name,
+      template_name: get_in(review, ["attributes", "reviewed_launch_snapshot", "template", "name"]),
       selected_labels: Enum.map(request["membership_ids"], &Map.get(labels, &1, &1)),
       request: request,
       review: review,
