@@ -154,7 +154,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
          :ok <- validate_controller(controller, scope.controller_id),
          {:ok, controller_security_snapshot} <- ControllerSecuritySnapshot.capture(controller),
          {:ok, binding} <- adapter.load_binding(scope.controller_id, normalized.job_template_id),
-         :ok <- MaintenanceApproval.verify(binding, memberships),
          {:ok, launch_binding, callback_contract} <-
            validate_binding(
              binding,
@@ -163,6 +162,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
              normalized.mode,
              now
            ),
+         :ok <- MaintenanceApproval.verify(binding, memberships),
          :ok <- require_action_permissions(authorization, callback_contract),
          {:ok, held_device_uids} <- adapter.active_hold_device_uids(scope.device_uids),
          :ok <- reject_active_holds(held_device_uids, scope.device_uids),

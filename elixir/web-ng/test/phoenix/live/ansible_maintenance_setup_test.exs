@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleMaintenanceSetupTest do
   alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup
 
+  @moduletag :db_free
+
   test "rejects unknown or ambiguous selection without starting an AWX request" do
     sites = [%{playbook_id: "a", inventory_id: 1}, %{playbook_id: "b", inventory_id: 1}]
     socket = %Socket{assigns: %{__changed__: %{}, stage: :idle, scope: nil, sites: sites, token: make_ref()}}
