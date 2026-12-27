@@ -94,6 +94,7 @@ pub struct NetprobeEbpfRuntime {
     _dpi_keepalive: Option<broadcast::Sender<DpiEvent>>,
     unresolved_interfaces: Vec<String>,
     disabled_interfaces: Vec<String>,
+    payload_unavailable_interfaces: Vec<String>,
     _ebpf: Ebpf,
 }
 
@@ -201,6 +202,7 @@ impl NetprobeEbpfRuntime {
                 _dpi_keepalive: capture.dpi_keepalive,
                 unresolved_interfaces: capture.unresolved_interfaces,
                 disabled_interfaces: capture.disabled_interfaces,
+                payload_unavailable_interfaces: capture.payload_unavailable_interfaces,
                 _ebpf: ebpf,
             }),
             Err(err) if default_route_capture => {
@@ -243,6 +245,7 @@ impl NetprobeEbpfRuntime {
             _dpi_keepalive: Some(dpi_events),
             unresolved_interfaces: Vec::new(),
             disabled_interfaces: Vec::new(),
+            payload_unavailable_interfaces: Vec::new(),
             _ebpf: ebpf,
         }
     }
@@ -258,11 +261,18 @@ impl NetprobeEbpfRuntime {
     pub fn disabled_interfaces(&self) -> &[String] {
         &self.disabled_interfaces
     }
+
+    /// TC tap interfaces still captured whose packet tap failed to start, so
+    /// DPI and payload fingerprinting are unavailable on them.
+    pub fn payload_unavailable_interfaces(&self) -> &[String] {
+        &self.payload_unavailable_interfaces
+    }
 }
 
 struct CaptureRuntimes {
     unresolved_interfaces: Vec<String>,
     disabled_interfaces: Vec<String>,
+    payload_unavailable_interfaces: Vec<String>,
     classifier_runtime: Option<AfXdpClassifierRuntime>,
     p0f_runtime: P0fSignatureRuntime,
     census_runtime: DeviceCensusRuntime,
@@ -405,6 +415,7 @@ fn start_capture(
         None
     };
     let tap_active = packet_tap_consumers.is_some();
+    let mut payload_unavailable_interfaces = Vec::new();
 
     // Load tail-call targets and populate tc_tail_calls BEFORE attaching the
     // TC classifiers so every ingress/egress packet reaches p0f (and, when
@@ -442,6 +453,9 @@ fn start_capture(
         }
     }
     let tap_names = interface_names(&tap_interfaces);
+    if !tap_active {
+        payload_unavailable_interfaces.clone_from(&tap_names);
+    }
     let active_af_xdp_names = interface_names(&active_af_xdp_interfaces);
 
     let allowlist_entries =
@@ -523,6 +537,7 @@ fn start_capture(
     Ok(CaptureRuntimes {
         unresolved_interfaces: unresolved_mirrors,
         disabled_interfaces,
+        payload_unavailable_interfaces,
         classifier_runtime,
         p0f_runtime,
         census_runtime,
@@ -1354,19 +1369,23 @@ impl DefaultRouteCarriers {
 }
 
 fn ipv4_default_route_interfaces_proc() -> HashSet<String> {
-    let mut interfaces = HashSet::new();
-    // IPv4 fallback: /proc/net/route rows with Destination 00000000 are default.
-    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
-        for line in contents.lines().skip(1) {
-            let mut fields = line.split_whitespace();
-            if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
-                && dest == "00000000"
-            {
-                interfaces.insert(iface.to_owned());
-            }
-        }
-    }
-    interfaces
+    std::fs::read_to_string("/proc/net/route")
+        .map(|contents| parse_proc_net_route_defaults(&contents))
+        .unwrap_or_default()
+}
+
+// /proc/net/route columns: Iface Destination Gateway Flags RefCnt Use Metric
+// Mask ... A default route has both Destination and Mask 00000000.
+fn parse_proc_net_route_defaults(contents: &str) -> HashSet<String> {
+    contents
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields.len() > 7 && fields[1] == "00000000" && fields[7] == "00000000")
+                .then(|| fields[0].to_owned())
+        })
+        .collect()
 }
 
 fn ipv6_default_route_interfaces() -> HashSet<String> {
@@ -2774,8 +2793,8 @@ mod mode_tests {
         bind_mirrors_rechecking_routes, build_allowlist_entries, collect_default_route,
         collect_nexthop, default_route_carriers, default_route_ifindexes, interface_names,
         isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align, parse_netlink_dump,
-        partition_capture_interfaces, resolve_capture_interfaces, resolve_nexthop_ifindexes,
-        retry_interrupted_dump,
+        parse_proc_net_route_defaults, partition_capture_interfaces, resolve_capture_interfaces,
+        resolve_nexthop_ifindexes, retry_interrupted_dump,
     };
 
     // eBPF ABI (rust/netprobe/ebpf/src/lib.rs): INTERFACE_FLAG_TC_TAP = 1 << 0.
@@ -3235,6 +3254,19 @@ mod mode_tests {
 
     fn no_lower(_: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    #[test]
+    fn proc_net_route_fallback_requires_a_zero_destination_and_zero_mask() {
+        let contents = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+eth-half\t00000000\t010200C0\t0003\t0\t0\t0\t00000080\t0\t0\t0\n\
+eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+
+        assert_eq!(
+            parse_proc_net_route_defaults(contents),
+            HashSet::from(["eth0".to_owned()])
+        );
     }
 
     fn proc_unused() -> HashSet<String> {

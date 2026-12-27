@@ -25,6 +25,7 @@ pub const DETAIL_MISSING: &str = "capture_interfaces.missing";
 pub const DETAIL_PRESENT: &str = "capture_interfaces.present";
 pub const DETAIL_AVAILABLE: &str = "capture_interfaces.available";
 pub const DETAIL_DISABLED: &str = "capture_interfaces.disabled";
+pub const DETAIL_PAYLOAD_UNAVAILABLE: &str = "capture_interfaces.payload_unavailable";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CapturePlan {
@@ -37,6 +38,10 @@ pub struct CapturePlan {
     /// Configured interfaces that exist but whose capture setup failed and was
     /// disabled at startup.
     pub disabled: Vec<String>,
+    /// Captured interfaces whose TC packet tap failed to start: p0f, census
+    /// and flow attribution still run there, DPI and payload fingerprinting
+    /// do not.
+    pub payload_unavailable: Vec<String>,
 }
 
 impl CapturePlan {
@@ -122,10 +127,28 @@ impl CapturePlan {
         }
     }
 
-    /// The operator-facing explanation, when any configured interface is absent
-    /// or its capture was disabled.
+    /// Records present interfaces that are still captured but without payload
+    /// inspection; they stay in `present` and `available`.
+    pub fn mark_payload_unavailable(&mut self, names: &[String]) {
+        self.payload_unavailable.extend(
+            names
+                .iter()
+                .filter(|name| self.present.contains(name))
+                .cloned(),
+        );
+    }
+
+    fn is_degraded(&self) -> bool {
+        !(self.missing.is_empty()
+            && self.disabled.is_empty()
+            && self.payload_unavailable.is_empty())
+    }
+
+    /// The operator-facing explanation, when any configured interface is
+    /// absent, its capture was disabled, or its payload inspection is
+    /// unavailable.
     pub fn degradation_reason(&self) -> Option<String> {
-        if self.missing.is_empty() && self.disabled.is_empty() {
+        if !self.is_degraded() {
             return None;
         }
 
@@ -153,13 +176,19 @@ impl CapturePlan {
                 bounded_list(&self.disabled),
             ));
         }
+        if !self.payload_unavailable.is_empty() {
+            parts.push(format!(
+                "payload inspection (DPI and payload fingerprinting) unavailable on {}; p0f, census and flow attribution remain active",
+                bounded_list(&self.payload_unavailable),
+            ));
+        }
 
         Some(format!("{}; present: {present}", parts.join("; ")))
     }
 
     /// Structured form of the same state for `HealthResponse.details`.
     pub fn health_details(&self) -> BTreeMap<String, String> {
-        if self.missing.is_empty() && self.disabled.is_empty() {
+        if !self.is_degraded() {
             return BTreeMap::new();
         }
 
@@ -172,6 +201,12 @@ impl CapturePlan {
         }
         if !self.disabled.is_empty() {
             details.insert(DETAIL_DISABLED.to_owned(), bounded_list(&self.disabled));
+        }
+        if !self.payload_unavailable.is_empty() {
+            details.insert(
+                DETAIL_PAYLOAD_UNAVAILABLE.to_owned(),
+                bounded_list(&self.payload_unavailable),
+            );
         }
         details
     }
@@ -211,11 +246,34 @@ fn host_interface_names() -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapturePlan, DETAIL_AVAILABLE, DETAIL_DISABLED, DETAIL_MISSING, DETAIL_PRESENT};
+    use super::{
+        CapturePlan, DETAIL_AVAILABLE, DETAIL_DISABLED, DETAIL_MISSING, DETAIL_PAYLOAD_UNAVAILABLE,
+        DETAIL_PRESENT,
+    };
     use crate::config::Config;
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_tap_without_payload_inspection_is_degraded_but_still_captured() {
+        let host = names(&["eth-test0"]);
+        let mut plan = CapturePlan::new(&names(&["eth-test0"]), Some(&host));
+
+        plan.mark_payload_unavailable(&names(&["eth-test0", "eth-gone"]));
+
+        assert_eq!(plan.present, names(&["eth-test0"]));
+        assert_eq!(plan.available, names(&["eth-test0"]));
+        assert_eq!(plan.payload_unavailable, names(&["eth-test0"]));
+        let details = plan.health_details();
+        assert_eq!(details[DETAIL_PAYLOAD_UNAVAILABLE], "eth-test0");
+        assert_eq!(details[DETAIL_PRESENT], "eth-test0");
+        assert!(!details.contains_key(DETAIL_DISABLED));
+        assert!(!details.contains_key(DETAIL_MISSING));
+        let reason = plan.degradation_reason().unwrap();
+        assert!(reason.contains("payload inspection"), "{reason}");
+        assert!(reason.ends_with("present: eth-test0"), "{reason}");
     }
 
     #[test]
