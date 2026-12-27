@@ -299,12 +299,52 @@ impl RuntimeConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidencePolicy {
+    pub tls: bool,
+    pub http: bool,
+}
+
+impl EvidencePolicy {
+    pub const ALL: Self = Self {
+        tls: true,
+        http: true,
+    };
+}
+
+impl RuntimeConfig {
+    fn evidence_policy(&self, ip: &str) -> EvidencePolicy {
+        let state = self.inner.read().expect("runtime config lock poisoned");
+        match state.bindings.get(ip) {
+            Some(binding) => EvidencePolicy {
+                tls: binding.fingerprint.tls,
+                http: binding.fingerprint.http,
+            },
+            None => EvidencePolicy::ALL,
+        }
+    }
+}
+
 impl FingerprintEventGate {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
             last_emitted: HashMap::new(),
         }
+    }
+
+    pub fn evidence_policy(&self, ip: &str) -> EvidencePolicy {
+        self.config.evidence_policy(ip)
+    }
+
+    pub fn filter_enrichment(&self, mut event: FingerprintEvent) -> Option<FingerprintEvent> {
+        let protocol = protocol_for(&event)?;
+        let decision = self.config.decision_for(&event, protocol);
+        if !decision.enabled {
+            return None;
+        }
+        event.profile_id = decision.profile_id;
+        Some(event)
     }
 
     #[allow(dead_code)]

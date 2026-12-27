@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
 };
@@ -20,6 +20,7 @@ use crate::proto::netprobe::{
     OsMatch as ProtoOsMatch, P0fFingerprintMatch, RecogFingerprintMatch, fingerprint_event,
 };
 use crate::recog::{self, RecogLabel, RecogService};
+use crate::runtime_config::EvidencePolicy;
 use crate::{
     af_xdp_classifier::FlowKey,
     os_matcher::{self, FingerprintSignal, OsMatchInput, P0fObservation, SignalDisagreement},
@@ -49,17 +50,20 @@ const EVENT_VERSION: u16 = 1;
 const AF_INET: u16 = 2;
 #[allow(dead_code)]
 const AF_INET6: u16 = 10;
-#[allow(dead_code)]
-const FLOW_ENDPOINT_A: u8 = 1;
-#[allow(dead_code)]
-const FLOW_ENDPOINT_B: u8 = 2;
+pub(crate) const FLOW_ENDPOINT_A: u8 = 1;
+pub(crate) const FLOW_ENDPOINT_B: u8 = 2;
 // Wire size of the eBPF TcpSynSignatureRecord (#[repr(C)], see
 // rust/netprobe/ebpf/src/lib.rs). Userspace decodes it then builds the p0f
 // signature string itself via crate::p0f_encode.
 #[allow(dead_code)]
 const TCP_SYN_RING_RECORD_LEN: usize = 104;
 
-const FINGERPRINT_ENRICHMENT_PENDING_MAX: usize = 1024;
+#[cfg(target_os = "linux")]
+const P0F_RING_MAX_RECORDS_PER_POLL: usize = 64;
+
+/// A canonical flow plus the endpoint (`FLOW_ENDPOINT_A` / `FLOW_ENDPOINT_B`)
+/// that sent the observed packet, so client and server evidence never merge.
+pub type EndpointKey = (FlowKey, u8);
 
 #[derive(Clone, Debug, Default)]
 pub struct FingerprintAccumulator {
@@ -68,13 +72,14 @@ pub struct FingerprintAccumulator {
 
 #[derive(Debug, Default)]
 struct AccumulatorState {
-    flows: HashMap<FlowKey, AccumulatedFingerprint>,
-    enriched_events: Vec<FingerprintEvent>,
+    flows: HashMap<EndpointKey, AccumulatedFingerprint>,
+    pending_enrichment: HashSet<EndpointKey>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DpiPayloadContext {
     pub flow_key: FlowKey,
+    pub source_endpoint: u8,
     pub source_port: u16,
     pub destination_port: u16,
     pub transport_protocol: &'static str,
@@ -92,7 +97,21 @@ struct AccumulatedFingerprint {
     hassh: Option<hassh::HasshPair>,
     recog_matches: Vec<RecogObservation>,
     last_observed_ns: u64,
+    version: u64,
     published_syn: Option<PublishedSyn>,
+}
+
+impl AccumulatedFingerprint {
+    fn restricted(mut self, policy: EvidencePolicy) -> Self {
+        if !policy.tls {
+            self.ja4 = None;
+        }
+        if !policy.http {
+            self.recog_matches
+                .retain(|matched| matched.service != RecogService::HttpServer);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -101,18 +120,48 @@ struct PublishedSyn {
     interface_name: String,
     p0f_signature: String,
     matched: P0fMatch,
+    evidence: Option<fingerprint_event::Evidence>,
 }
 
+impl PublishedSyn {
+    fn event(
+        &self,
+        observed_at_unix_nano: i64,
+        accumulated: Option<AccumulatedFingerprint>,
+    ) -> FingerprintEvent {
+        license_clean_p0f_event_with_accumulated(
+            self.source_ip,
+            &self.interface_name,
+            observed_at_unix_nano,
+            self.p0f_signature.clone(),
+            self.matched.clone(),
+            accumulated,
+        )
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug)]
+struct FingerprintPublication {
+    key: EndpointKey,
+    syn: PublishedSyn,
+    version: u64,
+    event: FingerprintEvent,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl FingerprintAccumulator {
     pub fn observe_dpi_payload(
         &self,
         flow_key: FlowKey,
+        source_endpoint: u8,
         payload: &[u8],
         observed_at_unix_nano: i64,
     ) {
         self.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key,
+                source_endpoint,
                 source_port: 0,
                 destination_port: 0,
                 transport_protocol: "",
@@ -136,12 +185,14 @@ impl FingerprintAccumulator {
         }
 
         let observed_ns = observed_at_unix_nano.max(0) as u64;
-        let mut inner = self
+        let key = (context.flow_key, context.source_endpoint);
+        let mut guard = self
             .inner
             .lock()
             .expect("fingerprint accumulator lock poisoned");
-        retain_recent(&mut inner.flows, observed_ns);
-        let entry = inner.flows.entry(context.flow_key).or_default();
+        let inner = &mut *guard;
+        retain_recent(inner, observed_ns);
+        let entry = inner.flows.entry(key).or_default();
         entry.last_observed_ns = observed_ns;
         let mut changed = false;
         if let Some(ja4) = ja4
@@ -160,70 +211,91 @@ impl FingerprintAccumulator {
         if !changed {
             return;
         }
-        let Some(syn) = entry.published_syn.clone() else {
-            return;
-        };
-        let event = license_clean_p0f_event_with_accumulated(
-            syn.source_ip,
-            &syn.interface_name,
-            observed_at_unix_nano,
-            syn.p0f_signature,
-            syn.matched,
-            Some(entry.clone()),
-        );
-        if inner.enriched_events.len() < FINGERPRINT_ENRICHMENT_PENDING_MAX {
-            inner.enriched_events.push(event);
+        entry.version = entry.version.wrapping_add(1);
+        if entry.published_syn.is_some() {
+            inner.pending_enrichment.insert(key);
         }
     }
 
-    fn snapshot_and_record_syn(
+    fn snapshot(
         &self,
-        flow_key: &FlowKey,
+        key: &EndpointKey,
         observed_ns: u64,
-        syn: PublishedSyn,
-    ) -> Option<AccumulatedFingerprint> {
+    ) -> (Option<AccumulatedFingerprint>, u64) {
         let mut inner = self
             .inner
             .lock()
             .expect("fingerprint accumulator lock poisoned");
-        retain_recent(&mut inner.flows, observed_ns);
-        let snapshot = inner.flows.get(flow_key).cloned();
+        retain_recent(&mut inner, observed_ns);
+        let snapshot = inner.flows.get(key).cloned();
+        let version = snapshot.as_ref().map_or(0, |entry| entry.version);
+        (snapshot, version)
+    }
+
+    fn mark_published(&self, key: EndpointKey, syn: PublishedSyn, version: u64, observed_ns: u64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("fingerprint accumulator lock poisoned");
+        let inner = &mut *guard;
         let entry = inner
             .flows
-            .entry(*flow_key)
+            .entry(key)
             .or_insert_with(|| AccumulatedFingerprint {
-                last_observed_ns: crate::af_xdp_classifier::now_unix_nano().max(0) as u64,
+                last_observed_ns: observed_ns,
                 ..AccumulatedFingerprint::default()
             });
         entry.published_syn = Some(syn);
-        snapshot
+        if entry.version != version {
+            inner.pending_enrichment.insert(key);
+        }
     }
 
-    #[cfg(test)]
-    fn snapshot(&self, flow_key: &FlowKey, observed_ns: u64) -> Option<AccumulatedFingerprint> {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("fingerprint accumulator lock poisoned");
-        retain_recent(&mut inner.flows, observed_ns);
-        inner.flows.get(flow_key).cloned()
-    }
-
-    pub fn take_enriched_events(&self) -> Vec<FingerprintEvent> {
-        std::mem::take(
-            &mut self
+    fn pending_enrichments(
+        &self,
+        policy_for: impl Fn(IpAddr) -> EvidencePolicy,
+    ) -> Vec<FingerprintPublication> {
+        let pending: Vec<(EndpointKey, AccumulatedFingerprint)> = {
+            let mut guard = self
                 .inner
                 .lock()
-                .expect("fingerprint accumulator lock poisoned")
-                .enriched_events,
-        )
+                .expect("fingerprint accumulator lock poisoned");
+            let inner = &mut *guard;
+            inner
+                .pending_enrichment
+                .drain()
+                .filter_map(|key| Some((key, inner.flows.get(&key)?.clone())))
+                .collect()
+        };
+        pending
+            .into_iter()
+            .filter_map(|(key, entry)| {
+                let syn = entry.published_syn.clone()?;
+                let version = entry.version;
+                let observed_at = entry.last_observed_ns.min(i64::MAX as u64) as i64;
+                let event = syn.event(
+                    observed_at,
+                    Some(entry.restricted(policy_for(syn.source_ip))),
+                );
+                (event.evidence != syn.evidence).then_some(FingerprintPublication {
+                    key,
+                    syn,
+                    version,
+                    event,
+                })
+            })
+            .collect()
     }
 }
 
-fn retain_recent(inner: &mut HashMap<FlowKey, AccumulatedFingerprint>, observed_ns: u64) {
-    inner.retain(|_key, value| {
+fn retain_recent(inner: &mut AccumulatorState, observed_ns: u64) {
+    inner.flows.retain(|_key, value| {
         observed_ns.saturating_sub(value.last_observed_ns) <= FINGERPRINT_ACCUMULATOR_TTL_NS
     });
+    let flows = &inner.flows;
+    inner
+        .pending_enrichment
+        .retain(|key| flows.contains_key(key));
 }
 
 fn upsert_recog_matches(
@@ -767,15 +839,15 @@ impl P0fSignatureEngine {
         interface_name: &str,
         record: &TcpSynRingRecord,
     ) -> Option<FingerprintEvent> {
-        self.event_from_ring_record_with_accumulator(interface_name, record, None)
+        let syn = self.published_syn(interface_name, record)?;
+        Some(syn.event(record.observed_ns.min(i64::MAX as u64) as i64, None))
     }
 
-    fn event_from_ring_record_with_accumulator(
+    fn published_syn(
         &self,
         interface_name: &str,
         record: &TcpSynRingRecord,
-        accumulator: Option<&FingerprintAccumulator>,
-    ) -> Option<FingerprintEvent> {
+    ) -> Option<PublishedSyn> {
         if record.version != EVENT_VERSION {
             log::warn!(
                 "dropping unsupported tcp syn signature record version {}",
@@ -795,27 +867,36 @@ impl P0fSignatureEngine {
             }
         };
         let source_ip = source_ip_from_flow_key(&record.flow_key, record.source_endpoint)?;
-        let accumulated = accumulator.and_then(|accumulator| {
-            accumulator.snapshot_and_record_syn(
-                &record.flow_key,
-                record.observed_ns,
-                PublishedSyn {
-                    source_ip,
-                    interface_name: interface_name.to_owned(),
-                    p0f_signature: p0f_signature.clone(),
-                    matched: matched.clone(),
-                },
-            )
-        });
-
-        Some(license_clean_p0f_event_with_accumulated(
+        Some(PublishedSyn {
             source_ip,
-            interface_name,
-            record.observed_ns.min(i64::MAX as u64) as i64,
+            interface_name: interface_name.to_owned(),
             p0f_signature,
             matched,
-            accumulated,
-        ))
+            evidence: None,
+        })
+    }
+
+    fn syn_publication(
+        &self,
+        interface_name: &str,
+        record: &TcpSynRingRecord,
+        accumulator: &FingerprintAccumulator,
+        policy_for: impl Fn(IpAddr) -> EvidencePolicy,
+    ) -> Option<FingerprintPublication> {
+        let syn = self.published_syn(interface_name, record)?;
+        let key = (record.flow_key, record.source_endpoint);
+        let (accumulated, version) = accumulator.snapshot(&key, record.observed_ns);
+        let policy = policy_for(syn.source_ip);
+        let event = syn.event(
+            record.observed_ns.min(i64::MAX as u64) as i64,
+            accumulated.map(|accumulated| accumulated.restricted(policy)),
+        );
+        Some(FingerprintPublication {
+            key,
+            syn,
+            version,
+            event,
+        })
     }
 
     pub fn event_from_ring_bytes(
@@ -825,69 +906,18 @@ impl P0fSignatureEngine {
     ) -> Option<FingerprintEvent> {
         self.event_from_ring_record(interface_name, &parse_tcp_syn_ring_record(bytes)?)
     }
-
-    fn event_from_ring_bytes_with_accumulator(
-        &self,
-        interface_name: &str,
-        bytes: &[u8],
-        accumulator: Option<&FingerprintAccumulator>,
-    ) -> Option<FingerprintEvent> {
-        self.event_from_ring_record_with_accumulator(
-            interface_name,
-            &parse_tcp_syn_ring_record(bytes)?,
-            accumulator,
-        )
-    }
 }
 
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-pub struct P0fSignatureRing<'a> {
-    interface_name: String,
-    engine: P0fSignatureEngine,
-    ring: aya::maps::RingBuf<&'a mut aya::maps::MapData>,
-}
-
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-impl<'a> P0fSignatureRing<'a> {
-    pub fn from_ebpf(interface_name: impl Into<String>, ebpf: &'a mut aya::Ebpf) -> Result<Self> {
-        let map = ebpf
-            .map_mut(TCP_SYN_SIGNATURES_MAP)
-            .ok_or_else(|| anyhow::anyhow!("{TCP_SYN_SIGNATURES_MAP} map is missing"))?;
-        Ok(Self {
-            interface_name: interface_name.into(),
-            engine: P0fSignatureEngine::bundled()?,
-            ring: aya::maps::RingBuf::try_from(map)?,
-        })
-    }
-
-    pub fn poll_once(
-        &mut self,
-        tx: &broadcast::Sender<FingerprintEvent>,
-        gate: &std::sync::Arc<std::sync::Mutex<FingerprintEventGate>>,
-        metrics: &Metrics,
-        accumulator: Option<&FingerprintAccumulator>,
-    ) -> usize {
-        let mut emitted = 0usize;
-        while let Some(item) = self.ring.next() {
-            let Some(event) = self.engine.event_from_ring_bytes_with_accumulator(
-                &self.interface_name,
-                item.as_ref(),
-                accumulator,
-            ) else {
-                continue;
-            };
-            emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
-        }
-        if let Some(accumulator) = accumulator {
-            for event in accumulator.take_enriched_events() {
-                emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
-            }
-        }
-
-        emitted
-    }
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn normalize_syn_record_clock(
+    mut record: TcpSynRingRecord,
+    monotonic_now_ns: u64,
+    wall_now_ns: i64,
+) -> TcpSynRingRecord {
+    record.observed_ns =
+        crate::census::wall_nanos_from_monotonic(record.observed_ns, monotonic_now_ns, wall_now_ns)
+            .max(0) as u64;
+    record
 }
 
 #[cfg(target_os = "linux")]
@@ -922,7 +952,7 @@ impl P0fSignatureRuntime {
             .name("netprobe-p0f-signature-ring".to_owned())
             .spawn(move || {
                 while !stop_worker.load(Ordering::Relaxed) {
-                    if consumer.poll_once(&tx, &gate, &metrics, Some(&accumulator)) == 0 {
+                    if consumer.poll_once(&tx, &gate, &metrics, &accumulator) == 0 {
                         thread::sleep(P0F_RING_IDLE_SLEEP);
                     }
                 }
@@ -961,43 +991,106 @@ impl P0fSignatureConsumer {
         tx: &broadcast::Sender<FingerprintEvent>,
         gate: &Arc<Mutex<FingerprintEventGate>>,
         metrics: &Metrics,
-        accumulator: Option<&FingerprintAccumulator>,
+        accumulator: &FingerprintAccumulator,
     ) -> usize {
-        let mut emitted = 0usize;
-        while let Some(item) = self.ring.next() {
-            let Some(event) = self.engine.event_from_ring_bytes_with_accumulator(
-                &self.interface_name,
-                item.as_ref(),
-                accumulator,
-            ) else {
+        let monotonic_now_ns = crate::census::runtime::monotonic_now_ns();
+        let wall_now_ns = crate::census::runtime::wall_now_ns();
+        let mut processed = 0usize;
+        while processed < P0F_RING_MAX_RECORDS_PER_POLL {
+            let Some(item) = self.ring.next() else {
+                break;
+            };
+            processed += 1;
+            let Some(record) = parse_tcp_syn_ring_record(item.as_ref()) else {
                 continue;
             };
-            emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
-        }
-        if let Some(accumulator) = accumulator {
-            for event in accumulator.take_enriched_events() {
-                emitted += usize::from(publish_fingerprint_event(event, tx, gate, metrics));
-            }
+            let record = normalize_syn_record_clock(record, monotonic_now_ns, wall_now_ns);
+            publish_syn_record(
+                &self.engine,
+                &self.interface_name,
+                &record,
+                accumulator,
+                tx,
+                gate,
+                metrics,
+            );
         }
 
-        emitted
+        processed + publish_pending_enrichments(accumulator, tx, gate, metrics)
     }
 }
 
 #[cfg(target_os = "linux")]
-fn publish_fingerprint_event(
-    event: FingerprintEvent,
+fn evidence_policy_for(gate: &Arc<Mutex<FingerprintEventGate>>, ip: IpAddr) -> EvidencePolicy {
+    gate.lock()
+        .expect("fingerprint event gate lock poisoned")
+        .evidence_policy(&ip.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn publish_syn_record(
+    engine: &P0fSignatureEngine,
+    interface_name: &str,
+    record: &TcpSynRingRecord,
+    accumulator: &FingerprintAccumulator,
     tx: &broadcast::Sender<FingerprintEvent>,
     gate: &Arc<Mutex<FingerprintEventGate>>,
     metrics: &Metrics,
 ) -> bool {
+    let Some(publication) = engine.syn_publication(interface_name, record, accumulator, |ip| {
+        evidence_policy_for(gate, ip)
+    }) else {
+        return false;
+    };
     let Some(event) = gate
         .lock()
         .expect("fingerprint event gate lock poisoned")
-        .filter(event)
+        .filter(publication.event)
     else {
         return false;
     };
+    let mut syn = publication.syn;
+    syn.evidence = event.evidence.clone();
+    accumulator.mark_published(
+        publication.key,
+        syn,
+        publication.version,
+        record.observed_ns,
+    );
+    send_fingerprint_event(event, tx, metrics)
+}
+
+#[cfg(target_os = "linux")]
+fn publish_pending_enrichments(
+    accumulator: &FingerprintAccumulator,
+    tx: &broadcast::Sender<FingerprintEvent>,
+    gate: &Arc<Mutex<FingerprintEventGate>>,
+    metrics: &Metrics,
+) -> usize {
+    let mut emitted = 0usize;
+    for publication in accumulator.pending_enrichments(|ip| evidence_policy_for(gate, ip)) {
+        let Some(event) = gate
+            .lock()
+            .expect("fingerprint event gate lock poisoned")
+            .filter_enrichment(publication.event)
+        else {
+            continue;
+        };
+        let mut syn = publication.syn;
+        syn.evidence = event.evidence.clone();
+        let observed_ns = event.observed_at_unix_nano.max(0) as u64;
+        accumulator.mark_published(publication.key, syn, publication.version, observed_ns);
+        emitted += usize::from(send_fingerprint_event(event, tx, metrics));
+    }
+    emitted
+}
+
+#[cfg(target_os = "linux")]
+fn send_fingerprint_event(
+    event: FingerprintEvent,
+    tx: &broadcast::Sender<FingerprintEvent>,
+    metrics: &Metrics,
+) -> bool {
     metrics.inc_fingerprint_events();
     if tx.send(event).is_err() {
         metrics.inc_fingerprint_events_dropped("no_receiver", 1);
@@ -1168,8 +1261,8 @@ fn signal_name(signal: FingerprintSignal) -> &'static str {
 #[cfg(test)]
 mod p0f_ring_tests {
     use super::{
-        AF_INET, DpiPayloadContext, EVENT_VERSION, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B,
-        FingerprintAccumulator, P0fSignatureEngine, TCP_SYN_RING_RECORD_LEN,
+        AF_INET, DpiPayloadContext, EVENT_VERSION, EvidencePolicy, FLOW_ENDPOINT_A,
+        FLOW_ENDPOINT_B, FingerprintAccumulator, P0fSignatureEngine, TCP_SYN_RING_RECORD_LEN,
         parse_tcp_syn_ring_record, source_ip_from_flow_key,
     };
     use crate::af_xdp_classifier::FlowKey;
@@ -1237,12 +1330,15 @@ mod p0f_ring_tests {
         let bytes = tcp_syn_record_bytes(FLOW_ENDPOINT_B);
         let record = parse_tcp_syn_ring_record(&bytes).unwrap();
         let accumulator = FingerprintAccumulator::default();
-        accumulator.observe_dpi_payload(record.flow_key, &tls_client_hello_payload(), 124);
+        accumulator.observe_dpi_payload(
+            record.flow_key,
+            record.source_endpoint,
+            &tls_client_hello_payload(),
+            124,
+        );
         let engine = P0fSignatureEngine::bundled().unwrap();
 
-        let event = engine
-            .event_from_ring_record_with_accumulator("eth0", &record, Some(&accumulator))
-            .unwrap();
+        let event = syn_event(&engine, &record, &accumulator);
 
         let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) = event.evidence else {
             panic!("expected license-clean fingerprint");
@@ -1273,12 +1369,15 @@ mod p0f_ring_tests {
         let bytes = tcp_syn_record_bytes(FLOW_ENDPOINT_B);
         let record = parse_tcp_syn_ring_record(&bytes).unwrap();
         let accumulator = FingerprintAccumulator::default();
-        accumulator.observe_dpi_payload(record.flow_key, &ssh_kexinit_payload(), 124);
+        accumulator.observe_dpi_payload(
+            record.flow_key,
+            record.source_endpoint,
+            &ssh_kexinit_payload(),
+            124,
+        );
         let engine = P0fSignatureEngine::bundled().unwrap();
 
-        let event = engine
-            .event_from_ring_record_with_accumulator("eth0", &record, Some(&accumulator))
-            .unwrap();
+        let event = syn_event(&engine, &record, &accumulator);
 
         let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) = event.evidence else {
             panic!("expected license-clean fingerprint");
@@ -1311,6 +1410,7 @@ mod p0f_ring_tests {
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key: record.flow_key,
+                source_endpoint: record.source_endpoint,
                 source_port: 22,
                 destination_port: 51_234,
                 transport_protocol: "tcp",
@@ -1320,9 +1420,7 @@ mod p0f_ring_tests {
         );
         let engine = P0fSignatureEngine::bundled().unwrap();
 
-        let event = engine
-            .event_from_ring_record_with_accumulator("eth0", &record, Some(&accumulator))
-            .unwrap();
+        let event = syn_event(&engine, &record, &accumulator);
 
         let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) = event.evidence else {
             panic!("expected license-clean fingerprint");
@@ -1347,64 +1445,288 @@ mod p0f_ring_tests {
         );
     }
 
-    #[test]
-    fn payload_observed_after_syn_publishes_enriched_event_once_per_new_signal() {
-        let bytes = tcp_syn_record_bytes(FLOW_ENDPOINT_B);
-        let record = parse_tcp_syn_ring_record(&bytes).unwrap();
-        let accumulator = FingerprintAccumulator::default();
-        let engine = P0fSignatureEngine::bundled().unwrap();
+    const WALL_NOW_NS: i64 = 1_700_000_000_000_000_000;
+    const SEC_NS: i64 = 1_000_000_000;
+    const CLIENT_IP: &str = "198.51.100.20";
+    const SERVER_IP: &str = "192.0.2.10";
 
-        let syn_event = engine
-            .event_from_ring_record_with_accumulator("eth0", &record, Some(&accumulator))
-            .unwrap();
-        let Some(fingerprint_event::Evidence::LicenseClean(syn_fingerprint)) = syn_event.evidence
-        else {
-            panic!("expected license-clean fingerprint");
-        };
-        assert!(syn_fingerprint.ja4.is_empty());
-        assert!(accumulator.take_enriched_events().is_empty());
+    fn wall_clock_record(source_endpoint: u8, observed_ago_ns: i64) -> super::TcpSynRingRecord {
+        let record = parse_tcp_syn_ring_record(&tcp_syn_record_bytes(source_endpoint)).unwrap();
+        let monotonic_now_ns = record.observed_ns + observed_ago_ns as u64;
+        super::normalize_syn_record_clock(record, monotonic_now_ns, WALL_NOW_NS)
+    }
 
-        accumulator.observe_dpi_payload(record.flow_key, &tls_client_hello_payload(), 200);
-        let enriched = accumulator.take_enriched_events();
-        assert_eq!(enriched.len(), 1);
-        assert_eq!(enriched[0].ip, "198.51.100.20");
-        assert_eq!(enriched[0].interface_name, "eth0");
-        assert_eq!(enriched[0].observed_at_unix_nano, 200);
-        let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) =
-            enriched[0].evidence.clone()
-        else {
-            panic!("expected license-clean fingerprint");
-        };
-        assert_eq!(fingerprint.p0f_signature, LINUX_P0F_SIGNATURE);
-        assert!(fingerprint.ja4_observed);
-        assert!(!fingerprint.ja4.is_empty());
-        assert!(!fingerprint.hassh_observed);
-
-        accumulator.observe_dpi_payload(record.flow_key, &tls_client_hello_payload(), 201);
-        assert!(accumulator.take_enriched_events().is_empty());
-
-        accumulator.observe_dpi_payload(record.flow_key, &ssh_kexinit_payload(), 202);
-        let enriched = accumulator.take_enriched_events();
-        assert_eq!(enriched.len(), 1);
-        let Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) =
-            enriched[0].evidence.clone()
-        else {
-            panic!("expected license-clean fingerprint");
-        };
-        assert!(fingerprint.ja4_observed);
-        assert!(fingerprint.hassh_observed);
-        assert!(!fingerprint.hassh.is_empty());
+    fn license_clean(
+        event: &crate::proto::netprobe::FingerprintEvent,
+    ) -> crate::proto::netprobe::LicenseCleanFingerprint {
+        match event.evidence.clone() {
+            Some(fingerprint_event::Evidence::LicenseClean(fingerprint)) => fingerprint,
+            other => panic!("expected license-clean fingerprint, got {other:?}"),
+        }
     }
 
     #[test]
-    fn payload_without_published_syn_queues_no_enriched_event() {
+    fn stale_unix_time_evidence_is_not_inherited_by_a_later_syn() {
         let accumulator = FingerprintAccumulator::default();
+        let record = wall_clock_record(FLOW_ENDPOINT_B, 0);
         accumulator.observe_dpi_payload(
-            fixture_flow_key(49_152, 443),
+            record.flow_key,
+            FLOW_ENDPOINT_B,
             &tls_client_hello_payload(),
-            200,
+            WALL_NOW_NS - 40 * SEC_NS,
         );
-        assert!(accumulator.take_enriched_events().is_empty());
+        let engine = P0fSignatureEngine::bundled().unwrap();
+
+        let event = syn_event(&engine, &record, &accumulator);
+
+        assert_eq!(event.observed_at_unix_nano, WALL_NOW_NS);
+        assert!(license_clean(&event).ja4.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    mod publication {
+        use std::sync::{Arc, Mutex};
+
+        use tokio::sync::broadcast;
+
+        use super::{
+            CLIENT_IP, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator,
+            P0fSignatureEngine, SEC_NS, SERVER_IP, WALL_NOW_NS, license_clean, ssh_kexinit_payload,
+            tls_client_hello_payload, wall_clock_record,
+        };
+        use crate::fingerprint::{publish_pending_enrichments, publish_syn_record};
+        use crate::proto::netprobe::{
+            DeviceBinding, FingerprintConfig, FingerprintEvent, VisibilityAgentConfig,
+        };
+        use crate::{
+            config::Config,
+            metrics::Metrics,
+            runtime_config::{FingerprintEventGate, RuntimeConfig},
+        };
+
+        struct Harness {
+            engine: P0fSignatureEngine,
+            accumulator: FingerprintAccumulator,
+            gate: Arc<Mutex<FingerprintEventGate>>,
+            metrics: Metrics,
+            tx: broadcast::Sender<FingerprintEvent>,
+            rx: broadcast::Receiver<FingerprintEvent>,
+        }
+
+        impl Harness {
+            fn new(device_bindings: Vec<DeviceBinding>) -> Self {
+                let config = RuntimeConfig::new(&Config::default());
+                config
+                    .apply(VisibilityAgentConfig {
+                        enabled: true,
+                        device_bindings,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let (tx, rx) = broadcast::channel(16);
+                Self {
+                    engine: P0fSignatureEngine::bundled().unwrap(),
+                    accumulator: FingerprintAccumulator::default(),
+                    gate: Arc::new(Mutex::new(FingerprintEventGate::new(config))),
+                    metrics: Metrics::new().unwrap(),
+                    tx,
+                    rx,
+                }
+            }
+
+            fn syn(&self, record: &super::super::TcpSynRingRecord) -> bool {
+                publish_syn_record(
+                    &self.engine,
+                    "eth0",
+                    record,
+                    &self.accumulator,
+                    &self.tx,
+                    &self.gate,
+                    &self.metrics,
+                )
+            }
+
+            fn enrichments(&self) -> usize {
+                publish_pending_enrichments(&self.accumulator, &self.tx, &self.gate, &self.metrics)
+            }
+
+            fn drain(&mut self) -> Vec<FingerprintEvent> {
+                let mut events = Vec::new();
+                while let Ok(event) = self.rx.try_recv() {
+                    events.push(event);
+                }
+                events
+            }
+        }
+
+        fn client_binding(tls: bool, http: bool, sample_interval_ms: u32) -> DeviceBinding {
+            DeviceBinding {
+                ip: CLIENT_IP.to_string(),
+                profile_id: "profile-1".to_string(),
+                fingerprint: Some(FingerprintConfig {
+                    tcp: true,
+                    tls,
+                    http,
+                }),
+                sample_interval_ms,
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn enrichment_after_published_syn_is_broadcast_despite_sampling_interval() {
+            let mut harness = Harness::new(vec![client_binding(true, true, 60_000)]);
+            let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
+
+            assert!(harness.syn(&record));
+            let syn_events = harness.drain();
+            assert_eq!(syn_events.len(), 1);
+            assert_eq!(syn_events[0].observed_at_unix_nano, WALL_NOW_NS - SEC_NS);
+            assert!(license_clean(&syn_events[0]).ja4.is_empty());
+
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            let enriched = harness.drain();
+            assert_eq!(enriched.len(), 1);
+            assert_eq!(enriched[0].ip, CLIENT_IP);
+            assert_eq!(enriched[0].profile_id, "profile-1");
+            assert_eq!(enriched[0].observed_at_unix_nano, WALL_NOW_NS);
+            let fingerprint = license_clean(&enriched[0]);
+            assert!(fingerprint.ja4_observed);
+            assert!(!fingerprint.ja4.is_empty());
+            assert!(!fingerprint.hassh_observed);
+
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS + 1,
+            );
+            assert_eq!(harness.enrichments(), 0);
+            assert!(harness.drain().is_empty());
+
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &ssh_kexinit_payload(),
+                WALL_NOW_NS + 2,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            let enriched = harness.drain();
+            let fingerprint = license_clean(&enriched[0]);
+            assert!(fingerprint.ja4_observed);
+            assert!(fingerprint.hassh_observed);
+
+            let mut second_flow = wall_clock_record(FLOW_ENDPOINT_B, 0);
+            second_flow.flow_key.endpoint_a_port = 8443;
+            assert!(!harness.syn(&second_flow));
+            harness.accumulator.observe_dpi_payload(
+                second_flow.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS + 3,
+            );
+            assert_eq!(harness.enrichments(), 0);
+            assert!(harness.drain().is_empty());
+        }
+
+        #[test]
+        fn client_payload_enriches_only_the_client_endpoint_in_either_order() {
+            let mut harness = Harness::new(Vec::new());
+            let client = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
+            let server = wall_clock_record(FLOW_ENDPOINT_A, SEC_NS);
+            assert!(harness.syn(&client));
+            assert!(harness.syn(&server));
+            assert_eq!(harness.drain().len(), 2);
+
+            harness.accumulator.observe_dpi_payload(
+                client.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            let enriched = harness.drain();
+            assert_eq!(enriched.len(), 1);
+            assert_eq!(enriched[0].ip, CLIENT_IP);
+            assert!(!license_clean(&enriched[0]).ja4.is_empty());
+
+            let mut harness = Harness::new(Vec::new());
+            harness.accumulator.observe_dpi_payload(
+                client.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 2 * SEC_NS,
+            );
+            assert!(harness.syn(&server));
+            assert!(harness.syn(&client));
+            let events = harness.drain();
+            assert_eq!(events.len(), 2);
+            let server_event = events.iter().find(|event| event.ip == SERVER_IP).unwrap();
+            let client_event = events.iter().find(|event| event.ip == CLIENT_IP).unwrap();
+            assert!(license_clean(server_event).ja4.is_empty());
+            assert!(!license_clean(client_event).ja4.is_empty());
+        }
+
+        #[test]
+        fn disabled_tls_and_http_evidence_is_never_published() {
+            let mut harness = Harness::new(vec![client_binding(false, false, 0)]);
+            let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 2 * SEC_NS,
+            );
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Length: 0\r\n\r\n",
+                WALL_NOW_NS - 2 * SEC_NS,
+            );
+
+            assert!(harness.syn(&record));
+            let events = harness.drain();
+            assert_eq!(events.len(), 1);
+            let fingerprint = license_clean(&events[0]);
+            assert!(!fingerprint.p0f_signature.is_empty());
+            assert!(fingerprint.ja4.is_empty());
+            assert!(fingerprint.ja4_match.is_none());
+            assert!(!fingerprint.ja4_observed);
+            assert!(fingerprint.recog_http.is_none());
+            assert!(!fingerprint.http_observed);
+            assert_eq!(fingerprint.agreement_count, 1);
+
+            assert_eq!(harness.enrichments(), 0);
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &ssh_kexinit_payload(),
+                WALL_NOW_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            let enriched = harness.drain();
+            let fingerprint = license_clean(&enriched[0]);
+            assert!(fingerprint.hassh_observed);
+            assert!(fingerprint.ja4.is_empty());
+            assert!(fingerprint.recog_http.is_none());
+        }
+    }
+
+    fn syn_event(
+        engine: &P0fSignatureEngine,
+        record: &super::TcpSynRingRecord,
+        accumulator: &FingerprintAccumulator,
+    ) -> crate::proto::netprobe::FingerprintEvent {
+        engine
+            .syn_publication("eth0", record, accumulator, |_| EvidencePolicy::ALL)
+            .unwrap()
+            .event
     }
 
     #[test]
@@ -1415,6 +1737,7 @@ mod p0f_ring_tests {
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key,
+                source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 80,
                 destination_port: 49_152,
                 transport_protocol: "tcp",
@@ -1424,7 +1747,8 @@ mod p0f_ring_tests {
         );
 
         let snapshot = accumulator
-            .snapshot(&flow_key, 124)
+            .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+            .0
             .expect("expected accumulated Recog match");
         let matched = snapshot
             .recog_matches
@@ -1446,6 +1770,7 @@ mod p0f_ring_tests {
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key: ssh_flow_key,
+                source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 22,
                 destination_port: 49_152,
                 transport_protocol: "tcp",
@@ -1456,6 +1781,7 @@ mod p0f_ring_tests {
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key: ftp_flow_key,
+                source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 21,
                 destination_port: 49_153,
                 transport_protocol: "tcp",
@@ -1465,10 +1791,12 @@ mod p0f_ring_tests {
         );
 
         let ssh_snapshot = accumulator
-            .snapshot(&ssh_flow_key, 124)
+            .snapshot(&(ssh_flow_key, FLOW_ENDPOINT_A), 124)
+            .0
             .expect("expected SSH Recog match");
         let ftp_snapshot = accumulator
-            .snapshot(&ftp_flow_key, 124)
+            .snapshot(&(ftp_flow_key, FLOW_ENDPOINT_A), 124)
+            .0
             .expect("expected FTP Recog match");
 
         assert_eq!(
@@ -1497,6 +1825,7 @@ mod p0f_ring_tests {
                 fixture_flow_key(23, 49_154),
                 DpiPayloadContext {
                     flow_key: fixture_flow_key(23, 49_154),
+                    source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 23,
                     destination_port: 49_154,
                     transport_protocol: "tcp",
@@ -1509,6 +1838,7 @@ mod p0f_ring_tests {
                 fixture_flow_key(445, 49_155),
                 DpiPayloadContext {
                     flow_key: fixture_flow_key(445, 49_155),
+                    source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 445,
                     destination_port: 49_155,
                     transport_protocol: "tcp",
@@ -1521,6 +1851,7 @@ mod p0f_ring_tests {
                 fixture_udp_flow_key(161, 49_156),
                 DpiPayloadContext {
                     flow_key: fixture_udp_flow_key(161, 49_156),
+                    source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 161,
                     destination_port: 49_156,
                     transport_protocol: "udp",
@@ -1533,6 +1864,7 @@ mod p0f_ring_tests {
                 fixture_udp_flow_key(5060, 49_157),
                 DpiPayloadContext {
                     flow_key: fixture_udp_flow_key(5060, 49_157),
+                    source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 5060,
                     destination_port: 49_157,
                     transport_protocol: "udp",
@@ -1546,7 +1878,8 @@ mod p0f_ring_tests {
         for (flow_key, context, payload, service, expected_vendor) in cases {
             accumulator.observe_dpi_payload_with_context(context, payload, 124);
             let snapshot = accumulator
-                .snapshot(&flow_key, 124)
+                .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+                .0
                 .expect("expected Recog match");
             assert_eq!(
                 snapshot
@@ -1567,6 +1900,7 @@ mod p0f_ring_tests {
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
                 flow_key,
+                source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 53,
                 destination_port: 49_158,
                 transport_protocol: "udp",
@@ -1576,7 +1910,8 @@ mod p0f_ring_tests {
         );
 
         let snapshot = accumulator
-            .snapshot(&flow_key, 124)
+            .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+            .0
             .expect("expected DNS Recog match");
         let matched = snapshot
             .recog_matches

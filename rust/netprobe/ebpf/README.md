@@ -17,8 +17,12 @@ Programs:
   default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
   `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
   payload-bearing TCP/UDP packets to the unpinned `packet_tap` perf event array,
-  gated by an atomic per-flow `flow_table.packets_redirected` claim that never
-  exceeds `redirect_budget`, and always returns `TC_ACT_OK`.
+  gated by a per-flow `flow_table.packets_redirected` claim, and always returns
+  `TC_ACT_OK`. The claim is a non-fetching atomic add followed by a re-read
+  (fetching atomics need Linux 5.12; the minimum is 5.8), so emitted samples
+  never exceed `redirect_budget`, but CPUs racing for the final slot can all
+  lose it, and the stored counter can overshoot the budget by the number of
+  racing CPUs. Non-initial IPv4 fragments are skipped.
 - `tcp_connect`: kprobe for outbound TCP connect attempts.
 - `inet_csk_accept`: kretprobe for accepted inbound TCP sockets.
 - `inet_csk_listen_start`: kprobe that records the process opening a TCP

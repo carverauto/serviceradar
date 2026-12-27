@@ -198,6 +198,7 @@ impl NetprobeEbpfRuntime {
                 log::warn!(
                     "netprobe default-route capture initialization failed: {err:#}; kprobe flow attribution remains active"
                 );
+                unload_capture_programs(&mut ebpf);
                 Ok(Self::attribution_only(
                     ebpf,
                     attribution_runtime,
@@ -751,6 +752,23 @@ fn detach_stale_tc_programs(interface: &str) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => log::warn!("could not detach a stale {name} from {interface}: {err}"),
         }
+    }
+}
+
+fn unload_capture_programs(ebpf: &mut Ebpf) {
+    for (name, _) in NETPROBE_TC_PROGRAMS {
+        if let Some(program) = ebpf.program_mut(name)
+            && let Ok(program) = <&mut SchedClassifier>::try_from(program)
+            && let Err(err) = program.unload()
+        {
+            log::debug!("{name} was not unloaded during capture rollback: {err}");
+        }
+    }
+    if let Some(program) = ebpf.program_mut("netprobe_xdp_ingress")
+        && let Ok(program) = <&mut Xdp>::try_from(program)
+        && let Err(err) = program.unload()
+    {
+        log::debug!("netprobe_xdp_ingress was not unloaded during capture rollback: {err}");
     }
 }
 

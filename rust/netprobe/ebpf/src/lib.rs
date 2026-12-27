@@ -4,7 +4,7 @@
 
 use aya_ebpf::{
     EbpfContext,
-    bindings::{BPF_ANY, TC_ACT_OK, xdp_action},
+    bindings::{BPF_ANY, BPF_NOEXIST, TC_ACT_OK, xdp_action},
     helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, bpf_probe_read_kernel_buf},
     macros::{classifier, kprobe, kretprobe, map, tracepoint, xdp},
     maps::{
@@ -63,6 +63,7 @@ pub const L2_FLAG_ARP_PROBE: u16 = 1 << 1;
 pub const L2_FLAG_ARP_GRATUITOUS: u16 = 1 << 2;
 
 const IPV4_MIN_HEADER_LEN: usize = 20;
+const IPV4_FRAGMENT_OFFSET_MASK: u16 = 0x1fff;
 const IPV6_HEADER_LEN: usize = 40;
 const TCP_MIN_HEADER_LEN: usize = 20;
 const UDP_HEADER_LEN: usize = 8;
@@ -1804,7 +1805,7 @@ fn update_flow_table(interface_index: u32, flow_key: &FlowKey, now: u64) {
             reserved: 0,
             last_seen_ns: now,
         };
-        let _ = FLOW_TABLE.insert(&flow_table_key, &entry, BPF_ANY as u64);
+        let _ = FLOW_TABLE.insert(&flow_table_key, &entry, BPF_NOEXIST as u64);
     }
 }
 
@@ -1885,6 +1886,9 @@ fn has_l4_payload(ctx: &TcContext) -> bool {
             let Some(protocol) = load_u8(ctx, offset + 9) else {
                 return false;
             };
+            if !ipv4_is_initial_fragment(ctx, offset) {
+                return false;
+            }
             let ip_len = if total_len == 0 {
                 available
             } else {
@@ -2371,6 +2375,12 @@ fn write_canonical_flow_key(
     }
 }
 
+#[inline(always)]
+fn ipv4_is_initial_fragment(ctx: &TcContext, ip_offset: usize) -> bool {
+    load_be_u16(ctx, ip_offset + 6)
+        .is_some_and(|flags_frag| flags_frag & IPV4_FRAGMENT_OFFSET_MASK == 0)
+}
+
 // Not inlined: keeps the IPv4 parse (and its address buffers) in its own
 // bpf-to-bpf frame instead of being inlined alongside the IPv6 parser into
 // parse_flow_key, which pushed that combined frame past the BPF stack limit.
@@ -2388,6 +2398,9 @@ fn parse_ipv4_flow_key(ctx: &TcContext, ip_offset: usize) -> Option<FlowKey> {
 
     let protocol = load_u8(ctx, ip_offset + 9)?;
     if protocol != IPPROTO_TCP as u8 && protocol != IPPROTO_UDP as u8 {
+        return None;
+    }
+    if !ipv4_is_initial_fragment(ctx, ip_offset) {
         return None;
     }
 

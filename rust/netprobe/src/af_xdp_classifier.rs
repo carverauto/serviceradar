@@ -471,7 +471,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     hash
 }
 
-pub(crate) fn now_unix_nano() -> i64 {
+fn now_unix_nano() -> i64 {
     let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return 0;
     };

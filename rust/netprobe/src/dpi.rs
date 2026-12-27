@@ -6,13 +6,14 @@ use etherparse::{LaxPacketHeaders, LaxPayloadSlice, NetHeaders, TransportHeader}
 
 use crate::{
     af_xdp_classifier::{canonical_flow_key, transport_protocol},
-    fingerprint::{DpiPayloadContext, FingerprintAccumulator},
+    fingerprint::{DpiPayloadContext, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator},
     proto::netprobe::DpiEvent,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkType {
     Ethernet,
+    #[cfg_attr(not(test), allow(dead_code))]
     RawIp,
 }
 
@@ -134,6 +135,7 @@ impl DpiPipeline {
             accumulator.observe_dpi_payload_with_context(
                 DpiPayloadContext {
                     flow_key,
+                    source_endpoint: source_endpoint(&flow, &flow_key),
                     source_port: flow.source_port,
                     destination_port: flow.destination_port,
                     transport_protocol: flow.transport_protocol,
@@ -161,6 +163,22 @@ impl DpiPipeline {
                 )]
             })
             .unwrap_or_default()
+    }
+}
+
+fn source_endpoint(flow: &Flow, flow_key: &crate::af_xdp_classifier::FlowKey) -> u8 {
+    let source_addr = match flow.source_ip {
+        IpAddr::V4(addr) => {
+            let mut out = [0u8; 16];
+            out[..4].copy_from_slice(&addr.octets());
+            out
+        }
+        IpAddr::V6(addr) => addr.octets(),
+    };
+    if flow_key.endpoint_a_port == flow.source_port && flow_key.endpoint_a_addr == source_addr {
+        FLOW_ENDPOINT_A
+    } else {
+        FLOW_ENDPOINT_B
     }
 }
 
