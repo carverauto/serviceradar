@@ -6,7 +6,10 @@ use aya_ebpf::{
     bindings::{BPF_ANY, TC_ACT_OK, xdp_action},
     helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, bpf_probe_read_kernel_buf},
     macros::{classifier, kprobe, kretprobe, map, tracepoint, xdp},
-    maps::{HashMap as BpfHashMap, LruHashMap, PerCpuArray, ProgramArray, RingBuf, XskMap},
+    maps::{
+        HashMap as BpfHashMap, LruHashMap, PerCpuArray, PerfEventArray, ProgramArray, RingBuf,
+        XskMap,
+    },
     programs::{ProbeContext, RetProbeContext, TcContext, TracePointContext, XdpContext},
 };
 use core::{
@@ -288,6 +291,14 @@ pub struct ProcessInfoRecord {
     pub comm: [u8; 16],
 }
 
+// InterfaceConfig.flags bits. Dedicated/mirror NICs keep flags=0 (AF_XDP
+// zero-copy redirect); default-route NICs set INTERFACE_FLAG_TC_TAP so TC
+// ingress/egress taps bounded packet bytes via packet_tap and always returns
+// TC_ACT_OK without attaching XDP redirect.
+pub const INTERFACE_FLAG_TC_TAP: u32 = 1 << 0;
+pub const PACKET_TAP_VERSION: u16 = 1;
+pub const TAP_SNAPLEN: u32 = 2048;
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct InterfaceConfig {
@@ -295,6 +306,19 @@ pub struct InterfaceConfig {
     pub redirect_budget: u32,
     pub flags: u32,
     pub xsk_queue_count: u32,
+}
+
+// Header prepended to every packet sample emitted to `packet_tap`.
+// Explicit 16-byte #[repr(C)] layout with zero implicit padding; mirrored
+// byte-for-byte in rust/netprobe/src/packet_tap.rs.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct PacketTapMeta {
+    pub version: u16,      // @0
+    pub reserved: u16,     // @2
+    pub ifindex: u32,      // @4
+    pub original_len: u32, // @8
+    pub captured_len: u32, // @12
 }
 
 // Raw TCP-SYN observation emitted to userspace. The p0f signature STRING is
@@ -502,12 +526,21 @@ static INTERFACE_ALLOWLIST: BpfHashMap<u32, InterfaceConfig> =
 #[map(name = "xsk_sockets")]
 static XSK_SOCKETS: XskMap = XskMap::pinned(XSK_MAX_QUEUES, 0);
 
+// Unpinned per-CPU perf event array carrying tapped packet samples for
+// default-route interfaces. Unpinned avoids stale map/CPU-count state across
+// daemon restarts; aya sizes max_entries to online/possible CPUs on load.
+#[map(name = "packet_tap")]
+static PACKET_TAP: PerfEventArray<PacketTapMeta> = PerfEventArray::new(0);
+
 // Tail-call jump table. The flow-accounting classifier hands the TCP-SYN
 // observation to netprobe_tc_syn_signature (index TC_TAIL_SYN_SIGNATURE) so the
 // SYN parse path runs with its own fresh 512-byte BPF stack budget — combined
 // with flow accounting in one program the call chain's stack exceeds the limit.
-// The userspace loader populates this with that program's fd.
+// On TC-tap interfaces, netprobe_tc_syn_signature then tail-calls
+// netprobe_tc_packet_tap (index TC_TAIL_PACKET_TAP) so packet tapping also runs
+// with its own fresh 512-byte stack budget.
 const TC_TAIL_SYN_SIGNATURE: u32 = 0;
+const TC_TAIL_PACKET_TAP: u32 = 1;
 
 #[map(name = "tc_tail_calls")]
 static TC_TAIL_CALLS: ProgramArray = ProgramArray::pinned(4, 0);
@@ -546,10 +579,25 @@ pub fn netprobe_tc_egress(ctx: TcContext) -> i32 {
 // to the flow-accounting classifier's frame it exceeds the BPF stack limit).
 #[classifier]
 pub fn netprobe_tc_syn_signature(ctx: TcContext) -> i32 {
-    if interface_config(skb_interface_index(&ctx)).is_none() {
+    let Some(config) = interface_config(skb_interface_index(&ctx)) else {
         return TC_ACT_OK as i32;
-    }
+    };
     emit_tcp_syn_signature_from_tc(&ctx, now_ns());
+    // Every exit path of emit_tcp_syn_signature_from_tc returns here (including
+    // non-SYN TCP, UDP, and VLAN frames), so tap interfaces always reach the
+    // packet tap stage on both ingress and egress.
+    if config.flags & INTERFACE_FLAG_TC_TAP != 0 {
+        let _ = unsafe { TC_TAIL_CALLS.tail_call(&ctx, TC_TAIL_PACKET_TAP) };
+    }
+    TC_ACT_OK as i32
+}
+
+// Tail-call target of netprobe_tc_syn_signature for default-route TC-tap
+// interfaces. Observes L4 payload-bearing packets without redirecting or
+// dropping traffic (always returns TC_ACT_OK).
+#[classifier]
+pub fn netprobe_tc_packet_tap(ctx: TcContext) -> i32 {
+    tap_packet_from_tc(&ctx);
     TC_ACT_OK as i32
 }
 
@@ -1736,6 +1784,167 @@ fn update_flow_table(interface_index: u32, flow_key: &FlowKey, now: u64) {
         };
         let _ = FLOW_TABLE.insert(&flow_table_key, &entry, BPF_ANY as u64);
     }
+}
+
+// Not inlined: keeps tap locals in their own frame inside netprobe_tc_packet_tap.
+#[inline(never)]
+fn tap_packet_from_tc(ctx: &TcContext) {
+    let interface_index = skb_interface_index(ctx);
+    let Some(config) = interface_config(interface_index) else {
+        return;
+    };
+    if config.flags & INTERFACE_FLAG_TC_TAP == 0 {
+        return;
+    }
+    if !has_l4_payload(ctx) {
+        return;
+    }
+    if !claim_tap_budget(ctx, interface_index, config.redirect_budget) {
+        return;
+    }
+    // SAFETY: TcContext owns `__sk_buff` for the duration of this classifier
+    // invocation; reading scalar `len` is permitted for sched_cls programs.
+    // Bounding capture_len strictly to 1..=min(skb->len, TAP_SNAPLEN) prevents
+    // bpf_skb_event_output from returning -EFAULT when flags>>32 exceeds len.
+    let skb_len = unsafe { (*ctx.skb.skb).len };
+    if skb_len == 0 {
+        return;
+    }
+    let capture_len = if skb_len > TAP_SNAPLEN {
+        TAP_SNAPLEN
+    } else {
+        skb_len
+    };
+    let meta = PacketTapMeta {
+        version: PACKET_TAP_VERSION,
+        reserved: 0,
+        ifindex: interface_index,
+        original_len: skb_len,
+        captured_len: capture_len,
+    };
+    PACKET_TAP.output(ctx, &meta, capture_len);
+}
+
+// Filters out non-IP, non-TCP/UDP, and zero-payload frames (pure ACKs, SYNs,
+// FINs, RSTs) before touching flow_table or perf buffers. Handles TSO/GSO
+// egress skbs where IPv4 total_len or IPv6 payload_len is 0.
+#[inline(never)]
+fn has_l4_payload(ctx: &TcContext) -> bool {
+    let mut offset = ETH_HEADER_LEN;
+    let Some(mut ethertype) = load_be_u16(ctx, 12) else {
+        return false;
+    };
+    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD {
+        let Some(inner) = load_be_u16(ctx, 16) else {
+            return false;
+        };
+        ethertype = inner;
+        offset = offset.saturating_add(VLAN_HEADER_LEN);
+    }
+    // SAFETY: reading scalar `__sk_buff.len` is permitted for TC programs.
+    let skb_len = unsafe { (*ctx.skb.skb).len } as usize;
+    let available = skb_len.saturating_sub(offset);
+
+    match ethertype {
+        ETH_P_IP => {
+            let Some(version_ihl) = load_u8(ctx, offset) else {
+                return false;
+            };
+            if version_ihl >> 4 != 4 {
+                return false;
+            }
+            let ihl = usize::from(version_ihl & 0x0f) * 4;
+            if ihl < IPV4_MIN_HEADER_LEN {
+                return false;
+            }
+            let Some(total_len) = load_be_u16(ctx, offset + 2).map(usize::from) else {
+                return false;
+            };
+            let Some(protocol) = load_u8(ctx, offset + 9) else {
+                return false;
+            };
+            let ip_len = if total_len == 0 {
+                available
+            } else {
+                total_len.min(available)
+            };
+            let l4_offset = offset.saturating_add(ihl);
+            l4_has_payload(ctx, protocol, l4_offset, ip_len.saturating_sub(ihl))
+        }
+        ETH_P_IPV6 => {
+            let Some(version) = load_u8(ctx, offset) else {
+                return false;
+            };
+            if version >> 4 != 6 {
+                return false;
+            }
+            let Some(payload_len) = load_be_u16(ctx, offset + 4).map(usize::from) else {
+                return false;
+            };
+            let Some(next_header) = load_u8(ctx, offset + 6) else {
+                return false;
+            };
+            let after_ip = available.saturating_sub(IPV6_HEADER_LEN);
+            let l4_len = if payload_len == 0 {
+                after_ip
+            } else {
+                payload_len.min(after_ip)
+            };
+            let l4_offset = offset.saturating_add(IPV6_HEADER_LEN);
+            l4_has_payload(ctx, next_header, l4_offset, l4_len)
+        }
+        _ => false,
+    }
+}
+
+#[inline(always)]
+fn l4_has_payload(ctx: &TcContext, protocol: u8, l4_offset: usize, l4_len: usize) -> bool {
+    if protocol == IPPROTO_TCP as u8 {
+        if l4_len <= TCP_MIN_HEADER_LEN {
+            return false;
+        }
+        let Some(data_offset_word) = load_u8(ctx, l4_offset + 12) else {
+            return false;
+        };
+        let header_len = usize::from(data_offset_word >> 4) * 4;
+        header_len >= TCP_MIN_HEADER_LEN && l4_len > header_len
+    } else if protocol == IPPROTO_UDP as u8 {
+        if l4_len <= UDP_HEADER_LEN {
+            return false;
+        }
+        let Some(udp_len) = load_be_u16(ctx, l4_offset + 4).map(usize::from) else {
+            return false;
+        };
+        udp_len == 0 || udp_len > UDP_HEADER_LEN
+    } else {
+        false
+    }
+}
+
+// Not inlined: keeps parse_flow_key out of tap_packet_from_tc's frame, and
+// delegates the FlowTableKey lookup to allow_flow_tap_packet so the key stays
+// in its own frame (same split as account_flow -> update_flow_table).
+#[inline(never)]
+fn claim_tap_budget(ctx: &TcContext, interface_index: u32, redirect_budget: u32) -> bool {
+    let Some(flow_key) = parse_flow_key(ctx) else {
+        return false;
+    };
+    allow_flow_tap_packet(interface_index, &flow_key, redirect_budget)
+}
+
+#[inline(never)]
+fn allow_flow_tap_packet(interface_index: u32, flow_key: &FlowKey, redirect_budget: u32) -> bool {
+    let key = flow_table_key(interface_index, *flow_key);
+    let Some(entry_ptr) = FLOW_TABLE.get_ptr_mut(&key) else {
+        return false;
+    };
+    // SAFETY: kernel-returned map pointer, valid for this invocation.
+    let entry = unsafe { &mut *entry_ptr };
+    if entry.packets_redirected >= redirect_budget {
+        return false;
+    }
+    entry.packets_redirected = entry.packets_redirected.saturating_add(1);
+    true
 }
 
 #[inline(always)]

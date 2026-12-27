@@ -13,6 +13,12 @@ Programs:
   offsets.
 - `netprobe_tc_egress`: TC egress classifier with the same canonical flow-table
   behavior for reverse-direction traffic.
+- `netprobe_tc_packet_tap`: tail-call target (slot 1 of `tc_tail_calls`) for
+  default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
+  `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
+  payload-bearing TCP/UDP packets to the unpinned `packet_tap` perf event array,
+  gated by `flow_table.packets_redirected < redirect_budget`, and always returns
+  `TC_ACT_OK`.
 - `tcp_connect`: kprobe for outbound TCP connect attempts.
 - `inet_csk_accept`: kretprobe for accepted inbound TCP sockets.
 - `inet_csk_listen_start`: kprobe that records the process opening a TCP

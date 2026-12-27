@@ -193,7 +193,9 @@ impl FlowTableWriter for AyaFlowTableWriter {
 pub struct AfXdpClassifierRuntime {
     stop: Arc<AtomicBool>,
     classifier_thread: Option<JoinHandle<()>>,
-    _consumers: AfXdpConsumers,
+    _af_xdp_consumers: Option<AfXdpConsumers>,
+    #[cfg(target_os = "linux")]
+    _packet_tap_consumers: Option<crate::packet_tap::PacketTapConsumers>,
 }
 
 impl AfXdpClassifierRuntime {
@@ -253,7 +255,9 @@ impl AfXdpClassifierRuntime {
         Ok(Self {
             stop,
             classifier_thread: Some(classifier_thread),
-            _consumers: consumers,
+            _af_xdp_consumers: Some(consumers),
+            #[cfg(target_os = "linux")]
+            _packet_tap_consumers: None,
         })
     }
 
@@ -277,6 +281,44 @@ impl AfXdpClassifierRuntime {
             xsk_registry,
             Some(fingerprint_accumulator),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_from_streams(
+        streams: Vec<AfXdpStream>,
+        af_xdp_consumers: Option<AfXdpConsumers>,
+        packet_tap_consumers: Option<crate::packet_tap::PacketTapConsumers>,
+        ebpf: &mut aya::Ebpf,
+        metrics: Metrics,
+        dpi_events: broadcast::Sender<DpiEvent>,
+        dpi_gate: Arc<DpiEventGate>,
+        fingerprint_accumulator: FingerprintAccumulator,
+    ) -> Result<Self> {
+        let flow_table = AyaFlowTableWriter::from_ebpf(ebpf)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_classifier = Arc::clone(&stop);
+        let classifier_thread = thread::Builder::new()
+            .name("netprobe-packet-classifier".to_owned())
+            .spawn(move || {
+                run_classifier_loop(
+                    streams,
+                    flow_table,
+                    metrics,
+                    dpi_events,
+                    dpi_gate,
+                    stop_classifier,
+                    Some(fingerprint_accumulator),
+                );
+            })
+            .context("failed to spawn packet classifier thread")?;
+
+        Ok(Self {
+            stop,
+            classifier_thread: Some(classifier_thread),
+            _af_xdp_consumers: af_xdp_consumers,
+            _packet_tap_consumers: packet_tap_consumers,
+        })
     }
 }
 
