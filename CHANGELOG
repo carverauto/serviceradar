@@ -9,15 +9,22 @@
   `agent.json`, and collector configuration files. The NATS RPM skips the
   remaining post-install steps if the configuration directory or its
   `certs` directory is a link. Datasvc and sync skip link targets within
-  the configuration tree.
+  the configuration tree. `/var`, `/var/lib`, `/var/log`, and `/etc`
+  themselves may still be links.
+- The NATS post-install scripts prepare `/var/lib/nats`, its `jetstream`
+  directory, `/var/log/nats`, and the two log files before they start or
+  restart the service, and stop if one of them is a symbolic link. The RPM
+  built from the spec no longer sets mode 750 on everything below these
+  directories; the server's own files keep their modes.
 - While an installer holds a shared directory as root, running agents and
   collectors cannot create or rename entries directly in it. An interrupted
   install can leave locked directories owned by root. Replace any rejected
   links with real directories or files and rerun the package installation
   to finish setting ownership.
-- Netprobe refuses to start if `/run/serviceradar/netprobe` or
-  `/var/lib/serviceradar/netprobe` is a symbolic link. Replace the link
-  with a real directory before restarting the service.
+- Netprobe refuses to start if `/run/serviceradar`,
+  `/var/lib/serviceradar`, or the `netprobe` directory in either of them
+  is a symbolic link. Replace the link with a real directory before
+  restarting the service.
 
 # ServiceRadar v1.15.0
 

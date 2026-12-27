@@ -46,15 +46,103 @@ fi
 
 %post
 %systemd_post serviceradar-nats.service
+
+# What /var/lib, /var/log and /etc resolve to is trusted: only root can change it, and
+# root may have made one of them, or /var, a link. It is resolved once, here. The rest
+# of a path is not trusted, because the nats or the serviceradar account may be able to
+# replace entries there, so in_dir compares it literally.
+real_lib_dir="$(cd -P /var/lib && /bin/pwd -P)/nats" || exit 1
+real_log_dir="$(cd -P /var/log && /bin/pwd -P)/nats" || exit 1
+real_config_dir="$(cd -P /etc && /bin/pwd -P)/serviceradar" || exit 1
+
+# in_dir DIR COMMAND...
+# Run COMMAND on ".", from inside DIR, if the shell really is in DIR and not in the
+# target of a link. Whatever happens to the path afterwards, the command reaches that
+# directory. /bin/pwd asks the kernel where the shell is. The builtin is not used,
+# because in bash it answers from the path name that cd was given.
+in_dir() (
+    dir="$1"
+    shift
+    case "$dir" in
+        /var/lib/nats*) expected="$real_lib_dir${dir#/var/lib/nats}" ;;
+        /var/log/nats*) expected="$real_log_dir${dir#/var/log/nats}" ;;
+        /etc/serviceradar*) expected="$real_config_dir${dir#/etc/serviceradar}" ;;
+        *)
+            echo "Error: $dir is not in a prepared directory" >&2
+            exit 1
+            ;;
+    esac
+    cd -P "$dir" || exit 1
+    if [ "$(/bin/pwd -P)" != "$expected" ]; then
+        echo "Error: refusing symlinked $dir" >&2
+        exit 1
+    fi
+    "$@" .
+)
+
+# hold_nats_dir DIR MODE
+# The nats account owns /var/lib/nats and /var/log/nats, and a server that uses them
+# may be running. Hold each as root while entries in it change, then give it to nats
+# with mode 750, also when this script stops early. MODE is the mode meanwhile. It is
+# set before the owner changes, so that the server can reach its store all the time,
+# and again after that, because until then the nats account can change it.
+held_nats_dirs=""
+hold_nats_dir() {
+    if [ -L "$1" ]; then
+        echo "Error: refusing symlinked $1" >&2
+        exit 1
+    fi
+    mkdir -p "$1" || exit 1
+    held_nats_dirs="$1 $held_nats_dirs"
+    in_dir "$1" chmod "$2" || exit 1
+    in_dir "$1" chown root:root || exit 1
+    in_dir "$1" chmod "$2" || exit 1
+}
+
+release_nats_dirs() {
+    release_status=0
+    for nats_dir in $held_nats_dirs; do
+        in_dir "$nats_dir" chown nats:nats || release_status=1
+        in_dir "$nats_dir" chmod 750 || release_status=1
+    done
+    held_nats_dirs=""
+    return "$release_status"
+}
+trap 'release_nats_dirs || exit 1' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Runs inside /var/log/nats. With noclobber a file is only created if nothing has its
+# name, so an existing log is not truncated and a link is not followed.
+prepare_nats_logs() {
+    for nats_log in nats.log nats-error.log; do
+        if [ -L "$nats_log" ]; then
+            echo "Error: refusing symlinked /var/log/nats/$nats_log" >&2
+            exit 1
+        fi
+        [ -e "$nats_log" ] || (set -C && : > "$nats_log") || exit 1
+        chmod 750 "$nats_log" || exit 1
+    done
+}
+
+# Prepare the directories before the service starts. systemd would create missing log
+# files as root when it starts the unit, and the server could not open them.
+hold_nats_dir /var/lib/nats 711
+if [ -L /var/lib/nats/jetstream ]; then
+    echo "Error: refusing symlinked /var/lib/nats/jetstream" >&2
+    exit 1
+fi
+mkdir -p /var/lib/nats/jetstream || exit 1
+in_dir /var/lib/nats/jetstream chmod 750 || exit 1
+hold_nats_dir /var/log/nats 750
+in_dir /var/log/nats prepare_nats_logs || exit 1
+chown -h -R nats:nats /var/lib/nats /var/log/nats || exit 1
+release_nats_dirs || exit 1
+
 if [ $1 -eq 1 ]; then
     systemctl enable --now serviceradar-nats.service >/dev/null 2>&1 || :
 else
     systemctl try-restart serviceradar-nats.service >/dev/null 2>&1 || :
 fi
-# Create required directories with proper permissions
-mkdir -p /var/lib/nats/jetstream /var/log/nats
-chown -R nats:nats /var/lib/nats /var/log/nats
-chmod -R 750 /var/lib/nats /var/log/nats
 
 # Add nats user to serviceradar group if it exists
 if getent group serviceradar >/dev/null; then
@@ -68,15 +156,7 @@ for path in /etc/serviceradar /etc/serviceradar/certs; do
     fi
 done
 if [ -d /etc/serviceradar/certs ]; then
-    # Work on the directory this shell is in, not on the path: the owner of
-    # /etc/serviceradar can replace its entries at any time.
-    cd -P /etc/serviceradar/certs || exit 1
-    if [ "$(pwd -P)" != "$(cd -P /etc/serviceradar && pwd -P)/certs" ]; then
-        echo "Error: refusing symlinked /etc/serviceradar/certs" >&2
-        exit 1
-    fi
-    chmod 750 .
-    cd /
+    in_dir /etc/serviceradar/certs chmod 750 || exit 1
 fi
 chmod 755 /usr/bin/nats-server
 

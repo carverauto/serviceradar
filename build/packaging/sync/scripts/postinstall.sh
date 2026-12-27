@@ -1,6 +1,50 @@
 #!/bin/sh
 set -e
 
+# What /var/lib and /etc resolve to is trusted: only root can change it, and root may
+# have made one of them, or /var, a link. It is resolved once, here. The rest of a
+# path is not trusted, because the service account may be able to replace entries
+# there, so in_dir compares it literally.
+real_state_dir="$(cd -P /var/lib && /bin/pwd -P)/serviceradar"
+real_config_dir="$(cd -P /etc && /bin/pwd -P)/serviceradar"
+
+# in_dir DIR COMMAND...
+# Run COMMAND on ".", from inside DIR, if the shell really is in DIR and not in the
+# target of a link. Whatever happens to the path afterwards, the command reaches that
+# directory. /bin/pwd asks the kernel where the shell is. The builtin is not used,
+# because in bash it answers from the path name that cd was given.
+in_dir() (
+    dir="$1"
+    shift
+    case "$dir" in
+        /var/lib/serviceradar*) expected="$real_state_dir${dir#/var/lib/serviceradar}" ;;
+        /etc/serviceradar*) expected="$real_config_dir${dir#/etc/serviceradar}" ;;
+        *)
+            echo "Error: $dir is not in a shared directory" >&2
+            exit 1
+            ;;
+    esac
+    cd -P "$dir" || exit 1
+    if [ "$(/bin/pwd -P)" != "$expected" ]; then
+        echo "Error: refusing symlinked $dir" >&2
+        exit 1
+    fi
+    "$@" .
+)
+
+# Print the write access that group and others have to a directory, as a chmod
+# argument. A lock takes away nothing else, so nothing else is saved and given back:
+# the setuid, setgid and sticky bits never pass through this script.
+shared_write_access() {
+    access="$(in_dir "$1" stat -c '%A')" || return 1
+    case "$access" in
+        ?????w??w*) echo go+w ;;
+        ?????w*) echo g+w ;;
+        ????????w*) echo o+w ;;
+        *) echo go-w ;;
+    esac
+}
+
 # The service account may own a shared directory and can then replace its entries.
 # Hold it as root during setup. The saved owner and mode are for early exit
 # only. A successful install hands the tree to the service account.
@@ -11,17 +55,17 @@ hold_shared_dir() {
         exit 1
     fi
     mkdir -p "$1"
-    held_owner="$(stat -c '%u:%g' "$1")"
-    held_mode="$(stat -c '%a' "$1")"
+    held_owner="$(in_dir "$1" stat -c '%u:%g')"
+    held_mode="$(shared_write_access "$1")"
     held_dir="$1"
-    chown -h root:root "$held_dir"
-    chmod go-w "$held_dir"
+    in_dir "$1" chown root:root
+    in_dir "$1" chmod go-w
 }
 
 release_shared_dir() {
     [ -n "$held_dir" ] || return 0
-    chown -h "$held_owner" "$held_dir"
-    chmod "$held_mode" "$held_dir"
+    in_dir "$held_dir" chown "$held_owner"
+    in_dir "$held_dir" chmod "$held_mode"
     held_dir=""
 }
 trap release_shared_dir EXIT
@@ -52,7 +96,8 @@ fi
 
 # Set permissions
 # Take every directory over before its entries are read, so that each name below
-# still means the same file when its mode changes. Links are left alone.
+# still means the same file when its mode changes. Links are left alone. No unit
+# lists /etc/serviceradar as its own, so the hold on it lasts as long as this script.
 failed="$(find /etc/serviceradar -type d \( -exec chown -h root:root {} \; -exec chmod 755 {} \; -o -print -quit \))"
 if [ -n "$failed" ]; then
     echo "Error: could not take over $failed" >&2
