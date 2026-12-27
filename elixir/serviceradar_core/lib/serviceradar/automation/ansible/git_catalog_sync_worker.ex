@@ -9,20 +9,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   metadata becomes the catalog `Playbook` row, upserted via
   `Playbook.upsert_git` with `source_type: :git`.
 
-  Only regular files inside the clone are read. Every path git tracks as a
-  symbolic link, to a file or to a directory, is reported as skipped without
-  being read or followed, and so is a link already on disk with a playbook's
-  name. A file over 1 MiB, or one that does not decode within the memory, time
-  and size limits, is skipped the same way.
-
-  A tracked playbook file the walk cannot reach, for example under a directory
-  that cannot be listed, is reported as skipped too.
-
-  A skipped playbook file gets an error row with the reason. So does a stored
-  row at a tracked link's path or under a tracked link. A row whose
-  file is no longer in the repository is left as it is. A playbook file whose
-  path is not valid UTF-8 gets no row, since the catalog cannot store the path;
-  it is only reported.
+  Only regular files inside the clone are read. The walk determines the sync
+  count. The Git index also identifies links and tracked files the walk missed.
+  Only tracked links require looking up stored rows, since a link can replace
+  a previously imported file or a directory of playbooks. See the repository
+  registration section of `docs/docs/ansible.md` for skip and error handling.
 
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
