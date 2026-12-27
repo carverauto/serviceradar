@@ -98,7 +98,7 @@ fi
 # Take every directory over before its entries are read, so that each name below
 # still means the same file when its mode changes. Links are left alone. No unit
 # lists /etc/serviceradar as its own, so the hold on it lasts as long as this script.
-failed="$(find /etc/serviceradar -type d \( -exec chown -h root:root {} \; -exec chmod 755 {} \; -o -print -quit \))"
+failed="$(find /etc/serviceradar -mindepth 1 -type d \( -exec chown -h root:root {} \; -exec chmod 755 {} \; -o -print -quit \))"
 if [ -n "$failed" ]; then
     echo "Error: could not take over $failed" >&2
     exit 1
