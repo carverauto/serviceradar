@@ -35,7 +35,8 @@ val requireReleaseSigning =
     System.getenv("SERVICERADAR_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
 val hasReleaseSigning =
     resolvedStoreFile != null &&
-        resolvedStoreFile.exists() &&
+        resolvedStoreFile.isFile &&
+        resolvedStoreFile.canRead() &&
         !releaseStorePassword.isNullOrEmpty() &&
         !releaseKeyAlias.isNullOrEmpty() &&
         !releaseKeyPassword.isNullOrEmpty()

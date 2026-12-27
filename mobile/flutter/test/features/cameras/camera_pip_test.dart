@@ -1851,6 +1851,59 @@ void main() {
     );
 
     testWidgets(
+      'a recording whose renewal was refused during background iOS PiP is not resumed on foregrounding',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = hlsFactory.created.single;
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+
+        h.rejectPlayback = true;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        final seeksBeforeResume = List.of(player.seeks);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(1));
+        expect(player.seeks, seeksBeforeResume);
+        expect(player.playCount, 1);
+      },
+    );
+
+    testWidgets(
       'seeking back in iOS PiP while the next recording window loads keeps the current window',
       (tester) async {
         final h = await _RecordingHarness.mount(
@@ -1908,6 +1961,18 @@ void main() {
               .map((c) => (c.arguments as Map)['playlistUrl'].toString()),
           everyElement(isNot(contains('synthetic-ticket-2'))),
         );
+
+        // Paused after the backward seek, restoring keeps the window paused.
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 9, seconds: 5).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks.last, const Duration(minutes: 9, seconds: 5));
+        expect(player.isPlaying, isFalse);
       },
     );
 

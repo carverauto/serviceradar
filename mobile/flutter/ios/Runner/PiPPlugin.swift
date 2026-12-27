@@ -406,6 +406,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.clearEndedItemIfRewound()
                 self?.emitHlsPlaybackEvent("progress")
             }
         }
@@ -423,6 +424,21 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             }
         }
         observeHlsItem(player.currentItem)
+    }
+
+    private func clearEndedItemIfRewound() {
+        guard
+            let item = hlsPlayer?.currentItem,
+            hlsEndedItem == ObjectIdentifier(item),
+            item.duration.isNumeric,
+            CMTimeCompare(item.currentTime(), item.duration) < 0
+        else {
+            return
+        }
+        hlsEndedItem = nil
+        if hlsFailureReportedItem != ObjectIdentifier(item) {
+            hlsResumeOnReplace = false
+        }
     }
 
     private func observeHlsItem(_ item: AVPlayerItem?) {
@@ -551,9 +567,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private func activeRootView() -> UIView? {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-        let keyWindow =
-            scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first
+        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
         return keyWindow?.rootViewController?.view
     }
 

@@ -437,7 +437,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     final player = _hlsPlayer;
     final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
-    if (uri == null) return;
+    if (uri == null || uri == _failedPlaylistUri) return;
     if (player == null) {
       unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
       return;
@@ -445,9 +445,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (player.hasError && player.isAuthError) {
       unawaited(_renewExpiredTicket());
     } else if (player.hasError) {
-      if (uri != _failedPlaylistUri) {
-        unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
-      }
+      unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
     } else if (_isHlsPlayerReady) {
       unawaited(_resumeDartHls(player));
     }
