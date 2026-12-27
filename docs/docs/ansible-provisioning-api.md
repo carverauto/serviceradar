@@ -41,21 +41,6 @@ field. Clearing an optional reference with JSON `null` requires only the
 usual update permissions in the table. For repositories that includes
 `ansible.catalog.view` because the API reads the repository before writing.
 
-A controller's sync reference is required: JSON `null` or a blank string for
-`sync_credential_secret_id` leaves it unchanged on update and is refused on
-create, so the API can replace it but not clear it. The deprecated `credential_secret_id`, which the API neither
-accepts nor returns, holds a copy, and setting the sync reference also sets that
-copy. Submitting the sync reference the controller already uses also sets the
-copy when it holds another credential; this does not change the credential in
-use, so it needs no credential management permission. An older controller whose
-sync reference is `null` uses the copy for sync.
-
-A controller token reference must point to an AWX credential. The API checks
-this when a reference is set or changed. It does not check a reference that
-stays the same, or a sync reference set to the credential the controller already
-uses for sync. That credential is checked when it is set as the execution or
-callback reference.
-
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
 these actions. Configuration CRUD can use an appropriately scoped OAuth client.
@@ -75,6 +60,20 @@ Each collection supports `GET` and `POST`; its `/{id}` path supports `GET`,
 | `/network-credential-rules` | `POST /{id}/enable` and `/disable`. Deletion requires a disabled rule, no unexpired issued/active broker grants, and no remaining consumer references. Historical grants remain retained. |
 | `/ansible-controllers` | `POST /{id}/enable` and `/disable`; `GET /{id}/readiness`. Deletion requires a disabled, unused controller, including no retained execution references. Dependency checks also require catalog read authority. |
 | `/ansible-repositories` | `POST /{id}/sync` returns `202` with `scheduled` or `already_scheduled`; `GET /{id}/sync` reports observed status. Catalog entries prevent deletion. |
+
+You can replace `sync_credential_secret_id` but cannot clear it. A blank string
+or JSON `null` returns HTTP 400 on `POST` and leaves the reference unchanged on
+`PATCH`. The API neither accepts nor returns the deprecated
+`credential_secret_id`, which supplies the sync credential if the sync field
+is empty. Submitting a sync ID updates the deprecated copy even when the ID
+matches the stored sync field. Terraform sends the ID when creating or
+updating a controller. A no-op apply leaves both fields untouched.
+
+New or changed token references must identify AWX credentials. The check skips
+unchanged references and the current sync credential submitted for sync.
+Selecting it for execution or callback still triggers the check. See
+[AWX / AAP](./credentials.md#awx--aap) for accepted credential kinds and
+permissions when resubmitting an ID.
 
 Controller readiness reports observed health and configured credential
 references. It makes no upstream request and does not establish launch

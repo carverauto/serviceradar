@@ -4,7 +4,11 @@ The system SHALL expose authenticated JSON endpoints under `/api/admin/ansible-c
 
 Create and update SHALL accept `name`, `base_url`, `agent_id`, purpose-specific `*_credential_secret_id` references, and sync intervals. Responses SHALL include secret ids and SHALL NOT include token plaintext. Managing these endpoints SHALL require `ansible.controllers.manage`.
 
-Creating a controller, setting or replacing a token reference, and changing the address, agent, or TLS verification while a token reference stays bound SHALL also require `settings.credentials.manage`. Clearing a token reference SHALL NOT require it, except that clearing the sync reference SHALL require it when the deprecated reference holds a different credential, because the controller then uses that credential. A token reference that is set or changed SHALL point to an `awx` credential, except that the sync reference or the deprecated reference MAY be set to the credential the controller already uses for sync.
+Creating a controller, setting or replacing a token reference, and changing the address, agent, or TLS verification while a token reference stays bound SHALL also require `settings.credentials.manage`. Clearing an execution or callback reference SHALL NOT require that additional permission.
+
+The API SHALL reject a blank or null `sync_credential_secret_id` on create and ignore it on update. Only a direct resource update can clear the sync reference. Such an update SHALL require `settings.credentials.manage` if clearing the reference activates a different credential in the deprecated field.
+
+A token reference that is set or changed SHALL point to an `awx` credential, except that the sync reference or the deprecated reference MAY be set to the credential the controller already uses for sync.
 
 #### Scenario: Operator registers an AWX controller by secret id
 - **GIVEN** an authenticated caller with `ansible.controllers.manage` and `settings.credentials.manage`, and an existing `awx` secret

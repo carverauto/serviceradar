@@ -12,9 +12,11 @@ stored credential.
   address, agent, or TLS verification while a token stays bound also require
   `settings.credentials.manage`. A caller without it gets a validation error on
   the field.
-- Clearing a token reference stays available with `ansible.controllers.manage`,
-  except clearing the sync reference when the deprecated reference holds a
-  different credential, because the controller then uses that one.
+- The API allows clearing execution and callback references with
+  `ansible.controllers.manage`. It ignores a blank or null sync reference on
+  update and rejects it on create. For direct resource updates, clearing sync
+  requires `settings.credentials.manage` if it activates a different credential
+  in the deprecated field.
 - The sync reference and the deprecated reference hold the same credential after
   an update that sets either of them.
 - A reference that is set or changed must point to an AWX credential. References

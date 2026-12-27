@@ -735,25 +735,21 @@ to the relevant Ansible management permission, you need
   has additional restrictions on repository credentials.
 
 You can clear the execution or callback reference or rename a controller
-without credential management permission. The sync reference is required, so
-it can be replaced but not cleared. Setting it also sets the legacy reference,
-and an update that sets only the legacy reference also sets the sync reference.
-The two become equal when a request that includes the sync reference reaches
-the controller: a provisioning API create or update that sets it, which is what
-Terraform sends when it creates or changes the controller, or a save in
-Settings by a user who may manage credentials. A Terraform apply that changes
-nothing sends neither reference and changes neither. Submitting the sync
-reference a controller already uses copies it into the legacy reference when
-that holds another credential; this does not change the credential in use, so
-it needs no credential management permission. A save in Settings by a user who
-may manage controllers but not credentials submits neither reference, so it
-leaves both as they are, also on a controller whose two references differ.
-When you set or replace a controller reference, the credential must have
-provider `awx` and kind `api_token` or `opaque`. Unchanged references are not
-checked again, and neither is the credential a controller already uses for
-sync when a save copies it to the other of the sync and legacy references.
-That credential is checked when it is set as the execution or callback
-reference.
+without credential management permission. You can replace the required sync reference
+but cannot clear it. The deprecated `credential_secret_id` stores a copy for
+older pods. Setting either reference updates the other. If the sync field is
+empty, the controller uses the deprecated copy for sync.
+
+Resubmitting the ID already stored in `sync_credential_secret_id` repairs a
+different deprecated copy without requiring credential management permission.
+Explicitly filling an empty sync field or changing the deprecated field still
+requires that permission, even if the credential is already in use for sync.
+
+New or changed controller references require provider `awx` and kind
+`api_token` or `opaque`. The controller skips this check for unchanged
+references and for the credential already in use for sync when copied to
+either sync field. Selecting that credential for execution or callback still
+requires the AWX check.
 
 1. **Create three purpose-scoped AWX tokens** in AWX, per
    [Ansible: store purpose-scoped tokens](./ansible.md#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker):

@@ -9,10 +9,9 @@ defmodule ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
   never fills execution or callback credentials, so compatibility cannot turn
   a read principal into a mutating one.
 
-  Submitting the sync credential the record already has also copies it into the
-  legacy column when that column holds another one, so a row stored by an older
-  release converges on its next save. Clearing either column leaves the other one
-  as it is.
+  Resubmitting the stored sync ID repairs a differing legacy copy unless the
+  caller explicitly changes the legacy ID. Omitting both fields preserves any
+  mismatch. A nil value is never copied to the other column.
   """
 
   use Ash.Resource.Change
