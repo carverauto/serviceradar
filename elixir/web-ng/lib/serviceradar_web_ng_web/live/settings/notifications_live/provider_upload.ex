@@ -267,6 +267,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
     shared_attrs(definition, next_version(current_version))
   end
 
+  @doc """
+  The update that replaces `provider`'s definition with `definition`.
+
+  It only applies while the row still carries the `definition_version` it was
+  read with, so two writers racing from the same version cannot both store a
+  different document under the next version number: the loser gets a stale
+  record error.
+  """
+  @spec replace_changeset(struct(), Definition.t(), term()) :: Ash.Changeset.t()
+  def replace_changeset(provider, %Definition{} = definition, scope) do
+    provider
+    |> Ash.Changeset.for_update(:update, update_attrs(definition, provider.definition_version), scope: scope)
+    |> Ash.Changeset.filter(definition_version_filter(provider.definition_version))
+  end
+
+  defp definition_version_filter(nil), do: [definition_version: [is_nil: true]]
+  defp definition_version_filter(version), do: [definition_version: version]
+
   @doc "The version number an upload over `current_version` produces."
   @spec next_version(term()) :: pos_integer()
   def next_version(current_version) when is_integer(current_version) and current_version > 0 do

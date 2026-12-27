@@ -1,6 +1,9 @@
 defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
   @moduledoc false
 
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.DeliveryFilters
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
+
   @base "/api/admin/notifications"
 
   def paths do
@@ -139,8 +142,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
         }),
       "NotificationEscalationStepUpsert" => %{
         "type" => "object",
+        "description" => "A new step is appended after the last one; use the reorder operation to change positions.",
         "properties" => %{
-          "step_number" => %{"type" => "integer", "minimum" => 1},
           "delay_seconds" => %{"type" => "integer", "minimum" => 0},
           "condition" => %{"type" => "string", "enum" => ["always", "if_unacknowledged"]}
         }
@@ -482,23 +485,23 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
   end
 
   defp delivery_filter_params do
-    Enum.map(
-      [
-        "alert_id",
-        "channel_id",
-        "route_id",
-        "state",
-        "suppression_reason",
-        "execution_route",
-        "payload_format",
-        "provider_version",
-        "is_test",
-        "window",
-        "limit"
-      ],
-      fn name -> %{"name" => name, "in" => "query", "required" => false, "schema" => %{"type" => "string"}} end
-    )
+    [
+      {"alert_id", uuid(false)},
+      {"channel_id", uuid(false)},
+      {"route_id", uuid(false)},
+      {"state", string_enum(Presentation.delivery_states())},
+      {"suppression_reason", string_enum(Presentation.suppression_reasons())},
+      {"execution_route", string_enum(Presentation.execution_routes())},
+      {"payload_format", string_enum(Presentation.payload_formats())},
+      {"provider_version", %{"type" => "integer", "minimum" => 1}},
+      {"is_test", %{"type" => "boolean"}},
+      {"window", string_enum(Enum.map(DeliveryFilters.window_options(), &elem(&1, 1)))},
+      {"limit", %{"type" => "integer", "minimum" => 1}}
+    ]
+    |> Enum.map(fn {name, schema} -> %{"name" => name, "in" => "query", "required" => false, "schema" => schema} end)
   end
+
+  defp string_enum(values), do: %{"type" => "string", "enum" => Enum.map(values, &to_string/1)}
 
   defp channel_schema do
     object(%{

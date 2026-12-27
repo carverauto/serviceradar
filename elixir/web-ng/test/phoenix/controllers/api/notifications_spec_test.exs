@@ -220,6 +220,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     for {path, config} <- [
           {"config.bcc", %{valid | "bcc" => %{"audit" => "audit@example.com"}}},
           {"config.to[1]", %{valid | "to" => ["oncall@example.com", ["nested"]]}},
+          {"config.to[1]", %{valid | "to" => ["oncall@example.com", nil]}},
           {"config.port", %{valid | "port" => "8443"}},
           {"config.ratio", %{valid | "ratio" => "half"}},
           {"config.include_payload", %{valid | "include_payload" => "yes"}},

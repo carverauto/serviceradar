@@ -175,6 +175,17 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert json_response(bcc_resp, 400)["message"] =~ "config.bcc"
 
+      null_item_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => bcc_name,
+          "provider_id" => email.id,
+          "config" => %{"to" => ["oncall@example.com", nil]}
+        })
+
+      assert json_response(null_item_resp, 400)["message"] =~ "config.to[1]"
+
       listed =
         conn
         |> ApiHelpers.key_conn(key)

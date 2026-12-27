@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.deliveries_view()),
          {:ok, limit} <- parse_limit(params["limit"]),
          now = DateTime.utc_now(),
-         filters = DeliveryFilters.parse(params),
+         {:ok, filters} <- parse_filters(params),
          {:ok, deliveries} <- Data.read_deliveries(scope, filters, now),
          {:ok, summary} <- Data.read_suppression_summary(scope, DeliveryFilters.since(filters, now)) do
       json(conn, %{
@@ -62,6 +62,25 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationDeliveryController do
     NotificationDeliveryMember
     |> Ash.Query.for_read(:for_delivery, %{delivery_id: delivery_id}, scope: scope)
     |> Ash.read(scope: scope)
+  end
+
+  @filter_keys ~w(alert_id channel_id route_id state suppression_reason execution_route payload_format provider_version is_test window)a
+
+  defp parse_filters(params) do
+    filters = DeliveryFilters.parse(params)
+
+    case Enum.find(@filter_keys, &rejected_filter?(params, filters, &1)) do
+      nil -> {:ok, filters}
+      key -> {:error, :invalid_request, "#{key} is not a supported delivery filter value"}
+    end
+  end
+
+  defp rejected_filter?(params, filters, key) do
+    case Map.fetch(params, Atom.to_string(key)) do
+      :error -> false
+      {:ok, raw} when key == :window -> raw != filters.window
+      {:ok, _raw} -> is_nil(Map.fetch!(filters, key))
+    end
   end
 
   defp parse_limit(value) do

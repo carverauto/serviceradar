@@ -178,6 +178,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
 
       assert preview["data"]["alert"]["id"] == alert.id
       assert route.id in Enum.map(preview["data"]["matched"], & &1["route_id"])
+
+      for bad_id <- [123, "", "not-a-uuid"] do
+        assert conn
+               |> ApiHelpers.key_conn(key)
+               |> put_req_header("content-type", "application/json")
+               |> post(~p"/api/admin/notifications/routes/preview", Jason.encode!(%{"alert_id" => bad_id}))
+               |> json_response(400)
+               |> Map.fetch!("error") == "invalid_request"
+      end
     end
   end
 
@@ -230,7 +239,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
-          "step_number" => 1,
           "delay_seconds" => 0,
           "condition" => "always"
         })
@@ -240,7 +248,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
-          "step_number" => 2,
           "delay_seconds" => 300,
           "condition" => "if_unacknowledged"
         })
@@ -248,6 +255,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
 
       step1_id = step1["data"]["id"]
       step2_id = step2["data"]["id"]
+      assert {step1["data"]["step_number"], step2["data"]["step_number"]} == {1, 2}
       reorder_path = ~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/reorder"
 
       decreasing =
@@ -260,7 +268,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
       assert conn
              |> ApiHelpers.key_conn(key)
              |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
-               "step_number" => 3,
                "delay_seconds" => 120
              })
              |> json_response(422)

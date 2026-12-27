@@ -9,7 +9,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
-  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
 
   require Ash.Query
 
@@ -28,19 +27,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, state} <-
            NotificationsSupport.parse_optional_enum(params["state"], @states, "state"),
-         {:ok, silences} <- list_silences(scope, state),
-         {:ok, summary} <- Data.read_suppression_summary(scope, DateTime.shift(DateTime.utc_now(), week: -1)) do
-      json(conn, %{
-        data: Enum.map(silences, &NotificationsSupport.silence_to_json/1),
-        meta: %{
-          suppression: %{
-            counts: Map.new(summary.counts, fn {reason, count} -> {to_string(reason), count} end),
-            silences: summary.silences,
-            sampled: summary.sampled,
-            saturated: summary.saturated?
-          }
-        }
-      })
+         {:ok, silences} <- list_silences(scope, state) do
+      json(conn, %{data: Enum.map(silences, &NotificationsSupport.silence_to_json/1)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
       other -> other

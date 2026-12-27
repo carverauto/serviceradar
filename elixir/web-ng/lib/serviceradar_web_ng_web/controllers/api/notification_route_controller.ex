@@ -226,8 +226,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
         {:ok,
          attrs
          |> Map.put(:name, name)
-         |> Map.put(:escalation_policy_id, policy_id)
-         |> maybe_put_enabled(params)}
+         |> Map.put(:escalation_policy_id, policy_id)}
       else
         {:error, :invalid_request, "name is required"}
       end
@@ -383,7 +382,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   defp resolve_preview_subject(scope, params) when is_map(params) do
     cond do
-      is_binary(params["alert_id"]) and String.trim(params["alert_id"]) != "" ->
+      Map.has_key?(params, "alert_id") ->
         fetch_preview_alert_by_id(scope, params["alert_id"])
 
       is_map(params["alert"]) and not is_struct(params["alert"]) ->
@@ -487,10 +486,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
       }
     end)
   end
-
-  defp maybe_put_enabled(attrs, %{"enabled" => enabled}) when is_boolean(enabled), do: Map.put(attrs, :enabled, enabled)
-
-  defp maybe_put_enabled(attrs, _params), do: attrs
 
   defp maybe_put_param(attrs, params, key, attr, transform) do
     if Map.has_key?(params, key),

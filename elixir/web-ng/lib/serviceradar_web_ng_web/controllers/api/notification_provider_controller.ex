@@ -225,17 +225,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
 
   defp replace_definition(provider, definition, scope, mutation_opts) do
     provider
-    |> Ash.Changeset.for_update(:update, ProviderUpload.update_attrs(definition, provider.definition_version),
-      scope: scope
-    )
-    |> Ash.Changeset.filter(definition_version_filter(provider.definition_version))
+    |> ProviderUpload.replace_changeset(definition, scope)
     |> ConfigurationRequest.constrain(mutation_opts)
     |> Ash.update(scope: scope)
     |> ConfigurationRequest.normalize_result()
   end
-
-  defp definition_version_filter(nil), do: [definition_version: [is_nil: true]]
-  defp definition_version_filter(version), do: [definition_version: version]
 
   # --- upload parsing & persistence ------------------------------------------
 

@@ -1364,10 +1364,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp update_definition(socket, form, definition, provider) do
-    attrs = ProviderUpload.update_attrs(definition, provider.definition_version)
-
     provider
-    |> Ash.Changeset.for_update(:update, attrs, scope: socket.assigns.current_scope)
+    |> ProviderUpload.replace_changeset(definition, socket.assigns.current_scope)
     |> Ash.update()
     |> case do
       {:ok, updated} ->
@@ -1392,9 +1390,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
     with entry when not is_nil(entry) <- ProviderVersions.find(entries, number),
          {:ok, definition} <- Definition.parse(entry.definition),
-         attrs = ProviderUpload.update_attrs(definition, provider.definition_version),
          {:ok, updated} <-
-           provider |> Ash.Changeset.for_update(:update, attrs, scope: scope) |> Ash.update() do
+           provider |> ProviderUpload.replace_changeset(definition, scope) |> Ash.update() do
       {:noreply,
        socket
        |> put_flash(

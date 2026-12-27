@@ -128,13 +128,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, policy} <-
            NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
-         {:ok, steps} <- list_steps_for_policy(scope, policy.id),
-         {:ok, step_attrs} <- build_step_create_attrs(policy.id, steps, params),
-         :ok <- ensure_monotonic_delays(ladder_delays([step_attrs | steps])),
+         {:ok, step_attrs} <- build_step_attrs(params),
          {:ok, created} <-
-           NotificationEscalationStep
-           |> Ash.Changeset.for_create(:create, step_attrs, scope: scope)
-           |> Ash.create(scope: scope),
+           with_locked_ladder(scope, policy.id, &append_step(scope, policy.id, &1, step_attrs)),
          {:ok, loaded} <- Ash.load(created, [:step_channels], scope: scope) do
       conn
       |> put_status(:created)
@@ -151,15 +147,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
-         {:ok, step_attrs} <- build_step_update_attrs(params),
-         {:ok, steps} <- list_steps_for_policy(scope, step.policy_id),
-         :ok <- ensure_monotonic_delays(ladder_delays(Enum.map(steps, &apply_step_change(&1, step, step_attrs)))),
+         {:ok, step_attrs} <- build_step_attrs(params),
          {:ok, updated} <-
-           step
-           |> Ash.Changeset.for_update(:update, step_attrs, scope: scope)
-           |> ConfigurationRequest.constrain(mutation_opts)
-           |> Ash.update(scope: scope)
-           |> ConfigurationRequest.normalize_result(),
+           with_locked_ladder(scope, step.policy_id, &change_step(scope, &1, step, step_attrs, mutation_opts)),
          {:ok, loaded} <- Ash.load(updated, [:step_channels], scope: scope) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
@@ -175,7 +165,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
-         :ok <- destroy_step_and_renumber(scope, step, mutation_opts) do
+         {:ok, :deleted} <-
+           with_locked_ladder(scope, step.policy_id, &remove_step(scope, &1, step, mutation_opts)) do
       send_resp(conn, :no_content, "")
     end
   end
@@ -185,10 +176,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, policy} <-
            NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
          {:ok, ordered_ids} <- parse_ordered_step_ids(params),
-         {:ok, steps} <- list_steps_for_policy(scope, policy.id),
-         :ok <- validate_step_permutation(steps, ordered_ids),
-         :ok <- ensure_monotonic_delays(reordered_delays(steps, ordered_ids)),
-         :ok <- apply_step_reorder(scope, steps, ordered_ids),
+         {:ok, :reordered} <- with_locked_ladder(scope, policy.id, &reorder_ladder(scope, &1, ordered_ids)),
          {:ok, reordered} <- list_steps_for_policy(scope, policy.id) do
       json(conn, %{data: Enum.map(reordered, &NotificationsSupport.step_to_json/1)})
     else
@@ -407,46 +395,84 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   # --- step mutations --------------------------------------------------------
 
-  defp destroy_step_and_renumber(scope, step, mutation_opts) do
+  defp with_locked_ladder(scope, policy_id, fun) do
     fn ->
-      case step
-           |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
-           |> ConfigurationRequest.constrain(mutation_opts)
-           |> Ash.destroy(scope: scope)
-           |> ConfigurationRequest.normalize_result() do
-        :ok -> :ok
-        {:error, error} -> Repo.rollback(error)
+      with {:ok, _policy} <- lock_policy(scope, policy_id),
+           {:ok, steps} <- list_steps_for_policy(scope, policy_id),
+           {:ok, result} <- fun.(steps) do
+        result
+      else
+        {:error, tag, message} -> Repo.rollback({:rejected, tag, message})
+        {:error, reason} -> Repo.rollback(reason)
       end
-
-      case list_steps_for_policy(scope, step.policy_id) do
-        {:ok, remaining} ->
-          renumber_steps_in_tx(scope, remaining)
-
-        {:error, error} ->
-          Repo.rollback(error)
-      end
-
-      :ok
     end
     |> Repo.transaction()
     |> case do
-      {:ok, :ok} -> :ok
+      {:ok, result} -> {:ok, result}
+      {:error, {:rejected, tag, message}} -> {:error, tag, message}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp apply_step_reorder(scope, steps, ordered_ids) do
-    by_id = Map.new(steps, &{to_string(&1.id), &1})
-    ordered_steps = Enum.map(ordered_ids, &Map.fetch!(by_id, &1))
+  defp lock_policy(scope, policy_id) do
+    NotificationEscalationPolicy
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(id == ^policy_id)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one(scope: scope)
+    |> ConfigurationRequest.require_record()
+  end
 
-    fn ->
-      renumber_steps_in_tx(scope, ordered_steps)
-      :ok
+  defp append_step(scope, policy_id, steps, attrs) do
+    attrs =
+      %{delay_seconds: 0, condition: :if_unacknowledged}
+      |> Map.merge(attrs)
+      |> Map.merge(%{policy_id: policy_id, step_number: next_step_number(steps)})
+
+    with :ok <- ensure_monotonic_delays(ladder_delays([attrs | steps])) do
+      NotificationEscalationStep
+      |> Ash.Changeset.for_create(:create, attrs, scope: scope)
+      |> Ash.create(scope: scope)
     end
-    |> Repo.transaction()
-    |> case do
-      {:ok, :ok} -> :ok
-      {:error, reason} -> {:error, reason}
+  end
+
+  defp change_step(scope, steps, step, attrs, mutation_opts) do
+    with {:ok, current} <- current_step(steps, step),
+         :ok <- ensure_monotonic_delays(ladder_delays(Enum.map(steps, &apply_step_change(&1, current, attrs)))) do
+      current
+      |> Ash.Changeset.for_update(:update, attrs, scope: scope)
+      |> ConfigurationRequest.constrain(mutation_opts)
+      |> Ash.update(scope: scope)
+      |> ConfigurationRequest.normalize_result()
+    end
+  end
+
+  defp remove_step(scope, steps, step, mutation_opts) do
+    with {:ok, current} <- current_step(steps, step),
+         :ok <-
+           current
+           |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
+           |> ConfigurationRequest.constrain(mutation_opts)
+           |> Ash.destroy(scope: scope)
+           |> ConfigurationRequest.normalize_result() do
+      renumber_steps_in_tx(scope, Enum.reject(steps, &(&1.id == current.id)))
+      {:ok, :deleted}
+    end
+  end
+
+  defp reorder_ladder(scope, steps, ordered_ids) do
+    with :ok <- validate_step_permutation(steps, ordered_ids),
+         :ok <- ensure_monotonic_delays(reordered_delays(steps, ordered_ids)) do
+      by_id = Map.new(steps, &{to_string(&1.id), &1})
+      renumber_steps_in_tx(scope, Enum.map(ordered_ids, &Map.fetch!(by_id, &1)))
+      {:ok, :reordered}
+    end
+  end
+
+  defp current_step(steps, step) do
+    case Enum.find(steps, &(&1.id == step.id)) do
+      nil -> {:error, :not_found}
+      current -> {:ok, current}
     end
   end
 
@@ -521,34 +547,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp build_step_create_attrs(policy_id, steps, params) do
-    with {:ok, step_number} <-
-           NotificationsSupport.parse_optional_integer(params["step_number"], "step_number"),
-         {:ok, delay_seconds} <-
-           NotificationsSupport.parse_optional_integer(params["delay_seconds"], "delay_seconds"),
-         {:ok, condition} <-
-           NotificationsSupport.parse_optional_enum(params["condition"], @conditions, "condition"),
-         {:ok, next_number} <- resolve_step_number(steps, step_number) do
-      {:ok,
-       %{
-         policy_id: policy_id,
-         step_number: next_number,
-         delay_seconds: delay_seconds || 0,
-         condition: condition || :if_unacknowledged
-       }}
-    end
-  end
-
-  defp build_step_update_attrs(params) do
-    with {:ok, step_number} <-
-           NotificationsSupport.parse_optional_integer(params["step_number"], "step_number"),
-         {:ok, delay_seconds} <-
+  defp build_step_attrs(params) do
+    with {:ok, delay_seconds} <-
            NotificationsSupport.parse_optional_integer(params["delay_seconds"], "delay_seconds"),
          {:ok, condition} <-
            NotificationsSupport.parse_optional_enum(params["condition"], @conditions, "condition") do
       attrs =
         %{}
-        |> maybe_put_non_nil(:step_number, step_number)
         |> maybe_put_non_nil(:delay_seconds, delay_seconds)
         |> maybe_put_non_nil(:condition, condition)
 
@@ -556,15 +561,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp resolve_step_number(_steps, step_number) when is_integer(step_number), do: {:ok, step_number}
-
-  defp resolve_step_number(steps, nil) do
-    max_num =
-      steps
-      |> Enum.map(& &1.step_number)
-      |> Enum.max(fn -> 0 end)
-
-    {:ok, max_num + 1}
+  defp next_step_number(steps) do
+    steps
+    |> Enum.map(& &1.step_number)
+    |> Enum.max(fn -> 0 end)
+    |> Kernel.+(1)
   end
 
   defp apply_step_change(%{id: id} = candidate, %{id: id}, attrs), do: Map.merge(candidate, attrs)

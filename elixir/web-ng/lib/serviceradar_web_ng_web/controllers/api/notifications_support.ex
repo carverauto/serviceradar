@@ -344,8 +344,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     end
   end
 
-  defp shape_errors(_schema, nil, _path), do: []
-
   defp shape_errors(%{"type" => type} = schema, value, path) when is_binary(type) do
     if json_type?(type, value), do: nested_shape_errors(schema, value, path), else: [path]
   end
@@ -361,6 +359,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   defp nested_shape_errors(%{"properties" => properties}, value, path) when is_map(properties) and is_map(value) do
     Enum.flat_map(properties, fn {key, property} ->
       case Map.fetch(value, key) do
+        {:ok, nil} -> []
         {:ok, child} when is_map(property) -> shape_errors(property, child, "#{path}.#{key}")
         _other -> []
       end

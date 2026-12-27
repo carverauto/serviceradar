@@ -361,6 +361,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
       assert listed["limit"] == 10
       assert Enum.any?(listed["data"], &(&1["id"] == successor.id))
 
+      for query <- ["alert_id=not-a-uuid", "state=delivered", "window=2h", "is_test=yes", "provider_version=0"] do
+        assert conn
+               |> ApiHelpers.key_conn(helpdesk_key)
+               |> get("/api/admin/notifications/deliveries?" <> query)
+               |> json_response(400)
+               |> Map.fetch!("error") == "invalid_request"
+      end
+
       detail =
         conn
         |> ApiHelpers.key_conn(helpdesk_key)
