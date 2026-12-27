@@ -155,6 +155,32 @@ core:
 
 ## Operator guide
 
+### Approve Linux package maintenance once
+
+With the maintenance pilot enabled, open **Settings → Ansible → Template bindings**.
+Under **Upgrade Linux packages**, choose one named template per site and select
+**Review setup**. Expand the device counts to see exactly which hosts qualify.
+Check each site and SSH account, then select **Approve once**. This saves the
+review for all selected sites together. It starts no jobs and grants no user
+additional launch permissions.
+
+Authorized operators can check or install updates on any subset of those
+devices. This playbook does not reboot them. ServiceRadar checks the current
+operator, reviewer, device identities and AWX configuration again. Changed
+membership or configuration requires a new review. Use **Revoke** in template
+history to withdraw an approval. Earlier time-limited approvals keep their
+expiry unless explicitly replaced.
+
+The pilot requires `SERVICERADAR_ANSIBLE_MAINTENANCE=true` on the web and
+execution services. Turning it off blocks new maintenance approvals and use
+of standing approvals. It preserves history and holds. The reviewer needs
+controller management, catalog and run viewing, and device viewing permissions.
+The pilot supports up to ten inventories per review and up to 100 eligible
+devices per inventory. Only active, approved mappings with resolved IP
+addresses qualify. Use the updated AWX agent plugin and refresh the catalog
+for new templates. Only the pinned [Linux package release](https://github.com/carverauto/serviceradar-ansible/pull/16)
+with its reviewed execution image and a single SSH credential qualifies.
+
 > Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
 
 ### 1. Store purpose-scoped AWX API tokens in the credential broker

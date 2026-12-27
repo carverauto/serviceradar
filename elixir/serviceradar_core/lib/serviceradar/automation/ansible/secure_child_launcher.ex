@@ -22,6 +22,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
   alias ServiceRadar.Automation.Ansible.HardenedLaunchPlan
   alias ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight
+  alias ServiceRadar.Automation.Ansible.MaintenanceApproval
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher.AshAdapter
   alias ServiceRadar.Automation.Ansible.Targeting
   alias ServiceRadar.Automation.Ansible.VariableSchema
@@ -148,6 +149,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
          :ok <- validate_controller(controller, scope.controller_id),
          {:ok, controller_security_snapshot} <- ControllerSecuritySnapshot.capture(controller),
          {:ok, binding} <- adapter.load_binding(scope.controller_id, normalized.job_template_id),
+         :ok <- MaintenanceApproval.verify(binding, memberships),
          {:ok, launch_binding, callback_contract} <-
            validate_binding(
              binding,

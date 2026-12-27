@@ -510,13 +510,28 @@ defmodule ServiceRadar.Automation.Ansible.AWXResultProjection do
        |> maybe_put("limit", limit)
        |> maybe_put("playbook", playbook)
        |> maybe_put("project", project_id)
-       |> maybe_put("inventory", inventory_id)}
+       |> maybe_put("inventory", inventory_id)
+       |> maintenance_hints(row)}
     else
       _ -> :error
     end
   end
 
   defp template(_row), do: :error
+
+  defp maintenance_hints(%{"playbook" => "upgrade-linux-packages.yml"} = template, row) do
+    with {:ok, machine} <- positive_integer(value(row, :machine_credential_id)),
+         {:ok, environment} <- positive_integer(value(row, :execution_environment)) do
+      Map.merge(template, %{
+        "machine_credential_id" => machine,
+        "execution_environment" => environment
+      })
+    else
+      _ -> template
+    end
+  end
+
+  defp maintenance_hints(template, _row), do: template
 
   defp survey_spec(spec) when is_map(spec) and map_size(spec) == 0, do: {:ok, %{}}
 

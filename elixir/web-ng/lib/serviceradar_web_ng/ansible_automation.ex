@@ -192,6 +192,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
 
     %{
       playbook_id: playbook.id,
+      maintenance?: metadata["playbook"] == ServiceRadar.Automation.Ansible.MaintenanceApproval.path(),
       name: playbook.name,
       job_template_id: playbook.awx_job_template_id,
       project_id: optional_awx_id(Map.get(metadata, "project")),

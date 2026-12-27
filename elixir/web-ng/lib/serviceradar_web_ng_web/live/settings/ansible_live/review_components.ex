@@ -740,8 +740,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             <td><code class="text-xs">v{binding.binding_version}</code></td>
             <td><.binding_state binding={binding} /></td>
             <td class="text-xs">
+              <% standing =
+                binding.approval_expires_at ==
+                  ServiceRadar.Automation.Ansible.MaintenanceApproval.until_revoked() %>
+              <span :if={standing}>Until revoked</span>
               <.user_time
-                :if={binding.approval_expires_at}
+                :if={binding.approval_expires_at && !standing}
                 id={"ansible-binding-#{binding.id}-expires"}
                 value={binding.approval_expires_at}
                 timezone={@timezone}

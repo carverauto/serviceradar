@@ -10,6 +10,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
   immediately before launch and every known-child continuation.
   """
 
+  alias ServiceRadar.Automation.Ansible.MaintenanceApproval
   alias ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority.AshSource
   alias ServiceRadar.Automation.Ansible.Targeting
 
@@ -75,6 +76,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
          :ok <- exact_operation(operation, execution, targets, principal, phase),
          :ok <- exact_execution(operation, execution, phase),
          :ok <- current_binding(operation, execution, binding, now, phase),
+         :ok <- MaintenanceApproval.verify(binding, memberships),
          {:ok, current_targets} <- current_targets(operation, execution, targets, memberships),
          {:ok, holds} <- source.active_holds(Enum.map(current_targets, & &1.device_uid)),
          true <- holds == [] || {:error, :target_policy_changed} do

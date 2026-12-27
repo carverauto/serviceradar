@@ -15,8 +15,11 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   alias ServiceRadar.Automation.Ansible.ControllerProvenance
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
+  alias ServiceRadar.Automation.Ansible.MaintenanceApproval
+  alias ServiceRadar.Automation.Ansible.Playbook
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Repo
@@ -59,6 +62,144 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
     with {:ok, user} <- current_reviewer(scope, deps) do
       deps.revoke_binding.(id, user)
+    end
+  end
+
+  @doc "Review a named set of catalog playbooks. No AWX object IDs or policy fields come from the form."
+  def prepare_maintenance(scope, ids)
+      when is_map(scope) and is_list(ids) and length(ids) in 1..10 do
+    with true <- MaintenanceApproval.enabled?(),
+         {:ok, user} <- maintenance_reviewer(scope),
+         true <- Enum.uniq(ids) == ids and Enum.all?(ids, &is_binary/1),
+         {:ok, rows} <- maintenance_rows(Enum.sort(ids)),
+         true <- Enum.uniq_by(rows, & &1.inventory) == rows,
+         {:ok, digest} <- CanonicalJSON.digest(%{reviewer: user.id, rows: rows}) do
+      {:ok, %{digest: digest, rows: rows}}
+    else
+      _ -> {:error, :maintenance_review_required}
+    end
+  end
+
+  def prepare_maintenance(_, _), do: {:error, :invalid_selection}
+
+  def approve_maintenance(scope, ids, expected) when is_binary(expected) do
+    with {:ok, %{digest: ^expected, rows: rows}} <- prepare_maintenance(scope, ids),
+         {:ok, user} <- maintenance_reviewer(scope) do
+      Repo.transaction(fn ->
+        ordered = Enum.sort_by(rows, &{&1.controller_id, &1.template})
+        Enum.each(ordered, &lock_template(&1.controller_id, &1.template))
+
+        case maintenance_reviewer(scope) do
+          {:ok, %{id: id}} when id == user.id -> Enum.map(ordered, &save_maintenance!(&1, user))
+          _ -> Repo.rollback(:current_permission_denied)
+        end
+      end)
+    else
+      _ -> {:error, :binding_review_changed}
+    end
+  end
+
+  defp maintenance_reviewer(scope) do
+    with {:ok, user} <- current_reviewer(scope, dependencies([])),
+         {:ok, _} <- CurrentUserAuthority.authorize(user, MaintenanceApproval.permissions()) do
+      {:ok, user}
+    end
+  end
+
+  defp maintenance_rows(ids) do
+    Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, rows} ->
+      case maintenance_row(id) do
+        {:ok, row} -> {:cont, {:ok, [row | rows]}}
+        _ -> {:halt, {:error, :maintenance_review_required}}
+      end
+    end)
+  end
+
+  defp maintenance_row(id) do
+    with {:ok, %{source_type: :awx, parse_status: :ok} = book} <-
+           Playbook.get_by_id(id, actor: @actor),
+         true <- book.metadata["playbook"] == MaintenanceApproval.path(),
+         {:ok, previous} <- current_version(book.controller_id, book.awx_job_template_id),
+         {:ok, request} <- maintenance_request(book, previous),
+         true <- is_integer(request["inventory_id"]) and request["inventory_id"] > 0,
+         {:ok, selection} <-
+           MaintenanceApproval.scope(book.controller_id, request["inventory_id"]),
+         request = Map.put(request, "membership_ids", Enum.map(selection.hosts, & &1.id)),
+         {:ok, normalized} <- normalize_request(request),
+         {:ok, %{"attributes" => attrs}} <- fetch_review(normalized),
+         snapshot = attrs["reviewed_launch_snapshot"],
+         true <- MaintenanceApproval.release?(snapshot),
+         true <- attrs["check_mode_supported"] and attrs["run_mode_supported"] do
+      {:ok,
+       %{
+         controller_id: book.controller_id,
+         controller: selection.controller,
+         template: book.awx_job_template_id,
+         inventory: [book.controller_id, request["inventory_id"]],
+         previous_id: previous && previous.id,
+         names: Enum.map(selection.hosts, &%{name: &1.host_name, address: &1.ansible_host}),
+         attrs: put_in(attrs, ["review_metadata", "policy_version"], selection.policy)
+       }}
+    else
+      _ -> {:error, :maintenance_review_required}
+    end
+  end
+
+  defp current_version(controller_id, template) do
+    AwxTemplateBinding.get_current_for_template(controller_id, template,
+      actor: @actor,
+      not_found_error?: false
+    )
+  end
+
+  defp maintenance_request(book, previous) do
+    metadata = book.metadata
+    # An earlier version can supply discovery hints on older agents. It
+    # supplies no authority and none of its attestations are copied.
+    machine = metadata["machine_credential_id"] || (previous && previous.machine_credential_id)
+
+    environment =
+      metadata["execution_environment"] || (previous && previous.execution_environment_id)
+
+    {:ok,
+     %{
+       "controller_id" => book.controller_id,
+       "template_id" => book.awx_job_template_id,
+       "inventory_id" => metadata["inventory"],
+       "project_id" => metadata["project"],
+       "credential_ids" => [machine],
+       "machine_credential_id" => machine,
+       "execution_environment_id" => environment,
+       "content_sha256" => MaintenanceApproval.content(),
+       "review_ticket" => "carverauto/serviceradar-ansible#16"
+     }}
+  end
+
+  defp save_maintenance!(row, user) do
+    with {:ok, previous} <- current_version(row.controller_id, row.template),
+         true <- (previous && previous.id) == row.previous_id,
+         {:ok, %{policy: policy}} <-
+           MaintenanceApproval.scope(row.controller_id, List.last(row.inventory)),
+         true <- policy == row.attrs["review_metadata"]["policy_version"],
+         {:ok, binding} <-
+           persist_review(%{"attributes" => row.attrs, "approval_ttl_seconds" => :standing}, user),
+         {:ok, _} <-
+           SecurityEvent.record(
+             %{
+               kind: :other,
+               severity: :info,
+               actor_id: user.id,
+               details: %{
+                 "action" => "ansible.maintenance.approved",
+                 "binding_id" => binding.id,
+                 "binding_version" => binding.binding_version
+               }
+             },
+             actor: @actor
+           ) do
+      binding.id
+    else
+      _ -> Repo.rollback(:binding_review_changed)
     end
   end
 
@@ -330,6 +471,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     Repo.transaction(fn ->
       with {:ok, binding} when not is_nil(binding) <-
              AwxTemplateBinding.get_by_id(id, actor: @actor),
+           :ok <- lock_template(binding.controller_id, binding.job_template_id),
+           {:ok, %{id: ^id}} <- current_version(binding.controller_id, binding.job_template_id),
            {:ok, revoked} <- AwxTemplateBinding.revoke(binding, %{}, actor: @actor),
            {:ok, _audit} <-
              SecurityEvent.record(
@@ -363,7 +506,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
       "current" => true,
       "approval_state" => "approved",
       "approval_id" => Ash.UUID.generate(),
-      "approval_expires_at" => DateTime.shift(now, second: ttl),
+      "approval_expires_at" => approval_deadline(now, ttl),
       "reviewed_by_principal_type" => "human",
       "reviewed_by_principal_id" => reviewer_id,
       "reviewed_at" => now
@@ -381,6 +524,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
       "awx-binding:" <> controller_id <> ":" <> to_string(template_id)
     ])
+
+    :ok
   end
 
   defp request_keys(request, allowed) when is_map(request) do
@@ -390,6 +535,9 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   end
 
   defp request_keys(_, _), do: {:error, :invalid_binding_review_request}
+  defp approval_deadline(_now, :standing), do: MaintenanceApproval.until_revoked()
+  defp approval_deadline(now, ttl), do: DateTime.shift(now, second: ttl)
+
   defp approval_ttl(nil), do: {:ok, 3_600}
   defp approval_ttl(value) when is_integer(value) and value in 60..86_400, do: {:ok, value}
   defp approval_ttl(_), do: {:error, :invalid_approval_ttl}
