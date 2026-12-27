@@ -1806,7 +1806,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     replaced = if replacer, do: Enum.filter(entries, &is_nil(&1.target)), else: []
 
     surviving =
-      Enum.reject(entries, &((replacer && is_nil(&1.target)) or eligible.(&1) == []))
+      Enum.reject(entries, &((not is_nil(replacer) and is_nil(&1.target)) or eligible.(&1) == []))
 
     agent_sets = for entry <- surviving, agents = eligible.(entry), is_list(agents), do: agents
 

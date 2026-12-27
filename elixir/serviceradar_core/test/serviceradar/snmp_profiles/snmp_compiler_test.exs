@@ -2532,11 +2532,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "a query device an explicit address replaces follows it when an endpoint splits",
          %{actor: actor, unique: unique, template: template} do
-      agent_a = "agent-splitrepl-a-#{unique}"
       agent_b = "agent-splitrepl-b-#{unique}"
       vendor_a = "Example Split Replace Vendor A #{unique}"
       vendor_b = "Example Split Replace Vendor B #{unique}"
       management_ip = "198.51.100.199"
+
+      agent_a =
+        Enum.find_value(1..50, fn i ->
+          candidate = "agent-splitrepl-a-#{unique}-#{i}"
+          pool = Enum.sort([candidate, agent_b])
+
+          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == agent_b,
+            do: candidate
+        end)
+
       child_hostname = "splitrepl-child-#{unique}.example.com"
       tag_val = "dedup-splitrepl-#{unique}"
 
@@ -2604,6 +2613,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
             do: {agent, target["community"]}
 
       assert polled_on_management_ip == [{agent_a, "repl-a-community"}]
+      refute Enum.any?(config_a["targets"], &(&1["host"] == child_hostname))
 
       assert [%{"host" => ^child_hostname, "community" => "repl-b-community"}] =
                config_b["targets"]
