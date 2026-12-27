@@ -1442,9 +1442,10 @@ impl OwnershipShard {
         };
         let fresh = !ev.closed && effective_finish >= old_finish;
         let capped_fresh = |gains: bool, loses: bool, at: Option<i64>| match at {
+            _ if ev.closed => false,
+            _ if gains => true,
             None => fresh,
-            Some(_) if ev.closed || loses => false,
-            Some(_) if gains => true,
+            Some(_) if loses => false,
             Some(i64::MIN) if cap.is_none() => fresh,
             Some(i64::MIN) => finish >= pre_cap_finish,
             Some(at) => ev.last_seen >= at,

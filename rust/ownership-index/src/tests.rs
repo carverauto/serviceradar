@@ -4587,3 +4587,45 @@ fn refused_membership_is_scoped_to_its_own_key() {
     assert_eq!(found_pid(&shard, &omitted_lookup, 80), None);
     assert_accounting(&shard);
 }
+
+#[test]
+fn delayed_first_enrichment_applies_after_a_plain_renewal() {
+    // Oracle: design.md requires arrival-order independence. A metadata-free
+    // renewal at 40 carries no owner or remote, so the enriched OPEN observed
+    // at 30 supplies both in either order, including after omission at 110.
+    let plain = owner(b"agent-first", 1, b"", b"");
+    let rich = owner(b"agent-first", 1, b"ctr-first", b"");
+    let sock = EndpointKey::new(1, 6, ip6(231), 443);
+    let key = EventKey::Endpoint(sock);
+    let remote = RemoteEndpoint {
+        ip: ip6(232),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    assert_eq!(shard.apply_event(&plain, &first), Ok(true));
+    let renew = socket_ev(LeaseOp::Renew, key, 1, 0, 40, 60, false);
+    assert_eq!(shard.apply_event(&plain, &renew), Ok(true));
+    let mut enriched = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    enriched.remote = Some(remote);
+    assert_eq!(shard.apply_event(&rich, &enriched), Ok(true));
+    shard.advance_time(101);
+    assert!(shard.begin_snapshot(b"agent-first", 110));
+    assert_eq!(shard.complete_snapshot(b"agent-first"), 0);
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 50, 0) {
+        LookupOutcome::Found {
+            owner_id,
+            remote: found,
+            ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-first");
+            assert_eq!(found, Some(remote));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}
