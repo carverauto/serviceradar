@@ -46,6 +46,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
   end
 
   test "an agent whose control session ends is no longer connected or chosen for its domain", ctx do
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
     connect_agent(ctx)
     session = start_control_session!(ctx)
 
@@ -57,6 +58,9 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
 
     assert_eventually(fn -> agent_status(ctx.agent_id) == :disconnected end)
     assert AgentRegistry.find_available_agent_for_domain(ctx.domain) == nil
+    assert_receive {:agent_disconnected_in_partition, agent_id, partition_id}, 1_000
+    assert agent_id == ctx.agent_id
+    assert partition_id == ctx.partition_id
   end
 
   test "an agent stays connected while another of its control sessions is live", ctx do

@@ -24,6 +24,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.CredentialResolver
@@ -231,19 +232,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
   end
 
-  describe "duplicate_polling_warning/2" do
-    test "surfaces the count of targets assigned to more than one pinned agent" do
-      warning =
-        SNMPCompiler.duplicate_polling_warning(
-          %{id: "profile-1", name: "Default SNMP", agent_ids: ["agent-a", "agent-b"]},
-          %{"targets" => [%{"id" => "sr:router-1"}, %{"id" => "sr:router-2"}]}
-        )
+  describe "duplicate_polling_warning/3" do
+    test "surfaces unsharded overlap when agent_id is omitted and stays quiet when sharded" do
+      profile = %{id: "profile-1", name: "Default SNMP", agent_ids: ["agent-a", "agent-b"]}
+      config = %{"targets" => [%{"id" => "sr:router-1"}, %{"id" => "sr:router-2"}]}
 
+      warning = SNMPCompiler.duplicate_polling_warning(profile, config)
       assert warning.profile_id == "profile-1"
       assert warning.agent_scope == :pinned_agents
       assert warning.agent_uids == ["agent-a", "agent-b"]
       assert warning.target_count == 2
       refute Map.has_key?(warning, :target_uids)
+
+      assert nil == SNMPCompiler.duplicate_polling_warning(profile, config, agent_id: "agent-a")
     end
 
     test "does not infer duplicate polling from an all-agent profile alone" do
@@ -260,6 +261,38 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
                  %{agent_ids: ["agent-a"]},
                  %{"targets" => [%{"id" => "sr:router-1"}]}
                )
+    end
+  end
+
+  describe "target_owner_agent/3" do
+    test "prefers affinity agent when eligible and falls back to HRW otherwise" do
+      pool = ["agent-a", "agent-b", "agent-c"]
+
+      assert "agent-b" == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-b", pool)
+
+      fallback_with_outside =
+        SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-outside", pool)
+
+      fallback_without = SNMPCompiler.target_owner_agent("uid:sr:rtr-1", nil, pool)
+
+      assert fallback_with_outside in pool
+      assert fallback_with_outside == fallback_without
+    end
+
+    test "partitions deterministically independent of pool ordering and handles empty/single pools" do
+      assert nil == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-a", nil)
+      assert nil == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", "agent-a", [])
+      assert "agent-only" == SNMPCompiler.target_owner_agent("uid:sr:rtr-1", nil, ["agent-only"])
+
+      forward = ["agent-a", "agent-b", "agent-c"]
+      reversed = Enum.reverse(forward)
+
+      for i <- 1..20 do
+        key = "uid:sr:switch-#{i}"
+
+        assert SNMPCompiler.target_owner_agent(key, nil, forward) ==
+                 SNMPCompiler.target_owner_agent(key, nil, reversed)
+      end
     end
   end
 
@@ -1292,6 +1325,265 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       |> Ash.update(actor: actor)
 
     profile
+  end
+
+  describe "compile/3 multi-agent deduplication" do
+    @tag :integration
+    setup do
+      ServiceRadar.TestSupport.start_core!()
+      actor = SystemActor.system(:snmp_dedup_test)
+      unique = System.unique_integer([:positive])
+      partition = "snmp-dedup-#{unique}"
+      Repo.query!("TRUNCATE TABLE platform.snmp_profiles CASCADE")
+
+      {:ok, template} =
+        SNMPOIDTemplate
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Template #{unique}",
+            vendor: "custom",
+            category: "interface",
+            oids: [
+              %{
+                oid: ".1.3.6.1.2.1.2.2.1.10.1",
+                name: "ifInOctets",
+                data_type: "counter",
+                scale: 1.0,
+                delta: true
+              }
+            ]
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, actor: actor, unique: unique, partition: partition, template: template}
+    end
+
+    @tag :integration
+    test "partitions pinned multi-agent targets, honors device affinity, and dedups explicit+query hosts",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-dedup-a-#{unique}"
+      agent_b = "agent-dedup-b-#{unique}"
+      tag_val = "dedup-pinned-#{unique}"
+
+      devices =
+        for i <- 1..8 do
+          affinity =
+            case i do
+              1 -> agent_b
+              2 -> agent_a
+              3 -> "agent-outside-#{unique}"
+              _ -> nil
+            end
+
+          {:ok, device} =
+            Device
+            |> Ash.Changeset.for_create(
+              :create,
+              %{
+                uid: "sr:dedup-#{unique}-#{i}",
+                hostname: "dedup-#{unique}-#{i}.example.com",
+                ip: "192.0.2.#{i}",
+                agent_id: affinity,
+                tags: %{"dedup_group" => tag_val},
+                created_time: DateTime.utc_now(),
+                modified_time: DateTime.utc_now()
+              },
+              actor: actor
+            )
+            |> Ash.create(actor: actor)
+
+          device
+        end
+
+      {:ok, profile} =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Pinned #{unique}",
+            poll_interval: 60,
+            timeout: 5,
+            retries: 3,
+            enabled: true,
+            agent_ids: [agent_a, agent_b],
+            target_query: ~s(in:devices tags.dedup_group:"#{tag_val}"),
+            oid_template_ids: [template.id],
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      # Explicit SNMPTarget sharing host with device 1 (which has affinity to agent_b).
+      [affinity_b_device, affinity_a_device | _rest] = devices
+
+      {:ok, explicit_target} =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "ExplicitOverlap#{unique}",
+            host: affinity_b_device.ip,
+            snmp_profile_id: profile.id,
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _oid} =
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "ifInOctets",
+            oid: ".1.3.6.1.2.1.2.2.1.10.1",
+            snmp_target_id: explicit_target.id
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      log =
+        capture_log(fn ->
+          {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+          {:ok, config_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+
+          hosts_a = MapSet.new(config_a["targets"], & &1["host"])
+          hosts_b = MapSet.new(config_b["targets"], & &1["host"])
+          all_hosts = MapSet.new(devices, & &1.ip)
+
+          # Exact disjoint partition: every host polled once, zero overlap.
+          assert MapSet.disjoint?(hosts_a, hosts_b)
+          assert MapSet.union(hosts_a, hosts_b) == all_hosts
+
+          # Device affinity keeps reachability, including explicit+query overlap.
+          assert MapSet.member?(hosts_b, affinity_b_device.ip)
+          refute MapSet.member?(hosts_a, affinity_b_device.ip)
+          assert MapSet.member?(hosts_a, affinity_a_device.ip)
+          refute MapSet.member?(hosts_b, affinity_a_device.ip)
+
+          # Explicit target won on agent_b (primary in merge_targets).
+          overlap_target = Enum.find(config_b["targets"], &(&1["host"] == affinity_b_device.ip))
+          assert overlap_target["id"] == explicit_target.id
+        end)
+
+      refute log =~ "SNMP profile assigns the same targets to multiple agents"
+    end
+
+    @tag :integration
+    test "fails over pinned pool when a peer is offline, includes requesting agent, and shards unpinned online agents",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-live-a-#{unique}"
+      agent_b = "agent-live-b-#{unique}"
+      tag_val = "dedup-live-#{unique}"
+
+      devices =
+        for i <- 1..10 do
+          affinity =
+            case i do
+              1 -> agent_b
+              2 -> agent_a
+              _ -> nil
+            end
+
+          {:ok, device} =
+            Device
+            |> Ash.Changeset.for_create(
+              :create,
+              %{
+                uid: "sr:dedup-live-#{unique}-#{i}",
+                hostname: "dedup-live-#{unique}-#{i}.example.com",
+                ip: "198.51.100.#{i}",
+                agent_id: affinity,
+                tags: %{"dedup_live" => tag_val},
+                created_time: DateTime.utc_now(),
+                modified_time: DateTime.utc_now()
+              },
+              actor: actor
+            )
+            |> Ash.create(actor: actor)
+
+          device
+        end
+
+      all_hosts = MapSet.new(devices, & &1.ip)
+
+      {:ok, pinned} =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Dedup Failover #{unique}",
+            poll_interval: 60,
+            timeout: 5,
+            retries: 3,
+            enabled: true,
+            agent_ids: [agent_a, agent_b],
+            target_query: ~s(in:devices tags.dedup_live:"#{tag_val}"),
+            oid_template_ids: [template.id],
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _} = set_profile_as_default(pinned, actor)
+
+      # Only agent_a is online: agent_a takes over all targets (failover).
+      _session_a = register_online_agent_session!(partition, agent_a)
+      {:ok, failover_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+      assert MapSet.new(failover_a["targets"], & &1["host"]) == all_hosts
+
+      # agent_b requests config before its session finishes registering: pool still includes both.
+      {:ok, stale_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+      stale_b_hosts = MapSet.new(stale_b["targets"], & &1["host"])
+      assert MapSet.member?(stale_b_hosts, "198.51.100.1")
+      refute MapSet.member?(stale_b_hosts, "198.51.100.2")
+
+      # Unpin profile and bring agent_b online: both online agents split targets with zero overlap.
+      {:ok, _} =
+        pinned
+        |> Ash.Changeset.for_update(:update, %{agent_ids: []}, actor: actor)
+        |> Ash.update(actor: actor)
+
+      _session_b = register_online_agent_session!(partition, agent_b)
+      {:ok, unpinned_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+      {:ok, unpinned_b} = SNMPCompiler.compile(partition, agent_b, actor: actor)
+
+      hosts_a = MapSet.new(unpinned_a["targets"], & &1["host"])
+      hosts_b = MapSet.new(unpinned_b["targets"], & &1["host"])
+      assert MapSet.disjoint?(hosts_a, hosts_b)
+      assert MapSet.union(hosts_a, hosts_b) == all_hosts
+    end
+
+    defp register_online_agent_session!(partition, agent_id) do
+      name =
+        ProcessRegistry.via({:agent_control, partition, agent_id, node()}, %{
+          agent_id: agent_id,
+          partition_id: partition,
+          gateway_node: node(),
+          capabilities: ["snmp"],
+          connected_at: DateTime.utc_now()
+        })
+
+      registered_pid =
+        start_supervised!(%{
+          id: {:snmp_dedup_via_session, partition, agent_id},
+          start: {Agent, :start_link, [fn -> :ok end, [name: name]]}
+        })
+
+      _ = :sys.get_state(ProcessRegistry.registry_name())
+      registered_pid
+    end
   end
 
   describe "sanitize_target_names/1" do

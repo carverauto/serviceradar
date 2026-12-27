@@ -72,6 +72,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   alias ServiceRadar.AgentConfig.Compilers.TargetedProfileResolver
   alias ServiceRadar.AgentConfig.WarningLedger
   alias ServiceRadar.Ash.Page
+  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Interface
@@ -100,7 +101,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # read, so the live rows never exceed one page whatever the inventory size.
   # Everything looked up for a device (its polling host, its credentials) is
   # read for the whole page at once, so a page costs a fixed number of queries.
-  @target_device_fields [:uid, :name, :hostname, :ip, :management_device_id]
+  @target_device_fields [:uid, :name, :hostname, :ip, :management_device_id, :agent_id]
   @target_device_page_size 250
 
   @impl true
@@ -145,7 +146,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
                  format: format
                ) do
             {:ok, config} ->
-              publish_duplicate_polling_warning(profile, config)
+              publish_duplicate_polling_warning(profile, config, agent_id: agent_id)
               {:ok, config}
 
             {:error, reason} ->
@@ -367,12 +368,23 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   defp compile_profile_targets(profile, actor, opts, format) do
-    with {:ok, profile_targets} <- load_profile_targets(profile, actor, opts),
+    agent_id = Keyword.get(opts, :agent_id)
+    partition = Keyword.get(opts, :partition)
+    polling_pool = resolve_polling_pool(profile, partition, agent_id)
+
+    with {:ok, profile_targets} <- load_profile_targets(profile, actor, opts, polling_pool),
          {:ok, oids} <- load_template_oids(profile.oid_template_ids, actor),
-         :ok <- report_missing_oids(profile, oids, Keyword.get(opts, :agent_id)),
-         compiled_oids = compile_template_oids(profile, oids, Keyword.get(opts, :agent_id)),
+         :ok <- report_missing_oids(profile, oids, agent_id),
+         compiled_oids = compile_template_oids(profile, oids, agent_id),
          {:ok, query_targets} <-
-           compile_query_targets(target_query(profile), profile, compiled_oids, actor, opts) do
+           compile_query_targets(
+             target_query(profile),
+             profile,
+             compiled_oids,
+             actor,
+             opts,
+             polling_pool
+           ) do
       compiled_targets =
         profile_targets
         |> merge_targets(query_targets)
@@ -581,7 +593,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # report_missing_oids/3). The first page is still read, so a failed device
   # read fails the compile, and the reduction stops there instead of walking
   # the inventory for nothing.
-  defp compile_query_targets(target_query, profile, compiled_oids, actor, opts) do
+  defp compile_query_targets(target_query, profile, compiled_oids, actor, opts, polling_pool) do
     # The pages of one compile are one resolution pass: a brokered credential
     # is audited once for the pass, not once per device.
     opts
@@ -593,7 +605,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         if compiled_oids == [] do
           {:halt, {:ok, targets}}
         else
-          case compile_page_targets(devices, profile, compiled_oids, actor, opts) do
+          case compile_page_targets(devices, profile, compiled_oids, actor, opts, polling_pool) do
             {:ok, page_targets} -> {:cont, {:ok, Enum.reverse(page_targets, targets)}}
             {:error, reason} -> {:halt, {:error, reason}}
           end
@@ -881,10 +893,22 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # Compiles one page of devices. Polling hosts and credentials are resolved
   # for the whole page first, so the queries a page costs do not depend on how
   # many devices it holds; the targets are then built from those results.
-  defp compile_page_targets(devices, profile, compiled_oids, actor, opts) do
-    case resolve_polling_hosts(devices, actor) do
+  defp compile_page_targets(devices, profile, compiled_oids, actor, opts, polling_pool) do
+    agent_id = Keyword.get(opts, :agent_id)
+
+    devices
+    |> Enum.filter(fn device ->
+      owned_by_agent?("uid:" <> device.uid, device.agent_id, agent_id, polling_pool)
+    end)
+    |> compile_owned_page_targets(profile, compiled_oids, actor, opts)
+  end
+
+  defp compile_owned_page_targets([], _profile, _compiled_oids, _actor, _opts), do: {:ok, []}
+
+  defp compile_owned_page_targets(owned_devices, profile, compiled_oids, actor, opts) do
+    case resolve_polling_hosts(owned_devices, actor) do
       {:ok, hosts} ->
-        reachable = Enum.reject(devices, &missing_host?(Map.fetch!(hosts, &1.uid)))
+        reachable = Enum.reject(owned_devices, &missing_host?(Map.fetch!(hosts, &1.uid)))
 
         credentials =
           reachable
@@ -1222,35 +1246,130 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp maybe_put_positive_int(map, _key, value) when not is_integer(value) or value <= 0, do: map
   defp maybe_put_positive_int(map, key, value), do: Map.put(map, key, value)
 
-  defp load_profile_targets(profile, actor, opts) do
+  defp load_profile_targets(profile, actor, opts, polling_pool) do
+    agent_id = Keyword.get(opts, :agent_id)
+
     query =
       SNMPTarget
       |> Ash.Query.filter(snmp_profile_id == ^profile.id)
       |> Ash.Query.load(:oid_configs)
 
-    case Page.unwrap(Ash.read(query, actor: actor)) do
-      {:ok, targets} ->
-        compiled =
-          targets
-          |> Enum.sort_by(&target_sort_key/1)
-          |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-            case compile_profile_target(target, profile, actor, opts) do
-              {:ok, nil} -> {:cont, {:ok, acc}}
-              {:ok, compiled_target} -> {:cont, {:ok, [compiled_target | acc]}}
-              {:error, reason} -> {:halt, {:error, reason}}
-            end
-          end)
+    with {:ok, targets} <- Page.unwrap(Ash.read(query, actor: actor)),
+         {:ok, owned_targets} <-
+           filter_owned_profile_targets(targets, agent_id, polling_pool, actor) do
+      compiled =
+        owned_targets
+        |> Enum.sort_by(&target_sort_key/1)
+        |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
+          case compile_profile_target(target, profile, actor, opts) do
+            {:ok, nil} -> {:cont, {:ok, acc}}
+            {:ok, compiled_target} -> {:cont, {:ok, [compiled_target | acc]}}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+        end)
 
-        case compiled do
-          {:ok, compiled_targets} -> {:ok, sort_targets(Enum.reverse(compiled_targets))}
-          error -> error
-        end
-
+      case compiled do
+        {:ok, compiled_targets} -> {:ok, sort_targets(Enum.reverse(compiled_targets))}
+        error -> error
+      end
+    else
       {:error, reason} ->
         Logger.error("SNMPCompiler: failed to load profile targets - #{inspect(reason)}")
         {:error, reason}
     end
   end
+
+  defp filter_owned_profile_targets([], _agent_id, _polling_pool, _actor), do: {:ok, []}
+
+  defp filter_owned_profile_targets(targets, agent_id, polling_pool, actor)
+       when is_binary(agent_id) and agent_id != "" and is_list(polling_pool) and
+              length(polling_pool) > 1 do
+    # Match unambiguous inventory devices by host so an explicit SNMPTarget and
+    # a query-selected Device sharing the same host agree on one owning agent
+    # before credential resolution runs.
+    with {:ok, devices_by_host} <- load_explicit_target_devices(targets, actor) do
+      {:ok,
+       Enum.filter(targets, fn target ->
+         {key, affinity} = explicit_target_ownership(target, devices_by_host)
+         owned_by_agent?(key, affinity, agent_id, polling_pool)
+       end)}
+    end
+  end
+
+  defp filter_owned_profile_targets(targets, _agent_id, _polling_pool, _actor), do: {:ok, targets}
+
+  defp load_explicit_target_devices(targets, actor) do
+    raw_hosts =
+      targets
+      |> Enum.map(&normalize_target_host(&1.host))
+      |> Enum.reject(&is_nil/1)
+
+    query_hosts =
+      raw_hosts
+      |> Enum.flat_map(fn host -> [host, String.downcase(host)] end)
+      |> Enum.uniq()
+
+    if query_hosts == [] do
+      {:ok, %{}}
+    else
+      Device
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(ip in ^query_hosts or hostname in ^query_hosts)
+      |> Ash.Query.select([:uid, :ip, :hostname, :agent_id])
+      |> Ash.read(actor: actor)
+      |> Page.unwrap()
+      |> case do
+        {:ok, devices} -> {:ok, index_unambiguous_devices_by_host(devices)}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp index_unambiguous_devices_by_host(devices) do
+    devices
+    |> Enum.flat_map(fn device ->
+      for value <- [device.ip, device.hostname],
+          host = normalize_target_host(value),
+          is_binary(host) do
+        {String.downcase(host), device}
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.reduce(%{}, fn {host, matches}, acc ->
+      case Enum.uniq_by(matches, & &1.uid) do
+        [device] -> Map.put(acc, host, device)
+        _ -> acc
+      end
+    end)
+  end
+
+  defp explicit_target_ownership(target, devices_by_host) do
+    host = normalize_target_host(target.host)
+
+    case host && Map.get(devices_by_host, String.downcase(host)) do
+      %Device{uid: uid, agent_id: affinity} when is_binary(uid) and uid != "" ->
+        {"uid:" <> uid, affinity}
+
+      _ ->
+        key =
+          if is_binary(host) do
+            "host:" <> String.downcase(host)
+          else
+            "id:" <> to_string(target.id)
+          end
+
+        {key, nil}
+    end
+  end
+
+  defp normalize_target_host(host) when is_binary(host) do
+    case String.trim(host) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_target_host(_host), do: nil
 
   defp compile_profile_target(%SNMPTarget{} = target, profile, actor, opts) do
     agent_id = Keyword.get(opts, :agent_id)
@@ -1628,21 +1747,141 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   @doc """
-  Returns the concrete target/agent overlap that would make one SNMP profile
-  poll the same target from more than one agent, or `nil` when it is safe.
+  Returns the owning agent UID for an SNMP target given a canonical target key,
+  an optional preferred affinity agent UID (such as `device.agent_id`), and the
+  eligible polling pool.
 
-  This is deliberately a warning surface rather than a validation failure: an
-  operator may be performing a controlled handoff, but continuous overlap
-  creates duplicate metric and anomaly producers.
+  Prefers `affinity_agent_id` when it is in `eligible_agents` to preserve
+  reachability for discovered devices. Otherwise selects deterministically via
+  SHA-256 rendezvous (HRW) hashing, matching
+  `ServiceRadar.Plugins.PolicyAssignmentPlanner`.
+
+  Returns `nil` when `eligible_agents` is `nil` or empty.
   """
-  @spec duplicate_polling_warning(map(), map()) :: map() | nil
-  def duplicate_polling_warning(profile, config) when is_map(profile) and is_map(config) do
-    agent_uids =
-      profile
-      |> Map.get(:agent_ids, Map.get(profile, "agent_ids", []))
-      |> List.wrap()
+  @spec target_owner_agent(String.t(), String.t() | nil, [String.t()] | nil) :: String.t() | nil
+  def target_owner_agent(_canonical_key, _affinity_agent_id, nil), do: nil
+  def target_owner_agent(_canonical_key, _affinity_agent_id, []), do: nil
+  def target_owner_agent(_canonical_key, _affinity_agent_id, [only]), do: only
+
+  def target_owner_agent(canonical_key, affinity_agent_id, eligible_agents)
+      when is_binary(canonical_key) and is_list(eligible_agents) do
+    if is_binary(affinity_agent_id) and affinity_agent_id != "" and
+         affinity_agent_id in eligible_agents do
+      affinity_agent_id
+    else
+      Enum.max_by(eligible_agents, fn agent_uid ->
+        {:crypto.hash(:sha256, "shard:v1:" <> canonical_key <> <<0>> <> agent_uid), agent_uid}
+      end)
+    end
+  end
+
+  defp owned_by_agent?(_canonical_key, _affinity_agent_id, agent_id, _pool)
+       when not is_binary(agent_id) or agent_id == "", do: true
+
+  defp owned_by_agent?(_canonical_key, _affinity_agent_id, _agent_id, nil), do: true
+  defp owned_by_agent?(_canonical_key, _affinity_agent_id, _agent_id, []), do: true
+
+  defp owned_by_agent?(canonical_key, affinity_agent_id, agent_id, pool) do
+    target_owner_agent(canonical_key, affinity_agent_id, pool) == agent_id
+  end
+
+  defp resolve_polling_pool(profile, partition, agent_id) do
+    declared = declared_profile_agents(profile)
+    self_id = normalize_agent_id(agent_id)
+
+    cond do
+      declared != [] ->
+        online = online_agents_in_partition(partition)
+        intersect_polling_pool(declared, online, self_id)
+
+      is_binary(self_id) ->
+        case online_agents_in_partition(partition) do
+          {:ok, [_ | _] = online} -> Enum.sort(Enum.uniq([self_id | online]))
+          _ -> [self_id]
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  defp intersect_polling_pool(declared, {:ok, [_ | _] = online}, self_id) do
+    online_set = MapSet.new(online)
+    active = Enum.filter(declared, &MapSet.member?(online_set, &1))
+
+    pool =
+      if is_binary(self_id) and self_id in declared do
+        Enum.uniq([self_id | active])
+      else
+        active
+      end
+
+    if pool == [], do: declared, else: Enum.sort(pool)
+  end
+
+  defp intersect_polling_pool(declared, _unavailable_or_empty, _self_id), do: declared
+
+  defp declared_profile_agents(profile) when is_map(profile) do
+    profile
+    |> Map.get(:agent_ids, Map.get(profile, "agent_ids", []))
+    |> List.wrap()
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp declared_profile_agents(_profile), do: []
+
+  defp normalize_agent_id(agent_id) when is_binary(agent_id) do
+    case String.trim(agent_id) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_agent_id(_agent_id), do: nil
+
+  defp online_agents_in_partition(partition) when is_binary(partition) and partition != "" do
+    agents =
+      partition
+      |> AgentCommandBus.list_online_agents_for_assignment(nil)
+      |> Enum.map(& &1.agent_id)
       |> Enum.filter(&(is_binary(&1) and &1 != ""))
       |> Enum.uniq()
+      |> Enum.sort()
+
+    {:ok, agents}
+  rescue
+    error ->
+      Logger.debug("SNMPCompiler: online agent lookup failed for #{partition}: #{inspect(error)}")
+      :unavailable
+  catch
+    :exit, reason ->
+      Logger.debug(
+        "SNMPCompiler: online agent lookup exited for #{partition}: #{inspect(reason)}"
+      )
+
+      :unavailable
+  end
+
+  defp online_agents_in_partition(_partition), do: :unavailable
+
+  @doc """
+  Returns the concrete target/agent overlap when an unsharded SNMP profile
+  compile could poll the same target from more than one agent, or `nil` when
+  ownership is deterministically deduplicated.
+
+  When `opts[:agent_id]` is provided, `SNMPCompiler` shards targets across the
+  eligible pool so each target has a single owner and no overlap warning is
+  emitted. Callers without an `agent_id` context still see the unsharded
+  multi-agent overlap.
+  """
+  @spec duplicate_polling_warning(map(), map(), keyword()) :: map() | nil
+  def duplicate_polling_warning(profile, config, opts \\ [])
+
+  def duplicate_polling_warning(profile, config, opts) when is_map(profile) and is_map(config) do
+    agent_id = normalize_agent_id(Keyword.get(opts, :agent_id))
+    agent_uids = declared_profile_agents(profile)
 
     target_uids =
       config
@@ -1652,12 +1891,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       |> Enum.filter(&(is_binary(&1) and &1 != ""))
       |> Enum.uniq()
 
-    # A compiler invocation only knows this profile's declared assignments.
-    # An empty list means "all agents", but it does not prove more than one
-    # agent is enrolled; warning in that case produces a false duplicate alarm
-    # for a single-agent deployment. Emit only for a concrete multi-agent
-    # overlap, which this function can establish from its inputs.
-    if target_uids != [] and length(agent_uids) > 1 do
+    if is_nil(agent_id) and target_uids != [] and length(agent_uids) > 1 do
       %{
         profile_id: Map.get(profile, :id, Map.get(profile, "id")),
         profile_name: Map.get(profile, :name, Map.get(profile, "name")),
@@ -1668,10 +1902,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  def duplicate_polling_warning(_profile, _config), do: nil
+  def duplicate_polling_warning(_profile, _config, _opts), do: nil
 
-  defp publish_duplicate_polling_warning(profile, config) do
-    case duplicate_polling_warning(profile, config) do
+  defp publish_duplicate_polling_warning(profile, config, opts) do
+    case duplicate_polling_warning(profile, config, opts) do
       nil ->
         :ok
 

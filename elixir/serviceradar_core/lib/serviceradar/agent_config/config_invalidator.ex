@@ -20,6 +20,8 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   use GenServer
 
+  alias ServiceRadar.AgentConfig.ConfigCache
+
   require Logger
 
   @telemetry_event [:serviceradar, :agent_config, :config_invalidation, :stop]
@@ -59,6 +61,10 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   @impl true
   def init(opts) do
+    if Process.whereis(ServiceRadar.PubSub) do
+      Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
+    end
+
     {:ok,
      %{
        slots: %{},
@@ -83,7 +89,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
            )
          ),
        push: Keyword.get(opts, :push, &ServiceRadar.Edge.AgentCommandBus.push_config_for_type/2),
-       cache: Keyword.get(opts, :cache, &ServiceRadar.AgentConfig.ConfigCache.invalidate/1),
+       cache: Keyword.get(opts, :cache, &ConfigCache.invalidate/1),
        schedule: Keyword.get(opts, :schedule, &default_schedule/2),
        task_supervisor:
          Keyword.get(
@@ -106,6 +112,18 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   def handle_info({:invalidation_done, config_type, memory}, state) do
     {:noreply, finish_running(state, config_type, :ok, memory)}
+  end
+
+  def handle_info({:agent_registered, %{partition_id: partition}}, state)
+      when is_binary(partition) and partition != "" do
+    scope = normalize_scope({:partition, partition, :all_online})
+    {:noreply, note_invalidate(state, :snmp, [], scope)}
+  end
+
+  def handle_info({:agent_disconnected_in_partition, _agent_id, partition}, state)
+      when is_binary(partition) and partition != "" do
+    scope = normalize_scope({:partition, partition, :all_online})
+    {:noreply, note_invalidate(state, :snmp, [], scope)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
@@ -179,8 +197,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
         Process.put(:"$callers", callers)
       end
 
-      cache.(config_type)
-      push.(config_type, slot.scope)
+      run_invalidation(config_type, slot.scope, cache, push)
 
       memory =
         case Process.info(self(), :memory) do
@@ -294,11 +311,74 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
   defp normalize_scope({:device, uid}) when is_binary(uid) and uid != "",
     do: MapSet.new([{:device, uid}])
 
+  defp normalize_scope({:partition, partition, agents})
+       when is_binary(partition) and partition != "",
+       do: MapSet.new([{:partition, partition, agents}])
+
   defp normalize_scope(agent_ids) when is_list(agent_ids),
     do: MapSet.new(agent_ids, &{:agent, &1})
 
   defp normalize_scope(%MapSet{} = scope), do: scope
   defp normalize_scope(_scope), do: :all_online
+
+  defp run_invalidation(config_type, :all_online, cache, push) do
+    cache.(config_type)
+    push.(config_type, :all_online)
+  end
+
+  defp run_invalidation(config_type, %MapSet{} = scope, cache, push) do
+    {partitions, others} =
+      Enum.split_with(scope, &match?({:partition, _, _}, &1))
+
+    cond do
+      partitions == [] ->
+        cache.(config_type)
+        push.(config_type, scope)
+
+      others == [] ->
+        Enum.each(coalesce_partition_scopes(partitions), fn {partition, agents} ->
+          invalidate_partition_cache(cache, config_type, partition, agents)
+          push.(config_type, {:partition, partition, agents})
+        end)
+
+      true ->
+        cache.(config_type)
+
+        Enum.each(coalesce_partition_scopes(partitions), fn {partition, agents} ->
+          push.(config_type, {:partition, partition, agents})
+        end)
+
+        push.(config_type, MapSet.new(others))
+    end
+  end
+
+  defp coalesce_partition_scopes(partitions) do
+    partitions
+    |> Enum.reduce(%{}, fn {:partition, partition, agents}, acc ->
+      Map.update(acc, partition, agents, &merge_partition_agents(&1, agents))
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+  end
+
+  defp merge_partition_agents(:all_online, _agents), do: :all_online
+  defp merge_partition_agents(_agents, :all_online), do: :all_online
+
+  defp merge_partition_agents(left, right) when is_list(left) and is_list(right) do
+    Enum.uniq(left ++ right)
+  end
+
+  defp invalidate_partition_cache(cache, config_type, partition, agents) do
+    cond do
+      is_function(cache, 3) ->
+        cache.(config_type, partition, agents)
+
+      cache == (&ConfigCache.invalidate/1) ->
+        ConfigCache.invalidate(config_type, partition, agents)
+
+      true ->
+        cache.(config_type)
+    end
+  end
 
   defp merge_scope(:all_online, _scope), do: :all_online
   defp merge_scope(_scope, :all_online), do: :all_online

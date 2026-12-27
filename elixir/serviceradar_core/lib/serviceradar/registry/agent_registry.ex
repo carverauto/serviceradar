@@ -96,6 +96,12 @@ defmodule ServiceRadar.AgentRegistry do
   """
   @spec unregister_agent(String.t(), node()) :: :ok
   def unregister_agent(agent_id, node \\ Node.self()) when is_binary(agent_id) do
+    partition_id =
+      case ProcessRegistry.lookup({:agent, agent_id, node}) do
+        [{_pid, metadata} | _] -> metadata[:partition_id]
+        _ -> nil
+      end
+
     ProcessRegistry.unregister_agent(agent_id, node)
 
     Phoenix.PubSub.broadcast(
@@ -103,6 +109,14 @@ defmodule ServiceRadar.AgentRegistry do
       "agent:registrations",
       {:agent_disconnected, agent_id}
     )
+
+    if is_binary(partition_id) and partition_id != "" do
+      Phoenix.PubSub.broadcast(
+        ServiceRadar.PubSub,
+        "agent:registrations",
+        {:agent_disconnected_in_partition, agent_id, partition_id}
+      )
+    end
 
     :ok
   end
