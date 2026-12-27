@@ -130,9 +130,12 @@ Such a run does not overwrite the official composite result. Require
 
 If an agent's scan is not dispatched, that agent's `coverage` entry has the
 `state` value `not_dispatched` on every device in its batch. The `reason` there
-and in `inputs` is `targets_not_in_inventory` when at least one address in the
-batch is not in inventory, and otherwise the dispatch error, for example
-`{:agent_offline, "agent-1"}`.
+is `targets_not_in_inventory` when at least one address in the batch is not in
+inventory, and otherwise the dispatch error, for example
+`{:agent_offline, "agent-1"}`. When the run is evaluated, `inputs` repeats that
+reason. If no agent's scan is dispatched, the run is not evaluated: it ends
+`failed` with the dispatch errors in `error`, and its devices have no verdict or
+`inputs`.
 
 ## Identity rules
 
