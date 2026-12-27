@@ -345,6 +345,7 @@ fn start_capture(
             streams.extend(consumers.take_streams());
         }
         let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
+            populate_xsk_slot_bases(ebpf, &af_xdp_interfaces)?;
             let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
             let mut consumers = af_xdp::AfXdpConsumers::start_resolved_with_registry(
                 &af_xdp_interfaces,
@@ -496,6 +497,22 @@ fn allowlist_entry_config(entry: &AllowlistInterface, budget: u32) -> InterfaceC
         flags: entry.flags,
         xsk_queue_count: entry.interface.queue_count.get(),
     }
+}
+
+fn populate_xsk_slot_bases(ebpf: &mut Ebpf, interfaces: &[af_xdp::AfXdpInterface]) -> Result<()> {
+    let mut map: AyaHashMap<_, u32, u32> = ebpf
+        .map_mut("xsk_slot_bases")
+        .ok_or_else(|| anyhow::anyhow!("xsk_slot_bases map is missing from netprobe eBPF object"))?
+        .try_into()?;
+    for (interface, base) in interfaces.iter().zip(af_xdp::xsk_slot_bases(interfaces)) {
+        map.insert(interface.ifindex, base, 0).with_context(|| {
+            format!(
+                "failed to record xsk_sockets slot base for {}",
+                interface.name
+            )
+        })?;
+    }
+    Ok(())
 }
 
 type InterfaceAllowlistMap = AyaHashMap<aya::maps::MapData, u32, InterfaceConfig>;

@@ -119,6 +119,7 @@ where
     ) -> Result<Vec<DpiEvent>> {
         let events = self.pipeline.analyze_packet_with_fingerprints(
             &packet.interface,
+            packet.ifindex,
             observed_at_unix_nano,
             packet.link_type,
             &packet.data,
@@ -175,17 +176,16 @@ impl FlowTableWriter for AyaFlowTableWriter {
         &mut self,
         key: FlowTableKey,
         classified_as: u32,
-        observed_at_unix_nano: i64,
+        _observed_at_unix_nano: i64,
     ) -> Result<()> {
-        let mut entry = self.map.get(&key, 0).unwrap_or(FlowTableEntry {
+        let mut entry = self.map.get(&key, 0).unwrap_or_else(|_| FlowTableEntry {
             classified_as: FLOW_TABLE_ENTRY_CLASSIFYING,
             packets_seen: 0,
             packets_redirected: 0,
             reserved: 0,
-            last_seen_ns: 0,
+            last_seen_ns: crate::census::runtime::monotonic_now_ns(),
         });
         entry.classified_as = classified_as;
-        entry.last_seen_ns = observed_at_unix_nano.max(0) as u64;
         self.map.insert(key, entry, 0)?;
         Ok(())
     }
@@ -596,6 +596,7 @@ mod tests {
                 interface: "eth0".to_owned(),
                 ifindex: 7,
                 queue_id: 0,
+                xsk_slot: 0,
                 preferred_core: None,
                 redirect_budget: 16,
             },
@@ -631,6 +632,7 @@ mod tests {
                 interface: "eth0".to_owned(),
                 ifindex: 7,
                 queue_id: 0,
+                xsk_slot: 0,
                 preferred_core: None,
                 redirect_budget: 16,
             },

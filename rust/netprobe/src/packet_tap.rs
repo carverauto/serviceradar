@@ -150,6 +150,7 @@ mod linux {
                         interface: interface.name.clone(),
                         ifindex: interface.ifindex,
                         queue_id: 0,
+                        xsk_slot: 0,
                         preferred_core: None,
                         redirect_budget: DEFAULT_REDIRECT_BUDGET,
                     },

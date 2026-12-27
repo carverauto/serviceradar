@@ -111,6 +111,7 @@ impl DpiPipeline {
     ) -> Vec<DpiEvent> {
         self.analyze_packet_with_fingerprints(
             interface_name,
+            0,
             observed_at_unix_nano,
             link_type,
             packet,
@@ -121,6 +122,7 @@ impl DpiPipeline {
     pub fn analyze_packet_with_fingerprints(
         &self,
         interface_name: &str,
+        ifindex: u32,
         observed_at_unix_nano: i64,
         link_type: LinkType,
         packet: &[u8],
@@ -134,6 +136,7 @@ impl DpiPipeline {
         {
             accumulator.observe_dpi_payload_with_context(
                 DpiPayloadContext {
+                    ifindex,
                     flow_key,
                     source_endpoint: source_endpoint(&flow, &flow_key),
                     source_port: flow.source_port,

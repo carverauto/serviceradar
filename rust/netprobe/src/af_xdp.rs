@@ -59,6 +59,7 @@ mod linux {
         pub interface: String,
         pub ifindex: u32,
         pub queue_id: u32,
+        pub xsk_slot: u32,
         pub preferred_core: Option<usize>,
         pub redirect_budget: u32,
     }
@@ -76,14 +77,14 @@ mod linux {
     }
 
     pub trait XskSocketRegistry: Send + Sync {
-        fn register_socket(&self, queue_id: u32, socket_fd: RawFd) -> Result<()>;
+        fn register_socket(&self, xsk_slot: u32, socket_fd: RawFd) -> Result<()>;
     }
 
     #[derive(Debug, Default)]
     pub struct NoopXskSocketRegistry;
 
     impl XskSocketRegistry for NoopXskSocketRegistry {
-        fn register_socket(&self, _queue_id: u32, _socket_fd: RawFd) -> Result<()> {
+        fn register_socket(&self, _xsk_slot: u32, _socket_fd: RawFd) -> Result<()> {
             Ok(())
         }
     }
@@ -104,7 +105,7 @@ mod linux {
     }
 
     impl XskSocketRegistry for AyaXskSocketRegistry {
-        fn register_socket(&self, queue_id: u32, socket_fd: RawFd) -> Result<()> {
+        fn register_socket(&self, xsk_slot: u32, socket_fd: RawFd) -> Result<()> {
             let mut map = self
                 .map
                 .lock()
@@ -114,8 +115,8 @@ mod linux {
                 // BorrowedFd only lends the raw descriptor long enough for bpf_map_update_elem.
                 BorrowedFd::borrow_raw(socket_fd)
             };
-            map.set(queue_id, socket_fd, 0)
-                .with_context(|| format!("failed to register AF_XDP socket for queue {queue_id}"))
+            map.set(xsk_slot, socket_fd, 0)
+                .with_context(|| format!("failed to register AF_XDP socket in slot {xsk_slot}"))
         }
     }
 
@@ -322,7 +323,7 @@ mod linux {
         socket_fd: RawFd,
     ) -> Result<()> {
         registry
-            .register_socket(config.queue_id, socket_fd)
+            .register_socket(config.xsk_slot, socket_fd)
             .with_context(|| {
                 format!(
                     "failed to register {} queue {} AF_XDP socket in xsk_sockets map",
@@ -824,14 +825,29 @@ mod linux {
         NonZeroU32::new(1).expect("one is non-zero")
     }
 
+    /// First `xsk_sockets` slot of each interface: queues of different
+    /// interfaces occupy disjoint, consecutive slot ranges.
+    pub fn xsk_slot_bases(interfaces: &[AfXdpInterface]) -> Vec<u32> {
+        let mut next = 0u32;
+        interfaces
+            .iter()
+            .map(|interface| {
+                let base = next;
+                next = next.saturating_add(interface.queue_count.get());
+                base
+            })
+            .collect()
+    }
+
     fn consumer_configs_for_interfaces(interfaces: &[AfXdpInterface]) -> Vec<AfXdpConsumerConfig> {
         let mut configs = Vec::new();
-        for interface in interfaces {
+        for (interface, base) in interfaces.iter().zip(xsk_slot_bases(interfaces)) {
             for queue_id in 0..interface.queue_count.get() {
                 configs.push(AfXdpConsumerConfig {
                     interface: interface.name.clone(),
                     ifindex: interface.ifindex,
                     queue_id,
+                    xsk_slot: base.saturating_add(queue_id),
                     preferred_core: interface
                         .preferred_cores
                         .get(queue_id as usize)
@@ -1045,6 +1061,7 @@ NMI: 0 0 0 0 Non-maskable interrupts
                     interface: "eth0".to_owned(),
                     ifindex: 7,
                     queue_id: 0,
+                    xsk_slot: 0,
                     preferred_core: Some(3),
                     redirect_budget: DEFAULT_REDIRECT_BUDGET,
                 }
@@ -1062,6 +1079,7 @@ NMI: 0 0 0 0 Non-maskable interrupts
                 interface: "eth0".to_owned(),
                 ifindex: 7,
                 queue_id: 2,
+                xsk_slot: 2,
                 preferred_core: None,
                 redirect_budget: DEFAULT_REDIRECT_BUDGET,
             };
@@ -1090,6 +1108,7 @@ NMI: 0 0 0 0 Non-maskable interrupts
                 interface: "eth0".to_owned(),
                 ifindex: 7,
                 queue_id: 0,
+                xsk_slot: 0,
                 preferred_core: None,
                 redirect_budget: DEFAULT_REDIRECT_BUDGET,
             };
@@ -1103,19 +1122,53 @@ NMI: 0 0 0 0 Non-maskable interrupts
         }
 
         #[test]
-        fn registers_xsk_socket_by_queue_id() {
+        fn registers_xsk_socket_by_slot_not_queue_id() {
             let registry = RecordingXskRegistry::default();
             let config = AfXdpConsumerConfig {
-                interface: "eth0".to_owned(),
-                ifindex: 7,
+                interface: "eth1".to_owned(),
+                ifindex: 8,
                 queue_id: 3,
+                xsk_slot: 11,
                 preferred_core: None,
                 redirect_budget: DEFAULT_REDIRECT_BUDGET,
             };
 
             register_xsk_socket(&registry, &config, 42).unwrap();
 
-            assert_eq!(*registry.registrations.lock().unwrap(), vec![(3, 42)]);
+            assert_eq!(*registry.registrations.lock().unwrap(), vec![(11, 42)]);
+        }
+
+        #[test]
+        fn queues_of_different_interfaces_get_disjoint_xsk_slots() {
+            let interface = |name: &str, ifindex: u32, queues: u32| AfXdpInterface {
+                name: name.to_owned(),
+                ifindex,
+                queue_count: NonZeroU32::new(queues).unwrap(),
+                preferred_cores: Vec::new(),
+            };
+            let interfaces = vec![
+                interface("mirror0", 7, 2),
+                interface("mirror1", 8, 1),
+                interface("mirror2", 9, 3),
+            ];
+
+            let slots: Vec<(u32, u32, u32)> = consumer_configs_for_interfaces(&interfaces)
+                .iter()
+                .map(|config| (config.ifindex, config.queue_id, config.xsk_slot))
+                .collect();
+
+            assert_eq!(
+                slots,
+                vec![
+                    (7, 0, 0),
+                    (7, 1, 1),
+                    (8, 0, 2),
+                    (9, 0, 3),
+                    (9, 1, 4),
+                    (9, 2, 5),
+                ]
+            );
+            assert_eq!(super::xsk_slot_bases(&interfaces), vec![0, 2, 3]);
         }
 
         #[test]
@@ -1158,6 +1211,7 @@ mod non_linux {
         pub interface: String,
         pub ifindex: u32,
         pub queue_id: u32,
+        pub xsk_slot: u32,
         pub preferred_core: Option<usize>,
         pub redirect_budget: u32,
     }
@@ -1181,14 +1235,14 @@ mod non_linux {
     }
 
     pub trait XskSocketRegistry: Send + Sync {
-        fn register_socket(&self, queue_id: u32, socket_fd: RawFd) -> Result<()>;
+        fn register_socket(&self, xsk_slot: u32, socket_fd: RawFd) -> Result<()>;
     }
 
     #[derive(Debug, Default)]
     pub struct NoopXskSocketRegistry;
 
     impl XskSocketRegistry for NoopXskSocketRegistry {
-        fn register_socket(&self, _queue_id: u32, _socket_fd: RawFd) -> Result<()> {
+        fn register_socket(&self, _xsk_slot: u32, _socket_fd: RawFd) -> Result<()> {
             Ok(())
         }
     }
@@ -1225,7 +1279,7 @@ mod non_linux {
 pub use linux::{
     AfXdpConsumerConfig, AfXdpConsumers, AfXdpInterface, AfXdpPacket, AfXdpStream,
     AyaXskSocketRegistry, DEFAULT_REDIRECT_BUDGET, NoopXskSocketRegistry, XskSocketRegistry,
-    resolve_interfaces,
+    resolve_interfaces, xsk_slot_bases,
 };
 
 #[cfg(not(target_os = "linux"))]

@@ -63,9 +63,11 @@ const TCP_SYN_RING_RECORD_LEN: usize = 104;
 #[cfg(target_os = "linux")]
 const P0F_RING_MAX_RECORDS_PER_POLL: usize = 64;
 
-/// A canonical flow plus the endpoint (`FLOW_ENDPOINT_A` / `FLOW_ENDPOINT_B`)
-/// that sent the observed packet, so client and server evidence never merge.
-pub type EndpointKey = (FlowKey, u8);
+/// The capture interface index, a canonical flow, and the endpoint
+/// (`FLOW_ENDPOINT_A` / `FLOW_ENDPOINT_B`) that sent the observed packet, so
+/// neither client and server evidence nor overlapping address spaces seen on
+/// different interfaces ever merge.
+pub type EndpointKey = (u32, FlowKey, u8);
 
 #[derive(Clone, Debug, Default)]
 pub struct FingerprintAccumulator {
@@ -131,6 +133,7 @@ impl AccumulatorState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DpiPayloadContext {
+    pub ifindex: u32,
     pub flow_key: FlowKey,
     pub source_endpoint: u8,
     pub source_port: u16,
@@ -212,6 +215,7 @@ struct FingerprintPublication {
 impl FingerprintAccumulator {
     pub fn observe_dpi_payload(
         &self,
+        ifindex: u32,
         flow_key: FlowKey,
         source_endpoint: u8,
         payload: &[u8],
@@ -219,6 +223,7 @@ impl FingerprintAccumulator {
     ) {
         self.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex,
                 flow_key,
                 source_endpoint,
                 source_port: 0,
@@ -244,7 +249,7 @@ impl FingerprintAccumulator {
         }
 
         let observed_ns = observed_at_unix_nano.max(0) as u64;
-        let key = (context.flow_key, context.source_endpoint);
+        let key = (context.ifindex, context.flow_key, context.source_endpoint);
         let mut guard = self
             .inner
             .lock()
@@ -846,6 +851,7 @@ pub struct TcpSynRingRecord {
     pub window_size: u16,
     pub mss: u16,
     pub quirks: u32,
+    pub ifindex: u32,
     pub observed_ns: u64,
     pub flow_key: FlowKey,
     pub options_layout: [u8; 32],
@@ -935,7 +941,7 @@ impl P0fSignatureEngine {
         policy_for: impl Fn(IpAddr) -> FingerprintPolicy,
     ) -> Option<FingerprintPublication> {
         let syn = self.published_syn(interface_name, record)?;
-        let key = (record.flow_key, record.source_endpoint);
+        let key = (record.ifindex, record.flow_key, record.source_endpoint);
         let (accumulated, version) = accumulator.snapshot(&key, record.observed_ns);
         let policy = policy_for(syn.source_ip);
         let event = syn.event(
@@ -1194,7 +1200,7 @@ fn parse_tcp_syn_ring_record(bytes: &[u8]) -> Option<TcpSynRingRecord> {
     let mss = u16::from_ne_bytes(bytes.get(12..14)?.try_into().ok()?);
     // bytes[14..16] = reserved1 pad
     let quirks = u32::from_ne_bytes(bytes.get(16..20)?.try_into().ok()?);
-    // bytes[20..24] = reserved2 pad
+    let ifindex = u32::from_ne_bytes(bytes.get(20..24)?.try_into().ok()?);
     let observed_ns = u64::from_ne_bytes(bytes.get(24..32)?.try_into().ok()?);
     let flow_key = parse_flow_key(bytes.get(32..72)?)?;
     let mut options_layout = [0u8; 32];
@@ -1211,6 +1217,7 @@ fn parse_tcp_syn_ring_record(bytes: &[u8]) -> Option<TcpSynRingRecord> {
         window_size,
         mss,
         quirks,
+        ifindex,
         observed_ns,
         flow_key,
         options_layout,
@@ -1344,6 +1351,9 @@ mod p0f_ring_tests {
     use crate::runtime_config::FingerprintPolicy;
     use std::net::{IpAddr, Ipv4Addr};
 
+    // Interface index the synthetic SYN records and payloads are observed on.
+    const TAP_IFINDEX: u32 = 2;
+
     // p0f quirk bits mirrored from the eBPF TCP_SYN_QUIRK_* constants.
     const QUIRK_DF: u32 = 1 << 1;
     const QUIRK_ID_PLUS: u32 = 1 << 2;
@@ -1405,6 +1415,7 @@ mod p0f_ring_tests {
         let record = parse_tcp_syn_ring_record(&bytes).unwrap();
         let accumulator = FingerprintAccumulator::default();
         accumulator.observe_dpi_payload(
+            TAP_IFINDEX,
             record.flow_key,
             record.source_endpoint,
             &tls_client_hello_payload(),
@@ -1444,6 +1455,7 @@ mod p0f_ring_tests {
         let record = parse_tcp_syn_ring_record(&bytes).unwrap();
         let accumulator = FingerprintAccumulator::default();
         accumulator.observe_dpi_payload(
+            TAP_IFINDEX,
             record.flow_key,
             record.source_endpoint,
             &ssh_kexinit_payload(),
@@ -1483,6 +1495,7 @@ mod p0f_ring_tests {
         let accumulator = FingerprintAccumulator::default();
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex: TAP_IFINDEX,
                 flow_key: record.flow_key,
                 source_endpoint: record.source_endpoint,
                 source_port: 22,
@@ -1544,6 +1557,7 @@ mod p0f_ring_tests {
         let accumulator = FingerprintAccumulator::default();
         let record = wall_clock_record(FLOW_ENDPOINT_B, 0);
         accumulator.observe_dpi_payload(
+            TAP_IFINDEX,
             record.flow_key,
             FLOW_ENDPOINT_B,
             &tls_client_hello_payload(),
@@ -1565,8 +1579,8 @@ mod p0f_ring_tests {
 
         use super::{
             CLIENT_IP, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator,
-            P0fSignatureEngine, SEC_NS, SERVER_IP, WALL_NOW_NS, license_clean, ssh_kexinit_payload,
-            tls_client_hello_payload, wall_clock_record,
+            P0fSignatureEngine, SEC_NS, SERVER_IP, TAP_IFINDEX, WALL_NOW_NS, license_clean,
+            ssh_kexinit_payload, tls_client_hello_payload, wall_clock_record,
         };
         use crate::fingerprint::{publish_pending_enrichments, publish_syn_record};
         use crate::proto::netprobe::{
@@ -1686,6 +1700,7 @@ mod p0f_ring_tests {
             assert!(license_clean(&syn_events[0]).ja4.is_empty());
 
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1703,6 +1718,7 @@ mod p0f_ring_tests {
             assert!(!fingerprint.hassh_observed);
 
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1712,6 +1728,7 @@ mod p0f_ring_tests {
             assert!(harness.drain().is_empty());
 
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &ssh_kexinit_payload(),
@@ -1727,6 +1744,7 @@ mod p0f_ring_tests {
             second_flow.flow_key.endpoint_a_port = 8443;
             assert!(!harness.syn(&second_flow));
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 second_flow.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1746,6 +1764,7 @@ mod p0f_ring_tests {
             assert_eq!(harness.drain().len(), 2);
 
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 client.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1759,6 +1778,7 @@ mod p0f_ring_tests {
 
             let mut harness = Harness::new(Vec::new());
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 client.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1775,6 +1795,34 @@ mod p0f_ring_tests {
         }
 
         #[test]
+        fn payload_on_another_interface_never_enriches_the_syn() {
+            let mut harness = Harness::new(Vec::new());
+            let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
+            assert!(harness.syn(&record));
+            assert_eq!(harness.drain().len(), 1);
+
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX + 1,
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS,
+            );
+            assert_eq!(harness.enrichments(), 0);
+            assert!(harness.drain().is_empty());
+
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            assert!(!license_clean(&harness.drain()[0]).ja4.is_empty());
+        }
+
+        #[test]
         fn undelivered_syn_and_enrichment_stay_eligible_for_later_observations() {
             let mut harness = Harness::new(vec![client_binding(true, true, 60_000)]);
             let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
@@ -1788,6 +1836,7 @@ mod p0f_ring_tests {
 
             harness.disconnect();
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1799,6 +1848,7 @@ mod p0f_ring_tests {
             assert_eq!(harness.enrichments(), 0);
 
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1817,6 +1867,7 @@ mod p0f_ring_tests {
             assert!(harness.syn(&record));
             assert_eq!(harness.drain().len(), 1);
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1826,6 +1877,7 @@ mod p0f_ring_tests {
             let mut later_flow = record.flow_key;
             later_flow.endpoint_a_port = 8443;
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 later_flow,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1845,6 +1897,7 @@ mod p0f_ring_tests {
                 let mut filler = record.flow_key;
                 filler.endpoint_a_port = port;
                 harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
                     filler,
                     FLOW_ENDPOINT_A,
                     b"SSH-2.0-OpenSSH_9.9\r\n",
@@ -1857,6 +1910,7 @@ mod p0f_ring_tests {
             assert!(harness.syn(&record));
             assert_eq!(harness.drain().len(), 1);
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
@@ -1874,12 +1928,14 @@ mod p0f_ring_tests {
             let mut harness = Harness::new(vec![client_binding(false, false, 0)]);
             let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
                 WALL_NOW_NS - 2 * SEC_NS,
             );
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Length: 0\r\n\r\n",
@@ -1900,6 +1956,7 @@ mod p0f_ring_tests {
 
             assert_eq!(harness.enrichments(), 0);
             harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
                 record.flow_key,
                 FLOW_ENDPOINT_B,
                 &ssh_kexinit_payload(),
@@ -1934,6 +1991,7 @@ mod p0f_ring_tests {
 
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex: TAP_IFINDEX,
                 flow_key,
                 source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 80,
@@ -1945,7 +2003,7 @@ mod p0f_ring_tests {
         );
 
         let snapshot = accumulator
-            .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+            .snapshot(&(TAP_IFINDEX, flow_key, FLOW_ENDPOINT_A), 124)
             .0
             .expect("expected accumulated Recog match");
         let matched = snapshot
@@ -1967,6 +2025,7 @@ mod p0f_ring_tests {
 
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex: TAP_IFINDEX,
                 flow_key: ssh_flow_key,
                 source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 22,
@@ -1978,6 +2037,7 @@ mod p0f_ring_tests {
         );
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex: TAP_IFINDEX,
                 flow_key: ftp_flow_key,
                 source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 21,
@@ -1989,11 +2049,11 @@ mod p0f_ring_tests {
         );
 
         let ssh_snapshot = accumulator
-            .snapshot(&(ssh_flow_key, FLOW_ENDPOINT_A), 124)
+            .snapshot(&(TAP_IFINDEX, ssh_flow_key, FLOW_ENDPOINT_A), 124)
             .0
             .expect("expected SSH Recog match");
         let ftp_snapshot = accumulator
-            .snapshot(&(ftp_flow_key, FLOW_ENDPOINT_A), 124)
+            .snapshot(&(TAP_IFINDEX, ftp_flow_key, FLOW_ENDPOINT_A), 124)
             .0
             .expect("expected FTP Recog match");
 
@@ -2022,6 +2082,7 @@ mod p0f_ring_tests {
             (
                 fixture_flow_key(23, 49_154),
                 DpiPayloadContext {
+                    ifindex: TAP_IFINDEX,
                     flow_key: fixture_flow_key(23, 49_154),
                     source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 23,
@@ -2035,6 +2096,7 @@ mod p0f_ring_tests {
             (
                 fixture_flow_key(445, 49_155),
                 DpiPayloadContext {
+                    ifindex: TAP_IFINDEX,
                     flow_key: fixture_flow_key(445, 49_155),
                     source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 445,
@@ -2048,6 +2110,7 @@ mod p0f_ring_tests {
             (
                 fixture_udp_flow_key(161, 49_156),
                 DpiPayloadContext {
+                    ifindex: TAP_IFINDEX,
                     flow_key: fixture_udp_flow_key(161, 49_156),
                     source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 161,
@@ -2061,6 +2124,7 @@ mod p0f_ring_tests {
             (
                 fixture_udp_flow_key(5060, 49_157),
                 DpiPayloadContext {
+                    ifindex: TAP_IFINDEX,
                     flow_key: fixture_udp_flow_key(5060, 49_157),
                     source_endpoint: FLOW_ENDPOINT_A,
                     source_port: 5060,
@@ -2076,7 +2140,7 @@ mod p0f_ring_tests {
         for (flow_key, context, payload, service, expected_vendor) in cases {
             accumulator.observe_dpi_payload_with_context(context, payload, 124);
             let snapshot = accumulator
-                .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+                .snapshot(&(TAP_IFINDEX, flow_key, FLOW_ENDPOINT_A), 124)
                 .0
                 .expect("expected Recog match");
             assert_eq!(
@@ -2097,6 +2161,7 @@ mod p0f_ring_tests {
 
         accumulator.observe_dpi_payload_with_context(
             DpiPayloadContext {
+                ifindex: TAP_IFINDEX,
                 flow_key,
                 source_endpoint: FLOW_ENDPOINT_A,
                 source_port: 53,
@@ -2108,7 +2173,7 @@ mod p0f_ring_tests {
         );
 
         let snapshot = accumulator
-            .snapshot(&(flow_key, FLOW_ENDPOINT_A), 124)
+            .snapshot(&(TAP_IFINDEX, flow_key, FLOW_ENDPOINT_A), 124)
             .0
             .expect("expected DNS Recog match");
         let matched = snapshot
@@ -2146,6 +2211,7 @@ mod p0f_ring_tests {
         bytes[10..12].copy_from_slice(&29_200u16.to_ne_bytes()); // window_size
         bytes[12..14].copy_from_slice(&1_460u16.to_ne_bytes()); // mss
         bytes[16..20].copy_from_slice(&(QUIRK_DF | QUIRK_ID_PLUS).to_ne_bytes()); // quirks
+        bytes[20..24].copy_from_slice(&TAP_IFINDEX.to_ne_bytes()); // ifindex
         bytes[24..32].copy_from_slice(&123u64.to_ne_bytes()); // observed_ns
         write_flow_key(&mut bytes[32..72], fixture_flow_key(443, 51_234));
         // options_layout: mss(2),sok(4),ts(8),nop(1),ws(3)

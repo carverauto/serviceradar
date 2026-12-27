@@ -7,12 +7,19 @@ tasks.
 
 Programs:
 
-- `netprobe_tc_ingress`: TC ingress classifier for flow-table lookup and
-  first-packet AF_XDP redirection. It also emits TCP SYN option signatures from
-  verifier-bounds-checked packet loads, avoiding kernel `struct sk_buff` layout
-  offsets.
+- `netprobe_tc_ingress`: TC ingress classifier for flow-table accounting. It
+  never redirects and always returns `TC_ACT_OK`. It also emits TCP SYN option
+  signatures from verifier-bounds-checked packet loads, avoiding kernel
+  `struct sk_buff` layout offsets.
 - `netprobe_tc_egress`: TC egress classifier with the same canonical flow-table
-  behavior for reverse-direction traffic.
+  behavior for reverse-direction traffic; it also always returns `TC_ACT_OK`.
+- `netprobe_xdp_ingress`: XDP program attached only to dedicated or mirror
+  capture interfaces, never to an interface carrying the host default route.
+  It redirects every frame of an allowlisted interface into the AF_XDP socket
+  registered in `xsk_sockets` at that interface's `xsk_slot_bases` entry plus
+  the frame's `rx_queue_index`, so queues of different interfaces never share a
+  slot. Frames from other interfaces, or without a registered socket, pass to
+  the kernel stack.
 - `netprobe_tc_packet_tap`: tail-call target (slot 1 of `tc_tail_calls`) for
   default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
   `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
@@ -83,10 +90,12 @@ programs can join without an unavailable ifindex. Canonical 5-tuples place the
 lexicographically smaller endpoint first, so both directions of a connection
 share one logical flow; `FlowPidRecord.local_endpoint` preserves which canonical
 endpoint belongs to the local process. Userspace DPI classification is
-recorded in `flow_table.classified_as`; zero means the flow is unclassified. TC
-ingress AF_XDP redirect uses a deterministic flow hash modulo the configured XSK
-queue count instead of `skb->queue_mapping`, which is egress-only metadata on
-many kernels.
+recorded in `flow_table.classified_as`; zero means the flow is unclassified.
+Packet delivery to userspace never happens from TC: AF_XDP delivery comes only
+from `netprobe_xdp_ingress` on dedicated interfaces, keyed by `rx_queue_index`
+because a flow hash cannot choose the queue the kernel delivers on, and
+default-route interfaces are sampled by `netprobe_tc_packet_tap`, which only
+copies packets to `packet_tap`.
 
 `include/vmlinux.h` is generated from Ubuntu 20.04 `5.8.0-23-generic` BTF, the
 earliest supported kernel floor for the Phase 3 CO-RE work. See the

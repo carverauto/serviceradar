@@ -343,7 +343,7 @@ pub struct TcpSynSignatureRecord {
     pub mss: u16,            // @12
     pub reserved1: u16,      // @14
     pub quirks: u32,         // @16
-    pub reserved2: u32,      // @20
+    pub ifindex: u32,        // @20 interface the SYN was observed on
     pub observed_ns: u64,    // @24
     pub flow_key: FlowKey,   // @32..72
     pub options_layout: [u8; TCP_MAX_OPTIONS_LAYOUT], // @72..104
@@ -535,6 +535,12 @@ static INTERFACE_ALLOWLIST: BpfHashMap<u32, InterfaceConfig> =
 #[map(name = "xsk_sockets")]
 static XSK_SOCKETS: XskMap = XskMap::pinned(XSK_MAX_QUEUES, 0);
 
+// First xsk_sockets slot of each AF_XDP interface, so every interface's queues
+// own a disjoint slot range. Unpinned: rebuilt by userspace on every start.
+#[map(name = "xsk_slot_bases")]
+static XSK_SLOT_BASES: BpfHashMap<u32, u32> =
+    BpfHashMap::with_max_entries(INTERFACE_ALLOWLIST_MAX_ENTRIES, 0);
+
 // Unpinned per-CPU perf event array carrying tapped packet samples for
 // default-route interfaces. Unpinned avoids stale map/CPU-count state across
 // daemon restarts; aya sizes max_entries to online/possible CPUs on load.
@@ -618,9 +624,9 @@ pub fn netprobe_xdp_ingress(ctx: XdpContext) -> u32 {
 // AF_XDP/XSKMAP redirect is only legal from an XDP hook: bpf_redirect_map into an
 // XSKMAP is rejected by the verifier for TC/sched_cls ("unknown func
 // bpf_redirect_map#51"). Redirect each frame into the AF_XDP socket bound to the
-// rx queue it arrived on; the userspace loader registers one XSK per rx queue
-// keyed by rx_queue_index, so the redirect key MUST be rx_queue_index (a flow
-// hash cannot pick the kernel's delivery queue).
+// rx queue it arrived on; the userspace loader registers one XSK per rx queue at
+// the interface's slot base plus rx_queue_index, so the redirect key MUST derive
+// from rx_queue_index (a flow hash cannot pick the kernel's delivery queue).
 #[inline(always)]
 fn xdp_redirect_to_af_xdp(ctx: &XdpContext) -> u32 {
     // SAFETY: ingress_ifindex/rx_queue_index are scalar xdp_md metadata valid for
@@ -629,9 +635,16 @@ fn xdp_redirect_to_af_xdp(ctx: &XdpContext) -> u32 {
     if interface_config(interface_index).is_none() {
         return xdp_action::XDP_PASS;
     }
+    // SAFETY: the value is copied out immediately and not retained.
+    let Some(slot_base) = (unsafe { XSK_SLOT_BASES.get(&interface_index) }).copied() else {
+        return xdp_action::XDP_PASS;
+    };
     let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     XSK_SOCKETS
-        .redirect(queue_id, xdp_action::XDP_PASS as u64)
+        .redirect(
+            slot_base.wrapping_add(queue_id),
+            xdp_action::XDP_PASS as u64,
+        )
         .unwrap_or(xdp_action::XDP_PASS)
 }
 
@@ -2243,7 +2256,7 @@ fn emit_tcp_syn_header_from_tc(
         // Seed quirks with the IP-level quirks; parse_tcp_options_from_tc ORs in
         // the malformed-options quirk if it sees bad TCP options.
         addr_of_mut!((*record).quirks).write(ip_quirks);
-        addr_of_mut!((*record).reserved2).write(0);
+        addr_of_mut!((*record).ifindex).write(skb_interface_index(ctx));
         addr_of_mut!((*record).observed_ns).write(observed_ns);
         let source_endpoint = write_canonical_flow_key(
             addr_of_mut!((*record).flow_key),
