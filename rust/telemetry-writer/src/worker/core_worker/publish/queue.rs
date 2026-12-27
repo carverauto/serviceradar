@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use bytes::Bytes;
+use prost::Message;
 use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
 use serviceradar_telemetry_proto::partition::{candidate_subject_into, state_input_subject_into};
 use tokio::task::JoinHandle;
@@ -89,6 +90,10 @@ pub struct PendingPublishQueue {
 }
 
 impl PendingPublish {
+    pub(super) fn payload_len(&self) -> usize {
+        self.encoded.len() + self.payload.len()
+    }
+
     fn retained_bytes(&self) -> usize {
         self.subject.capacity() + self.msg_id.capacity() + self.encoded.capacity()
             + self.order_key.as_ref().map_or(0, |key| key.capacity())
@@ -137,11 +142,16 @@ impl PendingPublishQueue {
 
     #[inline]
     pub(in crate::worker::core_worker) fn is_saturated(&self) -> bool {
-        self.source.is_some() || self.headroom() == 0
+        self.source.is_some() || !self.can_admit(1)
     }
 
-    pub(super) fn headroom(&self) -> usize {
-        self.max_pending - self.schedule.pending
+    pub(in crate::worker::core_worker) fn pending_bytes(&self) -> usize {
+        self.schedule.bytes
+    }
+
+    pub(super) fn can_admit(&self, bytes: usize) -> bool {
+        self.schedule.pending == 0 || (self.schedule.pending < self.max_pending
+            && bytes <= crate::transforms::MAX_PENDING_BYTES.saturating_sub(self.schedule.bytes))
     }
 
     pub(in crate::worker::core_worker) fn next_wake_at(&self) -> Option<Instant> {
@@ -153,7 +163,7 @@ impl PendingPublishQueue {
     }
 
     pub(in crate::worker::core_worker) fn push(&mut self, item: PendingPublish) {
-        assert!(self.headroom() > 0);
+        assert!(self.can_admit(item.payload_len()));
         self.schedule.push(item);
     }
 
@@ -183,7 +193,8 @@ impl PendingPublishQueue {
         }
     }
 
-    pub fn enqueue_candidate(&mut self, id: u32, candidate: &Candidate, deferred: bool, now: Instant) {
+    pub fn enqueue_candidate(&mut self, id: u32, candidate: &Candidate, deferred: bool, now: Instant) -> bool {
+        if !self.can_admit(candidate.encoded_len()) { return false; }
         let kind = if deferred { PubKind::Deferred } else { PubKind::Candidate };
         let mut item = self.slot(id, kind, now);
         candidate_subject_into(&mut item.subject, candidate.block as u8, candidate.virtual_partition as u16);
@@ -195,9 +206,11 @@ impl PendingPublishQueue {
         write!(key, "cand:{}:{}", candidate.rule_id, candidate.group_key).unwrap();
         prost_encode_into(candidate, &mut item.encoded);
         self.push(item);
+        true
     }
 
-    pub fn enqueue_state(&mut self, id: u32, input: &StateInput, waiting_store: bool, now: Instant) {
+    pub fn enqueue_state(&mut self, id: u32, input: &StateInput, waiting_store: bool, now: Instant) -> bool {
+        if !self.can_admit(input.encoded_len()) { return false; }
         let family = StateFamily::try_from(input.family).expect("validated state family");
         let kind = if matches!(family, StateFamily::EdgeRecordLedger | StateFamily::TraceSummaryRefresh) {
             PubKind::DeferredState { waiting_store }
@@ -213,6 +226,7 @@ impl PendingPublishQueue {
         key.push_str(&item.subject);
         prost_encode_into(input, &mut item.encoded);
         self.push(item);
+        true
     }
 
     pub fn pop_due(&mut self, now: Instant) -> Option<PendingPublish> {
@@ -222,8 +236,12 @@ impl PendingPublishQueue {
         self.schedule.pop_due(now)
     }
 
-    pub fn complete(&mut self, item: PendingPublish) {
+    pub fn complete(&mut self, mut item: PendingPublish) {
         self.schedule.complete(&item);
+        if !item.payload.is_empty() && !matches!(item.kind, PubKind::Republish | PubKind::Horizon(_)) {
+            if !item.payload.is_unique() { return; }
+            item.encoded = std::mem::take(&mut item.payload).into();
+        }
         if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. })
             && self.free.len() < crate::transforms::MAX_POOLED_OUTPUTS
             && self.free_bytes + item.retained_bytes() <= crate::transforms::MAX_POOL_BYTES
@@ -252,6 +270,7 @@ impl PendingPublishQueue {
             }
             p.handle.abort();
             self.schedule.pending -= 1;
+            self.schedule.bytes -= p.item.payload_len();
             heads.extend(p.item.order_key.clone());
             false
         });
@@ -324,6 +343,7 @@ impl PendingPublishQueue {
     pub(in crate::worker::core_worker) fn abort_in_flight(&mut self) {
         for active in self.in_flight.drain(..) {
             active.handle.abort();
+            self.schedule.complete(&active.item);
         }
     }
 
@@ -361,17 +381,17 @@ impl PendingPublishQueue {
         if deadline.is_some_and(|d| now >= d) {
             return;
         }
-        while let Some(item) = self.pop_due(now) {
+        while let Some(mut item) = self.pop_due(now) {
             let js = js.clone();
             let subject = item.subject.clone();
             let mut headers = item.headers.clone();
             if !item.msg_id.is_empty() {
                 headers.insert("Nats-Msg-Id", item.msg_id.as_str());
             }
-            let payload = match item.kind {
-                PubKind::Republish | PubKind::Horizon(_) => item.payload.clone(),
-                _ => Bytes::copy_from_slice(&item.encoded),
-            };
+            if !item.encoded.is_empty() {
+                item.payload = Bytes::from(std::mem::take(&mut item.encoded));
+            }
+            let payload = item.payload.clone();
             let timeout = self.attempt_timeout;
             let kind = item.kind;
             let handle = tokio::task::spawn_local(async move {
@@ -388,23 +408,40 @@ impl PendingPublishQueue {
 }
 
 #[test]
-fn completed_large_publications_respect_pool_budget() {
+fn large_publications_resume_after_outage_with_bounded_payload_bytes() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
-    let now = Instant::now();
-    let mut candidate = Candidate {
-        inline_payload_json: "x".repeat(300 * 1024),
-        ..Default::default()
-    };
+    let mut out = crate::transforms::TransformOutputs::default();
     for id in 0..64 {
-        candidate.group_key = format!("example-{id}");
-        queue.enqueue_candidate(id, &candidate, false, now);
+        out.candidates.push(Candidate {
+            group_key: format!("example-{id}"),
+            inline_payload_json: "x".repeat(300 * 1024),
+            ..Default::default()
+        });
     }
-    for _ in 0..64 {
-        let item = queue.pop_due(now).unwrap();
-        assert!(item.encoded.len() >= 300 * 1024);
+    queue.stage_outputs(1, false, &mut out);
+    let now = Instant::now();
+    queue.fill(&mut out, now);
+    assert!(!out.candidates.is_empty());
+    let bytes = queue.pending_bytes();
+    assert!((15 * 1024 * 1024..=16 * 1024 * 1024).contains(&bytes));
+    while let Some(item) = queue.pop_due(now) {
+        queue.record_failed(item, "unavailable", now);
+    }
+    queue.fill(&mut out, now);
+    assert_eq!(queue.pending_bytes(), bytes);
+    let mut delivered = std::collections::HashSet::new();
+    let later = now + Duration::from_secs(2);
+    while !queue.is_empty() {
+        queue.fill(&mut out, later);
+        assert!(queue.pending_bytes() <= 16 * 1024 * 1024);
+        let item = queue.pop_due(later).unwrap();
+        let candidate = Candidate::decode(item.encoded.as_slice()).unwrap();
+        assert_eq!(candidate.inline_payload_json.len(), 300 * 1024);
+        assert!(delivered.insert(candidate.group_key));
         queue.complete(item);
     }
-    assert!(queue.is_empty());
+    assert_eq!(delivered.len(), 64);
+    assert_eq!(queue.pending_bytes(), 0);
     let retained: usize = queue.free.iter().map(|item| {
         item.encoded.capacity() + item.subject.capacity() + item.msg_id.capacity()
             + item.order_key.as_ref().unwrap().capacity()

@@ -167,11 +167,14 @@ impl PendingPublishQueue {
 
     pub fn fill(&mut self, outputs: &mut TransformOutputs, now: Instant) {
         let Some((msg_idx, waiting_store)) = self.source else { return };
-        while self.headroom() > 0 && let Some(candidate) = outputs.candidates.pop() {
-            self.enqueue_candidate(msg_idx, &candidate, false, now);
+        while let Some(candidate) = outputs.candidates.last() {
+            if !self.enqueue_candidate(msg_idx, candidate, false, now) { return; }
+            let candidate = outputs.candidates.pop().unwrap();
             outputs.recycle_candidate(candidate);
         }
-        while self.headroom() > 0 && let Some(republish) = outputs.republishes.pop() {
+        while let Some(next) = outputs.republishes.last() {
+            if !self.can_admit(next.payload.len()) { return; }
+            let republish = outputs.republishes.pop().unwrap();
             let mut headers = HeaderMap::new();
             for (k, v) in &republish.headers {
                 headers.insert(k.as_str(), v.as_str());
@@ -191,12 +194,14 @@ impl PendingPublishQueue {
             });
         }
 
-        while self.headroom() > 0 && let Some(input) = outputs.state_inputs.pop() {
-            self.enqueue_state(msg_idx, &input, waiting_store, now);
+        while let Some(input) = outputs.state_inputs.last() {
+            if !self.enqueue_state(msg_idx, input, waiting_store, now) { return; }
+            let input = outputs.state_inputs.pop().unwrap();
             outputs.recycle_input(input);
         }
-        while self.headroom() > 0 && let Some(candidate) = outputs.deferred_candidates.pop() {
-            self.enqueue_candidate(msg_idx, &candidate, waiting_store, now);
+        while let Some(candidate) = outputs.deferred_candidates.last() {
+            if !self.enqueue_candidate(msg_idx, candidate, waiting_store, now) { return; }
+            let candidate = outputs.deferred_candidates.pop().unwrap();
             outputs.recycle_candidate(candidate);
         }
         if outputs.is_empty() {

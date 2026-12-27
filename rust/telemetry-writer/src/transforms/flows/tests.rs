@@ -399,3 +399,23 @@ fn json_flow_reports_both_exporter_interfaces() {
         assert_eq!(entry.observed_at_ns, 1_750_000_000_000_000_000);
     }
 }
+
+#[test]
+fn nanosecond_flow_times_preserve_microseconds_and_uuid_milliseconds() {
+    use crate::transforms::logs::tests::pb;
+    let mut flow = Vec::new();
+    pb::uint(1, 4, &mut flow);
+    pb::uint(110, 1_750_000_000_987_654_321, &mut flow);
+    pb::uint(111, 1_750_000_000_012_345_678, &mut flow);
+    pb::uint(112, 1_750_000_000_123_456_789, &mut flow);
+    let json = br#"{"timestamp":1750000000123456789,"start_time":1750000000012345678,"endTime":1750000000123456789}"#;
+    for payload in [flow.as_slice(), json.as_slice()] {
+        let (status, mut sinks) = run(transform_flows, "flows.raw.ipfix", payload);
+        assert_eq!(status, TransformOutcome::Stored);
+        let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+        assert_eq!(row["time"], "2025-06-15 15:06:40.123456");
+        assert_eq!(row["start_time"], "2025-06-15 15:06:40.012345");
+        assert_eq!(row["end_time"], "2025-06-15 15:06:40.123456");
+        assert!(row["id"].as_str().unwrap().starts_with("01977420-dc7b-7"));
+    }
+}

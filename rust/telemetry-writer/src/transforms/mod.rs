@@ -117,6 +117,7 @@ pub struct TransformOutputs {
     candidate_pool: Vec<Candidate>,
     candidate_pool_bytes: usize,
     projection: Vec<u8>,
+    projected_bytes: usize,
     pub(crate) seasonal_order: Vec<(usize, &'static str)>,
     pub(crate) event_rows: Vec<String>,
     pub(crate) event_count: usize,
@@ -140,6 +141,7 @@ pub struct TransformOutputs {
 
 pub(crate) const MAX_POOLED_OUTPUTS: usize = 4_096;
 pub(crate) const MAX_POOL_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
@@ -150,6 +152,7 @@ impl TransformOutputs {
             promotion_device: String::new(),
             promotion_metadata: String::new(),
             projection: Vec::new(),
+            projected_bytes: 0,
             seasonal_order: Vec::new(),
             candidate_pool_bytes: 0,
             candidate_pool: Vec::with_capacity(cap.min(MAX_POOLED_OUTPUTS)),
@@ -266,6 +269,7 @@ impl TransformOutputs {
         self.republishes.clear();
         self.unstored_records = 0;
         self.event_count = 0;
+        self.projected_bytes = 0;
         self.availability_uid.clear();
         self.mtr = None;
         self.pending_seen_keys.clear();

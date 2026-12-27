@@ -149,7 +149,7 @@ fn is_key_byte(b: u8) -> bool {
     is_token_byte(b) || b == b'.'
 }
 
-fn match_sensitive_token(bytes: &[u8], start: usize, matcher: KeyMatcher<'_>) -> Option<usize> {
+fn match_sensitive_token(bytes: &[u8], start: usize, matcher: KeyMatcher<'_>) -> Option<(usize, bool)> {
     let inner = skip_key_quote(bytes, start);
     let (end, next) = if inner != start {
         let next = quoted_end(bytes, start)?;
@@ -163,7 +163,7 @@ fn match_sensitive_token(bytes: &[u8], start: usize, matcher: KeyMatcher<'_>) ->
     };
     let key = std::str::from_utf8(&bytes[inner..end]).ok()?;
     let normalized = normalize_key(key)?;
-    matcher.matches(&normalized).then_some(next)
+    matcher.matches(&normalized).then_some((next, super::keys::key_matches(&normalized, "cookie")))
 }
 
 fn match_assignment(
@@ -175,9 +175,9 @@ fn match_assignment(
     if start > 0 && is_key_byte(bytes[start - 1]) {
         return None;
     }
-    let pos = match_sensitive_token(bytes, start, matcher)?;
+    let (pos, cookie) = match_sensitive_token(bytes, start, matcher)?;
     let value_start = match_separator(bytes, pos)?;
-    let value_end = match_value(bytes, value_start, replacement)?;
+    let value_end = match_value(bytes, value_start, replacement, cookie)?;
     Some((value_start, value_end))
 }
 
@@ -194,13 +194,13 @@ fn match_pair(
     if pos < bytes.len() && bytes[pos] == b':' {
         pos += 1;
     }
-    pos = match_sensitive_token(bytes, pos, matcher)?;
-    pos = skip_ws(bytes, pos);
+    let (end, cookie) = match_sensitive_token(bytes, pos, matcher)?;
+    pos = skip_ws(bytes, end);
     if pos >= bytes.len() || bytes[pos] != b',' {
         return None;
     }
     let value_start = skip_ws(bytes, pos + 1);
-    let value_end = match_value(bytes, value_start, replacement)?;
+    let value_end = match_value(bytes, value_start, replacement, cookie)?;
     Some((value_start, value_end))
 }
 

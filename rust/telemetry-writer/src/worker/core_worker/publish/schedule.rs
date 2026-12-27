@@ -51,6 +51,7 @@ pub(super) struct Schedule {
     stores: HashSet<u32>,
     republishes: HashMap<u32, usize>,
     pub(super) pending: usize,
+    pub(super) bytes: usize,
 }
 
 impl Schedule {
@@ -64,11 +65,13 @@ impl Schedule {
             stores: HashSet::with_capacity(capacity),
             republishes: HashMap::new(),
             pending: 0,
+            bytes: 0,
         }
     }
 
     pub(super) fn push(&mut self, item: PendingPublish) {
         self.pending += 1;
+        self.bytes += item.payload_len();
         match item.kind {
             PubKind::Deferred | PubKind::DeferredState { waiting_store: true } => {
                 self.stores.insert(item.msg_idx);
@@ -138,6 +141,7 @@ impl Schedule {
 
     pub(super) fn complete(&mut self, item: &PendingPublish) {
         self.pending -= 1;
+        self.bytes -= item.payload_len();
         let id = item.msg_idx;
         if item.kind == PubKind::Republish {
             let count = self.republishes.get_mut(&id).unwrap();
@@ -169,11 +173,16 @@ impl Schedule {
         self.republishes.remove(&id);
         for queue in self.followers.values_mut() {
             let before = queue.len();
-            queue.retain(|item| item.msg_idx != id);
+            queue.retain(|item| {
+                if item.msg_idx != id { return true; }
+                self.bytes -= item.payload_len();
+                false
+            });
             self.pending -= before - queue.len();
         }
         if let Some((first, rest)) = self.waiting.remove(&id) {
             self.pending -= 1 + rest.len();
+            self.bytes -= first.payload_len() + rest.iter().map(PendingPublish::payload_len).sum::<usize>();
             heads.extend(first.order_key);
             heads.extend(rest.into_iter().filter_map(|item| item.order_key));
         }
@@ -182,6 +191,7 @@ impl Schedule {
                 return true;
             }
             self.pending -= 1;
+            self.bytes -= item.payload_len();
             heads.extend(item.order_key.clone());
             false
         };

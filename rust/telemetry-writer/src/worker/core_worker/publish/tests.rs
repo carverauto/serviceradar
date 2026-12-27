@@ -81,6 +81,7 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     let third = queue.pop_due(now).unwrap();
     assert_eq!(third.msg_idx, 3);
     queue.record_acked(third, &mut ReapReport::default());
+    assert_eq!(queue.pending_bytes(), 0);
     assert!(queue.is_empty());
 }
 
@@ -301,4 +302,29 @@ fn trace_refresh_requires_store_commit_then_puback() {
     out.clear();
     queue.record_acked(refresh, &mut ReapReport::default());
     assert!(!mark_state_input_seen(key, &mut out));
+}
+
+#[test]
+fn oversized_candidate_runs_alone_and_keeps_store_barrier() {
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let mut out = crate::transforms::TransformOutputs::default();
+    let mut candidate = synthetic_candidate("rule", "group", 1, 8);
+    candidate.rule_read_fields_json = "x".repeat(16 * 1024 * 1024);
+    out.deferred_candidates.push(candidate);
+    out.deferred_candidates.push(synthetic_candidate("rule", "group", 1, 9));
+    let now = Instant::now();
+    queue.stage_outputs(5, true, &mut out);
+    queue.fill(&mut out, now);
+    assert!(queue.pending_bytes() > 16 * 1024 * 1024);
+    assert_eq!(out.deferred_candidates.len(), 1);
+    assert!(!queue.has_due(now));
+    queue.release_deferred_publications(5);
+    for vp in [8, 9] {
+        queue.fill(&mut out, now);
+        let item = queue.pop_due(now).unwrap();
+        assert_eq!(item.subject, format!("alerts.candidates.v1.b001.v{vp:04}"));
+        queue.complete(item);
+        assert_eq!(queue.pending_bytes(), 0);
+    }
+    assert!(queue.is_empty());
 }

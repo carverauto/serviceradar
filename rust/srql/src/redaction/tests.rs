@@ -342,3 +342,20 @@ fn configured_keys_keep_their_full_quoted_name() {
         }
     }
 }
+
+#[test]
+fn multipart_headers_hide_all_parameters_and_preserve_neighbors() {
+    let policy = RedactionPolicy::builtin_enabled();
+    for header in [
+        "Cookie: theme=example; session=example-session",
+        "Set-Cookie: id=example; Path=/; HttpOnly",
+        r#"Authorization: Digest username="example", realm="example.com", response="example-response""#,
+    ] {
+        let input = format!("{header}\r\nAccept: text/plain");
+        let expected = format!("{}: [REDACTED]\r\nAccept: text/plain", header.split_once(':').unwrap().0);
+        assert_eq!(policy.redact_text(&input), expected);
+    }
+    assert_eq!(policy.redact_text(r#"{"body":"Cookie: a=b; session=example","ok":true}"#),
+        r#"{"body":"Cookie: [REDACTED]","ok":true}"#);
+    assert_eq!(policy.redact_text("{:cookie, a=b; session=example} next"), "{:cookie, [REDACTED]} next");
+}

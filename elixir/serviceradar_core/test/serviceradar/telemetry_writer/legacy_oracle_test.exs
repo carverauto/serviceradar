@@ -259,7 +259,7 @@ defmodule ServiceRadar.TelemetryWriter.LegacyOracleTest do
     p = sample["payload"]
     json = Map.merge(p, %{"src_addr" => p["src_ip"], "dst_addr" => p["dst_ip"], "protocol" => p["proto"],
       "input_snmp" => p["in_if"], "output_snmp" => p["out_if"], "flow_source" => "NetFlow v9",
-      "sampler_address" => p["sampler_ip"], "timestamp" => "2026-01-15T12:00:00.000000Z"})
+      "sampler_address" => p["sampler_ip"], "timestamp" => "2026-01-15T12:00:00.123456Z"})
     row = ServiceRadar.EventWriter.FlowEnrichment.with_provider_cache(
       fn -> P.Flows.parse_message(wire(sample, Jason.encode!(json))) end,
       provider_lookup: fn _ -> nil end

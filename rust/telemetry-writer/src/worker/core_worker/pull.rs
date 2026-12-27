@@ -365,7 +365,7 @@ impl CoreWorker {
                 let (in_flight_msgs, in_flight_bytes) = self.bindings[bi].held_usage;
                 let mut usage = others;
                 usage.in_flight_messages += in_flight_msgs;
-                usage.in_flight_bytes += in_flight_bytes;
+                usage.in_flight_bytes += in_flight_bytes + self.pending_pubs.pending_bytes();
                 usage.reservation_shares += 1;
                 usage.reserve_for_large_pull(session.capacity(), true);
                 let idle = self.bindings[bi].pending.1 == 0;

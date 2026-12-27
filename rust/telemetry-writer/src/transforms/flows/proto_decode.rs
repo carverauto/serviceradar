@@ -28,7 +28,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
-use super::identity::{ExDateTime, Part, hash_observation, parse_epoch};
+use super::identity::{ExDateTime, Part, hash_observation};
 use super::proto_scan::{scan_flow_message, try_scan_attributed, write_packed_u32_field_json};
 use super::{
     bgp_origin, counter_i64, flow_source_label, infer_direction_label,
@@ -124,18 +124,10 @@ pub(super) fn transform_flow_protobuf(
     ]
     .into_iter()
     .find(|&ns| ns > 0);
-    let chosen_time = chosen_ns.and_then(|ns| parse_epoch(i128::from(ns)));
-    let time = chosen_time.unwrap_or(ExDateTime::new(msg.received_at_us, 6));
+    let from_ns = |ns: u64| ExDateTime::new((ns / 1_000) as i64, 6);
+    let time = chosen_ns.map(from_ns).unwrap_or(ExDateTime::new(msg.received_at_us, 6));
     let time_us = time.unix_us;
-    let endpoint_time = |ns: u64| {
-        if ns == 0 {
-            None
-        } else if Some(ns) == chosen_ns {
-            chosen_time
-        } else {
-            parse_epoch(i128::from(ns))
-        }
-    };
+    let endpoint_time = |ns: u64| (ns != 0).then(|| from_ns(ns));
     let start = endpoint_time(flow.time_flow_start_ns);
     let end = endpoint_time(flow.time_flow_end_ns);
     let start_us = start.map(|t| t.unix_us);

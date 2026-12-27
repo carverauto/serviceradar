@@ -180,6 +180,7 @@ fn finish<'a>(
         "event" => (Signal::Event, RecordView::from_event(record)),
         _ => (Signal::Log, RecordView::from_log(record)),
     };
+    let limit = limit.min(super::MAX_PENDING_BYTES.saturating_sub(outputs.projected_bytes));
     let scratch = &mut outputs.projection;
     if scratch.len() < limit {
         scratch.reserve_exact(limit - scratch.len());
@@ -194,6 +195,8 @@ fn finish<'a>(
         c.truncated_to_reference = true;
         bound_reference(&mut c, limit, scratch, &view, kind, fields);
     }
+    outputs.projected_bytes += c.inline_payload_json.len() + c.rule_read_fields_json.len()
+        + c.group_values_json.len();
     let queue = if c.truncated_to_reference || !outputs.deferred_candidates.is_empty() {
         &mut outputs.deferred_candidates
     } else {
@@ -468,8 +471,12 @@ fn recycling_large_inline_fanout_respects_pool_budget() {
         emit(&mut out, 524_288, "example", 1, &fields, false, false, "log",
             &mut std::iter::empty(), "row", 42, (&row).into());
     }
-    assert_eq!(out.candidates.len(), 64);
+    assert_eq!(out.candidates.len() + out.deferred_candidates.len(), 64);
+    assert!(!out.candidates.is_empty() && !out.deferred_candidates.is_empty());
     assert!(out.candidates.iter().all(|c| c.inline_payload_json.len() > 300 * 1024));
+    assert!(out.deferred_candidates.iter().all(|c| c.truncated_to_reference
+        && c.inline_payload_json.is_empty() && c.stored_record_ref == "row"));
+    assert!(out.projected_bytes <= 16 * 1024 * 1024);
     out.clear();
     let retained: usize = out.candidate_pool.iter().map(|c| {
         c.candidate_id.capacity() + [

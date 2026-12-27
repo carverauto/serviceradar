@@ -10,7 +10,9 @@ pub(super) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
 }
 
 /// Returns the end of the value rendering that starts at `start`.
-pub(super) fn match_value(bytes: &[u8], start: usize, replacement: &str) -> Option<usize> {
+pub(super) fn match_value(
+    bytes: &[u8], start: usize, replacement: &str, cookie: bool,
+) -> Option<usize> {
     match_already_redacted(bytes, start, replacement)
         .or_else(|| match_escaped_quoted(bytes, start))
         .or_else(|| match_binary_string(bytes, start))
@@ -19,7 +21,7 @@ pub(super) fn match_value(bytes: &[u8], start: usize, replacement: &str) -> Opti
         .or_else(|| match_charlist_sigil(bytes, start))
         .or_else(|| match_quoted(bytes, start, b'"', true))
         .or_else(|| match_quoted(bytes, start, b'\'', false))
-        .or_else(|| match_bare(bytes, start))
+        .or_else(|| match_bare(bytes, start, cookie))
 }
 
 fn match_already_redacted(bytes: &[u8], start: usize, replacement: &str) -> Option<usize> {
@@ -203,7 +205,38 @@ fn starts_with_elixir_struct(bytes: &[u8], start: usize) -> bool {
     pos < bytes.len() && bytes[pos] == b'{'
 }
 
-fn match_bare(bytes: &[u8], start: usize) -> Option<usize> {
+fn header_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let braced = bytes[..start].iter().rev().find(|&&b| matches!(b, b'{' | b'}' | b'\n')) == Some(&b'{');
+    let mut pos = start;
+    while let Some(&b) = bytes.get(pos) {
+        match b {
+            b'\r' | b'\n' => break,
+            b'}' if braced => break,
+            b'\\' if matches!(bytes.get(pos + 1), Some(b'r' | b'n')) => break,
+            b'"' | b'\\' if pos > start && bytes[start..pos].iter().rev()
+                .find(|c| !c.is_ascii_whitespace()) == Some(&b'=') =>
+            {
+                if let Some(end) = quoted_end(bytes, pos)
+                    && !bytes[pos..end].contains(&b'\n')
+                    && !matches!(bytes.get(end), Some(c) if c.is_ascii_alphanumeric())
+                {
+                    pos = end;
+                    continue;
+                }
+                break;
+            }
+            b'"' | b'\\' => break,
+            _ => {}
+        }
+        pos += 1;
+    }
+    (pos > start).then_some(pos)
+}
+
+fn match_bare(bytes: &[u8], start: usize, cookie: bool) -> Option<usize> {
+    if cookie {
+        return header_end(bytes, start);
+    }
     let mut pos = start;
     let mut after_scheme = false;
     for scheme in AUTH_SCHEMES {
@@ -211,6 +244,9 @@ fn match_bare(bytes: &[u8], start: usize) -> Option<usize> {
         if bytes.len() > pos + sb.len() && bytes[pos..pos + sb.len()].eq_ignore_ascii_case(sb) {
             let after_ws = skip_ws(bytes, pos + sb.len());
             if after_ws > pos + sb.len() {
+                if *scheme == "Digest" {
+                    return header_end(bytes, start);
+                }
                 pos = after_ws;
                 after_scheme = true;
                 break;
