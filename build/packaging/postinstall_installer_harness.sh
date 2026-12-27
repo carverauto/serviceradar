@@ -187,9 +187,11 @@ note_change() {
 # chown names, changes in a directory that root does not hold, changes outside the
 # scratch root, and an owner or mode that is set on a prepared directory by its path:
 # the entry can be exchanged before such a command starts. It can also fail, or send
-# TERM to the installer, at a chosen operand, and fail only for a chosen owner or mode.
+# TERM to the installer, at a chosen operand, and fail or send TERM only for a chosen
+# owner or mode. With signal_after=1 the TERM follows the command, which succeeds.
 path_command() {
     local name="$1" real="$2" arg path="" owner="" recursive="" nofollow="" next="" watched
+    local signal=""
     local -a args=() operands=()
     shift 2
     echo "$name $*" >> "$test_root/commands.log"
@@ -235,9 +237,9 @@ path_command() {
             *) [[ "$name" != ch* && "$name" != mkdir ]] || path="$PWD/$arg" ;;
         esac
         note_change "$name" "$path" "$recursive"
-        if [[ "$name" == "${signal_command:-}" && "$path" == "${signal_operand:-}" ]]; then
-            touch "$test_root/signalled"
-            kill -TERM "$(cat "$test_root/installer.pid")"
+        if [[ "$name" == "${signal_command:-}" && "$path" == "${signal_operand:-}" &&
+            "$owner" == "${signal_argument:-$owner}" ]]; then
+            signal=1
         fi
         case "$name" in
             chown | install)
@@ -249,6 +251,14 @@ path_command() {
                 ;;
         esac
     done >> "$test_root/owners.log"
+    if [[ -n "$signal" ]]; then
+        if [[ -n "${signal_after:-}" ]]; then
+            "$real" "${args[@]}" || exit
+        fi
+        touch "$test_root/signalled"
+        kill -TERM "$(cat "$test_root/installer.pid")"
+        [[ -z "${signal_after:-}" ]] || exit 0
+    fi
     if [[ "$name" == "${fail_command:-}" && "$path" == "${fail_operand:-}" &&
         "$owner" == "${fail_argument:-$owner}" ]]; then
         exit 1
