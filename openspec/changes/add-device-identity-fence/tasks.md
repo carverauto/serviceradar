@@ -123,8 +123,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 6.2 Reassign stateful alert snapshots on merge. See
       `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
       resolution routing regression in `identity_reconciler_merge_test.exs`.
-- [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
-      merge soft-deletes.
+- [x] 6.3 Prevent merges from stranding Ansible/AWX holds or in-flight targets. See
+      `MergeEngine.ansible_automation_merge_guard/1` and `ExecutionTargetDeviceFence`.
 - [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
       `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
       ordering and AshPostgres metadata checks.
