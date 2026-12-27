@@ -120,7 +120,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   defp parse_status_filter(_), do: {:error, :invalid_status}
 
   defp parse_reason(nil), do: {:ok, "manual_unlock"}
-  defp parse_reason(""), do: {:ok, "manual_unlock"}
 
   defp parse_reason(reason) when is_binary(reason) do
     trimmed = String.trim(reason)

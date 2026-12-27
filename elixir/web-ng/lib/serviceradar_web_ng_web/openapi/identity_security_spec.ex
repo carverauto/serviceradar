@@ -777,7 +777,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
     base =
       case Keyword.get(opts, :parameters) do
         nil -> base
-        [] -> base
         params -> Map.put(base, "parameters", params)
       end
 

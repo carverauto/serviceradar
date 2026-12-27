@@ -29,13 +29,10 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
   @doc """
   Returns an actor map suitable for Ash calls that also inspect `actor.permissions`.
   """
-  @spec actor_with_permissions(Scope.t()) :: map() | nil
+  @spec actor_with_permissions(Scope.t()) :: map()
   def actor_with_permissions(%Scope{user: %{} = user, permissions: %MapSet{} = permissions}) do
     Map.put(user, :permissions, permissions)
   end
-
-  def actor_with_permissions(%Scope{user: %{} = user}), do: user
-  def actor_with_permissions(_scope), do: nil
 
   @doc """
   Casts a textual UUID path/body parameter, returning `{:ok, uuid}` or `{:error, :invalid_uuid}`.
