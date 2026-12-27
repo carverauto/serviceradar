@@ -2119,6 +2119,13 @@ void main() {
             )
             .isPlaying;
 
+        final nativePipIndicator = find.byKey(
+          const ValueKey<String>('camera_native_pip_indicator'),
+        );
+        final inlineVideo = find.byKey(const ValueKey('pip_fake_hls'));
+        expect(inlineVideo, findsOneWidget);
+        expect(nativePipIndicator, findsNothing);
+
         final startTime = shownTime();
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_pip_button')),
@@ -2129,6 +2136,9 @@ void main() {
           'inPipWindow': false,
         });
         expect(player.isPlaying, isFalse);
+        await tester.pump();
+        expect(nativePipIndicator, findsOneWidget);
+        expect(inlineVideo, findsNothing);
 
         await _emitNativePipEvent(tester, {
           'event': 'progress',
@@ -2149,6 +2159,17 @@ void main() {
         await tester.pump();
         expect(shownTime() - startTime, const Duration(seconds: 81));
         expect(transportPlaying(), isFalse);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': const Duration(seconds: 96).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(nativePipIndicator, findsNothing);
+        expect(inlineVideo, findsOneWidget);
       },
     );
 

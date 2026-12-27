@@ -1318,9 +1318,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
     Widget? activeVideo;
     var showVideo = false;
+    final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
     if (_isRecordingMode) {
       final player = _hlsPlayer;
-      if (player != null && player.isInitialized) {
+      if (!showNativePip && player != null && player.isInitialized) {
         activeVideo = player.buildView(fit: BoxFit.contain);
         showVideo = true;
       }
@@ -1356,7 +1357,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               duration: fadeDuration,
               child: activeVideo,
             ),
-          if (_isRecordingMode && _recordingsController.state.showOverlays)
+          if (!showNativePip &&
+              _isRecordingMode &&
+              _recordingsController.state.showOverlays)
             Builder(
               builder: (_) {
                 final activeOverlays = _recordingsController.activeOverlaysAt(
@@ -1374,9 +1377,29 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 );
               },
             ),
+          if (showNativePip && !_isActiveRecordingFailed)
+            const Center(
+              key: ValueKey<String>('camera_native_pip_indicator'),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.picture_in_picture_alt_rounded,
+                    color: Colors.white70,
+                    size: 36,
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    'Playing in Picture-in-Picture',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
           if (_isRecordingMode &&
               (_isActiveRecordingFailed ||
-                  (_hlsPlayer != null &&
+                  (!showNativePip &&
+                      _hlsPlayer != null &&
                       _hlsPlayer!.hasError &&
                       !_hlsPlayer!.isAuthError)))
             Center(
