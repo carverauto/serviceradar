@@ -5,6 +5,18 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.HistoryTest do
 
   @moduletag :db_free
 
+  test "only complete counters from the matching host reach operation history" do
+    counts = %{ok: 4, changed: 2, skipped: 0, failures: 0, dark: 0, ignored: 1, rescued: 0}
+    data = Map.merge(counts, %{awx_host_id: 7, stdout: "private"})
+    target = %{awx_host_id: 7, diagnostics: data}
+
+    assert AutomationHistory.target_view(target).task_counts == counts
+
+    for invalid <- [Map.delete(data, :ok), %{data | changed: -1}, %{data | dark: "private"}, %{data | awx_host_id: 8}] do
+      refute AutomationHistory.target_view(%{target | diagnostics: invalid}).task_counts
+    end
+  end
+
   test "operation projection drops authority, approval, callback, input, and metadata internals" do
     operation = %{
       id: "operation-1",

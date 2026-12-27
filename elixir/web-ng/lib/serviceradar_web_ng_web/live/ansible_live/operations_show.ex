@@ -47,6 +47,28 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.OperationsShow do
   def handle_event("refresh", _params, socket), do: {:noreply, load_bundle(socket)}
 
   @impl true
+  def handle_info({:refresh_operation, ref}, %{assigns: %{poll_ref: ref}} = socket) do
+    {:noreply, socket |> assign(:poll_ref, nil) |> load_bundle()}
+  end
+
+  def handle_info({:refresh_operation, _old}, socket), do: {:noreply, socket}
+
+  defp schedule_refresh(socket, state) do
+    cond do
+      not AutomationHistoryComponents.auto_refresh?(state) ->
+        assign(socket, :poll_ref, nil)
+
+      socket.assigns[:poll_ref] ->
+        socket
+
+      true ->
+        ref = make_ref()
+        Process.send_after(self(), {:refresh_operation, ref}, 15_000)
+        assign(socket, :poll_ref, ref)
+    end
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -75,12 +97,19 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.OperationsShow do
   end
 
   defp load_bundle(socket) do
-    case AutomationHistory.get_operation_bundle(
-           socket.assigns.operation_id,
-           socket.assigns.current_scope
-         ) do
-      {:ok, bundle} ->
-        assign(socket, :bundle, bundle)
+    socket = assign(socket, :bundle, nil)
+
+    with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, ["ansible.runs.view"]),
+         {:ok, bundle} <- AutomationHistory.get_operation_bundle(socket.assigns.operation_id, scope) do
+      socket
+      |> assign(:current_scope, scope)
+      |> assign(:bundle, bundle)
+      |> schedule_refresh(bundle.operation.state)
+    else
+      {:error, :permission_revoked} ->
+        socket
+        |> put_flash(:error, "You no longer have access to Ansible operations.")
+        |> push_navigate(to: ~p"/dashboard")
 
       {:error, :not_found} ->
         socket

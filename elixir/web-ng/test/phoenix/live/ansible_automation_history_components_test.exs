@@ -8,6 +8,21 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponentsTest do
 
   @moduletag :db_free
 
+  test "links only to the configured HTTPS console for this job and controller" do
+    child = %{controller: %{id: "site"}, awx_job_id: 72}
+    origins = %{"site" => "https://awx.example.org/"}
+
+    assert AutomationHistoryComponents.job_output_url(child, origins) ==
+             "https://awx.example.org/#/jobs/playbook/72/output"
+
+    refute AutomationHistoryComponents.job_output_url(%{child | awx_job_id: nil}, origins)
+    refute AutomationHistoryComponents.job_output_url(child, %{"other" => origins["site"]})
+
+    for origin <- ["http://example.org", "https://x@y", "https://x?token=1", "https://x/#", "https://x:99999"] do
+      refute AutomationHistoryComponents.job_output_url(child, %{"site" => origin})
+    end
+  end
+
   setup_all do
     if !Process.whereis(ServiceRadarWebNGWeb.Endpoint) do
       case ServiceRadarWebNGWeb.Endpoint.start_link([]) do
@@ -26,6 +41,11 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponentsTest do
       |> LazyHTML.from_fragment()
 
     assert Enum.count(LazyHTML.query(document, "#secure-ansible-operation-detail")) == 1
+    progress = document |> LazyHTML.query("#device-progress") |> LazyHTML.text()
+    assert progress =~ "farm01-web01"
+    assert progress =~ "AWX job 77"
+    assert progress =~ "On hold"
+    refute progress =~ "Refreshes every"
     assert Enum.count(LazyHTML.query(document, "[data-testid=secure-target-tuples]")) == 1
     assert Enum.count(LazyHTML.query(document, "[data-testid=scope-proof-verified]")) == 1
     assert Enum.count(LazyHTML.query(document, "[data-testid=secure-target-hold]")) == 1

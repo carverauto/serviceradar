@@ -86,6 +86,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.History do
     :updated_at
   ]
 
+  @recap_fields ~w(ok changed skipped failures dark ignored rescued)a
   @diagnostic_fields [
     {:reason_code, "Reason code", :code},
     {:failure_code, "Failure code", :code},
@@ -179,6 +180,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.History do
   def target_view(row, hold \\ nil) when is_map(row) do
     row
     |> project(@target_fields)
+    |> Map.put(:task_counts, task_counts(row))
     |> Map.put(:diagnostics, diagnostic_entries(value(row, :diagnostics)))
     |> Map.put(:active_hold, hold_view(hold))
   end
@@ -228,19 +230,25 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.History do
   end
 
   defp load_targets_with_holds(rows, scope) do
-    rows
-    |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-      case AutomationTargetHold.get_active_history_for_device(
-             target.canonical_device_uid,
-             scope: scope
-           ) do
-        {:ok, hold} -> {:cont, {:ok, [target_view(target, hold) | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, targets} -> {:ok, Enum.reverse(targets)}
-      error -> error
+    case active_holds_by_device(rows, scope) do
+      {:ok, holds} ->
+        {:ok, Enum.map(rows, &target_view(&1, Map.get(holds, &1.canonical_device_uid)))}
+
+      error ->
+        error
+    end
+  end
+
+  defp active_holds_by_device(rows, scope) do
+    case ids(rows, :canonical_device_uid) do
+      [] ->
+        {:ok, %{}}
+
+      device_uids ->
+        with {:ok, holds} <-
+               AutomationTargetHold.list_active_history_for_devices(device_uids, scope: scope) do
+          {:ok, Map.new(holds, &{&1.canonical_device_uid, &1})}
+        end
     end
   end
 
@@ -285,6 +293,19 @@ defmodule ServiceRadarWebNG.AnsibleAutomation.History do
   end
 
   defp index_by_id(rows), do: Map.new(rows, &{value(&1, :id), &1})
+
+  # The lifecycle writes these together only after reconciling a terminal
+  # host summary. Missing evidence must never appear as zero changes.
+  defp task_counts(row) do
+    diagnostics = value(row, :diagnostics)
+    counts = Map.new(@recap_fields, &{&1, value(diagnostics, &1)})
+    host_id = value(row, :awx_host_id)
+
+    if is_integer(host_id) and host_id > 0 and value(diagnostics, :awx_host_id) == host_id and
+         Enum.all?(counts, fn {_key, count} -> is_integer(count) and count in 0..2_147_483_647 end) do
+      counts
+    end
+  end
 
   defp controller_view(nil, controller_id), do: %{id: controller_id, name: nil}
 

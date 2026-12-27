@@ -284,6 +284,34 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncherTest do
     end)
   end
 
+  test "rejects a reviewed submission whose membership generation changed after preflight" do
+    binding = reviewed_binding()
+
+    review = %{
+      controller_id: @controller_id,
+      inventory_id: 8,
+      device_uids: ["device-web01"],
+      binding_version: binding.binding_version,
+      approval_expires_at: binding.approval_expires_at,
+      memberships: [
+        %{id: @membership_id, device_uid: "device-web01", awx_host_id: 201, source_generation: 5}
+      ]
+    }
+
+    Process.put(
+      {FakeAdapter, :memberships},
+      {:sequence, [{:ok, [membership()]}, {:ok, [membership(%{source_generation: 6})]}]}
+    )
+
+    assert {:error, :review_changed} = launch(%{}, reviewed_resolution: review)
+    assert_receive {:live_preflight, _context}
+    refute_receive {:launch, _, _}
+
+    reset_fake_adapter()
+    assert {:ok, _result} = launch(%{}, reviewed_resolution: review)
+    assert_receive {:launch, _plan, _controller}
+  end
+
   test "rejects SystemActor and non-membership selectors before any lookup" do
     system_actor = %{id: "system:ansible", role: :system}
 

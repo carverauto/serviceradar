@@ -21,6 +21,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
           mode: :run | :check,
           request_source: String.t() | atom(),
           now: DateTime.t(),
+          reviewed_resolution: SecureLaunchResolver.resolution(),
           resolver: module(),
           resolver_adapter: module(),
           launcher: module(),
@@ -47,6 +48,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
     launcher = Keyword.get(opts, :launcher, SecureChildLauncher)
 
     with {:ok, resolution} <- prepare(actor, device_uids, playbook_id, opts),
+         :ok <- matching_review(opts, resolution),
          true <-
            Keyword.get(opts, :target_review) in [nil, resolution.target_review] ||
              {:error, :review_changed},
@@ -71,6 +73,14 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
   def launch(_actor, _device_uids, _playbook_id, _input_params, _opts),
     do: {:error, :invalid_secure_launch_request}
 
+  defp matching_review(opts, resolution) do
+    case Keyword.fetch(opts, :reviewed_resolution) do
+      :error -> :ok
+      {:ok, ^resolution} -> :ok
+      _ -> {:error, :review_changed}
+    end
+  end
+
   defp approved_mode(%{run_mode_supported: true}, :run), do: :ok
   defp approved_mode(%{check_mode_supported: true}, :check), do: :ok
 
@@ -94,6 +104,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
     end
 
     [delegation_guard: guard]
+    |> maybe_put(:reviewed_resolution, Keyword.get(opts, :reviewed_resolution))
     |> maybe_put(:adapter, Keyword.get(opts, :launcher_adapter))
     |> maybe_put(:now, Keyword.get(opts, :now))
   end

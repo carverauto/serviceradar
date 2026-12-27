@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions do
           disabled={@effective_count == 0 or @select_all_matching}
           title={ansible_launch_title(@effective_count, @select_all_matching)}
         >
-          <.icon name="hero-play" class="size-4" /> Launch Playbook
+          <.icon name="hero-play" class="size-4" /> Run playbook
         </.ui_button>
         <.ui_button
           :if={can_launch_northbound_actions?(@current_scope)}

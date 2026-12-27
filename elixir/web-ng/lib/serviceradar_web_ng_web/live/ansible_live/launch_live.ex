@@ -106,14 +106,21 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
   def handle_event("launch", params, socket) do
     playbook_id = params["playbook_id"] || socket.assigns.selected_playbook_id
 
-    if blank?(playbook_id) do
-      {:noreply, put_flash(socket, :error, "Pick a playbook before launching.")}
-    else
-      do_launch(socket, playbook_id, input_params(params))
+    cond do
+      blank?(playbook_id) ->
+        {:noreply, put_flash(socket, :error, "Pick a playbook before launching.")}
+
+      not socket.assigns.launch_ready or playbook_id != socket.assigns.selected_playbook_id or
+          params["mode"] not in ["check", "run"] ->
+        {:noreply, put_flash(socket, :error, "Review the selected playbook and choose Check or Run.")}
+
+      true ->
+        mode = if params["mode"] == "check", do: :check, else: :run
+        do_launch(socket, playbook_id, input_params(params), mode)
     end
   end
 
-  defp do_launch(socket, playbook_id, inputs) do
+  defp do_launch(socket, playbook_id, inputs, mode) do
     scope = socket.assigns.current_scope
 
     case SecureLaunchService.launch(
@@ -121,7 +128,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
            socket.assigns.requested_uids,
            playbook_id,
            inputs,
-           mode: :run,
+           mode: mode,
+           reviewed_resolution: socket.assigns.launch_resolution,
            request_source: :ansible_launch_live
          ) do
       {:ok, result} ->
@@ -131,15 +139,19 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
           |> assign(:launch_in_progress, false)
           |> put_flash(:info, secure_launch_success(result))
 
-        {:noreply, navigate_to_operation(socket, result)}
+        if RBAC.can?(scope, "ansible.runs.view") do
+          {:noreply, navigate_to_operation(socket, result)}
+        else
+          {:noreply, push_navigate(socket, to: ~p"/devices")}
+        end
 
       {:error, reason} ->
         Logger.info("Ansible launch failed", SafeFailureEvidence.log_metadata(reason))
 
         {:noreply,
          socket
+         |> reset_selection()
          |> assign(:launch_in_progress, false)
-         |> assign(:launch_ready, false)
          |> assign(:launch_readiness, launch_error_message(reason))
          |> put_flash(:error, launch_error_message(reason))}
     end
@@ -159,7 +171,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
         <header class="space-y-1">
           <h1 class="text-2xl font-semibold">Launch Ansible playbook</h1>
           <p class="text-sm text-sr-muted">
-            Targets and approval are resolved from durable ServiceRadar records, then checked again on submit.
+            Check previews changes. Run applies them to the selected devices.
           </p>
         </header>
 
@@ -170,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
           <div class="sr-ui-card-body gap-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 id="ansible-launch-targets-title" class="sr-ui-card-title text-base">
-                Canonical targets
+                Selected devices
               </h2>
               <.ui_badge id="ansible-launch-target-count" size="sm" variant="ghost">
                 {length(@requested_uids)} selected · {length(@devices)} visible
@@ -187,6 +199,12 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
               <span>Select at least one inventory device before launching.</span>
             </div>
 
+            <div :if={length(@devices) < length(@requested_uids)} role="status">
+              <p>Device names unavailable. Verify these selected IDs before proceeding.</p>
+              <ul class="font-mono text-xs break-all">
+                <li :for={uid <- @requested_uids -- Enum.map(@devices, & &1.uid)}>{uid}</li>
+              </ul>
+            </div>
             <div :if={@devices != []} class="overflow-x-auto">
               <table id="ansible-launch-targets" class={ui_table_class(size: "sm")}>
                 <thead>
@@ -217,10 +235,10 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
           <div class="sr-ui-card-body gap-4">
             <div>
               <h2 id="ansible-launch-binding-title" class="sr-ui-card-title text-base">
-                Reviewed launch contract
+                Choose a playbook
               </h2>
               <p class="text-sm text-sr-muted">
-                Credentials and execution environment are pre-bound in AWX and are never collected here.
+                ServiceRadar verifies your access and the selected devices before starting.
               </p>
             </div>
 
@@ -246,7 +264,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
                   </option>
                 </select>
                 <p class="flex items-center justify-between gap-2">
-                  Selection is not authority; the current binding and memberships are resolved server-side.
+                  Only approved configurations can run.
                 </p>
               </fieldset>
 
@@ -304,7 +322,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
                 class={ui_alert_class("info")}
               >
                 <.icon name="hero-information-circle" class="size-5" />
-                <span>This binding declares no operator inputs.</span>
+                <span>No additional settings required.</span>
               </div>
 
               <div class="card-actions items-center justify-between pt-2">
@@ -315,13 +333,32 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
                   Operation history
                 </.link>
                 <.ui_button
+                  :if={@launch_ready and @launch_resolution.check_mode_supported}
+                  id="secure-ansible-check-submit"
+                  type="submit"
+                  name="mode"
+                  value="check"
+                  variant="outline"
+                  disabled={@launch_in_progress}
+                >
+                  Check
+                </.ui_button>
+                <.ui_button
+                  name="mode"
+                  value="run"
                   id="secure-ansible-launch-submit"
                   type="submit"
-                  disabled={not @launch_ready or @launch_in_progress}
+                  disabled={
+                    not @launch_ready or not @launch_resolution.run_mode_supported or
+                      @launch_in_progress
+                  }
                   size="sm"
                   variant="primary"
                 >
-                  <.icon name="hero-play" class="size-4" /> Launch
+                  <.icon name="hero-play" class="size-4" />
+                  Run on {length(@requested_uids)} {if length(@requested_uids) == 1,
+                    do: "device",
+                    else: "devices"}
                 </.ui_button>
               </div>
             </.form>
@@ -333,13 +370,16 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
   end
 
   defp prepare_launch(socket, playbook_id) do
-    case SecureLaunchService.prepare(
-           socket.assigns.current_scope.user,
-           socket.assigns.requested_uids,
-           playbook_id
-         ) do
+    result =
+      with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, ["ansible.runs.launch"]) do
+        SecureLaunchService.prepare(scope.user, socket.assigns.requested_uids, playbook_id)
+      end
+
+    case result do
       {:ok, resolution} ->
-        ready? = resolution.run_mode_supported == true
+        ready? =
+          (resolution.run_mode_supported or resolution.check_mode_supported) and
+            Enum.sort(resolution.device_uids) == Enum.sort(socket.assigns.requested_uids)
 
         socket
         |> assign(:selected_playbook_id, playbook_id)
@@ -351,7 +391,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
           :launch_readiness,
           if(ready?,
             do: "Reviewed binding and exact target memberships are ready.",
-            else: "This binding is not approved for run mode."
+            else: "Check device visibility and approved playbook modes."
           )
         )
 
@@ -426,6 +466,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.LaunchLive do
         []
     end
   end
+
+  defp launch_error_message(:review_changed), do: "Approval or devices changed. Select the playbook again."
 
   defp launch_error_message(reason), do: AnsiblePanelRuntime.launch_error_message(reason)
 
