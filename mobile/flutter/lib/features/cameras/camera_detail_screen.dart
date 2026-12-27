@@ -873,7 +873,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       final resumeAt = _pendingDartHlsPosition;
       if (resumeAt != null && resumeAt != player.position) {
         await player.seekTo(resumeAt);
-        if (!mounted || _hlsPlayer != player || _renewingTicket) return;
+        if (!mounted ||
+            _hlsPlayer != player ||
+            _renewingTicket ||
+            _isActiveRecordingFailed) {
+          return;
+        }
         if (player.hasError) {
           _handleHlsFailure(player);
           return;

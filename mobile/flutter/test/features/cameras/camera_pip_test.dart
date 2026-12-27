@@ -374,8 +374,10 @@ class _RecordingHarness {
       playbackRequests++;
       final body = jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
       playbackBodies.add(body);
+      final gate = playbackGate;
       if (rejectPlayback) {
-        return _json(403, {'error': 'forbidden'});
+        final rejected = _json(403, {'error': 'forbidden'});
+        return gate == null ? rejected : gate.future.then((_) => rejected);
       }
       final response = _json(200, {
         'data': {
@@ -388,7 +390,6 @@ class _RecordingHarness {
           'to_us': body['to_us'],
         },
       });
-      final gate = playbackGate;
       return gate == null ? response : gate.future.then((_) => response);
     }
     return _json(200, {'ok': true});
@@ -2202,6 +2203,58 @@ void main() {
         renewalGate.complete();
         await tester.pump();
         await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'a renewal refused while the restored handoff seek is pending never starts the failed recording',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        final playsBefore = player.playCount;
+
+        h.rejectPlayback = true;
+        final renewalGate = h.playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        final seekGate = player.seekGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.playCount, playsBefore);
+        expect(player.isPlaying, isFalse);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
       },
     );
 
