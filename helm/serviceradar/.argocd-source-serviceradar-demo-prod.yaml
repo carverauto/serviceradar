@@ -11,25 +11,25 @@ helm:
   - name: core.eventWriter.enabled
     value: "false"
   - name: core.migrations.expectedVersion
-    value: "20261227050000"
+    value: "20261227120000"
     forcestring: true
   - name: image.digests.telemetryWriter
-    value: sha256:4ca63e7fc543606454caae6a7b4b9f81d784a847bccff6490341d162466cb5b4
+    value: sha256:47d8fac43b4b2203af4725aa6e302df86e38e228ede9c5f1812076ccf7a01c4a
     forcestring: true
   - name: image.digests.core
-    value: sha256:038632c103b68c7a3a87555f5eef45d9dcca1497488c58009dca069ea763f28d
+    value: sha256:50cd82513afc59896ec4f3e21e5f03900761e9b2c6d8e0eb5b80916c583f5a53
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:be9de351e67ef53b19072cc9e7f29ba615679b354ebd1fae8313a0b9773dc65d
+    value: sha256:b2ec85d258439ddc1dab460eb050f7644b360c946c5ee2fa7adcb6a56cd1e051
     forcestring: true
   - name: image.digests.tools
-    value: sha256:092dba08af0fcc16f3c85c7942e8e2ee91235b3f284de29896bb823c0fbf9e20
+    value: sha256:de433af49142eeb433edaacc0b837b34bcf5dc6a06fd773d0737e97564bf096f
     forcestring: true
   - name: image.digests.agent
-    value: sha256:dfd8a2be011ecd1b4577b5ae9dda5f193ea3c62f9e92378027aeafd3a08aa15d
+    value: sha256:4e35daf65756bf2cf63f477d746ddd9efa4555b311d170616bfb50b28886fcc3
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:6e2a2e1650a0e1f7fbd9b1687bfa7843f5565a8e66ab0d01d8c8b4082281b134
+    value: sha256:e453bf5fb73d07cfcf743a11be10f6849b4832a1ff4769e5c365f945d00c0b14
     forcestring: true
   - name: image.digests.logCollector
     value: sha256:8c56a8a6f1eb8c7d51933918467cd3f35d35c742d15d7b3eae502379f3928d8c
@@ -38,7 +38,7 @@ helm:
     value: sha256:a02cf377ef5d78389b2178c43a5adf0b17979eababa19f1e3906558de9c34328
     forcestring: true
   - name: image.digests.trapd
-    value: sha256:293f4a139f79b060d8161cd92c57150f9319435b98f665e286070623792f551c
+    value: sha256:2364a112d068d6d0ddcc865944717eca4e94e2a48c6b19b6e386f614be89d084
     forcestring: true
   - name: image.digests.bmpCollector
     value: sha256:ea2a9280387d8cd3afdc97677ce1a4e08b3d4fc184a7b78846eb3d3f2bbf474a

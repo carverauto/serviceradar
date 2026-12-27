@@ -121,6 +121,7 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
             for subject in (
                 "$KV.SERVICERADAR_WRITER_SNAPSHOTS.settings",
                 "$KV.SERVICERADAR_WRITER_LEASES.b001",
+                "$KV.serviceradar_cutover.scale-alert-evaluation-pipeline",
                 "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
                 "$O.SERVICERADAR_WRITER_PAYLOADS.M.example",
                 "$JS.API.STREAM.INFO.KV_SERVICERADAR_WRITER_SNAPSHOTS",
@@ -668,6 +669,50 @@ class HorizonTopologyPermissionsTest(unittest.TestCase):
             for subject in subjects:
                 with self.subTest(identity=identity, subject=subject):
                     self.assertFalse(may_publish(users[identity], subject))
+
+
+class TrapdPermissionsTest(unittest.TestCase):
+    def test_trapd_is_scoped_to_its_partition_metrics_and_mib_operator_buckets(self):
+        users = index_users_by_subject(render_static_users({"partitionId": "site01"}))
+        trapd = users[chart_subject("serviceradar-trapd")]
+        for subject in (
+            "logs.snmp",
+            "traps.snmp.v1.site01.b001",
+            "metrics.trapd.trapd-0",
+            "$JS.API.STREAM.INFO.events",
+            "$JS.API.STREAM.CREATE.events",
+            "$JS.API.STREAM.INFO.KV_serviceradar-snmp-mibs",
+            "$JS.API.DIRECT.GET.KV_serviceradar-snmp-mibs.operator",
+            "$JS.API.STREAM.INFO.OBJ_serviceradar-snmp-mibs-operator",
+            "$JS.API.STREAM.MSG.GET.OBJ_serviceradar-snmp-mibs-operator",
+            "$JS.FC.OBJ_serviceradar-snmp-mibs-operator.abc",
+        ):
+            with self.subTest(publish=subject):
+                self.assertTrue(may_publish(trapd, subject))
+
+        self.assertTrue(may(trapd, "subscribe", "_INBOX.reply"))
+        self.assertFalse(may(trapd, "subscribe", "$JS.API.INFO"))
+
+        for denied in (
+            "traps.snmp.v1.other.b001",
+            "traps.snmp.v1.default.b001",
+            "$JS.API.STREAM.DELETE.events",
+            "$JS.API.CONSUMER.CREATE.events.evil",
+            "logs.normalized.syslog",
+            "$JS.API.INFO",
+        ):
+            with self.subTest(denied=denied):
+                self.assertFalse(may_publish(trapd, denied))
+
+    def test_wildcard_identities_are_denied_traps_snmp_v1(self):
+        users = render_static_users({"partitionId": "site01"})
+        for user in users:
+            name = user["user"].split(",")[0]
+            if name in ("CN=serviceradar-tools", "O=ServiceRadar"):
+                with self.subTest(user=name):
+                    self.assertFalse(may_publish(user, "traps.snmp.v1.site01.b001"))
+                    self.assertFalse(may_publish(user, "traps.snmp.v1.default.b001"))
+                    self.assertTrue(may_publish(user, "logs.snmp"))
 
 
 if __name__ == "__main__":

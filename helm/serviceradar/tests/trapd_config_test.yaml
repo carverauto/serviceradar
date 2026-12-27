@@ -1,0 +1,69 @@
+suite: trapd config and external traffic policy
+templates:
+  - templates/trapd.yaml
+tests:
+  - it: defaults externalService externalTrafficPolicy to Local
+    set:
+      trapd.externalService.enabled: true
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-trapd-external
+
+  - it: mounts writable trapd state directory and wires engine env vars
+    set:
+      partitionId: site01
+      trapd.outputFormat: otlp-v1
+      trapd.shippedCatalogPath: /usr/share/serviceradar/mibs/catalog.bin
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: trapd-state
+            emptyDir: {}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: trapd-state
+            mountPath: /var/lib/serviceradar/trapd
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_STATE_DIR
+            value: /var/lib/serviceradar/trapd
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_PARTITION
+            value: site01
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_OUTPUT_FORMAT
+            value: otlp-v1
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_SHIPPED_CATALOG_PATH
+            value: /usr/share/serviceradar/mibs/catalog.bin
+        documentSelector:
+          path: kind
+          value: Deployment
