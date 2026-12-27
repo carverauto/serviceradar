@@ -3304,3 +3304,103 @@ fn snapshot_completion_keeps_its_session_charged_while_recording_omissions() {
     assert_eq!(found_pid(&shard, &lookup, 65), None);
     assert_accounting(&shard);
 }
+
+#[test]
+fn future_skewed_event_keeps_terminal_evidence_live_at_the_clock() {
+    // Oracle: terminal evidence lives horizon_secs (100) past its close, by the
+    // shard clock. At clock 109, A closed at 10 is evidence until 110, so B
+    // observed slightly ahead at 111 must not discard it, and A's redelivered
+    // OPEN (TTL 600) must not displace B or extend past it.
+    let o_a = owner(b"agent-a", 1, b"", b"");
+    let o_b = owner(b"agent-b", 2, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(251), 443);
+    let cases = [
+        (EventKey::Endpoint(sock), LeaseOp::Open, LeaseOp::Close),
+        (
+            EventKey::Address(AddrKey::new(1, ip6(252))),
+            LeaseOp::AddrOpen,
+            LeaseOp::AddrClose,
+        ),
+    ];
+    for (key, open_op, close_op) in cases {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            history_cap: 1,
+            horizon_secs: 100,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        for ev in [
+            socket_ev(open_op, key, 1, 0, 0, 600, false),
+            socket_ev(close_op, key, 1, 0, 10, 600, true),
+        ] {
+            assert_eq!(shard.apply_event(&o_a, &ev), Ok(true));
+        }
+        shard.advance_time(109);
+        let open_b = socket_ev(open_op, key, 2, 111, 111, 10, false);
+        assert_eq!(shard.apply_event(&o_b, &open_b), Ok(true));
+        let _ = shard.apply_event(&o_a, &socket_ev(open_op, key, 1, 0, 0, 600, false));
+        shard.advance_time(125);
+        if let EventKey::Endpoint(_) = key {
+            let lookup = LookupKey::Endpoint(sock);
+            assert_eq!(found_pid(&shard, &lookup, 115), Some(2));
+            assert_eq!(found_pid(&shard, &lookup, 200), None);
+        } else {
+            assert!(!shard.is_address_monitored(1, ip6(252)));
+        }
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn clamped_enrichment_keeps_the_newest_owner_and_remote_in_any_order() {
+    // Oracle: owner enrichment and remote changes apply only from the newer
+    // event (update_lease contract). Omitted at 70, OPENs observed at 50 and
+    // 20 (same TTL) both clamp to 70; the one observed at 50 must win.
+    let o = owner(b"agent-enr", 1, b"", b"");
+    let o_new = owner(b"agent-enr", 1, b"ctr-new", b"wl-new");
+    let o_old = owner(b"agent-enr", 1, b"ctr-old", b"wl-old");
+    let sock = EndpointKey::new(1, 6, ip6(253), 443);
+    let key = EventKey::Endpoint(sock);
+    let r_new = RemoteEndpoint {
+        ip: ip6(254),
+        port: 443,
+    };
+    let r_old = RemoteEndpoint {
+        ip: ip6(255),
+        port: 8443,
+    };
+    let mut newer = socket_ev(LeaseOp::Open, key, 1, 0, 50, 60, false);
+    newer.remote = Some(r_new);
+    let mut older = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    older.remote = Some(r_old);
+    for newer_first in [true, false] {
+        let mut shard = omitted_shard(
+            b"agent-enr",
+            &o,
+            &[socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false)],
+        );
+        let order = if newer_first {
+            [(&o_new, &newer), (&o_old, &older)]
+        } else {
+            [(&o_old, &older), (&o_new, &newer)]
+        };
+        for (owner_in, ev) in order {
+            assert_eq!(shard.apply_event(owner_in, ev), Ok(true));
+        }
+        match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 65, 0) {
+            LookupOutcome::Found {
+                owner_id, remote, ..
+            } => {
+                assert_eq!(
+                    shard.owner(owner_id).unwrap().container_id,
+                    b"ctr-new",
+                    "newer_first={newer_first}"
+                );
+                assert_eq!(remote, Some(r_new), "newer_first={newer_first}");
+            }
+            other => panic!("expected owner, got {other:?}"),
+        }
+        assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 70), None);
+        assert_accounting(&shard);
+    }
+}

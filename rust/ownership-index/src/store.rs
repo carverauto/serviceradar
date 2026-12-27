@@ -761,8 +761,9 @@ pub struct OwnershipShard {
     intervals: ChunkSlab<IntervalNode, SLAB_SHIFT>,
     wide_times: PeakMap<u32, (i64, i64)>,
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon socket
-    /// intervals, retired when the interval closes or is freed.
-    omission_caps: PeakMap<u32, i64>,
+    /// intervals, with the newest `last_seen` whose owner or remote was applied
+    /// under that cap; retired when the interval closes or is freed.
+    omission_caps: PeakMap<u32, (i64, i64)>,
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon
     /// address leases, retired when the lease closes, is evicted, or expires.
     addr_omission_caps: PeakMap<AddrLeaseId, i64>,
@@ -1311,7 +1312,10 @@ impl OwnershipShard {
         let agent_idx = existing.agent_idx;
         let mark =
             !ev.closed && ev.op == LeaseOp::Snapshot && self.snapshots.contains_key(&agent_idx);
-        let cap = self.omission_caps.get(&idx).copied();
+        let (cap, enriched_at) = self
+            .omission_caps
+            .get(&idx)
+            .map_or((None, None), |&(cap, at)| (Some(cap), Some(at)));
         if ev.closed {
             if node.is_closed() {
                 self.stats.duplicate_closes += 1;
@@ -1334,7 +1338,9 @@ impl OwnershipShard {
         } else {
             old_finish.max(effective_finish)
         };
-        let fresh = !ev.closed && effective_finish >= old_finish;
+        let fresh = !ev.closed
+            && effective_finish >= old_finish
+            && enriched_at.is_none_or(|at| ev.last_seen >= at);
         let reactivate =
             was_expired && !close_now && self.wheel.last_now.is_none_or(|now| new_finish > now);
         let enrichment = if fresh && ev.op == LeaseOp::Open {
@@ -1389,7 +1395,7 @@ impl OwnershipShard {
             node.set_closed();
             if finish <= old_finish {
                 self.omission_caps.remove(&idx);
-            } else if let Some(c) = self.omission_caps.get_mut(&idx) {
+            } else if let Some((c, _)) = self.omission_caps.get_mut(&idx) {
                 *c = (*c).min(finish);
             } else if !was_closed {
                 self.record_omission_cap(idx, finish);
@@ -1402,6 +1408,9 @@ impl OwnershipShard {
                 self.stats.snapshot_omitted_closed += 1;
             }
             node.set_closed();
+            if fresh && let Some((_, at)) = self.omission_caps.get_mut(&idx) {
+                *at = ev.last_seen;
+            }
         } else if new_finish > old_finish {
             self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish, false);
         }
@@ -1455,7 +1464,7 @@ impl OwnershipShard {
         }
         let expired = !ev.closed && self.wheel.last_now.is_some_and(|now| finish <= now);
         let mut victim = None;
-        let cap_cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
+        let cap_cutoff = self.evidence_cutoff(prune_cutoff);
         if let Some(kr) = key_ref
             && self.config.history_cap > 0
             && count >= self.config.history_cap
@@ -1772,7 +1781,7 @@ impl OwnershipShard {
         }
         let expired = !closing && self.wheel.last_now.is_some_and(|now| finish <= now);
         let mut replace = None;
-        let cap_cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
+        let cap_cutoff = self.evidence_cutoff(prune_cutoff);
         if self.config.history_cap > 0
             && let Some(set) = self.addr_leases.get(&key)
             && set.leases.len() >= self.config.history_cap
@@ -2601,6 +2610,14 @@ impl OwnershipShard {
             .unwrap_or_else(|| -self.config.horizon_secs)
     }
 
+    /// The oldest terminal boundary still inside the horizon of the shard
+    /// clock, or of the replay prune cutoff before the clock starts.
+    fn evidence_cutoff(&self, prune_cutoff: i64) -> i64 {
+        self.wheel.last_now.map_or(prune_cutoff, |now| {
+            prune_cutoff.max(now.saturating_sub(self.config.horizon_secs))
+        })
+    }
+
     /// Choose the history-cap victim: intervals already past `cutoff` first,
     /// then the oldest by `(finish, first)`, then the interval a lookup would
     /// rank lowest by owner order and lease id. The victim's flag reports
@@ -2651,7 +2668,7 @@ impl OwnershipShard {
         }
         self.omission_caps
             .get(&idx)
-            .map_or(finish, |&cap| cap.max(finish))
+            .map_or(finish, |&(cap, _)| cap.max(finish))
     }
 
     /// Count a `late_conflict` when validity changes over `[start, end)` at or
@@ -2716,7 +2733,7 @@ impl OwnershipShard {
     /// lease. When the byte budget refuses the cap, the lease is closed in
     /// place at its current finish instead, and `false` is returned.
     fn record_omission_cap(&mut self, idx: u32, snapshot_time: i64) -> bool {
-        if let Some(cap) = self.omission_caps.get_mut(&idx) {
+        if let Some((cap, _)) = self.omission_caps.get_mut(&idx) {
             if snapshot_time < *cap {
                 *cap = snapshot_time;
             }
@@ -2728,7 +2745,7 @@ impl OwnershipShard {
             self.raise_refusal_floor(snapshot_time.saturating_add(self.config.horizon_secs));
             return false;
         }
-        self.omission_caps.insert(idx, snapshot_time);
+        self.omission_caps.insert(idx, (snapshot_time, i64::MIN));
         true
     }
 
