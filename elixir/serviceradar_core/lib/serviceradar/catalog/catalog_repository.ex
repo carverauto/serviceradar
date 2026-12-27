@@ -71,8 +71,6 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     :push_strategy
   ]
 
-  @credential_rule [reference: :credential_secret_id, destination: @credential_destination]
-
   defmodule NormalizeAndValidateSource do
     @moduledoc false
     use Change
@@ -80,8 +78,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     @ed25519_bytes 32
 
     @impl true
-    def change(changeset, opts, context) do
-      case checked_source(changeset, opts, context) do
+    def change(changeset, _opts, context) do
+      case normalize_and_validate(changeset, context.actor) do
         {:ok, updates} ->
           Ash.Changeset.force_change_attributes(changeset, updates)
 
@@ -91,25 +89,35 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     end
 
     @impl true
-    def atomic(changeset, opts, context) do
+    def atomic(changeset, _opts, context) do
       if changeset.action_type != :create and match?(%OriginalDataNotAvailable{}, changeset.data) do
         {:not_atomic, "validating catalog repository requires full repository record"}
       else
-        case checked_source(changeset, opts, context) do
+        case normalize_and_validate(changeset, context.actor) do
           {:ok, updates} when map_size(updates) > 0 -> {:atomic, updates}
-          {:ok, _no_updates} -> {:ok, changeset}
           {:error, errors} -> {:error, errors}
         end
       end
     end
 
-    defp checked_source(changeset, opts, context) do
-      rule = Keyword.fetch!(opts, :credential_rule)
+    @doc false
+    def repo_url(repository), do: source(repository).repo_url
 
-      with {:error, _errors} = invalid <- normalize_and_validate(changeset, context.actor) do
-        if CredentialDestinationAuthorized.refuses?(changeset, rule, context),
-          do: {:ok, %{}},
-          else: invalid
+    @doc false
+    def provider_type(repository), do: source(repository).provider
+
+    @doc false
+    def branch(%{branch: branch}), do: String.trim(to_string(branch || "main"))
+
+    @doc false
+    def base_path(%{base_path: base_path}), do: normalize_base_path(base_path || "packs")
+
+    defp source(%{repo_url: url, provider_type: provider, mode: mode}) do
+      provider = provider || :github
+
+      case RepoUrl.parse(url, provider, mode || :release_catalog) do
+        {:ok, parsed} -> parsed
+        {:error, _reason} -> %{repo_url: url, provider: provider}
       end
     end
 
@@ -355,6 +363,18 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       end
     end
   end
+
+  @credential_rule [
+    reference: :credential_secret_id,
+    destination: [
+      :mode,
+      :push_strategy,
+      repo_url: {NormalizeAndValidateSource, :repo_url},
+      provider_type: {NormalizeAndValidateSource, :provider_type},
+      branch: {NormalizeAndValidateSource, :branch},
+      base_path: {NormalizeAndValidateSource, :base_path}
+    ]
+  ]
 
   defmodule RejectBuiltinRepository do
     @moduledoc false
@@ -645,17 +665,18 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     create :create do
       primary? true
       accept @writable_fields
-      change {NormalizeAndValidateSource, credential_rule: @credential_rule}
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
+      change NormalizeAndValidateSource
 
-      # After the change above, so that the normalized values are compared.
       validate {CredentialDestinationAuthorized, @credential_rule}
     end
 
     update :update do
       primary? true
       accept @writable_fields
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
       change RejectBuiltinRepository
-      change {NormalizeAndValidateSource, credential_rule: @credential_rule}
+      change NormalizeAndValidateSource
 
       change {CredentialDestinationUnchanged,
               fields: [:credential_secret_id | @credential_destination]}

@@ -176,26 +176,39 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
   end
 
   test "a refused submission reports only the rule, whatever else is wrong with it" do
-    invalid_key = %{signing_public_key: "not-a-key"}
+    refusal = CredentialDestinationAuthorized.refusal_message()
 
-    for resource <- @resources do
-      bound = bound!(resource)
-      moved = Map.merge(invalid_key, Map.take(attrs(resource), [:repo_url]))
+    for resource <- @resources,
+        {write, fault, field} <- [
+          {:create, %{repo_url: "not a repository address"}, :repo_url},
+          {:create, %{signing_public_key: "not-a-key"}, :signing_public_key},
+          {:create, %{name: nil}, :name},
+          {:update, %{repo_url: "not a repository address"}, :repo_url},
+          {:update, %{signing_public_key: "not-a-key"}, :signing_public_key},
+          {:update, %{name: nil}, :name},
+          {:builtin, %{name: unique_name()}, :builtin}
+        ] do
+      submit = submission(resource, write, Map.put(fault, :credential_secret_id, token!().id))
 
-      with_token =
-        Map.merge(attrs(resource), Map.put(invalid_key, :credential_secret_id, token!().id))
+      assert {:error, %Invalid{errors: refused}} = submit.(@repository_manager)
+      assert Enum.map(refused, & &1.message) == [refusal]
 
-      for submit <- [&create(resource, with_token, &1), &update(bound, moved, &1)] do
-        assert {:error, %Invalid{errors: refused}} = submit.(@repository_manager)
+      assert {:error, %Invalid{errors: invalid}} = submit.(@credential_manager)
+      assert field in Enum.map(invalid, & &1.field)
+      refute refusal in Enum.map(invalid, & &1.message)
+    end
+  end
 
-        assert Enum.map(refused, & &1.message) ==
-                 [CredentialDestinationAuthorized.refusal_message()]
+  test "the current address in another spelling with another fault reports only that fault" do
+    for {resource, respell} <- [
+          {CatalogRepository, &(String.replace(&1, "//git.", "//GIT.") <> ".git/")},
+          {PluginRepository, &(&1 <> ".git/")}
+        ] do
+      repository = bound!(resource)
+      edit = %{repo_url: respell.(repository.repo_url), signing_public_key: "not-a-key"}
 
-        assert {:error, %Invalid{errors: invalid}} = submit.(@credential_manager)
-        assert Enum.map(invalid, & &1.field) == [:signing_public_key]
-      end
-
-      assert reload(bound).repo_url == bound.repo_url
+      assert {:error, %Invalid{errors: errors}} = update(repository, edit, @repository_manager)
+      assert Enum.map(errors, & &1.field) == [:signing_public_key]
     end
   end
 
@@ -220,6 +233,20 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
   end
 
   defp moves(PluginRepository), do: [repo_url: attrs(PluginRepository).repo_url]
+
+  defp submission(resource, :create, fault),
+    do: &create(resource, Map.merge(attrs(resource), fault), &1)
+
+  defp submission(resource, :update, fault) do
+    {:ok, repository} = create(resource, attrs(resource), @repository_manager)
+    &update(repository, fault, &1)
+  end
+
+  defp submission(resource, :builtin, fault) do
+    {:ok, repository} = create(resource, attrs(resource), @repository_manager)
+    builtin = Ash.Seed.update!(repository, %{builtin: true})
+    &update(builtin, fault, &1)
+  end
 
   defp bound!(resource) do
     attrs = Map.put(attrs(resource), :credential_secret_id, token!().id)

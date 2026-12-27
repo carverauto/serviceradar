@@ -118,16 +118,18 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
     create :create do
       accept @writable_fields
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
 
       change NormalizeRepoUrl
 
       validate {CredentialDestinationAuthorized, @credential_rule}
       validate RepositoryCredentialKind, only_when_valid?: true
-      validate {RepositorySource, credential_rule: @credential_rule}
+      validate RepositorySource
     end
 
     update :update do
       accept @writable_fields
+      error_handler {CredentialDestinationAuthorized, :only_refusal, []}
 
       change NormalizeRepoUrl
       change RejectBuiltinRepository
@@ -135,7 +137,7 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
       validate {CredentialDestinationAuthorized, @credential_rule}
       validate RepositoryCredentialKind, only_when_valid?: true
-      validate {RepositorySource, credential_rule: @credential_rule}
+      validate RepositorySource
     end
 
     update :enable do

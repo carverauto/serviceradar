@@ -117,7 +117,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
       repository = plugin_repository!()
       lv = open_plugins(conn, plugin_repository_manager(user))
 
-      edit_plugin(lv, repository, %{"name" => unique_name(), "github_token" => "example-token"})
+      edit_plugin(lv, repository, %{"name" => unique_name(), "github_token" => "example-token-refused"})
 
       assert plugin_form_errors(lv) == [@refusal]
       stored = reload(repository)
