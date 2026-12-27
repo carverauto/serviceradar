@@ -279,3 +279,28 @@ func TestAWXProxmoxRefSkipsCommentedDocumentMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestAWXYAMLScalarsDropWhitespaceComments(t *testing.T) {
+	cases := map[string]string{
+		"tab comment":           "ansible_host: 192.0.2.21\t# management\n",
+		"space comment":         "ansible_host: 192.0.2.21 # management\n",
+		"double quoted comment": "ansible_host: \"192.0.2.21\"\t# management\n",
+		"single quoted":         "ansible_ssh_host: '192.0.2.21'\n",
+	}
+
+	for name, vars := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := extractAnsibleHostFromVariables(vars); got != "192.0.2.21" {
+				t.Fatalf("extractAnsibleHostFromVariables(%q) = %q, want 192.0.2.21", vars, got)
+			}
+			if !awxHostIsReportable(awxHostRow{Variables: vars}) {
+				t.Fatalf("host with %q must stay reportable", vars)
+			}
+		})
+	}
+
+	vmid, node, _ := awxProxmoxRef("proxmox_vmid: 207\t# guest\nproxmox_node: pve-01\t# node\n")
+	if vmid != 207 || node != "pve-01" {
+		t.Fatalf("awxProxmoxRef = (%d, %q), want (207, \"pve-01\")", vmid, node)
+	}
+}

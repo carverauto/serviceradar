@@ -143,17 +143,28 @@ func parseAWXVariables(variables string) map[string]any {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		val := strings.TrimSpace(rawVal)
-		if i := strings.Index(val, " #"); i >= 0 {
-			val = strings.TrimSpace(val[:i])
-		}
-		val = strings.Trim(val, "\"'")
+		val := yamlScalar(strings.TrimSpace(rawVal))
 		if key != "" && val != "" {
 			decoded[key] = val
 		}
 	}
 
 	return decoded
+}
+
+func yamlScalar(val string) string {
+	if val != "" && (val[0] == '"' || val[0] == '\'') {
+		if end := strings.IndexByte(val[1:], val[0]); end >= 0 {
+			return strings.TrimSpace(val[1 : end+1])
+		}
+		return ""
+	}
+	for i := 0; i < len(val); i++ {
+		if val[i] == '#' && (i == 0 || val[i-1] == ' ' || val[i-1] == '\t') {
+			return strings.TrimSpace(val[:i])
+		}
+	}
+	return val
 }
 
 func isYAMLDocumentMarker(line string) bool {
