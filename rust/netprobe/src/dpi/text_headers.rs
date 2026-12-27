@@ -76,7 +76,7 @@ pub fn sanitize_bytes(raw: &[u8], max_len: usize) -> Option<String> {
     sanitize_token(&text, max_len)
 }
 
-fn find_header_end(slice: &[u8]) -> Option<usize> {
+pub fn find_header_end(slice: &[u8]) -> Option<usize> {
     let mut idx = 0usize;
     while idx + 1 < slice.len() {
         if idx + 3 < slice.len() && &slice[idx..idx + 4] == b"\r\n\r\n" {

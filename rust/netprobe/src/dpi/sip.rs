@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::dpi::text_headers::{bounded_slice, header_token, iter_headers, split_header_block};
+use crate::dpi::text_headers::{bounded_slice, find_header_end, header_token, split_header_block};
 
 const MIN_PHONE_DIGITS: usize = 7;
 
@@ -38,7 +38,9 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         return None;
     }
 
-    let banner = if is_request && via_entries(headers) > 1 {
+    let relayed_or_unverifiable =
+        is_request && (find_header_end(slice).is_none() || via_entries(headers) > 1);
+    let banner = if relayed_or_unverifiable {
         None
     } else {
         header_token(headers, "server")
@@ -57,23 +59,49 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     })
 }
 
-/// Count `Via` hops across repeated `Via`/`v` header lines and comma-separated
-/// values; a request carrying more than one was relayed by an intermediary.
+/// Count `Via` hops across repeated `Via`/`v` header lines, RFC 3261 folded
+/// continuation lines, and comma-separated values; a request carrying more
+/// than one was relayed by an intermediary.
 fn via_entries(headers: &str) -> usize {
-    iter_headers(headers)
-        .filter(|(name, _)| name.eq_ignore_ascii_case("via") || name.eq_ignore_ascii_case("v"))
-        .map(|(_, value)| {
-            value
-                .split(',')
-                .filter(|hop| !hop.trim().is_empty())
-                .count()
-        })
-        .sum()
+    let mut hops = 0;
+    let mut value = String::new();
+    let mut in_via = false;
+    for line in headers.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with([' ', '\t']) {
+            if in_via {
+                value.push(' ');
+                value.push_str(line.trim());
+            }
+            continue;
+        }
+        hops += count_hops(&value);
+        value.clear();
+        in_via = match line.split_once(':') {
+            Some((name, rest))
+                if name.trim().eq_ignore_ascii_case("via")
+                    || name.trim().eq_ignore_ascii_case("v") =>
+            {
+                value.push_str(rest.trim());
+                true
+            }
+            _ => false,
+        };
+    }
+    hops + count_hops(&value)
 }
 
-/// Keep only product/version tokens: each retained token starts with an ASCII
-/// letter and carries no URI scheme (`:`), `@`, or seven or more digits, so
-/// bare numbers and punctuation (including split phone numbers) are dropped.
+fn count_hops(value: &str) -> usize {
+    value
+        .split(',')
+        .filter(|hop| !hop.trim().is_empty())
+        .count()
+}
+
+/// Keep only RFC 3261 product tokens (`name` or `name/version`, each part
+/// limited to ASCII letters, digits, `.`, `_` and `-`, starting with a letter)
+/// carrying fewer than seven digits, so URIs, `key=value` extensions such as
+/// `ext=1234`, comments, and phone numbers are dropped.
 fn product_tokens(banner: &str) -> Option<String> {
     let kept: Vec<&str> = banner
         .split_whitespace()
@@ -83,10 +111,20 @@ fn product_tokens(banner: &str) -> Option<String> {
 }
 
 fn is_product_token(token: &str) -> bool {
-    token.starts_with(|c: char| c.is_ascii_alphabetic())
-        && !token.contains(':')
-        && !token.contains('@')
-        && token.chars().filter(char::is_ascii_digit).count() < MIN_PHONE_DIGITS
+    let is_part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let (name, version) = match token.split_once('/') {
+        Some((name, version)) => (name, Some(version)),
+        None => (token, None),
+    };
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && is_part(name)
+        && version.is_none_or(is_part)
+        && token.bytes().filter(u8::is_ascii_digit).count() < MIN_PHONE_DIGITS
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -163,6 +201,11 @@ User-Agent: ExamplePhone urn:example:alice 555.010 1234 T54W 2.4\r\n\r\n";
         let obs = parse_sip(urn_and_split_number).expect("SIP request parses");
         assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
 
+        let extension = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+User-Agent: ExamplePhone ext=1234 x;tel=0142 (desk) [lab] T54W/2.4\r\n\r\n";
+        let obs = parse_sip(extension).expect("SIP request parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W/2.4"));
+
         let punctuated = b"SIP/2.0 200 OK\r\nServer: ExamplePhone 555 - 0100\r\n\r\n";
         let obs = parse_sip(punctuated).expect("SIP response parses");
         assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
@@ -180,6 +223,17 @@ User-Agent: Yealink SIP-T54W\r\n\r\n";
 v: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy, SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
 User-Agent: Yealink SIP-T54W\r\n\r\n";
         assert_eq!(parse_sip(compact_and_comma).unwrap().banner, None);
+
+        let folded = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy,\r\n\
+\x20SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        assert_eq!(parse_sip(folded).unwrap().banner, None);
+
+        let unterminated = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+User-Agent: Yealink SIP-T54W\r\n";
+        assert_eq!(parse_sip(unterminated).unwrap().banner, None);
 
         let direct = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
 Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\

@@ -78,20 +78,6 @@
       }
     },
     {
-      "id": "dhcp-vclass-windows-host",
-      "enabled": true,
-      "family": "dhcp",
-      "priority": 620,
-      "confidence": 75,
-      "match": {
-        "dhcp_vendor_class_contains": ["msft 5.0"]
-      },
-      "set": {
-        "asset_class": "workstation",
-        "os_family": "Windows"
-      }
-    },
-    {
       "id": "dhcp-vclass-android-mobile",
       "enabled": true,
       "family": "dhcp",
@@ -103,49 +89,6 @@
       "set": {
         "asset_class": "mobile",
         "os_family": "Android"
-      }
-    },
-    {
-      "id": "dhcp-prl-windows-exact",
-      "enabled": true,
-      "family": "dhcp",
-      "priority": 600,
-      "confidence": 68,
-      "match": {
-        "dhcp_prl_exact": ["1,3,6,15,31,33,43,44,46,47,119,121,249,252"]
-      },
-      "set": {
-        "asset_class": "workstation",
-        "os_family": "Windows"
-      }
-    },
-    {
-      "id": "dhcp-prl-ios-macos-exact",
-      "enabled": true,
-      "family": "dhcp",
-      "priority": 600,
-      "confidence": 66,
-      "match": {
-        "dhcp_prl_exact": ["1,121,3,6,15,108,114,119,252"]
-      },
-      "set": {
-        "asset_class": "mobile",
-        "vendor_name": "Apple",
-        "os_family": "iOS"
-      }
-    },
-    {
-      "id": "dhcp-prl-linux-dhclient-exact",
-      "enabled": true,
-      "family": "dhcp",
-      "priority": 590,
-      "confidence": 64,
-      "match": {
-        "dhcp_prl_exact": ["1,28,2,3,15,6,119,12,44,47,26,121,42"]
-      },
-      "set": {
-        "asset_class": "server",
-        "os_family": "Linux"
       }
     },
     {
@@ -360,34 +303,6 @@
       "set": {
         "asset_class": "iot_sensor",
         "role": "iot_accessory"
-      }
-    },
-    {
-      "id": "p0f-linux-fallback",
-      "enabled": true,
-      "family": "tcp_p0f",
-      "priority": 400,
-      "confidence": 55,
-      "match": {
-        "p0f_os_family_contains": ["linux"]
-      },
-      "set": {
-        "asset_class": "server",
-        "os_family": "Linux"
-      }
-    },
-    {
-      "id": "p0f-windows-fallback",
-      "enabled": true,
-      "family": "tcp_p0f",
-      "priority": 400,
-      "confidence": 55,
-      "match": {
-        "p0f_os_family_contains": ["windows"]
-      },
-      "set": {
-        "asset_class": "workstation",
-        "os_family": "Windows"
       }
     },
     {

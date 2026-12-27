@@ -32,7 +32,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622";
+    "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -488,6 +488,8 @@ struct TimedEntry<V> {
     value: V,
 }
 
+const CORROBORATION_CEILING: u8 = 95;
+
 impl<V: Default> TimedLru<V> {
     fn new(capacity: usize, ttl: Duration) -> Self {
         Self {
@@ -542,6 +544,16 @@ impl<V: Default> TimedLru<V> {
         }
         self.by_last_seen.insert((slot.last_seen, key));
         &mut slot.value
+    }
+
+    fn mark_accessed(&mut self, key: &HostKey) {
+        let access = self.next_access;
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.next_access += 1;
+            self.by_access.remove(&(entry.access, *key));
+            entry.access = access;
+            self.by_access.insert((access, *key));
+        }
     }
 
     fn get(&self, key: &HostKey) -> Option<(i64, &V)> {
@@ -738,11 +750,13 @@ impl ClassifierEngine {
     }
 
     pub fn classify(
-        &self,
+        &mut self,
         interface_index: u32,
         anchor: AnchorKey,
     ) -> Option<AssetClassificationObservation> {
-        let (last_seen_ns, host) = self.cache.hosts.get(&(interface_index, anchor))?;
+        let key = (interface_index, anchor);
+        self.cache.hosts.mark_accessed(&key);
+        let (last_seen_ns, host) = self.cache.hosts.get(&key)?;
         let mut family_matches: Vec<(&ClassificationRule, i64)> = Vec::new();
 
         for state in host.families.values() {
@@ -827,7 +841,9 @@ impl ClassifierEngine {
             .skip(1)
             .any(|(rule, _)| rule.set.asset_class.as_deref() == Some(asset_class.as_str()))
         {
-            confidence = confidence.saturating_add(5).min(95);
+            if confidence < CORROBORATION_CEILING {
+                confidence = confidence.saturating_add(5).min(CORROBORATION_CEILING);
+            }
         }
         if disagreement {
             confidence = confidence.min(DISAGREEMENT_CONFIDENCE_CAP);
@@ -1090,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622"
+            "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440"
         );
     }
 
@@ -1102,10 +1118,10 @@ mod tests {
             .observe(
                 1,
                 anchor,
-                EvidenceFamily::TcpP0f,
+                EvidenceFamily::L7Banner,
                 HostSignals {
                     protocol: Some("tcp".to_owned()),
-                    p0f_os_family: Some("Linux".to_owned()),
+                    recog_product: Some("OpenSSH_9.6".to_owned()),
                     ..Default::default()
                 },
                 100,
@@ -1117,10 +1133,10 @@ mod tests {
                 .observe(
                     1,
                     anchor,
-                    EvidenceFamily::TcpP0f,
+                    EvidenceFamily::L7Banner,
                     HostSignals {
                         protocol: Some("tcp".to_owned()),
-                        p0f_os_family: Some("Linux".to_owned()),
+                        recog_product: Some("OpenSSH_9.6".to_owned()),
                         ..Default::default()
                     },
                     100 + tick,
@@ -1185,9 +1201,9 @@ mod tests {
             engine.observe(
                 1,
                 AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap()),
-                EvidenceFamily::TcpP0f,
+                EvidenceFamily::L7Banner,
                 HostSignals {
-                    p0f_os_family: Some("Linux".to_owned()),
+                    recog_product: Some("OpenSSH_9.6".to_owned()),
                     ..Default::default()
                 },
                 i64::from(idx) * 1_000,
@@ -1207,16 +1223,16 @@ mod tests {
     #[test]
     fn same_timestamp_access_order_decides_lru_eviction() {
         let mut engine = test_engine(CaptureFlags::default());
-        let linux = || HostSignals {
-            p0f_os_family: Some("Linux".to_owned()),
+        let ssh = || HostSignals {
+            recog_product: Some("OpenSSH_9.6".to_owned()),
             ..Default::default()
         };
         let ip = |idx: u8| AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
         for idx in 1..=4u8 {
-            engine.observe(1, ip(idx), EvidenceFamily::TcpP0f, linux(), 5);
+            engine.observe(1, ip(idx), EvidenceFamily::L7Banner, ssh(), 5);
         }
-        engine.observe(1, ip(1), EvidenceFamily::TcpP0f, linux(), 5);
-        engine.observe(1, ip(5), EvidenceFamily::TcpP0f, linux(), 5);
+        engine.observe(1, ip(1), EvidenceFamily::L7Banner, ssh(), 5);
+        engine.observe(1, ip(5), EvidenceFamily::L7Banner, ssh(), 5);
         assert!(engine.classify(1, ip(1)).is_some());
         assert!(engine.classify(1, ip(2)).is_none());
 
@@ -1235,23 +1251,84 @@ mod tests {
     }
 
     #[test]
+    fn classification_reads_refresh_lru_recency() {
+        let pack = Arc::new(RulePack::bundled().expect("bundled rule pack validates"));
+        let mut engine =
+            ClassifierEngine::new(pack, 2, Duration::from_secs(60), CaptureFlags::default());
+        let ssh = || HostSignals {
+            recog_product: Some("OpenSSH_9.6".to_owned()),
+            ..Default::default()
+        };
+        let ip = |idx: u8| AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
+        engine.observe(1, ip(1), EvidenceFamily::L7Banner, ssh(), 1);
+        engine.observe(1, ip(2), EvidenceFamily::L7Banner, ssh(), 2);
+        assert!(engine.classify(1, ip(1)).is_some());
+        engine.observe(1, ip(3), EvidenceFamily::L7Banner, ssh(), 3);
+        assert!(engine.classify(1, ip(2)).is_none());
+        let retained = engine
+            .classify(1, ip(1))
+            .expect("recently read host retained");
+        assert_eq!(retained.observed_at_unix_nano, 1);
+    }
+
+    #[test]
+    fn corroboration_never_lowers_a_confidence_above_the_bonus_ceiling() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"dhcp-certain-printer","family":"dhcp","priority":10,"confidence":100,
+             "match":{"dhcp_vendor_class_contains":["exampleprinter"]},
+             "set":{"asset_class":"printer"}},
+            {"id":"ssdp-printer","family":"ssdp","priority":5,"confidence":70,
+             "match":{"ssdp_target_contains":["Printer:"]},
+             "set":{"asset_class":"printer"}}
+        ]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let mut engine =
+            ClassifierEngine::new(pack, 4, Duration::from_secs(60), CaptureFlags::default());
+        let printer = AnchorKey::Ip("192.0.2.92".parse().unwrap());
+        engine.observe(
+            1,
+            printer,
+            EvidenceFamily::Dhcp,
+            HostSignals {
+                dhcp_vendor_class: Some("ExamplePrinter".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        let corroborated = engine
+            .observe(
+                1,
+                printer,
+                EvidenceFamily::Ssdp,
+                HostSignals {
+                    ssdp_target_type: Some("urn:schemas-upnp-org:device:Printer:1".to_owned()),
+                    ..Default::default()
+                },
+                2,
+            )
+            .expect("both rules match");
+        assert_eq!(corroborated.matched_rule_ids.len(), 2);
+        assert_eq!(corroborated.confidence, 100);
+    }
+
+    #[test]
     fn refreshed_host_survives_eviction_and_ttl_expires_idle_hosts() {
         let mut engine = test_engine(CaptureFlags::default());
-        let linux = || HostSignals {
-            p0f_os_family: Some("Linux".to_owned()),
+        let ssh = || HostSignals {
+            recog_product: Some("OpenSSH_9.6".to_owned()),
             ..Default::default()
         };
         let ip = |idx: u8| AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
         for idx in 1..=4u8 {
-            engine.observe(1, ip(idx), EvidenceFamily::TcpP0f, linux(), i64::from(idx));
+            engine.observe(1, ip(idx), EvidenceFamily::L7Banner, ssh(), i64::from(idx));
         }
-        engine.observe(1, ip(1), EvidenceFamily::TcpP0f, linux(), 10);
-        engine.observe(1, ip(5), EvidenceFamily::TcpP0f, linux(), 11);
+        engine.observe(1, ip(1), EvidenceFamily::L7Banner, ssh(), 10);
+        engine.observe(1, ip(5), EvidenceFamily::L7Banner, ssh(), 11);
         assert!(engine.classify(1, ip(1)).is_some());
         assert!(engine.classify(1, ip(2)).is_none());
 
         let past_ttl = 11 + 61_000_000_000;
-        engine.observe(1, ip(6), EvidenceFamily::TcpP0f, linux(), past_ttl);
+        engine.observe(1, ip(6), EvidenceFamily::L7Banner, ssh(), past_ttl);
         assert_eq!(engine.cache_len(), 1);
         assert!(engine.classify(1, ip(1)).is_none());
     }
@@ -1656,7 +1733,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622"
+            "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);
