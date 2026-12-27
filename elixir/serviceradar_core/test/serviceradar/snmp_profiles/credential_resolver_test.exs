@@ -622,4 +622,59 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
                CredentialResolver.resolve_for_device(device_uid, actor, agent_id: agent_id)
     end
   end
+
+  describe "credential_complete?/1 and record_credential_state/2" do
+    test "validates v2c and v3 completeness and fails closed on unknown security level" do
+      assert CredentialResolver.credential_complete?(%{community: "public"})
+      refute CredentialResolver.credential_complete?(%{version: :v2c, community: ""})
+      refute CredentialResolver.credential_complete?(nil)
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :no_auth_no_priv
+             })
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_no_priv,
+               auth_password: "auth-secret"
+             })
+
+      refute CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_priv,
+               auth_password: "auth-secret"
+             })
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_priv,
+               auth_password: "auth-secret",
+               priv_password: "priv-secret"
+             })
+
+      refute CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :unknown_level
+             })
+    end
+
+    test "marks unusable reusable credentials as :partial so fallback stops without claiming ownership" do
+      record = %{credential_secret_id: "sec-1"}
+
+      assert CredentialResolver.record_credential_state(record, %{"sec-1" => :usable}) ==
+               :complete
+
+      assert CredentialResolver.record_credential_state(record, %{"sec-1" => :unusable}) ==
+               :partial
+
+      refute CredentialResolver.record_credential_complete?(record, %{"sec-1" => :unusable})
+      assert CredentialResolver.record_credential_state(record) == :complete
+    end
+  end
 end

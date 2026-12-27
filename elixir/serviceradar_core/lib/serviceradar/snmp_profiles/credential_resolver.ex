@@ -18,6 +18,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.Page
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
@@ -159,19 +160,37 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
+  Metadata-only usability of reusable credentials referenced by `records`.
+
+  Inspects only `NetworkCredentialSecret` metadata columns (never
+  `secret_payload` or `encrypted_secret_payload`) so non-owning agents never
+  decrypt or audit secret values. Returns `{:ok, %{secret_id => :usable | :unusable}}`.
+  """
+  @spec secret_usability([map() | nil], map()) ::
+          {:ok, %{String.t() => :usable | :unusable}} | {:error, term()}
+  def secret_usability(records, actor) do
+    records
+    |> Enum.map(&credential_secret_id/1)
+    |> load_secret_usability(actor)
+  end
+
+  @doc """
   Each of `device_uids` that has an SNMP override, mapped to whether the
-  override's credential is complete (`record_credential_state/1`). An override
-  is used whatever it holds, so an incomplete one leaves the device without a
-  credential on every agent. Metadata only: no secret is read.
+  override's credential is complete (`record_credential_state/2`). An override
+  is used whatever it holds, so an incomplete or unusable one leaves the device
+  without a credential on every agent. Metadata only: no secret payload is read.
   """
   @spec device_override_completeness([String.t()], map()) ::
           {:ok, %{String.t() => boolean()}} | {:error, term()}
   def device_override_completeness([], _actor), do: {:ok, %{}}
 
   def device_override_completeness(device_uids, actor) do
-    with {:ok, overrides} <- load_device_overrides(Enum.uniq(device_uids), actor) do
+    with {:ok, overrides} <- load_device_overrides(Enum.uniq(device_uids), actor),
+         {:ok, usability} <- secret_usability(Map.values(overrides), actor) do
       {:ok,
-       Map.new(overrides, fn {uid, override} -> {uid, record_credential_complete?(override)} end)}
+       Map.new(overrides, fn {uid, override} ->
+         {uid, record_credential_complete?(override, usability)}
+       end)}
     end
   end
 
@@ -191,36 +210,108 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
-  The `record_credential_state/1` of the profile each of `device_uids` falls
+  The `record_credential_state/2` of the profile each of `device_uids` falls
   back to after overrides and rules in `resolve_for_devices/3`: the profile
-  whose target query selects it, else the default.
+  whose target query selects it, else the default. Metadata only: no secret
+  payload is read.
   """
   @spec device_profile_states([String.t()], map()) ::
           {:ok, %{String.t() => :complete | :partial | :absent}} | {:error, term()}
   def device_profile_states([], _actor), do: {:ok, %{}}
 
   def device_profile_states(device_uids, actor) do
-    device_uids
-    |> Enum.uniq()
-    |> resolve_profiles(actor)
-    |> Enum.reduce_while({:ok, %{}}, fn
+    profiles =
+      device_uids
+      |> Enum.uniq()
+      |> resolve_profiles(actor)
+
+    with {:ok, profile_map} <- unwrap_profile_map(profiles),
+         {:ok, usability} <- secret_usability(Map.values(profile_map), actor) do
+      {:ok,
+       Map.new(profile_map, fn {device_uid, profile} ->
+         {device_uid, record_credential_state(profile, usability)}
+       end)}
+    end
+  end
+
+  defp unwrap_profile_map(profiles) do
+    Enum.reduce_while(profiles, {:ok, %{}}, fn
       {_device_uid, {:error, reason}}, _acc ->
         {:halt, {:error, reason}}
 
-      {device_uid, profile}, {:ok, states} ->
-        {:cont, {:ok, Map.put(states, device_uid, record_credential_state(profile))}}
+      {device_uid, profile}, {:ok, acc} ->
+        {:cont, {:ok, Map.put(acc, device_uid, profile)}}
     end)
   end
 
   defp secret_rule_devices(rules, device_uids, matched, actor) do
-    rules
-    |> Enum.reject(&(Map.get(&1, :secret_id) in [nil, ""]))
-    |> Enum.reduce_while({:ok, matched}, fn rule, {:ok, matched} ->
-      case snmp_rule_matches(rule, device_uids, actor) do
-        {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
-        {:error, reason} -> {:halt, {:error, reason}}
+    candidate_rules = Enum.reject(rules, &(Map.get(&1, :secret_id) in [nil, ""]))
+
+    with {:ok, usability} <-
+           load_secret_usability(Enum.map(candidate_rules, & &1.secret_id), actor) do
+      candidate_rules
+      |> Enum.filter(&(Map.get(usability, &1.secret_id) == :usable))
+      |> Enum.reduce_while({:ok, matched}, fn rule, {:ok, matched} ->
+        case snmp_rule_matches(rule, device_uids, actor) do
+          {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    end
+  end
+
+  defp load_secret_usability(raw_ids, actor) do
+    secret_ids =
+      raw_ids
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+
+    if secret_ids == [] do
+      {:ok, %{}}
+    else
+      valid_ids =
+        Enum.filter(secret_ids, fn id -> match?({:ok, _}, Ecto.UUID.cast(id)) end)
+
+      with {:ok, secrets_by_id} <- read_secret_metadata(valid_ids, actor) do
+        {:ok,
+         Map.new(secret_ids, fn secret_id ->
+           {secret_id, classify_secret_usability(Map.get(secrets_by_id, secret_id))}
+         end)}
       end
-    end)
+    end
+  end
+
+  defp read_secret_metadata([], _actor), do: {:ok, %{}}
+
+  defp read_secret_metadata(secret_ids, actor) do
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(id in ^secret_ids)
+    |> Ash.Query.select([:id, :provider, :credential_kind, :source_type])
+    |> Ash.read(actor: actor)
+    |> Page.unwrap()
+    |> case do
+      {:ok, secrets} -> {:ok, Map.new(secrets, &{to_string(&1.id), &1})}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp classify_secret_usability(nil), do: :unusable
+
+  defp classify_secret_usability(secret) do
+    cond do
+      not SNMPCredential.snmp_credential?(secret) ->
+        :unusable
+
+      secret.source_type == :external_reference ->
+        # SNMP config compilation invokes SecretBroker without a broker grant,
+        # so external references (disabled or enabled providers alike) cannot
+        # resolve into polling targets.
+        :unusable
+
+      true ->
+        :usable
+    end
   end
 
   @doc """
@@ -617,8 +708,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   The uid of the device a polling host belongs to: the device whose uid it is,
   the device holding it as a confirmed IP alias, or the device whose IP,
   hostname or name it is, preferred in that field order. The lowest uid breaks
-  a tie between devices sharing the IP; a hostname (compared without case) or
-  a name attributes only when exactly one live device carries it. `{:error, :device_not_found}` when none
+  a tie between devices sharing the IP; a hostname or name attributes only when
+  exactly one live device carries it. `{:error, :device_not_found}` when none
   does or the name is ambiguous; any other error is a failed read.
   """
   @spec device_uid_for_host(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
@@ -741,38 +832,51 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
   @doc """
   Whether a profile, target or override record carries everything its SNMP
-  version and security level need to poll (`record_credential_state/1` is
+  version and security level need to poll (`record_credential_state/2` is
   `:complete`).
   """
-  @spec record_credential_complete?(map() | nil) :: boolean()
-  def record_credential_complete?(record), do: record_credential_state(record) == :complete
+  @spec record_credential_complete?(map() | nil, map()) :: boolean()
+  def record_credential_complete?(record, secret_usability \\ %{}) do
+    record_credential_state(record, secret_usability) == :complete
+  end
 
   @doc """
   What a profile, target or override record's own credential resolves to,
   judged as `build_credential/3` finalizes it (version, privacy password and
-  security level inference): `:complete` for a reusable credential or inline
-  material enough to poll, `:partial` for material the resolver uses but
-  cannot poll with, which stops it falling back to the next record, and
-  `:absent` for none. Metadata only: nothing is decrypted.
+  security level inference): `:complete` for a usable reusable credential or
+  inline material enough to poll, `:partial` for material the resolver uses
+  (including a deterministically unusable reusable credential) but cannot poll
+  with, which stops it falling back to the next record, and `:absent` for none.
+  Metadata only: nothing is decrypted.
   """
-  @spec record_credential_state(map() | nil) :: :complete | :partial | :absent
-  def record_credential_state(nil), do: :absent
+  @spec record_credential_state(map() | nil, map()) :: :complete | :partial | :absent
+  def record_credential_state(record, secret_usability \\ %{})
+  def record_credential_state(nil, _secret_usability), do: :absent
 
-  def record_credential_state(record) do
-    if present?(credential_secret_id(record)) do
-      :complete
-    else
-      case finalize_credential(record_metadata_credential(record)) do
-        {:error, _reason} ->
-          :partial
+  def record_credential_state(record, secret_usability) do
+    case credential_secret_id(record) do
+      secret_id when is_binary(secret_id) and secret_id != "" ->
+        case Map.get(secret_usability, secret_id, :unknown) do
+          :unusable -> :partial
+          _usable_or_unknown -> :complete
+        end
 
-        credential ->
-          cond do
-            credential_complete?(credential) -> :complete
-            credential_present?(credential) -> :partial
-            true -> :absent
-          end
-      end
+      _ ->
+        inline_credential_state(record)
+    end
+  end
+
+  defp inline_credential_state(record) do
+    case finalize_credential(record_metadata_credential(record)) do
+      {:error, _reason} ->
+        :partial
+
+      credential ->
+        cond do
+          credential_complete?(credential) -> :complete
+          credential_present?(credential) -> :partial
+          true -> :absent
+        end
     end
   end
 
@@ -788,25 +892,42 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     }
   end
 
-  defp credential_complete?(%{version: :v3} = credential) do
-    present?(Map.get(credential, :username)) and
-      case Map.get(credential, :security_level) do
-        :auth_priv ->
-          present?(Map.get(credential, :auth_password)) and
-            present?(Map.get(credential, :priv_password))
+  @doc """
+  Whether a credential map carries everything its SNMP version and security
+  level need to poll.
+  """
+  @spec credential_complete?(map() | nil) :: boolean()
+  def credential_complete?(credential) when is_map(credential) do
+    case Map.get(credential, :version, :v2c) do
+      :v3 ->
+        present?(Map.get(credential, :username)) and valid_v3_secrets?(credential)
 
-        :auth_no_priv ->
-          present?(Map.get(credential, :auth_password))
-
-        :no_auth_no_priv ->
-          true
-
-        _unknown ->
-          false
-      end
+      _ ->
+        present?(Map.get(credential, :community))
+    end
   end
 
-  defp credential_complete?(credential), do: present?(Map.get(credential, :community))
+  def credential_complete?(_credential), do: false
+
+  defp valid_v3_secrets?(credential) do
+    case Map.get(credential, :security_level) do
+      :auth_priv ->
+        present?(Map.get(credential, :auth_password)) and
+          present?(Map.get(credential, :priv_password))
+
+      :auth_no_priv ->
+        present?(Map.get(credential, :auth_password))
+
+      :no_auth_no_priv ->
+        true
+
+      # Unknown or missing levels never validate: the resolver refuses them
+      # upstream, and compiling one as noAuthNoPriv would silently downgrade
+      # the poll.
+      _unknown ->
+        false
+    end
+  end
 
   @doc """
   Convert a resolved credential map into mapper config credentials.
@@ -1089,7 +1210,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   defp read_device_for_host_field(field, host, actor) when field in [:hostname, :name] do
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
-    |> filter_name_field(field, host)
+    |> Ash.Query.do_filter([{field, host}])
     |> Ash.Query.limit(2)
     |> Ash.read(actor: actor)
     |> case do
@@ -1102,11 +1223,6 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp filter_name_field(query, :hostname, host),
-    do: Ash.Query.filter(query, string_downcase(hostname) == ^String.downcase(host))
-
-  defp filter_name_field(query, :name, host), do: Ash.Query.filter(query, name == ^host)
 
   defp lookup_device_uid_by_ip_alias(host, actor) do
     query =

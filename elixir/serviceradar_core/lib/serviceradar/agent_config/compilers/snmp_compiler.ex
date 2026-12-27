@@ -1167,7 +1167,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         end
 
       {:ok, %{credential: credential}} when is_map(credential) ->
-        if valid_credentials?(credential) do
+        if CredentialResolver.credential_complete?(credential) do
           version = Map.get(credential, :version, profile.version)
           base_target = build_base_target(device, host, profile, compiled_oids, version)
           {:ok, apply_snmp_auth(base_target, version, credential)}
@@ -1682,9 +1682,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp identity_eligibility(identities, ownership, actor) do
     entries = identities |> Map.values() |> List.flatten()
     uids = for %{identity: uid} <- entries, is_binary(uid), uniq: true, do: uid
-    profile_state = CredentialResolver.record_credential_state(ownership.profile)
+    explicit_targets = for %{target: target} <- entries, not is_nil(target), do: target
 
-    with {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
+    with {:ok, secret_usability} <-
+           CredentialResolver.secret_usability([ownership.profile | explicit_targets], actor),
+         profile_state =
+           CredentialResolver.record_credential_state(ownership.profile, secret_usability),
+         {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
          {:ok, partition_ruled} <-
            uids
            |> Enum.reject(&is_map_key(overrides, &1))
@@ -1707,7 +1711,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
        fn %{target: target, identity: uid} ->
          own =
            if target,
-             do: CredentialResolver.record_credential_state(target),
+             do: CredentialResolver.record_credential_state(target, secret_usability),
              else: Map.get(device_profiles, uid, :absent)
 
          fallback =
@@ -1847,7 +1851,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
         agent_id = Keyword.get(opts, :agent_id)
 
-        if is_map(credential) and valid_credentials?(credential) do
+        if CredentialResolver.credential_complete?(credential) do
           WarningLedger.forget({:snmp_target_without_credential, target.id, agent_id})
           {:ok, apply_snmp_auth(base_target, version, credential)}
         else
@@ -2093,38 +2097,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     Logger.warning(
       "SNMPCompiler: skipping #{kind} #{id} because credential resolution refused - #{inspect(reason)}"
     )
-  end
-
-  # Check if credentials are valid for SNMP connection
-  defp valid_credentials?(credential) when is_map(credential) do
-    case Map.get(credential, :version, :v2c) do
-      :v3 ->
-        present?(Map.get(credential, :username)) and
-          valid_v3_secrets?(credential)
-
-      _ ->
-        present?(Map.get(credential, :community))
-    end
-  end
-
-  defp valid_v3_secrets?(credential) do
-    case Map.get(credential, :security_level) do
-      :auth_priv ->
-        present?(Map.get(credential, :auth_password)) and
-          present?(Map.get(credential, :priv_password))
-
-      :auth_no_priv ->
-        present?(Map.get(credential, :auth_password))
-
-      :no_auth_no_priv ->
-        true
-
-      # Unknown or missing levels never validate: the resolver refuses them
-      # upstream, and compiling one as noAuthNoPriv would silently downgrade
-      # the poll.
-      _ ->
-        false
-    end
   end
 
   defp present?(nil), do: false

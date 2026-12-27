@@ -15,6 +15,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.AgentConfig.DependencyResolvers
+  alias ServiceRadar.Credentials.CredentialSecretProvider
   alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
@@ -2758,6 +2759,77 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert [%{"id" => id, "community" => "partial-rule-community"}] = config_a["targets"]
       assert id == target.id
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "disabled external provider fallback does not block a working agent-scoped rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-extfallback-a-#{unique}"
+      agent_b = "agent-extfallback-b-#{unique}"
+      vendor = "Example External Fallback Vendor #{unique}"
+
+      working_secret =
+        create_snmp_secret("Working rule #{unique}", "extfallback-community", actor)
+
+      {:ok, disabled_provider} =
+        CredentialSecretProvider.create_provider(
+          %{
+            name: "disabled-ext-snmp-#{unique}",
+            provider_type: :vault,
+            resolution_locations: [:control_plane]
+          },
+          actor: actor
+        )
+
+      {:ok, disabled_secret} =
+        NetworkCredentialSecret.create_secret(
+          %{
+            name: "Disabled External SNMP #{unique}",
+            provider: "snmp",
+            credential_kind: :snmp,
+            source_type: :external_reference,
+            secret_provider_id: disabled_provider.id,
+            external_secret_ref: "secret/data/snmp/disabled-#{unique}",
+            resolution_location: :control_plane
+          },
+          actor: actor
+        )
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:extfallback-#{unique}",
+          hostname: "extfallback-#{unique}.example.com",
+          ip: "198.51.100.195",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(
+        actor,
+        "Working extfallback rule #{unique}",
+        agent_a,
+        vendor,
+        working_secret
+      )
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "External Fallback Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          credential_secret_id: disabled_secret.id,
+          target_query: ~s(in:devices uid:"#{device.uid}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "extfallback-community"}] = config_a["targets"]
+      assert id == device.uid
       assert config_b["targets"] == []
     end
 
