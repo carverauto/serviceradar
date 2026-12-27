@@ -1208,12 +1208,16 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   defp load_active_ip_owners([]), do: %{}
 
   defp load_active_ip_owners(ips) do
+    spellings = ips |> Enum.flat_map(&Address.spellings/1) |> Enum.uniq()
+
     from(d in Device,
-      where: d.ip in ^ips and is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "",
+      where: d.ip in ^spellings and is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "",
+      order_by: [desc: d.uid],
       select:
         {{d.partition, d.ip},
          %{
            uid: d.uid,
+           ip: d.ip,
            metadata: d.metadata,
            hostname: d.hostname,
            agent_id: d.agent_id,
@@ -1224,7 +1228,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
          }}
     )
     |> Repo.all()
-    |> Map.new()
+    |> Map.new(fn {{partition, ip}, holder} -> {{partition, address_key(ip)}, holder} end)
   end
 
   # The partition an incoming record claims. Mirrors `Ids.identifier_partition/2`
@@ -1242,7 +1246,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
-  defp record_ip_key(record), do: {record_partition(record), Map.get(record, :ip)}
+  defp record_ip_key(record) do
+    case Map.get(record, :ip) do
+      nil -> {record_partition(record), nil}
+      ip -> {record_partition(record), address_key(ip)}
+    end
+  end
 
   defp batch_intended_ips(records) do
     Map.new(records, fn record -> {record.uid, Map.get(record, :ip)} end)
@@ -1272,7 +1281,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       blank_ip?(new_ip) ->
         true
 
-      SourcePolicy.valid_ip?(new_ip) and new_ip != held_ip ->
+      SourcePolicy.valid_ip?(new_ip) and address_key(new_ip) != address_key(held_ip) ->
         true
 
       true ->
@@ -1281,8 +1290,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   defp partition_holders_by_batch_release(existing_by_ip, batch_ip_by_uid) do
-    Enum.reduce(existing_by_ip, {%{}, []}, fn {{_partition, ip} = key, holder},
-                                              {keepers, releases} ->
+    Enum.reduce(existing_by_ip, {%{}, []}, fn {key, %{ip: ip} = holder}, {keepers, releases} ->
       case Map.fetch(batch_ip_by_uid, holder.uid) do
         {:ok, new_ip} ->
           if batch_releases_held_ip?(new_ip, ip) do
@@ -1415,7 +1423,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
       {record,
        {remap, prepend_conflict(conflicts, conflict), anchors,
-        [{holder_uid, ip} | stale_releases]}}
+        [{holder_uid, holder.ip} | stale_releases]}}
     else
       Logger.info(
         "SyncIngestor: dropping conflicting IP #{ip} from strong-identified " <>
@@ -1955,7 +1963,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     partition = record_partition(%{partition: partition})
     holders = load_active_ip_owners([ip])
 
-    case Map.get(holders, {partition, ip}) do
+    case Map.get(holders, {partition, address_key(ip)}) do
       %{uid: holder_uid} = holder when holder_uid != incoming_uid ->
         if provisional_ip_seed?(holder, anchored_device_uids(holders)) and
              not Map.has_key?(load_identity_times([%{uid: incoming_uid}]), incoming_uid) do

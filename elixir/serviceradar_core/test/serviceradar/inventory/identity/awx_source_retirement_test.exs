@@ -365,6 +365,47 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
     assert evidence["awx_pruned_memberships"] == [expired_key]
   end
 
+  test "a current record's tuple of a host another record now holds is pruned, its own kept",
+       %{controller: controller} do
+    assert :ok = ingest(controller, 10, [10, 11])
+    current = record_of(controller, 10)
+    owner = record_of(controller, 11)
+    superseded_key = "#{controller.id}:7:11"
+
+    Repo.query!(
+      """
+      UPDATE platform.ocsf_devices
+      SET metadata =
+            metadata
+            || jsonb_build_object(
+                 'awx_memberships',
+                 COALESCE(metadata -> 'awx_memberships', '{}'::jsonb)
+                   || jsonb_build_object($2::text, $3::jsonb)
+               )
+      WHERE uid = $1
+      """,
+      [
+        current,
+        superseded_key,
+        %{"controller_id" => controller.id, "inventory_id" => 7, "host_id" => 11}
+      ]
+    )
+
+    assert {:ok, %{devices: 1, marked: 0}} = run(controller, hours: 25)
+
+    assert live_unmarked?(current)
+    assert holds_v2?(current, controller, 10)
+    assert live_unmarked?(owner)
+    assert holds_v2?(owner, controller, 11)
+
+    assert Map.keys(memberships(current)) == ["#{controller.id}:7:10"]
+    assert Map.keys(memberships(owner)) == [superseded_key]
+
+    assert decision_evidence(current, v2(controller, 11))["awx_pruned_memberships"] == [
+             superseded_key
+           ]
+  end
+
   test "a complete observation that reports no host is refused by the mass guard",
        %{controller: controller} do
     assert :ok = ingest(controller, 10, [10, 11])
@@ -544,6 +585,13 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
       )
 
     evidence
+  end
+
+  defp memberships(uid) do
+    %{rows: [[metadata]]} =
+      Repo.query!("SELECT metadata FROM platform.ocsf_devices WHERE uid = $1", [uid])
+
+    Map.get(metadata, "awx_memberships", %{})
   end
 
   defp live_unmarked?(uid) do

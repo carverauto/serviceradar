@@ -111,6 +111,56 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     assert integration_device.ip == nil
   end
 
+  test "a holder stored under the expanded IPv6 spelling still holds the compressed address", %{
+    actor: actor
+  } do
+    hextet =
+      (rem(System.unique_integer([:positive]), 0xFFFE) + 1)
+      |> Integer.to_string(16)
+      |> String.downcase()
+
+    expanded = "2001:db8:0:0:0:0:0:#{hextet}"
+    compressed = "2001:db8::#{hextet}"
+    integration_id = "integration-#{System.unique_integer([:positive])}"
+    holder_uid = "sr:" <> Ecto.UUID.generate()
+
+    {:ok, _holder} =
+      Device
+      |> Ash.Changeset.for_create(:create, %{uid: holder_uid, hostname: "preexisting"})
+      |> Ash.create(actor: actor)
+
+    Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [expanded, holder_uid])
+
+    update = %{
+      "ip" => compressed,
+      "hostname" => "incoming",
+      "source" => "integration-test",
+      "metadata" => %{
+        "integration_type" => "test-integration",
+        "integration_id" => integration_id
+      }
+    }
+
+    assert :ok = SyncIngestor.ingest_updates([update], actor: actor)
+
+    {:ok, [%DeviceIdentifier{device_id: incoming_uid}]} =
+      DeviceIdentifier
+      |> Ash.Query.filter(
+        identifier_type == :integration_id and identifier_value == ^integration_id
+      )
+      |> Ash.read(actor: actor)
+
+    assert incoming_uid != holder_uid
+
+    assert Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
+             [holder_uid, incoming_uid]
+           ]).rows
+           |> Map.new(fn [uid, ip] -> {uid, ip} end) == %{
+             holder_uid => expanded,
+             incoming_uid => nil
+           }
+  end
+
   # #4705: an existing device never adopts a provisional seed. A device that moves onto an
   # address a sweep has seeded keeps its own record and takes the address, and the conflict is
   # recorded. The write used to land on the seed instead, leaving the device at its old address

@@ -1549,24 +1549,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   # Observations of one scoped primary in one partition are one host, so they land on one
-  # receiver. When they disagree, a single MAC-holder attachment is shared by all of them;
-  # otherwise every one of them has its MAC set refused, leaving the owner or the scoped seed.
+  # receiver. A refusal of any one of them refuses the MAC sets of all of them. Otherwise, when
+  # they disagree, a single MAC-holder attachment is shared by all of them, and failing that
+  # every one is refused, leaving the owner or the scoped seed.
   defp unify_scoped_receivers(entries) do
     receivers =
       entries
       |> Enum.filter(&(&1.status == :keep and &1.scoped_primary != nil))
       |> Enum.group_by(&host_key/1)
       |> Enum.flat_map(fn {_key, group} ->
-        case group |> Enum.map(& &1.receiver_key) |> Enum.uniq() do
-          [_single] ->
-            []
-
-          _divergent ->
-            case group |> Enum.map(& &1.receiver_uid) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
-              [uid] -> Enum.map(group, &{&1.index, {:attach, uid}})
-              _ -> Enum.map(group, &{&1.index, :refuse})
-            end
-        end
+        Enum.map(group, &{&1.index, scoped_group_decision(group)})
       end)
       |> Map.new()
 
@@ -1585,6 +1577,17 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
           Map.merge(entry, %{receiver_uid: uid, receiver_key: uid, matched_guest: nil})
       end
     end)
+  end
+
+  defp scoped_group_decision(group) do
+    receiver_uids = group |> Enum.map(& &1.receiver_uid) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    cond do
+      Enum.any?(group, & &1.macs_refused?) -> :refuse
+      match?([_single], group |> Enum.map(& &1.receiver_key) |> Enum.uniq()) -> nil
+      match?([_uid], receiver_uids) -> {:attach, hd(receiver_uids)}
+      true -> :refuse
+    end
   end
 
   @receiver_reseed_depth 5
@@ -2291,7 +2294,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> reduce_ok(%{}, fn {partition, ips}, acc ->
-      spellings = ips |> Enum.flat_map(&ip_spellings/1) |> Enum.uniq()
+      spellings = ips |> Enum.flat_map(&Address.spellings/1) |> Enum.uniq()
 
       with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [spellings, partition]) do
         holders =
@@ -2310,15 +2313,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
   end
 
-  # One address however it is spelled (`Address.key/1`); the stored spellings it is looked up by.
+  # One address however it is spelled (`Address.key/1`).
   defp ip_key(ip), do: Address.key(ip) || String.trim(ip)
-
-  defp ip_spellings(ip) do
-    case Address.key(ip) do
-      nil -> [ip]
-      key -> Enum.uniq([ip, key |> :inet.ntoa() |> to_string()])
-    end
-  end
 
   defp awx_query(sql, params) do
     case Repo.query(sql, params) do

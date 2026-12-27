@@ -125,6 +125,31 @@ defmodule ServiceRadar.Inventory.Identity.Address do
 
   def key(_value), do: nil
 
+  @doc """
+  The spellings a stored address equal to `value` (`key/1`) is written in: the
+  value itself, the canonical form, and for IPv6 the expanded forms with and
+  without zero padding, in either case. Empty when `value` is not an address.
+  """
+  @spec spellings(term()) :: [String.t()]
+  def spellings(value) do
+    case key(value) do
+      nil -> []
+      parsed -> Enum.uniq([String.trim(value) | spelled(parsed)])
+    end
+  end
+
+  defp spelled({_a, _b, _c, _d} = parsed), do: [parsed |> :inet.ntoa() |> to_string()]
+
+  defp spelled(parsed) do
+    hextets = Tuple.to_list(parsed)
+    unpadded = Enum.map_join(hextets, ":", &Integer.to_string(&1, 16))
+    padded = Enum.map_join(hextets, ":", &String.pad_leading(Integer.to_string(&1, 16), 4, "0"))
+
+    [parsed |> :inet.ntoa() |> to_string()]
+    |> Enum.concat([unpadded, padded])
+    |> Enum.flat_map(&[String.downcase(&1), String.upcase(&1)])
+  end
+
   @doc "True for a routable IPv4 (rank 40 or higher): the address a device presents when it has one."
   @spec usable_ipv4?(term()) :: boolean()
   def usable_ipv4?(value), do: strength_class(value) == :usable_ipv4

@@ -41,7 +41,9 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
       `metadata.legacy_integration_ids`.
 
   A current record keeps its AWX source and loses only the v2 ids of hosts no longer reported,
-  and the metadata tuples of inventories whose membership of a still-reported host expired.
+  the metadata tuples of inventories whose membership of a still-reported host expired, and
+  the metadata of a reported host whose v2 id another live record holds (superseded per host,
+  which, like a superseded record, no membership time can date).
 
   An id retires only once AWX last reported it at least `source_retirement_min_absence_hours`
   ago: the later of the identifier's `last_seen` and, for an absent host, the membership's
@@ -339,8 +341,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
 
       stale_metadata =
         Enum.filter(device.host_ids, fn host_id ->
-          host_id not in held_hosts and not reported?.(host_id) and
-            reported_by?(get_in(hosts, [host_id, :last_seen_at]), cutoff)
+          host_id not in held_hosts and
+            ((not reported?.(host_id) and
+                reported_by?(get_in(hosts, [host_id, :last_seen_at]), cutoff)) or
+               (reported?.(host_id) and Map.has_key?(v2_holders, host_id)))
         end)
 
       expired_tuples =
