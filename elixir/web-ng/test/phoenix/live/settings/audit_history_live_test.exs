@@ -55,6 +55,23 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     entry.version.id
   end
 
+  test "the timeline loads on the connected page, not in the static render", %{conn: conn} do
+    lockout = lock_actor("locked-actor-#{System.unique_integer([:positive])}", admin_actor())
+
+    static_html = conn |> get(@path) |> html_response(200)
+
+    assert static_html =~ "Loading version history."
+    refute static_html =~ "No version history for the current filters."
+    refute static_html =~ lockout.id
+    refute static_html =~ "Audit events (24h)"
+
+    {:ok, _live, html} = live(conn, @path)
+
+    assert html =~ lockout.id
+    assert html =~ "Audit events (24h)"
+    refute html =~ "Loading version history."
+  end
+
   test "a plain-map actor (the real production shape) shows its email, not a raw id", %{
     conn: conn
   } do

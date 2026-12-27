@@ -8,12 +8,16 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
   `ServiceRadarWebNGWeb.Settings.Catalog.view_for_path/1` — never a hand-typed
   `current_path`.
 
+  Shared status cards and pending-approval badges require database reads,
+  so the shell loads them only after LiveView connects. Pages with their
+  own metrics suppress the shared strip even during the static render.
+
   It is a strict no-op for any path that does not resolve to a catalog view
   (e.g. non-Settings pages that happen to share the same `live_session`).
   """
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [attach_hook: 4]
+  import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1]
 
   alias ServiceRadarWebNGWeb.Settings.Catalog
   alias ServiceRadarWebNGWeb.Settings.PendingApprovals
@@ -37,6 +41,7 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
   defp resolve_active_view(_params, uri, socket) do
     path = uri_path(uri)
     scope = socket.assigns[:current_scope]
+    connected = connected?(socket)
 
     socket =
       case Catalog.view_for_path(path) do
@@ -52,11 +57,11 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
           |> assign(:settings_breadcrumbs, Catalog.breadcrumbs_for_path(path, scope))
           |> assign(:settings_nav_tree, %{
             categories: Catalog.visible_categories(scope),
-            groups: nav_groups(scope, category)
+            groups: nav_groups(scope, category, connected)
           })
           |> assign(:settings_siblings, Catalog.siblings(scope, view))
           |> assign(:settings_palette, Catalog.palette_index(scope))
-          |> maybe_load_stats(view)
+          |> maybe_load_stats(view, connected)
       end
 
     {:cont, socket}
@@ -64,9 +69,11 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
 
   # The topbar lists every visible category; the left panel renders the selected
   # category's 2-level tree (parent-group → subgroup → view).
-  defp nav_groups(_scope, nil), do: []
+  defp nav_groups(_scope, nil, _connected), do: []
 
-  defp nav_groups(scope, %{id: category_id}) do
+  defp nav_groups(scope, %{id: category_id}, false), do: Catalog.nav_tree(scope, category_id)
+
+  defp nav_groups(scope, %{id: category_id}, true) do
     scope
     |> Catalog.nav_tree(category_id)
     |> decorate_badges(scope)
@@ -104,10 +111,11 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
     end
   end
 
-  # Compute the CONTEXTUAL status cards for the active view. The result is either
-  # `:suppressed` (page renders its own metrics) or a list of `%{title, value}`
-  # cards resolved from view → parent-group → category.
-  defp maybe_load_stats(socket, view) do
+  defp maybe_load_stats(socket, %{has_own_stats: true}, false), do: assign(socket, :settings_stats, :suppressed)
+
+  defp maybe_load_stats(socket, _view, false), do: socket
+
+  defp maybe_load_stats(socket, view, true) do
     assign(socket, :settings_stats, StatusCards.for_view(view, socket.assigns[:current_scope]))
   end
 

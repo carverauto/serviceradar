@@ -10,9 +10,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
 
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Lockouts
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   on_mount {ServiceRadarWebNGWeb.UserAuth, :require_authenticated}
@@ -30,9 +30,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
       |> assign(:current_user, user)
       |> assign(:can_view?, MapSet.member?(permissions, "settings.audit.view"))
       |> assign(:can_manage?, MapSet.member?(permissions, "settings.audit.manage"))
-      |> load_lockouts()
+      |> assign(:lockouts, [])
+      |> assign(:loading?, true)
 
-    {:ok, socket}
+    {:ok, if(connected?(socket), do: load_lockouts(socket), else: socket)}
   end
 
   @impl true
@@ -63,8 +64,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
 
   defp permissions_actor_user(socket) do
     case socket.assigns[:current_scope] do
-      %{user: %{} = user} ->
-        perms = RBAC.permissions_for_user(user)
+      %{user: %{} = user} = scope ->
+        perms = RBAC.permissions_for_scope(scope)
         {perms, build_actor(user, perms), user}
 
       _ ->
@@ -92,15 +93,17 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
   defp load_lockouts(socket) do
     if socket.assigns.can_view? do
       case AuthLockout.list(actor: socket.assigns.ash_actor) do
-        {:ok, rows} -> assign(socket, :lockouts, Enum.sort_by(rows, & &1.locked_at, :desc))
-        _ -> assign(socket, :lockouts, [])
+        {:ok, rows} -> assign_lockouts(socket, Enum.sort_by(rows, & &1.locked_at, :desc))
+        _ -> assign_lockouts(socket, [])
       end
     else
-      assign(socket, :lockouts, [])
+      assign_lockouts(socket, [])
     end
   rescue
-    _ -> assign(socket, :lockouts, [])
+    _ -> assign_lockouts(socket, [])
   end
+
+  defp assign_lockouts(socket, lockouts), do: assign(socket, lockouts: lockouts, loading?: false)
 
   @impl true
   def render(assigns) do
@@ -176,13 +179,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
                     </td>
                   </tr>
                 <% end %>
-                <%= if Enum.empty?(@lockouts) do %>
-                  <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
-                      No lockouts on record.
-                    </td>
-                  </tr>
-                <% end %>
+                <tr :if={@loading?}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    Loading lockouts.
+                  </td>
+                </tr>
+                <tr :if={!@loading? and @lockouts == []}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    No lockouts on record.
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
