@@ -2269,6 +2269,17 @@ void main() {
         final overlay = find.byKey(
           const ValueKey<String>('camera_detection_overlay'),
         );
+        final stageSnapshot = find.byWidgetPredicate(
+          (w) =>
+              w is Image &&
+              find
+                  .ancestor(
+                    of: find.byWidget(w),
+                    matching: find.byType(CameraBlockThumbnail),
+                  )
+                  .evaluate()
+                  .isEmpty,
+        );
         Duration scrubberPosition() => tester
             .widget<CameraPlaybackScrubber>(find.byType(CameraPlaybackScrubber))
             .position;
@@ -2280,6 +2291,7 @@ void main() {
         await tester.pump();
         expect(overlay, findsOneWidget);
         expect(find.text('Boxes (1)'), findsOneWidget);
+        expect(stageSnapshot, findsOneWidget);
         await tester.tap(pipButton);
         await tester.pump();
         await h.emitNativeEvent(tester, {
@@ -2302,6 +2314,7 @@ void main() {
         expect(inlineVideo, findsNothing);
         expect(overlay, findsNothing);
         expect(find.text('Boxes'), findsOneWidget);
+        expect(stageSnapshot, findsNothing);
 
         final playsBefore = player.playCount;
         await tester.tap(find.byIcon(Icons.forward_10_rounded));

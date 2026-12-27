@@ -1471,7 +1471,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     var showVideo = false;
     final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
     final hideInlineRecording =
-        showNativePip || _pendingDartHlsPosition != null;
+        _isRecordingMode &&
+        (_isNativeExternalPipActive || _pendingDartHlsPosition != null);
     final showPipIndicator = _isRecordingMode
         ? showNativePip && !_isActiveRecordingFailed
         : _pipController.isPipActive && !_pipController.isInPipWindow;
@@ -1492,7 +1493,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (_posterBytes != null)
+          if (_posterBytes != null && !hideInlineRecording)
             Image.memory(
               _posterBytes!,
               fit: BoxFit.contain,
