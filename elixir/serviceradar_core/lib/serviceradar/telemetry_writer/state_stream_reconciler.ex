@@ -229,8 +229,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
   defp ensure_ordered_subjects(request_fun, specs) do
     specs
-    |> Enum.filter(&(&1.block == 0))
-    |> Enum.group_by(& &1.stream, fn %{filter_subject: [_, subject]} -> "v1.*.#{subject}" end)
+    |> Enum.filter(&(&1.block == 0 and is_list(&1.filter_subject)))
+    |> Enum.group_by(& &1.stream, fn %{filter_subject: [subject, _]} -> "#{subject}.v1.>" end)
     |> Enum.reduce_while(:ok, fn {stream, extra}, :ok ->
       case extend_subjects(request_fun, stream, extra) do
         :ok -> {:cont, :ok}

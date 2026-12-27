@@ -185,7 +185,7 @@ impl TableRowSink {
         match self.format {
             SinkFormat::StarRocksCsv => {
                 if idx > 0 {
-                    self.buf.extend_from_slice(&[CSV_COLUMN_SEP]);
+                    self.buf.put_u8(CSV_COLUMN_SEP);
                 }
                 Slot::Csv(idx)
             }

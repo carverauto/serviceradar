@@ -67,7 +67,7 @@ impl super::CoreWorker {
         self.discard_batches();
         let deadline = Instant::now() + self.config.shutdown_drain_timeout;
         let mut stop = self.shutdown_rx.clone();
-        if !maintain(&mut stop, self.hand_back_remaining_with_deadline(io, deadline)).await {
+        if !maintain(&mut stop, async { let _ = self.hand_back_remaining_with_deadline(io, deadline).await; }).await {
             return;
         }
         for state in &mut self.bindings {
@@ -164,6 +164,12 @@ impl LeaseManager {
 
     pub(super) fn generation_size(&self) -> usize {
         self.held.len()
+    }
+
+    pub(super) fn maintenance_wait(&self) -> Duration {
+        if self.held.is_empty() { return ACQUIRE_RETRY_INTERVAL.min(self.renew_interval); }
+        self.renew_interval.saturating_sub(self.last_renew.elapsed())
+            .min(self.remaining().unwrap_or(self.renew_interval))
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
@@ -353,6 +359,7 @@ impl LeaseManager {
         &mut self,
         deadline: Instant,
         metrics: &WorkerMetrics,
+        mut returned: HashMap<u16, jetstream_pull::lease::ReturnedDeliveries>,
     ) {
         let Some(client) = self.client.as_ref() else {
             self.held.clear();
@@ -362,7 +369,7 @@ impl LeaseManager {
         let leases: Vec<BlockLease> = self.held.drain().map(|(_, l)| l).collect();
         for lease in leases {
             if Instant::now() >= deadline { break; }
-            let fut = client.release_handoff(&lease);
+            let fut = client.release_handoff(&lease, returned.remove(&lease.block_id).unwrap_or_default());
             match tokio::time::timeout_at(deadline.into(), fut).await {
                 Ok(Ok(())) => {
                     info!(
@@ -463,7 +470,7 @@ mod tests {
                 owner_id: "tw-0:core-0".to_owned(),
                 fencing_token: 3,
                 revision: 3,
-                planned_handoff: false,
+                returned: Default::default(),
                 expires_at_unix_ms: u64::MAX,
             },
         );
@@ -474,7 +481,7 @@ mod tests {
                 owner_id: "tw-0:core-0".to_owned(),
                 fencing_token: 4,
                 revision: 4,
-                planned_handoff: false,
+                returned: Default::default(),
                 expires_at_unix_ms: u64::MAX,
             },
         );

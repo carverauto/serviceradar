@@ -16,6 +16,7 @@
 //! `ServiceRadar.Analytics.StarRocks.Identity.hash_observation/1` and the
 //! `FieldParser.parse_timestamp/1` instants it hashes.
 
+use std::io::Write as _;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -36,18 +37,19 @@ impl ExDateTime {
     }
 
     /// `DateTime.to_string/1`: `YYYY-MM-DD HH:MM:SS[.f{precision}]Z`.
-    pub(super) fn write_to(&self, out: &mut impl std::fmt::Write) -> bool {
+    fn write_to(&self, out: &mut Vec<u8>) {
         if (-62_167_219_200_000_000..253_402_300_800_000_000).contains(&self.unix_us) {
             let bytes = crate::arena::datetime_bytes(self.unix_us);
             let len = match self.precision {
                 0 => 19,
                 n => 20 + usize::from(n.min(6)),
             };
-            let _ = out.write_str(std::str::from_utf8(&bytes[..len]).unwrap());
-            return out.write_char('Z').is_ok();
+            out.extend_from_slice(&bytes[..len]);
+            out.push(b'Z');
+            return;
         }
         let Some(dt) = DateTime::<Utc>::from_timestamp_micros(self.unix_us) else {
-            return false;
+            return;
         };
         let _ = write!(
             out,
@@ -67,23 +69,19 @@ impl ExDateTime {
                 frac /= 10;
             }
             let prec = usize::from(self.precision.min(6));
-            let frac_str = std::str::from_utf8(&digits[..prec]).unwrap_or("");
-            let _ = out.write_char('.');
-            let _ = out.write_str(frac_str);
+            out.push(b'.');
+            out.extend_from_slice(&digits[..prec]);
         }
-        let _ = out.write_char('Z');
-        true
+        out.push(b'Z');
     }
 }
 
 /// `FieldParser.parse_timestamp/1` for an integer epoch.
+#[inline]
 pub(super) fn parse_epoch(ts: i128) -> Option<ExDateTime> {
     let (us, precision) = if ts > 1_000_000_000_000_000_000 {
-        let seconds = match u64::try_from(ts) {
-            Ok(ns) => i128::from(ns / 1_000_000_000),
-            Err(_) => ts / 1_000_000_000,
-        };
-        (seconds.checked_mul(1_000_000)?, 0)
+        let seconds = (ts as u64) / 1_000_000_000;
+        (i128::from(seconds) * 1_000_000, 0)
     } else if ts > 1_000_000_000_000 {
         (ts.checked_mul(1_000)?, 3)
     } else {
@@ -150,19 +148,19 @@ impl Part<'_> {
     }
 
     #[inline(always)]
-    fn write_to(&self, out: &mut impl std::fmt::Write) {
+    fn write_to(&self, out: &mut Vec<u8>) {
         match self {
             Part::Nil => {}
             Part::Str(s) => {
-                let _ = out.write_str(s);
+                out.extend_from_slice(s.as_bytes());
             }
             Part::Unsigned(i) if *i < 10 => {
-                let _ = out.write_char(char::from(b'0' + *i as u8));
+                out.push(b'0' + *i as u8);
             }
             Part::Unsigned(i) => {
                 let mut buf = [0; 20];
                 let digits = crate::arena::decimal_bytes(*i, &mut buf);
-                let _ = out.write_str(std::str::from_utf8(digits).unwrap());
+                out.extend_from_slice(digits);
             }
             Part::Int(i) => {
                 let _ = write!(out, "{i}");
@@ -176,14 +174,15 @@ impl Part<'_> {
 }
 
 /// Elixir `to_string/1` of a decoded JSON scalar.
-fn write_json_to_writer(v: &Value, out: &mut impl std::fmt::Write) {
+#[cold]
+fn write_json_to_writer(v: &Value, out: &mut Vec<u8>) {
     match v {
         Value::Null => {}
         Value::Bool(b) => {
-            let _ = out.write_str(if *b { "true" } else { "false" });
+            out.extend_from_slice(if *b { b"true" } else { b"false" });
         }
         Value::String(s) => {
-            let _ = out.write_str(s);
+            out.extend_from_slice(s.as_bytes());
         }
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -211,17 +210,17 @@ pub(super) const OBSERVATION_PARTS: usize = 24;
 /// parts joined with `|`.
 pub(super) fn hash_observation(
     parts: &[Part<'_>; OBSERVATION_PARTS],
-    writer: &mut String,
+    writer: &mut Vec<u8>,
     out: &mut [u8; 36],
 ) {
     writer.clear();
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
-            writer.push('|');
+            writer.push(b'|');
         }
         part.write_to(writer);
     }
-    let digest = Sha256::digest(writer.as_bytes());
+    let digest = Sha256::digest(writer.as_slice());
     out[..4].copy_from_slice(b"obs-");
     encode_hex_lower(&digest[..16], &mut out[4..36]);
 }

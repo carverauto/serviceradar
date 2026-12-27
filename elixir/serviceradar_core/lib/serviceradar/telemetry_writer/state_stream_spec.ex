@@ -418,8 +418,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
-      partitioned = "v1.#{token}.#{source.subject}"
-      filters = if spec.block == 0, do: [partitioned, source.subject], else: partitioned
+      prefix = String.replace_suffix(source.subject, ".>", "")
+      partitioned = "#{prefix}.v1.#{token}.>"
+
+      filters =
+        cond do
+          spec.block != 0 -> partitioned
+          prefix == source.subject -> [source.subject, partitioned]
+          true -> source.subject
+        end
 
       %{spec |
         stream: source.stream_name,

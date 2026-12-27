@@ -169,8 +169,8 @@ impl PullSession {
         Ok(Some(effective))
     }
 
-    pub fn resume_handoff(&mut self) {
-        if self.recover_after.is_some() {
+    pub fn resume_handoff(&mut self, returned: &crate::lease::ReturnedDeliveries) {
+        if self.recover_after.is_some() && returned.covers(self.consumer.cached_info()) {
             self.recover_after = Some(Instant::now());
         }
     }
@@ -187,19 +187,29 @@ impl PullSession {
     /// arrives or the pull settles (completion, byte budget, status, expiry, or
     /// missed heartbeat).
     pub async fn next_message(&mut self) -> Result<Option<PulledMessage>> {
-        self.next_message_inner(None).await
+        self.next_message_inner(None, true).await
     }
 
     /// Same as [`Self::next_message`], returning `Ok(None)` if `wait` elapses
     /// before a message arrives **without** settling the still-open long-poll
     /// pull.
     pub async fn next_message_timeout(&mut self, wait: Duration) -> Result<Option<PulledMessage>> {
-        self.next_message_inner(Some(Instant::now() + wait)).await
+        self.next_message_inner(Some(Instant::now() + wait), true).await
+    }
+
+    pub async fn next_with_external_timer(&mut self) -> Result<Option<PulledMessage>> {
+        self.next_message_inner(None, false).await
+    }
+
+    pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        self.recover_after.filter(|&t| t > now)
+            .or_else(|| self.capacity.next_timeout().map(|(t, _)| t))
     }
 
     async fn next_message_inner(
         &mut self,
         caller_deadline: Option<Instant>,
+        own_timer: bool,
     ) -> Result<Option<PulledMessage>> {
         loop {
             if self.recover_after.is_some_and(|after| Instant::now() < after) {
@@ -231,9 +241,13 @@ impl PullSession {
                     self.settle_active_pull(PullSettlementReason::Cancelled);
                     return Ok(None);
                 };
-                tokio::select! {
-                    msg = sub.next() => Some(msg),
-                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)) => None,
+                if own_timer {
+                    tokio::select! {
+                        msg = sub.next() => Some(msg),
+                        _ = tokio::time::sleep_until(sleep_until.into()) => None,
+                    }
+                } else {
+                    Some(sub.next().await)
                 }
             };
 
@@ -365,7 +379,7 @@ impl PullSession {
     ///
     /// A delivery's progress timestamp only advances after the flush
     /// succeeds, so a failed flush leaves it due on the next call.
-    pub async fn send_due_heartbeats(&mut self) -> Result<usize> {
+    pub async fn send_due_heartbeats(&mut self, deadline: Instant) -> Result<usize> {
         let now = Instant::now();
         let due = self
             .in_flight
@@ -380,7 +394,7 @@ impl PullSession {
             sent.push(consumer_seq);
             batcher.queue_progress(reply, stream_seq, consumer_seq);
         }
-        batcher.flush().await?;
+        flush_progress(deadline, batcher.flush()).await?;
         self.in_flight.mark_progress_sent(sent, now);
         Ok(count)
     }
@@ -407,14 +421,17 @@ impl PullSession {
     /// 3. Removes all of them, plus `held_handles`, from in-flight tracking.
     /// 4. Sends immediate `-NAK` (`AckKind::Nak(None)`) for every one of them
     ///    in one pipelined flush so another replica receives them right away.
-    pub async fn shutdown_handoff(&mut self, held_handles: Vec<AckHandle>) -> Result<FlushReport> {
+    pub async fn shutdown_handoff(&mut self, held_handles: Vec<AckHandle>) -> Result<(FlushReport, crate::lease::ReturnedDeliveries)> {
         let mut handles = held_handles;
         self.drain_buffered_handles(&mut handles);
+        let mut returned = crate::lease::ReturnedDeliveries::default();
+        handles.sort_unstable_by_key(|h| h.stream_sequence);
         for handle in &handles {
+            returned.record(handle);
             self.mark_settled(handle);
         }
         let mut batcher = self.create_ack_batcher();
-        batcher.nack_all_immediate(handles).await
+        Ok((batcher.nack_all_immediate(handles).await?, returned))
     }
 
     pub fn update_pull_config(&mut self, config: PullConfig) {
@@ -465,4 +482,16 @@ impl PullSession {
     pub fn config(&self) -> &PullConfig {
         &self.config
     }
+}
+
+async fn flush_progress(deadline: Instant, flush: impl std::future::Future<Output = Result<FlushReport>>) -> Result<FlushReport> {
+    tokio::time::timeout_at(deadline.into(), flush).await
+        .map_err(|_| PullError::Ack("progress deadline exceeded".into()))?
+}
+
+#[tokio::test]
+async fn stalled_progress_cannot_consume_the_handback_interval() {
+    let deadline = Instant::now() + Duration::from_millis(10);
+    let flush = flush_progress(deadline, std::future::pending());
+    assert!(matches!(tokio::time::timeout(Duration::from_secs(1), flush).await, Ok(Err(PullError::Ack(_)))));
 }

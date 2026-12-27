@@ -24,27 +24,30 @@ use crate::transforms::ids::{encode_hex_lower, format_uuid_bytes_lower};
 
 #[inline]
 fn write_2digits(dst: &mut [u8], offset: usize, value: u32) {
-    dst[offset] = b'0' + (value / 10) as u8;
-    dst[offset + 1] = b'0' + (value % 10) as u8;
+    const PAIRS: [[u8; 2]; 100] = {
+        let mut pairs = [[0; 2]; 100];
+        let mut i = 0;
+        while i < 100 {
+            pairs[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+            i += 1;
+        }
+        pairs
+    };
+    dst[offset..offset + 2].copy_from_slice(&PAIRS[value as usize]);
 }
 
 #[inline]
 fn write_4digits(dst: &mut [u8], offset: usize, value: i64) {
     let v = value.clamp(0, 9999) as u32;
-    dst[offset] = b'0' + (v / 1000) as u8;
-    dst[offset + 1] = b'0' + ((v / 100) % 10) as u8;
-    dst[offset + 2] = b'0' + ((v / 10) % 10) as u8;
-    dst[offset + 3] = b'0' + (v % 10) as u8;
+    write_2digits(dst, offset, v / 100);
+    write_2digits(dst, offset + 2, v % 100);
 }
 
 #[inline]
 fn write_6digits(dst: &mut [u8], offset: usize, value: u32) {
-    dst[offset] = b'0' + (value / 100_000) as u8;
-    dst[offset + 1] = b'0' + ((value / 10_000) % 10) as u8;
-    dst[offset + 2] = b'0' + ((value / 1_000) % 10) as u8;
-    dst[offset + 3] = b'0' + ((value / 100) % 10) as u8;
-    dst[offset + 4] = b'0' + ((value / 10) % 10) as u8;
-    dst[offset + 5] = b'0' + (value % 10) as u8;
+    write_2digits(dst, offset, value / 10_000);
+    write_2digits(dst, offset + 2, value / 100 % 100);
+    write_2digits(dst, offset + 4, value % 100);
 }
 
 /// Converts days since Unix epoch (1970-01-01) to Gregorian `(year, month, day)`

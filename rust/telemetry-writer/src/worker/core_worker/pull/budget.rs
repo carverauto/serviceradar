@@ -135,6 +135,8 @@ pub(in crate::worker::core_worker) fn build_bindings(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PullBudgetUsage {
     pub(super) reservation_shares: usize,
+    pub(super) waiting_bytes: usize,
+    pub(super) oversize: bool,
     pub(super) in_flight_messages: usize,
     pub(super) pending_pull_messages: usize,
     pub(super) in_flight_bytes: usize,
@@ -142,6 +144,13 @@ pub(super) struct PullBudgetUsage {
 }
 
 impl PullBudgetUsage {
+    pub(super) fn reserve_for_large_pull(&mut self, capacity: &jetstream_pull::PullCapacity, current: bool) {
+        if let Some(floor) = capacity.oversize_floor() && !capacity.has_active_pull() {
+            self.waiting_bytes = self.waiting_bytes.saturating_add(floor.saturating_add(1));
+            self.oversize |= current;
+        }
+    }
+
     pub(super) fn total_messages(self) -> usize {
         self.in_flight_messages
             .saturating_add(self.pending_pull_messages)
@@ -163,7 +172,10 @@ pub(super) fn pull_grant_for_binding(
     binding_in_flight_msgs: usize,
     binding_in_flight_bytes: usize,
 ) -> (usize, usize) {
-    let shares = worker_usage.reservation_shares.max(1);
+    if worker_usage.waiting_bytes > 0 && !worker_usage.oversize {
+        return (0, 0);
+    }
+    let shares = if worker_usage.oversize { 1 } else { worker_usage.reservation_shares.max(1) };
     let worker_free_msgs = worker_max_msgs.saturating_sub(worker_usage.total_messages());
     let worker_free_bytes = worker_max_bytes.saturating_sub(worker_usage.total_bytes());
     let binding_free_msgs = binding_max_msgs.saturating_sub(binding_in_flight_msgs);

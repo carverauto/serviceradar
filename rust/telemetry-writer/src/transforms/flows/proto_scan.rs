@@ -64,6 +64,7 @@ pub(super) struct DecodedAttribution<'a> {
     pub(super) container_id: &'a str,
 }
 
+#[inline(always)]
 pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, wire::WireError> {
     let mut f = DecodedFlow {
         as_path_bytes: bytes,

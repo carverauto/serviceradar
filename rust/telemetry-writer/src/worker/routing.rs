@@ -198,19 +198,28 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
     format!("{}-b{:03}", durable_name(base, consumer), block_id)
 }
 
-pub(super) fn logical_subject(subject: &str) -> &str {
-    if let Some((block, source)) = subject.strip_prefix("v1.b").and_then(|s| s.split_once('.'))
-        && block.len() == 3 && block.bytes().all(|b| b.is_ascii_digit())
-        && matches!(block.parse::<u16>(), Ok(0..=127))
-    {
-        return source;
+pub(super) fn partition(subject: &str) -> Option<(u16, &str, &str)> {
+    let (prefix, rest) = subject.split_once(".v1.b")?;
+    if !matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
+        | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
+        | "arancini.peers" | "signals.analytics.inventory" | "signals.analytics.predictions"
+        | "mqtt.events") { return None; }
+    let (block, tail) = rest.split_once('.')?;
+    if block.len() != 3 || tail.is_empty() || !block.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    subject
+    let id = block.parse::<u16>().ok()?;
+    (id < 128).then_some((id, prefix, tail))
 }
 
-/// Routes a delivered subject to its dataset, in `batcher_rules/0` order.
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
-    let subject = logical_subject(subject);
+    if let Some((_, prefix, tail)) = partition(subject) {
+        return logical_dataset(&format!("{prefix}.{tail}"));
+    }
+    logical_dataset(subject)
+}
+
+pub(super) fn logical_dataset(subject: &str) -> DatasetId {
     let is = |token: &str| subject == token || has_child(subject, token);
     let starts = |prefix: &str| subject.starts_with(prefix);
 
@@ -375,16 +384,18 @@ mod tests {
 
     #[test]
     fn subjects_route_like_the_event_writer_pipeline() {
+        assert_eq!(partition("logs.v1.b017.example"), Some((17, "logs", "example")));
+        assert_eq!(partition("logs.custom.v1.b017.example"), None);
         let cases = [
             ("events.syslog.processed", DatasetId::Default),
             ("events.flow.attribution", DatasetId::FlowAttributionUpdates),
             ("events.ocsf.processed", DatasetId::Events),
             ("logs.otel.processed", DatasetId::Logs),
             ("logs.custom.region.example", DatasetId::Logs),
-            ("v1.b017.logs.custom.region.example", DatasetId::Logs),
-            ("v1.b127.metrics.custom.region.example", DatasetId::Metrics),
-            ("v1.b000.pdns.ocsf", DatasetId::PowerDns),
-            ("v1.b128.logs.custom", DatasetId::Default),
+            ("logs.v1.b017.custom.region.example", DatasetId::Logs),
+            ("metrics.v1.b127.custom.region.example", DatasetId::Metrics),
+            ("pdns.ocsf.v1.b000.example", DatasetId::PowerDns),
+            ("logs.v1.b128.custom", DatasetId::Logs),
             ("exposure.dimensions.cve", DatasetId::ExposureDimensions),
             ("exposure.snapshot.page", DatasetId::ExposureSnapshots),
             (

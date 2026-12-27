@@ -192,7 +192,7 @@ fn lease_helpers_and_fencing_guard() {
         owner_id: "writer-pod-0".to_string(),
         fencing_token: 3,
         revision: 11,
-        planned_handoff: false,
+        returned: Default::default(),
         expires_at_unix_ms: 5_000,
     };
     assert!(lease.verify_fence(3).is_ok());
@@ -216,6 +216,7 @@ fn lease_helpers_and_fencing_guard() {
         acquired_at_unix_ms: 1_000,
         expires_at_unix_ms: 16_000,
         handoff_requested: false,
+        returned: Default::default(),
     };
     let json = serde_json::to_vec(&rec).unwrap();
     let decoded: BlockLeaseRecord = serde_json::from_slice(&json).unwrap();

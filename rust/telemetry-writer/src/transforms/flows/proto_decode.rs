@@ -165,28 +165,32 @@ pub(super) fn transform_flow_protobuf(
     let start_us = start.map(|t| t.unix_us);
     let end_us = end.map(|t| t.unix_us);
 
-    for (name, v) in [
-        ("src_port", flow.src_port),
-        ("dst_port", flow.dst_port),
-        ("proto", flow.proto),
-        ("tcp_flags", flow.tcp_flags),
-        ("in_if", flow.in_if),
-        ("out_if", flow.out_if),
-    ] {
-        if i32::try_from(v).is_err() {
-            return Ok(out_of_range(name, v));
+    if flow.src_port | flow.dst_port | flow.proto | flow.tcp_flags | flow.in_if | flow.out_if > i32::MAX as u32 {
+        for (name, v) in [
+            ("src_port", flow.src_port),
+            ("dst_port", flow.dst_port),
+            ("proto", flow.proto),
+            ("tcp_flags", flow.tcp_flags),
+            ("in_if", flow.in_if),
+            ("out_if", flow.out_if),
+        ] {
+            if i32::try_from(v).is_err() {
+                return Ok(out_of_range(name, v));
+            }
         }
     }
-    for (name, v) in [
-        ("bytes", flow.bytes),
-        ("packets", flow.packets),
-        ("bytes_in", flow.bytes_in),
-        ("bytes_out", flow.bytes_out),
-        ("packets_in", flow.packets_in),
-        ("packets_out", flow.packets_out),
-    ] {
-        if counter_i64(v).is_none() {
-            return Ok(out_of_range(name, v));
+    if flow.bytes | flow.packets | flow.bytes_in | flow.bytes_out | flow.packets_in | flow.packets_out > i64::MAX as u64 {
+        for (name, v) in [
+            ("bytes", flow.bytes),
+            ("packets", flow.packets),
+            ("bytes_in", flow.bytes_in),
+            ("bytes_out", flow.bytes_out),
+            ("packets_in", flow.packets_in),
+            ("packets_out", flow.packets_out),
+        ] {
+            if counter_i64(v).is_none() {
+                return Ok(out_of_range(name, v));
+            }
         }
     }
     let Ok(sampling_rate) = i32::try_from(flow.sampling_rate.max(1)) else {
@@ -248,7 +252,7 @@ pub(super) fn transform_flow_protobuf(
         Part::Nil,
     ];
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(&parts, &mut arena.scratch_str, &mut obs_id_buf);
+    hash_observation(&parts, &mut arena.scratch_bytes, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) {
@@ -310,24 +314,16 @@ pub(super) fn transform_flow_protobuf(
             sink.push_null();
         } // 38: dst_prefix_tags
         sink.push_opt_i64(
-            (flow.bytes_in > 0)
-                .then(|| counter_i64(flow.bytes_in))
-                .flatten(),
+            (flow.bytes_in > 0).then_some(flow.bytes_in as i64),
         ); // 39: bytes_in
         sink.push_opt_i64(
-            (flow.bytes_out > 0)
-                .then(|| counter_i64(flow.bytes_out))
-                .flatten(),
+            (flow.bytes_out > 0).then_some(flow.bytes_out as i64),
         ); // 40: bytes_out
         sink.push_opt_i64(
-            (flow.packets_in > 0)
-                .then(|| counter_i64(flow.packets_in))
-                .flatten(),
+            (flow.packets_in > 0).then_some(flow.packets_in as i64),
         ); // 41: packets_in
         sink.push_opt_i64(
-            (flow.packets_out > 0)
-                .then(|| counter_i64(flow.packets_out))
-                .flatten(),
+            (flow.packets_out > 0).then_some(flow.packets_out as i64),
         ); // 42: packets_out
         sink.push_i32(sampling_rate); // 43: sampling_rate
         sink.push_i32(0); // 44: attribution_version

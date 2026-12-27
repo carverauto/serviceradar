@@ -40,7 +40,7 @@ pub(in crate::worker) fn required_durables(
         .collect()
 }
 
-const MAX_IDLE_WAIT: Duration = Duration::from_millis(20);
+const POLL_TURN: Duration = Duration::from_millis(20);
 const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 
@@ -76,13 +76,17 @@ impl CoreWorker {
                     return Poll::Pending;
                 }
                 let polled = {
-                    let next = std::pin::pin!(session.next_message());
+                    let next = std::pin::pin!(session.next_with_external_timer());
                     next.poll(cx)
                 };
                 match polled {
-                    Poll::Ready(Ok(Some(msg))) => Poll::Ready(Ok(msg)),
+                    Poll::Ready(Ok(Some(msg))) => Poll::Ready(Ok(Some(msg))),
                     Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-                    Poll::Ready(Ok(None)) => { state.observe_idle(); Poll::Pending }
+                    Poll::Ready(Ok(None)) if !session.capacity().has_active_pull() => {
+                        state.observe_idle();
+                        Poll::Ready(Ok(None))
+                    }
+                    Poll::Ready(Ok(None)) => Poll::Pending,
                     Poll::Pending => Poll::Pending,
                 }
             })
@@ -91,8 +95,9 @@ impl CoreWorker {
             biased;
             _ = shutdown.changed() => {}
             _ = tokio::time::sleep(wait) => {}
-            (idx, result) = ready => match result {
-                Ok(msg) => {
+            (idx, result) = tokio::task::unconstrained(ready) => match result {
+                Ok(None) => {}
+                Ok(Some(msg)) => {
                     if let Ok(info) = msg.message.info() {
                         self.bindings[idx].pending = (Instant::now(), info.pending);
                     }
@@ -165,6 +170,9 @@ impl CoreWorker {
         for (bi, b) in self.bindings.iter().enumerate() {
             let Some(session) = &b.session else { continue };
             usage.reservation_shares += 1;
+            if b.consumer.is_some() && !b.lease_block_id.is_some_and(|id| self.leases.draining(id)) {
+                usage.reserve_for_large_pull(session.capacity(), bi == binding);
+            }
             let (count, size) = session.buffered_usage();
             usage.in_flight_messages += count;
             usage.in_flight_bytes += size;
@@ -246,7 +254,7 @@ impl CoreWorker {
         let mut any = false;
         let mut budget_full = false;
         let turn = Instant::now();
-        let budget = self.leases.remaining().unwrap_or(MAX_IDLE_WAIT).min(MAX_IDLE_WAIT);
+        let budget = self.leases.remaining().unwrap_or(POLL_TURN).min(POLL_TURN);
         for offset in 0..len {
             if self.shutting_down()
                 || !self.health.is_ready()
@@ -331,8 +339,8 @@ impl CoreWorker {
                         return false;
                     }
                     let lease = &self.leases.held[&id];
-                    if lease.planned_handoff && state.bound_fence != Some(lease.fencing_token) {
-                        session.resume_handoff();
+                    if state.bound_fence != Some(lease.fencing_token) {
+                        session.resume_handoff(&lease.returned);
                     }
                     state.bound_fence = Some(lease.fencing_token);
                 }
@@ -389,7 +397,7 @@ impl CoreWorker {
                     return processed > 0;
                 }
                 let idle = self.bindings[bi].pending.1 == 0;
-                if !idle || session.capacity().oversize_floor().is_some() {
+                if !idle {
                     usage.reservation_shares = 1;
                 }
                 let (grant_msgs, grant_bytes) = pull_grant_for_binding(
@@ -434,7 +442,7 @@ impl CoreWorker {
                 return processed > 0;
             };
             if Instant::now() >= deadline { return processed > 0; }
-            match session.next_message().now_or_never().unwrap_or(Ok(None)) {
+            match session.next_with_external_timer().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
                     if let Ok(info) = pulled.message.info() {
                         state.pending = (Instant::now(), info.pending);
@@ -464,37 +472,4 @@ impl CoreWorker {
         }
     }
 
-    /// Immediately `-NAK`s every delivery still held before `deadline` so
-    /// another replica takes it now instead of waiting for `ack_wait`.
-    pub(super) async fn hand_back_remaining_with_deadline(
-        &mut self,
-        io: &mut Io,
-        deadline: Instant,
-    ) {
-        self.handback.extend(self.tracker.drain_all_held());
-        for binding in &mut self.bindings {
-            self.handback.append(&mut binding.pending_acks);
-            if let Some(session) = &mut binding.session {
-                session.drain_buffered_handles(&mut self.handback);
-            }
-        }
-        self.held.clear();
-        self.handback.sort_unstable_by_key(|handle| handle.stream_sequence);
-        let mut batcher = jetstream_pull::AckBatcher::new(
-            io.client.clone(),
-            async_nats::jetstream::consumer::AckPolicy::Explicit,
-            false,
-        );
-        let send = batcher.nack_all_immediate(self.handback.iter().map(super::ingest::clone_handle));
-        match tokio::time::timeout_at(deadline.into(), send).await {
-            Ok(Ok(report)) => {
-                self.handback.clear();
-                self.metrics.messages_naked.fetch_add(
-                    report.naks_sent as u64, std::sync::atomic::Ordering::Relaxed,
-                );
-            }
-            Ok(Err(err)) => warn!(error = %err, "shutdown hand-back failed"),
-            Err(_) => warn!("shutdown hand-back timed out"),
-        }
-    }
 }

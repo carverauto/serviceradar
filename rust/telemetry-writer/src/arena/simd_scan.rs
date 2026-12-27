@@ -21,6 +21,15 @@ use super::{CSV_COLUMN_SEP, CSV_ROW_DELIM};
 #[inline]
 fn first_match_csv_scalar(bytes: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
+    while bytes.len().saturating_sub(i) >= 8 {
+        let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let diff = (word ^ u64::from_le_bytes([CSV_ROW_DELIM; 8])) & 0xfefe_fefe_fefe_fefe;
+        let hits = diff.wrapping_sub(0x0101_0101_0101_0101) & !diff & 0x8080_8080_8080_8080;
+        if hits != 0 {
+            return Some(i + hits.trailing_zeros() as usize / 8);
+        }
+        i += 8;
+    }
     while i < bytes.len() {
         let b = bytes[i];
         if b == CSV_COLUMN_SEP || b == CSV_ROW_DELIM {

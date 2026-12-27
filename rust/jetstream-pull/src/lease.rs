@@ -24,6 +24,27 @@ pub fn block_lease_key(block_id: u16) -> String {
     format!("block.{block_id:03}")
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedDeliveries(HashMap<String, (u64, u64)>);
+
+impl ReturnedDeliveries {
+    pub fn record(&mut self, handle: &crate::AckHandle) {
+        let entry = self.0.entry(handle.consumer.clone()).or_insert((0, 0));
+        if entry.1 != 0 && entry.0.checked_add(1) != Some(handle.consumer_sequence) {
+            entry.1 = u64::MAX;
+        }
+        entry.0 = handle.consumer_sequence;
+        entry.1 = entry.1.saturating_add(1);
+    }
+
+    pub(crate) fn covers(&self, info: &async_nats::jetstream::consumer::Info) -> bool {
+        let last = info.delivered.consumer_sequence;
+        let count = info.num_ack_pending as u64;
+        info.ack_floor.consumer_sequence.checked_add(count) == Some(last)
+            && self.0.get(&info.name) == Some(&(last, count))
+    }
+}
+
 /// JSON value persisted per block in `telemetry_block_leases`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockLeaseRecord {
@@ -33,6 +54,8 @@ pub struct BlockLeaseRecord {
     pub acquired_at_unix_ms: u64,
     pub expires_at_unix_ms: u64,
     pub handoff_requested: bool,
+    #[serde(default)]
+    pub returned: ReturnedDeliveries,
 }
 
 /// Active lease handle returned on successful acquire or renewal.
@@ -42,7 +65,7 @@ pub struct BlockLease {
     pub owner_id: String,
     pub fencing_token: u64,
     pub revision: u64,
-    pub planned_handoff: bool,
+    pub returned: ReturnedDeliveries,
     pub expires_at_unix_ms: u64,
 }
 
@@ -115,7 +138,7 @@ pub trait BlockLeaseClient {
 
     /// Releases a lease as a planned handoff (SIGTERM / rebalance, D11) so the
     /// next holder may acquire immediately with a strictly higher fencing token.
-    fn release_handoff(&self, lease: &BlockLease) -> impl Future<Output = Result<()>> + Send;
+    fn release_handoff(&self, lease: &BlockLease, returned: ReturnedDeliveries) -> impl Future<Output = Result<()>> + Send;
 
     /// Reads the current persisted lease record for `block_id`, if present.
     fn current(
@@ -236,7 +259,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
         let expires_at_unix_ms = now_ms.saturating_add(self.ttl_ms());
 
         let existing = self.read_entry(&key).await?;
-        let mut planned_handoff = false;
+        let mut returned = ReturnedDeliveries::default();
         let (expected_rev, fencing_token) = match existing {
             None => {
                 let mut stream = self.store.stream.clone();
@@ -246,7 +269,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             Some(entry) => {
                 if entry.operation == Operation::Put {
                     let record = Self::decode_record(&entry.value)?;
-                    planned_handoff = record.handoff_requested;
+                    if record.handoff_requested { returned = record.returned; }
                     let actively_held = !record.handoff_requested
                         && !record.owner_id.is_empty()
                         && record.owner_id != self.config.owner_id
@@ -272,6 +295,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             acquired_at_unix_ms: now_ms,
             expires_at_unix_ms,
             handoff_requested: false,
+            returned: ReturnedDeliveries::default(),
         };
         let payload = Self::encode_record(&record)?;
 
@@ -303,7 +327,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             owner_id: self.config.owner_id.clone(),
             fencing_token,
             revision,
-            planned_handoff,
+            returned,
             expires_at_unix_ms,
         })
     }
@@ -326,6 +350,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             acquired_at_unix_ms: now_ms,
             expires_at_unix_ms,
             handoff_requested: false,
+            returned: ReturnedDeliveries::default(),
         };
         let payload = Self::encode_record(&record)?;
 
@@ -335,7 +360,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
                 owner_id: self.config.owner_id.clone(),
                 fencing_token: lease.fencing_token,
                 revision,
-                planned_handoff: lease.planned_handoff,
+                returned: lease.returned.clone(),
                 expires_at_unix_ms,
             }),
             Err(err) if err.kind() == UpdateErrorKind::WrongLastRevision => Err(self
@@ -345,7 +370,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
         }
     }
 
-    async fn release_handoff(&self, lease: &BlockLease) -> Result<()> {
+    async fn release_handoff(&self, lease: &BlockLease, returned: ReturnedDeliveries) -> Result<()> {
         if lease.owner_id != self.config.owner_id {
             return Err(PullError::LeaseContended {
                 block_id: lease.block_id,
@@ -360,6 +385,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             acquired_at_unix_ms: unix_now_ms(),
             expires_at_unix_ms: 0,
             handoff_requested: true,
+            returned,
         };
         let payload = Self::encode_record(&record)?;
 

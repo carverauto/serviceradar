@@ -23,7 +23,7 @@ use jetstream_pull::AckBatcher;
 use tracing::warn;
 
 use super::ingest::clone_handle;
-use super::{CoreWorker, Io};
+use super::{CoreWorker, Io, HEARTBEAT_CHECK_INTERVAL};
 
 impl CoreWorker {
     /// Moves ack-ready handles from the tracker onto their binding's queue.
@@ -45,30 +45,21 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Option<Instant>,
     ) {
-        let deadline = self.lease_deadline(deadline);
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + self.config.shutdown_drain_timeout);
+        let deadline = self.lease_deadline(Some(deadline)).unwrap();
         self.collect_ack_ready();
         for bi in 0..self.bindings.len() {
             if self.bindings[bi].pending_acks.is_empty() {
                 continue;
             }
-            if deadline.is_some_and(|d| Instant::now() >= d) {
+            if Instant::now() >= deadline {
                 return;
             }
             let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
             batcher.queue_acks(self.bindings[bi].pending_acks.iter().map(clone_handle));
-            let flush_res = match deadline {
-                Some(d) => match tokio::time::timeout_at(d.into(), batcher.flush()).await {
-                    Ok(res) => res,
-                    Err(_) => {
-                        warn!(
-                            consumer = %self.bindings[bi].durable,
-                            pending = self.bindings[bi].pending_acks.len(),
-                            "batched +ACK flush timed out at shutdown deadline"
-                        );
-                        return;
-                    }
-                },
-                None => batcher.flush().await,
+            let Ok(flush_res) = tokio::time::timeout_at(deadline.into(), batcher.flush()).await else {
+                warn!(consumer = %self.bindings[bi].durable, "batched +ACK flush timed out");
+                return;
             };
             if let Err(err) = flush_res {
                 warn!(
@@ -90,6 +81,65 @@ impl CoreWorker {
             self.metrics
                 .messages_acked
                 .fetch_add(acked, Ordering::Relaxed);
+        }
+    }
+    /// Immediately `-NAK`s every delivery still held before `deadline` so
+    /// another replica takes it now instead of waiting for `ack_wait`.
+    pub(super) async fn hand_back_remaining_with_deadline(
+        &mut self,
+        io: &mut Io,
+        deadline: Instant,
+    ) -> Option<std::collections::HashMap<u16, jetstream_pull::lease::ReturnedDeliveries>> {
+        self.handback.extend(self.tracker.drain_all_held());
+        for binding in &mut self.bindings {
+            self.handback.append(&mut binding.pending_acks);
+            if let Some(session) = &mut binding.session {
+                session.drain_buffered_handles(&mut self.handback);
+            }
+        }
+        self.held.clear();
+        self.handback.sort_unstable_by_key(|handle| handle.stream_sequence);
+        let mut batcher = jetstream_pull::AckBatcher::new(
+            io.client.clone(),
+            async_nats::jetstream::consumer::AckPolicy::Explicit,
+            false,
+        );
+        let send = batcher.nack_all_immediate(self.handback.iter().map(super::ingest::clone_handle));
+        match tokio::time::timeout_at(deadline.into(), send).await {
+            Ok(Ok(report)) => {
+                let mut returned = std::collections::HashMap::new();
+                for handle in &self.handback {
+                    if let Some(id) = self.binding_index(&handle.stream, &handle.consumer)
+                        .and_then(|bi| self.bindings[bi].lease_block_id)
+                    {
+                        returned.entry(id).or_insert_with(jetstream_pull::lease::ReturnedDeliveries::default).record(handle);
+                    }
+                }
+                self.handback.clear();
+                self.metrics.messages_naked.fetch_add(
+                    report.naks_sent as u64, std::sync::atomic::Ordering::Relaxed,
+                );
+                return Some(returned);
+            }
+            Ok(Err(err)) => warn!(error = %err, "shutdown hand-back failed"),
+            Err(_) => warn!("shutdown hand-back timed out"),
+        }
+        None
+    }
+}
+
+impl CoreWorker {
+    pub(super) async fn heartbeat_if_due(&mut self, deadline: Instant) {
+        if self.last_heartbeat.elapsed() < HEARTBEAT_CHECK_INTERVAL { return; }
+        self.last_heartbeat = Instant::now();
+        let deadline = self.lease_deadline(Some(deadline)).unwrap();
+        for b in &mut self.bindings {
+            if Instant::now() >= deadline { return; }
+            if let Some(session) = b.session.as_mut()
+                && let Err(err) = session.send_due_heartbeats(deadline).await
+            {
+                warn!(consumer = %b.durable, error = %err, "progress heartbeat failed");
+            }
         }
     }
 }

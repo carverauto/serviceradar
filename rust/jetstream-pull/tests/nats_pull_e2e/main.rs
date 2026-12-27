@@ -220,13 +220,13 @@ async fn graceful_shutdown_handoff_naks_held_messages_immediately() {
 
     // Consumer 1 stops gracefully and hands back held messages immediately.
     let stop_start = Instant::now();
-    let report = s1.shutdown_handoff(held).await.unwrap();
+    let (report, returned) = s1.shutdown_handoff(held).await.unwrap();
     assert_eq!(report.naks_sent, 3);
 
     // Second consumer must receive all 3 messages well before ack_wait (30 s).
     let b2 = BindOnlyConsumer::new(nats.js.clone(), "HANDOFF", "writer-handoff", cfg).unwrap();
     let mut s2 = b2.into_session_with_retry(true).await.unwrap();
-    s2.resume_handoff();
+    s2.resume_handoff(&returned);
     s2.pull(16, 1024 * 1024).await.unwrap();
 
     let mut redelivered = Vec::new();
@@ -437,10 +437,9 @@ async fn kv_block_lease_acquire_renew_handoff_and_fencing() {
     assert!(renewed_a.revision > lease_a.revision);
 
     // Planned handoff frees the block immediately for owner_b.
-    owner_a.release_handoff(&renewed_a).await.unwrap();
+    owner_a.release_handoff(&renewed_a, Default::default()).await.unwrap();
     let lease_b = owner_b.acquire(7).await.unwrap();
     assert_eq!(lease_b.owner_id, "writer-b");
-    assert!(!lease_a.planned_handoff && lease_b.planned_handoff);
     assert!(
         lease_b.fencing_token > renewed_a.fencing_token,
         "fencing token must strictly increase on handoff"
@@ -452,7 +451,7 @@ async fn kv_block_lease_acquire_renew_handoff_and_fencing() {
         renew_err,
         PullError::LeaseFenced { block_id: 7, .. }
     ));
-    let release_err = owner_a.release_handoff(&renewed_a).await.unwrap_err();
+    let release_err = owner_a.release_handoff(&renewed_a, Default::default()).await.unwrap_err();
     assert!(matches!(
         release_err,
         PullError::LeaseFenced { block_id: 7, .. }

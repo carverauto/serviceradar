@@ -177,7 +177,7 @@ pub(super) fn transform_flow_json(
         Part::Nil,
     ];
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(&parts, &mut arena.scratch_str, &mut obs_id_buf);
+    hash_observation(&parts, &mut arena.scratch_bytes, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
     let direction_label = infer_direction_label(
         bytes_in.and_then(|v| u64::try_from(v).ok()).unwrap_or(0),

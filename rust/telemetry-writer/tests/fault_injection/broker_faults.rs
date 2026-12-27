@@ -180,11 +180,11 @@ async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
     }
 
     let t0 = Instant::now();
-    let report = s1.shutdown_handoff(held).await.unwrap();
+    let (report, returned) = s1.shutdown_handoff(held).await.unwrap();
     assert_eq!(report.naks_sent, 4);
 
     let mut s2 = bind(cfg).await.unwrap();
-    s2.resume_handoff();
+    s2.resume_handoff(&returned);
     s2.pull(16, 1024 * 1024).await.unwrap();
     let mut got = Vec::new();
     for _ in 0..4 {
@@ -346,12 +346,12 @@ async fn balance_workers(total: u16, disjoint: bool) {
         bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
     }).await.unwrap();
     let stream = nats.js.create_stream(stream::Config {
-        name: "events".into(), subjects: vec!["v1.*.logs.>".into()], ..Default::default()
+        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
     }).await.unwrap();
     for block in 0..total {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: format!("v1.b{block:03}.logs.>"),
+            filter_subject: if block == 0 { "logs.>".into() } else { format!("logs.v1.b{block:03}.>") },
             ack_policy: consumer::AckPolicy::Explicit,
             ..Default::default()
         }).await.unwrap();
@@ -384,14 +384,20 @@ async fn balance_workers(total: u16, disjoint: bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     for block in 0..total {
-        publish_and_ack(&nats.js, &format!("v1.b{block:03}.logs.example"), serde_json::json!({
+        let subject = if block == 0 { "logs.custom.region.example".into() }
+            else { format!("logs.v1.b{block:03}.example") };
+        publish_and_ack(&nats.js, &subject, serde_json::json!({
             "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
             "severity_number": 9, "body": format!("block {block}")
         }).to_string()).await;
     }
-    while !workers.iter().all(|worker| worker.pool.health_state().totals().messages_acked == share) {
+    while workers.iter().map(|worker| worker.pool.health_state().totals().messages_acked).sum::<u64>()
+        < u64::from(total) * 2 - 1 {
         assert!(Instant::now() < deadline, "each replica must consume its block");
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for worker in &workers {
+        assert_eq!(worker.pool.health_state().totals().rows_stored, share);
     }
     if disjoint {
         let [remaining, lost] = workers;
@@ -422,12 +428,12 @@ async fn renews_during_initial_ordered_binding() {
         bucket: cfg.lease_bucket.clone(), ..Default::default()
     }).await.unwrap();
     let stream = nats.js.create_stream(stream::Config {
-        name: "events".into(), subjects: vec!["v1.*.logs.>".into()], ..Default::default()
+        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
     }).await.unwrap();
     for block in 0..128 {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: format!("v1.b{block:03}.logs.>"),
+            filter_subject: if block == 0 { "logs.>".into() } else { format!("logs.v1.b{block:03}.>") },
             ..Default::default()
         }).await.unwrap();
     }
@@ -453,4 +459,25 @@ async fn renews_during_initial_ordered_binding() {
         }
         panic!("broker disconnected during binding");
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn unobserved_delivery_keeps_ordered_handoff_closed() {
+    let nats = start_nats().await;
+    create_stream_and_durable(&nats.js, "GAP", "gap.>", "gap-reader", Duration::from_secs(30)).await;
+    for i in 0..3 {
+        publish_and_ack(&nats.js, "gap.example", format!("item-{i}")).await;
+    }
+    let bind = || jetstream_pull::BindOnlyConsumer::new(
+        nats.js.clone(), "GAP", "gap-reader", PullConfig::default(),
+    ).unwrap().into_session_with_retry(true);
+    let mut old = bind().await.unwrap();
+    old.pull(2, 1 << 20).await.unwrap();
+    let first = old.next_message().await.unwrap().unwrap();
+    let unseen = old.next_message().await.unwrap().unwrap();
+    drop(unseen);
+    let (_, returned) = old.shutdown_handoff(vec![first.handle]).await.unwrap();
+    let mut replacement = bind().await.unwrap();
+    replacement.resume_handoff(&returned);
+    assert!(replacement.pull(2, 1 << 20).await.unwrap().is_none());
 }

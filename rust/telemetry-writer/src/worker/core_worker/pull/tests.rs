@@ -233,3 +233,30 @@ fn custom_consumer_base_applies_only_to_shared_and_edge_durables() {
         "serviceradar-event-writer-snmp-traps-b000",
     ]);
 }
+
+#[test]
+fn staggered_idle_expirations_fund_a_large_delivery() {
+    let mut caps: Vec<_> = (0..256).map(|_| PullCapacity::new(1024, 8 << 20)).collect();
+    for cap in &mut caps[1..] {
+        cap.begin_pull(4, 128 << 10, Duration::from_secs(5), Duration::from_secs(1), Instant::now()).unwrap();
+    }
+    caps[0].record_oversize(128 << 10);
+    let grant = |caps: &[PullCapacity], current| {
+        let mut usage = PullBudgetUsage { reservation_shares: caps.len(), ..Default::default() };
+        for (i, cap) in caps.iter().enumerate() {
+            usage.reserve_for_large_pull(cap, i == current);
+            if let Some(active) = cap.active_pull() {
+                usage.pending_pull_messages += active.remaining_messages;
+                usage.pending_pull_bytes += active.remaining_bytes;
+            }
+        }
+        pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0)
+    };
+    for i in 1..=2 {
+        caps[i].settle_active_pull(jetstream_pull::PullSettlementReason::Expired);
+        assert_eq!(grant(&caps, i), (0, 0));
+    }
+    let (messages, bytes) = grant(&caps, 0);
+    assert!(messages > 0 && bytes > 256 << 10);
+    assert_eq!(bytes, 384 << 10);
+}

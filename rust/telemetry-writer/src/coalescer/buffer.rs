@@ -342,24 +342,21 @@ impl TableCoalescer {
         self.slots.push((msg_idx, start..self.text.len()));
     }
 
+    pub(crate) fn flush_at(&self, settings: &DatasetFlushSettings) -> Option<Instant> {
+        if settings.max_age_ms == 0 { return None; }
+        self.first_enqueued_at?.checked_add(Duration::from_millis(settings.max_age_ms))
+    }
+
     /// Returns `true` when any flush threshold (rows, bytes, or max age) is met.
     pub fn should_flush(&self, now: Instant, settings: &DatasetFlushSettings) -> bool {
-        let Some(first) = self.first_enqueued_at else {
-            return false;
-        };
+        if self.first_enqueued_at.is_none() { return false; }
         if settings.max_rows > 0 && self.row_count >= settings.max_rows as usize {
             return true;
         }
         if settings.max_bytes > 0 && self.byte_len >= settings.max_bytes as usize {
             return true;
         }
-        if settings.max_age_ms > 0 {
-            let max_age = Duration::from_millis(settings.max_age_ms);
-            if now.saturating_duration_since(first) >= max_age {
-                return true;
-            }
-        }
-        false
+        self.flush_at(settings).is_some_and(|at| at <= now)
     }
 
     /// Takes the accumulated batch and resets the coalescer for reuse.

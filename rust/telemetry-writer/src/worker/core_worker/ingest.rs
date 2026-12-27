@@ -30,7 +30,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformOutcome, dispatch_dataset, extract_leaf_source_header,
 };
 use crate::worker::health::unix_now_ns;
-use crate::worker::routing::dataset_for_subject;
+use crate::worker::routing::{logical_dataset, partition};
 
 /// What the transform asked for, after sinks were inspected.
 enum Disposition {
@@ -50,8 +50,25 @@ impl CoreWorker {
         let received_at_us =
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
         let message = &pulled.message.message;
-        let subject = crate::worker::routing::logical_subject(message.subject.as_str());
-        let routed = dataset_for_subject(message.subject.as_str());
+        let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
+        let long;
+        let raw = message.subject.as_str();
+        let subject = if let Some((owner, prefix, tail)) = partition(raw) {
+            if block != Some(owner) {
+                self.held.insert((bi, handle.consumer_sequence), HeldSource {
+                    message: pulled.message.message, dataset: self.bindings[bi].binding.dataset,
+                });
+                self.bindings[bi].pending_acks.push(pulled.handle);
+                return;
+            }
+            if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
+                logical.as_str()
+            } else {
+                long = format!("{prefix}.{tail}");
+                &long
+            }
+        } else { raw };
+        let routed = logical_dataset(subject);
         let dataset = if self.active.contains(&routed) {
             routed
         } else {

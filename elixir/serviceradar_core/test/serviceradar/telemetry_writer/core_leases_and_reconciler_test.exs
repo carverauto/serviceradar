@@ -212,22 +212,29 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
           ] do
         key = "#{stream}.serviceradar-event-writer-#{family}-b000"
         assert st.durables[key]["max_ack_pending"] == 1_024
-        filters = st.durables[key]["filter_subjects"]
-        assert filters == ["v1.b000.#{subject}", subject]
-        assert "v1.*.#{subject}" in st.streams[stream]["config"]["subjects"]
+        assert st.durables[key]["filter_subject"] == subject
+        prefix = String.replace_suffix(subject, ".>", "")
+        for block <- 1..127 do
+          token = String.pad_leading(Integer.to_string(block), 3, "0")
+          durable = st.durables["#{stream}.serviceradar-event-writer-#{family}-b#{token}"]
+          assert durable["filter_subject"] == "#{prefix}.v1.b#{token}.>"
+        end
       end
 
-      matches = fn filter, subject ->
-        String.starts_with?(subject, String.trim_trailing(filter, ">"))
+      for {family, subject} <- [{"pdns-ocsf", "pdns.ocsf"}, {"falco", "falco.logs"}] do
+        durable = st.durables["events.serviceradar-event-writer-#{family}-b000"]
+        assert durable["filter_subjects"] == [subject, "#{subject}.v1.b000.>"]
+        assert "#{subject}.v1.>" in st.streams["events"]["config"]["subjects"]
       end
-      for {subject, expected} <- [{"logs.custom.region.example", 0}, {"v1.b000.logs.example", 0},
-                                  {"v1.b017.logs.custom.region.example", 17}, {"v1.b127.logs.example", 127}] do
-        owners = for block <- 0..127,
-                     token = String.pad_leading(Integer.to_string(block), 3, "0"),
-                     config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
-                     filter <- config["filter_subjects"] || [config["filter_subject"]],
-                     matches.(filter, subject), do: block
-        assert owners == [expected]
+
+      for {subject, expected} <- [{"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
+                                  {"logs.v1.b017.example", [0, 17]}, {"logs.v1.b127.example", [0, 127]}] do
+        matches = for block <- 0..127,
+                      token = String.pad_leading(Integer.to_string(block), 3, "0"),
+                      config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
+                      String.starts_with?(subject, String.trim_trailing(config["filter_subject"], ">")),
+                      do: block
+        assert matches == expected
       end
 
       assert st.streams["SNMP_TRAPS"]["config"]["retention"] == "workqueue"

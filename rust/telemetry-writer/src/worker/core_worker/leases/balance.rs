@@ -53,7 +53,7 @@ impl CoreWorker {
                 binding.unbind(Instant::now());
             }
             if let Some(lease) = leases.held.remove(&id)
-                && let Err(err) = client.release_handoff(&lease).await
+                && let Err(err) = client.release_handoff(&lease, Default::default()).await
             {
                 warn!(block_id = id, error = %err, "block lease handoff failed");
             }

@@ -286,15 +286,16 @@ impl CoreWorker {
             self.flush_due(&mut io, self.leases.has_draining_blocks()).await;
             self.advance_publications(&mut io, None).await;
             self.advance_dlqs(&io, None);
-            self.heartbeat_if_due().await;
+            let deadline = Instant::now() + self.config.shutdown_drain_timeout;
+            if !leases::maintain(&mut stop, self.heartbeat_if_due(deadline)).await { break; }
             let has_background = !self.in_flight_loads.is_empty()
                 || !self.pending_pubs.is_empty()
                 || !self.dlq_tasks.is_empty()
                 || !self.notifications.is_empty()
                 || !self.pending_dlqs.is_empty();
             if !pulled_any && self.health.is_ready() {
-                let wait = Duration::from_millis(if has_background { 5 } else { 20 });
-                self.wait_for_delivery(&mut io, self.leases.remaining().unwrap_or(wait).min(wait)).await;
+                let wait = self.idle_wait(has_background);
+                self.wait_for_delivery(&mut io, wait).await;
             }
         }
 
@@ -360,7 +361,7 @@ impl CoreWorker {
             if Instant::now() >= store_deadline || self.leases.remaining() == Some(Duration::ZERO) {
                 break;
             }
-            self.heartbeat_if_due().await;
+            self.heartbeat_if_due(store_deadline).await;
             self.advance_loads_with_deadline(io, Some(store_deadline))
                 .await;
             self.advance_publications(io, Some(store_deadline)).await;
@@ -377,10 +378,8 @@ impl CoreWorker {
         if self.leases.remaining() != Some(Duration::ZERO) {
             self.flush_acks_with_deadline(io, Some(ack_deadline)).await;
         }
-        self.hand_back_remaining_with_deadline(io, exit_deadline)
-            .await;
-        if self.handback.is_empty() {
-            self.leases.release_all_with_deadline(exit_deadline, &self.metrics).await;
+        if let Some(returned) = self.hand_back_remaining_with_deadline(io, exit_deadline).await {
+            self.leases.release_all_with_deadline(exit_deadline, &self.metrics, returned).await;
         }
         exit_deadline
     }
@@ -468,18 +467,21 @@ impl CoreWorker {
         }
     }
 
-    async fn heartbeat_if_due(&mut self) {
-        if self.last_heartbeat.elapsed() < HEARTBEAT_CHECK_INTERVAL {
-            return;
+    fn idle_wait(&self, background: bool) -> Duration {
+        let now = Instant::now();
+        let mut wait = self.leases.maintenance_wait()
+            .min(HEARTBEAT_CHECK_INTERVAL.saturating_sub(self.last_heartbeat.elapsed()));
+        if background || !self.pending_loads.is_empty() || self.bindings.iter().any(|b| !b.pending_acks.is_empty()) {
+            wait = wait.min(Duration::from_millis(5));
         }
-        self.last_heartbeat = Instant::now();
-        for b in &mut self.bindings {
-            if let Some(session) = b.session.as_mut()
-                && let Err(err) = session.send_due_heartbeats().await
-            {
-                warn!(consumer = %b.durable, error = %err, "progress heartbeat failed");
-            }
-        }
+        let flushes = self.coalescers.iter().zip(&self.flush_settings)
+            .filter_map(|(batch, settings)| batch.flush_at(settings));
+        let saturated = self.pending_pubs.is_saturated();
+        let pulls = self.bindings.iter().filter_map(|b| {
+            if saturated { return None; }
+            b.session.as_ref()?.next_wake(now)
+        });
+        flushes.chain(pulls).fold(wait, |wait, at| wait.min(at.saturating_duration_since(now)))
     }
 
     /// Index of the binding a delivery came from.
