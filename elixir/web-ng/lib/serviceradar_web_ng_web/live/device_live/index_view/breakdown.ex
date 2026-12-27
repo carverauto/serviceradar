@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Breakdown do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
+
   attr(:title, :string, required: true)
   attr(:items, :list, required: true)
   attr(:icon, :string, required: true)
@@ -113,10 +115,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Breakdown do
   end
 
   defp breakdown_item_path(filter_field, name) do
-    encoded_query =
-      URI.encode(~s|in:devices #{filter_field}:"#{escape_srql_string_value(name)}"|)
-
-    "/devices?q=" <> encoded_query
+    IndexPath.list_path(query: ~s|in:devices #{filter_field}:"#{escape_srql_string_value(name)}"|)
   end
 
   defp escape_srql_string_value(value) do

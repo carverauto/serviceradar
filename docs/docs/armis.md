@@ -20,9 +20,11 @@ ServiceRadar ingests Armis device intelligence to enrich inventory, surface unma
    `in:devices source:armis sort:risk_score:desc limit:20`.
 
 In the metadata summary of an imported device, select **Device ID** to open the
-device in Armis. The ID stays plain text unless the sync service ID matches an
-Armis integration you can read and its endpoint is a valid URL with a host
-and a lowercase `https://` or `http://` prefix.
+device in Armis. The ID stays plain text if it is `.` or `..`, if the sync
+service ID does not match an Armis integration you can read, or if the endpoint
+is not a valid URL with a host and a lowercase `https://` or `http://` prefix.
+ServiceRadar omits any user name and password in the endpoint address from
+the device link.
 
 **Sync service** opens the matching integration's settings only if you have
 `settings.integrations.manage`. Otherwise the ID appears as plain text.
