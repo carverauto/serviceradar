@@ -1036,8 +1036,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             class="flex flex-wrap items-center justify-end gap-2 text-sm"
           >
             <span>
-              Review ready for template {@review.request["template_id"]}.
-              <strong>Not saved</strong> until you create the approved binding.
+              Review ready for template {@review.request["template_id"]}. <strong>Not saved</strong>
+              until you create the approved binding.
             </span>
             <.ui_button
               :if={@review_display != :inline}
