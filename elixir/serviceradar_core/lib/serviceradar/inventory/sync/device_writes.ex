@@ -1165,16 +1165,27 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     # One batched diagnostic write instead of an insert per IP collision, and one batched write
     # of the matching identity decisions. Pre-refused AWX/guest-inferred address claims ride
-    # alongside so they commit with the same batch attribution.
+    # alongside so they commit with the same batch attribution. The claims rank only the
+    # attribution; the address's resolution (its holder and action) is the one the write made.
+    resolved = Enum.reverse(conflicts)
+
+    resolutions =
+      Map.new(resolved, fn {record, holder_uid, ip, opts} ->
+        {conflict_claim_slot(record, ip), {holder_uid, Keyword.get(opts, :action, :drop_ip)}}
+      end)
+
     conflicts =
-      conflicts
-      |> Enum.reverse()
+      resolved
       |> Kernel.++(awx_refused_conflict_claims(records))
       |> Enum.sort_by(&conflict_claim_key/1)
-      |> Enum.uniq_by(fn {record, _holder, ip, _opts} ->
-        {record.uid, String.trim(to_string(ip))}
-      end)
+      |> Enum.uniq_by(fn {record, _holder, ip, _opts} -> conflict_claim_slot(record, ip) end)
       |> Enum.map(fn {record, holder_uid, ip, opts} ->
+        {holder_uid, opts} =
+          case Map.fetch(resolutions, conflict_claim_slot(record, ip)) do
+            {:ok, {real_holder, action}} -> {real_holder, Keyword.put(opts, :action, action)}
+            :error -> {holder_uid, opts}
+          end
+
         SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip, opts)
       end)
       |> Enum.reject(&is_nil/1)
@@ -1586,15 +1597,19 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   defp claim_for_ip(record, ip) when is_binary(ip) do
-    normalized_ip = String.trim(ip)
+    key = address_key(ip)
 
     record
     |> Map.get(:address_claims, [])
-    |> Enum.filter(&(&1.ip == normalized_ip))
+    |> Enum.filter(&(address_key(&1.ip) == key))
     |> Enum.min_by(&claim_sort_key/1, fn -> nil end)
   end
 
   defp claim_for_ip(_record, _ip), do: nil
+
+  defp conflict_claim_slot(record, ip), do: {record.uid, address_key(ip)}
+
+  defp address_key(ip), do: Address.key(ip) || String.trim(to_string(ip))
 
   defp claim_sync_service_id(claim) do
     case Map.get(claim.metadata || %{}, "sync_service_id") do
@@ -1620,8 +1635,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
      to_string(Keyword.get(opts, :source_id) || metadata["sync_service_id"] || ""),
      to_string(Keyword.get(opts, :source_identifier_type) || ""),
      to_string(Keyword.get(opts, :source_identifier_value) || ""),
-     to_string(Map.get(record, :mac) || ""), metadata, to_string(holder_uid || ""),
-     Keyword.get(opts, :action, :drop_ip)}
+     to_string(Map.get(record, :mac) || ""), metadata, to_string(holder_uid || "")}
   end
 
   defp source_rank(source_type) do

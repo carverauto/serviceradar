@@ -8,6 +8,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Inventory.ActiveFingerprintPayload
   alias ServiceRadar.Inventory.DpiPayload
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.PassiveFingerprintPayload
   alias ServiceRadar.Inventory.Sync.FieldAliases
@@ -424,7 +425,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   @spec strip_ip_alias_inputs(map() | nil, String.t() | nil) :: map()
   def strip_ip_alias_inputs(metadata, refused_ip)
       when is_map(metadata) and is_binary(refused_ip) do
-    target = refused_ip |> String.trim() |> String.downcase()
+    target = alias_address_key(refused_ip)
 
     if target == "" do
       metadata
@@ -434,20 +435,20 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
 
         cond do
           key_str == "_alias_last_seen_ip" ->
-            is_binary(value) and value |> String.trim() |> String.downcase() == target
+            is_binary(value) and alias_address_key(value) == target
 
           true ->
             Enum.any?(@alias_ip_key_prefixes, fn prefix ->
               String.starts_with?(key_str, prefix) and
-                key_str
-                |> String.replace_prefix(prefix, "")
-                |> String.trim()
-                |> String.downcase() == target
+                alias_address_key(String.replace_prefix(key_str, prefix, "")) == target
             end)
         end
       end)
     end
   end
+
+  defp alias_address_key(value),
+    do: Address.key(value) || value |> String.trim() |> String.downcase()
 
   def strip_ip_alias_inputs(metadata, _refused_ip) when is_map(metadata), do: metadata
   def strip_ip_alias_inputs(_metadata, _refused_ip), do: %{}

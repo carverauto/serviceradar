@@ -550,17 +550,20 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
     test "Q6a: an Armis claim on an address AWX was refused outranks the AWX pre-refusal",
          %{actor: actor, suffix: suffix} do
-      occupied_ip = test_ip()
       free_ip = test_ip("198.51.100")
 
-      holder_uid =
-        create_device!(actor, %{
-          ip: occupied_ip,
-          hostname: "occupant-#{suffix}",
-          discovery_sources: ["sweep"]
-        })
+      cases = [{:armis_first, 19, "203.0.113"}, {:awx_first, 20, "192.0.2"}]
 
-      for {order, nic} <- [armis_first: 19, awx_first: 20] do
+      for {order, nic, prefix} <- cases do
+        occupied_ip = test_ip(prefix)
+
+        holder_uid =
+          create_device!(actor, %{
+            ip: occupied_ip,
+            hostname: "occupant-#{suffix}-#{order}",
+            discovery_sources: ["sweep"]
+          })
+
         hw_mac = mac(suffix, nic)
         armis_id = "armis-pre-#{suffix}-#{order}"
         awx_id = "awx:v2:ctrl-pre-#{suffix}-#{order}:host:#{suffix}"
@@ -608,16 +611,27 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
         assert :ok = SyncIngestor.ingest_updates(updates, actor: actor)
 
-        assert [["armis", "armis_device_id", ^armis_id]] =
+        assert [["armis", "armis_device_id", ^armis_id, action]] =
                  Repo.query!(
                    """
-                   SELECT source_type, source_identifier_type, source_identifier_value
+                   SELECT source_type, source_identifier_type, source_identifier_value,
+                          proposed_action
                    FROM platform.source_identity_conflicts
                    WHERE conflict_category = 'active_ip_conflict' AND device_uid = $1
                      AND current_ip = $2
                    """,
                    [shared_uid, occupied_ip]
                  ).rows
+
+        [[holder_ip]] =
+          Repo.query!("SELECT ip FROM platform.ocsf_devices WHERE uid = $1", [holder_uid]).rows
+
+        expected_action =
+          if holder_ip == occupied_ip,
+            do: "preserve_source_identity_drop_conflicting_ip",
+            else: "preserve_source_identity_release_stale_ip"
+
+        assert action == expected_action
       end
     end
 
@@ -845,6 +859,41 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                """,
                [norm_macs]
              ).rows == []
+    end
+
+    test "a scoped host whose seed was merged into a now-retired record lands on an eligible one",
+         %{actor: actor, suffix: suffix} do
+      scoped_id = "awx:v2:ctrl-purged-#{suffix}:host:1"
+      payload = awx_batch_payload([%{"integration_id" => scoped_id}])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      seed_uid = integration_owner(scoped_id)
+
+      survivor_uid =
+        create_device!(actor, %{hostname: "survivor-#{suffix}", discovery_sources: ["sweep"]})
+
+      Repo.query!(
+        """
+        INSERT INTO platform.merge_audit
+          (event_id, from_device_id, to_device_id, reason, created_at)
+        VALUES (gen_random_uuid(), $1, $2, 'test_merge', now())
+        """,
+        [seed_uid, survivor_uid]
+      )
+
+      Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = $1", [seed_uid])
+      Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid = $1", [seed_uid])
+
+      Repo.query!(
+        "UPDATE platform.ocsf_devices SET source_retired_at = now() WHERE uid = $1",
+        [survivor_uid]
+      )
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      receiver = integration_owner(scoped_id)
+      refute receiver in [seed_uid, survivor_uid]
+      assert live?(receiver)
     end
 
     test "Q8: the refusal names the survivor of a merge the same batch made",

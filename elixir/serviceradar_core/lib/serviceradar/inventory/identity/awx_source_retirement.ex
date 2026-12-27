@@ -71,6 +71,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   alias ServiceRadar.Inventory.DeviceCleanupSettings
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.SourceRetirement
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
   alias ServiceRadar.Repo
 
@@ -679,6 +680,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
       with {:ok, _device} <- Device.bump_identity_revision(device, actor: ctx.actor),
            {:ok, effect, released} <- record_effect(plan, ids, device, ctx, now),
            ids = ids ++ released,
+           plan = Map.put(plan, :pruned_memberships, pruned_memberships(device)),
            :ok <- DecisionLog.record_many_strict(decisions(plan, ids, effect, ctx)) do
         {:ok, %{ids: ids, effect: effect}}
       end
@@ -784,7 +786,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   # hosts or its expired inventory tuples.
   defp decisions(plan, [], effect, ctx) do
     subject =
-      case {plan.host_ids, membership_keys(plan, ctx)} do
+      case {plan.host_ids, plan.pruned_memberships} do
         {[host_id | _], _keys} -> v2_prefix(ctx.controller_id) <> Integer.to_string(host_id)
         {[], [key | _]} -> "awx_membership:" <> key
         {[], []} -> "awx:" <> ctx.controller_id
@@ -824,13 +826,31 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
           "source_instance" => ctx.controller_id,
           "awx_outcome" => Atom.to_string(plan.outcome),
           "awx_host_ids" => plan.host_ids,
-          "awx_pruned_memberships" => membership_keys(plan, ctx),
+          "awx_pruned_memberships" => plan.pruned_memberships,
           "source_generation" => ctx.observation.source_generation,
           "min_absence_hours" => ctx.min_absence_hours,
           "record_effect" => Atom.to_string(effect),
           "marked_source_retired" => effect == :marked
         })
     }
+  end
+
+  # The membership tuples the record lost, read under its lock: those it held before the pass
+  # (`device`) and holds no longer.
+  defp pruned_memberships(device) do
+    after_keys =
+      "SELECT metadata FROM platform.ocsf_devices WHERE uid = $1"
+      |> Repo.query!([device.uid])
+      |> case do
+        %{rows: [[metadata]]} -> metadata |> IntegrationIdentity.awx_memberships() |> Map.keys()
+        _ -> []
+      end
+
+    device.metadata
+    |> IntegrationIdentity.awx_memberships()
+    |> Map.keys()
+    |> Kernel.--(after_keys)
+    |> Enum.sort()
   end
 
   defp membership_keys(plan, ctx) do

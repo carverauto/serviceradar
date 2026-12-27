@@ -62,6 +62,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.DeviceClaimPolicy
   alias ServiceRadar.Inventory.DeviceSourceObservationIngestor
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.AwxSourceRetirementWorker
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.GuestAddress
@@ -1600,11 +1601,19 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp receiver_uid_chain(uid),
     do: uid |> Stream.iterate(&Ids.reseeded_device_id/1) |> Enum.take(@receiver_reseed_depth + 1)
 
+  # A deleted or source-retired row, or a uid merged away whose row is gone: BatchResolver would
+  # follow that merge to its survivor, so the uid names no eligible receiver of its own.
   @awx_unavailable_receivers_sql """
   SELECT d.uid
   FROM platform.ocsf_devices d
   WHERE d.uid = ANY($1::text[])
     AND (d.deleted_at IS NOT NULL OR d.source_retired_at IS NOT NULL)
+  UNION
+  SELECT ma.from_device_id
+  FROM platform.merge_audit ma
+  WHERE ma.from_device_id = ANY($1::text[])
+    AND (ma.reason IS NULL OR ma.reason <> 'unmerge')
+    AND NOT EXISTS (SELECT 1 FROM platform.ocsf_devices d WHERE d.uid = ma.from_device_id)
   """
 
   defp load_unavailable_receivers(entries) do
@@ -1749,7 +1758,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     entries
     |> Enum.flat_map(fn entry ->
       case awx_candidate_ip(entry) do
-        {ip, _kind} -> [{{entry.partition, ip}, entry.receiver_key}]
+        {ip, _kind} -> [{{entry.partition, ip_key(ip)}, entry.receiver_key}]
         nil -> []
       end
     end)
@@ -1807,8 +1816,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         {Map.put(update, "ip", nil), metadata}
 
       {candidate_ip, ip_kind} ->
-        holder = Map.get(ip_holders, {entry.partition, candidate_ip})
-        batch_claimants = Map.get(ip_conflicts, {entry.partition, candidate_ip}, [])
+        slot = {entry.partition, ip_key(candidate_ip)}
+        holder = Map.get(ip_holders, slot)
+        batch_claimants = Map.get(ip_conflicts, slot, [])
         db_conflict? = holder != nil and holder.uid != entry.receiver_key
         batch_conflict? = length(batch_claimants) > 1
 
@@ -2281,15 +2291,33 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> reduce_ok(%{}, fn {partition, ips}, acc ->
-      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [Enum.uniq(ips), partition]) do
+      spellings = ips |> Enum.flat_map(&ip_spellings/1) |> Enum.uniq()
+
+      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [spellings, partition]) do
         holders =
-          Map.new(rows, fn [ip, uid, hostname, retired_at] ->
-            {{partition, ip}, %{uid: uid, hostname: hostname, source_retired_at: retired_at}}
+          rows
+          |> Enum.sort_by(fn [_ip, uid, _hostname, _retired_at] -> uid end)
+          |> Enum.reduce(%{}, fn [ip, uid, hostname, retired_at], holders ->
+            Map.put_new(holders, {partition, ip_key(ip)}, %{
+              uid: uid,
+              hostname: hostname,
+              source_retired_at: retired_at
+            })
           end)
 
         {:ok, Map.merge(acc, holders)}
       end
     end)
+  end
+
+  # One address however it is spelled (`Address.key/1`); the stored spellings it is looked up by.
+  defp ip_key(ip), do: Address.key(ip) || String.trim(ip)
+
+  defp ip_spellings(ip) do
+    case Address.key(ip) do
+      nil -> [ip]
+      key -> Enum.uniq([ip, key |> :inet.ntoa() |> to_string()])
+    end
   end
 
   defp awx_query(sql, params) do

@@ -76,6 +76,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
     assert archived?(absent, v2(controller, 11))
     assert retirement_decision?(absent, v2(controller, 11))
 
+    assert decision_evidence(absent, v2(controller, 11))["awx_pruned_memberships"] == [
+             "#{controller.id}:7:11"
+           ]
+
     assert live_unmarked?(kept)
     assert holds_v2?(kept, controller, 10)
   end
@@ -530,6 +534,16 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
       "SELECT 1 FROM platform.identity_decisions WHERE decision_kind = 'source_id_retired' AND subject = $2 AND $1 = ANY (device_uids)",
       [uid, value]
     ).num_rows == 1
+  end
+
+  defp decision_evidence(uid, subject) do
+    %{rows: [[evidence]]} =
+      Repo.query!(
+        "SELECT evidence FROM platform.identity_decisions WHERE decision_kind = 'source_id_retired' AND subject = $2 AND $1 = ANY (device_uids)",
+        [uid, subject]
+      )
+
+    evidence
   end
 
   defp live_unmarked?(uid) do
