@@ -80,8 +80,10 @@ class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
 
   final int _textureId;
   bool disposed = false;
+  bool audioMuted = true;
   void Function(String)? onConnectionState;
   void Function()? onFirstFrame;
+  void Function()? onAudioTrack;
 
   @override
   int? get videoTextureId => disposed ? null : _textureId;
@@ -97,6 +99,7 @@ class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
   }) async {
     this.onConnectionState = onConnectionState;
     this.onFirstFrame = onFirstFrame;
+    this.onAudioTrack = onAudioTrack;
     return 'v=0\r\ns=synthetic-answer\r\n';
   }
 
@@ -104,7 +107,9 @@ class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
 
   @override
-  Future<void> setAudioMuted(bool muted) async {}
+  Future<void> setAudioMuted(bool muted) async {
+    audioMuted = muted;
+  }
 
   @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
@@ -3271,6 +3276,140 @@ void main() {
     );
 
     testWidgets(
+      'the fullscreen scrubber follows native iOS PiP progress instead of the paused inline player',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.position, const Duration(seconds: 15));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_fullscreen_button')),
+        );
+        tester.view.physicalSize = const Size(480, 844);
+        await tester.pumpAndSettle();
+        expect(find.byType(CameraFullscreenPage), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_fullscreen_pip_button')),
+        );
+        await tester.pump();
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        await h.emitNativeEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(seconds: 95).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(player.position, const Duration(seconds: 15));
+        final scrubber = find.descendant(
+          of: find.byType(CameraFullscreenPage),
+          matching: find.byType(CameraPlaybackScrubber),
+        );
+        expect(
+          tester.widget<CameraPlaybackScrubber>(scrubber).position,
+          const Duration(seconds: 95),
+        );
+      },
+    );
+
+    testWidgets(
+      'a drag across the scrubber seeks only to the in-flight and final positions',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+
+        final gate = player.seekGate = Completer<void>();
+        void dragTo(int seconds) => tester
+            .widget<CameraPlaybackScrubber>(find.byType(CameraPlaybackScrubber))
+            .onSeek(Duration(seconds: seconds));
+        dragTo(20);
+        await tester.pump();
+        player.seekGate = null;
+        for (var second = 21; second < 50; second++) {
+          dragTo(second);
+          await tester.pump();
+        }
+        gate.complete();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+
+        expect(player.seekRequests, [
+          const Duration(seconds: 20),
+          const Duration(seconds: 49),
+        ]);
+        expect(player.position, const Duration(seconds: 49));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['positionMs'], 49000);
+      },
+    );
+
+    testWidgets(
+      'unmuted live audio is muted when iOS PiP restores into App Lock and stays under operator control after unlock',
+      (tester) async {
+        var locked = false;
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          isAppLocked: () => locked,
+        );
+        final peer = h.peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        peer.onAudioTrack?.call();
+        await tester.pump();
+
+        final audioToggle = find.byKey(
+          const ValueKey<String>('camera_audio_toggle_button'),
+        );
+        await tester.tap(audioToggle);
+        await tester.pump();
+        expect(peer.audioMuted, isFalse);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(peer.audioMuted, isFalse);
+
+        locked = true;
+        await h.emitNativeEvent(tester, {'event': 'restored'});
+        await tester.pump();
+        expect(peer.disposed, isFalse);
+        expect(peer.audioMuted, isTrue);
+
+        locked = false;
+        await tester.tap(audioToggle);
+        await tester.pump();
+        expect(peer.audioMuted, isFalse);
+      },
+    );
+
+    testWidgets(
       'iOS PiP shows native playback position and state while the inline player stays paused',
       (tester) async {
         final h = await _RecordingHarness.mount(
@@ -3330,6 +3469,14 @@ void main() {
         });
         await tester.pump();
         expect(shownTime() - startTime, const Duration(seconds: 80));
+        expect(
+          tester
+              .widget<CameraPlaybackScrubber>(
+                find.byType(CameraPlaybackScrubber),
+              )
+              .position,
+          const Duration(seconds: 95),
+        );
         expect(transportPlaying(), isTrue);
         expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
 

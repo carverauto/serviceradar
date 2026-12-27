@@ -102,6 +102,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   int _pendingSeeks = 0;
   Duration _seekTarget = Duration.zero;
   Future<bool> _seekChain = Future<bool>.value(true);
+  int _seekRequest = 0;
   bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -297,6 +298,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
+      _holdLiveAudioWhileLocked();
       _holdInlineHlsWhileLocked();
       _consumeDeferredInlineHls();
       _syncPipContext();
@@ -360,6 +362,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         if (followsNativeHls) {
           _handOffNativeHls(nativePosition, play: _nativeHlsPlayIntent);
         } else {
+          _holdLiveAudioWhileLocked();
           _holdInlineHlsWhileLocked();
         }
         _pausedByLifecycle = false;
@@ -375,6 +378,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
         }
         if (followsNativeHls) _handOffNativeHls(nativePosition, play: false);
+        _holdLiveAudioWhileLocked();
         if (_isAppInBackground) {
           _stopPlaybackForBackground();
         }
@@ -464,6 +468,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
     _pendingDartHlsPosition = position ?? _nativeHlsPosition;
     _resumeInlineHls();
+  }
+
+  void _holdLiveAudioWhileLocked() {
+    if (_liveController.audioMuted || !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(_liveController.setAudioMuted(true));
   }
 
   void _holdInlineHlsWhileLocked() {
@@ -726,7 +737,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             showOverlays: () => _recordingsController.state.showOverlays,
             onToggleOverlays: _recordingsController.toggleOverlays,
             activeWindow: () => _recordingsController.state.activeWindow,
-            playbackPosition: () => _hlsPlayer?.position ?? Duration.zero,
+            playbackPosition: () => _recordingPosition,
             playbackDuration: () => _hlsPlayer?.duration,
             activeWindowMarkers: () =>
                 _recordingsController.activeWindowMarkers,
@@ -1136,8 +1147,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     _pendingSeeks++;
     _seekTarget = target;
+    final request = ++_seekRequest;
     _notifyDetailChanged();
     final seek = _seekChain.then((ok) async {
+      if (ok && request != _seekRequest) return true;
       if (!ok ||
           !identical(_hlsPlayer, player) ||
           _isActiveRecordingFailed ||
@@ -1364,7 +1377,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 if (_isRecordingMode && recState.activeWindow != null)
                   CameraPlaybackScrubber(
                     window: recState.activeWindow!,
-                    position: _hlsPlayer?.position ?? Duration.zero,
+                    position: _recordingPosition,
                     duration: _hlsPlayer?.duration,
                     markers: _recordingsController.activeWindowMarkers,
                     onSeek: (pos) => unawaited(_seekTo(pos)),

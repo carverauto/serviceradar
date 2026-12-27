@@ -12,6 +12,8 @@ the Back button nor the predictive Back gesture dismisses the screen underneath.
 Live camera views start muted. If the stream includes audio, tap the speaker
 to unmute or mute it. The view keeps your choice when it reconnects. The
 speaker stays disabled for video-only streams, and recordings play muted.
+If the app returns behind App Lock, for example after leaving
+Picture-in-Picture, live audio is muted again; unmute it after unlocking.
 
 ## Camera playback
 
