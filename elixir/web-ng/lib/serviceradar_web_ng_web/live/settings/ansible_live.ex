@@ -230,7 +230,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     with_current_permission(socket, @controller_permission, fn socket ->
       case Controller.get_by_id(id, actor: actor()) do
         {:ok, ctrl} ->
-          case Ash.destroy(ctrl, scope: socket.assigns.current_scope) do
+          case Controller.destroy_controller(ctrl, scope: socket.assigns.current_scope) do
             :ok ->
               {:noreply,
                socket

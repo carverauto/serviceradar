@@ -56,6 +56,29 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     end
   end
 
+  test "a controller manager can delete a controller under their own identity", %{conn: conn, user: user} do
+    controller = controller!()
+    lv = open(conn, user, ["ansible.controllers.manage"])
+
+    lv
+    |> element(~s(button[phx-click="delete_controller"][phx-value-id="#{controller.id}"]))
+    |> render_click()
+
+    assert flash_message(lv, "info") == ~s(Controller "#{controller.name}" deleted.)
+    refute Ash.get!(Controller, controller.id, actor: system_actor(), not_found_error?: false)
+
+    result =
+      Repo.query!(
+        """
+        SELECT actor_id FROM platform.ansible_controller_versions
+        WHERE version_source_id = $1 AND version_action_type = 'destroy'
+        """,
+        [Ecto.UUID.dump!(controller.id)]
+      )
+
+    assert result.rows == [[user.id]]
+  end
+
   test "an administrator's save brings the two sync token columns in line", %{conn: conn, user: user} do
     controller = clear_sync_column!(controller!())
     {:ok, lv, _html} = conn |> log_in_user(user) |> live(~p"/settings/ansible")
