@@ -333,9 +333,8 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     assert_eq!(out.deferred_candidates.len(), 1);
     let group: serde_json::Value = serde_json::from_str(&out.deferred_candidates[0].group_values_json).unwrap();
     assert_eq!(group, serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"}));
-    assert!(out.deferred_candidates[0].truncated_to_reference);
     let c = &out.deferred_candidates[0];
-    assert!(c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 550);
+    assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 550);
     let fields: serde_json::Value = serde_json::from_str(&c.rule_read_fields_json).unwrap();
     assert_eq!(fields["metric_name"], "cpu");
     assert_eq!(fields["value"], 1.5);
@@ -497,3 +496,5 @@ fn series_identity_tracks_changed_point_tags_across_batches() {
     assert_ne!(values[0]["series_key"], values[1]["series_key"]);
     assert_eq!(values[0]["series_key"], values[2]["series_key"]);
 }
+
+mod defaults;

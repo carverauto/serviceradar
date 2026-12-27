@@ -449,7 +449,7 @@ fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
 #[test]
 fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":300}"#);
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":460}"#);
 
     let rule_json = serde_json::json!({
         "log_rules": [{
@@ -460,6 +460,8 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
             "priority": 50,
             "signal": "log",
             "match": {
+                "attribute_equals": {"body":"matched"},
+                "attribute_regex": {"service_name":"^inner$"},
                 "service_name": "svc-a",
                 "body_contains": "authentication failed"
             },
@@ -469,32 +471,24 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
     apply_test_snapshot(&reg, "rule_set", &rule_bytes);
 
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
     let payload = serde_json::to_vec(&serde_json::json!({
+        "attributes":{"body":"matched","service_name":"inner"},
         "service_name":"svc-a","severity_text":"ERROR","body":"authentication failed ".repeat(50)
     })).unwrap();
     let m = msg("logs.auth.sshd", &payload);
     assert_eq!(
-        transform(
-            &m,
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out
-        )
-        .unwrap(),
+        transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap(),
         TransformOutcome::Stored
     );
     assert!(out.candidates.is_empty());
     let [c] = out.deferred_candidates.as_slice() else { panic!("expected one reference") };
-    assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 300);
-    assert_eq!(serde_json::from_str::<Value>(&c.rule_read_fields_json).unwrap(), serde_json::json!({"service_name":"svc-a"}));
+    assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 460);
+    assert_eq!(serde_json::from_str::<Value>(&c.rule_read_fields_json).unwrap(), serde_json::json!({
+        "attributes.body":"matched","attributes.service_name":"inner","service_name":"svc-a","group.service_name":"inner"
+    }));
 }
 
 mod promotions;

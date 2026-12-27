@@ -47,12 +47,7 @@ impl CompiledRuleIndex {
             Signal::Event => (&self.event_rules, &self.event_buckets),
             Signal::Metric => (&self.metric_rules, &self.metric_buckets),
         };
-        let value = |key: &str| {
-            crate::matcher::group_scalar(record.raw, key).or_else(|| match (signal, key) {
-                (Signal::Log, "service_name") | (Signal::Metric, "metric_name" | "device_id") => record.raw.get(key),
-                _ => None,
-            }).and_then(Value::as_str)
-        };
+        let value = |key: &str| record.borrowed_group_value(signal, key);
         buckets.collect_candidates(record, rules.len(), scratch);
         if scratch.iter().any(|&idx| {
             let r = &rules[idx];

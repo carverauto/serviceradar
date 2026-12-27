@@ -2550,7 +2550,6 @@ telemetryWriter:
     natsPort: 4222
     cnpgPort: 5432
     starrocksFeHttpPort: 8030
-    starrocksFeQueryPort: 9030
     starrocksBeHttpPort: 8040
     probeSourceCIDRs: []
     extraEgress: []

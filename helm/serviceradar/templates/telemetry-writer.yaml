@@ -410,8 +410,6 @@ spec:
         - protocol: TCP
           port: {{ default 8030 $np.starrocksFeHttpPort }}
         - protocol: TCP
-          port: {{ default 9030 $np.starrocksFeQueryPort }}
-        - protocol: TCP
           port: {{ default 8040 $np.starrocksBeHttpPort }}
     {{- end }}
     {{- with $np.extraEgress }}

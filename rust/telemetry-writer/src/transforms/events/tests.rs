@@ -448,7 +448,8 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
             "signal": "event",
             "match": {
                 "subject_prefix": "events.ocsf",
-                "attribute_equals": { "link_state": "down" }
+                "attribute_equals": { "link_state": "down", "body":"inner" },
+                "body_contains":"link down"
             },
             "group_by": ["link_state"]
         }]
@@ -459,7 +460,7 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     let ctx = ctx_for(&reg);
     let mut out = TransformOutputs::default();
     let mut sinks = make_sinks();
-    let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down"}}}"#;
+    let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down","body":"inner"}}}"#;
     let res = transform_events(DatasetId::Events,
         &base_msg("events.ocsf", payload),
         &ctx,
@@ -475,6 +476,9 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     assert!(cand.truncated_to_reference);
     assert!(cand.inline_payload_json.is_empty());
     let read_fields: Value = serde_json::from_str(&cand.rule_read_fields_json).unwrap();
-    assert_eq!(read_fields, serde_json::json!({"link_state":"down","subject_prefix":"events.ocsf"}));
+    assert_eq!(read_fields, serde_json::json!({
+        "attributes.link_state":"down","attributes.body":"inner","group.link_state":"down",
+        "subject_prefix":"events.ocsf","body":"link down on ge-0/0/1"
+    }));
     assert!(prost::Message::encoded_len(cand) <= 400);
 }

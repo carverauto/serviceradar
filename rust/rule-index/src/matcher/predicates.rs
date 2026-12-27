@@ -374,7 +374,7 @@ pub(crate) fn collect_read_fields(
         collect_match_fields(recovery, &mut fields);
     }
     for key in group_by {
-        fields.insert(key.clone());
+        fields.insert(format!("group.{key}"));
     }
     collect_template_placeholders(event, &mut fields);
     collect_template_placeholders(alert, &mut fields);
@@ -398,7 +398,7 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
                             "tag_equals" => format!("tags.{attr_key}"),
                             "metadata_equals" => format!("metadata.{attr_key}"),
                             "resource_attribute_equals" => format!("resource_attributes.{attr_key}"),
-                            _ => attr_key.clone(),
+                            _ => format!("attributes.{attr_key}"),
                         });
                     }
                 }
@@ -408,7 +408,7 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
                 if let Some(cond) = v.as_object()
                     && let Some(path) = cond.get("baseline_path").and_then(Value::as_str)
                 {
-                    out.insert(path.to_owned());
+                    out.insert(format!("attributes.{path}"));
                 }
             }
             "severity_number_min" | "severity_number_max" => {

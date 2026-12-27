@@ -16,7 +16,7 @@ pub(crate) use self::predicates::{
     match_body_value, match_map, match_service_name_value, match_severity_values,
     match_subject_prefix, match_value,
 };
-use crate::model::{Signal, StatefulRule, extract_ingest_subject};
+use crate::model::{RecordView, Signal, StatefulRule, extract_ingest_subject};
 
 /// Every key a rule's `match` clause may carry (matches `RuleMatcher.@match_keys`).
 const MATCH_KEYS: &[&str] = &[
@@ -239,6 +239,47 @@ fn event_match_sources<'a>(
     });
 
     (attrs, res_attrs)
+}
+
+impl<'a> RecordView<'a> {
+    pub fn borrowed_group_value(&self, signal: Signal, key: &str) -> Option<&'a str> {
+        group_scalar(self.raw, key).or_else(|| match (signal, key) {
+            (Signal::Log, "service_name") | (Signal::Metric, "metric_name" | "device_id") => self.raw.get(key),
+            _ => None,
+        }).and_then(Value::as_str)
+    }
+
+    pub fn projected_field(&self, signal: Signal, key: &str) -> Option<&'a Value> {
+        let obj = self.raw.as_object()?;
+        if let Some((source, name)) = key.split_once('.') {
+            match source {
+                "attributes" | "resource_attributes" => {
+                    let resource = source == "resource_attributes";
+                    let map = match signal {
+                        Signal::Log => obj.get(source)?.as_object()?,
+                        Signal::Event => {
+                            static EMPTY: std::sync::LazyLock<Map<String, Value>> =
+                                std::sync::LazyLock::new(Map::new);
+                            let (attrs, res) = event_match_sources(obj, &EMPTY);
+                            if resource { res } else { attrs }
+                        }
+                        Signal::Metric => return if resource {
+                            metric::resource_field(obj, name)
+                        } else {
+                            metric::metric_field(obj, name)
+                        },
+                    };
+                    return get_nested_value(map, name);
+                }
+                "tags" | "metadata" => return get_nested_value(obj.get(source)?.as_object()?, name),
+                _ => {}
+            }
+        }
+        if MATCH_KEYS.contains(&key) || matches!(key, "body" | "severity_number" | "value") {
+            return obj.get(key);
+        }
+        get_nested_value(obj, key).or_else(|| group_scalar(self.raw, key))
+    }
 }
 
 pub(crate) fn group_scalar<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {

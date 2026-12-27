@@ -169,7 +169,7 @@ pub(super) fn transform_projected(
         header,
         partition: or_default(resource.partition, msg.ingest_partition),
         agent_id: or_default(resource.agent_id, msg.ingest_agent_id),
-        gateway_id: or_default(resource.gateway_id, "default"),
+        gateway_id: or_default(resource.gateway_id.trim(), "unknown"),
         target_ip: or_default(resource.target_device_ip, resource.host_ip),
     };
     match emit_metrics(&env, arena, sinks, outputs) {
@@ -247,10 +247,7 @@ fn emit_metrics(
                 (3, wire::WIRE_VARINT) => kind = mr.read_varint()?,
                 (5, wire::WIRE_VARINT) => monotonic = mr.read_varint()? != 0,
                 (4, wire::WIRE_VARINT) => temporality = mr.read_varint()?,
-                (6, wire::WIRE_LEN_DELIM) => {
-                    let u = mr.read_str()?;
-                    unit = (!u.is_empty()).then_some(u);
-                }
+                (6, wire::WIRE_LEN_DELIM) => unit = non_empty(mr.read_str()?),
                 (7, wire::WIRE_FIXED64) => {
                     let s = mr.read_f64()?;
                     scale = (s.is_finite() && s != 0.0).then_some(s);
@@ -277,8 +274,11 @@ fn emit_metrics(
         for (name, value) in ["source","payload_kind","producer_id","producer_kind"].into_iter().zip(env.header.identity) {
             if !env.projected && !metric_tags.add_default(name, value) { return Err(MetricFailure::TagLimit); }
         }
-        let is_delta = (temporality != 0).then_some(temporality == TEMPORALITY_DELTA);
-
+        let metric_name = or_default(metric_name.trim(), "unknown");
+        let metric_type = or_default(metric_type.trim(), match kind {
+            2 => "sum", 3 => "histogram", _ => "gauge",
+        });
+        let is_delta = temporality == TEMPORALITY_DELTA;
         let mut prefix_hasher = Md5::new();
         let mut prefix_first = true;
         for (name, value) in [
@@ -451,7 +451,7 @@ fn emit_metrics(
                     sink.push_opt_i32(opt_if_index); // 9: if_index
                     sink.push_opt_str(non_empty(env.partition)); // 10: partition
                     sink.push_opt_f64(scale); // 11: scale
-                    sink.push_opt_bool(is_delta); // 12: is_delta
+                    sink.push_bool(is_delta); // 12: is_delta
                     sink.push_opt_i32(counter_width); // 13: counter_width
                     sink.push_opt_str(non_empty(target)); // 14: target_device_ip
                 });

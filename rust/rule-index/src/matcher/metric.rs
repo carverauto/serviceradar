@@ -65,13 +65,7 @@ pub(crate) fn metric_matches_with(
     if let Some(expected) = match_clause.get("resource_attribute_equals").filter(|v| !v.is_null()) {
         let Some(fields) = expected.as_object() else { return false };
         for (key, value) in fields {
-            let field = match key.as_str() {
-                "serviceradar.metric" | "serviceradar.metric_name" => Some("metric_name"),
-                "serviceradar.metric_type" | "serviceradar.device_id" | "serviceradar.agent_id"
-                | "serviceradar.gateway_id" | "serviceradar.partition" => key.strip_prefix("serviceradar."),
-                _ => None,
-            };
-            if !match_value(field.and_then(|name| obj.get(name)), value) {
+            if !match_value(resource_field(obj, key), value) {
                 return false;
             }
         }
@@ -79,7 +73,17 @@ pub(crate) fn metric_matches_with(
     true
 }
 
-fn metric_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(super) fn resource_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    let field = match key {
+        "serviceradar.metric" | "serviceradar.metric_name" => Some("metric_name"),
+        "serviceradar.metric_type" | "serviceradar.device_id" | "serviceradar.agent_id"
+        | "serviceradar.gateway_id" | "serviceradar.partition" => key.strip_prefix("serviceradar."),
+        _ => None,
+    };
+    field.and_then(|name| obj.get(name))
+}
+
+pub(super) fn metric_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     match key {
         "metric_name" | "metric_type" | "unit" | "value" | "device_id" | "agent_id"
         | "gateway_id" | "partition" | "series_key" => obj.get(key),

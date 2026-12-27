@@ -495,3 +495,25 @@ tests:
     asserts:
       - isKind:
           of: StatefulSet
+
+  - it: limits StarRocks egress to Stream Load HTTP ports
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      analytics.starrocks.enabled: true
+      analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
+      analytics.starrocks.catalog.sourceNamespace: example
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: example
+            ports:
+              - {protocol: TCP, port: 8030}
+              - {protocol: TCP, port: 8040}

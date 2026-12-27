@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use serde_json::Value;
-use serviceradar_rule_index::RecordView;
+use serviceradar_rule_index::{RecordView, Signal};
 
 use serviceradar_telemetry_proto::{
     CandidateKind, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
@@ -43,7 +43,7 @@ pub(super) fn emit<'k, 'v>(
         field.reserve(96);
     }
     c.stored_record_ref.reserve(256);
-    c.rule_read_fields_json.reserve(128);
+    c.rule_read_fields_json.reserve(256);
     c.inline_payload_json.reserve(4096);
     c.stored_table.reserve(24);
     c.recovery_match = recovery;
@@ -102,18 +102,18 @@ pub(super) fn metric_reference(dst: &mut String, record: &Value, timestamp_us: i
     dst.push('}');
 }
 
-fn field<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut current = record;
-    let mut path = key;
-    while let Some((head, tail)) = path.split_once('.') {
-        if let Some(value) = current.get(path) { return Some(value); }
-        current = current.get(head)?;
-        path = tail;
+fn project(dst: &mut String, view: &RecordView<'_>, signal: Signal, groups: &str, key: &str, budget: usize) {
+    if let Some(name) = key.strip_prefix("group.") {
+        if let Some(value) = view.borrowed_group_value(signal, name) {
+            string_field(dst, key, value);
+        } else if let Ok(value) = sonic_rs::get_from_str(groups, &[name]) {
+            if dst.len() > 1 { dst.push(','); }
+            push_json_str(dst, key);
+            dst.push(':');
+            dst.push_str(value.as_raw_str());
+        }
+        return;
     }
-    current.get(path)
-}
-
-fn project(dst: &mut String, view: &RecordView<'_>, key: &str, budget: usize) {
     let raw = view.raw;
     let text = match key {
         "subject_prefix" | "subject" => view.subject,
@@ -130,28 +130,10 @@ fn project(dst: &mut String, view: &RecordView<'_>, key: &str, budget: usize) {
         }
         return;
     }
-    let unmapped = raw.get("unmapped");
-    let value = if let Some(name) = key.strip_prefix("resource_attributes.") {
-        if view.metric_name.is_some() {
-            name.strip_prefix("serviceradar.").and_then(|k| {
-                raw.get(if k == "metric" { "metric_name" } else { k })
-            })
-        } else {
-            raw.get("resource_attributes")
-                .or_else(|| unmapped?.get("log_resource_attributes")
-                    .filter(|v| v.as_object().is_some_and(|m| !m.is_empty())))
-                .or_else(|| raw.get("metadata"))
-                .and_then(|v| field(v, name))
-        }
-    } else if key == "severity_number" {
-        raw.get(key).or_else(|| raw.get("severity_id"))
+    let value = if key == "severity_number" && signal == Signal::Event {
+        raw.get("severity_id")
     } else {
-        [
-            Some(raw), raw.get("attributes"), raw.get("resource_attributes"),
-            unmapped.and_then(|m| m.get("log_attributes")),
-            unmapped.and_then(|m| m.get("log_resource_attributes")),
-            raw.get("tags"), raw.get("metadata"), raw.get("device"), unmapped,
-        ].into_iter().flatten().find_map(|v| field(v, key))
+        view.projected_field(signal, key)
     };
     if let Some(value) = value {
         if value.as_str().is_some_and(|s| s.len() > budget) { return; }
@@ -189,16 +171,16 @@ pub(super) fn bound_reference(
             c.block = u32::from(block_for_pair(&c.rule_id, &c.group_key));
         }
     }
-    let view = match c.signal_type.as_str() {
-        "metric" => RecordView::from_metric(record),
-        "event" => RecordView::from_event(record),
-        _ => RecordView::from_log(record),
+    let (signal, view) = match c.signal_type.as_str() {
+        "metric" => (Signal::Metric, RecordView::from_metric(record)),
+        "event" => (Signal::Event, RecordView::from_event(record)),
+        _ => (Signal::Log, RecordView::from_log(record)),
     };
     for key in fields {
         let dst = &mut c.rule_read_fields_json;
         dst.pop();
         let before = dst.len();
-        project(dst, &view, key, limit);
+        project(dst, &view, signal, &c.group_values_json, key, limit);
         dst.push('}');
         if c.encoded_len() > limit {
             c.rule_read_fields_json.truncate(before);
