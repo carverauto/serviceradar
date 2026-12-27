@@ -767,6 +767,9 @@ pub struct OwnershipShard {
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon
     /// address leases, retired when the lease closes, is evicted, or expires.
     addr_omission_caps: PeakMap<AddrLeaseId, i64>,
+    /// Latest completed snapshot time per agent. A fresh lease the agent
+    /// last saw before that time is treated as omitted by it.
+    snapshot_watermarks: PeakMap<u32, i64>,
     /// Sparse tombstones for closed socket leases evicted inside the horizon by
     /// `history_cap`, bounded per key to `history_cap` and retired at horizon.
     evicted_closes: PeakMap<u32, Vec<EvictedClose>>,
@@ -853,6 +856,7 @@ impl OwnershipShard {
             intervals: ChunkSlab::new(),
             wide_times: PeakMap::new(),
             omission_caps: PeakMap::new(),
+            snapshot_watermarks: PeakMap::new(),
             addr_omission_caps: PeakMap::new(),
             evicted_closes: PeakMap::new(),
             addr_evicted_closes: PeakMap::new(),
@@ -923,6 +927,7 @@ impl OwnershipShard {
         let sidecars_bytes = self.wide_times.alloc_bytes()
             + self.omission_caps.alloc_bytes()
             + self.addr_omission_caps.alloc_bytes()
+            + self.snapshot_watermarks.alloc_bytes()
             + self.evicted_closes.alloc_bytes()
             + self
                 .evicted_closes
@@ -973,6 +978,7 @@ impl OwnershipShard {
             + self.wide_times.alloc_bytes()
             + self.omission_caps.alloc_bytes()
             + self.addr_omission_caps.alloc_bytes()
+            + self.snapshot_watermarks.alloc_bytes()
             + self.evicted_closes.alloc_bytes()
             + self.addr_evicted_closes.alloc_bytes()
             + self.remotes.allocated_bytes()
@@ -1012,18 +1018,27 @@ impl OwnershipShard {
             .is_some_and(|slot| self.addr_presence.get(slot).refs != 0)
     }
 
-    /// Open a `SNAPSHOT` session for an agent. Returns `false`, opening
-    /// nothing, when the session would exceed the byte budget.
+    /// Open a `SNAPSHOT` session for an agent, reserving its snapshot
+    /// watermark. Returns `false`, opening nothing, when the session would
+    /// exceed the byte budget.
     pub fn begin_snapshot(&mut self, agent_id: &[u8], snapshot_time: i64) -> bool {
-        let session_growth = match self.owners.find_agent(agent_id) {
+        let agent = self.owners.find_agent(agent_id);
+        let session_growth = match agent {
             Some(agent_idx) if self.snapshots.contains_key(&agent_idx) => 0,
             _ => self.snapshots.insert_growth_bytes(),
         };
-        let growth = self.owners.agent_growth(agent_id) + session_growth;
+        let watermark_growth = match agent {
+            Some(agent_idx) if self.snapshot_watermarks.contains_key(&agent_idx) => 0,
+            _ => self.snapshot_watermarks.insert_growth_bytes(),
+        };
+        let growth = self.owners.agent_growth(agent_id) + session_growth + watermark_growth;
         if !self.admit(false, false, growth) {
             return false;
         }
         let agent_idx = self.owners.intern_agent(agent_id);
+        if !self.snapshot_watermarks.contains_key(&agent_idx) {
+            self.snapshot_watermarks.insert(agent_idx, i64::MIN);
+        }
         let replaced = self.snapshots.insert(
             agent_idx,
             SnapshotSession {
@@ -1047,7 +1062,8 @@ impl OwnershipShard {
     /// place; recording omission bounds for already-expired leases allocates
     /// sparse caps only within `max_bytes`, while the session stays charged,
     /// and otherwise closes the lease at its finish and raises the refusal
-    /// floor without allocating.
+    /// floor without allocating. A complete snapshot also advances the
+    /// agent's snapshot watermark.
     pub fn complete_snapshot(&mut self, agent_id: &[u8]) -> u64 {
         let Some(agent_idx) = self.owners.find_agent(agent_id) else {
             return 0;
@@ -1135,6 +1151,9 @@ impl OwnershipShard {
         });
 
         self.restore_agent_keys(agent_idx, keys);
+        if let Some(t) = self.snapshot_watermarks.get_mut(&agent_idx) {
+            *t = (*t).max(snapshot_time);
+        }
         self.entry_bytes -= session.heap_bytes();
         self.stats.snapshot_omitted_closed += closed_count;
         closed_count
@@ -1261,6 +1280,9 @@ impl OwnershipShard {
             return Ok(true);
         }
 
+        let (closed, finish, omitted_at) =
+            self.omitted_by_snapshot(owner.agent_id, ev, ev.closed, finish);
+        let ev = &WireEvent { closed, ..*ev };
         let prune_cutoff = self.prune_cutoff();
         if finish < prune_cutoff {
             return Ok(true);
@@ -1271,6 +1293,7 @@ impl OwnershipShard {
             owner,
             ev,
             finish,
+            omitted_at,
             partition,
             prune_cutoff,
             cache,
@@ -1369,7 +1392,7 @@ impl OwnershipShard {
                 growth += self.wide_growth();
             }
             if mark {
-                growth += self.seen_growth(agent_idx);
+                growth += self.seen_growth(agent_idx, (key_ref, ev.lease_id));
             }
             if reactivate && !self.key_has_active(key_ref) {
                 growth += self.presence_growth(&ev.key);
@@ -1408,7 +1431,10 @@ impl OwnershipShard {
                 self.stats.snapshot_omitted_closed += 1;
             }
             node.set_closed();
-            if fresh && let Some((_, at)) = self.omission_caps.get_mut(&idx) {
+            if fresh
+                && (ev.op == LeaseOp::Open || ev.remote.is_some())
+                && let Some((_, at)) = self.omission_caps.get_mut(&idx)
+            {
                 *at = ev.last_seen;
             }
         } else if new_finish > old_finish {
@@ -1450,6 +1476,7 @@ impl OwnershipShard {
         owner: &OwnerInput<'_>,
         ev: &WireEvent,
         finish: i64,
+        omitted_at: Option<i64>,
         partition: u32,
         prune_cutoff: i64,
         mut cache: Option<&mut OwnerSlot>,
@@ -1554,7 +1581,7 @@ impl OwnershipShard {
                 growth += self.presence_growth(&ev.key);
             }
             if mark && let Some(agent_idx) = known_agent {
-                growth += self.seen_growth(agent_idx);
+                growth += self.seen_growth(agent_idx, (key_ref.unwrap_or(EMPTY), ev.lease_id));
             }
             if let Some((kr, _)) = victim_tombstone {
                 growth += self.evicted_close_growth(kr);
@@ -1622,6 +1649,9 @@ impl OwnershipShard {
             self.wide_times.insert(idx, (ev.first_seen, finish));
         }
         self.set_key_head(kr, idx);
+        if let Some(snapshot_time) = omitted_at {
+            self.record_omission_cap(idx, snapshot_time);
+        }
 
         let now_active = self.recompute_has_active(kr);
         self.sync_presence(kr, was_active, now_active);
@@ -1631,7 +1661,7 @@ impl OwnershipShard {
         if mark {
             self.mark_seen(agent_idx, kr, ev.lease_id);
         }
-        let mut deadline = if ev.closed || expired {
+        let mut deadline = if !self.intervals.get(idx).is_active() {
             finish.saturating_add(self.config.horizon_secs)
         } else {
             finish
@@ -1672,7 +1702,7 @@ impl OwnershipShard {
             && ev.op == LeaseOp::Snapshot
             && agent.is_some_and(|a| self.snapshots.contains_key(&a));
         let seen_growth = match agent {
-            Some(agent_idx) if mark => self.seen_addr_growth(agent_idx),
+            Some(agent_idx) if mark => self.seen_addr_growth(agent_idx, (key, ev.lease_id)),
             _ => 0,
         };
         let presence_growth = if self.addr_find(&key).is_none() {
@@ -1770,6 +1800,9 @@ impl OwnershipShard {
             return Ok(true);
         }
 
+        let (closing, finish, omitted_at) =
+            self.omitted_by_snapshot(owner.agent_id, ev, closing, finish);
+        let mark = mark && !closing;
         let prune_cutoff = self.prune_cutoff();
         if finish < prune_cutoff {
             return Ok(true);
@@ -1919,6 +1952,25 @@ impl OwnershipShard {
         }
         if mark {
             self.mark_seen_addr(agent_idx, key, ev.lease_id);
+        }
+        if let Some(snapshot_time) = omitted_at {
+            let id = AddrLeaseId {
+                key,
+                agent_idx,
+                lease_id: ev.lease_id,
+            };
+            if self.admit(false, false, self.addr_omission_caps.insert_growth_bytes()) {
+                self.addr_omission_caps.insert(id, snapshot_time);
+            } else {
+                if let Some(lease) = self.addr_leases.get_mut(&key).and_then(|set| {
+                    set.leases
+                        .iter_mut()
+                        .find(|l| l.lease_id == ev.lease_id && l.agent_idx == agent_idx)
+                }) {
+                    lease.closed = true;
+                }
+                self.raise_refusal_floor(snapshot_time.saturating_add(self.config.horizon_secs));
+            }
         }
         self.refresh_addr(key);
         Ok(true)
@@ -2492,20 +2544,26 @@ impl OwnershipShard {
         self.wide_times.insert_growth_bytes()
     }
 
-    fn seen_growth(&self, agent_idx: u32) -> usize {
-        self.snapshots.get(&agent_idx).map_or(0, |s| {
-            map_growth_bytes::<SeenEntry>(s.seen.len(), s.seen.capacity(), s.seen.capacity())
-        })
+    fn seen_growth(&self, agent_idx: u32, member: SeenEntry) -> usize {
+        self.snapshots
+            .get(&agent_idx)
+            .filter(|s| !s.seen.contains(&member))
+            .map_or(0, |s| {
+                map_growth_bytes::<SeenEntry>(s.seen.len(), s.seen.capacity(), s.seen.capacity())
+            })
     }
 
-    fn seen_addr_growth(&self, agent_idx: u32) -> usize {
-        self.snapshots.get(&agent_idx).map_or(0, |s| {
-            map_growth_bytes::<SeenAddrEntry>(
-                s.seen_addrs.len(),
-                s.seen_addrs.capacity(),
-                s.seen_addrs.capacity(),
-            )
-        })
+    fn seen_addr_growth(&self, agent_idx: u32, member: SeenAddrEntry) -> usize {
+        let session = self.snapshots.get(&agent_idx);
+        session
+            .filter(|s| !s.seen_addrs.contains(&member))
+            .map_or(0, |s| {
+                map_growth_bytes::<SeenAddrEntry>(
+                    s.seen_addrs.len(),
+                    s.seen_addrs.capacity(),
+                    s.seen_addrs.capacity(),
+                )
+            })
     }
 
     #[inline]
@@ -2524,7 +2582,7 @@ impl OwnershipShard {
         lease_id: u64,
     ) -> Result<bool, String> {
         if mark {
-            let growth = self.seen_growth(agent_idx);
+            let growth = self.seen_growth(agent_idx, (key_ref, lease_id));
             if !self.admit(connected, false, growth) {
                 return Ok(false);
             }
@@ -2541,7 +2599,7 @@ impl OwnershipShard {
         lease_id: u64,
     ) -> bool {
         if mark {
-            let growth = self.seen_addr_growth(agent_idx);
+            let growth = self.seen_addr_growth(agent_idx, (key, lease_id));
             if !self.admit(false, false, growth) {
                 return false;
             }
@@ -2608,6 +2666,33 @@ impl OwnershipShard {
         self.config
             .prune_before
             .unwrap_or_else(|| -self.config.horizon_secs)
+    }
+
+    /// Apply the agent's latest completed snapshot to a fresh lease it last
+    /// saw before that snapshot, which therefore omitted it: a lease still
+    /// valid at the snapshot is closed there, and one that ended first is
+    /// returned with the snapshot time as its omission cap. A lease the
+    /// refusal floor refuses is left unchanged.
+    fn omitted_by_snapshot(
+        &self,
+        agent_id: &[u8],
+        ev: &WireEvent,
+        closed: bool,
+        finish: i64,
+    ) -> (bool, i64, Option<i64>) {
+        if closed || self.snapshot_watermarks.len() == 0 || self.stale_open_refused(ev.first_seen) {
+            return (closed, finish, None);
+        }
+        let last_seen = ev.last_seen;
+        let watermark = self
+            .owners
+            .find_agent(agent_id)
+            .and_then(|a| self.snapshot_watermarks.get(&a).copied());
+        match watermark {
+            Some(t) if last_seen < t && t < finish => (true, t, None),
+            Some(t) if last_seen < t => (false, finish, Some(t)),
+            _ => (false, finish, None),
+        }
     }
 
     /// The oldest terminal boundary still inside the horizon of the shard
