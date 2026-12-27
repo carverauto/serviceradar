@@ -2,12 +2,13 @@
 
 ## Connect a repository
 
-1. Give the operator `settings.webhooks.view` for configuration,
-   `settings.webhooks.deliveries.view` for sanitized receipts and
-   `settings.webhooks.manage` for edits and deletion. Creating an endpoint
-   or rotating its key also needs `settings.credentials.manage`. Agent placement
-   additionally requires `settings.plugins.manage`. The new permissions default
-   to administrators.
+1. Grant `settings.webhooks.view` for read-only configuration access or
+   `settings.webhooks.manage` to view and change endpoints. Grant
+   `settings.webhooks.deliveries.view` separately for sanitized receipts.
+   These permissions default to administrators. Creating an endpoint,
+   rotating its key or releasing the old binding also requires
+   `settings.credentials.manage`. Agent placement additionally requires
+   `settings.plugins.manage`.
 2. In Settings > System > Security > Credentials and Rules, create an
    internally encrypted GitHub webhook signing credential.
    Use an independently generated random secret for each
@@ -41,7 +42,9 @@ The same operations are available to API clients under
 `/api/admin/webhook-endpoints` with the same permissions and audit records:
 list, create, show, update, delete, `rotate` (body `credential_id`),
 `finish-rotation` and `deliveries`. Responses include credential references
-and the last verified ping, never signing material.
+and the last verified ping, never signing material. Choose the receiver and
+external origin at creation. PATCH preserves omitted settings and cannot move
+an endpoint to another receiver or change its origin.
 
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
@@ -50,12 +53,17 @@ for repository, endpoint and workflow filters.
 
 A central receiver returns 202 after JetStream acknowledges publication,
 200 for a verified ping or an already accepted delivery, and 204 for a
-filtered delivery. Check Recent deliveries for the last 25 receipts at the
-hub. An agent receiver acknowledges local storage as described below.
+filtered delivery. The hub deduplicates accepted deliveries by endpoint and
+GitHub delivery ID for eight days from acceptance. Check Recent deliveries
+for the last 25 receipts at the hub. An agent receiver acknowledges local
+storage as described below.
 
-Central proxies must overwrite forwarding headers and be in web-ng's trusted
-proxy configuration. The public route requires HTTPS or a trusted proxy
-reporting HTTPS. Restrict direct access to the backend.
+For central ingress, use HTTPS directly or terminate TLS at a trusted proxy.
+For an HTTP upstream, set `SERVICERADAR_TRUST_X_FORWARDED_FOR=true` on web-ng
+and list only trusted proxy networks in `SERVICERADAR_TRUSTED_PROXY_CIDRS`.
+The proxy must overwrite `X-Forwarded-Proto` with `https` and
+`X-Forwarded-For` with the originating address. Restrict direct access to
+the backend.
 
 ## Enable GitHub Alerts
 
@@ -148,8 +156,10 @@ address in web-ng. Keep the same exact-path restriction.
 
 - For a signature rejection, check the secret and whether a proxy changed the
   body. Requests that fail authentication do not create receipts.
-- For 413 or 429, check body size or request rate. For 503, check the credential
-  lease, spool capacity and JetStream availability. GitHub does not automatically
+- For 413 or 429, check body size or request rate. Central ingress also limits
+  each source IP to 600 requests per minute across endpoints by default.
+  For 503, check the credential lease, spool capacity and JetStream availability.
+  GitHub does not automatically
   resend failed webhooks. Use Redeliver in GitHub after fixing the problem.
 - To rotate, create a second credential, select it and rotate. Update GitHub
   within 15 minutes and verify a new ping. Release the old binding after the
