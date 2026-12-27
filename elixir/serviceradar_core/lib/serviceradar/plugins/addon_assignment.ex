@@ -89,6 +89,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       primary? true
       require_atomic? false
       validate {NotHeldByActiveRollout, source_type: :assignment}
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
     end
 
     read :by_package do
@@ -115,11 +116,11 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
 
     create :create do
       accept @create_fields
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -127,11 +128,11 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
 
     update :update do
       accept @mutable_fields
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -141,7 +142,6 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept [:rollout_package_id, :rollout_id, :rollout_started_at]
     end
-
     update :clear_rollout_override do
       require_atomic? false
       accept [:rollout_package_id, :rollout_id, :rollout_started_at]
@@ -150,10 +150,10 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
     update :promote_rollout do
       require_atomic? false
       accept [:addon_package_id, :rollout_package_id, :rollout_id, :rollout_started_at]
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       validate AddonPackageApproved
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
       validate AddonAssignmentParams
     end
 
@@ -162,7 +162,6 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept [:update_policy, :explicit_version_pin]
     end
-
     update :restore_managed_update_policy do
       description "Restore a non-explicit trusted first-party source to managed updates."
       require_atomic? false
@@ -175,6 +174,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       accept []
       argument :validity_days, :integer, allow_nil?: false, default: 30
       change IssueDirectLeafAccess
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
     end
 
     update :mark_direct_access_ready do
@@ -182,6 +182,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept []
       argument :generation, :integer, allow_nil?: false
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
 
       change fn changeset, _context ->
         generation = Ash.Changeset.get_argument(changeset, :generation)

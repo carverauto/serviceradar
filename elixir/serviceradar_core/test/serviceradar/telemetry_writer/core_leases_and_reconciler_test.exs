@@ -191,7 +191,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       query = fn _, [] ->
         {:ok, %{rows: [["invalid.example", "logs.*"], ["events.otlp", "logs.collector.only.example"],
-                       ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"]]}}
+                       ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"],
+                       ["events.custom", "logs.v1.b127.example"], ["invalid.example", "logs.v1.b128.example"]]}}
       end
       assert {:error, :offline} =
                ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(fn _, [] -> {:error, :offline} end)
@@ -204,6 +205,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       assert snapshot["otlp_prefixes"] == ["events.otlp", "edge.example", "events.custom"]
       assert "collectorlogs" in snapshot["otlp_log_subjects"]
+      assert "logs.v1.b127.example" in snapshot["otlp_log_subjects"]
+      refute "logs.v1.b128.example" in snapshot["otlp_log_subjects"]
       refute "logs.*" in snapshot["otlp_log_subjects"]
       assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]

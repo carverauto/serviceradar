@@ -459,7 +459,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
         family when family in ["logs", "events"] ->
           for name <- Map.get(subjects, family, []),
-              not Regex.match?(~r/^(logs|events)\.v1\.b[0-9]{3}\./, name),
+              not ServiceRadar.Edge.DirectLeafScope.partitioned?(name),
               extra_filter?(String.split(name, "."), family, roots),
               do: name
         _ -> []

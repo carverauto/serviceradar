@@ -9,6 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   SELECT DISTINCT params #> '{nats,subject}', params #> '{nats,logs_subject}'
   FROM platform.addon_assignments
   WHERE enabled AND addon_id = 'otel-collector' AND params #>> '{output,backend}' = 'jetstream'
+    AND COALESCE(params #>> '{nats,stream}', 'events') = 'events'
   ORDER BY 1, 2
   """
 

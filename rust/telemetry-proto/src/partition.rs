@@ -161,7 +161,7 @@ pub fn uuid_v7_timestamp_ms(uuid: &Uuid) -> Option<u64> {
     ]))
 }
 
-fn finish_deterministic_uuidv7(timestamp_ms: u64, hasher: Sha256) -> Uuid {
+pub fn finish_deterministic_uuidv7(timestamp_ms: u64, hasher: Sha256) -> Uuid {
     let digest = hasher.finalize();
     let ts = timestamp_ms.to_be_bytes();
     let mut bytes = [0u8; 16];

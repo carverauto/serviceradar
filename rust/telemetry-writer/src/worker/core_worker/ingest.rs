@@ -30,7 +30,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformOutcome, dispatch_dataset, extract_leaf_source_header,
 };
 use crate::worker::health::unix_now_ns;
-use crate::worker::routing::{logical_dataset, partition};
+use crate::worker::routing::{delivery_dataset, partition};
 
 /// What the transform asked for, after sinks were inspected.
 enum Disposition {
@@ -62,15 +62,13 @@ impl CoreWorker {
             }
         } else { raw };
         let binding = self.bindings[bi].binding.dataset;
-        let routed = if matches!(binding, DatasetId::Logs | DatasetId::Events) {
-            let settings = self.snapshots.settings.load();
-            match logical_dataset(subject, settings.as_ref().map(|s| &s.value)) {
-                DatasetId::Default if binding == DatasetId::Logs => DatasetId::Logs,
-                dataset => dataset,
-            }
-        } else {
-            logical_dataset(subject, None)
+        let content_type = header(message.headers.as_ref(), "Content-Type");
+        let route = {
+            let settings = matches!(binding, DatasetId::Logs | DatasetId::Events)
+                .then(|| self.snapshots.settings.load()).flatten();
+            delivery_dataset(binding, raw, subject, content_type, settings.as_ref().map(|s| &s.value))
         };
+        let routed = route.as_ref().copied().unwrap_or(binding);
         let dataset = if self.active.contains(&routed) {
             routed
         } else {
@@ -96,7 +94,7 @@ impl CoreWorker {
                 ingest_agent_id: header(headers, "Sr-Agent-Id").unwrap_or(""),
                 ingest_partition: header(headers, "Sr-Partition").unwrap_or(""),
                 log_schema: header(headers, "Sr-Log-Schema"),
-                content_type: header(headers, "Content-Type"),
+                content_type,
                 leaf_source: headers.and_then(|h| {
                     extract_leaf_source_header(h.iter().flat_map(|(k, vs)| {
                         vs.iter()
@@ -117,14 +115,17 @@ impl CoreWorker {
                 starrocks_enabled: self.starrocks,
                 msg_idx: 0,
             };
-            let result = dispatch_dataset(
-                dataset,
-                &view,
-                &ctx,
-                &mut self.arena,
-                &mut self.sinks,
-                &mut self.outputs,
-            );
+            let result = match route {
+                Err(outcome) => Ok(outcome),
+                Ok(_) => dispatch_dataset(
+                    dataset,
+                    &view,
+                    &ctx,
+                    &mut self.arena,
+                    &mut self.sinks,
+                    &mut self.outputs,
+                ),
+            };
             if headers.is_some() {
                 for state in &mut self.outputs.state_inputs {
                     if let Some(serviceradar_telemetry_proto::state_input::Payload::EdgeRecordLedgerInput(input)) = &mut state.payload {

@@ -37,13 +37,23 @@ defmodule ServiceRadar.TelemetryWriter.QueueRuleSnapshot do
   @impl true
   def change(changeset, _opts, _context) do
     Ash.Changeset.after_action(changeset, fn _, rule ->
-      job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
+      if refresh?(rule) or refresh?(changeset.data) do
+        job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
 
-      with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
+        with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
+          {:ok, rule}
+        end
+      else
         {:ok, rule}
       end
     end)
   end
+
+  defp refresh?(%{addon_id: id, params: params}) do
+    id == "otel-collector" and ServiceRadar.Edge.DirectLeafEligibility.direct?(params)
+  end
+
+  defp refresh?(_), do: true
 
   @impl true
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}

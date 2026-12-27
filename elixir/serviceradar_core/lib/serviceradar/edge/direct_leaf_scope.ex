@@ -19,7 +19,7 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   def build(params) when is_map(params) do
     with nats when is_map(nats) <- map_value(params, :nats),
          {:ok, subject, logs_subject} <- subjects(map_value(nats, :subject), map_value(nats, :logs_subject)),
-         {:ok, stream} <- valid_stream(nats) do
+         stream when stream == @default_stream <- map_value(nats, :stream) || @default_stream do
       {:ok,
        %{
          "version" => "serviceradar.edge_direct_leaf_scope.v1",
@@ -69,38 +69,25 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   defp match_tokens?(_subject, _pattern), do: false
 
   def subjects(prefix, explicit) do
-    with {:ok, subject} <- valid_subject(prefix, @default_subject),
-         {:ok, logs} <- valid_subject(explicit, default_logs_subject(subject)) do
+    subject = prefix || @default_subject
+
+    with true <- is_binary(subject) and valid_subject_name?("#{subject}.traces.raw"),
+         logs = explicit || default_logs_subject(subject),
+         true <- valid_subject_name?(logs) do
       {:ok, subject, logs}
+    else
+      _ -> {:error, :invalid_subject_scope}
     end
   end
 
   defp default_logs_subject("otel"), do: "logs.otel"
   defp default_logs_subject(subject), do: "#{subject}.logs"
 
-  defp valid_subject(input, default) do
-    value = input || default
-
-    if valid_subject_name?(value) do
-      {:ok, value}
-    else
-      {:error, :invalid_subject_scope}
-    end
-  end
-
-  defp valid_stream(nats) do
-    stream = map_value(nats, :stream) || @default_stream
-
-    if is_binary(stream) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, stream) do
-      {:ok, stream}
-    else
-      {:error, :invalid_subject_scope}
-    end
-  end
+  def partitioned?(name), do: Regex.match?(~r/\A(?:logs|events)\.v1\.b(?:0[0-9]{2}|1[01][0-9]|12[0-7])\./, name)
 
   def valid_subject_name?(value) when is_binary(value) do
-    value != "" and
-      not String.contains?(value, ["*", ">", "$", " ", "\n", "\r"]) and
+    not Regex.match?(~r/\Alogs\.(?:v1\.b[0-9]{3}\.)?normalized\./, value) and
+      (not Regex.match?(~r/\A(?:logs|events)\.v1\.b[0-9]{3}(?:\.|\z)/, value) or partitioned?(value)) and
       Enum.all?(String.split(value, "."), &valid_subject_token?/1)
   end
 

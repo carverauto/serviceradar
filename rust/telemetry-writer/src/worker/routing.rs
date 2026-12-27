@@ -20,6 +20,7 @@
 //! Subject routing mirrors `EventWriter.Pipeline.batcher_rules/0`.
 
 use crate::tables::DatasetId;
+use crate::transforms::TransformOutcome;
 
 /// Durable consumer base name shared with the Elixir EventWriter.
 pub const DEFAULT_CONSUMER_BASE: &str = "serviceradar-event-writer";
@@ -214,31 +215,63 @@ pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
 
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
     if let Some((prefix, tail)) = partition(subject) {
-        return logical_dataset(&format!("{prefix}.{tail}"), None);
+        let name = format!("{prefix}.{tail}");
+        return otlp_dataset(&name, None).unwrap_or_else(|| logical_dataset(&name));
     }
-    logical_dataset(subject, None)
+    otlp_dataset(subject, None).unwrap_or_else(|| logical_dataset(subject))
 }
 
-pub(super) fn logical_dataset(
+fn otlp_dataset(
     subject: &str,
     settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
-) -> DatasetId {
+) -> Option<DatasetId> {
     let direct = |prefix: &str| {
         prefix == "events.otlp" || settings.is_some_and(|s| s.otlp_prefixes.iter().any(|p| p == prefix))
     };
     if subject.strip_suffix(".traces.raw").is_some_and(direct) {
-        return DatasetId::OtelTraces;
+        return Some(DatasetId::OtelTraces);
     }
     if subject.strip_suffix(".metrics.raw")
         .or_else(|| subject.strip_suffix(".metrics.derived"))
         .is_some_and(direct)
     {
-        return DatasetId::OtelMetrics;
+        return Some(DatasetId::OtelMetrics);
     }
     if settings.is_some_and(|s| s.otlp_log_subjects.iter().any(|name| name == subject)) {
-        return DatasetId::Logs;
+        return Some(DatasetId::Logs);
     }
 
+    (subject == "events.otlp.logs").then_some(DatasetId::Logs)
+}
+
+pub(super) fn delivery_dataset(
+    binding: DatasetId,
+    raw: &str,
+    subject: &str,
+    content_type: Option<&str>,
+    settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
+) -> Result<DatasetId, TransformOutcome> {
+    let dataset = logical_dataset(subject);
+    if matches!(binding, DatasetId::Logs | DatasetId::Events) {
+        if let Some(dataset) = otlp_dataset(raw, settings)
+            .or_else(|| (raw != subject).then(|| otlp_dataset(subject, settings)).flatten())
+        {
+            return Ok(dataset);
+        }
+        if content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
+            && (binding == DatasetId::Events || subject.ends_with(".metrics.raw")
+                || subject.ends_with(".metrics.derived") || subject.ends_with(".traces.raw"))
+        {
+            return Err(TransformOutcome::DeferRetry);
+        }
+        if binding == DatasetId::Logs && dataset == DatasetId::Default {
+            return Ok(DatasetId::Logs);
+        }
+    }
+    Ok(dataset)
+}
+
+fn logical_dataset(subject: &str) -> DatasetId {
     let is = |token: &str| subject == token || has_child(subject, token);
     let starts = |prefix: &str| subject.starts_with(prefix);
 
@@ -285,7 +318,7 @@ pub(super) fn logical_dataset(
         DatasetId::OtelTraces
     } else if starts("metrics.") {
         DatasetId::Metrics
-    } else if starts("logs.") || subject == "events.otlp.logs" {
+    } else if starts("logs.") {
         DatasetId::Logs
     } else if starts("events.flow.attribution") {
         DatasetId::FlowAttributionUpdates
@@ -402,22 +435,30 @@ mod tests {
     }
 
     #[test]
-    fn direct_leaf_collector_signals_route_only_for_authorized_prefixes() {
+    fn direct_leaf_protobuf_waits_for_the_routing_snapshot() {
+        use DatasetId::{Events, Logs, OtelMetrics, OtelTraces};
         let settings = serde_json::from_str(
-            r#"{"otlp_prefixes":["events.example","edge.example"],"otlp_log_subjects":["collectorlogs"]}"#,
+            r#"{"otlp_prefixes":["events.example","edge.example"],
+                "otlp_log_subjects":["collectorlogs","events.example.logs","events.v1.b127.custom"]}"#,
         ).unwrap();
-        assert_eq!(logical_dataset("collectorlogs", Some(&settings)), DatasetId::Logs);
-        for prefix in ["events.otlp", "events.example", "edge.example"] {
-            for (suffix, expected) in [
-                ("traces.raw", DatasetId::OtelTraces),
-                ("metrics.raw", DatasetId::OtelMetrics),
-                ("metrics.derived", DatasetId::OtelMetrics),
-            ] {
-                let subject = format!("{prefix}.{suffix}");
-                assert_eq!(logical_dataset(&subject, Some(&settings)), expected, "{subject}");
-            }
+        let proto = Some("application/x-protobuf");
+        for (raw, subject, expected) in [
+            ("events.example.logs", "events.example.logs", Logs),
+            ("events.v1.b127.custom", "events.custom", Logs),
+            ("events.example.metrics.raw", "events.example.metrics.raw", OtelMetrics),
+            ("events.example.metrics.derived", "events.example.metrics.derived", OtelMetrics),
+            ("events.example.traces.raw", "events.example.traces.raw", OtelTraces),
+            ("edge.example.traces.raw", "edge.example.traces.raw", OtelTraces),
+        ] {
+            assert_eq!(delivery_dataset(Events, raw, subject, proto, None), Err(TransformOutcome::DeferRetry));
+            assert_eq!(delivery_dataset(Events, raw, subject, proto, Some(&settings)), Ok(expected));
         }
-        assert_eq!(logical_dataset("events.other.metrics.raw", Some(&settings)), DatasetId::Events);
+        assert_eq!(otlp_dataset("collectorlogs", Some(&settings)), Some(Logs));
+        assert_eq!(otlp_dataset("events.otlp.traces.raw", None), Some(OtelTraces));
+        assert_eq!(otlp_dataset("events.otlp.metrics.raw", None), Some(OtelMetrics));
+        assert_eq!(otlp_dataset("events.otlp.metrics.derived", None), Some(OtelMetrics));
+        let other = "events.other.metrics.raw";
+        assert_eq!(delivery_dataset(Events, other, other, None, Some(&settings)), Ok(Events));
     }
 
     #[test]

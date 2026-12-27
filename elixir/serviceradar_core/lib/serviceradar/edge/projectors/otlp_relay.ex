@@ -279,6 +279,7 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
 
   defp base_headers(partition_id, agent_id) do
     [
+      {"Content-Type", "application/x-protobuf"},
       {"Sr-Agent-Id", agent_id},
       {"Sr-Partition", partition_id},
       {"Sr-Ingest-Identity", "agent:" <> agent_id}

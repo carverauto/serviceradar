@@ -68,14 +68,9 @@ pub const fn timestamp_ms_from_micros(us: i64) -> u64 {
 /// RFC 9562 variant bits `10xx`.
 #[inline]
 pub fn deterministic_uuid_v7_bytes(timestamp_ms: u64, seed: &[u8]) -> [u8; 16] {
-    let digest = Sha256::digest(seed);
-    let ts = timestamp_ms.to_be_bytes();
-    let mut bytes = [0u8; 16];
-    bytes[..6].copy_from_slice(&ts[2..8]);
-    bytes[6..16].copy_from_slice(&digest[..10]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x70;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    bytes
+    serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
+        timestamp_ms, Sha256::new_with_prefix(seed),
+    ).into_bytes()
 }
 
 /// Deterministic RFC 9562 UUIDv7 formatted as lowercase hyphenated ASCII into `out`.

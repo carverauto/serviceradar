@@ -47,7 +47,20 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
     end
   end
 
-  test "rejects malformed stream names" do
+  test "only admits routable OTLP subjects and hub-sourced streams" do
+    for name <- ~w(logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
+      for key <- ~w(subject logs_subject) do
+        assert {:error, :invalid_subject_scope} = DirectLeafScope.build(%{"nats" => %{key => name}})
+      end
+    end
+
+    for name <- ~w(logs.v1.b000.example logs.v1.b127.example) do
+      assert {:ok, scope} = DirectLeafScope.build(%{nats: %{logs_subject: name}})
+      assert name in scope["publish"]
+    end
+
+    assert {:error, :invalid_subject_scope} = DirectLeafScope.build(%{nats: %{stream: "edge_events"}})
+
     assert {:error, :invalid_subject_scope} =
              DirectLeafScope.build(%{"nats" => %{"stream" => "events.>"}})
   end
