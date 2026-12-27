@@ -75,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp dispatch_batches(conn, scope, action, device_uids, input_values, on_error) do
-    actor = scope_actor(scope)
+    {:ok, actor} = Ash.Scope.ToOpts.get_actor(scope)
 
     {status_tag, summary} =
       UidBatches.each(
@@ -251,15 +251,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
       "metadata" => action.metadata || %{}
     }
   end
-
-  defp scope_actor(%{user: user, permissions: %MapSet{} = permissions}) when not is_nil(user) do
-    user
-    |> Map.take([:id, :email, :role, :role_profile_id])
-    |> Map.put(:permissions, permissions)
-  end
-
-  defp scope_actor(%{user: user}) when not is_nil(user), do: user
-  defp scope_actor(_scope), do: nil
 
   defp catalog_module do
     Application.get_env(:serviceradar_web_ng, :northbound_catalog_module, NorthboundCatalog)
