@@ -1900,6 +1900,7 @@ void main() {
         expect(hlsFactory.created, hasLength(1));
         expect(player.seeks, seeksBeforeResume);
         expect(player.playCount, 1);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
       },
     );
 
@@ -1958,6 +1959,7 @@ void main() {
         expect(replacement.isInitialized, isTrue);
         expect(replacement.seeks, isEmpty);
         expect(replacement.playCount, 0);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
       },
     );
 

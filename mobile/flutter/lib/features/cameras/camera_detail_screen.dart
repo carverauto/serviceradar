@@ -1375,9 +1375,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               },
             ),
           if (_isRecordingMode &&
-              _hlsPlayer != null &&
-              _hlsPlayer!.hasError &&
-              !_hlsPlayer!.isAuthError)
+              (_isActiveRecordingFailed ||
+                  (_hlsPlayer != null &&
+                      _hlsPlayer!.hasError &&
+                      !_hlsPlayer!.isAuthError)))
             Center(
               child: Container(
                 padding: const EdgeInsets.symmetric(
