@@ -1145,6 +1145,35 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
+    test "a whitespace-padded partition admits onto the scoped owner in that partition",
+         %{actor: actor, suffix: suffix} do
+      ip = test_ip("198.51.100")
+      {owner_uid, scoped_id} = create_awx_record!(actor, suffix)
+
+      payload =
+        awx_discovery_payload(%{
+          "device_id" => scoped_id,
+          "hostname" => "host#{suffix}",
+          "ip" => ip,
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => scoped_id,
+            "awx" => %{"host_name" => "host#{suffix}", "ansible_host" => ip}
+          }
+        })
+
+      assert :ok =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: " default "}, actor: actor)
+
+      assert integration_owner(scoped_id) == owner_uid
+      assert device_ip(owner_uid) == ip
+
+      assert Repo.query!(
+               "SELECT uid FROM platform.ocsf_devices WHERE ip = $1 AND deleted_at IS NULL",
+               [ip]
+             ).rows == [[owner_uid]]
+    end
+
     test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
          %{actor: actor, suffix: suffix} do
       shared_mac = mac(suffix, 24)

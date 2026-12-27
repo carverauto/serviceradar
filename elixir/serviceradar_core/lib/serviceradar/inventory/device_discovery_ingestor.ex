@@ -1004,12 +1004,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> stringify_map()
   end
 
-  defp partition_value(status) do
-    case status[:partition] || status["partition"] do
-      value when is_binary(value) and value != "" -> value
-      _ -> "default"
-    end
-  end
+  defp partition_value(status), do: optional_partition(status) || "default"
 
   defp list_value(map, keys) when is_map(map) do
     case value_for(map, keys) do
