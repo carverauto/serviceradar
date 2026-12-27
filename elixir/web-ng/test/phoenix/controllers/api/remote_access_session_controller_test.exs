@@ -4,15 +4,13 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
   import ServiceRadarWebNG.AshTestHelpers,
     only: [
       admin_user_fixture: 0,
+      put_test_permissions: 2,
       remote_access_session_fixture: 2,
       system_actor: 0,
       viewer_user_fixture: 0
     ]
 
   alias ServiceRadar.Edge.RemoteAccessSession
-  alias ServiceRadar.Identity.RBAC
-  alias ServiceRadar.Identity.RoleProfile
-  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.TestSupport.RemoteAccessSessionManagerStub
@@ -1515,31 +1513,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       },
       attrs
     )
-  end
-
-  defp put_test_permissions(user, permissions) do
-    actor = system_actor()
-
-    profile =
-      RoleProfile
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          name: "Remote access permissions #{System.unique_integer([:positive])}",
-          description: "Protocol-specific permission fixture",
-          permissions: permissions
-        },
-        actor: actor,
-        context: %{privilege_boundary_owned: true}
-      )
-      |> Ash.create!()
-
-    {:ok, updated} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
-
-    # Requests resolve persisted authority; a cache entry alone can be replaced
-    # by the authenticated scope's fresh permission lookup.
-    RBAC.invalidate_user_cache(updated.id)
-    updated
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)

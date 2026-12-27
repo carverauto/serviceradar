@@ -71,15 +71,20 @@ The checks run in this order:
 1. Sign-in: HTTP 401 without it.
 2. The endpoint's own permission: HTTP 403 without it, for every ID, whether or
    not it names a session or recording and whether or not it is a UUID.
-3. The ID format: HTTP 400 `invalid_request` for an ID that is not a UUID.
+3. Request validation: HTTP 400 `invalid_request` for an ID that is not a UUID.
+   Desktop signaling also validates the viewer session ID and the SDP answer or
+   ICE candidate here.
 4. Whether the caller may use the session or recording: HTTP 404 when not.
 5. Anything that depends on the session itself.
 
-Only a caller who may use the session reaches step 5. There, a session whose
-protocol is disabled gets HTTP 404 with the error `not_found` and the message
-`SSH remote access is not enabled` or `RDP remote access is not enabled`.
-Desktop WebRTC signaling for an SSH session gets HTTP 422 with the error
-`unsupported_remote_desktop_session`.
+Only a caller who may use the session reaches step 5. Viewing and closing a
+session do not depend on whether its protocol is enabled. The stream endpoint
+answers HTTP 404 with the error `not_found` and the message
+`SSH remote access is not enabled` or `RDP remote access is not enabled` when
+the session's protocol is disabled. Desktop signaling first checks RDP: while
+it is disabled, every visible session gets HTTP 404 with the message
+`RDP remote access is not enabled`. While it is enabled, signaling for an SSH
+session gets HTTP 422 with the error `unsupported_remote_desktop_session`.
 
 The stream endpoint, `/v1/remote-access/sessions/:id/stream`, differs at step 1.
 It authenticates the browser session, so a request that is not signed in is

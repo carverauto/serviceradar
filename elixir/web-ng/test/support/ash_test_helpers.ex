@@ -32,6 +32,8 @@ defmodule ServiceRadarWebNG.AshTestHelpers do
   alias ServiceRadar.Edge.OnboardingPackage
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadar.Identity.ApiToken
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Checker
@@ -263,6 +265,34 @@ defmodule ServiceRadarWebNG.AshTestHelpers do
     defaults
     |> Map.merge(Map.new(attrs))
     |> RemoteAccessSession.create_session!(actor: system_actor())
+  end
+
+  @doc """
+  Gives the user a stored role profile with exactly the given permissions.
+  """
+  def put_test_permissions(user, permissions) do
+    actor = system_actor()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Remote access permissions #{System.unique_integer([:positive])}",
+          description: "Protocol-specific permission fixture",
+          permissions: permissions
+        },
+        actor: actor,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
+
+    # Requests resolve persisted authority; a cache entry alone can be replaced
+    # by the authenticated scope's fresh permission lookup.
+    RBAC.invalidate_user_cache(updated.id)
+    updated
   end
 
   # ============================================================================
