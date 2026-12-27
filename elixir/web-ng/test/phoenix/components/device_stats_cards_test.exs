@@ -118,11 +118,13 @@ defmodule ServiceRadarWebNGWeb.Components.DeviceStatsCardsTest do
 
   test "the breakdown card link matches exactly the value it names" do
     # As a single value, SRQL reads the first as a comparison and the second as a
-    # pattern. The empty name has to stay a single value: SRQL drops empty list items,
-    # and `vendor_name:""` is how it selects devices without a vendor.
+    # pattern. An ordinary name stays a single value, which the query builder can read.
+    # So does the empty name: SRQL drops empty list items, and `vendor_name:""` is how
+    # it selects devices without a vendor.
     for {name, query} <- [
           {"<unknown>", ~S|in:devices vendor_name:("<unknown>")|},
           {"80% full", ~S|in:devices vendor_name:("80% full")|},
+          {"Example Networks", ~S|in:devices vendor_name:"Example Networks"|},
           {"", ~S|in:devices vendor_name:""|}
         ] do
       html =

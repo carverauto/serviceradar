@@ -51,17 +51,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexPath do
 
   SRQL reads a leading `<` or `>` in a single value as a comparison and a `%` as
   a wildcard, also when the value is quoted. Items of a list are compared as they
-  are, so the value is written as a list of one. SRQL drops empty list items, so
-  the empty value stays a quoted single value.
+  are, so such a value is written as a list of one. Every other value is a quoted
+  single value, which the query builder can also read and write back.
   """
   def exact_filter_value(value) do
-    case to_string(value) do
-      "" ->
-        ~s("")
+    text = to_string(value)
+    escaped = text |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
 
-      text ->
-        escaped = text |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
-        ~s|("#{escaped}")|
+    if String.starts_with?(text, ["<", ">"]) or String.contains?(text, "%") do
+      ~s|("#{escaped}")|
+    else
+      ~s("#{escaped}")
     end
   end
 

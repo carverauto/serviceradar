@@ -229,8 +229,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   #
   # Builds a `/devices?q=...` link that runs an SRQL query returning every other
   # device carrying the same `metadata.<key> = <value>`. The Rust SRQL engine
-  # already exposes `metadata.<key>:("value")` on the devices entity, translating it
-  # to a parameterized `metadata->>'<key>' = ANY($n)` JSONB predicate with the key
+  # already exposes `metadata.<key>:value` on the devices entity, translating it
+  # to a parameterized `metadata->>'<key>' = $n` JSONB predicate with the key
   # whitelisted (`[A-Za-z0-9_-]`, ≤64 bytes) and the value bound — so this stays
   # injection-safe. We mirror that whitelist here and only surface the link for
   # searchable scalars: nested (map/list) values and non-whitelisted keys get no

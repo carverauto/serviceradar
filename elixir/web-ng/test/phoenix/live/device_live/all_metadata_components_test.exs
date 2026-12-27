@@ -97,8 +97,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
     assert html =~ "Find similar"
 
     # It navigates to the Devices page with an SRQL query filtering on the exact
-    # `metadata.<key>:("<value>")` predicate the Rust engine already supports.
-    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.proxmox_node:("pve-01")|}
+    # `metadata.<key>:"<value>"` predicate the Rust engine already supports.
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.proxmox_node:"pve-01"|}
   end
 
   test "the deep-link quotes and escapes values so injection attempts stay inside the token" do
@@ -110,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
     # embedded double-quote is escaped (\") rather than closing the SRQL token.
     # The engine binds the value as a parameter, so this can never break out of
     # the JSONB predicate — the link merely carries it safely.
-    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.site_tag:("New York\\" OR 1=1")|}
+    assert find_similar_params(html) == %{"q" => ~s|in:devices metadata.site_tag:"New York\\" OR 1=1"|}
   end
 
   test "the deep-link carries a value with query-string characters as one search" do
@@ -122,12 +122,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
              %{"q" => ~s|in:devices metadata.site_tag:("Lab A&B #2 + 100% spare&page=9")|}
   end
 
-  test "the deep-link writes any value as a one-item list, which SRQL compares for equality" do
-    # As a single value, SRQL reads the first as a comparison and the second as a pattern.
+  test "the deep-link matches exactly the value it names" do
+    # As a single value, SRQL reads the first as a comparison and the second as a
+    # pattern; it compares list items as they are.
     for {value, query} <- [
           {"<unknown>", ~S|in:devices metadata.site_tag:("<unknown>")|},
           {"80% full", ~S|in:devices metadata.site_tag:("80% full")|},
-          {~S(Rack "B", row 2), ~S|in:devices metadata.site_tag:("Rack \"B\", row 2")|}
+          {~S(Rack "B", row 2), ~S|in:devices metadata.site_tag:"Rack \"B\", row 2"|}
         ] do
       html =
         render_component(&AllMetadataComponents.all_metadata_section/1,
