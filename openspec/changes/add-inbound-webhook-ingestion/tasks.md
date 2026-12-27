@@ -73,9 +73,8 @@ reuse, a port change altering the desired revision, no routes or grants
 without effective record-relay approval, applied revisions, wrong-agent and
 wrong-instance rejection, first-attempt time on a relayed retry, assignment
 disablement and package revocation while the assignment stays enabled.
-Receipts keep the first attempt's time as the event time and restart their
-retention clock on acceptance; no committed test reaches acceptance, because
-ingress publication needs a JetStream stream.
+The duplicate check seeds an accepted receipt. It does not exercise the
+transition to acceptance after a JetStream acknowledgement.
 
 Go receiver tests drive `Configure`, the HTTP handler and `RelayRecords` for an
 assigned route through grant replacement, revocation with a retained backlog,
@@ -92,9 +91,6 @@ webhook backlog report as healthy in the add-on fleet and agent views, reject
 null source restrictions, and let Event detail find an older event by id. The
 Go supervisor retry test and the database-free web-ng tests run remotely; the
 database-backed tests for these cases need the shared CI fixture.
-
-The new Elixir and Go tests in this round have not yet run, because they need
-the shared fixture database lifecycle and remote Bazel execution that CI runs.
 
 Unchecked items still need integrated verification. No committed automated test
 yet publishes a signed terminal event through a real JetStream stream into an

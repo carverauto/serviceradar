@@ -45,6 +45,9 @@ list, create, show, update, delete, `rotate` (body `credential_id`),
 and the last verified ping, never signing material. Choose the receiver and
 external origin at creation. PATCH preserves omitted settings and cannot move
 an endpoint to another receiver or change its origin.
+For `organizations`, `repositories` and `cidrs`, send an array of strings or
+text separated by commas or whitespace. Omitting a field keeps its restriction.
+An empty array or blank text removes that restriction. The API rejects `null`.
 
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
@@ -59,8 +62,11 @@ publication was not confirmed keeps its identity and first event time for 30
 days, so a redelivery publishes the same event. The receiver answers within
 eight seconds, including database lock waits, and returns 503 when that budget
 runs out so GitHub can redeliver. Check Recent deliveries
-for the last 25 receipts at the hub. An agent receiver acknowledges local
-storage as described below.
+for the last 25 receipts at the hub. For an accepted delivery, `received_at`
+shows when the hub accepted it. Events uses the provider timestamp when
+available and otherwise the first recorded attempt. Use View event to find
+an older event after a retry. An agent receiver acknowledges local storage
+as described below.
 
 For central ingress, use HTTPS directly or terminate TLS at a trusted proxy.
 For an HTTP upstream, set `SERVICERADAR_TRUST_X_FORWARDED_FOR=true` on web-ng
@@ -122,8 +128,10 @@ During an outage, check add-on health and allow the relay to drain before
 disabling the endpoint or removing the assignment. Revoked placements cannot
 publish pending deliveries into Events.
 
-Settings shows the last reported health and queued record count for the whole
-assignment. A pending revision means the hub has yet to see confirmation for
+Settings and the API show the last reported health and queued record count
+for the whole assignment. A healthy receiver can have a backlog while it
+drains. A revoked assignment has no current health or backlog report.
+A pending revision means the hub has yet to see confirmation for
 the current set of enabled endpoints. Check the report time during outages.
 The counter includes configuration acknowledgements and excludes records
 already accepted by the agent relay.
@@ -158,8 +166,9 @@ address in web-ng. Keep the same exact-path restriction.
 
 ## Troubleshooting and rollback
 
-- For a signature rejection, check the secret and whether a proxy changed the
-  body. Requests that fail authentication do not create receipts.
+- For a signature rejection, check the exact secret, including leading and
+  trailing whitespace, and whether a proxy changed the body. Requests that
+  fail authentication do not create receipts.
 - For 413 or 429, check body size or request rate. Central ingress also limits
   each source IP to 600 requests per minute across endpoints by default.
   For 503, check the credential lease, spool capacity and JetStream availability.
