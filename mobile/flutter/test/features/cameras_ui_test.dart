@@ -2409,6 +2409,37 @@ void main() {
         expect(relayOpens, 2);
         expect(peerFactory.created, hasLength(2));
 
+        // Reverse ordering: pause and resume while a second switch's close is
+        // still pending. The stale switch must not restart the resumed peer.
+        viewerCloseGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_quality_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_quality_option_auto')),
+        );
+        await tester.pump();
+        expect(viewerCloseRequests, 2);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 3);
+        expect(peerFactory.created, hasLength(3));
+        final resumedPeer = peerFactory.created.last;
+
+        viewerCloseGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 3);
+        expect(peerFactory.created, hasLength(3));
+        expect(resumedPeer.disposed, isFalse);
+
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
       },
