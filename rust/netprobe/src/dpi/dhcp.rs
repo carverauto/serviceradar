@@ -309,13 +309,16 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
         summary.option_order.push(code);
 
         match code {
-            DHCPV6_OPTION_CLIENT_ID if bounds.classification && value.len() >= 2 => {
-                let kind = u16::from_be_bytes([value[0], value[1]]);
-                duid_type = Some(kind);
-                if kind == 2 && value.len() >= 6 {
-                    duid_enterprise_number =
-                        Some(u32::from_be_bytes([value[2], value[3], value[4], value[5]]));
-                }
+            DHCPV6_OPTION_CLIENT_ID if bounds.classification => {
+                duid_type = value
+                    .get(..2)
+                    .map(|kind| u16::from_be_bytes([kind[0], kind[1]]));
+                duid_enterprise_number = match (duid_type, value.get(2..6)) {
+                    (Some(2), Some(pen)) => {
+                        Some(u32::from_be_bytes([pen[0], pen[1], pen[2], pen[3]]))
+                    }
+                    _ => None,
+                };
             }
             DHCPV6_OPTION_ORO => {
                 let remaining = bounds
@@ -330,15 +333,18 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
             }
             DHCPV6_OPTION_VENDOR_CLASS => {
                 summary.vendor_class_present = true;
-                if bounds.classification && value.len() >= 6 {
-                    vendor_class_enterprise_number =
-                        Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
-                    let class_len = usize::from(u16::from_be_bytes([value[4], value[5]]));
-                    if let Some(end) = 6usize.checked_add(class_len)
-                        && let Some(class_bytes) = value.get(6..end)
-                    {
-                        vendor_class = sanitize_bytes(class_bytes, MAX_TOKEN_LEN);
-                    }
+                if bounds.classification {
+                    let record = value.get(..6).and_then(|head| {
+                        let class_len = usize::from(u16::from_be_bytes([head[4], head[5]]));
+                        let class_bytes = value.get(6..6 + class_len)?;
+                        Some((
+                            u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
+                            class_bytes,
+                        ))
+                    });
+                    vendor_class_enterprise_number = record.map(|(pen, _)| pen);
+                    vendor_class = record
+                        .and_then(|(_, class_bytes)| sanitize_bytes(class_bytes, MAX_TOKEN_LEN));
                 }
             }
             _ => {}
@@ -481,6 +487,49 @@ mod tests {
             assert_eq!(obs.vendor_class_enterprise_number, Some(64496));
             assert_eq!(obs.vendor_class(), Some("axis"));
         }
+    }
+
+    #[test]
+    fn repeated_dhcpv6_options_never_pair_fields_from_different_records() {
+        let header = [1u8, 0xaa, 0xbb, 0xcc];
+        let good_class = dhcpv6_option(
+            16,
+            &[&32473u32.to_be_bytes()[..], &4u16.to_be_bytes(), b"axis"],
+        );
+        let overlong_class = dhcpv6_option(
+            16,
+            &[&64496u32.to_be_bytes()[..], &40u16.to_be_bytes(), b"ab"],
+        );
+        let enterprise_duid = dhcpv6_option(
+            1,
+            &[&2u16.to_be_bytes()[..], &32473u32.to_be_bytes(), &[1, 2]],
+        );
+        let llt_duid = dhcpv6_option(
+            1,
+            &[
+                &1u16.to_be_bytes()[..],
+                &[0, 1, 0, 0, 0, 0, 2, 0, 0x5e, 0, 0x53, 1],
+            ],
+        );
+        let mut packet = header.to_vec();
+        for option in [&good_class, &overlong_class, &enterprise_duid, &llt_duid] {
+            packet.extend_from_slice(option);
+        }
+        let obs = parse_dhcpv6_internal(&packet).expect("valid DHCPv6 framing parses");
+        assert_eq!(obs.vendor_class_enterprise_number, None);
+        assert_eq!(obs.vendor_class(), None);
+        assert_eq!(obs.duid_type, Some(1));
+        assert_eq!(obs.duid_enterprise_number, None);
+
+        let mut reversed = header.to_vec();
+        for option in [&overlong_class, &good_class, &llt_duid, &enterprise_duid] {
+            reversed.extend_from_slice(option);
+        }
+        let obs = parse_dhcpv6_internal(&reversed).expect("valid DHCPv6 framing parses");
+        assert_eq!(obs.vendor_class_enterprise_number, Some(32473));
+        assert_eq!(obs.vendor_class(), Some("axis"));
+        assert_eq!(obs.duid_type, Some(2));
+        assert_eq!(obs.duid_enterprise_number, Some(32473));
     }
 
     #[test]
