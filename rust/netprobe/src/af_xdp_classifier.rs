@@ -27,6 +27,7 @@ const IPPROTO_ICMP: u16 = 1;
 const IPPROTO_ICMPV6: u16 = 58;
 const IPPROTO_TCP: u16 = 6;
 const IPPROTO_UDP: u16 = 17;
+const FLOW_TABLE_ENTRY_CLASSIFYING: u32 = 0;
 const CLASSIFIER_IDLE_SLEEP: Duration = Duration::from_millis(1);
 
 #[repr(C)]
@@ -50,8 +51,10 @@ pub struct FlowTableKey {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FlowClassificationEntry {
+pub struct FlowTableEntry {
     pub classified_as: u32,
+    pub packets_seen: u64,
+    pub packets_redirected: u32,
     pub reserved: u32,
     pub last_seen_ns: u64,
 }
@@ -67,9 +70,9 @@ unsafe impl aya::Pod for FlowKey {}
 unsafe impl aya::Pod for FlowTableKey {}
 
 #[cfg(target_os = "linux")]
-// SAFETY: FlowClassificationEntry is #[repr(C)], Copy, contains only integer
-// fields, and matches the eBPF flow_classification value ABI exactly.
-unsafe impl aya::Pod for FlowClassificationEntry {}
+// SAFETY: FlowTableEntry is #[repr(C)], Copy, contains only integer fields, and
+// matches the eBPF flow_table value ABI exactly.
+unsafe impl aya::Pod for FlowTableEntry {}
 
 pub trait FlowTableWriter {
     fn update_classification(
@@ -150,18 +153,15 @@ where
 }
 
 #[cfg(target_os = "linux")]
-const FLOW_CLASSIFICATION_MAP: &str = "flow_classification";
-
-#[cfg(target_os = "linux")]
-pub struct AyaFlowClassificationWriter {
-    map: aya::maps::HashMap<aya::maps::MapData, FlowTableKey, FlowClassificationEntry>,
+pub struct AyaFlowTableWriter {
+    map: aya::maps::HashMap<aya::maps::MapData, FlowTableKey, FlowTableEntry>,
 }
 
 #[cfg(target_os = "linux")]
-impl AyaFlowClassificationWriter {
+impl AyaFlowTableWriter {
     pub fn from_ebpf(ebpf: &mut aya::Ebpf) -> Result<Self> {
-        let map = ebpf.take_map(FLOW_CLASSIFICATION_MAP).ok_or_else(|| {
-            anyhow::anyhow!("{FLOW_CLASSIFICATION_MAP} map is missing from netprobe eBPF object")
+        let map = ebpf.take_map("flow_table").ok_or_else(|| {
+            anyhow::anyhow!("flow_table map is missing from netprobe eBPF object")
         })?;
         Ok(Self {
             map: aya::maps::HashMap::try_from(map)?,
@@ -170,22 +170,23 @@ impl AyaFlowClassificationWriter {
 }
 
 #[cfg(target_os = "linux")]
-impl FlowTableWriter for AyaFlowClassificationWriter {
+impl FlowTableWriter for AyaFlowTableWriter {
     fn update_classification(
         &mut self,
         key: FlowTableKey,
         classified_as: u32,
         observed_at_unix_nano: i64,
     ) -> Result<()> {
-        self.map.insert(
-            key,
-            FlowClassificationEntry {
-                classified_as,
-                reserved: 0,
-                last_seen_ns: observed_at_unix_nano.max(0) as u64,
-            },
-            0,
-        )?;
+        let mut entry = self.map.get(&key, 0).unwrap_or(FlowTableEntry {
+            classified_as: FLOW_TABLE_ENTRY_CLASSIFYING,
+            packets_seen: 0,
+            packets_redirected: 0,
+            reserved: 0,
+            last_seen_ns: 0,
+        });
+        entry.classified_as = classified_as;
+        entry.last_seen_ns = observed_at_unix_nano.max(0) as u64;
+        self.map.insert(key, entry, 0)?;
         Ok(())
     }
 }
@@ -215,7 +216,7 @@ impl AfXdpClassifierRuntime {
             streams,
             af_xdp_consumers,
             packet_tap_consumers,
-            AyaFlowClassificationWriter::from_ebpf(ebpf)?,
+            AyaFlowTableWriter::from_ebpf(ebpf)?,
             metrics,
             dpi_events,
             dpi_gate,
@@ -490,8 +491,8 @@ mod tests {
     use crossbeam_channel::bounded;
 
     use super::{
-        AF_INET, AfXdpClassifier, FlowClassificationEntry, FlowTableKey, FlowTableWriter,
-        IPPROTO_TCP, classified_as, classify_streams_once,
+        AF_INET, AfXdpClassifier, FlowTableEntry, FlowTableKey, FlowTableWriter, IPPROTO_TCP,
+        classified_as, classify_streams_once,
     };
     use crate::af_xdp::{AfXdpConsumerConfig, AfXdpPacket, AfXdpStream};
     use crate::dpi::LinkType;
@@ -504,7 +505,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingFlowTable {
-        entries: HashMap<FlowTableKey, FlowClassificationEntry>,
+        entries: HashMap<FlowTableKey, FlowTableEntry>,
     }
 
     impl FlowTableWriter for RecordingFlowTable {
@@ -516,8 +517,10 @@ mod tests {
         ) -> Result<()> {
             self.entries.insert(
                 key,
-                FlowClassificationEntry {
+                FlowTableEntry {
                     classified_as,
+                    packets_seen: 1,
+                    packets_redirected: 1,
                     reserved: 0,
                     last_seen_ns: observed_at_unix_nano as u64,
                 },

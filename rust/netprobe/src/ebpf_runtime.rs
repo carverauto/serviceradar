@@ -328,64 +328,76 @@ fn start_capture(
         AdaptiveSamplingRuntime::start(interface_allowlist, allowlist_entries, metrics.clone())
             .context("failed to start adaptive sampling runtime")?;
 
-    let mut streams = Vec::new();
-    if let Some(consumers) = packet_tap_consumers.as_mut() {
-        streams.extend(consumers.take_streams());
-    }
-    let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
-        let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
-        let mut consumers =
-            af_xdp::AfXdpConsumers::start_resolved_with_registry(&af_xdp_interfaces, xsk_registry)
-                .context("failed to start AF_XDP interface consumers")?;
-        streams.extend(consumers.take_streams());
-        Some(consumers)
-    } else {
-        None
-    };
-
-    let (classifier_runtime, dpi_keepalive) = if !streams.is_empty() {
-        let runtime = AfXdpClassifierRuntime::start_from_streams(
-            streams,
-            af_xdp_consumers,
-            packet_tap_consumers,
-            ebpf,
-            metrics,
-            dpi_events,
-            dpi_gate,
-            fingerprint_accumulator,
-        )?;
-        (Some(runtime), None)
-    } else {
-        (None, Some(dpi_events))
-    };
-
-    // Load tail-call targets and populate tc_tail_calls BEFORE attaching
-    // the TC classifiers so every ingress/egress packet reaches p0f (and,
-    // when tap_active, the TC packet tap).
-    setup_tc_tail_calls(ebpf, tap_active)?;
-    attach_tc_programs(ebpf, &config.capture_interfaces)?;
-
-    // XDP redirect is strictly limited to non-default-route interfaces.
-    if !af_xdp_names.is_empty() {
-        attach_xdp_program(ebpf, &af_xdp_names)?;
-        log::info!(
-            "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, census, and mDNS active)",
-            af_xdp_names.join(",")
-        );
-    }
-    if !tap_names.is_empty() {
-        if tap_active {
-            log::info!(
-                "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, census, and mDNS active; AF_XDP/XDP redirect skipped)",
-                tap_names.join(",")
-            );
+    let started = (move || -> Result<_> {
+        let mut streams = Vec::new();
+        if let Some(consumers) = packet_tap_consumers.as_mut() {
+            streams.extend(consumers.take_streams());
+        }
+        let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
+            let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
+            let mut consumers = af_xdp::AfXdpConsumers::start_resolved_with_registry(
+                &af_xdp_interfaces,
+                xsk_registry,
+            )
+            .context("failed to start AF_XDP interface consumers")?;
+            streams.extend(consumers.take_streams());
+            Some(consumers)
         } else {
+            None
+        };
+
+        let (classifier_runtime, dpi_keepalive) = if !streams.is_empty() {
+            let runtime = AfXdpClassifierRuntime::start_from_streams(
+                streams,
+                af_xdp_consumers,
+                packet_tap_consumers,
+                ebpf,
+                metrics,
+                dpi_events,
+                dpi_gate,
+                fingerprint_accumulator,
+            )?;
+            (Some(runtime), None)
+        } else {
+            (None, Some(dpi_events))
+        };
+
+        // Load tail-call targets and populate tc_tail_calls BEFORE attaching
+        // the TC classifiers so every ingress/egress packet reaches p0f (and,
+        // when tap_active, the TC packet tap).
+        setup_tc_tail_calls(ebpf, tap_active)?;
+        attach_tc_programs(ebpf, &config.capture_interfaces)?;
+
+        // XDP redirect is strictly limited to non-default-route interfaces.
+        if !af_xdp_names.is_empty() {
+            attach_xdp_program(ebpf, &af_xdp_names)?;
             log::info!(
-                "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, mDNS, and kprobe flow attribution active; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
-                tap_names.join(",")
+                "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, census, and mDNS active)",
+                af_xdp_names.join(",")
             );
         }
-    }
+        if !tap_names.is_empty() {
+            if tap_active {
+                log::info!(
+                    "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, census, and mDNS active; AF_XDP/XDP redirect skipped)",
+                    tap_names.join(",")
+                );
+            } else {
+                log::info!(
+                    "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, mDNS, and kprobe flow attribution active; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
+                    tap_names.join(",")
+                );
+            }
+        }
+        Ok((classifier_runtime, dpi_keepalive))
+    })();
+    let (classifier_runtime, dpi_keepalive) = match started {
+        Ok(started) => started,
+        Err(err) => {
+            sampling_runtime.disable_allowlist();
+            return Err(err);
+        }
+    };
 
     Ok(CaptureRuntimes {
         classifier_runtime,
@@ -470,10 +482,12 @@ fn allowlist_entry_config(entry: &AllowlistInterface, budget: u32) -> InterfaceC
     }
 }
 
+type InterfaceAllowlistMap = AyaHashMap<aya::maps::MapData, u32, InterfaceConfig>;
+
 fn populate_interface_allowlist(
     ebpf: &mut Ebpf,
     entries: &[AllowlistInterface],
-) -> Result<AyaHashMap<aya::maps::MapData, u32, InterfaceConfig>> {
+) -> Result<InterfaceAllowlistMap> {
     let map = ebpf.take_map("interface_allowlist").ok_or_else(|| {
         anyhow::anyhow!("interface_allowlist map is missing from netprobe eBPF object")
     })?;
@@ -481,23 +495,36 @@ fn populate_interface_allowlist(
 
     for entry in entries {
         let config = allowlist_entry_config(entry, DEFAULT_REDIRECT_BUDGET);
-        map.insert(entry.interface.ifindex, config, 0)
-            .with_context(|| {
+        if let Err(err) = map.insert(entry.interface.ifindex, config, 0) {
+            remove_allowlist_entries(&mut map, entries);
+            return Err(err).with_context(|| {
                 format!("failed to allow capture interface {}", entry.interface.name)
-            })?;
+            });
+        }
     }
 
     Ok(map)
 }
 
+fn remove_allowlist_entries(map: &mut InterfaceAllowlistMap, entries: &[AllowlistInterface]) {
+    for entry in entries {
+        if let Err(err) = map.remove(&entry.interface.ifindex) {
+            log::debug!(
+                "capture interface {} was not removed from interface_allowlist: {err}",
+                entry.interface.name
+            );
+        }
+    }
+}
+
 struct AdaptiveSamplingRuntime {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<(InterfaceAllowlistMap, Vec<AllowlistInterface>)>>,
 }
 
 impl AdaptiveSamplingRuntime {
     fn start(
-        mut interface_allowlist: AyaHashMap<aya::maps::MapData, u32, InterfaceConfig>,
+        mut interface_allowlist: InterfaceAllowlistMap,
         interfaces: Vec<AllowlistInterface>,
         metrics: Metrics,
     ) -> Result<Self> {
@@ -531,6 +558,7 @@ impl AdaptiveSamplingRuntime {
                     }
                     thread::sleep(SAMPLING_INTERVAL);
                 }
+                (interface_allowlist, interfaces)
             })
             .context("failed to spawn AF_XDP adaptive sampling thread")?;
 
@@ -538,6 +566,19 @@ impl AdaptiveSamplingRuntime {
             stop,
             thread: Some(thread),
         })
+    }
+
+    fn disable_allowlist(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        match thread.join() {
+            Ok((mut map, interfaces)) => remove_allowlist_entries(&mut map, &interfaces),
+            Err(_) => log::warn!(
+                "AF_XDP adaptive sampling thread panicked; interface_allowlist entries were not removed"
+            ),
+        }
     }
 }
 
@@ -553,7 +594,7 @@ impl Drop for AdaptiveSamplingRuntime {
 }
 
 fn update_sampling_budget(
-    map: &mut AyaHashMap<aya::maps::MapData, u32, InterfaceConfig>,
+    map: &mut InterfaceAllowlistMap,
     entries: &[AllowlistInterface],
     budget: u32,
 ) -> Result<()> {

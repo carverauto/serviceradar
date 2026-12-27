@@ -1,6 +1,5 @@
 #![no_std]
 #![no_main]
-#![feature(asm_experimental_arch)]
 
 use aya_ebpf::{
     EbpfContext,
@@ -8,13 +7,12 @@ use aya_ebpf::{
     helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, bpf_probe_read_kernel_buf},
     macros::{classifier, kprobe, kretprobe, map, tracepoint, xdp},
     maps::{
-        HashMap as BpfHashMap, LruHashMap, PerCpuArray, PerfEventArray, ProgramArray, RingBuf,
-        XskMap,
+        HashMap as BpfHashMap, LruHashMap, LruPerCpuHashMap, PerCpuArray, PerfEventArray,
+        ProgramArray, RingBuf, XskMap,
     },
     programs::{ProbeContext, RetProbeContext, TcContext, TracePointContext, XdpContext},
 };
 use core::{
-    arch::asm,
     ffi::c_void,
     mem::{offset_of, size_of},
     panic::PanicInfo,
@@ -81,6 +79,7 @@ const TCP_PAYLOAD_CLASS_EMPTY: u8 = 0;
 const TCP_PAYLOAD_CLASS_NON_EMPTY: u8 = 1;
 
 const FLOW_TABLE_ENTRIES_PER_INTERFACE: u32 = 65_536;
+const PACKET_TAP_BUDGET_MAX_ENTRIES: u32 = 16_384;
 const FLOW_TABLE_DEFAULT_INTERFACE_SLOTS: u32 = 16;
 const FLOW_TABLE_MAX_ENTRIES: u32 =
     FLOW_TABLE_ENTRIES_PER_INTERFACE * FLOW_TABLE_DEFAULT_INTERFACE_SLOTS;
@@ -258,22 +257,6 @@ pub struct FlowTableEntry {
     pub classified_as: u32,
     pub packets_seen: u64,
     pub packets_redirected: u32,
-    pub reserved: u32,
-    pub last_seen_ns: u64,
-}
-
-const _: () = assert!(
-    offset_of!(FlowTableEntry, packets_redirected) % 8 == 0
-        && offset_of!(FlowTableEntry, reserved)
-            == offset_of!(FlowTableEntry, packets_redirected) + 4
-);
-
-// Userspace-owned DPI classification, kept out of FlowTableEntry so a
-// userspace write can never overwrite kernel-owned flow counters.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct FlowClassificationEntry {
-    pub classified_as: u32,
     pub reserved: u32,
     pub last_seen_ns: u64,
 }
@@ -526,9 +509,12 @@ pub struct L2SeenKey {
 static FLOW_TABLE: LruHashMap<FlowTableKey, FlowTableEntry> =
     LruHashMap::pinned(FLOW_TABLE_MAX_ENTRIES, 0);
 
-#[map(name = "flow_classification")]
-static FLOW_CLASSIFICATION: LruHashMap<FlowTableKey, FlowClassificationEntry> =
-    LruHashMap::with_max_entries(FLOW_TABLE_ENTRIES_PER_INTERFACE, 0);
+// Kernel-owned per-CPU tap budget counters. Userspace never writes this map, so
+// flow_table classification writes cannot reset a flow's budget, and per-CPU
+// values need no cross-CPU atomics on any supported kernel.
+#[map(name = "packet_tap_budget")]
+static PACKET_TAP_BUDGET: LruPerCpuHashMap<FlowTableKey, u32> =
+    LruPerCpuHashMap::with_max_entries(PACKET_TAP_BUDGET_MAX_ENTRIES, 0);
 
 #[map(name = "flow_to_pid")]
 static FLOW_TO_PID: LruHashMap<FlowKey, FlowPidRecord> =
@@ -1960,29 +1946,24 @@ fn claim_tap_budget(ctx: &TcContext, interface_index: u32, redirect_budget: u32)
 
 #[inline(never)]
 fn allow_flow_tap_packet(interface_index: u32, flow_key: &FlowKey, redirect_budget: u32) -> bool {
+    if redirect_budget == 0 {
+        return false;
+    }
     let key = flow_table_key(interface_index, *flow_key);
-    let Some(entry_ptr) = FLOW_TABLE.get_ptr_mut(&key) else {
+    if PACKET_TAP_BUDGET.get_ptr_mut(&key).is_none() {
+        let _ = PACKET_TAP_BUDGET.insert(&key, &0, BPF_NOEXIST as u64);
+    }
+    let Some(claimed_ptr) = PACKET_TAP_BUDGET.get_ptr_mut(&key) else {
         return false;
     };
-    // SAFETY: kernel-returned map pointer, valid for this invocation. The
-    // little-endian u64 at packets_redirected (offset 16, 8-byte aligned)
-    // spans packets_redirected and the always-zero reserved word, because the
-    // kernel only provides a non-fetching 64-bit atomic add on every
-    // supported kernel.
-    let redirected = unsafe { addr_of_mut!((*entry_ptr).packets_redirected).cast::<u64>() };
-    let budget = u64::from(redirect_budget);
-    if unsafe { redirected.read_volatile() } >= budget {
+    // SAFETY: kernel-returned pointer to this CPU's slot, valid for this
+    // invocation; no other CPU writes this slot.
+    let claimed = unsafe { &mut *claimed_ptr };
+    if *claimed >= redirect_budget {
         return false;
     }
-    unsafe {
-        asm!(
-            "lock *(u64 *)({0} + 0) += {1}",
-            in(reg) redirected,
-            in(reg) 1u64,
-            options(nostack),
-        );
-    }
-    (unsafe { redirected.read_volatile() }) <= budget
+    *claimed += 1;
+    true
 }
 
 #[inline(always)]
@@ -2090,6 +2071,9 @@ fn emit_ipv4_tcp_syn_signature_from_tc(ctx: &TcContext, ip_offset: usize, observ
     let Some(flags_frag) = load_be_u16(ctx, ip_offset + 6) else {
         return;
     };
+    if flags_frag & IPV4_FRAGMENT_OFFSET_MASK != 0 {
+        return;
+    }
     let mut ip_quirks = 0u32;
     if flags_frag & IPV4_FLAG_DF != 0 {
         ip_quirks |= TCP_SYN_QUIRK_DF;

@@ -17,12 +17,13 @@ Programs:
   default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
   `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
   payload-bearing TCP/UDP packets to the unpinned `packet_tap` perf event array,
-  gated by a per-flow `flow_table.packets_redirected` claim, and always returns
-  `TC_ACT_OK`. The claim is a non-fetching atomic add followed by a re-read
-  (fetching atomics need Linux 5.12; the minimum is 5.8), so emitted samples
-  never exceed `redirect_budget`, but CPUs racing for the final slot can all
-  lose it, and the stored counter can overshoot the budget by the number of
-  racing CPUs. Non-initial IPv4 fragments are skipped.
+  gated by a per-flow budget, and always returns `TC_ACT_OK`. The budget is
+  counted per CPU in the kernel-owned `packet_tap_budget` map, so no claim
+  races another CPU and the first payload packet of a flow on each CPU is
+  always sampled, even with `redirect_budget = 1`. A flow therefore emits at
+  most `redirect_budget` samples per CPU that handles it (up to
+  `redirect_budget` times the CPU count in total). Non-initial IPv4 fragments
+  are skipped.
 - `tcp_connect`: kprobe for outbound TCP connect attempts.
 - `inet_csk_accept`: kretprobe for accepted inbound TCP sockets.
 - `inet_csk_listen_start`: kprobe that records the process opening a TCP
@@ -59,9 +60,9 @@ Pinned map capacity bounds are explicit in the eBPF object:
   values above 1,048,576 are clamped).
 - `process_info`: 8,192 hash entries.
 - `interface_allowlist`: 1,024 hash entries.
-- `flow_classification`: unpinned, 65,536 LRU entries keyed like `flow_table`.
-  Only userspace writes it (DPI classification), so classification updates
-  never overwrite the kernel-owned `flow_table` counters.
+- `packet_tap_budget`: unpinned, 16,384 per-CPU LRU entries keyed like
+  `flow_table`. Only the kernel writes it; an evicted flow starts a fresh
+  budget.
 
 The userspace startup path creates `/sys/fs/bpf/serviceradar/netprobe` and
 chmods both `/sys/fs/bpf/serviceradar` and the `netprobe` leaf to mode `0700`
@@ -82,7 +83,7 @@ programs can join without an unavailable ifindex. Canonical 5-tuples place the
 lexicographically smaller endpoint first, so both directions of a connection
 share one logical flow; `FlowPidRecord.local_endpoint` preserves which canonical
 endpoint belongs to the local process. Userspace DPI classification is
-recorded in `flow_classification` rather than `flow_table.classified_as`. TC
+recorded in `flow_table.classified_as`; zero means the flow is unclassified. TC
 ingress AF_XDP redirect uses a deterministic flow hash modulo the configured XSK
 queue count instead of `skb->queue_mapping`, which is egress-only metadata on
 many kernels.

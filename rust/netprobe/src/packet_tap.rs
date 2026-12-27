@@ -313,7 +313,7 @@ mod tests {
     };
     use crate::af_xdp::AfXdpPacket;
     use crate::af_xdp_classifier::{
-        AfXdpClassifier, FlowClassificationEntry, FlowTableKey, FlowTableWriter,
+        AfXdpClassifier, FlowTableEntry, FlowTableKey, FlowTableWriter,
     };
     use crate::dpi::LinkType;
 
@@ -376,7 +376,7 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct RecordingFlowTable {
-        entries: Arc<Mutex<HashMap<FlowTableKey, FlowClassificationEntry>>>,
+        entries: Arc<Mutex<HashMap<FlowTableKey, FlowTableEntry>>>,
     }
 
     impl FlowTableWriter for RecordingFlowTable {
@@ -388,8 +388,10 @@ mod tests {
         ) -> Result<()> {
             self.entries.lock().unwrap().insert(
                 key,
-                FlowClassificationEntry {
+                FlowTableEntry {
                     classified_as,
+                    packets_seen: 1,
+                    packets_redirected: 1,
                     reserved: 0,
                     last_seen_ns: observed_at_unix_nano as u64,
                 },
@@ -478,7 +480,11 @@ mod tests {
         assert_eq!(events[0].interface_name, "eth-default0");
         let entries = flow_table.entries.lock().unwrap();
         assert_eq!(entries.len(), 1);
-        let key = entries.keys().next().unwrap();
+        let (key, entry) = entries.iter().next().unwrap();
         assert_eq!(key.interface_index, 2);
+        assert_eq!(key.flow.endpoint_a_port, 49152);
+        assert_eq!(key.flow.endpoint_b_port, 80);
+        // FNV-1a 32-bit of "http1" (offset basis 0x811c9dc5, prime 0x01000193).
+        assert_eq!(entry.classified_as, 0x9cde_40fc);
     }
 }
