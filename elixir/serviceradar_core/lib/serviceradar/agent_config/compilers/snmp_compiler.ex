@@ -1794,9 +1794,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # The targets that survive on a host are those resolving a credential on
   # some agent, less the query devices an explicit target on that same host
   # replaces (`merge_targets/2`). Their affinity and the agents that can compile
-  # all of them decide the owner; when no agent can, each target's own affinity
-  # and agents decide its owner, and a replaced query device follows the
-  # explicit target replacing it.
+  # all of them decide the owner; when no agent can, each explicit target's own
+  # affinity and agents decide its owner, the query devices emitting the host
+  # share one owner, and a replaced query device follows the explicit target
+  # replacing it.
   defp endpoint_decision(host, entries, eligible) do
     replacer =
       Enum.find(entries, fn %{target: target} = entry ->
@@ -1821,13 +1822,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
     case common_agents(agent_sets) do
       [] when agent_sets != [] ->
+        query_decider =
+          surviving
+          |> Enum.filter(&(is_nil(&1.target) and is_list(eligible.(&1))))
+          |> Enum.min_by(& &1.identity, fn -> nil end)
+
         %{
           affinity: affinity,
           rule_agents: agent_sets |> List.flatten() |> Enum.uniq(),
           split:
             for(
               {entry, decider} <-
-                Enum.map(surviving, &{&1, &1}) ++ Enum.map(replaced, &{&1, replacer}),
+                Enum.map(surviving, &{&1, if(&1.target, do: &1, else: query_decider)}) ++
+                  Enum.map(replaced, &{&1, replacer}),
+              decider != nil,
               agents = eligible.(decider),
               is_list(agents),
               into: %{},

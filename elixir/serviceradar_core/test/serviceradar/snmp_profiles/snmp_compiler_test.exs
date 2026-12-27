@@ -1734,20 +1734,71 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "devices polled through one management device with disjoint credentials share one agent",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-mgmtcred-a-#{unique}"
+      agent_b = "agent-mgmtcred-b-#{unique}"
+      tag_val = "dedup-mgmtcred-#{unique}"
+      vendor_a = "Example Mgmt Cred Vendor A #{unique}"
+      vendor_b = "Example Mgmt Cred Vendor B #{unique}"
+      secret_a = create_snmp_secret("Mgmt Cred A #{unique}", "mgmtcred-a-community", actor)
+      secret_b = create_snmp_secret("Mgmt Cred B #{unique}", "mgmtcred-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtcred-#{unique}",
+          hostname: "mgmtcred-#{unique}.example.com",
+          ip: "192.0.2.249"
+        })
+
+      for {suffix, vendor, ip} <- [
+            {"a", vendor_a, "198.51.100.23"},
+            {"b", vendor_b, "198.51.100.24"}
+          ] do
+        {:ok, _device} =
+          create_dedup_device(actor, %{
+            uid: "sr:mgmtcred-child-#{unique}-#{suffix}",
+            hostname: "mgmtcred-child-#{unique}-#{suffix}.example.com",
+            ip: ip,
+            management_device_id: management.uid,
+            vendor_name: vendor,
+            tags: %{"mgmtcred_group" => tag_val}
+          })
+      end
+
+      create_agent_snmp_rule!(actor, "Mgmt Cred A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Mgmt Cred B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Mgmt Cred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mgmtcred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management.ip,
+            do: {agent, target["community"]}
+
+      assert polled_on == [{agent_a, "mgmtcred-a-community"}]
+    end
+
+    @tag :integration
     test "an explicit target matches inventory hostnames case-insensitively for affinity",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-case-b-#{unique}"
       hostname = "Case-Host-#{unique}.Example.COM"
       explicit_host = String.downcase(hostname)
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-case-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:192.0.2.240", nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} = hash_ordered_agents("agent-case-#{unique}", "host:192.0.2.240")
 
       {:ok, _device} =
         create_dedup_device(actor, %{
@@ -1801,18 +1852,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "query and explicit targets polled on a preferred alias keep the device's affinity",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-alias-b-#{unique}"
       alias_host = "10.77.0.1"
       tag_val = "dedup-alias-#{unique}"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-alias-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> alias_host, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} = hash_ordered_agents("agent-alias-#{unique}", "host:" <> alias_host)
 
       {:ok, device} =
         create_dedup_device(actor, %{
@@ -1985,19 +2028,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "an explicit address is owned with the devices polled on it, not its device's alias",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-mgmtaddr-b-#{unique}"
       management_ip = "203.0.113.80"
       management_alias = "10.77.0.2"
       tag_val = "dedup-mgmtaddr-#{unique}"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-mgmtaddr-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_alias, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-mgmtaddr-#{unique}", "host:" <> management_alias)
 
       {:ok, management} =
         create_dedup_device(actor, %{
@@ -2143,20 +2179,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "a rule for a device the profile does not compile never claims its shared endpoint",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-sibling-b-#{unique}"
       vendor = "Example Sibling Vendor #{unique}"
       tag_val = "dedup-sibling-#{unique}"
       secret = create_snmp_secret("Sibling #{unique}", "sibling-community", actor)
       management_ip = "192.0.2.81"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-sibling-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-sibling-#{unique}", "host:" <> management_ip)
 
       {:ok, management} =
         create_dedup_device(actor, %{
@@ -2288,20 +2317,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "an explicit target that resolves no credential leaves its endpoint to a credentialed query target",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-uncred-b-#{unique}"
       child_vendor = "Example Uncred Child Vendor #{unique}"
       tag_val = "dedup-uncred-#{unique}"
       management_ip = "192.0.2.83"
       secret_b = create_snmp_secret("Uncred B #{unique}", "uncred-b-community", actor)
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-uncred-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} = hash_ordered_agents("agent-uncred-#{unique}", "host:" <> management_ip)
 
       {:ok, management} =
         create_dedup_device(actor, %{
@@ -2347,17 +2368,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "query devices of a profile with no template OIDs never decide an explicit target's owner",
          %{actor: actor, unique: unique} do
-      agent_b = "agent-nooid-b-#{unique}"
       device_ip = "192.0.2.84"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-nooid-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> device_ip, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} = hash_ordered_agents("agent-nooid-#{unique}", "host:" <> device_ip)
 
       {:ok, device} =
         create_dedup_device(actor, %{
@@ -2396,19 +2409,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "an explicit hostname its device's managed children are polled on has one owner",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-mgmtname-b-#{unique}"
       management_alias = "10.77.0.3"
       management_hostname = "mgmtname-#{unique}.example.com"
       tag_val = "dedup-mgmtname-#{unique}"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-mgmtname-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_alias, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_a, agent_b} =
+        hash_ordered_agents("agent-mgmtname-#{unique}", "host:" <> management_alias)
 
       {:ok, management} =
         create_dedup_device(actor, %{
@@ -2532,19 +2538,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "a query device an explicit address replaces follows it when an endpoint splits",
          %{actor: actor, unique: unique, template: template} do
-      agent_b = "agent-splitrepl-b-#{unique}"
       vendor_a = "Example Split Replace Vendor A #{unique}"
       vendor_b = "Example Split Replace Vendor B #{unique}"
       management_ip = "198.51.100.199"
 
-      agent_a =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-splitrepl-a-#{unique}-#{i}"
-          pool = Enum.sort([candidate, agent_b])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == agent_b,
-            do: candidate
-        end)
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-splitrepl-#{unique}", "host:" <> management_ip)
 
       child_hostname = "splitrepl-child-#{unique}.example.com"
       tag_val = "dedup-splitrepl-#{unique}"
@@ -2622,18 +2621,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     @tag :integration
     test "a query device an explicit target replaces never cancels the explicit device's affinity",
          %{actor: actor, unique: unique, template: template} do
-      agent_a = "agent-replaced-a-#{unique}"
       management_ip = "192.0.2.85"
       tag_val = "dedup-replaced-#{unique}"
 
-      agent_b =
-        Enum.find_value(1..50, fn i ->
-          candidate = "agent-replaced-b-#{unique}-#{i}"
-          pool = Enum.sort([agent_a, candidate])
-
-          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == candidate,
-            do: candidate
-        end)
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-replaced-#{unique}", "host:" <> management_ip)
 
       {:ok, management} =
         create_dedup_device(actor, %{
@@ -3276,6 +3268,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         actor: actor
       )
       |> Ash.create!(actor: actor)
+    end
+
+    defp hash_ordered_agents(prefix, key) do
+      pool = Enum.sort(["#{prefix}-x", "#{prefix}-y"])
+      winner = SNMPCompiler.target_owner_agent(key, nil, pool)
+      {winner, hd(pool -- [winner])}
     end
 
     defp register_online_agent_session!(partition, agent_id, capabilities \\ ["snmp"]) do
