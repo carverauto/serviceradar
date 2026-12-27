@@ -115,6 +115,7 @@ pub struct TransformOutputs {
     promotion_device: String,
     promotion_metadata: String,
     candidate_pool: Vec<Candidate>,
+    projection: Vec<u8>,
     pub(crate) event_rows: Vec<String>,
     pub(crate) event_count: usize,
     pub(crate) availability_uid: String,
@@ -145,6 +146,7 @@ impl TransformOutputs {
             promotion_unmapped: String::new(),
             promotion_device: String::new(),
             promotion_metadata: String::new(),
+            projection: Vec::new(),
             candidate_pool: Vec::with_capacity(cap.min(MAX_POOLED_OUTPUTS)),
             event_rows: Vec::new(),
             event_count: 0,
@@ -292,7 +294,7 @@ pub(crate) fn push_candidate_with_limit<'a>(
     };
     if prost::Message::encoded_len(&candidate) + extra > limit {
         candidate.truncated_to_reference = true;
-        candidates::bound_reference(&mut candidate, limit, borrowed.map(|(node, fields, _)| (node, fields)));
+        candidates::bound_reference(&mut candidate, limit, &mut outputs.projection, borrowed.map(|(node, fields, _)| (node, fields)));
     } else if !payload.is_empty() {
         candidate.inline_payload_json.reserve_exact(payload.len());
         candidate.inline_payload_json.push_str(payload);

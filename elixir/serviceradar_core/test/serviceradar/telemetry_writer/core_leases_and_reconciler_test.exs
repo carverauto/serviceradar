@@ -78,6 +78,27 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert_receive :polled, 250
     end
 
+    test "failed ordinary and edge batches wait for the polling interval" do
+      for family <- ["service_catalog", "edge_record_ledger"] do
+        ref = make_ref()
+        spec = %{family: family, durable_name: family}
+        state = %StateConsumer{polling: %{ref => spec}, pull_interval_ms: 50}
+
+        assert {:noreply, %{acked: 0, nacked: 8, polling: polling}} =
+                 StateConsumer.handle_info({ref, {0, 8}}, state)
+
+        assert polling == %{}
+        assert_receive {:ready, ^spec}, 500
+      end
+    end
+
+    test "failed ACK publication does not count as progress" do
+      assert {:error, :offline} =
+               StateConsumer.handle_delivery(%{body: "example"}, fn "+ACK" -> {:error, :offline} end,
+                 route_fun: fn _, _ -> {:ok, %{}} end
+               )
+    end
+
     test "defaults to all shared and leased durables and redelivers only on exact -NAK" do
       pid =
         start_supervised!(

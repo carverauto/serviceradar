@@ -336,3 +336,55 @@ fn check_id(row: &serde_json::Value, millis: u64) -> uuid::Uuid {
     assert_eq!(id.as_u128() >> 80, u128::from(millis));
     id
 }
+
+#[test]
+fn derived_span_retries_preserve_both_store_keys_and_legacy_types_are_distinct() {
+    let mut ids = std::collections::HashSet::new();
+    for kind in ["grpc", "http", "slow_span", "span"] {
+        let mut point = Vec::new();
+        for (tag, key, value) in [
+            (20, "service_name", "test-service"), (20, "span_name", "test-span"),
+            (20, "http_method", "GET"), (20, "http_route", "/example"),
+            (20, "http_status_code", "200"), (20, "grpc_service", "example.Service"),
+            (20, "grpc_method", "Get"), (20, "grpc_status_code", "OK"),
+            (21, "metric_type", kind), (21, "timestamp", "2022-01-01T00:00:01+00:00"),
+            (21, "span_id", "0102030405060708"), (21, "is_slow", "true"), (21, "level", "warn"),
+        ] {
+            pb::bytes(tag, &pb::string_entry(key, value), &mut point);
+        }
+        let payload = derived_batch(&point);
+        let encode = |format| {
+            let mut sinks: Vec<_> = TableId::ALL.iter()
+                .map(|&t| TableRowSink::new(t, format, 4096, 2)).collect();
+            let m = msg("otel.metrics.derived.spans", &payload);
+            let result = run_with(transform_metrics, &m, format == SinkFormat::StarRocksCsv,
+                &mut sinks, &mut TransformOutputs::default());
+            assert_eq!(result, TransformOutcome::Stored);
+            let sink = &sinks[TableId::OtelMetrics.index()];
+            assert_eq!(sink.row_count(), 1);
+            sink.bytes().to_vec()
+        };
+        let csv = encode(SinkFormat::StarRocksCsv);
+        assert_eq!(csv, encode(SinkFormat::StarRocksCsv));
+        let fields: Vec<_> = std::str::from_utf8(&csv).unwrap().split(char::from(CSV_COLUMN_SEP)).collect();
+        assert!(ids.insert(fields[0].to_owned()));
+        assert_eq!(&fields[9..16], &[kind, "GET", "/example", "200", "example.Service", "Get", "OK"]);
+        if kind == "grpc" {
+            let copy = encode(SinkFormat::CnpgBinaryCopy);
+            assert_eq!(copy, encode(SinkFormat::CnpgBinaryCopy));
+            let mut rest = &copy[2..];
+            let mut next = || {
+                let length = i32::from_be_bytes(rest[..4].try_into().unwrap());
+                rest = &rest[4..];
+                let (value, tail) = rest.split_at(length.max(0) as usize);
+                rest = tail;
+                value
+            };
+            assert_eq!(next(), &694_310_401_000_000i64.to_be_bytes());
+            next();
+            assert_eq!(next(), b"0102030405060708");
+            assert_eq!(next(), b"test-service");
+            assert_eq!(next(), b"test-span");
+        }
+    }
+}

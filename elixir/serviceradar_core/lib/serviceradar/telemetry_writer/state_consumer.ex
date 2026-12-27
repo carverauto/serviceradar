@@ -77,8 +77,10 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
     case result do
       {:ok, _} = ok ->
-        ack_fun.("+ACK")
-        ok
+        case ack_fun.("+ACK") do
+          {:error, _} = error -> error
+          _ -> ok
+        end
 
       {:error, reason} = err ->
         Logger.debug("StateConsumer nacking STATE_V1 message",
@@ -147,7 +149,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     Process.demonitor(ref, [:flush])
     {spec, polling} = Map.pop!(state.polling, ref)
     waiting =
-      if acked + nacked > 0 do
+      if acked > 0 do
         :queue.in(spec, state.waiting)
       else
         Process.send_after(self(), {:ready, spec}, state.pull_interval_ms)

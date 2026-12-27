@@ -183,6 +183,7 @@ fn emit_derived_point(
             Some(service_name.as_bytes()),
             trace_id.map(str::as_bytes),
             span_id.map(str::as_bytes),
+            metric_type.map(str::as_bytes),
         ],
         &mut key_hex,
     );

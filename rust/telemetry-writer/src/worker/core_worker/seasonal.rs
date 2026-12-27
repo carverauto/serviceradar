@@ -68,7 +68,7 @@ fn seasonal_sources_follow_core_precedence() {
 }
 
 #[tokio::test]
-async fn current_window_overrides_spoofed_disposition_before_truncation() {
+async fn current_window_overrides_spoofed_disposition_on_references() {
     use std::time::Duration;
     struct Window(&'static str);
     impl Lookup for Window {
@@ -85,19 +85,29 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
         let mut out = TransformOutputs::default();
         let event = serde_json::json!({"metadata":{"service_radar":{"verdict_source":"edge-spike"}},
             "unmapped":{"event_type":"ANOMALY", "anomaly":{"state":"OPEN","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}});
+        let mut event = event;
+        event["message"] = "example".repeat(256).into();
+        event["device_uid"] = "example-device".into();
         let rule = serviceradar_rule_index::CandidateMatch {
             rule_id: "example".into(), rule_revision: 1, group_key: "global".into(),
             group_values: Default::default(), metric_violation_increment: None,
             metric_condition_details: None, recovery_match: false,
-            requires_seasonal_disposition: true, rule_read_fields: Default::default(),
+            requires_seasonal_disposition: true, rule_read_fields: vec!["device_uid".into()].into(),
         };
-        crate::transforms::emit_json(&mut out, 10, vec![rule], "event", "row", 42, &event);
+        use prost::Message;
+        crate::transforms::emit_json(&mut out, 512, vec![rule.clone()], "event", "row", 42, &event);
+        let mut pass = out.deferred_candidates.pop().unwrap();
+        pass.seasonal_disposition = "pass".into();
+        assert_ne!(pass.rule_read_fields_json, "{}");
+        let limit = pass.encoded_len() + 2;
+        crate::transforms::emit_json(&mut out, limit, vec![rule], "event", "row", 42, &event);
         assert!(needed(&out));
         assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
         let deadline = Instant::now() + Duration::from_millis(20);
-        assert_eq!(resolve(&mut out, &Window(action), 10, deadline).await.is_err(),
+        assert_eq!(resolve(&mut out, &Window(action), limit, deadline).await.is_err(),
             matches!(action, "error" | "slow"));
         assert!(out.candidates.is_empty());
+        assert!(out.deferred_candidates.iter().all(|c| c.encoded_len() <= limit));
         assert_eq!(out.deferred_candidates.first().map(|c| c.seasonal_disposition.as_str()), expected);
     }
 }
