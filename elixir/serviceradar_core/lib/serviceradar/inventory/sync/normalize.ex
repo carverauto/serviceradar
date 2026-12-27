@@ -8,6 +8,8 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Inventory.ActiveFingerprintPayload
   alias ServiceRadar.Inventory.DpiPayload
+  alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.PassiveFingerprintPayload
   alias ServiceRadar.Inventory.Sync.FieldAliases
 
@@ -27,6 +29,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       |> PassiveFingerprintPayload.enrich_metadata()
       |> ActiveFingerprintPayload.enrich_metadata()
       |> DpiPayload.enrich_metadata()
+      |> strip_retired_awx_ids()
 
     os =
       update
@@ -56,6 +59,10 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       source_instance: get_string(update, ["source_instance", :source_instance]),
       facts: get_map(update, ["facts", :facts])
     }
+    |> maybe_keep_transient(:awx_refused_address_claims, update)
+    |> maybe_keep_transient(:ip_source_override, update)
+    |> maybe_keep_transient(:address_claim_source, update)
+    |> maybe_keep_transient(:awx_admitted_uid, update)
   end
 
   def normalize_update(_update) do
@@ -81,6 +88,14 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       source_instance: nil,
       facts: %{}
     }
+  end
+
+  defp maybe_keep_transient(normalized, key, source) do
+    case Map.get(source, key) do
+      nil -> normalized
+      [] -> normalized
+      value -> Map.put(normalized, key, value)
+    end
   end
 
   def parse_timestamp(nil), do: nil
@@ -400,6 +415,78 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
         key in @alias_sighting_keys or String.starts_with?(key, @alias_ip_key_prefixes)
       end)
     end)
+  end
+
+  @doc """
+  Removes alias metadata inputs referencing `refused_ip` (`_alias_last_seen_ip`,
+  `ip_alias:*`, `interface_ip_alias:*`, `alt_ip:*`), leaving unrelated alias
+  entries untouched.
+  """
+  @spec strip_ip_alias_inputs(map() | nil, String.t() | nil) :: map()
+  def strip_ip_alias_inputs(metadata, refused_ip)
+      when is_map(metadata) and is_binary(refused_ip) do
+    target = alias_address_key(refused_ip)
+
+    if target == "" do
+      metadata
+    else
+      Map.reject(metadata, fn {key, value} ->
+        key_str = if is_binary(key), do: key, else: to_string(key)
+
+        if key_str == "_alias_last_seen_ip" do
+          is_binary(value) and alias_address_key(value) == target
+        else
+          Enum.any?(@alias_ip_key_prefixes, fn prefix ->
+            String.starts_with?(key_str, prefix) and
+              alias_address_key(String.replace_prefix(key_str, prefix, "")) == target
+          end)
+        end
+      end)
+    end
+  end
+
+  def strip_ip_alias_inputs(metadata, _refused_ip) when is_map(metadata), do: metadata
+  def strip_ip_alias_inputs(_metadata, _refused_ip), do: %{}
+
+  defp alias_address_key(value),
+    do: Address.key(value) || value |> String.trim() |> String.downcase()
+
+  @doc """
+  Strips retired name-keyed AWX identifiers (`awx:host:*`) from single and
+  legacy-list integration id keys (`integration_id`/`integrationId`,
+  `legacy_integration_ids`/`legacyIntegrationIds`), dropping keys that become
+  empty.
+  """
+  @spec strip_retired_awx_ids(map() | nil) :: map()
+  def strip_retired_awx_ids(map) when is_map(map) do
+    map
+    |> drop_retired_awx_scalar("integration_id")
+    |> drop_retired_awx_scalar("integrationId")
+    |> drop_retired_awx_list("legacy_integration_ids")
+    |> drop_retired_awx_list("legacyIntegrationIds")
+  end
+
+  def strip_retired_awx_ids(_map), do: %{}
+
+  defp drop_retired_awx_scalar(map, key) do
+    case Map.get(map, key) do
+      value when is_binary(value) ->
+        if IntegrationIdentity.awx_host_legacy?(value), do: Map.delete(map, key), else: map
+
+      _ ->
+        map
+    end
+  end
+
+  defp drop_retired_awx_list(map, key) do
+    case Map.get(map, key) do
+      list when is_list(list) ->
+        kept = Enum.reject(list, &IntegrationIdentity.awx_host_legacy?/1)
+        if kept == [], do: Map.delete(map, key), else: Map.put(map, key, kept)
+
+      _ ->
+        map
+    end
   end
 
   @doc """

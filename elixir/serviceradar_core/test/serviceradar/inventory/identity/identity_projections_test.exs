@@ -75,6 +75,35 @@ defmodule ServiceRadar.Inventory.Identity.IdentityProjectionsTest do
     end
   end
 
+  test "drops the AWX membership tuples that name the other record's host and keeps its own" do
+    foreign_tuple = %{"controller_id" => @controller, "inventory_id" => 1, "host_id" => 71}
+    own_tuple = %{"controller_id" => @controller, "inventory_id" => 2, "host_id" => 72}
+
+    metadata = %{
+      "awx_memberships" => %{
+        "#{@controller}:1:71" => foreign_tuple,
+        "#{@controller}:2:72" => own_tuple
+      }
+    }
+
+    foreign =
+      IdentityProjections.foreign([
+        %{"type" => "integration_id", "value" => "awx:v2:#{@controller}:host:71"}
+      ])
+
+    plan = IdentityProjections.plan(nil, metadata, foreign)
+
+    assert plan.delete == []
+    assert plan.put == %{"awx_memberships" => %{"#{@controller}:2:72" => own_tuple}}
+    assert plan.dropped == %{"awx_memberships" => %{"#{@controller}:1:71" => foreign_tuple}}
+
+    only_foreign = %{"awx_memberships" => %{"#{@controller}:1:71" => foreign_tuple}}
+    plan = IdentityProjections.plan(nil, only_foreign, foreign)
+
+    assert plan.delete == ["awx_memberships"]
+    assert plan.put == %{}
+  end
+
   test "an AWX metadata map names its host only with both its controller and its host" do
     assert IdentityProjections.claimed_awx_id(%{"controller_id" => @controller, "host_id" => 71}) ==
              "awx:v2:#{@controller}:host:71"

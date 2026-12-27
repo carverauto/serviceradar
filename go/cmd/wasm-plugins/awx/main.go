@@ -4031,44 +4031,18 @@ func hostStatusString(enabled bool) string {
 // We try JSON first, then fall back to a simple line-by-line YAML scan — full
 // YAML parsing in TinyGo isn't ergonomic and we only need these keys.
 func extractAnsibleHostsFromVariables(variables string) []string {
-	trimmed := strings.TrimSpace(variables)
-	if trimmed == "" {
-		return nil
-	}
+	decoded := parseAWXVariables(variables)
 
 	var out []string
 	seen := make(map[string]bool)
-	add := func(v string) {
+	for _, key := range []string{"ansible_host", "ansible_ssh_host"} {
+		v, _ := decoded[key].(string)
 		v = strings.TrimSpace(v)
 		if v == "" || seen[v] {
-			return
+			continue
 		}
 		seen[v] = true
 		out = append(out, v)
-	}
-
-	if strings.HasPrefix(trimmed, "{") {
-		var asJSON map[string]any
-		if err := json.Unmarshal([]byte(trimmed), &asJSON); err == nil {
-			for _, key := range []string{"ansible_host", "ansible_ssh_host"} {
-				if v, ok := asJSON[key].(string); ok {
-					add(v)
-				}
-			}
-		}
-	}
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimSpace(line)
-		for _, key := range []string{"ansible_host:", "ansible_ssh_host:"} {
-			if strings.HasPrefix(line, key) {
-				v := strings.TrimSpace(strings.TrimPrefix(line, key))
-				if i := strings.Index(v, "#"); i >= 0 {
-					v = strings.TrimSpace(v[:i])
-				}
-				v = strings.Trim(v, "\"'")
-				add(v)
-			}
-		}
 	}
 	return out
 }

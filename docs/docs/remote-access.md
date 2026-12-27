@@ -487,7 +487,7 @@ ServiceRadar already has an AWX/AAP-backed [Ansible Integration](./ansible). Use
 2. Create an AWX Job Template for that playbook. Keep **Prompt on launch -> Variables** disabled. Enable a survey containing the two exact ServiceRadar-owned declarations below and give them no defaults. ServiceRadar reserves these names and omits them from its own binding and run forms.
 3. Attach the AWX inventory that contains the Linux hosts, Proxmox VE hosts, or VMs you want to enroll.
 4. Register the AWX controller in ServiceRadar under **Settings -> Ansible**.
-5. Let AWX inventory sync mark the matching inventory devices as `ansible_managed`.
+5. After inventory sync, [review and approve the AWX memberships](./ansible.md#5-approve-awx-memberships) for the enrollment targets.
 6. Select one or more devices in ServiceRadar inventory and choose **Launch Playbook**, or open `/ansible/launch?devices=<device-uids>` directly. Do not use the separate provider-neutral **Run Action** workflow for Ansible enrollment.
 
 The required AWX 24.6.1 survey fragment is:

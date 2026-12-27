@@ -377,18 +377,17 @@ All AWX API errors and git sync errors surfaced to the LiveView SHALL be normali
 
 The system SHALL discover AWX inventory hosts via the `awx` plugin's `inventory_sync` scheduled entrypoint, which emits `DeviceDiscovery` aggregates with `discovery_source = "awx"` into the existing agent → gateway → DIRE pipeline (the same pipeline that proxmox-inventory and other discovery plugins use today). DIRE SHALL merge AWX host records with records from other discovery sources, and `Device.ansible_managed` / `Device.ansible_inventory_ref` SHALL be derived from the merged record set. The system SHALL NOT operate a separate Elixir-side worker that pulls inventory via verb commands. The system SHALL NOT expose a manual "mark Ansible-managed" action.
 
-#### Scenario: Plugin emits AWX hosts; DIRE merges with existing devices
+#### Scenario: Plugin emits a host that needs host-label review
 
-- **GIVEN** an AWX host with `name = "web01.example.com"` whose `variables.ansible_host = "10.0.0.5"` AND a ServiceRadar Device with hostname `web01.example.com` and ip `10.0.0.5`
+- **GIVEN** the AWX host-label review scenario in "Hostname Agreement Is Not Identity"
 - **WHEN** the `awx` plugin's `inventory_sync` entrypoint runs on schedule
 - **THEN** the plugin SHALL emit a DeviceDiscovery aggregate including this host
-- **AND** DIRE SHALL merge the AWX host into the existing device with `awx` added to `discovery_sources`
-- **AND** `ansible_managed` SHALL be `true`
-- **AND** `ansible_inventory_ref` SHALL contain the controller_id, inventory_id, host_id, and host_name
+- **AND** the separate AWX device SHALL carry `ansible_managed = true` and the host's `ansible_inventory_ref`
 
 #### Scenario: AWX host overlaps with proxmox-discovered device
 
 - **GIVEN** a device already discovered via the proxmox integration AND the same logical host appearing in AWX inventory (because AWX uses the proxmox community ansible inventory plugin)
+- **AND** the host shares an admissible MAC with that guest alone and the claim is allowed
 - **WHEN** both plugin inventory entrypoints run
 - **THEN** DIRE SHALL merge the records into a single device with `discovery_sources` containing both `proxmox` and `awx`
 - **AND** the device SHALL have both proxmox metadata and `ansible_inventory_ref` populated
@@ -396,18 +395,18 @@ The system SHALL discover AWX inventory hosts via the `awx` plugin's `inventory_
 #### Scenario: AWX host disappears
 
 - **GIVEN** a device previously matched to an AWX host that has been removed from AWX inventory
-- **WHEN** the next `inventory_sync` invocation no longer emits the host
+- **WHEN** source retirement removes the last AWX link from the device
 - **THEN** DIRE SHALL drop `awx` from the device's `discovery_sources`
 - **AND** the device SHALL have `ansible_managed = false`
 - **AND** `ansible_inventory_ref` SHALL be cleared
 - **AND** historical `PlaybookRun` rows referencing the device SHALL be retained for audit
 
-#### Scenario: AWX host that DIRE cannot match
+#### Scenario: No device carries the AWX membership
 
-- **GIVEN** an AWX host whose name and `ansible_host` do not match any ServiceRadar device
-- **WHEN** the plugin emits the host as part of its DeviceDiscovery aggregate
-- **THEN** the host SHALL appear in the `/settings/ansible` "needs review" list (sourced from DIRE's existing unmatched-record surface)
-- **AND** an operator SHALL be able to manually link it to a device or trigger DIRE creation of a new device record
+- **GIVEN** an AWX membership whose controller, inventory and host IDs match no device
+- **WHEN** the first complete inventory sync records that membership
+- **THEN** the membership SHALL be `unlinked` pending a device match
+
 
 ---
 
