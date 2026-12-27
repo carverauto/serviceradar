@@ -48,6 +48,9 @@ an endpoint to another receiver or change its origin.
 For `organizations`, `repositories` and `cidrs`, send an array of strings or
 text separated by commas or whitespace. Omitting a field keeps its restriction.
 An empty array or blank text removes that restriction. The API rejects `null`.
+Each CIDR must be in canonical form, such as `192.0.2.0/24` or
+`2001:db8::/32`. The API rejects IPv4-mapped IPv6 prefixes, zones, signs and
+leading zeros, because the agent receiver cannot read them.
 
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.

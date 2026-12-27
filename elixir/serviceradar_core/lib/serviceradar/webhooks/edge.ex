@@ -34,6 +34,25 @@ defmodule ServiceRadar.Webhooks.Edge do
 
   def backlog(_), do: nil
 
+  @doc """
+  Whether `value` is a source prefix that central ingress and the agent
+  receiver parse alike: canonical text with a prefix length of at least one,
+  and not an IPv4-mapped IPv6 address, which the two receivers match differently.
+  """
+  def prefix?(value) when is_binary(value) do
+    with [address, length] <- String.split(value, "/"),
+         {:ok, ip} <- :inet.parse_strict_address(String.to_charlist(address)),
+         false <- match?({0, 0, 0, 0, 0, 0xFFFF, _, _}, ip),
+         {bits, ""} <- Integer.parse(length),
+         true <- bits >= 1 and bits <= if(tuple_size(ip) == 4, do: 32, else: 128) do
+      value == "#{:inet.ntoa(ip)}/#{bits}"
+    else
+      _ -> false
+    end
+  end
+
+  def prefix?(_), do: false
+
   @doc "The receiver port an assignment's params select."
   def port(params) when is_map(params), do: Map.get(params, "port", @port)
   def port(_), do: @port

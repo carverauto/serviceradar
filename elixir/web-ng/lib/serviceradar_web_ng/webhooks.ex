@@ -8,7 +8,6 @@ defmodule ServiceRadarWebNG.Webhooks do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Events.AuditWriter
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
-  alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonStatus
   alias ServiceRadar.Webhooks.Edge
@@ -249,8 +248,8 @@ defmodule ServiceRadarWebNG.Webhooks do
       Enum.any?(@lists, &(Map.has_key?(params, &1) and invalid_list?(params[&1]))) ->
         {:error, {:invalid, "Organizations, repositories and source CIDRs must be text or lists of text."}}
 
-      not Enum.all?(Map.get(attrs, :cidrs, []), &valid_cidr?/1) ->
-        {:error, {:invalid, "Enter valid source CIDRs."}}
+      not Enum.all?(Map.get(attrs, :cidrs, []), &Edge.prefix?/1) ->
+        {:error, {:invalid, "Enter source CIDRs in canonical form, such as 192.0.2.0/24."}}
 
       true ->
         {:ok, attrs}
@@ -273,8 +272,6 @@ defmodule ServiceRadarWebNG.Webhooks do
   defp split(values) when is_list(values), do: values |> Enum.filter(&is_binary/1) |> Enum.flat_map(&split/1)
   defp split(text) when is_binary(text), do: String.split(String.downcase(text), ~r/[,\s]+/, trim: true)
   defp split(_), do: []
-
-  defp valid_cidr?(value), do: Joiner.cidr_contains_ip?(value, hd(String.split(value, "/")))
 
   defp valid_base?(base) do
     case URI.new(base) do

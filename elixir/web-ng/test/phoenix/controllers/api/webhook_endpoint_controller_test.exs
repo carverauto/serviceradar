@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointControllerTest do
 
   import Plug.Test
 
+  alias ServiceRadar.Webhooks.Edge
   alias ServiceRadar.Webhooks.Endpoint
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Webhooks
@@ -60,6 +61,35 @@ defmodule ServiceRadarWebNGWeb.Api.WebhookEndpointControllerTest do
     assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{"cidrs" => "192.0.2.0/abc"})
     assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{"cidrs" => [42]})
     assert {:error, {:invalid, _}} = Webhooks.create_endpoint(manager, %{"name" => "x", "cidrs" => "not-a-cidr"})
+  end
+
+  # The agent receiver decodes prefixes with Go's netip.ParsePrefix, which
+  # refuses signs, leading zeros and zones, so a saved spelling it cannot read
+  # would stop every route on the assignment.
+  test "source CIDRs must be canonical prefixes both receivers read alike" do
+    endpoint = %Endpoint{id: "00000000-0000-4000-8000-000000000031", cidrs: ["192.0.2.0/24"]}
+    manager = scope([@manage, @keys])
+
+    for cidr <- [
+          "192.0.2.0/+24",
+          "192.0.2.0/024",
+          "192.000.2.0/24",
+          "192.0.2.0/0",
+          "192.0.2.0/33",
+          "fe80::1%eth0/64",
+          "::ffff:192.0.2.0/120",
+          "192.0.2.0"
+        ] do
+      assert {:error, {:invalid, _}} = Webhooks.update_endpoint(manager, endpoint, %{"cidrs" => [cidr]}), cidr
+
+      assert {:error, {:invalid, _}} =
+               Webhooks.update_endpoint(manager, endpoint, %{"cidrs" => ["198.51.100.0/24", cidr]}),
+             cidr
+    end
+
+    for cidr <- ["192.0.2.0/24", "198.51.100.7/32", "2001:db8::/32", "2001:db8::1/128"] do
+      assert Edge.prefix?(cidr), cidr
+    end
   end
 
   test "enabled and external origin are validated before conversion instead of coerced" do
