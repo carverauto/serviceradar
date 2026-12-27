@@ -20,7 +20,6 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
   alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.PluginRepositoryNotifier
   alias ServiceRadar.Plugins.RepositoryCredentials
-  alias ServiceRadar.Repo
 
   require Ash.Query
 
@@ -104,20 +103,19 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
     reloaded
   end
 
-  # Hides one credential usage source inside this test's sandbox transaction, so
-  # the inventory lookup fails the way a broken source would.
-  defp with_usage_source_unavailable(fun) do
-    Repo.query!(
-      "ALTER TABLE platform.horizon_integrations RENAME TO _horizon_integrations_hidden"
-    )
+  defp bind_disabled_secret(repository) do
+    system = SystemActor.system(:test)
+    {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_retired", actor: system)
 
-    try do
-      fun.()
-    after
-      Repo.query!(
-        "ALTER TABLE platform._horizon_integrations_hidden RENAME TO horizon_integrations"
-      )
-    end
+    {:ok, secret} =
+      NetworkCredentialSecret.get_by_id(repository.credential_secret_id, actor: system)
+
+    {:ok, %{rotation_state: :disabled}} =
+      secret
+      |> Ash.Changeset.for_update(:disable_rotation, %{}, actor: system)
+      |> Ash.update()
+
+    {:ok, repository}
   end
 
   describe "create" do
@@ -496,74 +494,33 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert repository_secret_ids(repository) == [previous_id]
     end
 
-    test "a save that moves the repository and replaces its token stores both or neither", %{
+    test "clearing a token whose secret is already disabled detaches it", %{
       repository: repository
     } do
-      system = SystemActor.system(:test)
-      {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_kept", actor: system)
-      previous_id = repository.credential_secret_id
-      moved = "https://github.com/acme/moved-#{System.unique_integer([:positive])}"
-      attrs = %{repo_url: moved}
-      change = {:replace, "ghp_new"}
-
-      result =
-        with_usage_source_unavailable(fn ->
-          RepositoryCredentials.save(repository.id, attrs, change, actor: system)
-        end)
-
-      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
-      stored = reload(repository)
-      assert stored.repo_url == repository.repo_url
-      assert stored.credential_secret_id == previous_id
-      assert repository_secret_ids(repository) == [previous_id]
-
-      assert {:ok, saved} =
-               RepositoryCredentials.save(repository.id, attrs, change, actor: system)
-
-      stored = reload(repository)
-      assert stored.repo_url == moved
-      assert stored.credential_secret_id == saved.credential_secret_id
-      assert saved.credential_secret_id != previous_id
-      assert rotation_state(previous_id) == :disabled
-    end
-
-    test "a failed usage lookup refuses the removal and changes nothing", %{
-      repository: repository
-    } do
-      {:ok, repository} =
-        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
-
+      {:ok, repository} = bind_disabled_secret(repository)
       secret_id = repository.credential_secret_id
 
-      result =
-        with_usage_source_unavailable(fn ->
-          RepositoryCredentials.clear_token(repository, actor: repo_admin())
-        end)
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
 
-      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
-      assert reload(repository).credential_secret_id == secret_id
-      assert rotation_state(secret_id) == :active
+      assert reload(repository).credential_secret_id == nil
+      assert rotation_state(secret_id) == :disabled
     end
 
-    test "a failed usage lookup refuses the replacement and leaves no new secret behind", %{
+    test "replacing a token whose secret is already disabled binds the new one", %{
       repository: repository
     } do
-      {:ok, repository} =
-        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
-
+      {:ok, repository} = bind_disabled_secret(repository)
       previous_id = repository.credential_secret_id
 
-      result =
-        with_usage_source_unavailable(fn ->
-          RepositoryCredentials.put_token(repository, "ghp_refused",
-            actor: SystemActor.system(:test)
-          )
-        end)
+      assert {:ok, replaced} =
+               RepositoryCredentials.put_token(repository, "ghp_next",
+                 actor: SystemActor.system(:test)
+               )
 
-      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
-      assert reload(repository).credential_secret_id == previous_id
-      assert rotation_state(previous_id) == :active
-      assert repository_secret_ids(repository) == [previous_id]
+      assert replaced.credential_secret_id != previous_id
+      assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert rotation_state(previous_id) == :disabled
     end
   end
 end

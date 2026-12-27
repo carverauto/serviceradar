@@ -285,10 +285,12 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   # The lifecycle actor also reads the secret: detaching a token needs only the
   # repository permission, and a caller with no more than that cannot read secrets.
   #
-  # Other records and live broker grants can use the same secret, and a disabled
-  # secret can no longer be rotated or resolved for them, so it is retired only
-  # when the usage inventory reports it unused -- the rule credential deletion
-  # applies.
+  # Disabling marks the secret as no longer in use; the credentials inventory
+  # shows it as disabled and it is no longer rotated. It does not revoke the
+  # token. Other records and live broker grants can use the same secret, so it
+  # is retired only when the usage inventory reports it unused -- the rule
+  # credential deletion applies. A secret that is already disabled is left as
+  # it is.
   defp retire_if_unused(nil), do: :ok
 
   #
@@ -301,6 +303,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
       if Result.unused?(usage), do: disable_secret(secret), else: :ok
     end
   end
+
+  defp disable_secret(%NetworkCredentialSecret{rotation_state: :disabled}), do: :ok
 
   defp disable_secret(secret) do
     with {:ok, _secret} <-

@@ -1097,8 +1097,9 @@ is attached.
 Attaching or replacing a token, or changing the URL of a repository that has
 one, needs the `settings.credentials.manage` permission in addition to
 `plugins.repositories.manage`. Removing the token does not. Removing or replacing
-a token also disables the stored credential, unless another record or a live
-grant still uses it.
+a token also marks the stored credential as no longer in use, unless another
+record or a live grant still uses it: the credentials inventory shows it as
+disabled. This does not revoke the token at GitHub.
 
 Two behaviours worth knowing:
 
