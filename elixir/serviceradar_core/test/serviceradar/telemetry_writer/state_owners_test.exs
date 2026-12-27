@@ -19,8 +19,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest.FakeRepo do
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
+  alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger
   alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
@@ -228,6 +229,33 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
     end
   end
 
+  test "only live correlated devices reach promotion and Trivy alerts" do
+    unless Process.whereis(DeviceCorrelationCache), do: start_supervised!(DeviceCorrelationCache)
+
+    Process.put(:fake_repo_query, fn sql, params ->
+      rows = if sql =~ "ocsf_devices" and params == ["sr:live"], do: [params], else: []
+      {:ok, %{rows: rows}}
+    end)
+
+    for {hint, cached, expected} <- [{"host.example.com", "sr:live", "sr:live"}, {"sr:stale", "sr:stale", nil}] do
+      DeviceCorrelationCache.put(DeviceCorrelationCache.cache_key(%{device_uid: hint}), cached)
+      creator = fn _, opts ->
+        assert opts[:device_uid] == expected
+        {:ok, :skipped}
+      end
+
+      promo = %{promotion_rule_id: "rule-1", event_id: uuid(33), event_timestamp_ns: 1_700_000_000_000_000_000,
+                device_uid: hint}
+      assert {:ok, :skipped, _} = PromotionAlertOwner.apply(promo, repo: FakeRepo, alert_creator: creator)
+      payload = %{report_key: uuid(51), observation_id: uuid(52), severity_id: 5, finding_count: 2,
+                  observed_at_ns: promo.event_timestamp_ns, device_uid: hint}
+      assert {:ok, %{transition: :new}} =
+               TrivyOwner.apply(payload, repo: FakeRepo, create_alert_fn: creator,
+                 upsert_report_fn: fn _, _ -> {:ok, %{previous_promoted_digest: nil}} end,
+                 publish_transition_fn: fn _, _ -> :ok end, advance_digest_fn: fn _, _ -> :ok end)
+    end
+  end
+
   describe "PromotionAlertOwner" do
     test "derives deterministic RFC 9562 UUIDv7 fire keys matching Rust byte-for-byte" do
       ts_ms = 1_765_500_000_123
@@ -247,6 +275,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       Process.put(:fake_repo_query, fn _, _ -> {:ok, %{rows: []}} end)
 
       for {id, label, override} <- [
+            {0, "Unknown", nil},
             {6, "Fatal", nil},
             {1, "Informational", nil},
             {2, "Low", nil},
@@ -302,6 +331,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       end)
 
       creator = fn event, opts ->
+        assert event.severity_id == 0
         send(parent, {:created, event.id, opts[:return_notifications?]})
         {:ok, %{id: alert_id}, []}
       end
@@ -373,11 +403,26 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       payload = %{report_key: uuid(51), observation_id: uuid(52), severity_id: 5, finding_count: 2,
                   observed_at_ns: 1_700_000_000_000_000_000}
 
+      Process.put(:fake_repo_query, fn sql, params ->
+        cond do
+          sql =~ "UPDATE platform.alerts" ->
+            Process.put({:alert_id, hd(params)}, List.last(params))
+            {:ok, %{num_rows: 1}}
+
+          sql =~ "SELECT id" and Process.get({:alert_id, hd(params)}) != nil ->
+            {:ok, %{rows: [[Process.get({:alert_id, hd(params)})]]}}
+
+          true ->
+            {:ok, %{rows: []}}
+        end
+      end)
+
       opts = fn publish ->
         [
+          repo: FakeRepo,
           upsert_report_fn: fn _p, _d -> {:ok, %{previous_promoted_digest: nil}} end,
           publish_transition_fn: publish,
-          create_alert_fn: fn _e, _o -> send(parent, :alerted) && {:ok, %{}} end,
+          create_alert_fn: fn _e, _o -> send(parent, :alerted) && {:ok, %{id: uuid(55)}, []} end,
           advance_digest_fn: fn _k, d -> send(parent, {:advanced, d}) && :ok end
         ]
       end
@@ -387,10 +432,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       refute_received {:advanced, _}
 
-      assert {:ok, %{transition: :new, digest_advanced?: true}} =
+      failure = Keyword.put(opts.(fn _, _ -> :ok end), :advance_digest_fn, fn _, _ -> {:error, :digest} end)
+      assert {:error, :digest} = TrivyOwner.apply(payload, failure)
+      assert_received :alerted
+
+      assert {:ok, %{transition: :new, digest_advanced?: true, alert_created?: false}} =
                TrivyOwner.apply(payload, opts.(fn _s, _e -> {:ok, :puback} end))
 
-      assert_received :alerted
+      refute_received :alerted
       assert_received {:advanced, "s5:n2"}
 
       resolved = %{payload | observation_id: uuid(53), severity_id: 1, finding_count: 0,

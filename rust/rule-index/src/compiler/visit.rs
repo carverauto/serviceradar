@@ -26,16 +26,16 @@ impl CompiledPromotionRule {
 
 impl CompiledRuleIndex {
     pub fn borrowed_promotion(&self, record: &RecordView<'_>, scratch: &mut Vec<usize>)
-        -> Option<Option<&PromotionMatch>>
+        -> Option<&PromotionRule>
     {
         self.promotion_buckets.collect_candidates(record, self.promotion_rules.len(), scratch);
         for &idx in scratch.iter() {
             let compiled = &self.promotion_rules[idx];
             if compiled.matches(record.raw) {
-                return compiled.prepared.as_ref().map(Some);
+                return Some(&compiled.rule);
             }
         }
-        Some(None)
+        None
     }
 
     pub fn visit_matches(

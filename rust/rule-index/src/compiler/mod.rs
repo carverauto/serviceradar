@@ -43,7 +43,6 @@ mod visit;
 use crate::model::Signal;
 
 struct CompiledPromotionRule {
-    prepared: Option<PromotionMatch>,
     rule: PromotionRule,
     predicates: CompiledPredicates,
     read_fields: Arc<[String]>,
@@ -342,11 +341,7 @@ fn compile_promotion_rules(
         if buckets.index_clause(&rule.match_clause, None, idx) {
             catch_all_count += 1;
         }
-        let prepared = rule.event.get("severity_id").and_then(Value::as_i64)
-            .or_else(|| (rule.event.get("alert") == Some(&Value::Bool(false))).then_some(0))
-            .map(|id| promotion(&rule, &read_fields, id));
         compiled.push(CompiledPromotionRule {
-            prepared,
             rule,
             predicates,
             read_fields,

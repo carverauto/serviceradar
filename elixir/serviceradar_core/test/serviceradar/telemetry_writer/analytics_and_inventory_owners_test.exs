@@ -211,11 +211,12 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
       earlier = bgp("bgp:a", 1_700_000_000_000_000_000, ~s({"as_path":[64496,64497]}))
 
       assert {:ok, %{keys: ["bgp:a", "bgp:b"]}} =
-               Owners.bgp_routing([later, earlier],
+               Owners.bgp_routing([later, earlier, later],
                  upsert_fn: fn keys, rows -> send(parent, rows) && {:ok, keys} end
                )
 
       assert_received [first, second]
+      assert first.timestamp == ~U[2023-11-14 22:13:00.000000Z]
       assert first.bytes == 0
       assert first.packets == 4
       assert first.bgp_communities == []

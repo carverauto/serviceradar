@@ -137,16 +137,17 @@ pub fn should_create_promotion_alert(
     event_overrides: &Map<String, Value>,
     resolved_severity_id: i64,
 ) -> (bool, Option<Map<String, Value>>) {
-    match event_overrides.get("alert") {
-        Some(Value::Bool(false)) => (false, None),
-        Some(Value::Bool(true)) => (true, Some(Map::new())),
-        Some(Value::Object(config)) => (true, Some(config.clone())),
-        _ => {
-            if resolved_severity_id >= OCSF_SEVERITY_HIGH {
-                (true, Some(Map::new()))
-            } else {
-                (false, None)
-            }
-        }
+    let enabled = promotion_alert_enabled(event_overrides, resolved_severity_id);
+    let config = enabled.then(|| {
+        event_overrides.get("alert").and_then(Value::as_object).cloned().unwrap_or_default()
+    });
+    (enabled, config)
+}
+
+pub fn promotion_alert_enabled(event: &Map<String, Value>, severity_id: i64) -> bool {
+    match event.get("alert") {
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(Value::Object(_)) => true,
+        _ => severity_id >= OCSF_SEVERITY_HIGH,
     }
 }

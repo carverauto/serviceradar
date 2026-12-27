@@ -218,27 +218,32 @@ defmodule ServiceRadar.BGP.Ingestor do
   """
   def batch_upsert_observations(observations) when is_list(observations) do
     with {:ok, prepared} <- prepare_batch(observations) do
-      prepared
-      |> Enum.chunk_every(@max_batch_size)
-      |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc_ids} ->
-        case process_batch(batch) do
-          {:ok, results} ->
-            Enum.each(results, fn
-              {id, attrs, :applied} when not is_nil(id) ->
-                broadcast_observation(:created, id, attrs)
-
-              _ ->
-                :ok
-            end)
-
-            ids = Enum.map(results, fn {id, _attrs, _status} -> id end)
-            {:cont, {:ok, acc_ids ++ ids}}
-
-          {:error, _} = error ->
-            {:halt, error}
-        end
-      end)
+      upsert_prepared_batch(prepared)
     end
+  end
+
+  @doc false
+  def upsert_prepared_batch(prepared) do
+    prepared
+    |> Enum.chunk_every(@max_batch_size)
+    |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc_ids} ->
+      case process_batch(batch) do
+        {:ok, results} ->
+          Enum.each(results, fn
+            {id, attrs, :applied} when not is_nil(id) ->
+              broadcast_observation(:created, id, attrs)
+
+            _ ->
+              :ok
+          end)
+
+          ids = Enum.map(results, fn {id, _attrs, _status} -> id end)
+          {:cont, {:ok, acc_ids ++ ids}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
   end
 
   @doc false

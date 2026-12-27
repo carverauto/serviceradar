@@ -317,16 +317,16 @@ pub(super) fn process_otlp_log_record(
             });
         let view = serviceradar_rule_index::RecordView::from_log(&scratch.value);
         let promotion = loaded.then(|| snap.index.borrowed_promotion(&view, &mut scratch.indexes)).flatten();
-        let matched = promotion.is_some() && snap.index.visit_matches(
+        let matched = loaded && snap.index.visit_matches(
             serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
             |rule, rev, fields, group, violated, recovery| {
                     emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
                         "log", group, id, timestamp_us, &scratch.value, &scratch.json);
             });
         if matched {
-            if let Some(pm) = promotion.flatten() {
+            if let Some(pm) = promotion {
                 super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
-                    pm, id, timestamp_us, body, service_name,
+                    &pm.rule_id, &pm.name, &pm.event, id, timestamp_us, body, service_name,
                     source, source_ip, trace_id, span_id, attributed_device_uid,
                     &scratch.value, (attrs, resource))?;
             }

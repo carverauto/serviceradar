@@ -215,6 +215,9 @@ pub fn build_flow_message_payload(i: u64) -> Vec<u8> {
     encode_varint_field(22, 443, &mut flow); // dst_port
     encode_varint_field(27, 0x00_00_5e_00_53_01, &mut flow); // src_mac
     encode_varint_field(28, 0x00_00_5e_00_53_02, &mut flow); // dst_mac
+    encode_varint_field(102, 64496, &mut flow);
+    encode_varint_field(102, 64497, &mut flow);
+    encode_varint_field(101, 4259840, &mut flow);
     encode_varint_field(110, SYNTHETIC_TS_NANOS, &mut flow); // time_received_ns
     flow
 }
@@ -253,7 +256,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     ],"promotion_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000014",
          "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"syslog.example.com","body_contains":"accepted connection"},
-         "event":{"severity_id":2,"alert":true}}
+         "event":{"alert":true}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 

@@ -94,29 +94,53 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
          fallback_ts_ms = ns_to_ms(get_field(payload, :event_timestamp_ns)),
          expected_key = fire_key(rule_id, event_id, fallback_ts_ms),
          :ok <- validate_fire_key(payload, expected_key) do
-      repo = Keyword.get(opts, :repo, ServiceRadar.Repo)
+      create_once(expected_key, get_field(payload, :device_uid), opts, fn uid ->
+        alert_creator = Keyword.get(opts, :alert_creator, &AlertGenerator.from_event/2)
+        event = build_event(payload, event_id)
+        alert_config = build_alert_config(payload, expected_key, rule_id, event_id)
 
-      fn ->
-        repo.transaction(fn ->
-          lock_fire_key(repo, expected_key)
+        creator_opts =
+          maybe_put_opt(
+            [alert: alert_config, device_uid: uid, return_notifications?: true],
+            :actor,
+            Keyword.get(opts, :actor)
+          )
 
-          case existing_alert(repo, expected_key) do
-            {:ok, id} -> {:duplicate, %{id: id, fire_key: expected_key}}
-            :not_found -> create_alert(repo, payload, expected_key, rule_id, event_id, opts)
-          end
-        end)
-      end
-      |> NotificationQueue.with_queue()
-      |> case do
-        {:ok, {:duplicate, existing}} ->
-          {:ok, :duplicate, %{fire_key: expected_key, alert: existing}}
+        alert_creator.(event, creator_opts)
+      end)
+    end
+  end
 
-        {:ok, {outcome, alert}} ->
-          {:ok, outcome, %{fire_key: expected_key, alert: alert}}
+  def create_once(key, hint, opts, create) do
+    repo = Keyword.get(opts, :repo, ServiceRadar.Repo)
 
-        {:error, reason} ->
-          {:error, reason}
-      end
+    fn ->
+      repo.transaction(fn ->
+        lock_fire_key(repo, key)
+
+        case existing_alert(repo, key) do
+          {:ok, id} -> {:duplicate, %{id: id, fire_key: key}}
+          :not_found -> create_alert(repo, key, create.(device_uid(repo, non_empty_or_nil(hint))))
+        end
+      end)
+    end
+    |> NotificationQueue.with_queue()
+    |> case do
+      {:ok, {outcome, alert}} -> {:ok, outcome, %{fire_key: key, alert: alert}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp device_uid(_repo, nil), do: nil
+
+  defp device_uid(repo, hint) do
+    sql = "SELECT uid FROM platform.ocsf_devices WHERE uid = $1 AND deleted_at IS NULL FOR KEY SHARE"
+
+    with uid when is_binary(uid) <- ServiceRadar.EventWriter.DeviceCorrelation.resolve(%{device_uid: hint}),
+         %{rows: [[live]]} <- repo.query!(sql, [uid]) do
+      live
+    else
+      _ -> nil
     end
   end
 
@@ -135,20 +159,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
     end
   end
 
-  defp create_alert(repo, payload, fire_key, rule_id, event_id, opts) do
-    alert_creator = Keyword.get(opts, :alert_creator, &AlertGenerator.from_event/2)
-    event = build_event(payload, event_id)
-    alert_config = build_alert_config(payload, fire_key, rule_id, event_id)
-    device_uid = payload |> get_field(:device_uid) |> non_empty_or_nil()
-
-    creator_opts =
-      maybe_put_opt(
-        [alert: alert_config, device_uid: device_uid, return_notifications?: true],
-        :actor,
-        Keyword.get(opts, :actor)
-      )
-
-    case alert_creator.(event, creator_opts) do
+  defp create_alert(repo, fire_key, result) do
+    case result do
       {:ok, :skipped} ->
         {:skipped, nil}
 
@@ -182,7 +194,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
     %{
       id: event_id,
       time: ns_to_datetime(get_field(payload, :event_timestamp_ns)),
-      severity_id: positive_or(get_field(payload, :severity_id), 4),
+      severity_id: non_negative_or(get_field(payload, :severity_id), 4),
       severity: non_empty_or_nil(get_field(payload, :severity)) || "High",
       message:
         non_empty_or_nil(get_field(payload, :description)) ||
@@ -257,8 +269,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
 
   defp non_empty_or_nil(_), do: nil
 
-  defp positive_or(value, _default) when is_integer(value) and value > 0, do: value
-  defp positive_or(_value, default), do: default
+  defp non_negative_or(value, _default) when is_integer(value) and value >= 0, do: value
+  defp non_negative_or(_value, default), do: default
 
   defp ns_to_ms(ns) when is_integer(ns) and ns > 0, do: div(ns, 1_000_000)
   defp ns_to_ms(_), do: 0

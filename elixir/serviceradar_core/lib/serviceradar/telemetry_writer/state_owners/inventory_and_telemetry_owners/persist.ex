@@ -5,7 +5,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   """
 
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.BGP.Ingestor
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.Processors.K8sNodes
   alias ServiceRadar.EventWriter.Processors.K8sPublicEndpoints
@@ -56,8 +55,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   end
 
   @doc """
-  Builds the `ServiceRadar.BGP.Ingestor` attributes for a `BgpRoutingObservation`,
-  with the timestamp bucketed to the minute as the ingestor stores it.
+  Builds the `ServiceRadar.BGP.Ingestor` attributes for a `BgpRoutingObservation`.
   """
   @spec bgp_attrs(map()) :: {:ok, map()} | {:error, term()}
   def bgp_attrs(payload) do
@@ -80,7 +78,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
         {:ok,
          %{
-           timestamp: payload |> field(:observed_at_ns) |> ns_time() |> minute_bucket(),
+           timestamp: payload |> field(:observed_at_ns) |> ns_time(),
            source_protocol: blank_to(field(payload, :origin), "netflow"),
            as_path: as_path,
            bgp_communities: bgp_communities,
@@ -99,14 +97,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
         {:error, {:missing_as_path, field(payload, :observation_key)}}
     end
   end
-
-  @doc "Lock-order key for BGP observation attributes (matches the ingestor's ordering)."
-  @spec bgp_lock_key(map()) :: term()
-  def bgp_lock_key(attrs), do: {Ingestor.conflict_key(attrs), attrs.idempotency_key || ""}
-
-  @doc "Upserts BGP observations (already sorted by lock key) through the ingestor."
-  @spec bgp_routing([map()]) :: {:ok, [term()]} | {:error, term()}
-  def bgp_routing(attrs), do: Ingestor.batch_upsert_observations(attrs)
 
   @doc "Projects an MTR trace's hops onto Dgraph `MTR_PATH` edges."
   @spec mtr_path(map()) :: :ok | {:error, term()}
@@ -372,9 +362,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     do: [{"sr-ingest-identity", identity}, {"sr-agent-id", agent_id}]
 
   defp source_headers(_source), do: []
-
-  defp minute_bucket(%DateTime{} = dt),
-    do: %{DateTime.truncate(dt, :second) | second: 0, microsecond: {0, 6}}
 
   defp ns_time(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
   defp ns_time(_), do: DateTime.utc_now()

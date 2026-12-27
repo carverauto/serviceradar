@@ -88,7 +88,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     publish_transition_fn =
       Keyword.get(opts, :publish_transition_fn, &default_publish_transition/2)
 
-    create_alert_fn = Keyword.get(opts, :create_alert_fn, &AlertGenerator.from_event/2)
     advance_digest_fn = Keyword.get(opts, :advance_digest_fn, &default_advance_digest/2)
 
     with {:ok, report_key} <- fetch_required_string(payload, :report_key),
@@ -119,7 +118,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
         with :ok <- publish_with_ack(publish_transition_fn, @transition_subject, event),
              # Step 3: create priority Alert for Critical (sev >= 5) transitions.
              {:ok, alert_created?} <-
-               maybe_create_critical_alert(create_alert_fn, severity_id, event, payload),
+               maybe_create_critical_alert(opts, severity_id, event, payload),
              # Step 4: advance last_promoted_digest ONLY AFTER steps 2 and 3 succeed.
              :ok <- advance_digest_fn.(report_key, next_digest) do
           {:ok,
@@ -145,7 +144,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     end
   end
 
-  defp maybe_create_critical_alert(create_alert_fn, severity_id, event, payload)
+  defp maybe_create_critical_alert(options, severity_id, event, payload)
        when severity_id >= @critical_severity_id do
     target =
       non_empty_or_nil(get_field(payload, :resource_name)) ||
@@ -155,23 +154,24 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     report_kind = non_empty_or_nil(get_field(payload, :report_kind)) || "Report"
     severity_label = non_empty_or_nil(get_field(payload, :max_severity)) || "Critical"
 
-    opts = [
-      device_uid: non_empty_or_nil(get_field(payload, :device_uid)),
-      alert: %{
-        "title" => "Trivy #{severity_label}: #{report_kind} on #{target}",
-        "description" => event.message
-      }
-    ]
+    alert = %{
+      "title" => "Trivy #{severity_label}: #{report_kind} on #{target}",
+      "description" => event.message
+    }
 
-    case create_alert_fn.(event, opts) do
-      {:ok, :skipped} -> {:ok, false}
-      {:ok, _alert} -> {:ok, true}
-      {:ok, _alert, _notifications} -> {:ok, true}
+    creator = Keyword.get(options, :create_alert_fn, &AlertGenerator.from_event/2)
+    hint = get_field(payload, :device_uid)
+
+    case ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner.create_once(event.id, hint, options, fn uid ->
+           creator.(event, device_uid: uid, alert: alert, return_notifications?: true)
+         end) do
+      {:ok, outcome, _} -> {:ok, outcome == :created}
+      {:error, {:alert_creation_failed, reason}} -> {:error, {:critical_alert_failed, reason}}
       {:error, reason} -> {:error, {:critical_alert_failed, reason}}
     end
   end
 
-  defp maybe_create_critical_alert(_create_alert_fn, _severity_id, _event, _payload) do
+  defp maybe_create_critical_alert(_options, _severity_id, _event, _payload) do
     {:ok, false}
   end
 

@@ -18,7 +18,7 @@
 use std::cell::RefCell;
 
 use serde_json::{Map, Value};
-use serviceradar_rule_index::{PromotionMatch, RecordView};
+use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
     Candidate, CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
     block_for_pair, candidate_id_v1, fire_key_uuidv7, state_input, virtual_partition_for_pair,
@@ -217,7 +217,7 @@ pub(super) fn evaluate_log_rules(
             ctx,
             sinks,
             outputs,
-            &pm,
+            &pm.rule_id, &pm.rule_name, &pm.event_overrides,
             log_id,
             timestamp_us,
             body,
@@ -240,7 +240,9 @@ pub(super) fn emit_promoted_event(
     ctx: &TransformContext<'_>,
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
-    pm: &PromotionMatch,
+    rule_id: &str,
+    rule_name: &str,
+    ov: &Map<String, Value>,
     log_id: &str,
     timestamp_us: i64,
     body: Option<&str>,
@@ -257,13 +259,12 @@ pub(super) fn emit_promoted_event(
     use std::fmt::Write as _;
     let seed = &mut outputs.promotion_metadata;
     seed.clear();
-    write!(seed, "event:promo:{}:{log_id}", pm.rule_id).unwrap();
+    write!(seed, "event:promo:{}:{log_id}", rule_id).unwrap();
     let event_uuid = deterministic_uuid_v7_bytes(ts_ms, seed.as_bytes());
     let mut event_id_buf = [0u8; 36];
     crate::transforms::ids::format_uuid_bytes_lower(&event_uuid, &mut event_id_buf);
     let event_id = std::str::from_utf8(&event_id_buf).unwrap_or("");
 
-    let ov = &pm.event_overrides;
     let text = |key: &str| ov.get(key).and_then(Value::as_str);
     let number = |key: &str| ov.get(key).and_then(|v| v.as_i64().and_then(|n| i32::try_from(n).ok())
         .or_else(|| v.as_str()?.parse::<i32>().ok()));
@@ -306,7 +307,7 @@ pub(super) fn emit_promoted_event(
     let meta_json = &mut outputs.promotion_metadata;
     meta_json.clear();
     meta_json.push('{');
-    super::super::candidates::string_field(meta_json, "promotion_rule_id", &pm.rule_id);
+    super::super::candidates::string_field(meta_json, "promotion_rule_id", rule_id);
     super::super::candidates::string_field(meta_json, "log_id", log_id);
     meta_json.push('}');
 
@@ -389,7 +390,7 @@ pub(super) fn emit_promoted_event(
     outputs.promotion_metadata = metadata;
     outputs.promotion_device = device;
 
-    if pm.should_create_promotion_alert {
+    if serviceradar_rule_index::promotion_alert_enabled(ov, i64::from(severity_id)) {
         let mut input = outputs.alert_pool.pop().unwrap_or_else(|| StateInput {
             family: StateFamily::PromotionAlert as i32,
             contract_version: 1,
@@ -400,15 +401,15 @@ pub(super) fn emit_promoted_event(
             unreachable!()
         };
         req.fire_key.clear();
-        write!(req.fire_key, "{}", fire_key_uuidv7(ts_ms, &pm.rule_id, event_id)).unwrap();
+        write!(req.fire_key, "{}", fire_key_uuidv7(ts_ms, rule_id, event_id)).unwrap();
         input.block = u32::from(block_for_key(&req.fire_key));
         input.idempotency_key.clone_from(&req.fire_key);
         input.source_sequence = msg.stream_seq;
         input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
         for (dst, value) in [
             (&mut input.source_stream, msg.stream), (&mut input.source_subject, msg.subject),
-            (&mut req.promotion_rule_id, pm.rule_id.as_str()), (&mut req.event_id, event_id),
-            (&mut req.title, pm.rule_name.as_str()), (&mut req.description, message),
+            (&mut req.promotion_rule_id, rule_id), (&mut req.event_id, event_id),
+            (&mut req.title, rule_name), (&mut req.description, message),
             (&mut req.severity, severity), (&mut req.device_uid, device_uid.unwrap_or("")),
             (&mut req.service_name, service_name.unwrap_or("")),
         ] {
@@ -418,7 +419,7 @@ pub(super) fn emit_promoted_event(
         req.severity_id = severity_id;
         req.event_timestamp_ns = timestamp_us.saturating_mul(1_000);
         req.alert_config_json.clear();
-        if let Some(config) = &pm.alert_config {
+        if let Some(config) = ov.get("alert").and_then(Value::as_object) {
             let mut bytes = std::mem::take(&mut req.alert_config_json).into_bytes();
             serde_json::to_writer(&mut bytes, config).unwrap();
             req.alert_config_json = String::from_utf8(bytes).unwrap();

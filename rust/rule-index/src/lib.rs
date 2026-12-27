@@ -24,7 +24,7 @@ pub use model::{
     RuleSetSnapshot, Signal, StatefulRule,
 };
 pub use promotion::{
-    resolve_promotion_severity, rule_matches_promotion, should_create_promotion_alert,
+    promotion_alert_enabled, resolve_promotion_severity, rule_matches_promotion, should_create_promotion_alert,
 };
 pub use trie::SubjectTrie;
 

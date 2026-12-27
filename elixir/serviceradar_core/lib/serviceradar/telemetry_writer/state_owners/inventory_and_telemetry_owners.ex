@@ -16,6 +16,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
   `ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler`.
   """
 
+  alias ServiceRadar.BGP.Ingestor
   alias ServiceRadar.EventWriter.Processors.ExposureDimensions
   alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
   alias ServiceRadar.EventWriter.Processors.ExposureTransitions
@@ -111,10 +112,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
   def bgp_routing(payload, opts) when is_map(payload), do: bgp_routing([payload], opts)
 
   def bgp_routing(payloads, opts) when is_list(payloads) do
-    upsert_fn = Keyword.get(opts, :upsert_fn, fn _keys, attrs -> Persist.bgp_routing(attrs) end)
+    upsert_fn = Keyword.get(opts, :upsert_fn, fn _keys, attrs -> Ingestor.upsert_prepared_batch(attrs) end)
 
-    with {:ok, attrs} <- collect(payloads, &bgp_attrs/1) do
-      sorted = Enum.sort_by(attrs, &Persist.bgp_lock_key/1)
+    with {:ok, attrs} <- collect(payloads, &bgp_attrs/1),
+         {:ok, sorted} <- Ingestor.prepare_batch(attrs) do
       keys = Enum.map(sorted, & &1.idempotency_key)
 
       case upsert_fn.(keys, sorted) do

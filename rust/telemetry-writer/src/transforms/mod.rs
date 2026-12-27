@@ -121,6 +121,7 @@ pub struct TransformOutputs {
     catalog_pool: Vec<StateInput>,
     trace_pool: Vec<StateInput>,
     interface_pool: Vec<StateInput>,
+    bgp_pool: Vec<StateInput>,
     host_pool: Vec<StateInput>,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
@@ -148,6 +149,7 @@ impl TransformOutputs {
             catalog_pool: Vec::new(),
             trace_pool: Vec::new(),
             interface_pool: Vec::new(),
+            bgp_pool: Vec::new(),
             host_pool: Vec::new(),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
@@ -190,6 +192,7 @@ impl TransformOutputs {
                 Some(Payload::ServiceCatalogObservation(_)) => self.catalog_pool.push(input),
                 Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
                 Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
+                Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
                 Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
                 _ => {}
             }

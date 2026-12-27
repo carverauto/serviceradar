@@ -312,7 +312,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             DatasetId::Logs | DatasetId::Events => {
                 if dataset == DatasetId::Logs {
                     assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
-                        Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(_)))));
+                        Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(req)) if req.severity_id == 1)));
                 }
                 assert_eq!(outputs.candidates.len(), 1);
                 assert!(!outputs.candidates[0].inline_payload_json.is_empty());
@@ -334,7 +334,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 assert!(outputs.candidates.iter().all(|c| c.metric_violation_increment == 1));
             }
             DatasetId::OtelTraces | DatasetId::Flows => {
-                assert_eq!((outputs.pending_seen_keys.len(), outputs.state_inputs.len()), (2, 2));
+                assert_eq!((outputs.pending_seen_keys.len(), outputs.state_inputs.len()), (2, if dataset == DatasetId::Flows { 3 } else { 2 }));
                 assert!(outputs.candidates.is_empty());
             }
             _ => assert!(outputs.candidates.is_empty()),

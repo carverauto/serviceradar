@@ -17,7 +17,7 @@
 use std::fmt::Write as _;
 
 use serviceradar_telemetry_proto::{
-    BgpRoutingObservation, NetflowInterfaceCacheEntry, StateFamily, StateInput, block_for_key,
+    BgpRoutingObservation, NetflowInterfaceCacheEntry, StateFamily,
     state_input,
 };
 
@@ -355,43 +355,45 @@ pub(super) fn transform_flow_protobuf(
         let next_hop = wire::format_ip_bytes(flow.bgp_next_hop, &mut next_hop_buf)
             .map(|(_, s)| s)
             .unwrap_or("");
-        let mut meta = String::with_capacity(192);
+        let mut input = TransformOutputs::observation(
+            &mut outputs.bgp_pool, msg, obs_key, StateFamily::BgpRoutingObservation,
+            || state_input::Payload::BgpRoutingObservation(BgpRoutingObservation {
+                observation_key: String::with_capacity(300),
+                router_ip: String::with_capacity(45),
+                peer_ip: String::with_capacity(45),
+                prefix: String::with_capacity(45),
+                next_hop: String::with_capacity(45),
+                metadata_json: String::with_capacity(192),
+                ..Default::default()
+            }),
+        );
+        let Some(state_input::Payload::BgpRoutingObservation(row)) = input.payload.as_mut() else {
+            unreachable!()
+        };
+        obs_key.clone_into(&mut row.observation_key);
+        sampler_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.router_ip);
+        src_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.peer_ip);
+        dst_ip.map(|(_, s)| s).unwrap_or("").clone_into(&mut row.prefix);
+        next_hop.clone_into(&mut row.next_hop);
+        bgp_origin(flow.flow_type, msg.subject).clone_into(&mut row.origin);
+        row.peer_as = flow.src_as;
+        row.local_as = flow.dst_as;
+        row.observed_at_ns = time_us.saturating_mul(1_000);
+        row.event_count = flow.packets;
+        let meta = &mut row.metadata_json;
+        meta.clear();
         meta.push_str("{\"as_path\":");
-        write_packed_u32_field_json(flow.as_path_bytes, 102, &mut meta);
+        write_packed_u32_field_json(flow.as_path_bytes, 102, meta);
         meta.push_str(",\"flow_source\":");
-        wire::push_json_str(&mut meta, flow_source);
+        wire::push_json_str(meta, flow_source);
         meta.push_str(",\"bytes\":");
-        let _ = write!(&mut meta, "{}", flow.bytes);
+        let _ = write!(meta, "{}", flow.bytes);
         meta.push_str(",\"packets\":");
-        let _ = write!(&mut meta, "{}", flow.packets);
+        let _ = write!(meta, "{}", flow.packets);
         meta.push_str(",\"bgp_communities\":");
-        write_packed_u32_field_json(flow.as_path_bytes, 101, &mut meta);
+        write_packed_u32_field_json(flow.as_path_bytes, 101, meta);
         meta.push('}');
-        outputs.state_inputs.push(StateInput {
-            family: StateFamily::BgpRoutingObservation as i32,
-            contract_version: 1,
-            idempotency_key: obs_key.to_owned(),
-            block: u32::from(block_for_key(obs_key)),
-            source_stream: msg.stream.to_owned(),
-            source_sequence: msg.stream_seq,
-            source_subject: msg.subject.to_owned(),
-            received_at_ns: msg.received_at_us.saturating_mul(1_000),
-            payload: Some(state_input::Payload::BgpRoutingObservation(
-                BgpRoutingObservation {
-                    observation_key: obs_key.to_owned(),
-                    router_ip: sampler_ip.map(|(_, s)| s).unwrap_or("").to_owned(),
-                    peer_ip: src_ip.map(|(_, s)| s).unwrap_or("").to_owned(),
-                    peer_as: flow.src_as,
-                    local_as: flow.dst_as,
-                    prefix: dst_ip.map(|(_, s)| s).unwrap_or("").to_owned(),
-                    next_hop: next_hop.to_owned(),
-                    origin: bgp_origin(flow.flow_type, msg.subject).to_owned(),
-                    observed_at_ns: time_us.saturating_mul(1_000),
-                    event_count: flow.packets,
-                    metadata_json: meta,
-                },
-            )),
-        });
+        outputs.state_inputs.push(input);
     }
 
     Ok(TransformOutcome::Stored)
