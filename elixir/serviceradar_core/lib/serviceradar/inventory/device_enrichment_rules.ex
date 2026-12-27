@@ -8,11 +8,16 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
   """
 
   alias ServiceRadar.Cluster.ClusterRPC
+  alias ServiceRadar.YAMLDocument
 
   require Logger
 
   @persistent_term_key {__MODULE__, :rules}
   @default_rules_dir "/var/lib/serviceradar/rules/device-enrichment"
+
+  # A rule file of up to 1 MiB stays well inside each of these.
+  @yaml_limits [max_heap_words: 32_000_000, timeout_ms: 15_000, max_decoded_bytes: 4_194_304]
+
   @passive_match_keys ~w(
     passive_fingerprint.tcp.signature
     passive_fingerprint.tcp.os_family
@@ -133,13 +138,20 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     end
   end
 
+  @doc "Decodes a rule file, or an import of one, within fixed limits."
+  @spec decode_yaml(binary()) :: {:ok, term()} | {:error, term()}
+  def decode_yaml(content) when is_binary(content) do
+    with {:error, :bounded} <- YAMLDocument.decode(content, @yaml_limits),
+         do: {:error, "does not decode within the memory, time and size limits"}
+  end
+
   @spec parse_and_validate_yaml(binary(), keyword()) ::
           {:ok, [normalized_rule()]} | {:error, [String.t()]}
   def parse_and_validate_yaml(content, opts \\ []) when is_binary(content) do
     source = Keyword.get(opts, :source, "filesystem")
     file = Keyword.get(opts, :file, "<inline>")
 
-    case YamlElixir.read_from_string(content) do
+    case decode_yaml(content) do
       {:ok, parsed} -> validate_rule_document(parsed, source: source, file: file)
       {:error, reason} -> {:error, ["YAML parse error: #{inspect(reason)}"]}
     end

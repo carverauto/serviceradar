@@ -941,7 +941,7 @@ class IntegrationBenchmarkContractTest(unittest.TestCase):
             "integration_test,-large_ingestion_test,-acceptance_test",
             "//rust/integration-db:observe_connections",
             "--max-seconds 1800",
-            "--required-pool-slots 114",
+            "--required-pool-slots 150",
             "od -An -tx1 -N4 /dev/urandom",
             "//:buildbuddy_setup_fixture_env",
             "//rust/integration-db:teardown_db",
@@ -1773,7 +1773,7 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
 
     def test_bazel_ci_core_integration_action_measures_the_ordinary_suite(self):
         action = named_action("BazelCI Core Integration")
-        self.assert_database_action_lifecycle(action, self.ordinary_provision, self.ordinary_suite, 114)
+        self.assert_database_action_lifecycle(action, self.ordinary_provision, self.ordinary_suite, 150)
         self.assertNotIn(
             "bazel test $FLAGS //... "
             "--test_tag_filters=integration_test,-acceptance_test",
@@ -1788,7 +1788,7 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
 
     def test_bazel_ci_web_ng_db_action_runs_every_web_ng_owner_concurrently(self):
         action = named_action("BazelCI Web-NG DB")
-        self.assert_database_action_lifecycle(action, self.web_ng_provision, self.web_ng_db_suite, 68)
+        self.assert_database_action_lifecycle(action, self.web_ng_provision, self.web_ng_db_suite, 113)
         targets = " ".join(self.web_ng_db_targets)
         self.assert_database_action_harness(
             action,
@@ -2804,10 +2804,10 @@ print(open(sys.argv[2]).read().strip())
         self.assertIn("INTEGRATION_ASYNC_MAX_CASES = 8", shard_build)
         self.assertIn("INTEGRATION_SERIAL_MAX_CASES = 1", shard_build)
         self.assertIn("INTEGRATION_REPO_POOL_SIZE = 12", shard_build)
-        self.assertIn("INTEGRATION_MAX_BEAMS = 8", shard_build)
-        self.assertIn("INTEGRATION_MAX_POOL_SLOTS = 96", shard_build)
+        self.assertIn("INTEGRATION_MAX_BEAMS = 11", shard_build)
+        self.assertIn("INTEGRATION_MAX_POOL_SLOTS = 132", shard_build)
         self.assertIn("INTEGRATION_AUXILIARY_CONNECTION_SLOTS = 18", shard_build)
-        self.assertIn("INTEGRATION_WORKFLOW_CONNECTION_SLOTS = 114", shard_build)
+        self.assertIn("INTEGRATION_WORKFLOW_CONNECTION_SLOTS = 150", shard_build)
 
     def test_workflow_capacity_includes_the_three_selected_srql_harnesses(self):
         srql_build = SRQL_INTEGRATION_BUILD.read_text(encoding="utf-8")

@@ -269,6 +269,13 @@ class DeviceGroupRouteArgs {
   final bool isQuiet30d;
 }
 
+class CameraDetailRouteArgs {
+  const CameraDetailRouteArgs({this.camera, this.initialSearchHit});
+
+  final CameraSource? camera;
+  final CameraSemanticSearchHit? initialSearchHit;
+}
+
 class DevicePortsRouteArgs {
   const DevicePortsRouteArgs({
     required this.deviceName,
@@ -586,9 +593,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.cameraDetail,
         builder: (context, state) {
           final cameraId = state.pathParameters['id'] ?? '';
-          final initialCamera = state.extra is CameraSource
-              ? state.extra! as CameraSource
-              : null;
+          final extra = state.extra;
+          final routeArgs = extra is CameraDetailRouteArgs ? extra : null;
+          final initialCamera = extra is CameraSource
+              ? extra
+              : routeArgs?.camera;
+          final initialSearchHit = routeArgs?.initialSearchHit;
           return _SessionGate(
             builder: (ctx, r, s, _) {
               final cameraApi = r.watch(cameraApiProvider);
@@ -624,6 +634,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   baseUri: s.baseUri,
                   bootstrap: bootstrap,
                   liveRegistry: liveRegistry,
+                  initialSearchHit: initialSearchHit,
                   now: r.watch(clockProvider).now(),
                   isStarred: isStarred,
                   onToggleStar: onToggleStar,
@@ -636,6 +647,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 baseUri: s.baseUri,
                 bootstrap: bootstrap,
                 liveRegistry: liveRegistry,
+                initialSearchHit: initialSearchHit,
                 isStarred: isStarred,
                 onToggleStar: onToggleStar,
               );
@@ -1105,6 +1117,10 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
               onOpenCamera: (camera) => context.push(
                 '/cameras/${Uri.encodeComponent(camera.id)}',
                 extra: camera,
+              ),
+              onOpenSearchHit: (hit) => context.push(
+                '/cameras/${Uri.encodeComponent(hit.cameraSourceId)}',
+                extra: CameraDetailRouteArgs(initialSearchHit: hit),
               ),
             );
           },

@@ -21,10 +21,12 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneStorageEntitlements
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   require Logger
 
   plug Plug.RequestId
+  plug RefusedRequestBody
   plug ControlPlaneRuntimeAuth
   plug ControlPlaneArchiveBindings
   plug ControlPlaneArchiveCredentials
@@ -40,7 +42,8 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
   plug Plug.Parsers,
     parsers: [:json],
     pass: ["application/json"],
-    json_decoder: Jason
+    json_decoder: Jason,
+    body_reader: {RefusedRequestBody, :read_body, []}
 
   plug :match
   plug :dispatch

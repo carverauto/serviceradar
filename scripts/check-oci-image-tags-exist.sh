@@ -66,50 +66,95 @@ fi
 
 canonical_tag="$1"
 shift
+matching_tags=("$@")
 
-needs_publish=0
-for repository in "${repositories[@]}"; do
-  if ! canonical_digest="$(oci_registry_digest "${repository}:${canonical_tag}" 2>/tmp/oci-inspect.err)"; then
-    if grep -Eiq 'manifest unknown|name unknown|not found|not exist' /tmp/oci-inspect.err; then
-      echo "missing ${repository}:${canonical_tag}" >&2
-      needs_publish=1
-      continue
+concurrency="${SERVICERADAR_TAG_CHECK_CONCURRENCY:-6}"
+if [[ ! "${concurrency}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "invalid SERVICERADAR_TAG_CHECK_CONCURRENCY: ${concurrency}" >&2
+  exit 2
+fi
+
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
+
+check_repository() {
+  local idx="$1"
+  local repository="$2"
+  local out_file="${work_dir}/${idx}.out"
+  local err_file="${work_dir}/${idx}.err"
+  local inspect_err="${work_dir}/${idx}.inspect.err"
+  local status_file="${work_dir}/${idx}.status"
+  local repo_status=0
+  local canonical_digest tag digest
+
+  if ! canonical_digest="$(oci_registry_digest "${repository}:${canonical_tag}" 2>"${inspect_err}")"; then
+    if grep -Eiq 'manifest unknown|name unknown|not found|not exist' "${inspect_err}"; then
+      printf 'missing %s:%s\n' "${repository}" "${canonical_tag}" >>"${err_file}"
+      printf '1\n' >"${status_file}"
+      return 0
     fi
-
-    echo "failed to inspect ${repository}:${canonical_tag}: $(cat /tmp/oci-inspect.err)" >&2
-    exit 2
+    printf 'failed to inspect %s:%s: %s\n' "${repository}" "${canonical_tag}" "$(cat "${inspect_err}")" >>"${err_file}"
+    printf '2\n' >"${status_file}"
+    return 0
   fi
   if [[ ! "${canonical_digest}" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
-    echo "invalid digest returned for ${repository}:${canonical_tag}: ${canonical_digest}" >&2
-    exit 2
+    printf 'invalid digest returned for %s:%s: %s\n' "${repository}" "${canonical_tag}" "${canonical_digest}" >>"${err_file}"
+    printf '2\n' >"${status_file}"
+    return 0
   fi
-  echo "found ${repository}:${canonical_tag} at ${canonical_digest}"
+  printf 'found %s:%s at %s\n' "${repository}" "${canonical_tag}" "${canonical_digest}" >>"${out_file}"
 
-  for tag in "$@"; do
+  for tag in "${matching_tags[@]}"; do
     [[ -n "${tag}" ]] || continue
-
-    if ! digest="$(oci_registry_digest "${repository}:${tag}" 2>/tmp/oci-inspect.err)"; then
-      if grep -Eiq 'manifest unknown|name unknown|not found|not exist' /tmp/oci-inspect.err; then
-        echo "missing ${repository}:${tag}" >&2
-        needs_publish=1
+    if ! digest="$(oci_registry_digest "${repository}:${tag}" 2>"${inspect_err}")"; then
+      if grep -Eiq 'manifest unknown|name unknown|not found|not exist' "${inspect_err}"; then
+        printf 'missing %s:%s\n' "${repository}" "${tag}" >>"${err_file}"
+        repo_status=1
         continue
       fi
-
-      echo "failed to inspect ${repository}:${tag}: $(cat /tmp/oci-inspect.err)" >&2
-      exit 2
+      printf 'failed to inspect %s:%s: %s\n' "${repository}" "${tag}" "$(cat "${inspect_err}")" >>"${err_file}"
+      printf '2\n' >"${status_file}"
+      return 0
     fi
     if [[ ! "${digest}" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
-      echo "invalid digest returned for ${repository}:${tag}: ${digest}" >&2
-      exit 2
+      printf 'invalid digest returned for %s:%s: %s\n' "${repository}" "${tag}" "${digest}" >>"${err_file}"
+      printf '2\n' >"${status_file}"
+      return 0
     fi
     if [[ "${digest}" != "${canonical_digest}" ]]; then
-      echo "mismatched ${repository}:${tag}: ${digest} (expected ${canonical_digest})" >&2
-      needs_publish=1
+      printf 'mismatched %s:%s: %s (expected %s)\n' "${repository}" "${tag}" "${digest}" "${canonical_digest}" >>"${err_file}"
+      repo_status=1
       continue
     fi
-
-    echo "matched ${repository}:${tag} at ${digest}"
+    printf 'matched %s:%s at %s\n' "${repository}" "${tag}" "${digest}" >>"${out_file}"
   done
+
+  printf '%d\n' "${repo_status}" >"${status_file}"
+}
+
+pids=()
+for idx in "${!repositories[@]}"; do
+  check_repository "${idx}" "${repositories[$idx]}" &
+  pids+=("$!")
+  if (( ${#pids[@]} >= concurrency )); then
+    wait "${pids[0]}"
+    pids=("${pids[@]:1}")
+  fi
+done
+for pid in "${pids[@]}"; do
+  wait "${pid}"
+done
+
+needs_publish=0
+for idx in "${!repositories[@]}"; do
+  [[ -f "${work_dir}/${idx}.out" ]] && cat "${work_dir}/${idx}.out"
+  [[ -f "${work_dir}/${idx}.err" ]] && cat "${work_dir}/${idx}.err" >&2
+  repo_status="$(cat "${work_dir}/${idx}.status" 2>/dev/null || echo 2)"
+  if [[ "${repo_status}" -eq 2 ]]; then
+    exit 2
+  elif [[ "${repo_status}" -ne 0 ]]; then
+    needs_publish=1
+  fi
 done
 
 exit "${needs_publish}"

@@ -295,6 +295,22 @@ defmodule ServiceRadar.EventWriter.FieldParser do
 
   def replace_nul(value), do: value
 
+  @doc """
+  Replaces NUL in a decoded JSON payload and returns it with the payload text to
+  store beside it.
+
+  That text is the payload as received. Readers cast it to jsonb, which refuses
+  an escaped NUL too, so a payload whose decoded content has one is encoded
+  again after the replacement. Ids hashed from the payload use the received text.
+  """
+  @spec clean_payload(term(), binary()) :: {term(), binary()}
+  def clean_payload(decoded, received) do
+    case replace_nul(decoded) do
+      ^decoded -> {decoded, received}
+      cleaned -> {cleaned, Jason.encode!(cleaned)}
+    end
+  end
+
   # Private helpers
 
   defp to_float(v) when is_float(v), do: v

@@ -855,6 +855,201 @@ class CameraApi {
     return CameraTimelineCoverage.fromJson(map);
   }
 
+  /// `GET /api/cameras/:id/timeline/clips`.
+  ///
+  /// Throws [CameraApiException] with `code: 'route_not_found'` and
+  /// `statusCode: 404` on older servers so callers can fall back to raw blocks.
+  Future<CameraEventClipsPage> fetchTimelineClips(
+    String cameraSourceId, {
+    required int fromUs,
+    required int toUs,
+    String? streamProfileId,
+    CameraDetectionMode mode = CameraDetectionMode.all,
+    CameraDetectionCategory category = CameraDetectionCategory.all,
+    int? minConfidence,
+    Set<String> mutedSources = const {},
+    int? minSeverity,
+    int page = 1,
+    int perPage = 24,
+  }) async {
+    final sortedMuted =
+        mutedSources.map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+          ..sort();
+    final query = <String, String>{
+      'from_us': '$fromUs',
+      'to_us': '$toUs',
+      'mode': mode.wireName,
+      'category': category.wireName,
+      'page': '${page < 1 ? 1 : page}',
+      'per_page': '${perPage.clamp(1, 48)}',
+      if (streamProfileId != null && streamProfileId.isNotEmpty)
+        'stream_profile_id': streamProfileId,
+      if (minConfidence != null)
+        'min_confidence': '${minConfidence.clamp(0, 100)}',
+      if (sortedMuted.isNotEmpty) 'muted_sources': sortedMuted.join(','),
+      if (minSeverity != null && minSeverity > 0)
+        'min_severity': '$minSeverity',
+    };
+    final MobileHttpResponse response;
+    try {
+      response = await _sendAuthorized(
+        method: 'GET',
+        path:
+            '/api/cameras/${Uri.encodeComponent(cameraSourceId)}/timeline/clips',
+        query: query,
+      );
+    } on MobileHttpException catch (error) {
+      throw _mapHttpException(error);
+    }
+    if (response.statusCode == 404) {
+      throw const CameraApiException(
+        code: 'route_not_found',
+        statusCode: 404,
+        userMessage: 'Detection clips are not available on this server.',
+      );
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _mapErrorResponse(response);
+    }
+    final map = _decodeJsonMap(response.bodyBytes);
+    if (map == null) {
+      throw const CameraApiException(
+        code: 'invalid_response',
+        userMessage: 'Event clips could not be read.',
+      );
+    }
+    return CameraEventClipsPage.fromJson(map);
+  }
+
+  /// `GET /api/cameras/:id/timeline/overlays`.
+  ///
+  /// Returns `vantageAvailable: false` with empty detections cleanly on 404 or
+  /// 503 so video playback is never blocked.
+  Future<CameraTimelineOverlaysResult> fetchTimelineOverlays(
+    String cameraSourceId, {
+    required int fromUs,
+    required int toUs,
+    String? streamProfileId,
+    String? highlightFrameId,
+    int? minConfidence,
+  }) async {
+    final query = <String, String>{
+      'from_us': '$fromUs',
+      'to_us': '$toUs',
+      if (streamProfileId != null && streamProfileId.isNotEmpty)
+        'stream_profile_id': streamProfileId,
+      if (highlightFrameId != null && highlightFrameId.isNotEmpty)
+        'highlight_frame_id': highlightFrameId,
+      if (minConfidence != null)
+        'min_confidence': '${minConfidence.clamp(0, 100)}',
+    };
+    final MobileHttpResponse response;
+    try {
+      response = await _sendAuthorized(
+        method: 'GET',
+        path:
+            '/api/cameras/${Uri.encodeComponent(cameraSourceId)}/timeline/overlays',
+        query: query,
+      );
+    } on MobileHttpException catch (error) {
+      if (error.statusCode == 404 || error.statusCode == 503) {
+        return const CameraTimelineOverlaysResult(
+          vantageAvailable: false,
+          detections: [],
+        );
+      }
+      throw _mapHttpException(error);
+    }
+    if (response.statusCode == 404 || response.statusCode == 503) {
+      return const CameraTimelineOverlaysResult(
+        vantageAvailable: false,
+        detections: [],
+      );
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _mapErrorResponse(response);
+    }
+    final map = _decodeJsonMap(response.bodyBytes);
+    if (map == null) {
+      return const CameraTimelineOverlaysResult(
+        vantageAvailable: false,
+        detections: [],
+      );
+    }
+    return CameraTimelineOverlaysResult.fromJson(map);
+  }
+
+  /// `GET /api/cameras/search`.
+  Future<CameraSemanticSearchResult> searchClips({
+    required String query,
+    String? cameraSourceId,
+    int? fromUs,
+    int? toUs,
+    String? objectClass,
+    String? color,
+    int limit = 20,
+  }) async {
+    final trimmedQuery = query.trim();
+    final trimmedClass = objectClass?.trim().toLowerCase();
+    final trimmedColor = color?.trim().toLowerCase();
+    final params = <String, String>{
+      'q': trimmedQuery,
+      'limit': '${limit.clamp(1, 50)}',
+      if (cameraSourceId != null && cameraSourceId.isNotEmpty)
+        'camera_source_id': cameraSourceId,
+      if (fromUs != null) 'from_us': '$fromUs',
+      if (toUs != null) 'to_us': '$toUs',
+      if (trimmedClass != null &&
+          trimmedClass.isNotEmpty &&
+          trimmedClass != 'all')
+        'object_class': trimmedClass,
+      if (trimmedColor != null &&
+          trimmedColor.isNotEmpty &&
+          trimmedColor != 'all')
+        'color': trimmedColor,
+    };
+    final MobileHttpResponse response;
+    try {
+      response = await _sendAuthorized(
+        method: 'GET',
+        path: '/api/cameras/search',
+        query: params,
+      );
+    } on MobileHttpException catch (error) {
+      throw _mapHttpException(error);
+    }
+    if (response.statusCode == 503) {
+      final retryAfter = parseRetryAfter(
+        response.header('retry-after'),
+        now: _now(),
+      );
+      throw CameraApiException(
+        code: 'search_unavailable',
+        statusCode: 503,
+        userMessage: 'Visual search workers are currently unavailable.',
+        retryAfter: retryAfter,
+      );
+    }
+    if (response.statusCode == 403) {
+      throw const CameraApiException(
+        code: 'forbidden',
+        statusCode: 403,
+        userMessage: 'You do not have permission for this camera.',
+      );
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _mapErrorResponse(response);
+    }
+    final map = _decodeJsonMap(response.bodyBytes);
+    if (map == null) {
+      throw const CameraApiException(
+        code: 'invalid_response',
+        userMessage: 'Search results could not be read.',
+      );
+    }
+    return CameraSemanticSearchResult.fromJson(map);
+  }
+
   /// `GET /api/cameras/:id/timeline/thumbnails/block/:blockId.jpg`.
   Future<Uint8List?> fetchBlockThumbnail(
     String cameraSourceId,
@@ -1119,6 +1314,10 @@ class CameraApi {
         'PTZ control from the phone needs a ServiceRadar server update.',
       'preset_not_found' => 'This PTZ preset no longer exists.',
       'session_closed' => 'PTZ control session is no longer active.',
+      'search_embedder_unavailable' ||
+      'semantic_search_unavailable' ||
+      'search_unavailable' =>
+        'Visual search workers are currently unavailable.',
       'unauthorized' => 'Your session is no longer valid.',
       'forbidden' => 'You do not have permission for this camera.',
       _ =>

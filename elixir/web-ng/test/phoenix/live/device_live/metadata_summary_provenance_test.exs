@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataSummaryProvenanceTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents
 
   @moduletag :db_free
@@ -11,6 +12,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataSummaryProvenanceTest do
   defp render_summary(device_row) do
     render_component(&VisibilityComponents.metadata_summary_section/1, device_row: device_row)
   end
+
+  defp link_targets(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.query("a") |> LazyHTML.attribute("href")
 
   test "a proxmox-only device shows no fabricated Armis/NetBox provenance" do
     # Mirrors the live demo device `proxmox:vm:k8s-cp2-cnpg1`: discovered via the
@@ -194,5 +197,48 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataSummaryProvenanceTest do
     assert html =~ "/images/integrations/proxmox.svg"
     assert html =~ "/images/integrations/proxmox-dark.svg"
     refute html =~ "hero-cube-transparent"
+  end
+
+  test "link targets stored in device metadata are shown as plain values" do
+    html =
+      %{
+        "metadata" => %{
+          "integration_type" => "armis",
+          "armis_device_id" => "4242",
+          "armis_device_url" => "https://stored.example.com/devices/4242",
+          "sync_service_id" => 7,
+          "sync_service_path" => "https://stored.example.com/integrations/7"
+        }
+      }
+      |> MetadataData.enrich_integration_metadata(nil)
+      |> render_summary()
+
+    assert html =~ "4242"
+    assert html =~ "Sync service"
+    assert link_targets(html) == []
+  end
+
+  test "the Armis device ID links only to a web address with a host" do
+    render = fn url ->
+      render_summary(%{"metadata" => %{"armis_device_id" => "4242", "armis_device_url" => url}})
+    end
+
+    assert link_targets(render.("https://armis.example.com/inventory/devices/4242/")) ==
+             ["https://armis.example.com/inventory/devices/4242/"]
+
+    for url <- [
+          "javascript:void(0)",
+          "data:text/html,example",
+          "//armis.example.com/4242",
+          "https:///4242",
+          "https://bad host.example.com/4242",
+          "https://armis.example.com:port/4242",
+          ""
+        ] do
+      html = render.(url)
+
+      assert html =~ "4242"
+      assert link_targets(html) == [], "expected no link for #{inspect(url)}"
+    end
   end
 end

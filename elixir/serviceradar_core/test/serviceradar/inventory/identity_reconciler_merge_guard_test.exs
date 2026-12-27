@@ -13,6 +13,9 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeGuardTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.AutomationExecution
+  alias ServiceRadar.Automation.Ansible.AutomationExecutionTarget
+  alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
@@ -24,6 +27,7 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeGuardTest do
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
   alias ServiceRadar.TestSupport.IdentifierArchiveFixtures
 
   require Ash.Query
@@ -1026,5 +1030,346 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeGuardTest do
 
       assert log =~ "Blocked merge", "guard block must appear at info level"
     end
+  end
+
+  @ansible_source_fingerprint "sha256:" <> String.duplicate("a", 64)
+
+  describe "Ansible automation merge guard" do
+    test "blocks even manual merge while source device has an active target hold, then allows merge once cleared",
+         %{actor: actor} do
+      {:ok, from_device} = create_device(actor, "ansible-hold-from")
+      {:ok, to_device} = create_device(actor, "ansible-hold-to")
+
+      %{membership_id: membership_id, execution_id: execution_id, target_id: target_id} =
+        insert_ansible_execution_target!(from_device.uid, actor,
+          execution_state: "succeeded",
+          target_status: "ok"
+        )
+
+      hold_id = insert_ansible_target_hold!(from_device.uid, membership_id, target_id)
+
+      assert {:error, {:merge_blocked, :active_ansible_target_hold}} =
+               IdentityReconciler.merge_devices(from_device.uid, to_device.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert_received {:telemetry_event,
+                       [:serviceradar, :identity_reconciler, :merge, :guard_blocked], %{count: 1},
+                       %{guard: :active_ansible_target_hold, reason: "manual_merge"}}
+
+      assert {:ok, %Device{deleted_at: nil, identity_revision: from_rev}} =
+               Device.get_by_uid(from_device.uid, false, actor: actor)
+
+      assert {:ok, %Device{deleted_at: nil, identity_revision: to_rev}} =
+               Device.get_by_uid(to_device.uid, false, actor: actor)
+
+      assert from_rev == from_device.identity_revision
+      assert to_rev == to_device.identity_revision
+      assert ansible_membership_device_uid(membership_id) == from_device.uid
+      assert merge_audit_count(from_device.uid) == 0
+
+      assert %IdentityDecision{source: "manual_merge"} =
+               guard_decision([from_device.uid, to_device.uid], "active_ansible_target_hold")
+
+      clear_ansible_target_hold!(hold_id)
+
+      assert :ok =
+               IdentityReconciler.merge_devices(from_device.uid, to_device.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok, %Device{deleted_at: %DateTime{}}} =
+               Device.get_by_uid(from_device.uid, true, actor: actor)
+
+      assert ansible_membership_device_uid(membership_id) == to_device.uid
+      assert ansible_hold_device_uid(hold_id) == from_device.uid
+      assert ansible_target_device_uid(target_id) == from_device.uid
+      assert ansible_execution_state(execution_id) == "succeeded"
+    end
+
+    test "blocks merge while source device has a pending/running target or non-terminal execution, then allows merge once terminal",
+         %{actor: actor} do
+      {:ok, from_device} = create_device(actor, "ansible-exec-from")
+      {:ok, to_device} = create_device(actor, "ansible-exec-to")
+
+      %{membership_id: membership_id, execution_id: execution_id, target_id: target_id} =
+        insert_ansible_execution_target!(from_device.uid, actor,
+          execution_state: "succeeded",
+          target_status: "pending"
+        )
+
+      for {exec_state, target_status} <- [
+            {"succeeded", "pending"},
+            {"succeeded", "running"},
+            {"dispatch_ambiguous", "ok"},
+            {"running", "ok"}
+          ] do
+        set_ansible_execution_state!(execution_id, exec_state)
+        set_ansible_target_status!(target_id, target_status)
+
+        assert {:error, {:merge_blocked, :active_ansible_execution}} =
+                 IdentityReconciler.merge_devices(from_device.uid, to_device.uid,
+                   actor: actor,
+                   reason: "manual_merge"
+                 )
+
+        assert_received {:telemetry_event,
+                         [:serviceradar, :identity_reconciler, :merge, :guard_blocked],
+                         %{count: 1}, %{guard: :active_ansible_execution, reason: "manual_merge"}}
+      end
+
+      assert {:ok, %Device{deleted_at: nil, identity_revision: from_rev}} =
+               Device.get_by_uid(from_device.uid, false, actor: actor)
+
+      assert {:ok, %Device{deleted_at: nil, identity_revision: to_rev}} =
+               Device.get_by_uid(to_device.uid, false, actor: actor)
+
+      assert from_rev == from_device.identity_revision
+      assert to_rev == to_device.identity_revision
+      assert ansible_membership_device_uid(membership_id) == from_device.uid
+      assert merge_audit_count(from_device.uid) == 0
+
+      assert %IdentityDecision{source: "manual_merge"} =
+               guard_decision([from_device.uid, to_device.uid], "active_ansible_execution")
+
+      set_ansible_execution_state!(execution_id, "succeeded")
+      set_ansible_target_status!(target_id, "ok")
+
+      assert :ok =
+               IdentityReconciler.merge_devices(from_device.uid, to_device.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok, %Device{deleted_at: %DateTime{}}} =
+               Device.get_by_uid(from_device.uid, true, actor: actor)
+
+      assert ansible_membership_device_uid(membership_id) == to_device.uid
+      assert ansible_target_device_uid(target_id) == from_device.uid
+    end
+  end
+
+  defp insert_ansible_execution_target!(device_uid, actor, opts) do
+    suffix = System.unique_integer([:positive])
+    controller_id = Ash.UUID.generate()
+    membership_id = Ash.UUID.generate()
+    execution_state = Keyword.get(opts, :execution_state, "planned")
+    target_status = Keyword.get(opts, :target_status, "pending")
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ansible_controllers
+        (id, name, base_url, agent_id, credential_secret_id,
+         sync_credential_secret_id, execution_credential_secret_id)
+      VALUES (CAST(CAST($1 AS text) AS uuid), $2, 'https://awx.example.com', 'agent-merge-guard-test',
+              CAST(CAST($3 AS text) AS uuid), CAST(CAST($3 AS text) AS uuid), CAST(CAST($4 AS text) AS uuid))
+      """,
+      [
+        controller_id,
+        "merge-guard-test-#{suffix}",
+        CredentialIntegrationFixtures.secret_id!(),
+        CredentialIntegrationFixtures.secret_id!()
+      ]
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ansible_awx_host_memberships
+        (id, controller_id, inventory_id, awx_host_id, canonical_device_uid,
+         source_generation, host_name, ansible_host, enabled, current,
+         last_seen_at, link_disposition, source_fingerprint)
+      VALUES (CAST(CAST($1 AS text) AS uuid), CAST(CAST($2 AS text) AS uuid), 34, 7, $3, 3,
+              'host01.example.com', '192.0.2.10', true, true,
+              (now() AT TIME ZONE 'utc'), 'approved', $4)
+      """,
+      [membership_id, controller_id, device_uid, @ansible_source_fingerprint]
+    )
+
+    {:ok, operation} =
+      AutomationOperation.create_operation(
+        %{
+          tenant_id: "platform",
+          action: "ansible.playbook.run",
+          mutating: true,
+          check_mode: false,
+          initiator_principal_type: :human,
+          initiator_principal_id: "merge-guard-test-#{suffix}",
+          authorization_version: String.duplicate("1", 64),
+          authority_ceiling: %{"target_membership_ids" => [membership_id]},
+          approval_snapshot: %{},
+          request_source: "db_test",
+          declared_inputs: %{},
+          input_classifications: %{},
+          input_digest: String.duplicate("2", 64),
+          target_digest: String.duplicate("3", 64),
+          callback_actions: [],
+          run_budget: %{},
+          metadata: %{}
+        },
+        actor: actor
+      )
+
+    {:ok, execution} =
+      AutomationExecution.create_execution(
+        %{
+          operation_id: operation.id,
+          controller_id: controller_id,
+          inventory_id: 34,
+          job_template_id: 42,
+          project_id: 3,
+          scm_revision: String.duplicate("a", 40),
+          content_sha256: String.duplicate("b", 64),
+          execution_environment_id: 4,
+          machine_credential_id: 5,
+          credential_snapshot: %{"credential_ids" => [5]},
+          check_mode: false,
+          host_limit: "host01.example.com",
+          dispatch_id: Ash.UUID.generate(),
+          snapshot_digest: String.duplicate("c", 64),
+          metadata: %{}
+        },
+        actor: actor
+      )
+
+    {:ok, target} =
+      AutomationExecutionTarget.create_target(
+        %{
+          execution_id: execution.id,
+          membership_id: membership_id,
+          canonical_device_uid: device_uid,
+          controller_id: controller_id,
+          inventory_id: 34,
+          awx_host_id: 7,
+          membership_generation: 3,
+          source_fingerprint: @ansible_source_fingerprint,
+          host_name: "host01.example.com",
+          ansible_host: "192.0.2.10",
+          snapshot_digest: String.duplicate("d", 64)
+        },
+        actor: actor
+      )
+
+    set_ansible_execution_state!(execution.id, execution_state)
+    set_ansible_target_status!(target.id, target_status)
+
+    %{
+      controller_id: controller_id,
+      membership_id: membership_id,
+      execution_id: execution.id,
+      target_id: target.id
+    }
+  end
+
+  defp insert_ansible_target_hold!(device_uid, membership_id, target_id) do
+    hold_id = Ash.UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ansible_automation_target_holds
+        (id, canonical_device_uid, trigger_membership_id, trigger_execution_target_id,
+         transaction_id, generation, trigger_phase, reason, policy_digest, evidence_digest,
+         active, held_at)
+      VALUES (
+        CAST(CAST($1 AS text) AS uuid), $2,
+        CAST(CAST($3 AS text) AS uuid), CAST(CAST($4 AS text) AS uuid),
+        CAST(CAST($5 AS text) AS uuid), 1, 'critical', 'mutation_uncertain',
+        $6, $7, true, (now() AT TIME ZONE 'utc')
+      )
+      """,
+      [
+        hold_id,
+        device_uid,
+        membership_id,
+        target_id,
+        Ash.UUID.generate(),
+        String.duplicate("e", 64),
+        String.duplicate("f", 64)
+      ]
+    )
+
+    hold_id
+  end
+
+  defp clear_ansible_target_hold!(hold_id) do
+    Repo.query!(
+      """
+      UPDATE platform.ansible_automation_target_holds
+      SET active = false,
+          cleared_at = (now() AT TIME ZONE 'utc'),
+          cleared_by_principal_type = 'human',
+          cleared_by_principal_id = 'operator-test',
+          clearance_approval_id = CAST(CAST($2 AS text) AS uuid),
+          clearance_policy_digest = $3,
+          clearance_evidence = CAST('{"reconciled":true}' AS jsonb)
+      WHERE id = CAST(CAST($1 AS text) AS uuid)
+      """,
+      [hold_id, Ash.UUID.generate(), String.duplicate("e", 64)]
+    )
+  end
+
+  defp set_ansible_execution_state!(execution_id, state) do
+    Repo.query!(
+      "UPDATE platform.ansible_automation_executions SET state = $2 WHERE id = CAST(CAST($1 AS text) AS uuid)",
+      [execution_id, state]
+    )
+  end
+
+  defp set_ansible_target_status!(target_id, status) do
+    Repo.query!(
+      "UPDATE platform.ansible_automation_execution_targets SET status = $2 WHERE id = CAST(CAST($1 AS text) AS uuid)",
+      [target_id, status]
+    )
+  end
+
+  defp ansible_membership_device_uid(membership_id) do
+    %{rows: [[uid]]} =
+      Repo.query!(
+        "SELECT canonical_device_uid FROM platform.ansible_awx_host_memberships WHERE id = CAST(CAST($1 AS text) AS uuid)",
+        [membership_id]
+      )
+
+    uid
+  end
+
+  defp ansible_hold_device_uid(hold_id) do
+    %{rows: [[uid]]} =
+      Repo.query!(
+        "SELECT canonical_device_uid FROM platform.ansible_automation_target_holds WHERE id = CAST(CAST($1 AS text) AS uuid)",
+        [hold_id]
+      )
+
+    uid
+  end
+
+  defp ansible_target_device_uid(target_id) do
+    %{rows: [[uid]]} =
+      Repo.query!(
+        "SELECT canonical_device_uid FROM platform.ansible_automation_execution_targets WHERE id = CAST(CAST($1 AS text) AS uuid)",
+        [target_id]
+      )
+
+    uid
+  end
+
+  defp ansible_execution_state(execution_id) do
+    %{rows: [[state]]} =
+      Repo.query!(
+        "SELECT state FROM platform.ansible_automation_executions WHERE id = CAST(CAST($1 AS text) AS uuid)",
+        [execution_id]
+      )
+
+    state
+  end
+
+  defp merge_audit_count(from_device_id) do
+    %{rows: [[count]]} =
+      Repo.query!(
+        "SELECT count(*) FROM platform.merge_audit WHERE from_device_id = $1",
+        [from_device_id]
+      )
+
+    count
   end
 end

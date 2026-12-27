@@ -39,7 +39,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   (`local_pwd`, `client_secret`, `message_integrity`). `integrity` is listed
   because ExSTUN carries the TURN HMAC key in it. `key` is sensitive only by the
   shape of its value: raw bytes, such as that HMAC key, are redacted, and a
-  printable `key` (an object key, a cache key) is kept.
+  printable `key` (an object key, a cache key) is kept. U+FFFD counts as a raw
+  byte: the log collector and EventWriter store it in place of NUL.
 
   An SNMP community is a device credential. Keep `snmp_community` scoped to
   SNMP because masking a bare `community` key would also erase BGP attributes
@@ -336,7 +337,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   end
 
   defp raw_key_material?(key, value) when is_binary(value) do
-    normalize_key(key) == "key" and not String.printable?(value)
+    normalize_key(key) == "key" and
+      (not String.printable?(value) or String.contains?(value, "\uFFFD"))
   end
 
   defp raw_key_material?(_key, _value), do: false

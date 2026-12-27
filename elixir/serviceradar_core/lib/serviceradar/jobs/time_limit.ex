@@ -99,6 +99,7 @@ defmodule ServiceRadar.Jobs.TimeLimit do
        "ServiceRadar.Inventory.EndpointPackageSetBuildWorker",
        "ServiceRadar.Inventory.Identity.AwxSourceRetirementWorker",
        "ServiceRadar.Inventory.Identity.SourceRetirementWorker",
+       "ServiceRadar.Inventory.IdentityStrandedRowRepair",
        "ServiceRadar.Jobs.JobSchedule.IdentityReconciliationWorker",
        "ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker",
        "ServiceRadar.NetworkDiscovery.MapperJobSNMPCredentialBackfillWorker",

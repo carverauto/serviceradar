@@ -8,7 +8,7 @@ what hex_archive downloads.
 
 HEX_PACKAGES = [
     ("acceptor_pool", "acceptor_pool", "1.0.1", "f172f3d74513e8edd445c257d596fc84dbdd56d2c6fa287434269648ae5a421e"),
-    ("ash", "ash", "3.42.1", "6a095af35fd3eb83a791af9b9ec4129fd6d612dd775c8fad8649dd4fa664ab23"),
+    ("ash", "ash", "3.43.0", "cac1a374eadbcd65739352db90cd1553159f3d26c3450b459a26d82547467d50"),
     ("ash_admin", "ash_admin", "1.5.2", "f703a6298d4ba10902899df6193f499d2ab7db493d334b23b0b00a966487a0a5"),
     ("ash_ai", "ash_ai", "1.1.1", "a6faf5187e6828f02a2f3a65cbfd645fbf3e56f6f16e8bc66e943c119939d25f"),
     ("ash_cloak", "ash_cloak", "0.4.0", "d55bde03e90f8e31436ebec069681cbdab0875de52efe0939e5e2c3f32b91efd"),

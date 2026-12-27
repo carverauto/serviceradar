@@ -95,9 +95,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.1 Enforce the identity fence in `sweep_jobs/sweep_results_ingestor.ex`.
       See `update_device_availability/6` for lock ordering and retry handling.
 - [x] 5.2 ~~`event_writer/processors/sweep.ex`~~ **Historical target only -- unregistered processor removed; active sweep work is `sweep_jobs/sweep_results_ingestor.ex`**
-- [ ] 5.3 `event_writer/processors/metrics.ex` -- highest write volume of the set;
-      `observe_many/2` emits one telemetry event per pinned device, so measure the emit cost
-      before enabling here.
+- [x] 5.3 Fence inventory writes in `event_writer/processors/metrics.ex`.
+      See `process_batch/1` for the boundary between inventory and telemetry.
 - [x] ~~5.4 `core/result_processor.ex`~~ **Dropped, not pinned** (still true on staging on
       2026-09-27). The module performs ZERO writes
       (no Ash create/update/destroy/bulk, no Repo write) and has ZERO production callers --
@@ -124,8 +123,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 6.2 Reassign stateful alert snapshots on merge. See
       `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
       resolution routing regression in `identity_reconciler_merge_test.exs`.
-- [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
-      merge soft-deletes.
+- [x] 6.3 Prevent merges from stranding Ansible/AWX holds or in-flight targets. See
+      `MergeEngine.ansible_automation_merge_guard/1` and `ExecutionTargetDeviceFence`.
 - [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
       `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
       ordering and AshPostgres metadata checks.
@@ -192,9 +191,9 @@ automatic, and the real defect is elsewhere.
       `test/serviceradar/inventory/identity/stranded_row_inventory_test.exs`.
 - [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
-- [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
+- [x] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.
-- [ ] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
+- [x] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
       by accident.
 - [ ] 8.5 **Rate-limit verification**: measure WAL generation for a representative batch size
       before any apply run. This job has the same shape as the bulk rewrite that saturated WAL

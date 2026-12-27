@@ -29,6 +29,7 @@ The ledger is the JSON-lines file SERVICERADAR_SIGNING_LEDGER names.
 
 import base64
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -178,10 +179,15 @@ def ledger_line(event, subject, **fields):
 def append(ledger, line):
     if not ledger:
         fail("SERVICERADAR_SIGNING_LEDGER is not set; every release-key signature is recorded in a signing ledger")
+    encoded = json.dumps(line, separators=(",", ":")) + "\n"
     with open(ledger, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(line, separators=(",", ":")) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def file_sha256(path):
