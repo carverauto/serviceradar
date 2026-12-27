@@ -76,7 +76,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _ptzProbed = false;
   bool _renewingTicket = false;
   bool _pausedByLifecycle = false;
-  int _lifecycleGeneration = 0;
+  int _liveStartGeneration = 0;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
@@ -234,7 +234,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       _pausedByLifecycle = true;
-      _lifecycleGeneration++;
+      _liveStartGeneration++;
       unawaited(_ptzController.release());
       unawaited(_liveController.onBackground());
       final player = _hlsPlayer;
@@ -305,9 +305,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _selectedStreamProfileId = profileId;
     _notifyDetailChanged();
     if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
-      final lifecycleGeneration = _lifecycleGeneration;
+      final generation = ++_liveStartGeneration;
       await _liveController.stop(reason: 'profile_switched');
-      if (!mounted || lifecycleGeneration != _lifecycleGeneration) return;
+      if (!mounted || generation != _liveStartGeneration) return;
       await _startLive();
     }
   }
@@ -371,13 +371,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _startLive() async {
-    final lifecycleGeneration = _lifecycleGeneration;
+    final generation = ++_liveStartGeneration;
     final probe = widget.isMeteredNetwork();
     final isMetered = probe is bool ? probe : await probe;
     if (!mounted ||
         _isRecordingMode ||
         _pausedByLifecycle ||
-        lifecycleGeneration != _lifecycleGeneration) {
+        generation != _liveStartGeneration) {
       return;
     }
     final autoHighProfileId = (!isMetered && _selectedStreamProfileId == null)

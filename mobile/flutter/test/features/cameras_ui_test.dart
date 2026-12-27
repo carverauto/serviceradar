@@ -2342,6 +2342,26 @@ void main() {
           return _json(404, {'error': 'not_found'});
         });
 
+        void background() {
+          for (final state in const [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+        }
+
+        void foreground() {
+          for (final state in const [
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+        }
+
         final api = _makeApi(client);
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
@@ -2393,7 +2413,7 @@ void main() {
         expect(audioButton().onPressed, isNull);
         expect(audioButton().icon, Icons.volume_off_rounded);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        background();
         await tester.pump();
         viewerCloseGate.complete();
         await tester.pump();
@@ -2401,9 +2421,7 @@ void main() {
         expect(relayOpens, 1);
         expect(peerFactory.created, hasLength(1));
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        foreground();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(relayOpens, 2);
@@ -2422,11 +2440,9 @@ void main() {
         await tester.pump();
         expect(viewerCloseRequests, 2);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        background();
         await tester.pump();
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        foreground();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(relayOpens, 3);
@@ -2439,6 +2455,31 @@ void main() {
         expect(relayOpens, 3);
         expect(peerFactory.created, hasLength(3));
         expect(resumedPeer.disposed, isFalse);
+
+        Future<void> selectQuality(String optionKey) async {
+          await tester.tap(
+            find.byKey(const ValueKey<String>('camera_quality_button')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(ValueKey<String>(optionKey)));
+          await tester.pump();
+        }
+
+        viewerCloseGate = Completer<void>();
+        await selectQuality('camera_quality_option_prof-$_cam1Id');
+        expect(viewerCloseRequests, 3);
+        await selectQuality('camera_quality_option_auto');
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 4);
+        expect(peerFactory.created, hasLength(4));
+        final replacementPeer = peerFactory.created.last;
+
+        viewerCloseGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(relayOpens, 4);
+        expect(peerFactory.created, hasLength(4));
+        expect(replacementPeer.disposed, isFalse);
 
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
