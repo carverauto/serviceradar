@@ -11,8 +11,10 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
   alias Gnat.Jetstream.API.Stream
   alias Gnat.Jetstream.API.Util
   alias ServiceRadar.Dashboards.DashboardPackage
+  alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadarWebNG.ObjectStoreWrite
   alias ServiceRadarWebNG.Web.EndpointConfig
 
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
@@ -82,35 +84,39 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
 
   defp dashboard_renderer_artifact(_package), do: ""
 
-  @spec sign_token(atom(), String.t(), String.t(), pos_integer()) :: {String.t(), DateTime.t()}
+  @spec sign_token(atom(), String.t(), String.t(), pos_integer()) ::
+          {:ok, {String.t(), DateTime.t()}} | {:error, :signing_secret_not_configured}
   def sign_token(action, package_id, object_key, ttl_seconds) do
-    expires_at = DateTime.shift(DateTime.utc_now(), second: ttl_seconds)
+    with {:ok, secret} <- signing_secret() do
+      expires_at = DateTime.shift(DateTime.utc_now(), second: ttl_seconds)
 
-    payload = %{
-      "id" => package_id,
-      "key" => object_key,
-      "exp" => DateTime.to_unix(expires_at),
-      "act" => Atom.to_string(action)
-    }
+      payload = %{
+        "id" => package_id,
+        "key" => object_key,
+        "exp" => DateTime.to_unix(expires_at),
+        "act" => Atom.to_string(action)
+      }
 
-    payload_json = Jason.encode!(payload)
-    signature = sign(payload_json)
+      payload_json = Jason.encode!(payload)
+      signature = sign(payload_json, secret)
 
-    token =
-      Base.url_encode64(payload_json, padding: false) <>
-        "." <>
-        Base.url_encode64(signature, padding: false)
+      token =
+        Base.url_encode64(payload_json, padding: false) <>
+          "." <>
+          Base.url_encode64(signature, padding: false)
 
-    {token, expires_at}
+      {:ok, {token, expires_at}}
+    end
   end
 
   @spec verify_token(atom(), String.t()) :: {:ok, map()} | {:error, atom()}
   def verify_token(expected_action, token) when is_binary(token) do
-    with [payload_b64, sig_b64] <- String.split(token, ".", parts: 2),
+    with {:ok, secret} <- signing_secret(),
+         [payload_b64, sig_b64] <- String.split(token, ".", parts: 2),
          {:ok, payload_json} <- Base.url_decode64(payload_b64, padding: false),
          {:ok, payload} <- Jason.decode(payload_json),
          {:ok, signature} <- Base.url_decode64(sig_b64, padding: false),
-         true <- secure_compare(signature, sign(payload_json)),
+         true <- secure_compare(signature, sign(payload_json, secret)),
          %{"id" => id, "key" => key, "exp" => exp, "act" => action} <- payload,
          true <- action == Atom.to_string(expected_action),
          true <- exp > DateTime.to_unix(DateTime.utc_now()) do
@@ -152,14 +158,23 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
 
   def put_blob_file(_object_key, _source_path), do: {:error, :invalid_path}
 
+  @doc """
+  Fetches a blob. An object whose stored chunks do not add up to the size or
+  digest its metadata records returns `{:error, :object_damaged}`, never bytes.
+  An object whose chunks do not all arrive returns `{:error, :object_incomplete}`.
+  """
   @spec fetch_blob(String.t()) ::
           {:ok, {:file, String.t()} | {:binary, binary()}} | {:error, term()}
   def fetch_blob(object_key) do
     :jetstream = backend()
 
-    with_jetstream_client(:fetch_blob, [object_key], fn ->
-      fetch_blob_jetstream(object_key)
-    end)
+    :fetch_blob
+    |> with_jetstream_client([object_key], fn -> fetch_blob_jetstream(object_key) end)
+    |> case do
+      {:error, reason} when reason in [:size_mismatch, :digest_mismatch] -> {:error, :object_damaged}
+      {:error, :timeout_waiting_for_messages} -> {:error, :object_incomplete}
+      result -> result
+    end
   end
 
   @doc """
@@ -302,14 +317,17 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
   end
 
   defp signing_secret do
-    Keyword.get(config(), :signing_secret) ||
-      :serviceradar_web_ng
-      |> Application.fetch_env!(Endpoint)
-      |> Keyword.fetch!(:secret_key_base)
+    secret = Keyword.get(config(), :signing_secret)
+
+    if is_binary(secret) and String.trim(secret) != "" do
+      {:ok, secret}
+    else
+      {:error, :signing_secret_not_configured}
+    end
   end
 
-  defp sign(payload_json) do
-    :crypto.mac(:hmac, :sha256, signing_secret(), payload_json)
+  defp sign(payload_json, secret) do
+    :crypto.mac(:hmac, :sha256, secret, payload_json)
   end
 
   defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
@@ -460,8 +478,6 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
   defp duplicate_window_for_ttl(ttl) when ttl > 0 and ttl < @two_minutes_in_nanoseconds, do: ttl
   defp duplicate_window_for_ttl(_ttl), do: @two_minutes_in_nanoseconds
 
-  @object_chunk_size 128 * 1024
-
   defp get_object_payload(conn, object_key) do
     bucket = bucket_name()
 
@@ -490,48 +506,22 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
 
   defp put_object_payload(conn, object_key, payload) when is_binary(payload) do
     bucket = bucket_name()
-    nuid = random_object_nuid()
-    chunk_subject = object_chunk_subject(bucket, nuid)
+    # Preserve the object store's 60-second acknowledgement wait for large writes.
+    opts = [request: &Gnat.request(conn, &1, &2, &3), timeout: 60_000]
 
-    with :ok <- purge_prior_object_chunks(conn, bucket, object_key),
-         {:ok, chunks, size, digest} <- publish_object_chunks(conn, chunk_subject, payload),
-         {:ok, _} <- publish_object_meta(conn, bucket, object_key, nuid, chunks, size, digest) do
-      :ok
-    end
+    ObjectStoreWrite.put(
+      %{
+        info: &Object.info(conn, bucket, &1),
+        publish_chunk: &JetStreamPublish.publish_acked(object_chunk_subject(bucket, &1), &2, opts),
+        publish_meta: &publish_object_meta(opts, bucket, &1, &2, &3, &4, &5),
+        purge_chunks: &Stream.purge(conn, "OBJ_#{bucket}", nil, %{filter: object_chunk_subject(bucket, &1)})
+      },
+      object_key,
+      payload
+    )
   end
 
-  defp purge_prior_object_chunks(conn, bucket, object_key) do
-    case Object.info(conn, bucket, object_key) do
-      {:ok, %{nuid: nuid}} when is_binary(nuid) ->
-        Stream.purge(conn, "OBJ_#{bucket}", nil, %{filter: object_chunk_subject(bucket, nuid)})
-
-      {:error, %{"code" => 404}} ->
-        :ok
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp publish_object_chunks(conn, chunk_subject, payload) do
-    payload
-    |> chunk_binary(@object_chunk_size)
-    |> Enum.reduce_while({:ok, 0, 0, :crypto.hash_init(:sha256)}, fn chunk, {:ok, chunks, size, sha} ->
-      case Gnat.request(conn, chunk_subject, chunk) do
-        {:ok, _} ->
-          {:cont, {:ok, chunks + 1, size + byte_size(chunk), :crypto.hash_update(sha, chunk)}}
-
-        {:error, reason} ->
-          {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, chunks, size, sha} -> {:ok, chunks, size, :crypto.hash_final(sha)}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp publish_object_meta(conn, bucket, object_key, nuid, chunks, size, digest) do
+  defp publish_object_meta(opts, bucket, object_key, nuid, chunks, size, digest) do
     meta = %{
       bucket: bucket,
       chunks: chunks,
@@ -542,36 +532,16 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
       size: size
     }
 
-    Gnat.request(conn, object_meta_subject(bucket, object_key), Jason.encode!(meta), headers: [{"Nats-Rollup", "sub"}])
-  end
-
-  defp chunk_binary(payload, chunk_size) when byte_size(payload) <= chunk_size, do: [payload]
-
-  defp chunk_binary(payload, chunk_size) do
-    do_chunk_binary(payload, chunk_size, [])
-  end
-
-  defp do_chunk_binary(<<>>, _chunk_size, acc), do: Enum.reverse(acc)
-
-  defp do_chunk_binary(payload, chunk_size, acc) do
-    case payload do
-      <<chunk::binary-size(^chunk_size), rest::binary>> ->
-        do_chunk_binary(rest, chunk_size, [chunk | acc])
-
-      chunk ->
-        Enum.reverse([chunk | acc])
-    end
+    JetStreamPublish.publish_acked(
+      object_meta_subject(bucket, object_key),
+      Jason.encode!(meta),
+      Keyword.put(opts, :headers, [{"Nats-Rollup", "sub"}])
+    )
   end
 
   defp object_chunk_subject(bucket, nuid), do: "$O.#{bucket}.C.#{nuid}"
 
   defp object_meta_subject(bucket, object_key) do
     "$O.#{bucket}.M.#{Base.url_encode64(object_key)}"
-  end
-
-  defp random_object_nuid do
-    18
-    |> :crypto.strong_rand_bytes()
-    |> Base.url_encode64(padding: false)
   end
 end

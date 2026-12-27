@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNG.Plugins.Repositories do
   alias ServiceRadar.Plugins.RepositoryCredentials
   alias ServiceRadar.Plugins.RepoUrl
 
+  require Ash.Query
   require Logger
 
   @doc "Every repository, for the settings surface."
@@ -36,6 +37,19 @@ defmodule ServiceRadarWebNG.Plugins.Repositories do
     |> Ash.Query.for_read(:enabled)
     |> Ash.Query.sort(builtin: :desc, name: :asc)
     |> read(opts)
+  end
+
+  @doc "The stored repository with `id`, if it exists and is enabled."
+  @spec get_enabled(String.t(), keyword()) :: {:ok, PluginRepository.t()} | {:error, term()}
+  def get_enabled(id, opts \\ []) when is_binary(id) do
+    case PluginRepository
+         |> Ash.Query.for_read(:enabled)
+         |> Ash.Query.filter(id == ^id)
+         |> read_one(opts) do
+      {:ok, nil} -> {:error, :not_found}
+      {:ok, repository} -> {:ok, repository}
+      other -> other
+    end
   end
 
   @doc "The repository preselected in the catalog picker."
@@ -61,6 +75,30 @@ defmodule ServiceRadarWebNG.Plugins.Repositories do
       other -> other
     end
   end
+
+  @doc """
+  The enabled repository `id` with its `import_attrs/2`, for an import of a
+  catalog discovered from `displayed`, the `"repo_url"` and
+  `"index_asset_name"` the catalog was read from. When the repository's
+  current URL or index asset differs, returns `{:error, :repository_changed}`
+  and resolves nothing.
+  """
+  @spec import_attrs_for_displayed(String.t(), map() | nil, keyword()) ::
+          {:ok, PluginRepository.t(), map()} | {:error, term()}
+  def import_attrs_for_displayed(id, displayed, opts \\ []) do
+    with {:ok, repository} <- get_enabled(id, opts),
+         :ok <- same_source(repository, displayed),
+         {:ok, attrs} <- import_attrs(repository, opts) do
+      {:ok, repository, attrs}
+    end
+  end
+
+  defp same_source(%PluginRepository{repo_url: repo_url, index_asset_name: index_asset_name}, %{
+         "repo_url" => repo_url,
+         "index_asset_name" => index_asset_name
+       }), do: :ok
+
+  defp same_source(_repository, _displayed), do: {:error, :repository_changed}
 
   @doc """
   Import attributes for `repository`: its URL, index asset, trusted signing key

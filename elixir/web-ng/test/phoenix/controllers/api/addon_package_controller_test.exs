@@ -32,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.Api.AddonPackageControllerTest do
     object_key = object_key()
     package = create_addon_package(object_key)
     payload = "downloadable-addon-tarball"
-    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:download, package.id, object_key, 300)
 
     download_object = fn ^object_key, _opts -> {:ok, {nil, payload}} end
 
@@ -51,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.Api.AddonPackageControllerTest do
   test "POST /api/addon-packages/:id/blob/download maps missing datasvc object to 404" do
     object_key = object_key()
     package = create_addon_package(object_key)
-    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:download, package.id, object_key, 300)
 
     not_found = GRPC.RPCError.exception(status: 5, message: "object not found")
     download_object = fn ^object_key, _opts -> {:error, not_found} end

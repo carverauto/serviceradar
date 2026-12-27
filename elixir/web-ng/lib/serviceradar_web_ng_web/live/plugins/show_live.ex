@@ -52,6 +52,10 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     websocket_close
   )
 
+  # Only these sources go through an importer that verifies the package. Stored
+  # verification values mean nothing on a package from any other source.
+  @server_verified_sources [:github, :first_party]
+
   @fallback_assignment_interval_seconds 60
   @fallback_assignment_timeout_seconds 10
   @fallback_assignment_interval_min 5
@@ -316,7 +320,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     with {:ok, attrs} <- parse_review_params(params),
          {:ok, package} <-
            Packages.approve(
-             socket.assigns.selected_package.id,
+             socket.assigns.selected_package,
              attrs,
              scope: scope,
              approved_by: approved_by
@@ -348,6 +352,13 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
       {:error, :unsupported_signature_algorithm} ->
         {:noreply, put_flash(socket, :error, "Upload signature algorithm is not supported")}
+
+      {:error, :conflict} ->
+        {:noreply,
+         socket
+         |> reload_selected_package(scope)
+         |> assign(:review_form, Map.merge(socket.assigns.review_form, params))
+         |> put_flash(:error, "The package changed since it was displayed; review it again")}
 
       {:error, error} ->
         {:noreply, put_flash(socket, :error, "Failed to approve: #{format_error(error)}")}
@@ -971,7 +982,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
               <div class="text-xs">{blob_status(@blob_present)}</div>
               <div class="text-xs text-sr-muted mt-2">GPG verification</div>
               <div class="text-xs">
-                <%= if @package.gpg_verified_at do %>
+                <%= if server_verified?(@package) do %>
                   Verified
                   <.user_time
                     id={"admin-plugin-package-#{@package.id}-gpg-verified-at"}
@@ -980,7 +991,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                     style={:compact}
                   />{gpg_key_suffix(@package.gpg_key_id)}
                 <% else %>
-                  {gpg_status(@package.gpg_key_id)}
+                  Not verified
                 <% end %>
               </div>
               <div class="text-xs text-sr-muted mt-2">Signature metadata</div>
@@ -1817,6 +1828,18 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     |> Enum.reject(&legacy_unbound_assignment?/1)
   end
 
+  defp reload_selected_package(socket, scope) do
+    case Packages.get(socket.assigns.selected_package.id, scope: scope) do
+      {:ok, package} ->
+        socket
+        |> assign_reviewed_package(package)
+        |> assign_package_urls(package, scope)
+
+      {:error, _error} ->
+        socket
+    end
+  end
+
   defp assign_reviewed_package(socket, package) do
     socket
     |> assign(:selected_package, package)
@@ -1920,31 +1943,27 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     case prepare_package_for_urls(socket, package, scope) do
       {:ok, package} ->
         {upload_url, upload_token, upload_expires_at} = upload_access(socket, package)
-
-        {download_token, download_expires_at} =
-          Storage.sign_token(
-            :download,
-            package.id,
-            package.wasm_object_key,
-            Storage.download_ttl_seconds()
-          )
+        {download_url, download_token, download_expires_at} = download_access(package)
 
         socket
         |> assign(:selected_package, package)
         |> assign(:upload_url, upload_url)
         |> assign(:upload_token, upload_token)
         |> assign(:upload_expires_at, upload_expires_at)
-        |> assign(:download_url, Storage.download_url(package.id))
+        |> assign(:download_url, download_url)
         |> assign(:download_token, download_token)
         |> assign(:download_expires_at, download_expires_at)
         |> assign(:blob_present, Storage.blob_exists?(package.wasm_object_key))
 
       {:error, _error} ->
         socket
+        |> assign(:selected_package, package)
         |> assign(:upload_url, nil)
         |> assign(:upload_token, nil)
+        |> assign(:upload_expires_at, nil)
         |> assign(:download_url, nil)
         |> assign(:download_token, nil)
+        |> assign(:download_expires_at, nil)
         |> assign(:blob_present, nil)
     end
   end
@@ -1959,18 +1978,20 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   defp prepare_package_for_urls(_socket, _package, _scope), do: {:error, :missing_object_key}
 
   defp upload_access(%{assigns: %{can_stage_plugins: true}}, %{status: :staged} = package) do
-    {token, expires_at} =
-      Storage.sign_token(
-        :upload,
-        package.id,
-        package.wasm_object_key,
-        Storage.upload_ttl_seconds()
-      )
-
-    {Storage.upload_url(package.id), token, expires_at}
+    case Storage.sign_token(:upload, package.id, package.wasm_object_key, Storage.upload_ttl_seconds()) do
+      {:ok, {token, expires_at}} -> {Storage.upload_url(package.id), token, expires_at}
+      {:error, _error} -> {nil, nil, nil}
+    end
   end
 
   defp upload_access(_socket, _package), do: {nil, nil, nil}
+
+  defp download_access(package) do
+    case Storage.sign_token(:download, package.id, package.wasm_object_key, Storage.download_ttl_seconds()) do
+      {:ok, {token, expires_at}} -> {Storage.download_url(package.id), token, expires_at}
+      {:error, _error} -> {nil, nil, nil}
+    end
+  end
 
   defp ensure_object_key(package, scope) do
     if package.wasm_object_key in [nil, ""] do
@@ -3360,9 +3381,10 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   defp blob_present?(true), do: true
   defp blob_present?(_), do: false
 
-  defp gpg_status(nil), do: "Not verified"
-  defp gpg_status(key_id) when is_binary(key_id), do: "Unverified (key #{key_id})"
-  defp gpg_status(_key_id), do: "Unknown"
+  defp server_verified?(%{source_type: source_type, gpg_verified_at: %DateTime{}})
+       when source_type in @server_verified_sources, do: true
+
+  defp server_verified?(_package), do: false
 
   defp gpg_key_suffix(key_id) when is_binary(key_id) and key_id != "", do: " (#{key_id})"
   defp gpg_key_suffix(_key_id), do: ""

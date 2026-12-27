@@ -45,11 +45,12 @@ defmodule ServiceRadar.Plugins.StorageToken do
   @spec verify_token(atom(), String.t()) ::
           {:ok, %{id: String.t(), key: String.t()}} | {:error, atom()}
   def verify_token(expected_action, token) when is_binary(token) do
-    with [payload_b64, sig_b64] <- String.split(token, ".", parts: 2),
+    with secret when is_binary(secret) <- signing_secret(),
+         [payload_b64, sig_b64] <- String.split(token, ".", parts: 2),
          {:ok, payload_json} <- Base.url_decode64(payload_b64, padding: false),
          {:ok, payload} <- Jason.decode(payload_json),
          {:ok, signature} <- Base.url_decode64(sig_b64, padding: false),
-         true <- secure_compare(signature, sign(payload_json)),
+         true <- secure_compare(signature, sign(payload_json, secret)),
          %{"id" => id, "key" => key, "exp" => exp, "act" => action} <- payload,
          true <- action == Atom.to_string(expected_action),
          true <- exp > DateTime.to_unix(DateTime.utc_now()) do
@@ -104,7 +105,7 @@ defmodule ServiceRadar.Plugins.StorageToken do
         }
 
         payload_json = Jason.encode!(payload)
-        signature = sign(payload_json)
+        signature = sign(payload_json, secret)
 
         token =
           Base.url_encode64(payload_json, padding: false) <>
@@ -131,6 +132,23 @@ defmodule ServiceRadar.Plugins.StorageToken do
     |> normalize_int(@default_download_ttl_seconds)
   end
 
+  @doc """
+  Logs once, at application start, that this node has no signing secret and so
+  can neither issue nor accept download tokens.
+  """
+  @spec warn_if_signing_secret_missing() :: :ok
+  def warn_if_signing_secret_missing do
+    if is_nil(signing_secret()) do
+      Logger.warning(
+        "Plugin storage signing secret not configured: this node refuses every plugin, add-on " <>
+          "and agent artifact token. Set PLUGIN_STORAGE_SIGNING_SECRET (or " <>
+          "PLUGIN_STORAGE_SIGNING_SECRET_FILE) to the value the other services use."
+      )
+    end
+
+    :ok
+  end
+
   defp public_url do
     config()
     |> Keyword.get(:public_url)
@@ -143,7 +161,7 @@ defmodule ServiceRadar.Plugins.StorageToken do
     |> normalize_string()
   end
 
-  defp sign(payload_json), do: :crypto.mac(:hmac, :sha256, signing_secret() || "", payload_json)
+  defp sign(payload_json, secret), do: :crypto.mac(:hmac, :sha256, secret, payload_json)
 
   defp secure_compare(left, right) when byte_size(left) == byte_size(right) do
     Plug.Crypto.secure_compare(left, right)

@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
 
   alias Phoenix.LiveView.Lifecycle
   alias Phoenix.LiveView.Socket
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog, as: RBACCatalog
@@ -26,7 +27,10 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Plugins.Assignments
+  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
+  alias ServiceRadarWebNG.Plugins.FirstPartySyncWorker
   alias ServiceRadarWebNG.Plugins.Packages
+  alias ServiceRadarWebNG.Plugins.Repositories
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.Plugins.UploadSignature
   alias ServiceRadarWebNGWeb.Plugins.CatalogLive
@@ -52,6 +56,7 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
   outputs: serviceradar.plugin_result.v1
   capabilities:
     - get_config
+    - log
   resources:
     requested_cpu_ms: 1000
     requested_memory_mb: 64
@@ -63,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     "entrypoint" => "run_check",
     "runtime" => "wasi-preview1",
     "outputs" => "serviceradar.plugin_result.v1",
-    "capabilities" => ["get_config"],
+    "capabilities" => ["get_config", "log"],
     "resources" => %{"requested_cpu_ms" => 1000, "requested_memory_mb" => 64}
   }
   @wasm "live first-party wasm payload"
@@ -78,7 +83,32 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     # the outer ConnCase's imported `Phoenix.ConnTest.get/2` cannot win.
     def fetch_body(url, opts), do: __MODULE__.get(url, opts)
 
+    defp hold_request(url) do
+      with pid when is_pid(pid) <- Application.get_env(:serviceradar_web_ng, :plugin_live_test_request_gate),
+           true <- String.contains?(url, "/releases?per_page=") do
+        Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate)
+        send(pid, {:catalog_request_held, self(), url})
+
+        receive do
+          :release_catalog_request -> :ok
+          :fail_catalog_request -> :not_found
+        end
+      end
+    end
+
     def get(url, _opts) do
+      case Application.get_env(:serviceradar_web_ng, :plugin_live_test_request_recorder) do
+        pid when is_pid(pid) -> send(pid, {:catalog_request, url})
+        _ -> :ok
+      end
+
+      case hold_request(url) do
+        :not_found -> {:ok, %Req.Response{status: 404, body: ""}}
+        _released_or_not_held -> respond(url)
+      end
+    end
+
+    defp respond(url) do
       cond do
         String.contains?(
           url,
@@ -110,7 +140,11 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
           {:ok,
            %Req.Response{
              status: 200,
-             body: [PluginPackageLiveTest.release(), PluginPackageLiveTest.old_release()]
+             body:
+               Application.get_env(:serviceradar_web_ng, :plugin_live_test_releases, [
+                 PluginPackageLiveTest.release(),
+                 PluginPackageLiveTest.old_release()
+               ])
            }}
 
         String.contains?(url, "api.github.com/repos/carverauto/serviceradar/releases/tags/v2.0.0") ->
@@ -118,6 +152,17 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
 
         String.contains?(url, "api.github.com/repos/carverauto/serviceradar/releases/tags/v1.0.0") ->
           {:ok, %Req.Response{status: 200, body: PluginPackageLiveTest.old_release()}}
+
+        String.ends_with?(url, "/serviceradar-plugin-example-inventory/releases/download/v2.0.0/custom-index.json") ->
+          {:ok, %Req.Response{status: 200, body: Jason.encode!(PluginPackageLiveTest.external_index())}}
+
+        String.ends_with?(url, "/v1.0.0/serviceradar-wasm-plugin-index.json") and
+            Application.get_env(:serviceradar_web_ng, :plugin_live_test_old_index) == :unavailable ->
+          {:ok, %Req.Response{status: 404, body: ""}}
+
+        String.ends_with?(url, "/serviceradar/releases/download/v2.0.0/serviceradar-wasm-plugin-index.json") and
+            Application.get_env(:serviceradar_web_ng, :plugin_live_test_index) == :unavailable ->
+          {:ok, %Req.Response{status: 404, body: ""}}
 
         String.ends_with?(url, "/serviceradar-wasm-plugin-index.json") ->
           body =
@@ -132,7 +177,11 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
                 PluginPackageLiveTest.per_plugin_index("beta-sensor", "Beta Sensor", "0.2.0")
 
               String.contains?(url, "/v1.0.0/") ->
-                PluginPackageLiveTest.old_index()
+                Application.get_env(
+                  :serviceradar_web_ng,
+                  :plugin_live_test_old_index,
+                  PluginPackageLiveTest.old_index()
+                )
 
               true ->
                 Application.get_env(
@@ -152,6 +201,20 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
            %Req.Response{
              status: 200,
              body: Jason.encode!(PluginPackageLiveTest.upload_signature())
+           }}
+
+        String.ends_with?(url, "/live-twin-plugin.zip") ->
+          {:ok,
+           %Req.Response{
+             status: 200,
+             body: Application.fetch_env!(:serviceradar_web_ng, :plugin_live_test_twin_bundle)
+           }}
+
+        String.ends_with?(url, "/live-twin-plugin.upload-signature.json") ->
+          {:ok,
+           %Req.Response{
+             status: 200,
+             body: Jason.encode!(Application.fetch_env!(:serviceradar_web_ng, :plugin_live_test_twin_signature))
            }}
 
         true ->
@@ -198,6 +261,8 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     original_bundle = Application.get_env(:serviceradar_web_ng, :plugin_live_test_bundle)
     original_signature = Application.get_env(:serviceradar_web_ng, :plugin_live_test_signature)
     original_index = Application.get_env(:serviceradar_web_ng, :plugin_live_test_index)
+    original_old_index = Application.get_env(:serviceradar_web_ng, :plugin_live_test_old_index)
+    original_recorder = Application.get_env(:serviceradar_web_ng, :plugin_live_test_request_recorder)
 
     store_name = :"sr_plugin_live_test_#{System.unique_integer([:positive])}"
     {:ok, _store} = ServiceRadarWebNG.PluginStorageTestClient.start_link(store_name)
@@ -261,6 +326,8 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
       restore_env(:plugin_live_test_bundle, original_bundle)
       restore_env(:plugin_live_test_signature, original_signature)
       restore_env(:plugin_live_test_index, original_index)
+      restore_env(:plugin_live_test_old_index, original_old_index)
+      restore_env(:plugin_live_test_request_recorder, original_recorder)
     end)
 
     %{conn: log_in_user(conn, user), actor: actor_for_user(user), user: user}
@@ -334,6 +401,604 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     assert package.source_release_tag == "v2.0.0"
   end
 
+  test "an individual catalog import verifies against the selected repository's own key", %{
+    conn: conn,
+    actor: actor
+  } do
+    repository = create_repository!("external", @external_repo_url)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => repository.id})
+    |> render_change()
+
+    render_async(lv)
+
+    html =
+      lv
+      |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']")
+      |> render_click()
+
+    assert html =~ "First-party import failed"
+    assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+  end
+
+  test "Import All verifies against the selected repository's own key", %{conn: conn, actor: actor} do
+    repository = create_repository!("external", @external_repo_url)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => repository.id})
+    |> render_change()
+
+    render_async(lv)
+    render_click(lv, "import_first_party_catalog", %{})
+    html = render_async(lv, 5_000)
+
+    assert html =~ "0 imported"
+    assert html =~ "1 failed"
+    assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+  end
+
+  test "Import All imports with a key only the selected repository trusts", %{conn: conn, actor: actor} do
+    %{"live-test" => public_key} =
+      :serviceradar_web_ng
+      |> Application.fetch_env!(:plugin_verification)
+      |> Keyword.fetch!(:trusted_upload_signing_keys)
+
+    config = Application.fetch_env!(:serviceradar_web_ng, :plugin_verification)
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :plugin_verification,
+      Keyword.put(config, :trusted_upload_signing_keys, %{})
+    )
+
+    repository =
+      PluginRepository
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "external",
+          repo_url: @external_repo_url,
+          index_asset_name: "serviceradar-wasm-plugin-index.json",
+          signing_key_id: "live-test",
+          signing_public_key: public_key,
+          enabled: true
+        },
+        actor: system_actor()
+      )
+      |> Ash.create!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => repository.id})
+    |> render_change()
+
+    render_async(lv)
+    render_click(lv, "import_first_party_catalog", %{})
+    html = render_async(lv, 5_000)
+
+    assert html =~ "1 imported, 0 skipped"
+    assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    assert package.source_repo_url == @external_repo_url
+  end
+
+  test "catalog imports verify with the repository's signing key as stored at the click", %{conn: conn, actor: actor} do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+    {other_key, _private_key} = :crypto.generate_key(:eddsa, :ed25519)
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{signing_public_key: Base.encode64(other_key)}, actor: system_actor())
+    |> Ash.update!()
+
+    assert lv |> element(import_button) |> render_click() =~ "First-party import failed"
+
+    render_click(lv, "import_first_party_catalog", %{})
+    html = render_async(lv, 5_000)
+    assert html =~ "0 imported"
+    assert html =~ "1 failed"
+    assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+  end
+
+  test "a catalog refresh reads the repository as it is stored at the refresh", %{conn: conn} do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{index_asset_name: "renamed-plugin-index.json"}, actor: system_actor())
+    |> Ash.update!()
+
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+    render_async(lv, 5_000)
+
+    refute has_element?(lv, import_button)
+  end
+
+  test "a catalog refresh shows and matches the repository's address as it is stored", %{conn: conn, actor: actor} do
+    _imported = create_catalog_package!(actor, "alpha-sensor-v0.1.0", "alpha-sensor", "0.1.0", @per_plugin_repo_url)
+    repository = create_live_test_key_repository!()
+    {lv, _import_button} = render_repository_catalog(conn, repository)
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{repo_url: @per_plugin_repo_url}, actor: system_actor())
+    |> Ash.update!()
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+    html = render_async(lv, 5_000)
+
+    assert_received {:catalog_request, url}
+    assert url =~ "carverauto/serviceradar-plugin-per-plugin-tags"
+    assert html =~ "(#{@per_plugin_repo_url})"
+    refute html =~ "(#{@external_repo_url})"
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='alpha-sensor']")
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+  end
+
+  test "catalog imports from a repository disabled after the page rendered import nothing", %{
+    conn: conn,
+    actor: actor
+  } do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    repository
+    |> Ash.Changeset.for_update(:disable, %{}, actor: system_actor())
+    |> Ash.update!()
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+
+    assert lv |> element(import_button) |> render_click() =~ "First-party import failed"
+    assert render_click(lv, "import_first_party_catalog", %{}) =~ "First-party catalog import failed"
+    render_async(lv, 5_000)
+
+    refute Enum.any?(unread_catalog_requests(), &(&1 =~ "serviceradar-plugin-example-inventory"))
+    assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+  end
+
+  test "a catalog load that finishes after its repository was disabled elsewhere does not show that repository", %{
+    conn: conn
+  } do
+    repository = create_live_test_key_repository!()
+    {lv, _import_button} = render_repository_catalog(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, _url} -> pid
+      end
+
+    repository
+    |> Ash.Changeset.for_update(:disable, %{}, actor: system_actor())
+    |> Ash.update!()
+
+    send(stub, :release_catalog_request)
+    html = render_async(lv, 5_000)
+
+    refute html =~ "(#{@external_repo_url})"
+    refute has_element?(lv, "#plugin-repository-select option[value='#{repository.id}']")
+  end
+
+  test "a catalog load that finishes after its repository's source changed elsewhere shows the new source's entries", %{
+    conn: conn
+  } do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, _url} -> pid
+      end
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{repo_url: @per_plugin_repo_url}, actor: system_actor())
+    |> Ash.update!()
+
+    send(stub, :release_catalog_request)
+    render_async(lv, 5_000)
+    html = render_async(lv, 5_000)
+
+    assert html =~ "(#{@per_plugin_repo_url})"
+    refute has_element?(lv, import_button)
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+  end
+
+  test "a catalog load that fails after its repository's source changed elsewhere shows no error and loads the new source",
+       %{
+         conn: conn
+       } do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, _url} -> pid
+      end
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{repo_url: @per_plugin_repo_url}, actor: system_actor())
+    |> Ash.update!()
+
+    send(stub, :fail_catalog_request)
+    render_async(lv, 5_000)
+    html = render_async(lv, 5_000)
+
+    refute html =~ "Repository or releases not found"
+    assert html =~ "(#{@per_plugin_repo_url})"
+    refute has_element?(lv, import_button)
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+  end
+
+  test "a catalog load started after its repository's source changed elsewhere requests and reports the new source", %{
+    conn: conn
+  } do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{repo_url: @per_plugin_repo_url}, actor: system_actor())
+    |> Ash.update!()
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    {stub, url} =
+      receive do
+        {:catalog_request_held, pid, url} -> {pid, url}
+      end
+
+    assert url =~ "carverauto/serviceradar-plugin-per-plugin-tags/releases?per_page="
+    assert_catalog_cleared_for_new_source(lv, import_button)
+    assert_received {:catalog_request, ^url}
+
+    send(stub, :fail_catalog_request)
+    html = render_async(lv, 5_000)
+
+    assert html =~ "Repository or releases not found"
+    assert html =~ "(#{@per_plugin_repo_url})"
+    refute has_element?(lv, import_button)
+    refute Enum.any?(unread_catalog_requests(), &(&1 =~ "/releases?per_page="))
+  end
+
+  test "a catalog load whose repository's source changed back while it was open shows the current source", %{
+    conn: conn
+  } do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    repository =
+      repository
+      |> Ash.Changeset.for_update(:update, %{repo_url: @per_plugin_repo_url}, actor: system_actor())
+      |> Ash.update!()
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    {stub, url} =
+      receive do
+        {:catalog_request_held, pid, url} -> {pid, url}
+      end
+
+    assert url =~ "carverauto/serviceradar-plugin-per-plugin-tags/releases?per_page="
+    assert_catalog_cleared_for_new_source(lv, import_button)
+
+    repository
+    |> Ash.Changeset.for_update(:update, %{repo_url: @external_repo_url}, actor: system_actor())
+    |> Ash.update!()
+
+    send(stub, :fail_catalog_request)
+    render_async(lv, 5_000)
+    html = render_async(lv, 5_000)
+
+    refute html =~ "Repository or releases not found"
+    assert html =~ "(#{@external_repo_url})"
+    assert has_element?(lv, import_button)
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+  end
+
+  test "selecting another repository shows none of the previous repository's catalog while its request is open", %{
+    conn: conn
+  } do
+    repository = create_live_test_key_repository!()
+
+    other =
+      create_live_test_key_repository!("serviceradar-wasm-plugin-index.json", %{
+        name: "per-plugin",
+        repo_url: @per_plugin_repo_url
+      })
+
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => other.id})
+    |> render_change()
+
+    {stub, url} =
+      receive do
+        {:catalog_request_held, pid, url} -> {pid, url}
+      end
+
+    assert url =~ "carverauto/serviceradar-plugin-per-plugin-tags/releases?per_page="
+    assert_catalog_cleared_for_new_source(lv, import_button)
+
+    send(stub, :release_catalog_request)
+    render_async(lv, 5_000)
+
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+    refute has_element?(lv, import_button)
+  end
+
+  test "a catalog load that fails while its repository's source is unchanged shows the error", %{conn: conn} do
+    repository = create_live_test_key_repository!()
+    {lv, import_button} = render_repository_catalog(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, _url} -> pid
+      end
+
+    assert render(lv) =~ "(#{@external_repo_url})"
+    assert has_element?(lv, import_button)
+    assert has_element?(lv, "#select-plugin-release-form option[value='v2.0.0']")
+
+    send(stub, :fail_catalog_request)
+    html = render_async(lv, 5_000)
+
+    assert html =~ "Repository or releases not found"
+    assert html =~ "(#{@external_repo_url})"
+    refute has_element?(lv, import_button)
+  end
+
+  for stored_release <- ["v1.0.0", "v2.0.0"] do
+    @stored_release stored_release
+    test "Import All skips a package whose bytes an upload replaced (stored from #{stored_release})", %{
+      conn: conn,
+      actor: actor
+    } do
+      package = create_catalog_package!(actor, @stored_release, "live-first-party-plugin", "2.0.0")
+      assert {:ok, replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+
+      {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+      render_async(lv)
+      render_click(lv, "import_first_party_catalog", %{})
+      html = render_async(lv, 5_000)
+
+      assert html =~ "0 imported, 0 skipped (already imported), 1 kept (replaced by upload)"
+      current = Ash.get!(PluginPackage, package.id, actor: actor)
+      assert current.status == :staged
+      assert current.source_release_tag == @stored_release
+      assert current.content_hash == replaced.content_hash
+      assert current.verification_status == "replaced_by_upload"
+      assert {:ok, {:binary, "replacement wasm payload"}} = Storage.fetch_blob(current.wasm_object_key)
+    end
+  end
+
+  test "Import All counts a package an upload replaced under an earlier release as kept, not pending", %{
+    conn: conn,
+    actor: actor
+  } do
+    replaced = create_replaced_catalog_package!(actor)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index_with_replaced_entry(true))
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    import_all = "button[phx-click='import_first_party_catalog']"
+    assert lv |> element(import_all) |> render() =~ "Import All (1)"
+    refute has_element?(lv, import_all <> "[disabled]")
+
+    lv |> element(import_all) |> render_click()
+    html = render_async(lv, 5_000)
+
+    assert html =~ "1 imported, 0 skipped (already imported), 1 kept (replaced by upload)"
+    assert has_element?(lv, import_all <> "[disabled]")
+    assert lv |> element(import_all) |> render() =~ "1 of 2 imported"
+    assert [%{source_release_tag: "v2.0.0"}] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+
+    current = Ash.get!(PluginPackage, replaced.id, actor: actor)
+    assert current.source_release_tag == "v1.0.0"
+    assert current.verification_status == "replaced_by_upload"
+  end
+
+  test "the catalog reports that the import state could not be loaded and offers no import", %{
+    conn: conn,
+    actor: actor
+  } do
+    assert {:ok, _summary} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    unreadable =
+      index()["plugins"]
+      |> hd()
+      |> Map.put("plugin_id", "live-\u0000unreadable-plugin")
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :plugin_live_test_index,
+      %{"schema_version" => 1, "plugins" => index()["plugins"] ++ [unreadable]}
+    )
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert html =~ "The import state of the catalog entries could not be loaded; reload the page."
+    assert has_element?(lv, "#plugin-catalog-import-state-error")
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin']")
+    refute lv |> element("button[phx-click='import_first_party_catalog']") |> render() =~ ~r/Import All \(\d+\)/
+    refute lv |> element("button[phx-click='import_first_party_catalog']") |> render() =~ "imported"
+    refute html =~ "Showing "
+    refute html =~ "No plugins found for this release"
+    refute has_element?(lv, "#plugin-catalog table")
+    assert render(lv) =~ "Plugin catalog"
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index())
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    refute html =~ "The import state of the catalog entries could not be loaded"
+    assert html =~ "Showing 1 first-party plugin entry(s) from release v2.0.0."
+    assert lv |> element("button[phx-click='import_first_party_catalog']") |> render() =~ "All 1 imported"
+  end
+
+  test "a catalog reload whose import-state lookup fails shows no rows until the lookup works again", %{
+    conn: conn,
+    actor: actor
+  } do
+    _listed = create_catalog_package!(actor, "v2.0.0", "live-listed-plugin", "1.0.0")
+    {:ok, repository} = Repositories.get_by_repo_url(@repo_url, actor: actor)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+    assert has_element?(lv, "#plugin-catalog", "live-listed-plugin")
+
+    _added = create_catalog_package!(actor, "v2.0.0", "live-added-plugin", "1.0.0")
+
+    unreadable = index()["plugins"] |> hd() |> Map.put("plugin_id", "live-\u0000unreadable-plugin")
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :plugin_live_test_index,
+      %{"schema_version" => 1, "plugins" => index()["plugins"] ++ [unreadable]}
+    )
+
+    select_repository = fn ->
+      lv
+      |> element("#select-first-party-repository-form")
+      |> render_change(%{"repository_id" => repository.id})
+
+      render_async(lv)
+    end
+
+    html = select_repository.()
+    assert html =~ "The import state of the catalog entries could not be loaded; reload the page."
+    refute has_element?(lv, "#plugin-catalog table")
+    refute html =~ "Showing "
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index())
+    html = select_repository.()
+    refute html =~ "The import state of the catalog entries could not be loaded"
+    assert has_element?(lv, "#plugin-catalog", "live-added-plugin")
+  end
+
+  test "Import All reports an identical bundle stored under another repository as its own category", %{
+    conn: conn,
+    actor: actor
+  } do
+    store_foreign_copy_of_catalog_entry!(actor)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+    html = render_async(lv, 5_000)
+
+    assert html =~ "1 imported, 0 skipped (already imported), 1 already stored under another repository."
+  end
+
+  test "the last sync line reports an identical bundle stored under another repository as its own category", %{
+    conn: conn,
+    actor: actor
+  } do
+    store_foreign_copy_of_catalog_entry!(actor)
+    system_actor = SystemActor.system(:first_party_plugin_sync)
+    {:ok, repository} = Repositories.get_by_repo_url(@repo_url, actor: system_actor)
+
+    assert {:ok, summary} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    repository
+    |> Ash.Changeset.for_update(
+      :record_sync_success,
+      %{last_sync_summary: FirstPartySyncWorker.sync_summary(summary, "v2.0.0", repository)},
+      actor: system_actor
+    )
+    |> Ash.update!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert html =~ "Last sync: ok - 1 imported, 0 skipped (already imported), 1 already stored under another repository"
+  end
+
+  test "Import All starts disabled when the only catalog entry is a package an upload replaced", %{
+    conn: conn,
+    actor: actor
+  } do
+    _replaced = create_replaced_catalog_package!(actor)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index_with_replaced_entry(false))
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    assert has_element?(lv, "button[phx-click='import_first_party_catalog'][disabled]")
+    assert lv |> element("button[phx-click='import_first_party_catalog']") |> render() =~ "Import All"
+  end
+
+  test "Import All stays disabled for a replaced package older than the package list's default window", %{
+    conn: conn,
+    actor: actor
+  } do
+    replaced = create_replaced_catalog_package!(actor)
+
+    for patch <- 1..Packages.default_list_limit() do
+      create_catalog_package!(actor, "v2.0.0", "live-window-filler", "0.0.#{patch}", @external_repo_url)
+    end
+
+    refute Enum.any?(Packages.list(%{}, actor: actor), &(&1.id == replaced.id))
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index_with_replaced_entry(false))
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    assert has_element?(lv, "button[phx-click='import_first_party_catalog'][disabled]")
+  end
+
+  test "a catalog refresh shows a package replaced elsewhere as restorable", %{conn: conn, actor: actor} do
+    package = create_catalog_package!(actor, "v2.0.0", "live-first-party-plugin", "2.0.0")
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    import_button = "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+    import_all = "button[phx-click='import_first_party_catalog']"
+    refute has_element?(lv, import_button)
+    assert lv |> element(import_all) |> render() =~ "All 1 imported"
+
+    assert {:ok, _replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+
+    lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+    render_async(lv, 5_000)
+
+    assert has_element?(lv, import_button)
+    refute lv |> element(import_all) |> render() =~ "imported"
+  end
+
   test "a repository tagging one release per plugin shows all of its plugins", %{conn: conn} do
     # Every tag here is per-plugin (`alpha-sensor-v0.1.0`), so none matches the
     # first-party `vX.Y.Z` shape. Filtering the release options by that shape
@@ -374,6 +1039,11 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
       @repo_url
     )
 
+    # The built-in repository also published alpha-sensor 0.1.0 under the same
+    # release tag, and that one was imported. It is not this repository's import.
+    same_coordinates =
+      create_catalog_package!(system_actor(), "alpha-sensor-v0.1.0", "alpha-sensor", "0.1.0", @repo_url)
+
     {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
 
     lv
@@ -385,6 +1055,10 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
 
     assert html =~ "Alpha Sensor"
     refute html =~ "foreign-imported-plugin-#{unique}"
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='alpha-sensor']")
+    assert html =~ "already stored"
+    refute html =~ same_coordinates.id
+    assert lv |> element("button[phx-click='import_first_party_catalog']") |> render() =~ "Import All (1)"
   end
 
   test "plugin catalog defaults to latest official release and can select older releases", %{
@@ -409,7 +1083,7 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     render_async(lv)
     html = lv |> element("#plugin-catalog") |> render()
 
-    assert html =~ "Showing 1 first-party plugin entry(s) from release v2.0.0"
+    assert html =~ "Showing 2 first-party plugin entry(s) from release v2.0.0"
     assert html =~ "Live First-party Plugin"
     assert html =~ "Live live-imported-plugin-#{unique}"
     assert html =~ "v2.0.0"
@@ -427,6 +1101,224 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     assert html =~ "v1.0.0"
     refute html =~ "Live First-party Plugin"
     refute html =~ "Live live-imported-plugin-#{unique}"
+  end
+
+  # request, stored package release, what the refresh returns, release selected after it.
+  for {request, stored, refresh, selected_after} <- [
+        {"v1.0.0", nil, :fails, nil},
+        {"v1.0.0", "v1.0.0", :fails, "v1.0.0"},
+        {"v1.0.0", "v2.0.0", :fails, "v2.0.0"},
+        {"v1.0.0", nil, :older_index_fails, "v2.0.0"},
+        {"v1.0.0", nil, :newer_index_fails, "v1.0.0"},
+        {"v1.0.0", nil, :still_offered, "v1.0.0"},
+        {"v1.0.0", nil, :no_longer_offered, "v2.0.0"},
+        {:all_releases, nil, :fails, nil},
+        {:all_releases, "v2.0.0", :fails, "v2.0.0"},
+        {:all_releases, nil, :older_index_fails, "v2.0.0"},
+        {:all_releases, nil, :newer_index_fails, "v1.0.0"},
+        {:all_releases, nil, :still_offered, :all_releases},
+        {:all_releases, nil, :no_longer_offered, "v2.0.0"}
+      ] do
+    test "a request for #{request} with #{stored || "no"} stored package after a refresh that #{refresh}", %{conn: conn} do
+      all_releases = FirstPartyReleaseClient.admin_all_releases_sentinel()
+      tag = fn value -> if value == :all_releases, do: all_releases, else: value end
+      requested = tag.(unquote(request))
+      selected_after = tag.(unquote(selected_after))
+      refresh = unquote(refresh)
+      put_older_release_twin!()
+      older_index = Application.get_env(:serviceradar_web_ng, :plugin_live_test_old_index)
+      on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_releases) end)
+
+      stored = unquote(stored)
+
+      if stored do
+        create_catalog_package!(system_actor(), stored, "live-stored-#{System.unique_integer([:positive])}", "1.0.0")
+      end
+
+      {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+      render_async(lv)
+
+      lv
+      |> form("form[phx-change='select_first_party_release']", %{release_tag: requested})
+      |> render_change()
+
+      assert has_element?(lv, "#select-plugin-release-form option[value='#{requested}'][selected]")
+
+      case refresh do
+        :fails ->
+          on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+          Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+
+        :older_index_fails ->
+          Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, :unavailable)
+
+        :newer_index_fails ->
+          Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, :unavailable)
+
+        :still_offered ->
+          :ok
+
+        :no_longer_offered ->
+          Application.put_env(:serviceradar_web_ng, :plugin_live_test_releases, [release()])
+      end
+
+      lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+
+      if refresh == :fails do
+        receive do
+          {:catalog_request_held, stub, _url} -> send(stub, :fail_catalog_request)
+        end
+      end
+
+      render_async(lv, 5_000)
+
+      if selected_after do
+        assert has_element?(lv, "#select-plugin-release-form option[value='#{selected_after}'][selected]")
+      else
+        refute has_element?(lv, "#select-plugin-release-form option[selected]")
+      end
+
+      Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, older_index)
+      Application.delete_env(:serviceradar_web_ng, :plugin_live_test_index)
+      Application.delete_env(:serviceradar_web_ng, :plugin_live_test_releases)
+
+      lv |> element("button[phx-click='sync_first_party_catalog']") |> render_click()
+      html = render_async(lv, 5_000)
+      refute html =~ "Repository or releases not found"
+
+      shown = if refresh == :no_longer_offered, do: "v2.0.0", else: requested
+      assert has_element?(lv, "#select-plugin-release-form option[value='#{shown}'][selected]")
+
+      lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+      imported_html = render_async(lv, 5_000)
+
+      twin = Packages.list(%{"plugin_id" => "live-twin-plugin"}, actor: system_actor())
+      newer = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: system_actor())
+
+      case shown do
+        "v2.0.0" ->
+          assert twin == []
+          assert [%{source_release_tag: "v2.0.0"}] = newer
+
+        "v1.0.0" ->
+          assert [%{source_release_tag: "v1.0.0"}] = twin
+          assert newer == []
+
+        ^all_releases ->
+          assert imported_html =~ "Import finished for all releases: 2 imported"
+          assert [%{source_release_tag: "v1.0.0"}] = twin
+          assert [%{source_release_tag: "v2.0.0"}] = newer
+      end
+    end
+  end
+
+  test "Import All of all releases reports a displayed entry its listing no longer offers", %{conn: conn} do
+    all_releases = FirstPartyReleaseClient.admin_all_releases_sentinel()
+    put_older_release_twin!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    lv
+    |> form("form[phx-change='select_first_party_release']", %{release_tag: all_releases})
+    |> render_change()
+
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-twin-plugin']")
+
+    assert has_element?(
+             lv,
+             "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+           )
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, :unavailable)
+    lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+    html = render_async(lv, 5_000)
+
+    assert html =~ "Import finished for all releases: 1 imported"
+    assert html =~ "1 failed (live-twin-plugin 2.0.0: the repository did not list it this time)"
+
+    assert [%{source_release_tag: "v2.0.0"}] =
+             Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: system_actor())
+
+    assert [] = Packages.list(%{"plugin_id" => "live-twin-plugin"}, actor: system_actor())
+  end
+
+  test "an import's completion message names the release it imported, not the one selected since", %{conn: conn} do
+    all_releases = FirstPartyReleaseClient.admin_all_releases_sentinel()
+    put_older_release_twin!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    lv
+    |> form("form[phx-change='select_first_party_release']", %{release_tag: all_releases})
+    |> render_change()
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, _url} -> pid
+      end
+
+    lv
+    |> form("form[phx-change='select_first_party_release']", %{release_tag: "v2.0.0"})
+    |> render_change()
+
+    assert has_element?(lv, "#select-plugin-release-form option[value='v2.0.0'][selected]")
+
+    send(stub, :release_catalog_request)
+    html = render_async(lv, 5_000)
+
+    assert html =~ "Import finished for all releases: 2 imported"
+    refute html =~ "Import finished for v2.0.0"
+    assert has_element?(lv, "#select-plugin-release-form option[value='v2.0.0'][selected]")
+  end
+
+  test "saving a new name for the selected repository keeps the requested release", %{conn: conn} do
+    repository =
+      create_live_test_key_repository!("serviceradar-wasm-plugin-index.json", %{repo_url: @per_plugin_repo_url})
+
+    lv = render_per_plugin_release_request(conn, repository)
+
+    render_click(lv, "open_repository_modal", %{"id" => repository.id})
+    lv |> form("#plugin-repository-form", %{"repository" => %{"name" => "renamed"}}) |> render_submit()
+    render_async(lv, 5_000)
+
+    assert has_element?(lv, "#select-plugin-release-form option[value='beta-sensor-v0.2.0'][selected]")
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='alpha-sensor']")
+  end
+
+  test "saving a new address for the selected repository clears the requested release", %{conn: conn} do
+    repository =
+      create_live_test_key_repository!("serviceradar-wasm-plugin-index.json", %{repo_url: @per_plugin_repo_url})
+
+    lv = render_per_plugin_release_request(conn, repository)
+
+    on_exit(fn -> Application.delete_env(:serviceradar_web_ng, :plugin_live_test_request_gate) end)
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_gate, self())
+    render_click(lv, "open_repository_modal", %{"id" => repository.id})
+    lv |> form("#plugin-repository-form", %{"repository" => %{"repo_url" => @external_repo_url}}) |> render_submit()
+
+    stub =
+      receive do
+        {:catalog_request_held, pid, url} ->
+          assert url =~ "carverauto/serviceradar-plugin-example-inventory"
+          pid
+      end
+
+    render_click(lv, "open_repository_modal", %{"id" => repository.id})
+    lv |> form("#plugin-repository-form", %{"repository" => %{"repo_url" => @per_plugin_repo_url}}) |> render_submit()
+    send(stub, :release_catalog_request)
+    render_async(lv, 5_000)
+
+    all_releases = FirstPartyReleaseClient.admin_all_releases_sentinel()
+    assert has_element?(lv, "#select-plugin-release-form option[value='#{all_releases}'][selected]")
+    refute has_element?(lv, "#select-plugin-release-form option[value='beta-sensor-v0.2.0'][selected]")
+    assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='alpha-sensor']")
   end
 
   test "the connected catalog load keeps the latest official release selected", %{
@@ -468,6 +1360,148 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
              lv,
              "#plugin-catalog button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
            )
+  end
+
+  test "a catalog row whose package lost its verification offers the import again", %{
+    conn: conn,
+    actor: actor
+  } do
+    package = create_catalog_package!(actor, "v2.0.0", "live-first-party-plugin", "2.0.0")
+
+    import_button =
+      "#plugin-catalog button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+
+    {:ok, verified_lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(verified_lv)
+    refute has_element?(verified_lv, import_button)
+
+    assert {:ok, _replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+    _intact = create_catalog_package!(actor, "v2.0.0", "live-intact-plugin", "1.0.0")
+
+    {:ok, replaced_lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(replaced_lv)
+    assert has_element?(replaced_lv, import_button)
+    assert html =~ "1 of 2 imported"
+    refute html =~ "All 1 imported"
+  end
+
+  test "a reviewed upload replacement from another release is kept and not offered for import", %{
+    conn: conn,
+    actor: actor
+  } do
+    config = Application.fetch_env!(:serviceradar_web_ng, :plugin_verification)
+    Application.put_env(:serviceradar_web_ng, :plugin_verification, Keyword.put(config, :allow_unsigned_uploads, true))
+
+    package = create_catalog_package!(actor, "v1.9.0", "live-first-party-plugin", "2.0.0")
+    assert {:ok, replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+    assert {:ok, _approved} = Packages.approve(replaced.id, %{}, actor: actor)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    refute has_element?(
+             lv,
+             "#plugin-catalog button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+           )
+
+    assert has_element?(lv, "#plugin-catalog tr", "kept (reviewed)")
+  end
+
+  test "a restore offered for a package approved after the page rendered changes nothing", %{
+    conn: conn,
+    actor: actor
+  } do
+    config = Application.fetch_env!(:serviceradar_web_ng, :plugin_verification)
+    Application.put_env(:serviceradar_web_ng, :plugin_verification, Keyword.put(config, :allow_unsigned_uploads, true))
+
+    package = create_catalog_package!(actor, "v2.0.0", "live-first-party-plugin", "2.0.0")
+    assert {:ok, replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+
+    import_button =
+      "#plugin-catalog button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+    assert has_element?(lv, import_button)
+
+    assert {:ok, approved} = Packages.approve(replaced.id, %{}, actor: actor)
+    assert approved.status == :approved
+
+    html = lv |> element(import_button) |> render_click()
+
+    assert html =~ "The package was approved or changed in the meantime; reload the page."
+    current = Ash.get!(PluginPackage, package.id, actor: actor)
+    assert current.status == :approved
+    assert current.approved_at == approved.approved_at
+    assert current.content_hash == Storage.sha256("replacement wasm payload")
+    assert current.gpg_verified_at == nil
+    assert current.gpg_key_id == nil
+    assert current.verification_status == "replaced_by_upload"
+    assert {:ok, {:binary, "replacement wasm payload"}} = Storage.fetch_blob(current.wasm_object_key)
+
+    {:ok, reloaded_lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    refute render_async(reloaded_lv) =~ ~r/All \d+ imported/
+  end
+
+  test "approving from a review page whose package changed since it rendered approves nothing", %{
+    conn: conn,
+    actor: actor
+  } do
+    config = Application.fetch_env!(:serviceradar_web_ng, :plugin_verification)
+    Application.put_env(:serviceradar_web_ng, :plugin_verification, Keyword.put(config, :allow_unsigned_uploads, true))
+
+    assert {:ok, %{failed: []}} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    assert package.status == :staged
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/#{package.id}")
+
+    assert {:ok, _replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+
+    selector = "form[phx-submit='approve_package']"
+    html = lv |> form(selector, review: %{approved_capabilities: "get_config"}) |> render_submit()
+
+    assert html =~ "The package changed since it was displayed; review it again"
+    assert html =~ Storage.sha256("replacement wasm payload")
+    assert Ash.get!(PluginPackage, package.id, actor: actor).status == :staged
+    assert has_element?(lv, "input[name='review[approved_capabilities]'][value='get_config']")
+    lv |> form(selector) |> render_submit()
+    approved = Ash.get!(PluginPackage, package.id, actor: actor)
+    assert approved.status == :approved
+    assert approved.approved_capabilities == ["get_config"]
+  end
+
+  test "approving from a review page whose package bundle changed since it rendered approves nothing", %{
+    conn: conn,
+    actor: actor
+  } do
+    assert {:ok, %{failed: []}} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    assert package.status == :staged
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/#{package.id}")
+
+    other_bundle = Storage.sha256("other bundle payload")
+
+    package
+    |> Ash.Changeset.for_update(:update, %{source_bundle_digest: other_bundle}, actor: actor)
+    |> Ash.update!()
+
+    html =
+      lv
+      |> form("form[phx-submit='approve_package']", review: %{approved_capabilities: "get_config"})
+      |> render_submit()
+
+    assert html =~ "The package changed since it was displayed; review it again"
+    current = Ash.get!(PluginPackage, package.id, actor: actor)
+    assert current.status == :staged
+    assert current.approved_at == nil
+    assert current.content_hash == package.content_hash
+    assert current.source_bundle_digest == other_bundle
   end
 
   test "the Updates view lists staged packages first and filters by status", %{
@@ -596,6 +1630,383 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     assert package.source_release_tag == "v2.0.0"
     assert package.source_bundle_digest == Storage.sha256(bundle())
     assert Storage.blob_exists?(package.wasm_object_key)
+  end
+
+  test "a release listing one plugin version twice offers its first entry once", %{conn: conn, actor: actor} do
+    twin_digest = put_twin_release!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert has_element?(
+             lv,
+             "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+           )
+
+    assert lv
+           |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-twin-plugin']")
+           |> render()
+
+    assert html =~
+             "Not offered for import (1): live-twin-plugin 2.0.0 - the release index lists this plugin id and version more than once"
+
+    assert html =~ "Import All (2)"
+
+    lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+    html = render_async(lv, 5_000)
+
+    assert html =~ "2 imported, 0 skipped (already imported)."
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert html =~ "All 2 imported"
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin']")
+
+    assert html =~
+             "Not offered for import (1): live-twin-plugin 2.0.0 - the release index lists this plugin id and version more than once"
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-twin-plugin"}, actor: actor)
+    assert package.source_bundle_digest == twin_digest
+    refute package.source_bundle_digest == String.duplicate("b", 64)
+  end
+
+  test "a catalog row for a plugin version listed twice imports the entry it displays", %{conn: conn, actor: actor} do
+    twin_digest = put_twin_release!()
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    lv
+    |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-twin-plugin']")
+    |> render_click()
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-twin-plugin"}, actor: actor)
+    assert package.source_bundle_digest == twin_digest
+    refute package.source_bundle_digest == String.duplicate("b", 64)
+  end
+
+  test "the catalog and the sync summary leave out the same entries of one release index", %{
+    conn: conn,
+    actor: actor
+  } do
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index_with_left_out_entries())
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert lv
+           |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']")
+           |> render()
+
+    refute has_element?(
+             lv,
+             "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-unversioned-plugin']"
+           )
+
+    assert html =~ "Showing 1 first-party plugin entry(s) from release v2.0.0."
+
+    assert lv |> element("#plugin-catalog-left-out") |> render() =~
+             "Not offered for import (2): live-first-party-plugin 2.0.0 - the release index lists this plugin id and version more than once; live-unversioned-plugin - the release index lists an entry without a version"
+
+    system_actor = SystemActor.system(:first_party_plugin_sync)
+    {:ok, repository} = Repositories.get_by_repo_url(@repo_url, actor: system_actor)
+
+    assert {:ok, summary} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    assert FirstPartySyncWorker.sync_summary(summary, "v2.0.0", repository)["left_out_entries"] ==
+             [
+               %{
+                 "plugin_id" => "live-first-party-plugin",
+                 "version" => "2.0.0",
+                 "reason" => "the release index lists this plugin id and version more than once"
+               },
+               %{
+                 "plugin_id" => "live-unversioned-plugin",
+                 "version" => nil,
+                 "reason" => "the release index lists an entry without a version"
+               }
+             ]
+  end
+
+  test "changing the selected release recomputes the left-out entries and the visible count", %{conn: conn} do
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, index_with_left_out_entries())
+    [old_entry] = old_index()["plugins"]
+
+    second_old_entry = %{
+      old_entry
+      | "plugin_id" => "old-second-plugin",
+        "name" => "Old Second Plugin",
+        "bundle_url" => "https://github.com/carverauto/serviceradar/releases/download/v1.0.0/old-second-plugin.zip",
+        "upload_signature_url" =>
+          "https://github.com/carverauto/serviceradar/releases/download/v1.0.0/old-second-plugin.upload-signature.json"
+    }
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, %{
+      "schema_version" => 1,
+      "plugins" => [old_entry, second_old_entry]
+    })
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    html = render_async(lv)
+
+    assert html =~ "Showing 1 first-party plugin entry(s) from release v2.0.0."
+    assert has_element?(lv, "#plugin-catalog-left-out")
+
+    html =
+      lv
+      |> form("form[phx-change='select_first_party_release']", %{release_tag: "v1.0.0"})
+      |> render_change()
+
+    assert html =~ "Showing 2 first-party plugin entry(s) from release v1.0.0."
+    refute has_element?(lv, "#plugin-catalog-left-out")
+
+    html =
+      lv
+      |> form("form[phx-change='select_first_party_release']", %{release_tag: "v2.0.0"})
+      |> render_change()
+
+    assert html =~ "Showing 1 first-party plugin entry(s) from release v2.0.0."
+    assert lv |> element("#plugin-catalog-left-out") |> render() =~ "Not offered for import (2):"
+  end
+
+  test "a row import of an entry the release index no longer offers imports nothing", %{conn: conn, actor: actor} do
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    [entry] = index()["plugins"]
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, %{
+      "schema_version" => 1,
+      "plugins" => [Map.delete(entry, "bundle_digest")]
+    })
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+
+    html =
+      lv
+      |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']")
+      |> render_click()
+
+    assert html =~ "First-party import failed"
+
+    assert_received {:catalog_request,
+                     "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/serviceradar-wasm-plugin-index.json"}
+
+    refute_received {:catalog_request,
+                     "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-first-party-plugin.zip"}
+
+    assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+  end
+
+  test "an entry whose bundle has no signature address does not displace a usable duplicate", %{
+    conn: conn,
+    actor: actor
+  } do
+    [entry] = index()["plugins"]
+
+    unsigned =
+      entry
+      |> Map.delete("upload_signature_url")
+      |> Map.put(
+        "bundle_url",
+        "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-first-party-plugin-unsigned.zip"
+      )
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, %{
+      "schema_version" => 1,
+      "plugins" => [unsigned, entry]
+    })
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    assert lv |> element("#plugin-catalog-left-out") |> render() =~
+             "Not offered for import (1): live-first-party-plugin 2.0.0 - the release index lists no complete artifact location"
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+
+    lv
+    |> element("button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']")
+    |> render_click()
+
+    assert_received {:catalog_request,
+                     "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-first-party-plugin.zip"}
+
+    refute_received {:catalog_request,
+                     "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-first-party-plugin-unsigned.zip"}
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    assert package.source_bundle_digest == Storage.sha256(bundle())
+
+    system_actor = SystemActor.system(:first_party_plugin_sync)
+    {:ok, repository} = Repositories.get_by_repo_url(@repo_url, actor: system_actor)
+
+    assert {:ok, summary} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    assert FirstPartySyncWorker.sync_summary(summary, "v2.0.0", repository)["left_out_entries"] ==
+             [
+               %{
+                 "plugin_id" => "live-first-party-plugin",
+                 "version" => "2.0.0",
+                 "reason" => "the release index lists no complete artifact location"
+               }
+             ]
+  end
+
+  test "a plugin version published by two releases is one catalog row and leaves neither release incomplete", %{
+    conn: conn,
+    actor: actor
+  } do
+    [entry] = index()["plugins"]
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, %{
+      "schema_version" => 1,
+      "plugins" => [
+        %{
+          entry
+          | "bundle_url" =>
+              "https://github.com/carverauto/serviceradar/releases/download/v1.0.0/live-first-party-plugin.zip",
+            "upload_signature_url" =>
+              "https://github.com/carverauto/serviceradar/releases/download/v1.0.0/live-first-party-plugin.upload-signature.json"
+        }
+      ]
+    })
+
+    stored = create_catalog_package!(actor, "v1.0.0", "live-first-party-plugin", "2.0.0")
+
+    for patch <- 1..Packages.default_list_limit() do
+      create_catalog_package!(actor, "v2.0.0", "live-window-filler", "0.0.#{patch}", @external_repo_url)
+    end
+
+    refute Enum.any?(Packages.list(%{}, actor: actor), &(&1.id == stored.id))
+    import_button = "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+    render_async(lv)
+
+    select_release = fn release_tag ->
+      lv
+      |> form("form[phx-change='select_first_party_release']", %{release_tag: release_tag})
+      |> render_change()
+
+      lv |> element("#plugin-catalog table") |> render()
+    end
+
+    table = select_release.(FirstPartyReleaseClient.admin_all_releases_sentinel())
+
+    assert [_one_row] = Regex.scan(~r/>live-first-party-plugin<\/div>/, table)
+    assert table =~ "v1.0.0"
+    refute table =~ "v2.0.0"
+    assert has_element?(lv, ~s(#plugin-catalog table a[href="/admin/plugins/#{stored.id}"]), "View")
+    refute has_element?(lv, import_button)
+    refute has_element?(lv, "#plugin-catalog-left-out")
+    assert lv |> element("button[phx-click='import_first_party_catalog'][disabled]") |> render() =~ "All 1 imported"
+    assert render(lv) =~ "Showing 1 first-party plugin entry(s) from release v1.0.0."
+
+    assert lv |> element("#plugin-catalog-repeats") |> render() =~
+             "live-first-party-plugin 2.0.0 is also published in release v2.0.0"
+
+    ids = Regex.scan(~r/ id="([^"]+)"/, render(lv), capture: :all_but_first)
+    assert ids == Enum.uniq(ids)
+
+    table = select_release.("v1.0.0")
+    assert [_one_row] = Regex.scan(~r/>live-first-party-plugin<\/div>/, table)
+    assert table =~ "v1.0.0"
+    refute has_element?(lv, import_button)
+
+    table = select_release.("v2.0.0")
+    assert [_one_row] = Regex.scan(~r/>live-first-party-plugin<\/div>/, table)
+    assert table =~ "v2.0.0"
+    assert has_element?(lv, import_button)
+
+    for release_tag <- ["v2.0.0", "v1.0.0"] do
+      assert {:ok, %{left_out: [], complete_release: true}} =
+               Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: release_tag, limit: 10)
+    end
+
+    assert {:ok, %{left_out: []}} = Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, limit: 10)
+  end
+
+  for action <- [:row_import, :import_all], change <- [:repo_url, :index_asset_name] do
+    @changed_action action
+    @changed_field change
+    test "#{action} after the repository's #{change} changed imports nothing and reloads the catalog", %{
+      conn: conn,
+      actor: actor
+    } do
+      repository = create_live_test_key_repository!()
+      {lv, import_button} = render_repository_catalog(conn, repository)
+
+      new_value =
+        case @changed_field do
+          :repo_url -> @per_plugin_repo_url
+          :index_asset_name -> "other-wasm-plugin-index.json"
+        end
+
+      repository
+      |> Ash.Changeset.for_update(:update, %{@changed_field => new_value}, actor: system_actor())
+      |> Ash.update!()
+
+      Application.put_env(:serviceradar_web_ng, :plugin_live_test_request_recorder, self())
+
+      html =
+        case @changed_action do
+          :row_import -> lv |> element(import_button) |> render_click()
+          :import_all -> lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+        end
+
+      assert html =~
+               "The repository changed since this catalog was loaded; the list was reloaded from its current settings."
+
+      html = render_async(lv, 5_000)
+
+      case @changed_field do
+        :repo_url ->
+          assert html =~ "(#{@per_plugin_repo_url})"
+          assert has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='beta-sensor']")
+
+        :index_asset_name ->
+          assert html =~ "but none had other-wasm-plugin-index.json"
+      end
+
+      refute has_element?(lv, import_button)
+      assert [] = requested_artifacts()
+      assert [] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    end
+  end
+
+  for action <- [:row_import, :import_all, :unattended_sync] do
+    @index_action action
+    test "#{action} from a repository with a custom index asset records that asset on the package", %{
+      conn: conn,
+      actor: actor
+    } do
+      repository = create_live_test_key_repository!("custom-index.json")
+
+      case @index_action do
+        :row_import ->
+          {lv, import_button} = render_repository_catalog(conn, repository)
+          lv |> element(import_button) |> render_click()
+
+        :import_all ->
+          {lv, _import_button} = render_repository_catalog(conn, repository)
+          lv |> element("button[phx-click='import_first_party_catalog']") |> render_click()
+          render_async(lv, 5_000)
+
+        :unattended_sync ->
+          assert :ok =
+                   FirstPartySyncWorker.perform(%Oban.Job{
+                     args: %{"force" => true, "repo_url" => repository.repo_url, "release_tag" => "v2.0.0"}
+                   })
+      end
+
+      assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+      assert package.source_repo_url == @external_repo_url
+      assert package.source_metadata["import_index_asset_name"] == "custom-index.json"
+    end
   end
 
   test "Import All reflects state, shows progress, and is idempotent", %{conn: conn} do
@@ -1452,6 +2863,49 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
              "registry.carverauto.dev/serviceradar/wasm-plugin-live-first-party-plugin:v2.0.0"
   end
 
+  test "without a signing secret an upload still shows the package as stored", %{conn: conn, actor: actor} do
+    assert {:ok, %{failed: []}} =
+             Packages.sync_first_party_plugins(actor: actor, repo_url: @repo_url, release_tag: "v2.0.0", limit: 10)
+
+    assert [package] = Packages.list(%{"plugin_id" => "live-first-party-plugin"}, actor: actor)
+    assert package.status == :staged
+    remove_signing_secret()
+    verified_at_id = "admin-plugin-package-#{package.id}-gpg-verified-at"
+
+    {:ok, lv, html} = live(conn, ~p"/admin/plugins/#{package.id}")
+
+    assert html =~ verified_at_id
+    refute html =~ "x-serviceradar-plugin-token"
+
+    upload =
+      file_input(lv, "form[phx-submit='upload_wasm']", :wasm_blob, [
+        %{name: "replacement.wasm", content: "replacement wasm payload", type: "application/wasm"}
+      ])
+
+    render_upload(upload, "replacement.wasm")
+    html = lv |> form("form[phx-submit='upload_wasm']") |> render_submit()
+
+    assert html =~ "Wasm blob uploaded"
+    refute html =~ verified_at_id
+    assert html =~ "Not verified"
+    assert html =~ ~r/Blob stored<\/div>\s*<div class="text-xs">Stored/
+  end
+
+  test "without a signing secret an approved package with a stored blob shows no upload warning", %{
+    conn: conn,
+    actor: actor
+  } do
+    package = create_approved_package_version!(actor, "live-no-secret-plugin", "1.0.0")
+    assert :ok = Storage.put_blob(Storage.object_key_for(package), "stored wasm payload")
+    remove_signing_secret()
+
+    {:ok, _lv, html} = live(conn, ~p"/admin/plugins/#{package.id}")
+
+    assert html =~ ~r/Blob stored<\/div>\s*<div class="text-xs">Stored/
+    refute html =~ "Upload the Wasm blob before assigning this package."
+    refute html =~ "x-serviceradar-plugin-token"
+  end
+
   def release do
     %{
       "tag_name" => "v2.0.0",
@@ -1492,6 +2946,11 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
           "name" => "serviceradar-wasm-plugin-index.json",
           "browser_download_url" =>
             "https://github.com/carverauto/serviceradar-plugin-example-inventory/releases/download/v2.0.0/serviceradar-wasm-plugin-index.json"
+        },
+        %{
+          "name" => "custom-index.json",
+          "browser_download_url" =>
+            "https://github.com/carverauto/serviceradar-plugin-example-inventory/releases/download/v2.0.0/custom-index.json"
         }
       ]
     }
@@ -1602,6 +3061,22 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     }
   end
 
+  def index_with_replaced_entry(include_pending?) do
+    replaced_entry = %{
+      "plugin_id" => "live-replaced-plugin",
+      "name" => "Live Replaced Plugin",
+      "version" => "1.0.0",
+      "bundle_url" => "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-replaced-plugin.zip",
+      "upload_signature_url" =>
+        "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-replaced-plugin.upload-signature.json",
+      "bundle_digest" => Storage.sha256("live replaced plugin bundle"),
+      "oci_ref" => "registry.carverauto.dev/serviceradar/wasm-plugin-live-replaced-plugin:v2.0.0"
+    }
+
+    pending = if include_pending?, do: index()["plugins"], else: []
+    %{"schema_version" => 1, "plugins" => pending ++ [replaced_entry]}
+  end
+
   def index_with_plugins(count) do
     %{
       "schema_version" => 1,
@@ -1680,6 +3155,143 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
       payload ->
         payload
     end
+  end
+
+  defp index_with_left_out_entries do
+    [entry] = index()["plugins"]
+
+    unversioned =
+      entry
+      |> Map.delete("version")
+      |> Map.merge(%{
+        "plugin_id" => "live-unversioned-plugin",
+        "name" => "Live Unversioned Plugin",
+        "bundle_url" => "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-unversioned-plugin.zip",
+        "upload_signature_url" =>
+          "https://github.com/carverauto/serviceradar/releases/download/v2.0.0/live-unversioned-plugin.upload-signature.json"
+      })
+
+    %{"schema_version" => 1, "plugins" => [entry, entry, unversioned]}
+  end
+
+  defp assert_catalog_cleared_for_new_source(lv, import_button) do
+    html = render(lv)
+    assert html =~ "(#{@per_plugin_repo_url})"
+    refute html =~ "(#{@external_repo_url})"
+    refute html =~ "first-party plugin entry(s)"
+    refute has_element?(lv, import_button)
+    refute has_element?(lv, "#select-plugin-release-form option[value='v2.0.0']")
+    refute has_element?(lv, "button[phx-click='import_first_party_catalog']:not([disabled])")
+
+    render_change(lv, "select_first_party_release", %{"release_tag" => "v2.0.0"})
+    refute has_element?(lv, "#select-plugin-release-form option[value='v2.0.0']")
+    refute has_element?(lv, import_button)
+  end
+
+  defp unread_catalog_requests(found \\ []) do
+    receive do
+      {:catalog_request, url} -> unread_catalog_requests([url | found])
+    after
+      0 -> found
+    end
+  end
+
+  defp requested_artifacts(found \\ []) do
+    receive do
+      {:catalog_request, url} ->
+        if String.ends_with?(url, ".zip") or String.ends_with?(url, ".upload-signature.json"),
+          do: requested_artifacts([url | found]),
+          else: requested_artifacts(found)
+    after
+      0 -> found
+    end
+  end
+
+  defp put_twin_release! do
+    twin_digest = put_twin_bundle!()
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_index, %{
+      "schema_version" => 1,
+      "plugins" =>
+        index()["plugins"] ++ [twin_entry("v2.0.0", twin_digest), twin_entry("v2.0.0", String.duplicate("b", 64))]
+    })
+
+    twin_digest
+  end
+
+  defp put_older_release_twin! do
+    twin_digest = put_twin_bundle!()
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_old_index, %{
+      "schema_version" => 1,
+      "plugins" => [twin_entry("v1.0.0", twin_digest)]
+    })
+  end
+
+  defp put_twin_bundle! do
+    manifest_yaml =
+      @manifest_yaml
+      |> String.replace("live-first-party-plugin", "live-twin-plugin")
+      |> String.replace("Live First-party Plugin", "Live Twin Plugin")
+
+    manifest = %{@manifest | "id" => "live-twin-plugin", "name" => "Live Twin Plugin"}
+
+    {:ok, {_name, twin_bundle}} =
+      :zip.create(~c"live-twin-plugin.zip", [{~c"plugin.yaml", manifest_yaml}, {~c"plugin.wasm", @wasm}], [:memory])
+
+    signature =
+      manifest
+      |> UploadSignature.verification_payload(Storage.sha256(@wasm))
+      |> then(&:crypto.sign(:eddsa, :none, &1, [Process.get(:live_first_party_private_key), :ed25519]))
+      |> Base.encode64()
+
+    original_bundle = Application.get_env(:serviceradar_web_ng, :plugin_live_test_twin_bundle)
+    original_signature = Application.get_env(:serviceradar_web_ng, :plugin_live_test_twin_signature)
+
+    on_exit(fn ->
+      restore_env(:plugin_live_test_twin_bundle, original_bundle)
+      restore_env(:plugin_live_test_twin_signature, original_signature)
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_twin_bundle, twin_bundle)
+
+    Application.put_env(:serviceradar_web_ng, :plugin_live_test_twin_signature, %{
+      "algorithm" => "ed25519",
+      "key_id" => "live-test",
+      "signature" => signature
+    })
+
+    Storage.sha256(twin_bundle)
+  end
+
+  defp twin_entry(release_tag, digest) do
+    %{
+      "plugin_id" => "live-twin-plugin",
+      "name" => "Live Twin Plugin",
+      "version" => "2.0.0",
+      "bundle_url" => "https://github.com/carverauto/serviceradar/releases/download/#{release_tag}/live-twin-plugin.zip",
+      "upload_signature_url" =>
+        "https://github.com/carverauto/serviceradar/releases/download/#{release_tag}/live-twin-plugin.upload-signature.json",
+      "bundle_digest" => digest
+    }
+  end
+
+  defp render_per_plugin_release_request(conn, repository) do
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => repository.id})
+    |> render_change()
+
+    render_async(lv, 5_000)
+
+    lv
+    |> form("form[phx-change='select_first_party_release']", %{release_tag: "beta-sensor-v0.2.0"})
+    |> render_change()
+
+    assert has_element?(lv, "#select-plugin-release-form option[value='beta-sensor-v0.2.0'][selected]")
+    refute has_element?(lv, "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='alpha-sensor']")
+    lv
   end
 
   defp create_approved_package_version!(actor, plugin_id, version, opts \\ []) do
@@ -1927,6 +3539,11 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     updated
   end
 
+  defp remove_signing_secret do
+    config = Application.fetch_env!(:serviceradar_web_ng, :plugin_storage)
+    Application.put_env(:serviceradar_web_ng, :plugin_storage, Keyword.delete(config, :signing_secret))
+  end
+
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 
@@ -1949,6 +3566,46 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
       """,
       [@repo_url, public_key]
     )
+  end
+
+  defp create_live_test_key_repository!(index_asset_name \\ "serviceradar-wasm-plugin-index.json", overrides \\ %{}) do
+    %{"live-test" => public_key} =
+      :serviceradar_web_ng
+      |> Application.fetch_env!(:plugin_verification)
+      |> Keyword.fetch!(:trusted_upload_signing_keys)
+
+    PluginRepository
+    |> Ash.Changeset.for_create(
+      :create,
+      Map.merge(
+        %{
+          name: "external",
+          repo_url: @external_repo_url,
+          index_asset_name: index_asset_name,
+          signing_key_id: "live-test",
+          signing_public_key: public_key,
+          enabled: true
+        },
+        overrides
+      ),
+      actor: system_actor()
+    )
+    |> Ash.create!()
+  end
+
+  defp render_repository_catalog(conn, repository) do
+    import_button =
+      "button[phx-click='import_first_party_plugin'][phx-value-plugin-id='live-first-party-plugin']"
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/plugins/catalog")
+
+    lv
+    |> form("#select-first-party-repository-form", %{"repository_id" => repository.id})
+    |> render_change()
+
+    render_async(lv)
+    assert has_element?(lv, import_button)
+    {lv, import_button}
   end
 
   defp create_repository!(name, repo_url) do
@@ -1991,6 +3648,27 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
     end)
   end
 
+  defp create_replaced_catalog_package!(actor) do
+    package = create_catalog_package!(actor, "v1.0.0", "live-replaced-plugin", "1.0.0")
+    assert {:ok, replaced} = Packages.upload_blob(package, "replacement wasm payload", actor: actor)
+    replaced
+  end
+
+  defp store_foreign_copy_of_catalog_entry!(actor) do
+    foreign_entry =
+      index()["plugins"]
+      |> hd()
+      |> Map.merge(%{"plugin_id" => "live-foreign-plugin", "name" => "Live Foreign Plugin"})
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :plugin_live_test_index,
+      %{"schema_version" => 1, "plugins" => index()["plugins"] ++ [foreign_entry]}
+    )
+
+    create_catalog_package!(actor, "v2.0.0", "live-foreign-plugin", "2.0.0", @external_repo_url)
+  end
+
   defp create_catalog_package!(actor, release_tag, plugin_id, version),
     do: create_catalog_package!(actor, release_tag, plugin_id, version, @repo_url)
 
@@ -2017,8 +3695,9 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageLiveTest do
                  source_release_tag: release_tag,
                  source_oci_ref: "registry.carverauto.dev/serviceradar/wasm-plugin-#{plugin_id}:#{release_tag}",
                  source_oci_digest: "sha256:#{plugin_id}-#{version}",
-                 source_bundle_digest: "sha256:bundle-#{plugin_id}-#{version}",
-                 content_hash: "sha256:#{plugin_id}-#{version}"
+                 source_bundle_digest: Storage.sha256(bundle()),
+                 content_hash: "sha256:#{plugin_id}-#{version}",
+                 gpg_verified_at: DateTime.utc_now()
                },
                actor: actor
              )

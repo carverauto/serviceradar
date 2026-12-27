@@ -263,7 +263,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporterTest do
     assert plugin.plugin_id == "hello-wasm"
     assert plugin.version == "1.2.3"
     assert plugin.release_tag == "v1.2.3"
-    assert plugin.import_ready?
+    assert {[^plugin], []} = FirstPartyImporter.release_candidates([plugin])
   end
 
   test "lists plugins from an exact release without consulting recent releases" do
@@ -275,7 +275,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporterTest do
     assert plugin.plugin_id == "hello-wasm"
     assert plugin.version == "1.2.3"
     assert plugin.release_tag == "v1.2.3"
-    assert plugin.import_ready?
+    assert {[^plugin], []} = FirstPartyImporter.release_candidates([plugin])
   end
 
   test "auto-sync discovery falls back to recent releases when the deployed tag is unpublished" do
@@ -358,7 +358,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporterTest do
     assert {:ok, [plugin]} = FirstPartyImporter.list_recent_plugins(%{"repo_url" => @repo_url}, 10)
     assert plugin.plugin_id == "hello-wasm"
     assert is_nil(plugin.oci_ref) or plugin.oci_ref == ""
-    assert plugin.import_ready?
+    assert {[^plugin], []} = FirstPartyImporter.release_candidates([plugin])
   end
 
   # fetch_direct_artifact/2 fails without the signature URL, so treating such an
@@ -371,7 +371,115 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporterTest do
     Process.put(:first_party_index_body, Jason.encode!(stripped))
 
     assert {:ok, [plugin]} = FirstPartyImporter.list_recent_plugins(%{"repo_url" => @repo_url}, 10)
-    refute plugin.import_ready?
+
+    assert {[], [%{"plugin_id" => "hello-wasm", "reason" => "the release index lists no complete artifact location"}]} =
+             FirstPartyImporter.release_candidates([plugin])
+  end
+
+  for {bundle_url, signature_url, oci_ref, expected} <- [
+        {"https://example.com/b.zip", "https://example.com/b.sig.json", "registry.example.com/p:v1",
+         {:direct, "https://example.com/b.zip", "https://example.com/b.sig.json"}},
+        {"https://example.com/b.zip", "https://example.com/b.sig.json", nil,
+         {:direct, "https://example.com/b.zip", "https://example.com/b.sig.json"}},
+        {"https://example.com/b.zip", nil, "registry.example.com/p:v1",
+         {:unavailable, "the release index lists no complete artifact location"}},
+        {"https://example.com/b.zip", nil, nil, {:unavailable, "the release index lists no complete artifact location"}},
+        {nil, "https://example.com/b.sig.json", "registry.example.com/p:v1", {:oci, "registry.example.com/p:v1"}},
+        {nil, "https://example.com/b.sig.json", nil,
+         {:unavailable, "the release index lists no complete artifact location"}},
+        {nil, nil, "registry.example.com/p:v1", {:oci, "registry.example.com/p:v1"}},
+        {nil, nil, nil, {:unavailable, "the release index lists no complete artifact location"}}
+      ] do
+    test "artifact source for bundle #{inspect(bundle_url)}, signature #{inspect(signature_url)}, OCI #{inspect(oci_ref)}" do
+      entry =
+        Map.reject(
+          %{
+            "bundle_url" => unquote(bundle_url),
+            "upload_signature_url" => unquote(signature_url),
+            "oci_ref" => unquote(oci_ref)
+          },
+          fn {_key, value} -> is_nil(value) end
+        )
+
+      assert FirstPartyImporter.artifact_source(entry) == unquote(Macro.escape(expected))
+    end
+  end
+
+  for {case_name, repeat_release_tag, expected_left_out, repeated?} <- [
+        {"two releases that each list it once", "v1.2.2", [], true},
+        {"one release index that lists it twice", "v1.2.3",
+         [
+           %{
+             "plugin_id" => "hello-wasm",
+             "version" => "1.2.3",
+             "reason" => "the release index lists this plugin id and version more than once"
+           }
+         ], false}
+      ] do
+    test "a plugin version listed by #{case_name} is offered once" do
+      assert {:ok, [plugin]} = FirstPartyImporter.list_release_plugins(%{"repo_url" => @repo_url}, "v1.2.3")
+      repeat = %{plugin | release_tag: unquote(repeat_release_tag)}
+
+      assert FirstPartyImporter.release_candidates([plugin, repeat]) ==
+               {[plugin], unquote(Macro.escape(expected_left_out))}
+
+      assert FirstPartyImporter.release_selection([plugin, repeat]) == %{
+               candidates: [plugin],
+               left_out: unquote(Macro.escape(expected_left_out)),
+               repeats: if(unquote(repeated?), do: [repeat], else: [])
+             }
+    end
+  end
+
+  test "an import of a plugin version the release index lists only without a bundle digest finds no entry" do
+    [entry] = index()["plugins"]
+
+    Process.put(
+      :first_party_index_body,
+      Jason.encode!(%{"schema_version" => 1, "plugins" => [Map.delete(entry, "bundle_digest")]})
+    )
+
+    assert {:error, :plugin_not_found} =
+             FirstPartyImporter.import(%{
+               "repo_url" => @repo_url,
+               "release_tag" => "v1.2.3",
+               "plugin_id" => "hello-wasm",
+               "version" => "1.2.3"
+             })
+  end
+
+  test "release entries without a plugin id or a version are listed and left out with their reasons" do
+    [entry] = index()["plugins"]
+
+    Process.put(
+      :first_party_index_body,
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "plugins" => [entry, Map.delete(entry, "plugin_id"), Map.delete(entry, "version"), entry]
+      })
+    )
+
+    assert {:ok, listed} = FirstPartyImporter.list_release_plugins(%{"repo_url" => @repo_url}, "v1.2.3")
+    assert length(listed) == 4
+
+    assert {[%{plugin_id: "hello-wasm", version: "1.2.3"}],
+            [
+              %{
+                "plugin_id" => nil,
+                "version" => "1.2.3",
+                "reason" => "the release index lists an entry without a plugin id"
+              },
+              %{
+                "plugin_id" => "hello-wasm",
+                "version" => nil,
+                "reason" => "the release index lists an entry without a version"
+              },
+              %{
+                "plugin_id" => "hello-wasm",
+                "version" => "1.2.3",
+                "reason" => "the release index lists this plugin id and version more than once"
+              }
+            ]} = FirstPartyImporter.release_candidates(listed)
   end
 
   test "summarizes recent releases without first-party plugin index assets" do

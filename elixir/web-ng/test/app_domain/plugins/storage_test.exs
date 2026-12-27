@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
   alias Gnat.Jetstream.API.Object
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadarWebNG.Plugins.Storage
+  alias ServiceRadarWebNG.PluginStorageTestClient
 
   @moduletag :db_free
 
@@ -35,7 +36,7 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
   end
 
   test "sign_token/verify_token round trip" do
-    {token, _expires_at} =
+    {:ok, {token, _expires_at}} =
       Storage.sign_token(:download, "pkg-1", "plugins/http/1.0.0/pkg-1.wasm", 60)
 
     assert {:ok, %{id: "pkg-1", key: "plugins/http/1.0.0/pkg-1.wasm"}} =
@@ -43,13 +44,40 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
   end
 
   test "verify_token rejects tampered token" do
-    {token, _expires_at} =
+    {:ok, {token, _expires_at}} =
       Storage.sign_token(:download, "pkg-1", "plugins/http/1.0.0/pkg-1.wasm", 60)
 
     [payload, sig] = String.split(token, ".", parts: 2)
     tampered = payload <> "." <> sig <> "A"
 
     assert {:error, :invalid_token} = Storage.verify_token(:download, tampered)
+  end
+
+  test "sign_token and verify_token refuse a missing or blank signing secret" do
+    payload =
+      Jason.encode!(%{
+        "id" => "pkg-1",
+        "key" => "plugins/http/1.0.0/pkg-1.wasm",
+        "exp" => DateTime.to_unix(DateTime.utc_now()) + 60,
+        "act" => "upload"
+      })
+
+    token = fn secret ->
+      Base.url_encode64(payload, padding: false) <>
+        "." <> Base.url_encode64(:crypto.mac(:hmac, :sha256, secret, payload), padding: false)
+    end
+
+    # The payload is valid: it verifies when signed with the configured secret.
+    assert {:ok, %{id: "pkg-1"}} = Storage.verify_token(:upload, token.("test-secret"))
+
+    for secret <- [nil, "", "   "] do
+      put_storage_config(signing_secret: secret)
+
+      assert {:error, :invalid_token} = Storage.verify_token(:upload, token.(""))
+
+      assert {:error, :signing_secret_not_configured} =
+               Storage.sign_token(:upload, "pkg-1", "plugins/http/1.0.0/pkg-1.wasm", 60)
+    end
   end
 
   test "upload_url/download_url return queryless endpoints" do
@@ -79,11 +107,11 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
 
   test "JetStream client stores and fetches plugin blobs without filesystem paths" do
     store_name = :"sr_plugin_storage_test_#{System.unique_integer([:positive])}"
-    {:ok, _store} = ServiceRadarWebNG.PluginStorageTestClient.start_link(store_name)
+    {:ok, _store} = PluginStorageTestClient.start_link(store_name)
 
     Application.put_env(:serviceradar_web_ng, :plugin_storage,
       backend: :jetstream,
-      jetstream_client: ServiceRadarWebNG.PluginStorageTestClient,
+      jetstream_client: PluginStorageTestClient,
       test_store: store_name,
       signing_secret: "test-secret"
     )
@@ -97,11 +125,151 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
     assert {:error, :unsupported_backend} = Storage.blob_path(key)
   end
 
+  describe "replacing a stored object" do
+    setup do
+      store_name = :"sr_plugin_storage_test_#{System.unique_integer([:positive])}"
+      {:ok, _store} = PluginStorageTestClient.start_link(store_name)
+      put_storage_config(jetstream_client: PluginStorageTestClient, test_store: store_name)
+
+      key = "plugins/http-check/1.0.0/pkg-1.wasm"
+      original = :binary.copy("o", 300_000)
+      assert :ok = Storage.put_blob(key, original)
+      assert [original_chunk_id] = PluginStorageTestClient.chunk_ids()
+
+      %{key: key, original: original, original_chunk_id: original_chunk_id}
+    end
+
+    test "a chunk that cannot be published leaves the previous object readable", ctx do
+      PluginStorageTestClient.fail_next_chunk(2, :chunk_rejected)
+
+      assert {:error, :chunk_rejected} = Storage.put_blob(ctx.key, :binary.copy("n", 300_000))
+
+      assert {:ok, {:binary, original}} = Storage.fetch_blob(ctx.key)
+      assert original == ctx.original
+      assert PluginStorageTestClient.chunk_ids() == [ctx.original_chunk_id]
+    end
+
+    test "metadata describes all three chunks including the short final chunk", ctx do
+      assert %{chunks: 3, size: 300_000, digest: digest} = PluginStorageTestClient.metadata(ctx.key)
+      assert Base.encode16(digest, case: :lower) == "be3712ade55e2bff0f2e2b718234bf55719090e749ece2746725cde2322bb960"
+      assert {:ok, {:binary, payload}} = Storage.fetch_blob(ctx.key)
+      assert payload == ctx.original
+    end
+
+    test "a chunk the stream refuses leaves the previous object readable", ctx do
+      PluginStorageTestClient.reject_next_chunk(2)
+
+      assert {:error, {:jetstream, _error}} = Storage.put_blob(ctx.key, :binary.copy("n", 300_000))
+
+      assert_original_only(ctx)
+    end
+
+    test "metadata the stream refuses leaves the previous object readable", ctx do
+      PluginStorageTestClient.reject_next_put()
+
+      assert {:error, {:jetstream, _error}} = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert_original_only(ctx)
+    end
+
+    test "no response on a first write removes the attempted chunks", ctx do
+      PluginStorageTestClient.fail_next_put(:no_responders)
+      assert {:error, :no_responders} = Storage.put_blob(ctx.key <> ".new", "payload")
+      assert PluginStorageTestClient.chunk_ids() == [ctx.original_chunk_id]
+    end
+
+    test "metadata stored before its answer was lost completes the replacement", ctx do
+      PluginStorageTestClient.lose_next_put_reply()
+
+      assert :ok = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert {:ok, {:binary, "replacement payload"}} = Storage.fetch_blob(ctx.key)
+      assert [new_chunk_id] = PluginStorageTestClient.chunk_ids()
+      assert new_chunk_id != ctx.original_chunk_id
+    end
+
+    test "metadata that lands after the timeout makes the object read as incomplete, never as the new bytes", ctx do
+      PluginStorageTestClient.delay_next_put()
+      assert {:error, :timeout} = Storage.put_blob(ctx.key, "replacement payload")
+      assert {:ok, {:binary, original}} = Storage.fetch_blob(ctx.key)
+      assert original == ctx.original
+
+      PluginStorageTestClient.finish_delayed_put()
+
+      assert {:error, :object_incomplete} = Storage.fetch_blob(ctx.key)
+      assert %{chunks: 1, size: 19} = PluginStorageTestClient.metadata(ctx.key)
+      assert {:error, :object_incomplete} = Storage.fetch_verified_blob(ctx.key, Storage.sha256("replacement payload"))
+    end
+
+    test "metadata that never lands after the timeout leaves the previous object whole", ctx do
+      PluginStorageTestClient.delay_next_put()
+      assert {:error, :timeout} = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert_original_only(ctx)
+    end
+
+    test "an unknown metadata outcome that cannot be checked removes only the attempt's chunks", ctx do
+      PluginStorageTestClient.fail_next_put(:timeout)
+      PluginStorageTestClient.fail_info_after_put(:info_unavailable)
+
+      assert {:error, :timeout} = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert_original_only(ctx)
+    end
+
+    test "an unknown metadata outcome whose chunks cannot be removed is logged as an error", ctx do
+      PluginStorageTestClient.delay_next_put()
+      PluginStorageTestClient.fail_next_purge(:purge_unavailable)
+
+      log =
+        capture_log([level: :error], fn ->
+          assert {:error, :timeout} = Storage.put_blob(ctx.key, "replacement payload")
+        end)
+
+      assert log =~ "import the package again name=#{ctx.key}"
+      assert {:ok, {:binary, original}} = Storage.fetch_blob(ctx.key)
+      assert original == ctx.original
+    end
+
+    test "a connection exit while a chunk is published removes the attempt's chunks", ctx do
+      PluginStorageTestClient.exit_next_chunk(2)
+
+      assert {:error, {:exit, _reason}} = Storage.put_blob(ctx.key, :binary.copy("n", 300_000))
+
+      assert_original_only(ctx)
+    end
+
+    test "a connection exit while the metadata is published removes the attempt's chunks", ctx do
+      PluginStorageTestClient.exit_next_put()
+
+      assert {:error, {:exit, _reason}} = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert_original_only(ctx)
+    end
+
+    test "a connection exit while the write is settled removes the attempt's chunks", ctx do
+      PluginStorageTestClient.delay_next_put()
+      PluginStorageTestClient.fail_info_after_put(:exit)
+
+      assert {:error, :timeout} = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert_original_only(ctx)
+    end
+
+    test "a completed replacement reads the new bytes and drops the previous chunks", ctx do
+      assert :ok = Storage.put_blob(ctx.key, "replacement payload")
+
+      assert {:ok, {:binary, "replacement payload"}} = Storage.fetch_blob(ctx.key)
+      assert [new_chunk_id] = PluginStorageTestClient.chunk_ids()
+      assert new_chunk_id != ctx.original_chunk_id
+    end
+  end
+
   test "fetch_verified_blob returns only bytes that match the recorded hash" do
     store_name = :"sr_plugin_storage_test_#{System.unique_integer([:positive])}"
-    {:ok, _store} = ServiceRadarWebNG.PluginStorageTestClient.start_link(store_name)
+    {:ok, _store} = PluginStorageTestClient.start_link(store_name)
 
-    put_storage_config(jetstream_client: ServiceRadarWebNG.PluginStorageTestClient, test_store: store_name)
+    put_storage_config(jetstream_client: PluginStorageTestClient, test_store: store_name)
 
     key = "plugins/http-check/1.0.0/pkg-1.wasm"
     # SHA-256 of "wasm payload"
@@ -171,6 +339,12 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
       assert log =~ "configured=#{@gib} stored=#{3 * @gib} current=#{4 * @gib}"
       refute_received {:js, "$JS.API.STREAM.UPDATE." <> _, _}
     end
+  end
+
+  defp assert_original_only(ctx) do
+    assert {:ok, {:binary, original}} = Storage.fetch_blob(ctx.key)
+    assert original == ctx.original
+    assert PluginStorageTestClient.chunk_ids() == [ctx.original_chunk_id]
   end
 
   defp put_storage_config(opts) do

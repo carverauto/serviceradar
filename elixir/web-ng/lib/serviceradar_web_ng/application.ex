@@ -104,6 +104,7 @@ defmodule ServiceRadarWebNG.Application do
 
     # Loudly surface the local-login break-glass switch when it is active.
     maybe_warn_break_glass()
+    ServiceRadar.Plugins.StorageToken.warn_if_signing_secret_missing()
 
     # Check core-elx availability for cluster coordination
     check_core_elx_health()

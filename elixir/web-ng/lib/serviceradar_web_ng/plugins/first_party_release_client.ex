@@ -131,9 +131,9 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyReleaseClient do
   # Sentinel release option in the Plugins settings UI meaning "every release
   # this repository publishes" (see @all_releases_tag in
   # Plugins.CatalogLive). It is not a GitHub tag, so the
-  # unattended-sync fallback must not treat it as an unpublished deployed tag:
-  # the admin import keeps its historical exact-only lookup and the 404
-  # surfaces instead of silently importing another feed.
+  # unattended-sync fallback must not treat it as an unpublished deployed tag.
+  # The catalog page never sends it as a release tag: Import All with this
+  # option selected imports from the recent-release listing the page shows.
   @admin_all_releases_sentinel "__all_releases__"
 
   @doc """
