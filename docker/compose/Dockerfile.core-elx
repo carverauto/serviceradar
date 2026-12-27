@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ServiceRadar Core-ELX
 # Primary coordination node for the ERTS cluster
 #
@@ -69,7 +70,8 @@ COPY elixir/serviceradar_core_elx ./elixir/serviceradar_core_elx
 
 WORKDIR /app/elixir/serviceradar_core_elx
 
-ENV MIX_ENV=prod
+ENV MIX_ENV=prod \
+    CARGO_TARGET_DIR=/opt/cargo-target
 
 # Install Hex and Rebar
 RUN mix local.hex --force && mix local.rebar --force
@@ -77,11 +79,20 @@ RUN mix local.hex --force && mix local.rebar --force
 # Get and compile dependencies. --check-locked keeps the compose image from
 # silently diverging from the committed lock (and the Bazel release closure):
 # a stale lock fails the build loudly instead of resolving newer deps.
-RUN mix deps.get --only prod --check-locked
-RUN mix deps.compile
+RUN --mount=type=cache,id=hex-packages,target=/root/.hex/packages \
+    mix deps.get --only prod --check-locked
+RUN --mount=type=cache,id=cargo-registry,target=/root/.cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/root/.cargo/git \
+    --mount=type=cache,id=cargo-target-core-elx,target=/opt/cargo-target \
+    --mount=type=cache,id=rustler-core-elx,target=/app/elixir/serviceradar_core_elx/_build/prod/rustler_crates \
+    mix deps.compile
 
 # Compile the application
-RUN mix compile
+RUN --mount=type=cache,id=cargo-registry,target=/root/.cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/root/.cargo/git \
+    --mount=type=cache,id=cargo-target-core-elx,target=/opt/cargo-target \
+    --mount=type=cache,id=rustler-core-elx,target=/app/elixir/serviceradar_core_elx/_build/prod/rustler_crates \
+    mix compile
 
 # Build the release
 RUN mix release serviceradar_core_elx
