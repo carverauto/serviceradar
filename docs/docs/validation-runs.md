@@ -100,6 +100,12 @@ timeout, plus group overrides).
 Only that host is re-probed. The agent's scheduled fleet-wide sweep is
 not started.
 
+Validation sends [ad-hoc scans](./api-reference.md#ad-hoc-scan-targets)
+as the system actor. When scans are restricted to inventory, use the
+device's inventory IP. A secondary registered address can resolve to a UID
+at creation time and still cause the entire batch for that agent to be
+refused at dispatch.
+
 A device that matches no covering group for a vantage is `uncovered` for
 that vantage. ServiceRadar does not invent ICMP.
 
