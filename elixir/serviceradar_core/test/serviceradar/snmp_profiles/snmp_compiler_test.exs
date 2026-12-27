@@ -4763,6 +4763,63 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "an agent owning only targets that emit no OIDs reads no encrypted credentials", %{
+      actor: actor,
+      gateway_id: gateway_id
+    } do
+      profile = create_gateway_profile(gateway_id, actor)
+      agent_id = "agent-#{gateway_id}"
+      own = %{community: "target-secret"}
+
+      tuned =
+        explicit_target(
+          profile,
+          "Tuned #{gateway_id}",
+          ServiceRadar.TestSupport.unique_device_ip(),
+          own,
+          actor
+        )
+
+      SNMPOIDConfig
+      |> Ash.Changeset.for_create(
+        :create,
+        %{snmp_target_id: tuned.id, oid: "1.3.6.1.2.1.1.3.0", name: "sysUpTime", scale: 8.0},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      SNMPTarget
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(
+          %{
+            snmp_profile_id: profile.id,
+            name: "Silent #{gateway_id}",
+            host: ServiceRadar.TestSupport.unique_device_ip(),
+            port: 161,
+            version: :v2c
+          },
+          own
+        ),
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {reads, result} =
+        credential_byte_reads(fn ->
+          SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+        end)
+
+      assert {:ok, %{"targets" => []}} = result
+      assert reads == []
+
+      {profile_id, tuned_id} = {profile.id, tuned.id}
+
+      assert_received {:ambiguous_oid, %{count: 1},
+                       %{profile_id: ^profile_id, target_id: ^tuned_id, agent_id: ^agent_id}}
+    end
+
+    @tag :integration
     test "a target's conflict is logged once, and again when it returns after its OIDs were removed",
          %{actor: actor, gateway_id: gateway_id} do
       profile = create_gateway_profile(gateway_id, actor)
@@ -5503,6 +5560,39 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       {drain_queries(0), result}
     after
       :telemetry.detach(handler)
+    end
+  end
+
+  defp credential_byte_reads(fun) do
+    handler = "snmp-compiler-byte-reads-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          if self() == test_pid, do: send(test_pid, {:repo_sql, metadata[:query]})
+        end,
+        nil
+      )
+
+    try do
+      result = fun.()
+      {drain_byte_reads([]), result}
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  defp drain_byte_reads(reads) do
+    receive do
+      {:repo_sql, sql} ->
+        if is_binary(sql) and sql =~ ~r/^SELECT [^()]*_encrypted"[^()]* FROM /,
+          do: drain_byte_reads([sql | reads]),
+          else: drain_byte_reads(reads)
+    after
+      0 -> Enum.reverse(reads)
     end
   end
 

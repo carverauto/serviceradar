@@ -1315,10 +1315,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              actor
            ),
          {:ok, identities} <- target_identities(owned_targets, ownership, opts, actor),
-         {:ok, owned_targets} <- CredentialResolver.load_credential_bytes(owned_targets, actor),
-         {:ok, profile} <- profile_credential_bytes(owned_targets, profile, actor) do
+         {emitting, silent} = Enum.split_with(owned_targets, &emitting_target?/1),
+         {:ok, emitting} <- CredentialResolver.load_credential_bytes(emitting, actor),
+         {:ok, profile} <- profile_credential_bytes(emitting, profile, actor) do
       compiled =
-        owned_targets
+        (emitting ++ silent)
         |> Enum.sort_by(&target_sort_key/1)
         |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
           target_opts = Keyword.put(opts, :device_uid, Map.get(identities, target.id))
@@ -1773,8 +1774,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp emitting_explicit(explicit),
-    do: Enum.filter(explicit, &match?({:ok, [_ | _]}, compile_oids(&1.target.oid_configs)))
+  defp emitting_explicit(explicit), do: Enum.filter(explicit, &emitting_target?(&1.target))
+
+  defp emitting_target?(target), do: match?({:ok, [_ | _]}, compile_oids(target.oid_configs))
 
   defp query_identity_uids(_users, %{query_oids?: false}, _actor), do: {:ok, MapSet.new()}
 
