@@ -69,6 +69,7 @@ fn read_client_port(ports_dir: &Path, deadline: Instant) -> u16 {
 }
 
 pub struct TestNats {
+    #[allow(dead_code)]
     pub url: String,
     _proc: Proc,
     _dir: tempfile::TempDir,

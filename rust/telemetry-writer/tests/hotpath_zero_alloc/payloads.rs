@@ -74,7 +74,11 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
         encode_bytes_field(2, &any, &mut ingest);
         encode_bytes_field(6, &ingest, &mut log_rec);
     } else {
-        encode_bytes_field(6, &encode_kv_string("event_type", &"A".repeat(300)), &mut log_rec);
+        encode_bytes_field(
+            6,
+            &encode_kv_string("event_type", &"A".repeat(300)),
+            &mut log_rec,
+        );
     }
     encode_bytes_field(6, &encode_kv_string("source_ip", source_ip), &mut log_rec);
     encode_bytes_field(
@@ -128,7 +132,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
     encode_str_field(1, "system.cpu.utilization", &mut metric); // name
     encode_str_field(2, "gauge", &mut metric); // metric_type
     encode_varint_field(3, 1, &mut metric); // kind = METRIC_KIND_GAUGE
-    if (offset_ns / 100_000_000) % 2 == 0 {
+    if (offset_ns / 100_000_000).is_multiple_of(2) {
         encode_str_field(6, "1", &mut metric);
     }
     encode_bytes_field(
@@ -136,12 +140,24 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     ); // tags
-    encode_bytes_field(30, &encode_string_map_entry("label", "metric_name \"example\"\n"), &mut metric);
-    encode_bytes_field(31, &encode_string_map_entry("region", "example"), &mut metric);
+    encode_bytes_field(
+        30,
+        &encode_string_map_entry("label", "metric_name \"example\"\n"),
+        &mut metric,
+    );
+    encode_bytes_field(
+        31,
+        &encode_string_map_entry("region", "example"),
+        &mut metric,
+    );
     for i in 0..point_count {
         let mut pt = Vec::new();
         encode_f64_field(1, 0.125 + (i as f64) * 0.001, &mut pt); // value
-        encode_varint_field(4, SYNTHETIC_TS_NANOS + offset_ns + (i as u64) * 1_000_000, &mut pt); // observed_at_unix_nano
+        encode_varint_field(
+            4,
+            SYNTHETIC_TS_NANOS + offset_ns + (i as u64) * 1_000_000,
+            &mut pt,
+        ); // observed_at_unix_nano
         encode_bytes_field(
             20,
             &encode_string_map_entry("core", &i.to_string()),
@@ -158,7 +174,10 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
     encode_bytes_field(3, &identity, &mut batch);
     encode_varint_field(6, SYNTHETIC_TS_NANOS, &mut batch); // emitted_at_unix_nano
     encode_bytes_field(20, &metric, &mut batch); // metrics
-    for (name, kind) in [("ifInOctets", "snmp"), ("network.bytes_recv", "sysmon.network")] {
+    for (name, kind) in [
+        ("ifInOctets", "snmp"),
+        ("network.bytes_recv", "sysmon.network"),
+    ] {
         let mut sample = Vec::new();
         encode_str_field(1, name, &mut sample);
         encode_str_field(2, kind, &mut sample);
@@ -166,11 +185,20 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         encode_f64_field(1, 42.0, &mut point);
         encode_varint_field(7, 7, &mut point);
         if kind == "snmp" {
-            encode_bytes_field(31, &encode_string_map_entry("oid", "1.3.6.1.2.1.2.2.1.10.7"), &mut sample);
+            encode_bytes_field(
+                31,
+                &encode_string_map_entry("oid", "1.3.6.1.2.1.2.2.1.10.7"),
+                &mut sample,
+            );
         } else {
-            encode_bytes_field(20, &encode_string_map_entry("interface", "eth0"), &mut point);
+            encode_bytes_field(
+                20,
+                &encode_string_map_entry("interface", "eth0"),
+                &mut point,
+            );
             for (key, value) in [
-                ("interface_kind", "ethernet"), ("oper_state", "up"),
+                ("interface_kind", "ethernet"),
+                ("oper_state", "up"),
                 ("interface_mac", "00:00:5e:00:53:01"),
             ] {
                 encode_bytes_field(21, &encode_string_map_entry(key, value), &mut point);
@@ -289,7 +317,8 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
 
 pub fn snapshots_with_settings(settings: &[u8]) -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
-    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings)
+        .unwrap();
     let rules = br#"{"event_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000017","enabled":true,"signal":"event",
          "priority":44,"name":"causal_prediction_health_finding",
@@ -326,7 +355,8 @@ pub fn snapshots_with_settings(settings: &[u8]) -> SnapshotRegistry {
          "match":{"subject_prefix":"logs.normalized.","severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"kelvin"},
          "event":{"alert":true,"metadata":{"category":"example"}}}
     ]}"#;
-    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules)
+        .unwrap();
 
     let mut oui_entries = BTreeMap::new();
     oui_entries.insert("00:00:5E".to_owned(), "IANA-Example-Vendor".to_owned());
