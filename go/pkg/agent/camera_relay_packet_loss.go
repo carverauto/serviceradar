@@ -80,7 +80,7 @@ func (n *cameraRelayNumbering) observeRTP(rtpSequence uint16) cameraRelayRTPOrde
 	return cameraRelayRTPNext
 }
 
-// handleCameraRelayH264DecodeError handles an error from rtph264.Decoder.Decode.
+// handleCameraRelayH264DecodeError handles an error from rtph264.Decoder.Decode2.
 // Incomplete frames wait for more packets; recoverable packet loss closes the
 // keyframe gate and skips a chunk number; unrecoverable errors and resync
 // timeouts fail the relay stream.

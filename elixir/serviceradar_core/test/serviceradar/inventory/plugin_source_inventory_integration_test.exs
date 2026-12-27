@@ -6,6 +6,7 @@ defmodule ServiceRadar.Inventory.PluginSourceInventoryIntegrationTest do
   alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceSourceObservation
+  alias ServiceRadar.Inventory.DeviceSourceObservationIngestor
   alias ServiceRadar.Inventory.DeviceSourceSnapshot
   alias ServiceRadar.Inventory.SourceInventoryReader
   alias ServiceRadar.Inventory.SyncIngestor
@@ -138,6 +139,104 @@ defmodule ServiceRadar.Inventory.PluginSourceInventoryIntegrationTest do
 
     assert length(observations!(actor, instance)) == 2
     assert snapshot!(actor, instance).collection_id == second_collection
+  end
+
+  test "a collection stores and then replaces every field of its observations", %{actor: actor} do
+    suffix = unique_suffix()
+    instance = "fields-#{suffix}"
+
+    assert :ok =
+             DeviceDiscoveryIngestor.ingest(
+               inventory_payload(
+                 "devices-#{suffix}",
+                 "devices-#{suffix}",
+                 ~U[2026-07-13 17:00:00Z],
+                 [
+                   inventory_device("401", "site01-sw-401", "SNX#{suffix}401"),
+                   inventory_device("402", "site01-sw-402", "SNX#{suffix}402")
+                 ]
+               ),
+               %{partition: "default"},
+               actor: actor
+             )
+
+    [first_uid, second_uid] =
+      actor |> observations!("devices-#{suffix}") |> Enum.map(& &1.device_id) |> Enum.sort()
+
+    first_time = ~U[2026-07-13 18:00:00.000001Z]
+    second_time = ~U[2026-07-14 18:00:00.123456Z]
+
+    full = %{
+      hostname: ~s(site01 "sw", {1}\\n),
+      ip: "192.0.2.41",
+      mac: "02:00:00:00:04:01",
+      serial_number: "NULL",
+      vendor_name: "",
+      model: "Modèle ü",
+      device_type: "Switch",
+      site_name: "SITE01",
+      management_status: "Managed",
+      metadata: %{"list" => [1, nil, "a"], "map" => %{"on" => true}, "number" => 1.5}
+    }
+
+    empty = full |> Map.new(fn {field, _value} -> {field, nil} end) |> Map.put(:metadata, %{})
+
+    activate = fn collection, hash, time, fields_by_object ->
+      snapshot = %{
+        partition: "default",
+        source: "example-inventory",
+        source_instance: instance,
+        collection_id: "#{collection}-#{suffix}",
+        content_hash: String.duplicate(hash, 64),
+        query_hash: nil,
+        observed_at: time,
+        metadata: %{}
+      }
+
+      expected =
+        for {object, uid, fields} <- fields_by_object, into: %{} do
+          observation =
+            snapshot
+            |> Map.delete(:observed_at)
+            |> Map.merge(fields)
+            |> Map.merge(%{
+              device_id: uid,
+              source_object_id: object,
+              source_integration_id: "example-inventory:#{suffix}:#{object}",
+              present: true,
+              first_observed_at: time,
+              last_observed_at: time,
+              absent_since: nil
+            })
+
+          {object, observation}
+        end
+
+      assert :ok =
+               DeviceSourceObservationIngestor.activate_resolved(snapshot, Map.values(expected))
+
+      stored = Map.new(observations!(actor, instance), &{&1.source_object_id, &1})
+
+      for {object, observation} <- expected do
+        fields = Map.keys(observation) -- [:first_observed_at]
+        assert Map.take(stored[object], fields) == Map.take(observation, fields)
+        assert stored[object].first_observed_at == first_time
+      end
+
+      stored
+    end
+
+    before =
+      activate.("first", "a", first_time, [{"1", first_uid, full}, {"2", second_uid, empty}])
+
+    later =
+      activate.("second", "b", second_time, [{"1", first_uid, empty}, {"2", second_uid, full}])
+
+    for object <- ["1", "2"] do
+      assert later[object].id == before[object].id
+      assert later[object].inserted_at == before[object].inserted_at
+      assert DateTime.after?(later[object].updated_at, before[object].updated_at)
+    end
   end
 
   test "same IP and hostname do not merge devices with conflicting scoped serials", %{

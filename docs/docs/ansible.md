@@ -130,7 +130,9 @@ ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `do
 | `AWX_CONTROLLER_HEALTH_INTERVAL_SECONDS` | `30` | `ControllerHealthWorker` cadence (one `awx.ping` per registered controller). |
 | `ANSIBLE_CATALOG_BASE_DIR` | `/var/lib/serviceradar/ansible_catalog` (Helm and Compose) | Base directory for `GitCatalogSyncWorker` repo clones. The Helm chart mounts a writable `emptyDir` here; clones are recreated after pod replacement, while catalog metadata remains in CNPG. |
 
-Core images include Git for catalog synchronization. The Helm chart also mounts
+Core images include Git for catalog synchronization. Catalog sync ignores
+system Git configuration. If you build a custom image, settings such as a proxy
+or CA configured only in `/etc/gitconfig` will not apply. The Helm chart also mounts
 a writable `/tmp` for Git and other temporary files.
 
 Set `ANSIBLE_CATALOG_BASE_DIR` to a non-empty path writable by core. It populates
@@ -258,15 +260,29 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 | Field | Notes |
 |---|---|
 | Name | Unique. |
-| Ref | Branch or tag. Default `main`. |
+| Ref | See the [Git source rules](./ansible-provisioning-api.md#configuration-lifecycle) for accepted names and defaults. |
 | Description | Optional. |
-| Git URL | HTTPS only. SSH is a v2 feature. |
-| Deploy token secret ID | Leave blank. See the supported repository constraints in the [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle). |
+| Git URL | Enter the public HTTPS clone URL. |
+| Deploy token secret ID | Leave blank. |
 | Sync interval (s) | `GitCatalogSyncWorker` cadence. Min 60s; default 600s. |
 
-Save. `GitCatalogSyncWorker` clones the repo to `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/`, walks `.yml` / `.yaml` files, parses each as an Ansible playbook (the first play's metadata becomes the row), and upserts one `Playbook` row per file with `source_type: :git`.
+At sync time, `GitCatalogSyncWorker` clones or refreshes the repository in `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/` and scans non-hidden directories for non-hidden `.yml` and `.yaml` files. The exact repository-relative path identifies each Git catalog row. The first play must be a mapping. Its fields supply the metadata, and the catalog ignores nulls, lists and mappings in the tag list.
 
-Per-file YAML parse failures are surfaced inline rather than dropped — the row shows up with `parse_status: :error` and a diagnostic on the catalog page, so operators can spot broken playbooks instead of wondering why they're missing.
+The worker reads only regular files inside the clone. It never follows symbolic links, so use the playbook's real path. If Git tracks a link, the worker checks for existing catalog entries at or below that path. It clears their playbook metadata and records the link as an error. If it cannot read the stored entries, the sync fails before importing any files.
+
+The worker checks file size before decoding YAML.
+
+- **Size**: a file over 1 MiB is skipped without being decoded. The reason is `file is larger than 1 MiB`.
+- **Decoding**: a file within the size limit is skipped when decoding it takes more than 15 seconds, exceeds the decoder's heap limit or produces more than 4 MiB of decoded data. All three give the reason `the YAML does not decode within the memory, time and size limits`. Decoding time depends on how the YAML is written and how busy core is, not only on the file's size. A long flow-style document (`[...]` or `{...}`) on a single line can reach 15 seconds at about a tenth of the 1 MiB size limit when core is busy. Write such data in block style, one item per line, or split the file.
+
+For a file found during the scan, a skip or a YAML parse error produces a catalog row with `parse_status: :error` and a diagnostic. The worker continues with the next file. In `synced X of Y playbooks`, Y counts only files found during the scan. X counts those successfully parsed and saved.
+
+The last sync summary groups paths by outcome and gives a reason for each.
+
+- `skipped` includes skipped files, every link Git tracks (even outside the playbook scan), and stored playbooks below linked directories. It also lists tracked regular playbook files the scan could not reach or whose paths contain invalid UTF-8. The worker writes no row for these files. The summary quotes invalid paths in full and writes each invalid byte as `\xHH`. If saving a skipped file's error row fails, the reason ends with `row not written:` and the cause.
+- `not recorded` lists files the scan found but could not read and other entries the worker could not save, including rejected blank tags and unsaved parse errors.
+
+Whenever the worker writes no row, any earlier entry keeps its previous content. This includes files removed from the repository unless a tracked link replaces the file or a parent directory.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
@@ -361,6 +377,11 @@ Clicking it opens the launch flow with that device pre-filled. With `ansible.run
 2. **AWX playbook**: the picker contains only parse-valid AWX-sourced catalog rows. Selecting one resolves its current approved binding and the exact durable AWX memberships for every target.
 3. **Reviewed inputs**: the form renders only typed, non-secret fields declared by the approved binding. Supported fields are text, textarea, integer, float, single choice, and multiple choice. Password fields, raw JSON/YAML, undeclared names, transport variables, and callback-control fields are never accepted from the browser. A value containing a URL with a username or password (`user@` or `user:password@` before the host) is rejected; supply that credential through a secret input instead.
 4. **Launch**: submit re-resolves the binding, memberships, current actor authority, and live AWX preflight before persisting or dispatching. On success, you're redirected to `/ansible/operations/:id`.
+
+Before saving any execution targets, ServiceRadar checks that each device
+is still live, its AWX membership still points to it, and it has no active
+target hold. If a [device merge](./dire-identity-model.md#merge-policy-and-stability)
+moved a membership, review the surviving device and select it for a new launch.
 
 ### Inspect an operation
 
@@ -459,7 +480,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows the last consecutive group of `fatal:` or `error:` lines, falling back to the last nonblank line or the command and exit status if Git prints nothing. It redacts credentials in HTTP(S) URLs and replaces the configured address with `<repository>` when recognized. Messages over 200 characters retain the final 197 characters after a leading `...`. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't flip to `ansible_managed: true`
 

@@ -213,6 +213,34 @@ defmodule ServiceRadar.Inventory.Identity.FenceTest do
       assert Enum.all?(uids, &Map.has_key?(pins, &1))
     end
 
+    # A source snapshot pins tens of thousands of devices in one call. Each query
+    # carries the whole id list, so reading the batch in pages of a fixed size
+    # makes the cost grow with the square of the batch size.
+    test "a batch larger than Ash's default page is read with one query", %{actor: actor} do
+      uids =
+        Enum.map(1..260, fn _ ->
+          {:ok, device} = create_device(actor)
+          device.uid
+        end)
+
+      {pins, pin_reads} = count_device_reads(fn -> Fence.pin_batch(uids) end)
+      assert map_size(pins) == 260
+      assert Enum.all?(pins, fn {_uid, pin} -> is_integer(pin) end)
+      assert pin_reads == 1
+
+      {result, locked_reads} =
+        count_device_reads(fn ->
+          Fence.fenced_write(pins, :fence_test, fn stale -> {:ok, MapSet.size(stale)} end)
+        end)
+
+      assert result == {:ok, {0, MapSet.new()}}
+      assert locked_reads == 1
+
+      {observed, observe_reads} = count_device_reads(fn -> Fence.observe_pins(uids) end)
+      assert map_size(observed) == 260
+      assert observe_reads == 1
+    end
+
     # Guards the resource declaration itself, not a caller. Ash's `max_page_size`
     # defaults to 250 and clamps any larger requested page with a silent
     # `Enum.min/1`, computing `more?` against the unclamped request -- so a clamped
@@ -246,6 +274,29 @@ defmodule ServiceRadar.Inventory.Identity.FenceTest do
 
       assert length(smaller.results) == 100
       assert smaller.more? == true
+    end
+  end
+
+  # Runs `fun` and counts the queries this process sends to the device table.
+  defp count_device_reads(fun) do
+    test_pid = self()
+    counter = :counters.new(1, [])
+    handler_id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler_id,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, meta, _config ->
+        if self() == test_pid and meta.source == "ocsf_devices", do: :counters.add(counter, 1, 1)
+      end,
+      nil
+    )
+
+    try do
+      result = fun.()
+      {result, :counters.get(counter, 1)}
+    after
+      :telemetry.detach(handler_id)
     end
   end
 

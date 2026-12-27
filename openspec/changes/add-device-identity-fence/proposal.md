@@ -30,8 +30,8 @@ transition at write time, the writer must pin the identity revision at resolutio
 - **Stranded alert state could cause duplicate pages and leave alerts open.** See
   [task 6.2](tasks.md#6-reassign-what-the-merge-currently-misses).
 - **Endpoint inventory could reverse a merge.** See [task 5.5](tasks.md#5-extend-pinning).
-- **AWX runs keep targeting the dead identity** behind a RESTRICT FK that never fires,
-  because the merge soft-deletes.
+- **A merge could strand AWX runs and quarantine holds on the retired device.** See
+  [task 6.3](tasks.md#6-reassign-what-the-merge-currently-misses).
 
 ## What Changes
 

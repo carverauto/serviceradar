@@ -64,7 +64,7 @@ permissions:
 jobs:
   lint:
     name: lint
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     # Removed the invalid job-level env block here
     steps:
       # Added a step to inject GOCACHE into the job's environment
@@ -83,7 +83,18 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-          cache: true
+          # Caching GOCACHE via setup-go balloons to ~2 GB over WAN (6+ min restore)
+          # because compiled tools and linter artifacts land in GOCACHE. Cache only
+          # GOMODCACHE explicitly below.
+          cache: false
+
+      - name: Cache Go modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
           
       - name: go toolchain info
         run: |
@@ -102,12 +113,10 @@ jobs:
           exit 1
           
       - name: Install golangci-lint
-        run: |
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+        run: ./scripts/install-golangci-lint.sh
 
       - name: golangci-lint
-        run: make lint-go
+        run: GOLANGCI_LINT="$(command -v golangci-lint)" make lint-go
 
       # Moved here from golang-tests.yml when that job became Bazel-native. `make proto-lint`
       # is `go run github.com/bufbuild/buf/cmd/buf`, so it needs the Go toolchain this job

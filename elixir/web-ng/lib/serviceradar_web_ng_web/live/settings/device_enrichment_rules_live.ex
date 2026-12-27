@@ -1350,7 +1350,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceEnrichmentRulesLive do
   end
 
   defp parse_file_rules(content, file_name) do
-    case YamlElixir.read_from_string(content) do
+    case DeviceEnrichmentRules.decode_yaml(content) do
       {:ok, %{"rules" => rules}} when is_list(rules) ->
         {:ok, Enum.map(rules, &stringify_map_keys/1)}
 

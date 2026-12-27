@@ -119,7 +119,7 @@ const (
 	edgeRecordStreamName = "TELEMETRY_EDGE_RECORD_V1_BULK"
 	rpcTimeout           = 30 * time.Second
 	pollTimeout          = 20 * time.Second
-	pollInterval         = 250 * time.Millisecond
+	pollInterval         = 50 * time.Millisecond
 	agentPollInterval    = 200 * time.Millisecond
 )
 
@@ -432,6 +432,18 @@ func newHarness(t *testing.T) *harness {
 	coreTarPath := mustRlocation(t, coreReleaseTarRlocation)
 	agentBinaryPath := mustRlocation(t, agentBinaryRlocation)
 
+	// Extract both release tarballs concurrently so gateway unpacking overlaps
+	// with core unpacking and startup instead of sitting sequentially on the critical path.
+	type extractResult struct {
+		dir string
+		err error
+	}
+	gwExtractCh := make(chan extractResult, 1)
+	go func() {
+		d, err := ExtractRelease(gatewayTarPath, "serviceradar_agent_gateway", filepath.Join(dir, "gateway"))
+		gwExtractCh <- extractResult{dir: d, err: err}
+	}()
+
 	coreProc, err := StartRelease(
 		coreTarPath, "serviceradar_core_elx", filepath.Join(dir, "core"),
 		h.coreEnv, fmt.Sprintf("http://127.0.0.1:%d/health", coreMetricsPort), 90*time.Second,
@@ -446,8 +458,12 @@ func newHarness(t *testing.T) *harness {
 	// gateway receives the active epoch with its trust refresh and verifies it there.
 	recordRegistryEpoch(t, coreProc)
 
-	gwProc, err := StartRelease(
-		gatewayTarPath, "serviceradar_agent_gateway", filepath.Join(dir, "gateway"),
+	gwExtract := <-gwExtractCh
+	if gwExtract.err != nil {
+		t.Fatalf("extract gateway release: %v", gwExtract.err)
+	}
+	gwProc, err := StartExtractedRelease(
+		gwExtract.dir, "serviceradar_agent_gateway", filepath.Join(dir, "gateway"),
 		h.gatewayEnv, fmt.Sprintf("http://127.0.0.1:%d/health", gwMetricsPort), 90*time.Second,
 	)
 	if err != nil {
@@ -704,10 +720,32 @@ func (h *harness) testGroupA(t *testing.T) {
 func (h *harness) assertCommittedFixtureValues(t *testing.T, fx *FixtureRecord, spoolID []byte, sequence uint64) {
 	t.Helper()
 
-	row := h.rpcQueryRow(t, fmt.Sprintf(
+	ledgerSQL := fmt.Sprintf(
 		"SELECT semantic_envelope_sha256, record_sha256 FROM platform.event_ledger WHERE network_scope_id = %s AND event_id = %s",
 		uuidLiteral(fx.NetworkScopeID), uuidLiteral(fx.EventID),
-	))
+	)
+	slotSQL := deliverySlotSQL(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID), spoolID, sequence)
+	batchSQL := fmt.Sprintf(
+		"SELECT format('%%s/%%s', projected_row_count, committed_row_count) FROM platform.edge_sweep_batch_slots WHERE network_scope_id = %s AND execution_id = %s AND execution_shard = %d AND assignment_epoch = %d AND batch_sequence = %d",
+		uuidLiteral(fx.NetworkScopeID), uuidLiteral(fx.ExecutionID), fx.ExecutionShard, fx.AssignmentEpoch, fx.BatchSequence,
+	)
+
+	// Run all three row lookups in a single release RPC to avoid booting three
+	// separate ephemeral BEAM nodes on every committed-fixture check.
+	expr := fmt.Sprintf(
+		`[%q, %q, %q] |> Enum.map(fn sql -> case ServiceRadar.Repo.query!(sql, []) do %%Postgrex.Result{rows: [row]} -> inspect(row, limit: :infinity); %%Postgrex.Result{rows: []} -> "NONE" end end) |> Enum.join("\n---ROW---\n") |> IO.puts()`,
+		ledgerSQL, slotSQL, batchSQL,
+	)
+	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	if err != nil {
+		t.Fatalf("rpc committed fixture values failed: %v", err)
+	}
+	rows := strings.Split(out, "\n---ROW---\n")
+	if len(rows) != 3 {
+		t.Fatalf("rpc committed fixture values: expected 3 rows, got %d (%q)", len(rows), out)
+	}
+	row, slotRow, batchRow := strings.TrimSpace(rows[0]), strings.TrimSpace(rows[1]), strings.TrimSpace(rows[2])
+
 	if !strings.Contains(row, hexInspect(fx.SemanticEnvelopeSHA256)) {
 		t.Errorf("event_ledger.semantic_envelope_sha256 mismatch: row=%s want digest=%x", row, fx.SemanticEnvelopeSHA256)
 	}
@@ -715,15 +753,10 @@ func (h *harness) assertCommittedFixtureValues(t *testing.T, fx *FixtureRecord, 
 		t.Errorf("event_ledger.record_sha256 mismatch: row=%s want digest=%x", row, fx.RecordSHA256)
 	}
 
-	slotRow := h.rpcQueryRow(t, deliverySlotSQL(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID), spoolID, sequence))
 	if !strings.Contains(slotRow, hexInspect(fx.RecordSHA256)) {
 		t.Errorf("edge_delivery_slots.record_sha256 mismatch: row=%s want digest=%x", slotRow, fx.RecordSHA256)
 	}
 
-	batchRow := h.rpcQueryRow(t, fmt.Sprintf(
-		"SELECT format('%%s/%%s', projected_row_count, committed_row_count) FROM platform.edge_sweep_batch_slots WHERE network_scope_id = %s AND execution_id = %s AND execution_shard = %d AND assignment_epoch = %d AND batch_sequence = %d",
-		uuidLiteral(fx.NetworkScopeID), uuidLiteral(fx.ExecutionID), fx.ExecutionShard, fx.AssignmentEpoch, fx.BatchSequence,
-	))
 	if batchRow == "NONE" {
 		t.Fatalf("edge_sweep_batch_slots row missing for fixture's batch coordinate")
 	}

@@ -198,6 +198,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/dashboard_package_live/show_test.exs",
     "test/phoenix/live/deduplication_live_test.exs",
     "test/phoenix/live/device_live/anomaly_capacity_data_db_test.exs",
+    "test/phoenix/live/device_live/armis_device_link_db_test.exs",
     "test/phoenix/live/device_live/bulk_state_apply_db_test.exs",
     "test/phoenix/live/device_live/composite_list_filter_test.exs",
     "test/phoenix/live/device_live/composite_verdict_data_test.exs",

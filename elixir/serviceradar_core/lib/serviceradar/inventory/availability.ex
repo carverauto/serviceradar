@@ -122,12 +122,7 @@ defmodule ServiceRadar.Inventory.Availability do
   @spec resolve_devices([String.t()]) :: {:ok, Resolution.result()} | {:error, term()}
   defdelegate resolve_devices(device_uids), to: Resolution
 
-  @move_evidence """
-  WITH moved AS (
-    DELETE FROM platform.device_availability_evidence
-    WHERE device_uid = $1
-    RETURNING *
-  )
+  @move_evidence_insert_sql """
   INSERT INTO platform.device_availability_evidence AS e
     (device_uid, source_kind, source_instance, reporter_agent_id, authority_class, state,
      observed_at, expires_at, state_since, confirmations, reporter_eligible, detail, updated_at)
@@ -148,6 +143,36 @@ defmodule ServiceRadar.Inventory.Availability do
     WHERE EXCLUDED.observed_at > e.observed_at
   """
 
+  @move_evidence """
+  WITH moved AS (
+    DELETE FROM platform.device_availability_evidence
+    WHERE device_uid = $1
+    RETURNING *
+  )
+  #{@move_evidence_insert_sql}
+  """
+
+  @move_evidence_for_keys """
+  WITH target_keys(source_kind, source_instance, reporter_agent_id) AS (
+    SELECT *
+    FROM UNNEST($3::text[], $4::text[], $5::text[])
+  ),
+  moved AS (
+    DELETE FROM platform.device_availability_evidence AS e
+    USING target_keys AS tk
+    WHERE e.device_uid = $1
+      AND e.source_kind = tk.source_kind
+      AND e.source_instance = tk.source_instance
+      AND e.reporter_agent_id = tk.reporter_agent_id
+    RETURNING e.*
+  ),
+  inserted AS (
+    #{@move_evidence_insert_sql}
+    RETURNING 1
+  )
+  SELECT count(*)::bigint FROM moved
+  """
+
   @doc """
   Moves a merged-away device's evidence to the survivor (design Decision 11). On a key
   both devices hold, the later observation wins. Runs in the merge transaction, which
@@ -157,6 +182,33 @@ defmodule ServiceRadar.Inventory.Availability do
   def move_evidence(from_uid, to_uid) do
     case Repo.query(@move_evidence, [from_uid, to_uid]) do
       {:ok, _result} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Moves a bounded list of `{source_kind, source_instance, reporter_agent_id}`
+  evidence keys from `from_uid` to `to_uid` using the same newest-wins conflict
+  rule as `move_evidence/2`, returning `{:ok, consumed_count}`.
+  """
+  @spec move_evidence_for_keys(String.t(), String.t(), [{String.t(), String.t(), String.t()}]) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def move_evidence_for_keys(_from_uid, _to_uid, []), do: {:ok, 0}
+
+  def move_evidence_for_keys(from_uid, to_uid, keys)
+      when is_binary(from_uid) and is_binary(to_uid) and is_list(keys) do
+    source_kinds = Enum.map(keys, fn {kind, _inst, _rep} -> kind end)
+    source_instances = Enum.map(keys, fn {_kind, inst, _rep} -> inst end)
+    reporter_agent_ids = Enum.map(keys, fn {_kind, _inst, rep} -> rep end)
+
+    case Repo.query(@move_evidence_for_keys, [
+           from_uid,
+           to_uid,
+           source_kinds,
+           source_instances,
+           reporter_agent_ids
+         ]) do
+      {:ok, %{rows: [[consumed_count]]}} -> {:ok, consumed_count}
       {:error, _} = error -> error
     end
   end

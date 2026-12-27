@@ -165,12 +165,13 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEvents do
 
   defp decode_payload(_), do: {:error, :invalid_payload}
 
-  defp build_entry(payload, metadata, raw_data) do
+  defp build_entry(decoded, metadata, received) do
+    {payload, raw_data} = FieldParser.clean_payload(decoded, received)
     subject = normalize_subject(metadata[:subject])
     output_fields = FalcoDecomposition.output_fields(payload)
 
     event_time = parse_event_time(payload["time"], output_fields)
-    event_uuid = resolve_event_id(payload, subject, raw_data)
+    event_uuid = resolve_event_id(payload, subject, received)
     log_uuid = deterministic_uuid("#{event_uuid}:log")
 
     priority = payload["priority"]

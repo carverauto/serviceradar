@@ -11,6 +11,7 @@ import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_states.dart';
 import 'camera_api.dart';
 import 'camera_controls.dart';
+import 'camera_detection_overlay.dart';
 import 'camera_fullscreen_page.dart';
 import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
@@ -38,6 +39,7 @@ class CameraDetailScreen extends StatefulWidget {
     this.now,
     this.isStarred = false,
     this.onToggleStar,
+    this.initialSearchHit,
   });
 
   final CameraSource camera;
@@ -52,6 +54,7 @@ class CameraDetailScreen extends StatefulWidget {
   final DateTime? now;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
+  final CameraSemanticSearchHit? initialSearchHit;
 
   @override
   State<CameraDetailScreen> createState() => _CameraDetailScreenState();
@@ -134,7 +137,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       api: widget.api,
       cameraSourceId: widget.camera.id,
       baseUri: widget.baseUri,
-      initialDay: widget.now,
+      initialDay: widget.initialSearchHit?.bestAt ?? widget.now,
     )..addListener(_onControllersChanged);
     _ptzController = CameraPtzController(
       api: widget.api,
@@ -149,7 +152,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     ]);
 
     _loadPoster();
-    if (_isLiveDisabledByBootstrap) {
+    final initialHit = widget.initialSearchHit;
+    if (initialHit != null) {
+      _deferredAuxStarted = true;
+      _isRecordingMode = true;
+      unawaited(_openInitialSearchHit(initialHit));
+    } else if (_isLiveDisabledByBootstrap) {
       _startDeferredAuxLoads();
     } else {
       unawaited(_startLive());
@@ -161,6 +169,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _startDeferredAuxLoads,
       );
     }
+  }
+
+  Future<void> _openInitialSearchHit(CameraSemanticSearchHit hit) async {
+    await _recordingsController.loadDay(
+      hit.bestAt,
+      streamProfileId: _recordingProfileId,
+    );
+    if (!mounted || !_isRecordingMode) return;
+    await _enterSemanticHit(hit);
   }
 
   void _startDeferredAuxLoads() {
@@ -338,6 +355,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 unawaited(_seekRelative(const Duration(seconds: 10))),
             onNextBlock: () => unawaited(_stepNext()),
             onBackToLive: () => unawaited(_backToLive()),
+            showOverlays: () => _recordingsController.state.showOverlays,
+            onToggleOverlays: _recordingsController.toggleOverlays,
             initialPtzVisible: _ptzPanelOpen,
           ),
         ),
@@ -380,6 +399,56 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       targetUtc,
       streamProfileId: _recordingProfileId,
     );
+    if (!mounted ||
+        window == null ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final uri = _recordingsController.state.playlistUri;
+    if (uri != null && uri != _activePlaylistUri) {
+      await _attachHlsPlayer(uri);
+    }
+  }
+
+  Future<void> _enterClip(CameraEventClip clip) async {
+    final transitionGen = ++_recordingTransitionGeneration;
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
+    await _liveController.stop(reason: 'switched_to_recording');
+    if (!mounted ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final window = await _recordingsController.playClip(clip);
+    if (!mounted ||
+        window == null ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final uri = _recordingsController.state.playlistUri;
+    if (uri != null && uri != _activePlaylistUri) {
+      await _attachHlsPlayer(uri);
+    }
+  }
+
+  Future<void> _enterSemanticHit(CameraSemanticSearchHit hit) async {
+    final transitionGen = ++_recordingTransitionGeneration;
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
+    await _liveController.stop(reason: 'switched_to_recording');
+    if (!mounted ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final window = await _recordingsController.playSemanticHit(hit);
     if (!mounted ||
         window == null ||
         !_isRecordingMode ||
@@ -716,6 +785,27 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                           unawaited(_enterRecordedMode(block.startAt)),
                       onJumpToNextAfter: (atUtc) =>
                           unawaited(_jumpToNextAfter(atUtc)),
+                      onSelectClip: (clip) => unawaited(_enterClip(clip)),
+                      onSelectMode: (mode) =>
+                          unawaited(_recordingsController.setClipsMode(mode)),
+                      onSelectCategory: (category) => unawaited(
+                        _recordingsController.setClipsCategory(category),
+                      ),
+                      onChangeMinConfidence: (pct) => unawaited(
+                        _recordingsController.setMinConfidence(pct),
+                      ),
+                      onChangeClipsPage: (page) =>
+                          unawaited(_recordingsController.loadClipsPage(page)),
+                      onSemanticSearch: (query, objectClass) => unawaited(
+                        _recordingsController.runSemanticSearch(
+                          query,
+                          objectClass: objectClass,
+                        ),
+                      ),
+                      onClearSemanticSearch:
+                          _recordingsController.clearSemanticSearch,
+                      onSelectSearchHit: (hit) =>
+                          unawaited(_enterSemanticHit(hit)),
                       onRetry: () => _selectRecordingDay(recState.selectedDay),
                     ),
                   )
@@ -791,6 +881,24 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               duration: fadeDuration,
               child: activeVideo,
             ),
+          if (_isRecordingMode && _recordingsController.state.showOverlays)
+            Builder(
+              builder: (_) {
+                final activeOverlays = _recordingsController.activeOverlaysAt(
+                  _hlsPlayer?.position ?? Duration.zero,
+                );
+                if (activeOverlays.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return CameraDetectionOverlay(
+                  key: const ValueKey<String>('camera_detection_overlay'),
+                  detections: activeOverlays,
+                  videoAspectRatio: _hlsPlayer?.aspectRatio,
+                  highlightFrameId:
+                      _recordingsController.state.highlightFrameId,
+                );
+              },
+            ),
           if (_isRecordingMode &&
               _hlsPlayer != null &&
               _hlsPlayer!.hasError &&
@@ -818,6 +926,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Widget _buildStatusRow(ShiftPalette palette, CameraLiveState liveState) {
     if (_isRecordingMode) {
+      final showOverlays = _recordingsController.state.showOverlays;
+      final activeOverlayCount = showOverlays
+          ? _recordingsController
+                .activeOverlaysAt(_hlsPlayer?.position ?? Duration.zero)
+                .length
+          : 0;
+      final boxesLabel = activeOverlayCount > 0
+          ? 'Boxes ($activeOverlayCount)'
+          : 'Boxes';
       return Padding(
         padding: const EdgeInsets.fromLTRB(
           ShiftSpacing.side,
@@ -828,7 +945,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         child: Row(
           children: <Widget>[
             Icon(Icons.history_rounded, size: 18, color: palette.colors.ink),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Expanded(
               child: Text(
                 _formatRecordedTimestamp(),
@@ -842,7 +959,53 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                     .copyWith(fontWeight: FontWeight.w600),
               ),
             ),
-            const SizedBox(width: ShiftSpacing.small),
+            const SizedBox(width: 6),
+            Material(
+              color: showOverlays ? palette.colors.ink : palette.colors.subtle,
+              shape: const StadiumBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey<String>('camera_overlay_toggle_button'),
+                onTap: _recordingsController.toggleOverlays,
+                customBorder: const StadiumBorder(),
+                child: SizedBox(
+                  height: 34,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          showOverlays
+                              ? Icons.select_all_rounded
+                              : Icons.layers_clear_outlined,
+                          size: 13,
+                          color: showOverlays
+                              ? palette.colors.surface
+                              : palette.colors.ink,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          boxesLabel,
+                          style: ShiftTypography.caption
+                              .toTextStyle(
+                                color: showOverlays
+                                    ? palette.colors.surface
+                                    : palette.colors.ink,
+                                platform: palette.platform,
+                              )
+                              .copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
             TextButton(
               key: const ValueKey<String>('camera_back_to_live_button'),
               onPressed: _backToLive,
@@ -850,10 +1013,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 backgroundColor: palette.colors.subtle,
                 foregroundColor: palette.colors.ink,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
+                  horizontal: 10,
+                  vertical: 6,
                 ),
-                minimumSize: Size(0, palette.minTapTarget),
+                minimumSize: const Size(0, 34),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
                 shape: const StadiumBorder(),
               ),
               child: const Text('Back to live'),
@@ -1034,6 +1202,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.hlsPlayerFactory,
     this.isStarred = false,
     this.onToggleStar,
+    this.initialSearchHit,
   });
 
   final String cameraId;
@@ -1046,6 +1215,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final CameraHlsPlayerFactory? hlsPlayerFactory;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
+  final CameraSemanticSearchHit? initialSearchHit;
 
   @override
   State<CameraDetailRouteLoader> createState() =>
@@ -1152,6 +1322,7 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
           hlsPlayerFactory: widget.hlsPlayerFactory,
           isStarred: widget.isStarred,
           onToggleStar: widget.onToggleStar,
+          initialSearchHit: widget.initialSearchHit,
         );
       },
     );

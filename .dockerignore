@@ -13,3 +13,9 @@ demo-staging
 # Local Mix build output and fetched deps: the Elixir Dockerfiles fetch and compile their own.
 elixir/*/_build
 elixir/*/deps
+# Bazel metadata and Elixir tests are never compiled by prod Dockerfiles; excluding them
+# prevents unrelated test or BUILD edits from invalidating BuildKit layer caches.
+**/BUILD
+**/BUILD.bazel
+**/*.bzl
+elixir/*/test

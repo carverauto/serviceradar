@@ -4,6 +4,7 @@
 import argparse
 import ast
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -16,8 +17,8 @@ import sys
 import tempfile
 
 REGISTRY = "registry.carverauto.dev"
-TOOL = REGISTRY + "/serviceradar/harbor-lifecycle-tools@sha256:d8dcac725762787dadd7a5d9e2cc4c8cf4898e41af1757bdbc6584df1ad6a7d8"
-TOOL_SHA = "b1fff35fee054878f23e8e8f21cd9c0ecd4e0ef2c78405cbf62a49915fe88444"
+TOOL = REGISTRY + "/serviceradar/harbor-lifecycle-tools@sha256:265bd2e73492527fd6a854002fe963c703ad09302dbc45204d0c787ed1ff9993"
+TOOL_SHA = "9158a4eb1bbc8e183fad5f9d3b73478123281fe868625d18e2ce0748ab5b35ec"
 ROOT = Path(os.environ.get("SERVICERADAR_REPO_ROOT", os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[2])))
 
 
@@ -112,8 +113,10 @@ def promote(directory, args):
             raise ValueError("--digest requires one named repository and tag")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
             raise ValueError("invalid promotion digest")
-    artifacts, publish_tags = [], []
-    for repository, entry in repositories:
+    workers = max(1, min(len(repositories), int(os.environ.get("HARBOR_PUBLISH_CONCURRENCY", "6"))))
+
+    def resolve_source_entry(item):
+        repository, entry = item
         source = f"{REGISTRY}/serviceradar-builds/{repository}"
         digest = args.digest or run("oras", "resolve", source + ":" + args.tags[0], env=build)
         requested = list(dict.fromkeys(args.tags))
@@ -121,15 +124,20 @@ def promote(directory, args):
         for tag in requested + static:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
                 raise ValueError("invalid publication tag")
-        for tag in requested:
+        for tag in requested[1:]:
             if args.digest is None and run("oras", "resolve", source + ":" + tag, env=build) != digest:
                 raise ValueError(f"build tags disagree: {repository}:{tag}")
         # One signature format: the digest's classic `.sig` tag, which admission
         # reads. Promotion reuses a protected one or copies the verified build
         # one; other build referrers (stale signatures, generated SBOMs) stay behind.
-        artifacts.append({"repository": repository, "digest": digest, "required_referrers": [],
-                          "legacy_signature": not args.unsigned})
-        publish_tags.append((repository, digest, requested, static))
+        artifact = {"repository": repository, "digest": digest, "required_referrers": [],
+                    "legacy_signature": not args.unsigned}
+        return artifact, (repository, digest, requested, static)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        resolved = list(pool.map(resolve_source_entry, repositories))
+    artifacts = [item[0] for item in resolved]
+    publish_tags = [item[1] for item in resolved]
     bundle = directory / "bundle.json"
     bundle.write_text(json.dumps({"version": 1, "artifacts": artifacts}))
     receipt = run(sys.executable, str(directory / "tool/k8s/harbor/promote-artifacts.py"), str(bundle),
@@ -140,8 +148,8 @@ def promote(directory, args):
     # Check every requested fixed tag before moving any deployment-facing tag.
     # An existing inventory static tag keeps its protected image; it is only
     # created when absent. Harbor's immutable rules enforce this again.
-    tag_updates, published = [], []
-    for repository, digest, requested, static in publish_tags:
+    def plan_protected_tags(item):
+        repository, digest, requested, static = item
         target = f"{REGISTRY}/serviceradar/{repository}"
         existing = json.loads(run("oras", "repo", "tags", "--format", "json", target, env=protected))["tags"]
         pending, current = [], []
@@ -159,9 +167,15 @@ def promote(directory, args):
                 current.append(tag)
             elif run("oras", "resolve", target + ":" + tag, env=protected) == digest:
                 current.append(tag)
-        tag_updates.append((repository, digest, pending))
-        published.append({"repository": repository, "digest": digest, "tags": current})
-    for repository, digest, tags in tag_updates:
+        return (repository, digest, pending), {"repository": repository, "digest": digest, "tags": current}
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        planned = list(pool.map(plan_protected_tags, publish_tags))
+    tag_updates = [item[0] for item in planned]
+    published = [item[1] for item in planned]
+
+    def apply_protected_tags(item):
+        repository, digest, tags = item
         reference = f"{REGISTRY}/serviceradar/{repository}@{digest}"
         if reference not in references:
             raise ValueError("promotion receipt missing requested root")
@@ -169,6 +183,9 @@ def promote(directory, args):
         # after complete verified promotion; trust verification follows in CI.
         if tags:
             subprocess.run(["oras", "tag", reference, *tags], env=protected, check=True)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(apply_protected_tags, tag_updates))
     receipt["published"] = published
     retain_receipt(directory, receipt)
 

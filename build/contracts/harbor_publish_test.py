@@ -330,8 +330,9 @@ pathlib.Path({str(registry)!r}).write_text(json.dumps(state))
                 lookups.unlink(missing_ok=True)
                 result = self.call("build", str(REPO / "scripts/sign-oci-publish.sh"))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(lookups.read_text().splitlines(),
-                                 [spec.split("|")[0] + ":sha-example" for spec in specs])
+                # The images are looked up concurrently, in no fixed order.
+                self.assertCountEqual(lookups.read_text().splitlines(),
+                                      [spec.split("|")[0] + ":sha-example" for spec in specs])
         self.env["SERVICERADAR_OCI_REPOSITORIES"] = "example-other not-in-inventory"
         lookups.unlink()
         for script in ("verify-oci-publish.sh", "sign-oci-publish.sh"):
@@ -806,6 +807,7 @@ class PublicationVerificationTest(unittest.TestCase):
                   "('application/vnd.serviceradar.native-addon.artifact.v1+gzip','example.tar.gz'), "
                   "('application/vnd.serviceradar.native-addon.artifact-signature.v1+hex','example.tar.gz.sig')]]}))\n"
                   "elif sys.argv[1:3] == ['blob', 'fetch']:\n"
+                  " if os.getenv('BLOB_FETCH_FAILS'): raise SystemExit(9)\n"
                   " dest = sys.argv[sys.argv.index('--output')+1]\n"
                   " if dest == '-': print('{\"config\":{}}')\n"
                   " else: pathlib.Path(dest).write_text('synthetic')\n"
@@ -838,6 +840,15 @@ class PublicationVerificationTest(unittest.TestCase):
                             self.assertIn("Cosign verification identity", result.stderr)
                         else:
                             self.assertIn("verify", calls)
+
+    def test_image_whose_config_cannot_be_read_is_not_verified(self):
+        # Only errexit stops the verifier here: the failed fetch has no error message of its own.
+        self.calls.touch()
+        result = subprocess.run(["bash", str(self.root / "scripts/verify-oci-publish.sh"), "latest"],
+                                env=self.env | {"BLOB_FETCH_FAILS": "1", "VERIFY_MODE": "valid"},
+                                text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("verified OCI publish metadata", result.stdout)
 
     def test_legacy_tag_advanced_before_final_verification_requires_its_own_ledger_entry(self):
         self.calls.touch()

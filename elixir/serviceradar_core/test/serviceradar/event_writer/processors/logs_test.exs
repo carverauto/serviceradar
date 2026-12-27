@@ -82,6 +82,19 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       assert result.attributes["safe"] == "kept"
     end
 
+    test "redacts a raw `key` attribute that holds NUL" do
+      data =
+        Jason.encode!(%{
+          "timestamp" => "2024-01-15T10:30:00Z",
+          "body" => "synthetic record",
+          "attributes" => %{"key" => "synthetic-secret\0", "note" => "a\0b"}
+        })
+
+      row = Logs.parse_message(%{data: data, metadata: %{subject: "logs.otel"}})
+
+      assert %{"key" => "[REDACTED]", "note" => "a\uFFFDb"} = row.attributes
+    end
+
     test "redacts a crash report's TURN and ICE credentials in every rendering" do
       # Invented values in the shape of a crashed TURN client: its password,
       # the HMAC key derived from it, and an ICE agent's passwords.

@@ -3,7 +3,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use tonic::transport::{Certificate as TlsCertificate, ClientTlsConfig, Endpoint, Identity};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
 
@@ -23,11 +23,15 @@ async fn embedded_syslog_and_unified_health_share_one_mtls_listener() {
     let root = files.path();
     let mut ca_params = CertificateParams::default();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = Certificate::from_params(ca_params).unwrap();
-    let leaf = Certificate::from_params(CertificateParams::new(vec!["localhost".into()])).unwrap();
-    let ca_pem = ca.serialize_pem().unwrap();
-    let cert_pem = leaf.serialize_pem_with_signer(&ca).unwrap();
-    let key_pem = leaf.serialize_private_key_pem();
+    let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate().unwrap()).unwrap();
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .signed_by(&leaf_key, &ca)
+        .unwrap();
+    let ca_pem = ca.pem();
+    let cert_pem = leaf.pem();
+    let key_pem = leaf_key.serialize_pem();
     fs::write(root.join("ca.pem"), &ca_pem).unwrap();
     fs::write(root.join("cert.pem"), &cert_pem).unwrap();
     fs::write(root.join("key.pem"), &key_pem).unwrap();

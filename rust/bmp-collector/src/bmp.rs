@@ -456,7 +456,10 @@ fn parse_route_monitoring_with_add_path_retry(
     match parse_bgp_message(&mut without_add_path, false, asn_len) {
         Ok(bgp_message) => {
             *data = without_add_path;
-            Ok(RouteMonitoring { bgp_message })
+            Ok(RouteMonitoring {
+                bgp_message,
+                tlvs: Vec::new(),
+            })
         }
         Err(primary_err) => {
             let mut with_add_path = data.clone();
@@ -464,7 +467,10 @@ fn parse_route_monitoring_with_add_path_retry(
                 Ok(bgp_message) => {
                     *data = with_add_path;
                     debug!("route-monitoring Add-Path retry succeeded after: {primary_err}");
-                    Ok(RouteMonitoring { bgp_message })
+                    Ok(RouteMonitoring {
+                        bgp_message,
+                        tlvs: Vec::new(),
+                    })
                 }
                 Err(retry_err) => Err(anyhow::anyhow!(
                     "failed to parse route-monitoring update without Add-Path ({primary_err}) or with Add-Path ({retry_err})"
@@ -494,9 +500,9 @@ fn parse_peer_up_notification_lenient(
             octets.copy_from_slice(&data[..16]);
             std::net::IpAddr::V6(octets.into())
         }
-        Afi::LinkState => {
+        Afi::LinkState | Afi::L2vpn => {
             if data.len() < 16 {
-                anyhow::bail!("peer-up notification missing link-state local address bytes");
+                anyhow::bail!("peer-up notification missing non-IP local address bytes");
             }
             std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         }

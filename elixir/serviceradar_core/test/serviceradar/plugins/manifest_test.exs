@@ -550,6 +550,15 @@ defmodule ServiceRadar.Plugins.ManifestTest do
     assert {:ok, _manifest} = Manifest.from_yaml(yaml)
   end
 
+  test "a manifest that decodes past the size limit is refused" do
+    text = String.duplicate("x", 60_000)
+    repeats = String.duplicate("  - *.text\n", 20)
+    yaml = "id: http-checker\nnotes: &.text #{text}\nmore:\n#{repeats}"
+
+    assert Manifest.from_yaml(yaml) ==
+             {:error, ["invalid yaml: does not decode within the memory, time and size limits"]}
+  end
+
   test "camera stream manifest parses" do
     yaml = """
     id: axis-camera-stream

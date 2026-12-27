@@ -178,7 +178,8 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 			return
 		}
 
-		accessUnit, decodeErr := decoder.Decode(pkt)
+		// The unit's own RTP timestamp is not needed: PTS is that of this packet, see above.
+		accessUnit, _, decodeErr := decoder.Decode2(pkt)
 		if decodeErr != nil {
 			handleCameraRelayH264DecodeError(decodeErr, &numbering, gate, stream, spec.RelaySessionID, log)
 			return

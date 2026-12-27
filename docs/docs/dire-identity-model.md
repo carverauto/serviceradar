@@ -358,13 +358,13 @@ the MACs identify.
   old address has since been leased to another live device, the restore clears
   it and the device moves to the polled address; the other device keeps its
   address.
-- If a device's identity changes after the mapper pins its revision and before
-  the interface write, the mapper retries that device once. After a merge,
-  the survivor receives interface evidence only if the mapper confirms under
-  lock that the source is still merged into that survivor.
-  If the merge was undone or the target changes again during the retry, the
-  mapper skips the affected evidence. Other devices in the batch keep their
-  committed updates.
+- The mapper checks identity revisions for interface writes and for both
+  endpoints of a topology link. It withholds links to retained or purged
+  devices. If a revision changes before the write, the mapper retries the
+  affected records once. After a merge, it redirects evidence only after
+  confirming under lock that the source is still merged into that survivor.
+  An unmerge or a second transition during retry leaves the affected records
+  unwritten. Other records keep their committed updates.
 
 ### Hypervisor nodes
 
@@ -457,7 +457,11 @@ identified devices.
   the sweep, the sync's batch lookup and address-only mapper polls use the most
   recently deleted holder (`Device.address_holder_order/0`). The mapper's live
   alias lookup ranks by alias state first and, within a state, in the same
-  order. IP attribution (sweep results, ICMP and SNMP metrics) ranks live
+  order. Before reactivating a stale alias, the mapper checks that the same
+  alias still ranks first for the same live device in that partition and
+  that no other device currently owns the address. If either check fails,
+  the alias lookup returns no match. IP attribution (sweep results, ICMP
+  and SNMP metrics) ranks live
   holders by alias state, recency and primary IP first;
   [Network Sweeps](network-sweeps.md#execution-notes) gives that order.
 - When a declarative source (hypervisor enrichment, NetBox, AWX, generic
@@ -500,6 +504,18 @@ identified devices.
     with more than one, and archived refs never block
   - per-pair cooldown (default 24h, either direction) breaks merge
     oscillation; blocked re-merges alert via telemetry
+- Ansible/AWX can block any merge, including a manual merge. Check the
+  `guard_block` decision for the device that would be merged away.
+  - `active_ansible_target_hold` takes precedence. Reconcile and clear the
+    device's target hold before retrying.
+  - `active_ansible_execution` means a target is `pending` or `running`, or its
+    parent execution has yet to reach `succeeded`, `failed`, or `canceled`.
+    Wait for both to finish and check for a new hold before retrying.
+
+  Scheduled sweeps recheck these conditions even when identity evidence
+  stays the same. Once the merge succeeds, AWX host memberships move to the
+  survivor. Cleared holds and completed execution targets remain on the
+  soft-deleted source device.
 - Merges are transactional and audited (`merge_audit`). They move identifiers,
   service checks, alerts, agents, per-agent availability, alias states,
   interfaces, and endpoint inventory to the survivor. When both
@@ -661,7 +677,7 @@ for dry-run review, execution gates, and device/source allowlists.
 | `[:serviceradar, :identity_reconciler, :identifier, :rejected]` | malformed identifier value dropped at the boundary |
 | `[:serviceradar, :identity_reconciler, :identifier, :truncated]` | per-update MAC sanity cap hit |
 | `[:serviceradar, :identity_reconciler, :identifier, :retired]` | per-device cardinality cap enforced |
-| `[:serviceradar, :identity_reconciler, :merge, :guard_blocked]` | a MergeEngine stability guard (such as the distinct-agent or distinct-guest veto, or the cooldown) blocked a merge (oscillation signal) |
+| `[:serviceradar, :identity_reconciler, :merge, :guard_blocked]` | a [merge guard](#merge-policy-and-stability) blocked a merge. Check the guard name before interpreting this as oscillation. |
 | `[:serviceradar, :identity_reconciler, :merge, :blocked]` | evidence policy blocked a merge |
 | `[:serviceradar, :identity_reconciler, :alias, :invalidated]` | IP alias conflicted with agent identity |
 | `[:serviceradar, :identity_reconciler, :source_identity, :source_override]` | a source-authoritative identifier overrode identifier matches on records holding a different one (also persisted as a `source_authoritative_override` conflict) |

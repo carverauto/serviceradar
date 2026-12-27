@@ -11,6 +11,7 @@ abstract interface class CameraHlsPlayer {
 
   Duration get position;
   Duration get duration;
+  double? get aspectRatio;
   bool get isPlaying;
   bool get isInitialized;
   bool get hasError;
@@ -99,6 +100,14 @@ class VideoPlayerHlsAdapter implements CameraHlsPlayer {
 
   @override
   Duration get duration => _controller.value.duration;
+
+  @override
+  double? get aspectRatio {
+    if (!_controller.value.isInitialized) return null;
+    final size = _controller.value.size;
+    if (size.width <= 0 || size.height <= 0) return null;
+    return size.width / size.height;
+  }
 
   @override
   bool get isPlaying => _controller.value.isPlaying;
