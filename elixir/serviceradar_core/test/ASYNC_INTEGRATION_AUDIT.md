@@ -9,16 +9,12 @@ contract requires the two to agree exactly.
 
 ## Current topology
 
-- `integration_tests_async` runs all audited async sources in one BEAM with `max_cases: 8`.
-- `integration_tests_serial_0` through `integration_tests_serial_6` split the remaining selected
-  sources across seven BEAMs, each with `max_cases: 1`.
+- [The core integration shard definition](../../../build/integration_shards.bzl) owns the
+  lane names, concurrency caps and deterministic source partition.
 - Every BEAM receives its own disposable `srql-fixtures` database clone. No lane uses demo,
   production, or the shared fixture database itself.
 - Fixed external-resource tests (NetFlow ingestion, ad-hoc scan NATS E2E, and Proxmox smoke) are
   serial and confined together to `serial_0`; they are never distributed across concurrent BEAMs.
-
-`build/integration_shards.bzl` owns these lane names, concurrency caps, and the deterministic
-source partition.
 
 ## Representative dispositions
 
