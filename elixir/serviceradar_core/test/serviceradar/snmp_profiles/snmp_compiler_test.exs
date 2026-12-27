@@ -2280,6 +2280,181 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "an explicit target that resolves no credential leaves its endpoint to a credentialed query target",
+         %{actor: actor, unique: unique, template: template} do
+      agent_b = "agent-uncred-b-#{unique}"
+      child_vendor = "Example Uncred Child Vendor #{unique}"
+      tag_val = "dedup-uncred-#{unique}"
+      management_ip = "192.0.2.83"
+      secret_b = create_snmp_secret("Uncred B #{unique}", "uncred-b-community", actor)
+
+      agent_a =
+        Enum.find_value(1..50, fn i ->
+          candidate = "agent-uncred-a-#{unique}-#{i}"
+          pool = Enum.sort([candidate, agent_b])
+
+          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == candidate,
+            do: candidate
+        end)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:uncred-mgmt-#{unique}",
+          hostname: "uncred-mgmt-#{unique}.example.com",
+          ip: management_ip
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:uncred-child-#{unique}",
+          hostname: "uncred-child-#{unique}.example.com",
+          ip: "198.51.100.131",
+          management_device_id: management.uid,
+          agent_id: agent_a,
+          vendor_name: child_vendor,
+          tags: %{"uncred_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Uncred child #{unique}", agent_b, child_vendor, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Uncred Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.uncred_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "Uncred#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+
+      assert [%{"host" => ^management_ip, "community" => "uncred-b-community"}] =
+               config_b["targets"]
+    end
+
+    @tag :integration
+    test "query devices of a profile with no template OIDs never decide an explicit target's owner",
+         %{actor: actor, unique: unique} do
+      agent_b = "agent-nooid-b-#{unique}"
+      device_ip = "192.0.2.84"
+
+      agent_a =
+        Enum.find_value(1..50, fn i ->
+          candidate = "agent-nooid-a-#{unique}-#{i}"
+          pool = Enum.sort([candidate, agent_b])
+
+          if SNMPCompiler.target_owner_agent("host:" <> device_ip, nil, pool) == candidate,
+            do: candidate
+        end)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:nooid-#{unique}",
+          hostname: "nooid-#{unique}.example.com",
+          ip: device_ip,
+          agent_id: agent_b
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:nooid-child-#{unique}",
+          hostname: "nooid-child-#{unique}.example.com",
+          ip: "198.51.100.141",
+          management_device_id: device.uid,
+          agent_id: agent_a
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "NoOid Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          oid_template_ids: []
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "NoOid#{unique}", device_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert Enum.map(config_b["targets"], & &1["id"]) == [target.id]
+    end
+
+    @tag :integration
+    test "an explicit hostname its device's managed children are polled on has one owner",
+         %{actor: actor, unique: unique, template: template} do
+      agent_b = "agent-mgmtname-b-#{unique}"
+      management_alias = "10.77.0.3"
+      management_hostname = "mgmtname-#{unique}.example.com"
+      tag_val = "dedup-mgmtname-#{unique}"
+
+      agent_a =
+        Enum.find_value(1..50, fn i ->
+          candidate = "agent-mgmtname-a-#{unique}-#{i}"
+          pool = Enum.sort([candidate, agent_b])
+
+          if SNMPCompiler.target_owner_agent("host:" <> management_alias, nil, pool) == candidate,
+            do: candidate
+        end)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtname-#{unique}",
+          hostname: management_hostname
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: management.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: management_alias,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:mgmtname-child-#{unique}",
+          hostname: "mgmtname-child-#{unique}.example.com",
+          ip: "198.51.100.151",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          tags: %{"mgmtname_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "MgmtName Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.mgmtname_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "MgmtName#{unique}", management_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert [_ | _] = config_b["targets"]
+      assert Enum.all?(config_b["targets"], &(&1["host"] == management_hostname))
+    end
+
+    @tag :integration
     test "an agentless compile of a pinned profile reads no more than an unpinned one",
          %{actor: actor, unique: unique, template: template} do
       tag_val = "dedup-agentless-#{unique}"

@@ -395,12 +395,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
     with {:ok, polling_pool} <- resolve_polling_pool(profile, partition, agent_id, actor),
          {:ok, targets} <- read_profile_targets(profile, actor),
-         {:ok, ownership} <-
-           target_ownership(targets, profile, agent_id, partition, polling_pool, actor),
-         {:ok, profile_targets} <- load_profile_targets(targets, profile, actor, opts, ownership),
          {:ok, oids} <- load_template_oids(profile.oid_template_ids, actor),
          :ok <- report_missing_oids(profile, oids, agent_id),
          compiled_oids = compile_template_oids(profile, oids, agent_id),
+         {:ok, ownership} <-
+           target_ownership(
+             targets,
+             profile,
+             compiled_oids != [],
+             [agent_id: agent_id, partition: partition, pool: polling_pool],
+             actor
+           ),
+         {:ok, profile_targets} <- load_profile_targets(targets, profile, actor, opts, ownership),
          {:ok, query_targets} <-
            compile_query_targets(
              target_query(profile),
@@ -1322,8 +1328,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp target_ownership(targets, profile, agent_id, partition, pool, actor) do
-    case {normalize_agent_id(agent_id), pool} do
+  defp target_ownership(targets, profile, query_oids?, scope, actor) do
+    case {normalize_agent_id(scope[:agent_id]), scope[:pool]} do
       {nil, _pool} ->
         {:ok, :all}
 
@@ -1346,7 +1352,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              agent_id: self_id,
              pool: pool,
              profile: profile,
-             partition: partition,
+             partition: scope[:partition],
+             query_oids?: query_oids?,
              explicit: explicit
            }}
         end
@@ -1397,22 +1404,25 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   # An explicit target is polled on its own address. A hostname is polled where
   # the device it names (`CredentialResolver.device_uid_for_host/2`, the
-  # identity its credential resolves for) is.
+  # identity its credential resolves for) is, unless it is the address that
+  # device's managed children are polled on.
   defp canonical_target_endpoints(targets, actor) do
     with {:ok, identified} <- identify_targets(targets, actor),
          uids = for({_target, _host, uid} <- identified, is_binary(uid), uniq: true, do: uid),
          {:ok, devices} <- read_identity_devices(uids, actor),
          {:ok, polling_hosts} <- resolve_polling_hosts(devices, actor) do
-      agents = Map.new(devices, &{&1.uid, &1.agent_id})
+      devices = Map.new(devices, &{&1.uid, &1})
 
       {:ok,
        Enum.map(identified, fn {target, host, uid} ->
+         device = Map.get(devices, uid)
+
          endpoint =
-           if named_host?(host, uid),
+           if named_host?(host, uid) and management_address(device) != endpoint_host(host),
              do: endpoint_host(Map.get(polling_hosts, uid)) || endpoint_host(host),
              else: endpoint_host(host)
 
-         %{target: target, host: endpoint, identity: uid, agent_id: Map.get(agents, uid)}
+         %{target: target, host: endpoint, identity: uid, agent_id: device && device.agent_id}
        end)}
     end
   end
@@ -1434,6 +1444,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       error -> error
     end
   end
+
+  defp management_address(%Device{ip: ip, hostname: hostname}),
+    do: if(missing_host?(ip), do: endpoint_host(hostname), else: endpoint_host(ip))
+
+  defp management_address(nil), do: nil
 
   defp named_host?(host, uid) do
     is_binary(uid) and is_binary(host) and
@@ -1465,17 +1480,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
            {:ok, polling_hosts} <- resolve_polling_hosts(candidates, actor),
            users = endpoint_users(candidates, polling_hosts, MapSet.new(hosts)),
            {:ok, identities} <- compiled_identities(users, hosts, ownership, actor),
-           {:ok, rule_bound} <- rule_bound_identities(identities, ownership, actor),
-           {:ok, coverage} <-
-             rule_bound
-             |> Map.values()
-             |> List.flatten()
-             |> Enum.uniq()
-             |> CredentialResolver.agent_rule_coverage(
-               ownership.pool,
-               actor
-             ) do
-        {:ok, index_endpoint_owners(identities, rule_bound, coverage)}
+           {:ok, rule_agents} <- credential_rule_agents(identities, ownership, actor) do
+        {:ok, index_endpoint_owners(identities, rule_agents)}
       end
     end
   end
@@ -1535,9 +1541,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   # The identities compiled on each host: the devices explicit targets with
-  # OIDs to poll resolve for, and the devices the profile's query selects there,
-  # marked `replaced` when an explicit target on that same host takes their
-  # place (`merge_targets/2`).
+  # OIDs to poll resolve for, and, when the profile's templates give OIDs to
+  # poll, the devices the profile's query selects there.
   defp compiled_identities(users, hosts, ownership, actor) do
     host_set = MapSet.new(hosts)
 
@@ -1545,56 +1550,75 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       for %{host: host} = entry <- ownership.explicit,
           MapSet.member?(host_set, host),
           match?({:ok, [_ | _]}, compile_oids(entry.target.oid_configs)),
-          do: Map.put(entry, :replaced, false)
+          do: entry
 
-    replaced =
-      for %{host: host, target: target} <- explicit,
-          endpoint_host(target.host) == host,
-          into: MapSet.new(),
-          do: host
-
-    with {:ok, selected} <-
-           query_selected_uids(ownership.profile, Enum.map(users, & &1.device.uid), actor) do
+    with {:ok, selected} <- query_identity_uids(users, ownership, actor) do
       queried =
         for %{host: host, device: device} <- users,
             MapSet.member?(selected, device.uid),
-            do: %{
-              host: host,
-              identity: device.uid,
-              agent_id: device.agent_id,
-              target: nil,
-              replaced: MapSet.member?(replaced, host)
-            }
+            do: %{host: host, identity: device.uid, agent_id: device.agent_id, target: nil}
 
       {:ok, Enum.group_by(explicit ++ queried, & &1.host)}
     end
   end
 
-  # The identities whose credential only an agent-scoped rule supplies, unless
-  # the profile or the target carries its own credential, or a device override
-  # or partition rule applies on every agent.
-  defp rule_bound_identities(identities, %{profile: profile} = ownership, actor) do
+  defp query_identity_uids(_users, %{query_oids?: false}, _actor), do: {:ok, MapSet.new()}
+
+  defp query_identity_uids(users, ownership, actor),
+    do: query_selected_uids(ownership.profile, Enum.map(users, & &1.device.uid), actor)
+
+  # The agents whose agent-scoped rule is the only credential for an identity
+  # on each host, unless the profile, the target, a device override or a
+  # partition rule supplies one on every agent. A query device an explicit
+  # target that resolves a credential replaces on its host
+  # (`merge_targets/2`) does not count.
+  defp credential_rule_agents(identities, %{profile: profile} = ownership, actor) do
     if CredentialResolver.record_has_credential?(profile) do
       {:ok, %{}}
     else
-      candidates =
-        for {host, entries} <- identities,
-            %{identity: uid, target: target, replaced: false} <- entries,
+      uids =
+        for {_host, entries} <- identities,
+            %{identity: uid, target: target} <- entries,
             is_binary(uid),
             not CredentialResolver.record_has_credential?(target),
-            do: {host, uid}
+            uniq: true,
+            do: uid
 
       with {:ok, independent} <-
-             candidates
-             |> Enum.map(&elem(&1, 1))
-             |> Enum.uniq()
-             |> CredentialResolver.agent_independent_devices(ownership.partition, actor) do
+             CredentialResolver.agent_independent_devices(uids, ownership.partition, actor),
+           {:ok, coverage} <-
+             uids
+             |> Enum.reject(&MapSet.member?(independent, &1))
+             |> CredentialResolver.agent_rule_coverage(ownership.pool, actor) do
         {:ok,
-         candidates
-         |> Enum.reject(fn {_host, uid} -> MapSet.member?(independent, uid) end)
-         |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))}
+         Map.new(identities, fn {host, entries} ->
+           {host, host_rule_agents(host, entries, independent, coverage)}
+         end)}
       end
     end
+  end
+
+  defp host_rule_agents(host, entries, independent, coverage) do
+    replaced? =
+      Enum.any?(entries, fn %{target: target} = entry ->
+        target != nil and endpoint_host(target.host) == host and
+          resolves_credential?(entry, independent, coverage)
+      end)
+
+    entries
+    |> Enum.reject(&(replaced? and is_nil(&1.target)))
+    |> Enum.reject(&CredentialResolver.record_has_credential?(&1.target))
+    |> Enum.flat_map(fn %{identity: uid} ->
+      if is_binary(uid) and not MapSet.member?(independent, uid),
+        do: Map.get(coverage, uid, []),
+        else: []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp resolves_credential?(%{target: target, identity: uid}, independent, coverage) do
+    CredentialResolver.record_has_credential?(target) or
+      (is_binary(uid) and (MapSet.member?(independent, uid) or Map.get(coverage, uid, []) != []))
   end
 
   defp query_selected_uids(_profile, [], _actor), do: {:ok, MapSet.new()}
@@ -1616,7 +1640,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp index_endpoint_owners(identities, rule_bound, coverage) do
+  defp index_endpoint_owners(identities, rule_agents) do
     Map.new(identities, fn {host, entries} ->
       affinity =
         case entries
@@ -1627,13 +1651,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
           _none_or_ambiguous -> nil
         end
 
-      rule_agents =
-        rule_bound
-        |> Map.get(host, [])
-        |> Enum.flat_map(&Map.get(coverage, &1, []))
-        |> Enum.uniq()
-
-      {host, %{affinity: affinity, rule_agents: rule_agents}}
+      {host, %{affinity: affinity, rule_agents: Map.get(rule_agents, host, [])}}
     end)
   end
 
