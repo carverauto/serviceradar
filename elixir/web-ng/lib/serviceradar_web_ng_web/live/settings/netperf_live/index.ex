@@ -128,7 +128,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       {attrs, responder_ids} = Forms.build_policy_attrs(params)
 
       result =
-        save_policy_with_responders(
+        NetperfService.save_policy_with_responders(
           fresh_socket.assigns.show_form,
           fresh_socket.assigns.editing_record,
           attrs,
@@ -158,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       scope = fresh_socket.assigns.current_scope
 
       with {:ok, policy} <- NetperfPolicy.get_by_id(id, scope: scope),
-           {:ok, _updated} <- toggle_policy_record(policy, scope) do
+           {:ok, _updated} <- NetperfService.toggle_policy(policy, scope) do
         {:noreply,
          fresh_socket
          |> load_and_assign_data()
@@ -252,7 +252,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
       scope = fresh_socket.assigns.current_scope
 
       with {:ok, responder} <- NetperfResponder.get_by_id(id, scope: scope),
-           {:ok, _updated} <- toggle_responder_record(responder, scope) do
+           {:ok, _updated} <- NetperfService.toggle_responder(responder, scope) do
         {:noreply,
          fresh_socket
          |> load_and_assign_data()
@@ -500,7 +500,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
 
       with {:ok, run_params} <- Forms.build_run_params(params),
            {:ok, command_id} <-
-             dispatch_netperf_run(sender_agent_id, run_params, scope: scope) do
+             NetperfService.dispatch_run(scope, sender_agent_id, run_params) do
         active_run = %{
           command_id: command_id,
           sender_agent_id: sender_agent_id,
@@ -718,14 +718,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
     |> stream(:recent_runs, loaded.recent_runs, reset: true)
   end
 
-  defp save_policy_with_responders(show_form, record, attrs, responder_ids, scope) do
-    NetperfService.save_policy_with_responders(show_form, record, attrs, responder_ids, scope)
-  end
-
-  defp toggle_policy_record(policy, scope), do: NetperfService.toggle_policy(policy, scope)
-
-  defp toggle_responder_record(responder, scope), do: NetperfService.toggle_responder(responder, scope)
-
   defp initial_run_params(assigns) do
     enabled_responder =
       Enum.find(assigns.responders_list, &(&1.enabled != false)) ||
@@ -765,10 +757,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
         |> assign(:recent_runs_count, max(socket.assigns.recent_runs_count, 1))
         |> stream_insert(:recent_runs, command, at: 0)
     end
-  end
-
-  defp dispatch_netperf_run(sender_agent_id, params, opts) do
-    NetperfService.dispatch_run(Keyword.fetch!(opts, :scope), sender_agent_id, params)
   end
 
   defp normalize_tab(tab) when tab in @supported_tabs, do: tab

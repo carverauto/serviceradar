@@ -295,7 +295,6 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   defp wrap_manual_targets(targets) when length(targets) > @max_manual_targets, do: {:error, :invalid_targets}
   defp wrap_manual_targets(targets), do: {:ok, targets}
 
-
   defp srql_targets(query, selector_limit, scope) do
     with :ok <- EntityAccess.authorize(query, scope) do
       query |> MtrAutomationDispatcher.target_contexts_from_srql(selector_limit) |> wrap_srql_targets()
@@ -306,36 +305,8 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   defp wrap_srql_targets({:error, reason}), do: {:error, {:srql_query_failed, reason}}
 
   defp wrap_srql_targets({:ok, target_contexts}) do
-    target_contexts
-    |> Enum.map(&target_from_ctx/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-    |> case do
-      [] -> {:error, :empty_srql_targets}
-      targets -> {:ok, targets}
-    end
+    {:ok, target_contexts |> Enum.map(& &1.target) |> Enum.uniq()}
   end
-
-  defp target_from_ctx(target_ctx) when is_map(target_ctx) do
-    value =
-      Map.get(target_ctx, :target) ||
-        Map.get(target_ctx, "target") ||
-        Map.get(target_ctx, :target_ip) ||
-        Map.get(target_ctx, "target_ip")
-
-    case value do
-      s when is_binary(s) ->
-        case String.trim(s) do
-          "" -> nil
-          trimmed -> trimmed
-        end
-
-      _ ->
-        nil
-    end
-  end
-
-  defp target_from_ctx(_), do: nil
 
   defp maybe_put_opt(opts, _key, nil), do: opts
   defp maybe_put_opt(opts, key, val), do: Keyword.put(opts, key, val)
