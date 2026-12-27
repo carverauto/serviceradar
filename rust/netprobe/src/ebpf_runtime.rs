@@ -1033,44 +1033,67 @@ fn attach_tc_programs<P: TcProgramSet>(programs: &mut P, interfaces: &[String]) 
 // that does. Used to refuse attaching the consuming AF_XDP/XDP redirect to the
 // host's primary/management path (which would black-hole connectivity).
 fn is_default_route_interface(interface: &str) -> bool {
-    default_route_carriers(default_route_interfaces(), sysfs_lower_devices).contains(interface)
+    DefaultRouteCarriers::discover().contains(interface)
 }
 
-fn default_route_interfaces() -> HashSet<String> {
-    let mut interfaces = match ipv4_default_route_ifindexes_netlink() {
-        Ok(ifindexes) => ifindexes
-            .into_iter()
-            .filter_map(ifindex_to_name)
-            .collect::<HashSet<_>>(),
-        Err(err) => {
-            log::warn!(
-                "netlink IPv4 default-route enumeration failed ({err}); falling back to /proc/net/route"
-            );
-            ipv4_default_route_interfaces_proc()
+// Default-route carriers, or Unknown when IPv4 default routes could not be
+// enumerated completely. Unknown treats every interface as a carrier so an
+// incomplete view never selects the consuming XDP redirect.
+#[derive(Debug)]
+enum DefaultRouteCarriers {
+    Known(HashSet<String>),
+    Unknown,
+}
+
+impl DefaultRouteCarriers {
+    fn discover() -> Self {
+        let ipv4 = ipv4_default_route_ifindexes_netlink().map(|ifindexes| {
+            ifindexes
+                .into_iter()
+                .filter_map(ifindex_to_name)
+                .collect::<HashSet<_>>()
+        });
+        Self::from_discovery(ipv4, ipv6_default_route_interfaces(), sysfs_lower_devices)
+    }
+
+    fn from_discovery<F>(
+        ipv4: io::Result<HashSet<String>>,
+        ipv6: HashSet<String>,
+        lower_devices: F,
+    ) -> Self
+    where
+        F: Fn(&str) -> Vec<String>,
+    {
+        match ipv4 {
+            Ok(mut interfaces) => {
+                interfaces.extend(ipv6);
+                Self::Known(default_route_carriers(interfaces, lower_devices))
+            }
+            Err(err) => {
+                log::warn!(
+                    "netlink IPv4 default-route enumeration failed ({err}); treating every capture interface as a default-route interface (TC tap only, no XDP redirect)"
+                );
+                Self::Unknown
+            }
         }
-    };
+    }
+
+    fn contains(&self, interface: &str) -> bool {
+        match self {
+            Self::Known(carriers) => carriers.contains(interface),
+            Self::Unknown => true,
+        }
+    }
+}
+
+fn ipv6_default_route_interfaces() -> HashSet<String> {
+    let mut interfaces = HashSet::new();
     // IPv6: /proc/net/ipv6_route rows with a /0 prefix (dest len 00) are default.
     if let Ok(contents) = std::fs::read_to_string("/proc/net/ipv6_route") {
         for line in contents.lines() {
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.len() >= 10 && fields[1] == "00" {
                 interfaces.insert(fields[9].to_owned());
-            }
-        }
-    }
-    interfaces
-}
-
-fn ipv4_default_route_interfaces_proc() -> HashSet<String> {
-    let mut interfaces = HashSet::new();
-    // IPv4 fallback: /proc/net/route rows with Destination 00000000 are default.
-    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
-        for line in contents.lines().skip(1) {
-            let mut fields = line.split_whitespace();
-            if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
-                && dest == "00000000"
-            {
-                interfaces.insert(iface.to_owned());
             }
         }
     }
@@ -1106,12 +1129,24 @@ fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
     netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
         collect_default_route(msg_type, payload, &mut routes)
     })?;
-    let mut ifindexes = routes.ifindexes;
-    if !routes.nexthop_ids.is_empty() {
+    default_route_ifindexes(routes, || {
         let mut nexthops = HashMap::new();
         netlink_dump(&build_nexthop_dump_request(2), |msg_type, payload| {
             collect_nexthop(msg_type, payload, &mut nexthops)
         })?;
+        Ok(nexthops)
+    })
+}
+
+// Combines inline route interfaces with resolved nexthop objects. Any failure
+// to dump or resolve a referenced nexthop fails the whole discovery.
+fn default_route_ifindexes<F>(routes: DefaultRoutes, dump_nexthops: F) -> io::Result<Vec<u32>>
+where
+    F: FnOnce() -> io::Result<HashMap<u32, NexthopObject>>,
+{
+    let mut ifindexes = routes.ifindexes;
+    if !routes.nexthop_ids.is_empty() {
+        let nexthops = dump_nexthops()?;
         ifindexes.extend(resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops)?);
     }
     Ok(ifindexes)
@@ -1421,8 +1456,8 @@ fn collect_nexthop(msg_type: u16, payload: &[u8], out: &mut HashMap<u32, Nexthop
 }
 
 // Expands nexthop ids (and nested groups) into output interfaces. An id absent
-// from the dump is an error so the caller falls back instead of silently
-// leaving that default-route interface unprotected.
+// from the dump is an error so discovery is reported incomplete instead of
+// silently leaving that default-route interface unprotected.
 fn resolve_nexthop_ifindexes(
     ids: &[u32],
     nexthops: &HashMap<u32, NexthopObject>,
@@ -2422,12 +2457,19 @@ mod mode_tests {
     use aya::programs::TcAttachType;
 
     use super::{
-        DefaultRoutes, INTERFACE_FLAG_TC_TAP, NHA_GROUP, NHA_ID, NHA_OIF, NexthopObject, RTA_NH_ID,
-        RTM_NEWNEXTHOP, TcProgramSet, allowlist_entry_config, attach_capture_tc_programs,
-        build_allowlist_entries, collect_default_route, collect_nexthop, default_route_carriers,
+        DefaultRouteCarriers, DefaultRoutes, INTERFACE_FLAG_TC_TAP, NexthopObject, TcProgramSet,
+        allowlist_entry_config, attach_capture_tc_programs, build_allowlist_entries,
+        collect_default_route, collect_nexthop, default_route_carriers, default_route_ifindexes,
         isolate_mirror_setup, netlink_align, parse_netlink_dump, partition_capture_interfaces,
         resolve_nexthop_ifindexes,
     };
+
+    // Linux UAPI wire values (linux/rtnetlink.h, linux/nexthop.h).
+    const UAPI_RTA_NH_ID: u16 = 30;
+    const UAPI_RTM_NEWNEXTHOP: u16 = 104;
+    const UAPI_NHA_ID: u16 = 1;
+    const UAPI_NHA_GROUP: u16 = 2;
+    const UAPI_NHA_OIF: u16 = 5;
     use crate::af_xdp::AfXdpInterface;
 
     fn parse_route_dump(stream: &[u8]) -> std::io::Result<(DefaultRoutes, bool)> {
@@ -2659,7 +2701,7 @@ mod mode_tests {
         for attr in attrs {
             payload.extend_from_slice(attr);
         }
-        encode_nlmsg(RTM_NEWNEXTHOP, 0, &payload)
+        encode_nlmsg(UAPI_RTM_NEWNEXTHOP, 0, &payload)
     }
 
     fn encode_nexthop_group(ids: &[u32]) -> Vec<u8> {
@@ -2678,7 +2720,7 @@ mod mode_tests {
             0,
             nix::libc::RT_TABLE_MAIN,
             nix::libc::RTN_UNICAST,
-            &[encode_rtattr(RTA_NH_ID, &nh_id.to_ne_bytes())],
+            &[encode_rtattr(UAPI_RTA_NH_ID, &nh_id.to_ne_bytes())],
         );
         stream.extend_from_slice(&encode_nlmsg(
             nix::libc::NLMSG_DONE as u16,
@@ -2700,8 +2742,8 @@ mod mode_tests {
         assert_eq!(routes.nexthop_ids, vec![10]);
 
         let mut nexthops = encode_nexthop_msg(&[
-            encode_rtattr(NHA_ID, &10u32.to_ne_bytes()),
-            encode_rtattr(NHA_OIF, &7u32.to_ne_bytes()),
+            encode_rtattr(UAPI_NHA_ID, &10u32.to_ne_bytes()),
+            encode_rtattr(UAPI_NHA_OIF, &7u32.to_ne_bytes()),
         ]);
         nexthops.extend_from_slice(&done_msg());
         let nexthops = parse_nexthop_dump(&nexthops);
@@ -2717,13 +2759,13 @@ mod mode_tests {
         let (routes, _) = parse_route_dump(&nexthop_route_dump(20)).unwrap();
 
         let mut stream = encode_nexthop_msg(&[
-            encode_rtattr(NHA_ID, &20u32.to_ne_bytes()),
-            encode_rtattr(NHA_GROUP, &encode_nexthop_group(&[21, 22, 20])),
+            encode_rtattr(UAPI_NHA_ID, &20u32.to_ne_bytes()),
+            encode_rtattr(UAPI_NHA_GROUP, &encode_nexthop_group(&[21, 22, 20])),
         ]);
         for (id, oif) in [(21u32, 2u32), (22, 3)] {
             stream.extend_from_slice(&encode_nexthop_msg(&[
-                encode_rtattr(NHA_ID, &id.to_ne_bytes()),
-                encode_rtattr(NHA_OIF, &oif.to_ne_bytes()),
+                encode_rtattr(UAPI_NHA_ID, &id.to_ne_bytes()),
+                encode_rtattr(UAPI_NHA_OIF, &oif.to_ne_bytes()),
             ]));
         }
         stream.extend_from_slice(&done_msg());
@@ -2737,6 +2779,68 @@ mod mode_tests {
 
         let missing = resolve_nexthop_ifindexes(&[99], &nexthops).unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn unresolvable_nexthop_fails_discovery_even_with_known_inline_routes() {
+        let mut stream = encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_COMPAT,
+            nix::libc::RTN_UNICAST,
+            &[
+                encode_rtattr(nix::libc::RTA_TABLE, &1000u32.to_ne_bytes()),
+                encode_rtattr(nix::libc::RTA_OIF, &5u32.to_ne_bytes()),
+            ],
+        );
+        stream.extend_from_slice(&nexthop_route_dump(10));
+        let routes = || parse_route_dump(&stream).unwrap().0;
+
+        let dump_failed = default_route_ifindexes(routes(), || {
+            Err(std::io::Error::from_raw_os_error(nix::libc::EOPNOTSUPP))
+        })
+        .unwrap_err();
+        assert_eq!(dump_failed.raw_os_error(), Some(nix::libc::EOPNOTSUPP));
+
+        let missing = default_route_ifindexes(routes(), || Ok(HashMap::new())).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+
+        let mut nexthops = HashMap::new();
+        nexthops.insert(
+            10,
+            NexthopObject {
+                oif: Some(7),
+                group: Vec::new(),
+            },
+        );
+        let mut resolved = default_route_ifindexes(routes(), || Ok(nexthops)).unwrap();
+        resolved.sort_unstable();
+        assert_eq!(resolved, vec![5, 7]);
+    }
+
+    #[test]
+    fn incomplete_default_route_discovery_selects_tc_tap_for_every_interface() {
+        let interfaces = vec![iface("eth-default0", 2, 1), iface("eth-mirror1", 3, 4)];
+        let no_lower = |_: &str| Vec::new();
+
+        let unknown = DefaultRouteCarriers::from_discovery(
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            HashSet::new(),
+            no_lower,
+        );
+        let (tap, af_xdp) =
+            partition_capture_interfaces(&interfaces, |name| unknown.contains(name));
+        assert_eq!(tap, interfaces);
+        assert!(af_xdp.is_empty());
+
+        let known = DefaultRouteCarriers::from_discovery(
+            Ok(HashSet::from(["eth-default0".to_owned()])),
+            HashSet::new(),
+            no_lower,
+        );
+        let (tap, af_xdp) = partition_capture_interfaces(&interfaces, |name| known.contains(name));
+        assert_eq!(tap, vec![interfaces[0].clone()]);
+        assert_eq!(af_xdp, vec![interfaces[1].clone()]);
     }
 
     #[derive(Default)]

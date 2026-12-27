@@ -63,6 +63,10 @@ At startup, Netprobe selects a capture method for each interface in
 - For other interfaces, use only dedicated capture or mirror ports. XDP redirects
   incoming frames to AF_XDP sockets, which can prevent delivery to the host stack.
 
+Netprobe enumerates IPv4 default routes across all routing tables, including ECMP
+members and nexthop objects. If that enumeration fails or is incomplete, Netprobe
+uses the TC tap on every capture interface and attaches no XDP redirect.
+
 If Netprobe cannot open the tap's perf buffers, it logs `netprobe TC packet tap disabled`.
 The affected interfaces lose payload inspection. Process attribution, passive
 device census, p0f SYN fingerprinting and any active mDNS collection continue.
