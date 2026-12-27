@@ -7,7 +7,7 @@ use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
 use mib_rs::compile::{definitions_that_count, lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -24,9 +24,13 @@ pub(crate) struct ParsedModule {
     pub digest: [u8; 32],
     /// Bytes of the module in its file.
     pub span: Range<usize>,
-    pub imports: Vec<Import>,
+    pub imports: Vec<ModuleName>,
+    /// Other modules that are named only inside OIDs, as in `Module.name`.
+    pub qualifiers: Vec<ModuleName>,
     /// Lines of every definition, by name.
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
+    /// The names of `definitions` that only types have.
+    pub types: HashSet<Arc<str>>,
     /// Name, line and byte position in the module of each definition that should have an
     /// OID: the last one with an OID of each name, and every SMIv1 trap.
     pub with_oid: Vec<(Arc<str>, usize, usize)>,
@@ -41,8 +45,9 @@ impl ParsedModule {
     }
 }
 
+/// The name of another module and the line that writes it.
 #[derive(Debug)]
-pub(crate) struct Import {
+pub(crate) struct ModuleName {
     pub module: String,
     pub line: usize,
 }
@@ -57,12 +62,14 @@ pub(crate) struct ParsedFile {
 pub(crate) fn diagnostic_config() -> DiagnosticConfig {
     let mut config = DiagnosticConfig::quiet();
     config.fail_at = mib_rs::Severity::Fatal;
-    config
-        .overrides
-        .insert(DiagCode::UnknownRangeValue, mib_rs::Severity::Error);
-    config
-        .overrides
-        .insert(DiagCode::NotifObjectNotObject, mib_rs::Severity::Error);
+    for code in [
+        DiagCode::UnknownRangeValue,
+        DiagCode::NotifObjectNotObject,
+        DiagCode::IndexNotObject,
+        DiagCode::AugmentsNotObject,
+    ] {
+        config.overrides.insert(code, mib_rs::Severity::Error);
+    }
     config
 }
 
@@ -144,6 +151,8 @@ pub(crate) fn is_syntax(code: DiagCode) -> bool {
             | DiagCode::InvalidU32
             | DiagCode::InvalidI64
             | DiagCode::InvalidHexRange
+            | DiagCode::BitsNumberNegative
+            | DiagCode::BitsNumberTooLarge
     )
 }
 
@@ -154,6 +163,8 @@ fn summarize(
     module: &ir::Module,
 ) -> Result<ParsedModule, CompileError> {
     let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
+    let mut types = HashSet::new();
+    let mut other_names = HashSet::new();
     let mut starts = Vec::new();
     let mut oids: HashMap<String, usize> = HashMap::new();
     let mut written_revision = None;
@@ -162,6 +173,12 @@ fn summarize(
     for definition in &module.definitions {
         let name: Arc<str> = definition.name().into();
         let line = line_of(document, definition.range());
+        let names = if definition.is_type() {
+            &mut types
+        } else {
+            &mut other_names
+        };
+        names.insert(name.clone());
         definitions.entry(name).or_default().push(line);
         starts.push(start_of(definition));
         let oid = match definition {
@@ -201,16 +218,17 @@ fn summarize(
     }
 
     let counts = definitions_that_count(&module.definitions);
+    let qualifiers = qualifiers(document, module, &counts);
     let with_oid = module.definitions.iter().zip(counts);
     let with_oid = with_oid
-        .filter(|(definition, counts)| *counts && !matches!(definition, Definition::TypeDef(_)))
+        .filter(|(definition, counts)| *counts && !definition.is_type())
         .map(|(definition, _)| {
             let line = line_of(document, definition.range());
             (definition.name().into(), line, start_of(definition))
         })
         .collect();
 
-    let imports = module.imports.iter().map(|import| Import {
+    let imports = module.imports.iter().map(|import| ModuleName {
         module: import.module.clone(),
         line: line_of(document, import.range),
     });
@@ -229,9 +247,46 @@ fn summarize(
         digest: Sha256::digest(&bytes[span.clone()]).into(),
         span,
         imports: imports.collect(),
+        qualifiers,
         definitions,
+        types: &types - &other_names,
         with_oid,
         starts,
+    })
+}
+
+/// Every module that is named only inside an OID, with the first line that names it.
+/// `counts` tells which definitions of a repeated name are used. The labels in the other ones
+/// are kept too.
+fn qualifiers(document: &SourceDocument, module: &ir::Module, counts: &[bool]) -> Vec<ModuleName> {
+    let mut known: HashSet<&str> = module.imports.iter().map(|i| i.module.as_str()).collect();
+    known.insert(&module.name);
+    let definitions = module.definitions.iter().zip(counts);
+    let oids = definitions.filter_map(|(definition, counts)| {
+        definition.oid().filter(|oid| *counts || has_label(oid))
+    });
+    let mut qualifiers = Vec::new();
+    for component in oids.flat_map(|oid| &oid.components) {
+        if let OidComponent::QualifiedName { module, range, .. }
+        | OidComponent::QualifiedNamedNumber { module, range, .. } = component
+            && known.insert(module)
+        {
+            qualifiers.push(ModuleName {
+                module: module.clone(),
+                line: line_of(document, *range),
+            });
+        }
+    }
+    qualifiers
+}
+
+fn has_label(oid: &OidAssignment) -> bool {
+    let mut steps = oid.components.iter();
+    steps.any(|step| {
+        matches!(
+            step,
+            OidComponent::NamedNumber { .. } | OidComponent::QualifiedNamedNumber { .. }
+        )
     })
 }
 

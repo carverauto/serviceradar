@@ -152,6 +152,14 @@ macro_rules! define_syntax_kinds {
                 matches!(self.category(), SyntaxCategory::Identifier)
             }
 
+            /// Return whether this kind can be a name: an identifier, a status or access word,
+            /// or a reserved ASN.1 word.
+            pub const fn is_name(self) -> bool {
+                self.is_identifier()
+                    || self.is_status_access_keyword()
+                    || matches!(self, Self::ForbiddenKeyword)
+            }
+
             /// Return whether this kind is a numeric or string literal.
             pub const fn is_literal(self) -> bool {
                 matches!(self.category(), SyntaxCategory::Literal)

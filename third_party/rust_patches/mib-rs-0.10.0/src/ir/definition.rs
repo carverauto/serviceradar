@@ -36,6 +36,8 @@ pub enum Definition {
     ModuleCompliance(ModuleCompliance),
     /// `AGENT-CAPABILITIES` definition.
     AgentCapabilities(AgentCapabilities),
+    /// SMIv1 trap or type that cannot be read. Its name is still taken.
+    Unreadable(Unreadable),
 }
 
 impl Definition {
@@ -52,6 +54,7 @@ impl Definition {
             Definition::NotificationGroup(d) => &d.name,
             Definition::ModuleCompliance(d) => &d.name,
             Definition::AgentCapabilities(d) => &d.name,
+            Definition::Unreadable(d) => &d.name,
         }
     }
 
@@ -68,6 +71,7 @@ impl Definition {
             Definition::NotificationGroup(d) => d.range,
             Definition::ModuleCompliance(d) => d.range,
             Definition::AgentCapabilities(d) => d.range,
+            Definition::Unreadable(d) => d.range,
         }
     }
 
@@ -87,8 +91,28 @@ impl Definition {
             Definition::NotificationGroup(d) => Some(&d.oid),
             Definition::ModuleCompliance(d) => Some(&d.oid),
             Definition::AgentCapabilities(d) => Some(&d.oid),
+            Definition::Unreadable(_) => None,
         }
     }
+
+    /// Whether this is a type, also one that cannot be read.
+    pub fn is_type(&self) -> bool {
+        matches!(
+            self,
+            Definition::TypeDef(_) | Definition::Unreadable(Unreadable { is_type: true, .. })
+        )
+    }
+}
+
+/// An SMIv1 trap or a type that cannot be read.
+#[derive(Debug, Clone)]
+pub struct Unreadable {
+    /// Name of the trap or type.
+    pub name: String,
+    /// Source range of the name.
+    pub range: SourceRange,
+    /// Whether it is a type.
+    pub is_type: bool,
 }
 
 /// `OBJECT-TYPE` definition.

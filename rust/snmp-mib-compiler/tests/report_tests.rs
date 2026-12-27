@@ -193,66 +193,6 @@ fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
 }
 
 #[test]
-fn every_file_that_adds_nothing_is_reported_with_the_reason() {
-    let types = module_text("TYPES-MIB", "Level ::= INTEGER (1..5)");
-    let compiled = Collection::new()
-        .pack(
-            "acme",
-            "vendor",
-            &[
-                ("binary.mib", "ACME-MIB DEFINITIONS ::= BEGIN \0 END"),
-                ("empty.mib", " \n"),
-                ("none.mib", "NONE-MIB DEFINITIONS ::= BEGIN\nEND\n"),
-                ("readme.txt", "These are the modules of Acme."),
-                ("tank.mib", TANK_MIB),
-                ("types.mib", &types),
-            ],
-        )
-        .compile();
-
-    let findings = compiled.findings("nothing_loaded");
-    let reasons: Vec<_> = findings
-        .iter()
-        .map(|(file, _, _, reason)| (*file, *reason))
-        .collect();
-    let [binary, empty, none, readme, .., types] = reasons[..] else {
-        panic!("{reasons:?}");
-    };
-    assert_eq!(binary, ("acme/binary.mib", "the file is not text"));
-    assert_eq!(empty, ("acme/empty.mib", "the file is empty"));
-    assert_eq!(
-        none,
-        (
-            "acme/none.mib",
-            "the module has no definition that can be read"
-        )
-    );
-    assert_eq!(readme.0, "acme/readme.txt");
-    assert_eq!(types, ("acme/types.mib", "the module defines only types"));
-    assert!(!reasons.iter().any(|(file, _)| *file == "acme/tank.mib"));
-}
-
-#[test]
-fn a_file_with_another_module_than_listed_is_reported() {
-    let compiled = Collection::single(TANK_MIB)
-        .with(
-            "files",
-            json!([{"path": "acme/module.mib", "module": "PUMP-MIB"}]),
-        )
-        .compile();
-
-    assert_eq!(
-        compiled.findings("module_mismatch"),
-        [(
-            "acme/module.mib",
-            1,
-            "",
-            "the manifest lists module \"PUMP-MIB\" for this file"
-        )]
-    );
-}
-
-#[test]
 fn a_severity_without_a_notification_is_reported() {
     let compiled = Collection::single(TANK_MIB)
         .list(
@@ -263,7 +203,12 @@ fn a_severity_without_a_notification_is_reported() {
 
     assert_eq!(
         compiled.findings("unused_severity"),
-        [("", 0, "tankLwo", "no module defines this notification")]
+        [(
+            "",
+            0,
+            "tankLwo",
+            "the output has no notification with this name"
+        )]
     );
 }
 
@@ -279,7 +224,12 @@ fn a_severity_for_an_object_is_reported_and_not_used() {
 
     assert_eq!(
         compiled.findings("unused_severity"),
-        [("", 0, "tankLevel", "no module defines this notification")]
+        [(
+            "",
+            0,
+            "tankLevel",
+            "the output has no notification with this name"
+        )]
     );
     let level = compiled
         .catalog

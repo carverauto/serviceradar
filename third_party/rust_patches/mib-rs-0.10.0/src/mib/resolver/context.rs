@@ -29,10 +29,10 @@ pub(super) enum UnresolvedReason {
     DependencyCycle,
     /// An OID component's named parent could not be found.
     ComponentNotFound,
-    /// A TRAP-TYPE's ENTERPRISE reference could not be resolved.
-    EnterpriseNotFound,
-    /// Incrementing a generic TRAP-TYPE number would overflow its OID arc.
-    TrapNumberOverflow,
+    /// An OID component names something that has no OID.
+    ParentWithoutOid,
+    /// An OID component names a node that is not below the component before it.
+    ParentElsewhere,
     /// An AUGMENTS target row object could not be found.
     AugmentsTargetNotFound,
     /// An INDEX object reference could not be resolved.
@@ -50,8 +50,8 @@ impl UnresolvedReason {
             Self::TypeNotFound => "unknown_type",
             Self::DependencyCycle => "dependency_cycle",
             Self::ComponentNotFound => "unknown_parent",
-            Self::EnterpriseNotFound => "unknown_parent",
-            Self::TrapNumberOverflow => "trap_number_overflow",
+            Self::ParentWithoutOid => "parent_without_oid",
+            Self::ParentElsewhere => "parent_elsewhere",
             Self::AugmentsTargetNotFound => "unknown_parent",
             Self::IndexObjectNotFound => "unknown_index_object",
             Self::ObjectNotFound => "unknown_object",
@@ -112,6 +112,9 @@ pub(super) struct ResolverContext {
     pub import_resolution_attempts:
         HashMap<IrModuleId, HashMap<String, Vec<ImportAttemptInternal>>>,
 
+    /// Symbol name -> modules that neither define it nor lead to it through their imports.
+    pub import_dead_ends: HashMap<String, HashSet<IrModuleId>>,
+
     /// Exact live traversal path selected for each resolved import.
     pub import_selected_paths: HashMap<IrModuleId, HashMap<String, Vec<IrModuleId>>>,
 
@@ -123,6 +126,10 @@ pub(super) struct ResolverContext {
 
     /// IR module -> set of definitions with OID assignments.
     pub module_oid_def_names: HashMap<IrModuleId, HashSet<String>>,
+
+    /// IR module -> set of type names, also of types that cannot be read. The primitive types
+    /// are left out, because they always come from SNMPv2-SMI.
+    pub module_type_names: HashMap<IrModuleId, HashSet<String>>,
 
     /// IR module -> LAST-UPDATED, because finding it reads all definitions.
     pub module_last_updated: HashMap<IrModuleId, String>,
@@ -187,10 +194,12 @@ impl ResolverContext {
             module_imports: HashMap::new(),
             import_resolution_modes: HashMap::new(),
             import_resolution_attempts: HashMap::new(),
+            import_dead_ends: HashMap::new(),
             import_selected_paths: HashMap::new(),
             module_symbol_to_type: HashMap::new(),
             module_def_names: HashMap::new(),
             module_oid_def_names: HashMap::new(),
+            module_type_names: HashMap::new(),
             module_last_updated: HashMap::new(),
             snmpv2_smi: None,
             rfc1155_smi: None,
@@ -273,6 +282,21 @@ impl ResolverContext {
             .insert(name.to_string());
     }
 
+    /// The names of modules to try for a written module name: itself, and the module that
+    /// an old name stands for.
+    pub fn module_names<'a>(&self, name: &'a str) -> impl Iterator<Item = &'a str> + use<'a> {
+        let alias = super::imports::base_module_import_alias(name);
+        let alias = alias.filter(|_| self.strictness.allow_constrained_fallbacks());
+        [Some(name), alias].into_iter().flatten()
+    }
+
+    /// The modules that a written module name can mean, in the order to try them.
+    pub fn module_versions(&self, name: &str) -> Vec<IrModuleId> {
+        let versions = self.module_names(name);
+        let versions = versions.filter_map(|name| self.module_index.get(name));
+        versions.flatten().copied().collect()
+    }
+
     /// Look up a node by name within a module's scope (local defs, then imports).
     ///
     /// Returns `(NodeId, used_import)` where `used_import` is true if the
@@ -338,12 +362,10 @@ impl ResolverContext {
                     } => (
                         name,
                         *range,
-                        self.module_index.get(module).and_then(|versions| {
-                            versions.iter().copied().find(|version| {
-                                self.module_symbol_to_node
-                                    .get(version)
-                                    .is_some_and(|symbols| symbols.contains_key(name))
-                            })
+                        self.module_versions(module).into_iter().find(|version| {
+                            self.module_symbol_to_node
+                                .get(version)
+                                .is_some_and(|symbols| symbols.contains_key(name))
                         }),
                     ),
                     ir::OidComponent::Number { .. } => return None,
@@ -389,10 +411,8 @@ impl ResolverContext {
         supports_module: &str,
         name: &str,
     ) -> Option<ConformanceNode> {
-        if !supports_module.is_empty()
-            && let Some(candidates) = self.module_index.get(supports_module)
-        {
-            for &candidate in candidates {
+        if !supports_module.is_empty() {
+            for candidate in self.module_versions(supports_module) {
                 if let Some(&node_id) = self
                     .module_symbol_to_node
                     .get(&candidate)
@@ -549,6 +569,10 @@ impl ResolverContext {
         if let Some(result) = self.lookup_type_in_module_scope(mod_id, name) {
             return Some(result);
         }
+        // Nothing else gets the name of a type that the module defines or imports.
+        if self.names_type(mod_id, name) {
+            return None;
+        }
         self.try_well_known_type_fallbacks(name)
             .map(|id| (id, false))
     }
@@ -566,6 +590,10 @@ impl ResolverContext {
         {
             return Some((*t, false));
         }
+        // The module means its own type, also when that cannot be read.
+        if self.defines_type(mod_id, name) {
+            return None;
+        }
         // Imports
         if let Some(source) = self
             .module_imports
@@ -579,6 +607,18 @@ impl ResolverContext {
             return Some((*t, true));
         }
         None
+    }
+
+    fn defines_type(&self, module: IrModuleId, name: &str) -> bool {
+        let names = self.module_type_names.get(&module);
+        names.is_some_and(|names| names.contains(name))
+    }
+
+    /// Whether a module defines a type with a name or imports one, also when that type
+    /// cannot be read.
+    fn names_type(&self, module: IrModuleId, name: &str) -> bool {
+        let source = self.module_imports.get(&module).and_then(|of| of.get(name));
+        self.defines_type(module, name) || source.is_some_and(|of| self.defines_type(*of, name))
     }
 
     /// Try well-known type fallbacks.
@@ -651,8 +691,7 @@ impl ResolverContext {
     /// Checks every IR module registered under `module_name` (there may be
     /// multiple versions) and returns the first match.
     pub fn lookup_node_in_module(&self, module_name: &str, name: &str) -> Option<NodeId> {
-        let candidates = self.module_index.get(module_name)?;
-        for &cand in candidates {
+        for cand in self.module_versions(module_name) {
             if let Some(node) = self
                 .module_symbol_to_node
                 .get(&cand)
@@ -706,17 +745,16 @@ impl ResolverContext {
             module: importing_module,
             reason,
         });
-        self.emit_diagnostic(
-            code,
-            Some(ir_mod),
-            range,
-            format!(
-                "unresolved import: {:?} from {:?} ({})",
-                symbol,
-                from_module.as_ref(),
-                reason.as_str()
-            ),
+        let from_module = from_module.as_ref();
+        let mut names = self.module_names(from_module);
+        let read = names.find(|name| self.module_index.contains_key(*name));
+        let read = read.filter(|name| *name != from_module);
+        let read = read.map_or_else(String::new, |name| format!(", read as {name:?}"));
+        let message = format!(
+            "unresolved import: {symbol:?} from {from_module:?}{read} ({})",
+            reason.as_str()
         );
+        self.emit_diagnostic(code, Some(ir_mod), range, message);
     }
 
     /// Record an unresolved type reference and emit a diagnostic.
@@ -746,6 +784,15 @@ impl ResolverContext {
                 DiagCode::TypeCycle,
                 format!(
                     "type cycle: {:?} references {:?} in a dependency cycle",
+                    referrer.as_ref(),
+                    symbol
+                ),
+            )
+        } else if self.names_type(ir_mod, &symbol) {
+            (
+                DiagCode::TypeUnknown,
+                format!(
+                    "unresolved type: {:?} references {:?}, whose definition cannot be used",
                     referrer.as_ref(),
                     symbol
                 ),
@@ -781,49 +828,34 @@ impl ResolverContext {
             module,
             reason,
         });
-        // The row itself can have an OID when the row that it augments is unknown.
-        let (code, what) = match reason {
-            UnresolvedReason::DependencyCycle => (DiagCode::OidRecursive, "OID"),
-            UnresolvedReason::AugmentsTargetNotFound => (DiagCode::IndexUnresolved, "AUGMENTS"),
-            _ => (DiagCode::OidOrphan, "OID"),
+        let name = def_name.as_ref();
+        let (code, message) = match reason {
+            UnresolvedReason::DependencyCycle => (
+                DiagCode::OidRecursive,
+                format!("unresolved OID: {name:?} leads back to itself through {component:?}"),
+            ),
+            UnresolvedReason::ParentWithoutOid => (
+                DiagCode::OidOrphan,
+                format!("unresolved OID: {name:?} needs {component:?}, which has no OID"),
+            ),
+            UnresolvedReason::ParentElsewhere => (
+                DiagCode::OidOrphan,
+                format!(
+                    "unresolved OID: {name:?} needs {component:?}, which is not below the step \
+                     before it"
+                ),
+            ),
+            // The row itself can have an OID when the row that it augments is unknown.
+            UnresolvedReason::AugmentsTargetNotFound => (
+                DiagCode::IndexUnresolved,
+                format!("unresolved AUGMENTS: {name:?} references unknown row {component:?}"),
+            ),
+            _ => (
+                DiagCode::OidOrphan,
+                format!("unresolved OID: {name:?} references unknown parent {component:?}"),
+            ),
         };
-        let role = if what == "OID" { "parent" } else { "row" };
-        self.emit_diagnostic(
-            code,
-            Some(ir_mod),
-            Some(range),
-            format!(
-                "unresolved {what}: {:?} references unknown {role} {:?}",
-                def_name.as_ref(),
-                component
-            ),
-        );
-    }
-
-    /// Record a TRAP-TYPE number that cannot be represented in its derived OID.
-    pub fn record_trap_number_overflow(
-        &mut self,
-        def_name: impl Into<String>,
-        module: impl Into<String>,
-        ir_mod: IrModuleId,
-        range: SourceRange,
-    ) {
-        let def_name = def_name.into();
-        self.unresolved_oids.push(UnresolvedTracking {
-            kind: UnresolvedKind::Oid,
-            symbol: def_name.clone(),
-            module: module.into(),
-            reason: UnresolvedReason::TrapNumberOverflow,
-        });
-        self.emit_diagnostic(
-            DiagCode::TrapNumberOverflow,
-            Some(ir_mod),
-            Some(range),
-            format!(
-                "TRAP-TYPE {:?} trap number overflows the snmpTraps sub-identifier",
-                def_name
-            ),
-        );
+        self.emit_diagnostic(code, Some(ir_mod), Some(range), message);
     }
 
     /// Record an unresolved INDEX object reference and emit a diagnostic.
@@ -890,6 +922,7 @@ impl ResolverContext {
         self.module_index.clear();
         self.module_def_names.clear();
         self.module_oid_def_names.clear();
+        self.module_type_names.clear();
     }
 
     /// Convert internal [`UnresolvedTracking`] entries to the public [`UnresolvedRef`] type.

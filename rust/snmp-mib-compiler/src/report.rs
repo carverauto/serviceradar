@@ -5,22 +5,24 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FindingKind {
-    /// No object, notification or other OID came from this module or unparseable file.
+    /// No object, notification or other OID came from this module or unparseable file. There
+    /// is one for each.
     NothingLoaded,
     /// The text is not valid here. In a module, reading went on at the next definition.
-    /// Without a module name, it went on at the next module.
+    /// Without a module name, it went on at the next module, if the file has one.
     ParseError,
-    /// The manifest names another module than the file contains.
+    /// The manifest and the file do not have the same modules.
     ModuleMismatch,
     /// The pack uses another copy of this module, possibly from the same file.
     DuplicateModule,
     /// `LAST-UPDATED` is not a date, so the module counts as having no revision.
     InvalidRevision,
     MissingImport,
-    /// The import was found, but only in an unrelated pack.
+    /// The import, or a module named in an OID, was found, but only in an unrelated pack.
     ImportFromOtherPack,
     /// The import was resolved against another copy of the module than the pack of the
-    /// importing module has, because one compile holds one copy of each module.
+    /// importing module has, because one compile holds one copy of each module. The
+    /// importing module can itself be a copy with the text of the one that is used.
     ImportFromOtherCopy,
     /// A definition has no OID, so it is not in the catalog.
     UnresolvedObject,
@@ -30,7 +32,7 @@ pub(crate) enum FindingKind {
     DuplicateName,
     /// Another name for the same OID is in the catalog.
     NameConflict,
-    /// The severity list names a notification that does not exist.
+    /// The severity list names a notification that the output does not have.
     UnusedSeverity,
 }
 

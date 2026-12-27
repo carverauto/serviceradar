@@ -61,10 +61,7 @@ pub fn scan_module_names(content: &[u8]) -> Vec<String> {
         // directly after the preceding module's END. If a header cannot be
         // parsed there, parsing stops and later header-shaped text is not
         // loadable either.
-        if !matches!(
-            token.kind,
-            SyntaxKind::UppercaseIdent | SyntaxKind::LowercaseIdent | SyntaxKind::ForbiddenKeyword
-        ) {
+        if !token.kind.is_name() {
             break;
         }
         let name_token = token;

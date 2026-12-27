@@ -396,3 +396,50 @@ fn a_first_step_with_another_name_is_not_a_repeated_oid() {
     let last = crate::fixtures::enterprise(&[99999, 1099, 1]);
     assert_eq!(compiled.name(&last), "ACME-MIB::c1099");
 }
+
+/// Only a name that nothing defines is unknown. A step that is defined says what is wrong.
+#[test]
+fn the_reason_says_why_a_step_has_no_node() {
+    let definitions = [
+        ("a", "b 1"),
+        ("b", "a 1"),
+        ("c", "a 5"),
+        ("d", "nowhere 1"),
+        ("down", "trap enterprises 1"),
+        ("e", "down 1"),
+        ("acme", "enterprises 99999"),
+        ("tank", "acme 1"),
+        ("f", "tank acme 1"),
+        ("up", "trap c 1"),
+        ("clear", "trap nowhere 1"),
+    ];
+    let compiled = compile(&[("ACME-MIB", SMI, &definitions)], false);
+    let findings = compiled.findings("unresolved_object");
+    let reasons: Vec<(&str, &str)> = findings.iter().map(|found| (found.2, found.3)).collect();
+    let unknown = "references unknown parent \"nowhere\"";
+    assert_eq!(
+        reasons,
+        [
+            (
+                "a",
+                "unresolved OID: \"a\" leads back to itself through \"b\""
+            ),
+            (
+                "b",
+                "unresolved OID: \"b\" leads back to itself through \"a\""
+            ),
+            ("c", "unresolved OID: \"c\" needs \"a\", which has no OID"),
+            ("d", &format!("unresolved OID: \"d\" {unknown}")),
+            (
+                "e",
+                "unresolved OID: \"e\" needs \"down\", which has no OID"
+            ),
+            (
+                "f",
+                "unresolved OID: \"f\" needs \"acme\", which is not below the step before it"
+            ),
+            ("up", "unresolved OID: \"up\" needs \"c\", which has no OID"),
+            ("clear", &format!("unresolved OID: \"clear\" {unknown}")),
+        ]
+    );
+}

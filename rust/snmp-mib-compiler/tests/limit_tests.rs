@@ -148,7 +148,13 @@ fn a_file_that_is_too_large_is_refused() {
 #[test]
 fn a_path_outside_the_manifest_directory_is_refused() {
     let text = scalar_module("ACME-MIB", "level", 99999);
-    for path in ["../module.mib", "/etc/hosts", "acme/../../module.mib"] {
+    for path in [
+        "../module.mib",
+        "/etc/hosts",
+        "acme/../../module.mib",
+        "./",
+        "",
+    ] {
         let error = Collection::single(&text)
             .with("files", serde_json::json!([{"path": path}]))
             .try_compile()
@@ -273,6 +279,7 @@ fn a_name_that_is_too_long_is_refused() {
         ),
         module("", &level(&format!("INTEGER {{ {too_long}(1) }}"))),
         module("", &level(&format!("BITS {{ {too_long}(1) }}"))),
+        module("", &level(&format!("INTEGER {{ 1{longest}(1) }}"))),
     ] {
         assert_eq!(limit(refused), "name length in bytes");
     }

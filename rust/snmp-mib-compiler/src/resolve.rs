@@ -115,7 +115,7 @@ fn report_diagnostics(
             continue;
         };
         let kind = match diagnostic.code {
-            DiagCode::OidOrphan | DiagCode::OidRecursive | DiagCode::TrapNumberOverflow => {
+            DiagCode::OidOrphan | DiagCode::OidRecursive => {
                 let start = diagnostic.range.map_or(0, |range| range.byte_range().start);
                 oid_problems.insert((id, start), diagnostic.message.clone());
                 continue;
@@ -124,6 +124,8 @@ fn report_diagnostics(
             DiagCode::TypeUnknown
             | DiagCode::TypeCycle
             | DiagCode::IndexUnresolved
+            | DiagCode::IndexNotObject
+            | DiagCode::AugmentsNotObject
             | DiagCode::ObjectsUnresolved
             | DiagCode::NotifObjectNotObject
             | DiagCode::UnknownRangeValue => FindingKind::UnresolvedReference,
@@ -157,11 +159,13 @@ fn report_module(
         };
         let mut finding = library.finding(FindingKind::DuplicateName, id, *last);
         finding.name = name.clone();
-        finding.reason = format!(
-            "defined {} times, first in line {first}; only the last one with an OID that can be \
-             read and SMIv1 traps get an OID",
-            lines.len()
-        );
+        let used = if parsed.types.contains(name) {
+            "only the last one that can be read is used"
+        } else {
+            "only the last one with an OID that can be read and SMIv1 traps get an OID"
+        };
+        let times = lines.len();
+        finding.reason = format!("defined {times} times, first in line {first}; {used}");
         findings.push(finding);
     }
 

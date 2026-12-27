@@ -95,7 +95,7 @@ impl Names {
                     line: 0,
                     module: module.as_str().into(),
                     name: name.as_str().into(),
-                    reason: "no module defines this notification".to_string(),
+                    reason: "the output has no notification with this name".to_string(),
                 });
             }
         }
@@ -131,7 +131,11 @@ impl Names {
             };
             catalog.insert(oid, (definition.with_severity(severity), entry));
         }
-        for (number, name) in enterprises.into_iter().filter(|(_, name)| !name.is_empty()) {
+        // Readers ask the catalog of the import-only packs after this one, so a registered
+        // name here would hide a definition there.
+        let enterprises = (!library.has_import_only_pack()).then_some(enterprises);
+        let enterprises = enterprises.into_iter().flatten();
+        for (number, name) in enterprises.filter(|(_, name)| !name.is_empty()) {
             let oid = [ENTERPRISES.as_slice(), &[number]].concat();
             let name: Arc<str> = name.into();
             catalog.entry(oid.clone()).or_insert_with(|| {

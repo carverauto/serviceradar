@@ -13,6 +13,8 @@ pub enum CompileErrorKind {
     Manifest(String),
     /// A file cannot be read.
     Io(String),
+    /// There is not enough memory to read a file.
+    OutOfMemory,
     /// The input is larger or more tangled than the compiler accepts.
     Limit {
         /// What is limited, for example "module count".
@@ -31,7 +33,10 @@ impl CompileError {
     }
 
     pub(crate) fn io(path: &std::path::Path, error: &std::io::Error) -> Self {
-        Self(CompileErrorKind::Io(format!("{}: {error}", path.display())))
+        Self(match error.kind() {
+            std::io::ErrorKind::OutOfMemory => CompileErrorKind::OutOfMemory,
+            _ => CompileErrorKind::Io(format!("{}: {error}", path.display())),
+        })
     }
 
     pub(crate) fn limit(limit: &'static str, max: usize, place: impl Into<String>) -> Self {
@@ -56,6 +61,7 @@ impl fmt::Display for CompileError {
         match &self.0 {
             CompileErrorKind::Manifest(message) => write!(f, "manifest: {message}"),
             CompileErrorKind::Io(message) => write!(f, "cannot read {message}"),
+            CompileErrorKind::OutOfMemory => write!(f, "there is not enough memory"),
             CompileErrorKind::Limit { limit, max, place } => {
                 write!(f, "{place}: the limit for {limit} is {max}")
             }

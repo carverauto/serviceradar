@@ -31,6 +31,33 @@ fn is_identifier_body_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
+/// Whether a character shows nothing. Editors leave such marks in a file.
+fn is_invisible(c: char) -> bool {
+    let shows_nothing = c.is_ascii_control()
+        || matches!(
+            c,
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
+        );
+    shows_nothing && !c.is_whitespace()
+}
+
+/// Whether a character belongs to no token.
+fn is_unexpected(c: char) -> bool {
+    let byte = u8::try_from(c).ok().filter(u8::is_ascii);
+    let in_token = |byte| {
+        matches!(byte, b'"' | b'\'')
+            || (is_identifier_body_byte(byte) && byte != b'_')
+            || SyntaxKind::from_punctuation_byte(byte).is_some()
+    };
+    !byte.is_some_and(in_token) && !c.is_whitespace() && !is_invisible(c)
+}
+
+/// Whether one of these places, in the order of the text, is in a part of it.
+fn any_in(places: &[usize], range: std::ops::Range<usize>) -> bool {
+    let first = places.partition_point(|at| *at < range.start);
+    places.get(first).is_some_and(|at| *at < range.end)
+}
+
 /// Whether a token in the braces after a name shows that they are not the OID of a module.
 /// The lexer would skip the body of a MACRO or EXPORTS there.
 pub(crate) fn ends_module_oid(kind: SyntaxKind) -> bool {
@@ -38,6 +65,17 @@ pub(crate) fn ends_module_oid(kind: SyntaxKind) -> bool {
         kind,
         SyntaxKind::LBrace | SyntaxKind::EofToken | SyntaxKind::KwMacro | SyntaxKind::KwExports
     )
+}
+
+/// Whether a definition starts with three tokens of these kinds, told by its first clause.
+/// The names in an EXPORTS or IMPORTS list, also those of macros, do not look like that.
+pub(crate) fn starts_definition(first: SyntaxKind, second: SyntaxKind, third: SyntaxKind) -> bool {
+    match second {
+        SyntaxKind::ColonColonEqual => first.is_identifier() || first.is_type_keyword(),
+        SyntaxKind::KwMacro => first.is_identifier() || first.is_macro_keyword(),
+        SyntaxKind::KwObject => first.is_name() && third == SyntaxKind::KwIdentifier,
+        _ => first.is_name() && second.is_macro_keyword() && third.is_clause_keyword(),
+    }
 }
 
 /// Tokenizer for SMIv1/SMIv2 MIB source text.
@@ -55,6 +93,12 @@ pub struct Lexer<'src, 'cfg> {
     state: LexerState,
     mode: LexerMode,
     comment_start: usize,
+    /// Whether this lexer only looks ahead for another one.
+    is_fork: bool,
+    /// Where unexpected characters were skipped, in the order of the text.
+    skipped: Vec<usize>,
+    /// Where marks hid the rest of their line, in the order of the text.
+    hidden: Vec<usize>,
     diagnostics: Vec<Diagnostic>,
     diag_config: &'cfg DiagnosticConfig,
 }
@@ -69,6 +113,9 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             state: self.state,
             mode: self.mode,
             comment_start: self.comment_start,
+            is_fork: true,
+            skipped: Vec::new(),
+            hidden: Vec::new(),
             diagnostics: Vec::new(),
             diag_config: self.diag_config,
         }
@@ -103,6 +150,9 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             state: LexerState::Normal,
             mode,
             comment_start: 0,
+            is_fork: false,
+            skipped: Vec::new(),
+            hidden: Vec::new(),
             diagnostics: Vec::new(),
             diag_config,
         }
@@ -169,12 +219,38 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         Some(b)
     }
 
+    /// The character at a place and its length. A byte that is no UTF-8 is one of Latin-1.
+    fn char_at(&self, at: usize) -> Option<(char, usize)> {
+        let byte = *self.source.get(at)?;
+        if byte.is_ascii() {
+            return Some((char::from(byte), 1));
+        }
+        let end = self.source.len().min(at + 4);
+        let text = self.source[at..end].utf8_chunks().next()?.valid();
+        let first = text.chars().next();
+        Some(first.map_or((char::from(byte), 1), |c| (c, c.len_utf8())))
+    }
+
+    /// The bytes of the blank at a place, or 0. Every white space of Unicode is one, and so
+    /// is a mark that shows nothing, such as a byte order mark or Ctrl-Z.
+    fn blank_len(&self, at: usize) -> usize {
+        match self.char_at(at) {
+            Some((c, len)) if c.is_whitespace() || is_invisible(c) => len,
+            _ => 0,
+        }
+    }
+
+    /// Where the blanks at a place end, on the same line.
+    fn after_blanks(&self, mut at: usize) -> usize {
+        while !matches!(self.source.get(at), Some(b'\n' | b'\r')) && self.blank_len(at) > 0 {
+            at += self.blank_len(at);
+        }
+        at
+    }
+
     fn skip_whitespace(&mut self) {
-        while self
-            .peek()
-            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-        {
-            self.advance();
+        while self.blank_len(self.pos) > 0 {
+            self.pos += self.blank_len(self.pos);
         }
     }
 
@@ -189,16 +265,6 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             && b == b'\r'
             && self.peek() == Some(b'\n')
         {
-            self.advance();
-        }
-    }
-
-    fn skip_to_eol(&mut self) {
-        while let Some(b) = self.peek() {
-            if b == b'\n' || b == b'\r' {
-                self.skip_line_ending();
-                return;
-            }
             self.advance();
         }
     }
@@ -242,11 +308,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
 
     /// Returns None to signal retry (skipped junk or entered comment state).
     fn next_normal_token(&mut self) -> Option<Token> {
-        if self.mode == LexerMode::Lossless
-            && self
-                .peek()
-                .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-        {
+        if self.mode == LexerMode::Lossless && self.blank_len(self.pos) > 0 {
             return Some(self.scan_whitespace());
         }
         self.skip_whitespace();
@@ -323,23 +385,144 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             return Some(self.scan_identifier_or_keyword());
         }
 
+        if self.at_foreign_comment() {
+            self.hidden.push(start);
+            self.skip_foreign_comment();
+            let token = self.unexpected_token(start, start);
+            return (self.mode == LexerMode::Lossless).then_some(token);
+        }
+
         // Unexpected character
-        self.advance();
-        let span = self.span_from(start);
+        let is_word = self.skip_unexpected() || self.at_definition_keyword();
+        let token = self.unexpected_token(start, start);
+        if !is_word {
+            self.skipped.push(start);
+        }
+        (is_word || self.mode == LexerMode::Lossless).then_some(token)
+    }
+
+    /// Whether a mark starts here that hides the rest of its line: the start of a comment in
+    /// another language, a dash that stands for `--`, a drawn line, or the `&` of a page foot.
+    fn at_foreign_comment(&self) -> bool {
+        self.at_slash_comment()
+            || matches!(
+                self.remaining(),
+                [b'#' | b'%' | b'!' | b'&' | b'*', ..]
+                    | [b'=', b'=', ..]
+                    | [b'~', b'~', ..]
+                    | [b'+', b'+', ..]
+            )
+            || matches!(
+                self.char_at(self.pos),
+                Some(('\u{96}' | '\u{97}' | '\u{2013}' | '\u{2014}', _))
+            )
+    }
+
+    fn at_slash_comment(&self) -> bool {
+        matches!(self.remaining(), [b'/', b'/' | b'*', ..])
+    }
+
+    /// Skips to the end of the line, or to the end of a comment such as `/* x */` in it.
+    fn skip_foreign_comment(&mut self) {
+        let has_end = self.remaining().starts_with(b"/*");
+        let body = self.pos + 2;
+        while self.peek().is_some_and(|b| !matches!(b, b'\n' | b'\r')) {
+            if has_end && self.pos >= body && self.remaining().starts_with(b"*/") {
+                self.pos += 2;
+                return;
+            }
+            self.advance();
+        }
+    }
+
+    /// Whether a character starts here that belongs to no token.
+    fn at_unexpected(&self) -> bool {
+        self.char_at(self.pos)
+            .is_some_and(|(c, _)| is_unexpected(c))
+    }
+
+    /// Skips an unexpected character and the rest of the word that it is in. Tells whether it
+    /// is in a word, or is a letter of one.
+    fn skip_unexpected(&mut self) -> bool {
+        let mut is_word = false;
+        while let Some((c, len)) = self.char_at(self.pos) {
+            let is_in_name = self.peek().is_some_and(is_identifier_body_byte);
+            if !(is_unexpected(c) || is_invisible(c) || is_in_name)
+                || self.is_comment_start()
+                || self.at_slash_comment()
+            {
+                break;
+            }
+            is_word |= c.is_alphanumeric();
+            self.pos += len;
+        }
+        is_word
+    }
+
+    /// Whether the keywords of a definition come next on the line, so that what stands here
+    /// is its name.
+    fn at_definition_keyword(&self) -> bool {
+        let word = |at: usize| {
+            let rest = self.source[at..].iter();
+            let len = rest.take_while(|b| is_identifier_body_byte(**b)).count();
+            (&self.source[at..at + len], at + len)
+        };
+        let (first, end) = word(self.after_blanks(self.pos));
+        let kind = std::str::from_utf8(first).ok().and_then(lookup_keyword);
+        kind.is_some_and(SyntaxKind::is_macro_keyword)
+            || (kind == Some(SyntaxKind::KwObject)
+                && word(self.after_blanks(end)).0 == b"IDENTIFIER")
+    }
+
+    /// Whether the word or number that ends here goes on with characters that no name has.
+    /// Marks that show nothing do not count at its end, and other marks do not when nothing
+    /// follows them on the line.
+    fn is_damaged(&self) -> bool {
+        let mut at = self.pos;
+        let mut has_mark = false;
+        while let Some((c, len)) = self.char_at(at) {
+            let rest = &self.source[at..];
+            if rest.starts_with(b"--") || matches!(rest, [b'/', b'/' | b'*', ..]) {
+                return false;
+            }
+            if is_identifier_body_byte(rest[0]) {
+                return at > self.pos;
+            }
+            if is_unexpected(c) {
+                if c.is_alphanumeric() {
+                    return true;
+                }
+                has_mark = true;
+            } else if !is_invisible(c) {
+                break;
+            }
+            at += len;
+        }
+        let rest = &self.source[self.after_blanks(at)..];
+        let ends_line = matches!(rest, [] | [b'\n' | b'\r', ..]) || rest.starts_with(b"--");
+        has_mark && !ends_line
+    }
+
+    /// Reads on over an unexpected character. No part of the word that it is in is a name or
+    /// a number.
+    fn scan_damaged(&mut self, start: usize) -> Token {
+        let at = self.pos;
+        self.skip_unexpected();
+        self.unexpected_token(start, at)
+    }
+
+    /// Reports the unexpected character `at` in the text from `start` to here.
+    fn unexpected_token(&mut self, start: usize, at: usize) -> Token {
+        let span = self
+            .document
+            .range(at..at + 1)
+            .expect("the unexpected character lies within the source document");
         self.emit_diagnostic(
             DiagCode::UnexpectedCharacter,
             span,
-            format!("unexpected character: 0x{:02x}", b),
+            format!("unexpected character: 0x{:02x}", self.source[at]),
         );
-        if self.mode == LexerMode::Lossless {
-            while self.peek().is_some_and(|b| !matches!(b, b'\n' | b'\r')) {
-                self.advance();
-            }
-            Some(self.token(SyntaxKind::ErrorToken, start))
-        } else {
-            self.skip_to_eol();
-            None
-        }
+        self.token(SyntaxKind::ErrorToken, start)
     }
 
     // -- Identifier/keyword scanning --
@@ -362,6 +545,9 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 }
                 _ => break,
             }
+        }
+        if self.is_damaged() {
+            return self.scan_damaged(start);
         }
 
         let text = std::str::from_utf8(&self.source[start..self.pos])
@@ -415,6 +601,20 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         }
         let digit_start = self.pos;
         self.scan_digits();
+        // A word that starts with a digit, such as 100mbps or 2-wire, is a name.
+        let rest = self.remaining();
+        let rest = rest.strip_prefix(b"-").unwrap_or(rest);
+        if !negative
+            && rest
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            self.pos = start;
+            return self.scan_identifier_or_keyword();
+        }
+        if self.is_damaged() {
+            return self.scan_damaged(start);
+        }
         let kind = if negative {
             SyntaxKind::NegativeNumber
         } else {
@@ -436,17 +636,22 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
     fn scan_quoted_string(&mut self) -> Token {
         let start = self.pos;
         self.advance(); // consume opening quote
+        // Looked up once, at the first line that looks like code.
+        let mut is_closed = None;
 
         loop {
             match self.peek() {
-                None => {
-                    let span = self.span_from(start);
-                    self.emit_diagnostic(
-                        DiagCode::UnterminatedString,
-                        span,
-                        "unterminated string literal",
-                    );
-                    return self.token(SyntaxKind::QuotedString, start);
+                None => return self.unterminated_string(start),
+                Some(b'\n' | b'\r') => {
+                    let line_end = self.pos;
+                    self.skip_whitespace();
+                    if !self.is_fork
+                        && self.at_code_line()
+                        && !*is_closed.get_or_insert_with(|| self.string_is_closed())
+                    {
+                        self.pos = line_end;
+                        return self.unterminated_string(start);
+                    }
                 }
                 Some(b'"') => {
                     if self.peek_at(1) == Some(b'"') {
@@ -464,6 +669,55 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         }
     }
 
+    fn unterminated_string(&mut self, start: usize) -> Token {
+        let span = self.span_from(start);
+        self.emit_diagnostic(
+            DiagCode::UnterminatedString,
+            span,
+            "unterminated string literal",
+        );
+        self.token(SyntaxKind::QuotedString, start)
+    }
+
+    /// Whether a line in a string starts like a clause, an OID, a definition or a module.
+    fn at_code_line(&self) -> bool {
+        let [first, second, third] = self.look_ahead().next_kinds();
+        first.is_clause_keyword()
+            || (first == SyntaxKind::ColonColonEqual
+                && matches!(second, SyntaxKind::LBrace | SyntaxKind::Number))
+            || starts_definition(first, second, third)
+            || self.at_full_module_header()
+    }
+
+    /// Whether the string around this place ends at the next quote. When its closing quote is
+    /// missing, the next one opens another string, and what comes after that is no clause.
+    fn string_is_closed(&self) -> bool {
+        let mut lexer = self.look_ahead();
+        loop {
+            match lexer.advance() {
+                None => return false,
+                Some(b'"') if lexer.peek() == Some(b'"') => lexer.pos += 1,
+                Some(b'"') => break,
+                Some(_) => {}
+            }
+        }
+        let [first, second, third] = lexer.next_kinds();
+        first.is_clause_keyword()
+            || matches!(
+                first,
+                SyntaxKind::ColonColonEqual
+                    | SyntaxKind::RBrace
+                    | SyntaxKind::KwObject
+                    | SyntaxKind::KwEnd
+                    | SyntaxKind::EofToken
+                    | SyntaxKind::Dot
+                    | SyntaxKind::Comma
+                    | SyntaxKind::Semicolon
+                    | SyntaxKind::Colon
+            )
+            || starts_definition(first, second, third)
+    }
+
     fn scan_hex_or_bin_string(&mut self) -> Token {
         let start = self.pos;
         self.advance(); // consume opening quote
@@ -471,20 +725,29 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         let mut content_len = 0usize;
         // Collect positions and characters of non-whitespace content for validation.
         let mut content_chars: Vec<(usize, u8)> = Vec::new();
-        loop {
+        // A literal of several lines has only hex digits.
+        let mut is_text = false;
+        let mut has_lines = false;
+        while !(is_text && has_lines) {
             match self.peek() {
                 None | Some(b'\'') => break,
                 Some(b) => {
+                    has_lines |= matches!(b, b'\n' | b'\r');
                     if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
                         content_chars.push((self.pos, b));
                         content_len += 1;
+                        is_text |= !b.is_ascii_hexdigit();
                     }
                     self.advance();
                 }
             }
         }
 
-        if self.peek() != Some(b'\'') {
+        if self.peek() != Some(b'\'') || (is_text && has_lines) {
+            // An apostrophe in front of text opens no literal, and the text is read.
+            if is_text {
+                self.pos = start + 1;
+            }
             let span = self.span_from(start);
             self.emit_diagnostic(
                 DiagCode::UnterminatedHexBinStr,
@@ -569,10 +832,13 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             return false;
         }
 
-        match self.source.get(self.pos + 3) {
+        // Blanks at the end of the line do not count.
+        let end = self.after_blanks(self.pos + 3);
+        match self.source.get(end) {
             None | Some(b'\n') | Some(b'\r') => {
                 self.pos += 3;
                 if self.mode == LexerMode::Semantic {
+                    self.pos = end;
                     self.skip_line_ending();
                 }
                 true
@@ -627,53 +893,106 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.skip_comment_body(false);
     }
 
-    /// Whether the header of a module starts here, at the start of a word. A body that never
-    /// ends stops there.
-    fn at_module_header(&self) -> bool {
-        if !self.peek().is_some_and(|byte| byte.is_ascii_alphabetic()) {
-            return false;
+    /// The kind of the next token that is no comment.
+    fn next_kind(&mut self) -> SyntaxKind {
+        loop {
+            let kind = self.next_token().kind;
+            if kind != SyntaxKind::Comment {
+                return kind;
+            }
         }
+    }
+
+    /// The kinds of the next three tokens. The lexer would skip a body after MACRO or
+    /// EXPORTS, so nothing is read after these.
+    fn next_kinds(&mut self) -> [SyntaxKind; 3] {
+        let mut kinds = [SyntaxKind::EofToken; 3];
+        for kind in &mut kinds {
+            *kind = self.next_kind();
+            if matches!(kind, SyntaxKind::KwMacro | SyntaxKind::KwExports) {
+                break;
+            }
+        }
+        kinds
+    }
+
+    /// A lexer that reads from here what a skipped body or a string hides.
+    fn look_ahead(&self) -> Self {
         let mut lexer = self.fork();
         lexer.state = LexerState::Normal;
         lexer.mode = LexerMode::Semantic;
-        let mut next = || {
-            loop {
-                let kind = lexer.next_token().kind;
-                if kind != SyntaxKind::Comment {
-                    return kind;
+        lexer
+    }
+
+    fn at_word(&self) -> bool {
+        self.peek().is_some_and(|byte| byte.is_ascii_alphanumeric())
+    }
+
+    /// When the header of a module starts here, at the start of a word, a lexer after its
+    /// DEFINITIONS.
+    fn after_module_name(&self) -> Option<Self> {
+        let mut lexer = self.look_ahead();
+        if !self.at_word() || !lexer.next_kind().is_name() {
+            return None;
+        }
+        let mut kind = lexer.next_kind();
+        // The OID of the module.
+        if kind == SyntaxKind::LBrace {
+            while kind != SyntaxKind::RBrace {
+                kind = lexer.next_kind();
+                if ends_module_oid(kind) {
+                    return None;
                 }
             }
-        };
-        if !next().is_identifier() {
+            kind = lexer.next_kind();
+        }
+        (kind == SyntaxKind::KwDefinitions).then_some(lexer)
+    }
+
+    /// Whether the header of a module starts here, at the start of a word. A body that never
+    /// ends stops there.
+    fn at_module_header(&self) -> bool {
+        self.after_module_name().is_some()
+    }
+
+    /// Like `at_module_header`, up to the BEGIN. A string can speak about `DEFINITIONS`.
+    fn at_full_module_header(&self) -> bool {
+        self.after_module_name().is_some_and(|mut lexer| {
+            lexer.next_kind() == SyntaxKind::ColonColonEqual
+                && lexer.next_kind() == SyntaxKind::KwBegin
+        })
+    }
+
+    /// Whether an EXPORTS list ends here without its `;`: in front of the imports, a
+    /// definition, the end of the module, or the next module.
+    fn at_exports_end(&self) -> bool {
+        if !self.at_word() {
             return false;
         }
-        match next() {
-            SyntaxKind::KwDefinitions => true,
-            // The OID of the module.
-            SyntaxKind::LBrace => loop {
-                match next() {
-                    SyntaxKind::RBrace => return next() == SyntaxKind::KwDefinitions,
-                    kind if ends_module_oid(kind) => return false,
-                    _ => {}
-                }
-            },
-            _ => false,
-        }
+        let [first, second, third] = self.look_ahead().next_kinds();
+        matches!(first, SyntaxKind::KwImports | SyntaxKind::KwEnd)
+            || starts_definition(first, second, third)
+            || self.at_module_header()
     }
 
     /// Skips one byte, or a word or number whole, so that no part of it is read as a word.
     fn skip_word(&mut self) {
-        let first = self.advance();
-        if first.is_none_or(|byte| byte == b'-' || !is_identifier_body_byte(byte)) {
-            return;
+        if !self.at_unexpected() {
+            let first = self.advance();
+            if first.is_none_or(|byte| byte == b'-' || !is_identifier_body_byte(byte)) {
+                return;
+            }
+            while self.peek().is_some_and(is_identifier_body_byte) && !self.is_comment_start() {
+                self.advance();
+            }
         }
-        while self.peek().is_some_and(is_identifier_body_byte) && !self.is_comment_start() {
-            self.advance();
+        if self.at_unexpected() {
+            self.skip_unexpected();
         }
     }
 
-    /// Ends a MACRO or EXPORTS body in front of a module header.
-    fn end_body_at_module_header(&mut self, opaque_start: usize) -> Option<Token> {
+    /// Ends a MACRO or EXPORTS body here, without its own end.
+    fn end_body_here(&mut self, opaque_start: usize) -> Option<Token> {
         self.state = LexerState::Normal;
         (self.mode == LexerMode::Lossless && self.pos > opaque_start)
             .then(|| self.token(SyntaxKind::OpaqueText, opaque_start))
@@ -686,6 +1005,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         let mut in_quoted_string = false;
 
         loop {
+            let blank_start = self.pos;
             self.skip_whitespace();
 
             if self.is_eof() {
@@ -711,6 +1031,11 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             }
 
             if in_quoted_string {
+                let blanks = &self.source[blank_start..self.pos];
+                if blanks.iter().any(|b| matches!(b, b'\n' | b'\r')) && self.at_full_module_header()
+                {
+                    return self.end_body_here(opaque_start);
+                }
                 self.advance();
                 continue;
             }
@@ -720,8 +1045,13 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 continue;
             }
 
+            if self.at_foreign_comment() {
+                self.skip_foreign_comment();
+                continue;
+            }
+
             if self.at_module_header() {
-                return self.end_body_at_module_header(opaque_start);
+                return self.end_body_here(opaque_start);
             }
 
             let start = self.pos;
@@ -766,12 +1096,24 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 _ if self.is_comment_start() => {
                     self.skip_comment_inline();
                 }
-                _ if self.at_module_header() => {
-                    return self.end_body_at_module_header(opaque_start);
+                _ if self.at_foreign_comment() => self.skip_foreign_comment(),
+                _ if self.blank_len(self.pos) > 0 => self.skip_whitespace(),
+                _ if self.at_exports_end() => {
+                    return self.end_body_here(opaque_start);
                 }
                 _ => self.skip_word(),
             }
         }
+    }
+
+    /// Whether an unexpected character was skipped in this part of the text.
+    pub(crate) fn skipped_in(&self, range: std::ops::Range<usize>) -> bool {
+        any_in(&self.skipped, range)
+    }
+
+    /// Whether a mark hid the rest of its line in this part of the text.
+    pub(crate) fn hidden_in(&self, range: std::ops::Range<usize>) -> bool {
+        any_in(&self.hidden, range)
     }
 
     /// Returns diagnostics accumulated so far during tokenization.
@@ -1438,11 +1780,17 @@ mod tests {
     #[test]
     fn unexpected_character() {
         let (tokens, diags) = tokenize_with_diags("x @ y");
-        // @ is unexpected, rest of line is skipped, then y is on same line so also skipped
+        // Only the @ is skipped.
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, DiagCode::UnexpectedCharacter);
-        // x should still be tokenized
-        assert_eq!(tokens[0].kind, SyntaxKind::LowercaseIdent);
+        assert_eq!(
+            kinds(&tokens),
+            vec![
+                SyntaxKind::LowercaseIdent,
+                SyntaxKind::LowercaseIdent,
+                SyntaxKind::EofToken
+            ]
+        );
     }
 
     #[test]
@@ -1602,11 +1950,13 @@ END
                 SyntaxKind::ErrorToken,
                 SyntaxKind::Whitespace,
                 SyntaxKind::LowercaseIdent,
+                SyntaxKind::Whitespace,
+                SyntaxKind::LowercaseIdent,
                 SyntaxKind::EofToken,
             ]
         );
-        assert_eq!(&input[tokens[2].span.byte_range()], b"\xff rest");
-        assert_eq!(&input[tokens[3].span.byte_range()], b"\r\n");
+        assert_eq!(&input[tokens[2].span.byte_range()], b"\xff");
+        assert_eq!(&input[tokens[5].span.byte_range()], b"\r\n");
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, DiagCode::UnexpectedCharacter);
         assert_eq!(diagnostics[0].range.unwrap().byte_range(), 2..3);
@@ -1617,6 +1967,8 @@ END
             assert_eq!(
                 kinds(&semantic),
                 vec![
+                    SyntaxKind::LowercaseIdent,
+                    SyntaxKind::ErrorToken,
                     SyntaxKind::LowercaseIdent,
                     SyntaxKind::LowercaseIdent,
                     SyntaxKind::EofToken,

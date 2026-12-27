@@ -48,7 +48,7 @@ pub(crate) struct Pack {
     /// The modules can be imported but are not in the output. Every file then needs its
     /// module name, and only files that are imported are read. The output is then meant to
     /// be read together with a catalog of these packs, and leaves out names that only
-    /// label a step inside the OID of a definition.
+    /// label a step inside the OID of a definition and names of enterprise numbers.
     #[serde(default)]
     pub import_only: bool,
     pub files: Vec<PackFile>,
@@ -145,16 +145,18 @@ impl Manifest {
     }
 }
 
-/// The parts of a path below the manifest, joined by "/".
+/// The parts of a path below the manifest, joined by "/". A part "." says nothing.
 fn plain(path: &Path) -> Result<PathBuf, CompileError> {
-    let inside = path
-        .components()
+    let parts = path.components().filter(|part| *part != Component::CurDir);
+    let plain: PathBuf = parts.clone().collect();
+    let inside = parts
+        .clone()
         .all(|part| matches!(part, Component::Normal(_)));
-    if !inside {
-        let message = format!("{} is not below the manifest", path.display());
+    if !inside || plain.as_os_str().is_empty() {
+        let message = format!("{path:?} is not a file below the manifest");
         return Err(CompileError::manifest(message));
     }
-    Ok(path.components().collect())
+    Ok(plain)
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, CompileError> {

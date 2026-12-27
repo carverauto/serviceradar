@@ -2,7 +2,7 @@
 //! process with a signal. The compile therefore runs in a child process that limits
 //! itself before it reads anything, and the parent turns its end into a clear error.
 
-use crate::{Manifest, compile};
+use crate::{CompileError, CompileErrorKind, Manifest, compile};
 use clap::Args;
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::Signal;
@@ -20,8 +20,8 @@ const MAX_MESSAGE_BYTES: u64 = 64 * 1024;
 /// Limits of one compile.
 #[derive(Debug, Clone, Args)]
 pub struct ProcessLimits {
-    /// Address space of the compile, in MiB.
-    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
+    /// Address space of the compile, in MiB. It holds the program and its stack too.
+    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(64..=1 << 20))]
     memory_mib: u64,
     /// CPU time of the compile, in seconds.
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=86_400))]
@@ -76,10 +76,7 @@ fn explain(limits: &ProcessLimits, status: ExitStatus, message: &str) -> String 
         }
         Some(Signal::SIGXFSZ) => output_too_large(limits),
         Some(Signal::SIGABRT) if message.contains("memory allocation of") => {
-            format!(
-                "the compile needs more than {} MiB of memory",
-                limits.memory_mib
-            )
+            too_little_memory(limits)
         }
         Some(Signal::SIGABRT) if message.contains("overflowed its stack") => {
             let stack = STACK_BYTES as u64 / MIB;
@@ -90,6 +87,13 @@ fn explain(limits: &ProcessLimits, status: ExitStatus, message: &str) -> String 
             format!("the compiler failed with {signal}: {line}")
         }
     }
+}
+
+fn too_little_memory(limits: &ProcessLimits) -> String {
+    format!(
+        "the compile needs more than {} MiB of memory",
+        limits.memory_mib
+    )
 }
 
 fn output_too_large(limits: &ProcessLimits) -> String {
@@ -116,7 +120,10 @@ pub fn run(
         .map_err(|e| format!("cannot start the compile: {e}"))?
         .join()
         .map_err(|_| "the compiler failed, this is a bug".to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|error: CompileError| match error.kind() {
+            CompileErrorKind::OutOfMemory => too_little_memory(limits),
+            _ => error.to_string(),
+        })?;
 
     let files = [
         ("catalog.bin", files.catalog()),

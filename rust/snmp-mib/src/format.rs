@@ -23,6 +23,7 @@ pub(crate) const MAGIC: u32 = u32::from_le_bytes(*b"SRMC");
 pub(crate) const VERSION: u32 = 1;
 
 pub(crate) const HEADER_WORDS: usize = 16;
+pub(crate) const HEADER_BYTES: usize = HEADER_WORDS * 4;
 /// Magic and version come first, then the counts.
 pub(crate) const COUNTS_AT: usize = 2;
 pub(crate) const COUNT_WORDS: usize = 10;

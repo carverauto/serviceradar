@@ -690,6 +690,8 @@ mod tests {
                 [
                     SyntaxKind::ErrorToken,
                     SyntaxKind::Whitespace,
+                    SyntaxKind::LowercaseIdent,
+                    SyntaxKind::Whitespace,
                     SyntaxKind::KwEnd,
                 ]
             );
@@ -718,7 +720,9 @@ mod tests {
                 [
                     (SyntaxKind::LowercaseIdent, 0..3),
                     (SyntaxKind::Whitespace, 3..4),
-                    (SyntaxKind::ErrorToken, 4..9),
+                    (SyntaxKind::ErrorToken, 4..5),
+                    (SyntaxKind::Whitespace, 5..6),
+                    (SyntaxKind::LowercaseIdent, 6..9),
                     (SyntaxKind::Whitespace, 9..10),
                     (SyntaxKind::LowercaseIdent, 10..13),
                     (SyntaxKind::EofToken, 13..13),

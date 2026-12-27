@@ -7,24 +7,37 @@ use crate::format::{self, Counts, Layout};
 use crate::key;
 use crate::{CatalogError, CatalogErrorKind, Kind, Severity};
 
-/// `words` and `bytes` are the same file.
-pub(crate) fn validate(words: &[u32], bytes: &[u8]) -> Result<Layout, CatalogError> {
-    if words[0] != format::MAGIC {
+/// Checks the first bytes of a file of `len` bytes. Whether it is a catalog and which
+/// version it has comes first, because the length of another file says nothing.
+pub(crate) fn header(start: &[u8], len: u64) -> Result<(Counts, Layout), CatalogError> {
+    let magic = format::MAGIC.to_le_bytes();
+    if !start.starts_with(&magic[..start.len().min(magic.len())]) {
         return Err(CatalogError::new(CatalogErrorKind::NotACatalog));
     }
-    if words[1] != format::VERSION {
+    let mut words = start.as_chunks::<4>().0.iter().copied();
+    let mut word = || words.next().map(u32::from_le_bytes);
+    let cut_short = || CatalogError::damaged("the file is cut short");
+    let (_, version) = (word(), word().ok_or_else(cut_short)?);
+    if version != format::VERSION {
         return Err(CatalogError::new(CatalogErrorKind::UnsupportedVersion(
-            words[1],
+            version,
         )));
     }
     let mut counts = [0; format::COUNT_WORDS];
-    let (count_words, reserved) =
-        words[format::COUNTS_AT..format::HEADER_WORDS].split_at(format::COUNT_WORDS);
-    counts.copy_from_slice(count_words);
+    for count in &mut counts {
+        *count = word().ok_or_else(cut_short)?;
+    }
     let counts = Counts::from_words(counts);
     let layout = Layout::new(&counts)
-        .filter(|layout| layout.file_len == bytes.len())
+        .filter(|layout| u64::try_from(layout.file_len) == Ok(len))
         .ok_or_else(|| CatalogError::damaged("the length does not match the header"))?;
+    Ok((counts, layout))
+}
+
+/// `words` and `bytes` are the same file.
+pub(crate) fn validate(words: &[u32], bytes: &[u8]) -> Result<Layout, CatalogError> {
+    let (counts, layout) = header(bytes, bytes.len() as u64)?;
+    let reserved = &words[format::COUNTS_AT + format::COUNT_WORDS..format::HEADER_WORDS];
     ensure(
         reserved.iter().all(|word| *word == 0)
             && bytes[layout.strings.end..].iter().all(|byte| *byte == 0),

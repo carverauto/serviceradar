@@ -156,11 +156,65 @@ fn a_trap_without_an_oid_is_reported_next_to_a_definition_with_its_name() {
         ("trap enterprises 7", "trap missing 8"),
         ("enterprises 99999", "trap missing 8"),
         ("trap enterprises 7", ""),
+        ("enterprises 99999", "trap enterprises 4294967296"),
     ] {
         let modules = [("ACME-MIB", SMI, &[("down", first), ("down", second)][..])];
         let compiled = compile(&modules, false);
         let findings = compiled.findings("unresolved_object");
         let places: Vec<_> = findings.iter().map(|finding| finding.1).collect();
         assert_eq!(places, [4], "{first}, {second}");
+    }
+}
+
+/// A trap that cannot be read has no OID either. It is reported, and it leaves the import,
+/// the standard name and the node of another module alone that have its name.
+#[test]
+fn a_trap_that_cannot_be_read_does_not_hide_what_has_its_name() {
+    let base = ("BASE-MIB", SMI, &[("acme", "enterprises 99999")][..]);
+    let imports = "enterprises FROM SNMPv2-SMI acme FROM BASE-MIB";
+    for damage in ["acme 4294967296", "acme STATUS current 3"] {
+        let broken = format!("trap {damage}");
+        check(
+            &[
+                (
+                    "ACME-MIB",
+                    imports,
+                    &[
+                        ("down", "trap acme 1"),
+                        ("tank", "acme 5"),
+                        ("std", "mgmt 99990"),
+                        ("mgmt", &broken),
+                    ],
+                ),
+                base,
+            ],
+            &[
+                ("down", "ACME.0.1"),
+                ("tank", "ACME.5"),
+                ("std", "1.3.6.1.2.99990"),
+                ("mgmt", ""),
+                ("acme", "ACME"),
+            ],
+        );
+        for imports in [imports, SMI] {
+            let modules = [
+                (
+                    "ACME-MIB",
+                    imports,
+                    &[("acme", broken.as_str()), ("down", "trap acme 1")][..],
+                ),
+                base,
+            ];
+            let compiled = compile(&modules, false);
+            let down = crate::fixtures::enterprise(&[99999, 0, 1]);
+            assert_eq!(
+                compiled.name(&down),
+                "ACME-MIB::down",
+                "{damage}, {imports}"
+            );
+            let findings = compiled.findings("unresolved_object");
+            let reason = "unresolved OID: \"acme\" is a trap that cannot be read";
+            assert_eq!(findings, [("acme/ACME-MIB.mib", 3, "acme", reason)]);
+        }
     }
 }

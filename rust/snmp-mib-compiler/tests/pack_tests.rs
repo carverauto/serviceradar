@@ -253,27 +253,29 @@ fn the_newest_copy_of_a_module_in_a_file_is_used() {
     assert_eq!(unresolved, [("lost", line_of(&text, "lost OBJECT-TYPE"))]);
 }
 
-/// Every clause and every module that imports from another vendor is reported.
-/// `acme/./tank.mib` is the same file, so the order of the list must not decide how its
-/// path is written.
+/// A part "." of a path says nothing, so these are one file, and the order of the list must
+/// not decide how its path is written.
 #[test]
 fn a_file_listed_under_two_spellings_is_written_with_its_plain_path() {
-    let outputs: Vec<_> = [["./tank.mib", "tank.mib"], ["tank.mib", "./tank.mib"]]
-        .iter()
-        .map(|spellings| {
-            let files: Vec<(&str, &str)> = spellings.iter().map(|path| (*path, TANK_MIB)).collect();
-            Collection::new()
-                .pack("acme", "vendor", &files)
-                .compile()
-                .output
-        })
-        .collect();
+    let spellings = ["acme/./tank.mib", "acme/tank.mib", "./acme/tank.mib"];
+    let compile = |spellings: &[&str]| {
+        let files: Vec<_> = spellings.iter().map(|path| json!({"path": path})).collect();
+        Collection::new()
+            .pack("acme", "vendor", &[("tank.mib", TANK_MIB)])
+            .with("files", json!(files))
+            .compile()
+            .output
+    };
+    let mut reversed = spellings;
+    reversed.reverse();
+    let outputs = [compile(&spellings), compile(&reversed)];
     assert_eq!(outputs[0], outputs[1]);
     let detail = std::str::from_utf8(outputs[0].detail()).unwrap();
     let module: serde_json::Value = serde_json::from_str(detail.lines().next().unwrap()).unwrap();
     assert_eq!(module["file"], "acme/tank.mib");
 }
 
+/// Every clause and every module that imports from another vendor is reported.
 #[test]
 fn every_import_from_another_vendor_is_reported() {
     let two = "TWO-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM BASE-MIB\n\

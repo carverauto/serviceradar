@@ -39,10 +39,43 @@ fn another_file_type_and_another_version_have_their_own_errors() {
 
     let mut newer = file();
     newer[4] = 2;
-    assert_eq!(
-        Catalog::from_bytes(&newer).unwrap_err().kind(),
-        &CatalogErrorKind::UnsupportedVersion(2)
-    );
+    // Another version can have another length and a shorter header.
+    for len in [newer.len(), newer.len() - 1, 8] {
+        assert_eq!(
+            Catalog::from_bytes(&newer[..len]).unwrap_err().kind(),
+            &CatalogErrorKind::UnsupportedVersion(2)
+        );
+    }
+    let json = "[]".repeat(500) + " ";
+    for (text, kind) in [
+        (json.as_str(), CatalogErrorKind::NotACatalog),
+        ("[]", CatalogErrorKind::NotACatalog),
+        // These can be the start of a catalog.
+        ("SR", CatalogErrorKind::Damaged("the file is cut short")),
+        ("", CatalogErrorKind::Damaged("the file is cut short")),
+    ] {
+        let error = Catalog::from_bytes(text.as_bytes()).unwrap_err();
+        assert_eq!(error.kind(), &kind, "{text:?}");
+    }
+}
+
+/// Memory for a terabyte would end the process that opens the file.
+#[test]
+fn a_huge_wrong_file_is_refused_by_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog");
+    for (start, kind) in [
+        (b"[{}]".to_vec(), CatalogErrorKind::NotACatalog),
+        (
+            file(),
+            CatalogErrorKind::Damaged("the length does not match the header"),
+        ),
+    ] {
+        std::fs::write(&path, start).unwrap();
+        let huge = std::fs::File::options().write(true).open(&path).unwrap();
+        huge.set_len(1 << 40).unwrap();
+        assert_eq!(Catalog::open(&path).unwrap_err().kind(), &kind);
+    }
 }
 
 /// Without this check a lookup of an unknown OID in a full table never ends.

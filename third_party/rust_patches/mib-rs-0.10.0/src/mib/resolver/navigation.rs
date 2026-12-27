@@ -132,7 +132,8 @@ fn collect_definition_references(
         ir::Definition::ModuleIdentity(_)
         | ir::Definition::ObjectIdentity(_)
         | ir::Definition::Notification(_)
-        | ir::Definition::ValueAssignment(_) => {}
+        | ir::Definition::ValueAssignment(_)
+        | ir::Definition::Unreadable(_) => {}
     }
 }
 
@@ -361,10 +362,8 @@ fn resolve_qualified_node_identity(
     module_name: &str,
     name: &str,
 ) -> Identity {
-    let Some(candidates) = ctx.module_index.get(module_name) else {
-        return Identity::default();
-    };
-    for &target in candidates {
+    let candidates = ctx.module_versions(module_name);
+    for &target in &candidates {
         if let Some(node) = declared_node_in_ir_module(ctx, target, name) {
             return exact_node_identity(ctx, target, name, node);
         }
@@ -442,9 +441,8 @@ fn declared_scope_hint(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) ->
 }
 
 fn module_name_hint(ctx: &ResolverContext, module_name: &str, name: &str) -> Identity {
-    ctx.module_index
-        .get(module_name)
-        .and_then(|candidates| candidates.first())
+    ctx.module_versions(module_name)
+        .first()
         .copied()
         .map(|target| exact_declared_identity(ctx, target, name))
         .unwrap_or_default()

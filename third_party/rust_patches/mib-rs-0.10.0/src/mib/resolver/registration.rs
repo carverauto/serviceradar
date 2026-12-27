@@ -9,8 +9,10 @@ use std::collections::HashSet;
 use super::super::module::ModuleData;
 use super::super::types::*;
 use super::context::{IrModuleId, ResolverContext};
+use super::rules::intrinsic_foundation_module;
 use crate::ir;
 use crate::lower::base_modules;
+use crate::types::ResolutionDomain;
 
 /// Phase 1: Register all modules, create resolved module shells,
 /// and build definition name indexes.
@@ -82,12 +84,17 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
         // Build definition name sets.
         let mut def_names = HashSet::new();
         let mut oid_def_names = HashSet::new();
+        let mut type_names = HashSet::new();
         for def in &m.definitions {
             let name = def.name().to_string();
             if !name.is_empty() {
                 def_names.insert(name.clone());
                 if def.oid().is_some() {
                     oid_def_names.insert(name);
+                } else if def.is_type()
+                    && intrinsic_foundation_module(ResolutionDomain::Type, &name).is_none()
+                {
+                    type_names.insert(name);
                 }
             }
         }
@@ -96,6 +103,7 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
         }
         ctx.module_def_names.insert(ir_id, def_names);
         ctx.module_oid_def_names.insert(ir_id, oid_def_names);
+        ctx.module_type_names.insert(ir_id, type_names);
     }
 }
 
@@ -142,7 +150,7 @@ pub(super) fn group_imports(ir_mod: &ir::Module) -> Vec<Import> {
 
 /// Which definitions of a module count. Of those with an OID and the same name it is the
 /// last one, and one whose OID cannot be read counts only when no other one can be read.
-/// Types and SMIv1 traps have no OID and always count.
+/// Types and SMIv1 traps have no OID and always count, also when they cannot be read.
 pub fn definitions_that_count(definitions: &[ir::Definition]) -> Vec<bool> {
     let has_steps = |def: &&ir::Definition| def.oid().is_some_and(|oid| !oid.components.is_empty());
     let readable: HashSet<&str> = definitions

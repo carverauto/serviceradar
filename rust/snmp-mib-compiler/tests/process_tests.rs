@@ -97,6 +97,30 @@ fn too_much_memory_is_a_clear_error() {
     );
 }
 
+/// Reading a file asks for its memory in another way than the compile does.
+#[test]
+fn a_file_that_does_not_fit_in_the_memory_is_a_clear_error() {
+    let file = " ".repeat(60_000_000);
+    let message = refusal(&Collection::single(&file), &["--memory-mib", "64"]);
+    assert_eq!(
+        message,
+        "error: the compile needs more than 64 MiB of memory\n"
+    );
+}
+
+/// The stack alone takes 32 MiB, so a smaller limit could not even start the compile.
+#[test]
+fn the_smallest_memory_limit_is_enough_for_a_small_module() {
+    let collection = Collection::single(TANK_MIB);
+    let output = run(&collection, &["--memory-mib", "63"]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("63 is not in 64.."), "{message}");
+
+    let output = run(&collection, &["--memory-mib", "64"]);
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[test]
 fn too_much_cpu_time_is_a_clear_error() {
     // Many times more work than fits in one second.

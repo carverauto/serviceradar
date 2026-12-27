@@ -1,7 +1,7 @@
 use crate::entry::Entry;
-use crate::format::{self, Layout};
+use crate::format::{self, HEADER_BYTES, Layout};
 use crate::key::Key;
-use crate::validate::validate;
+use crate::validate::{header, validate};
 use crate::{CatalogError, CatalogErrorKind};
 use std::fs::File;
 use std::io::Read;
@@ -23,15 +23,22 @@ impl Catalog {
         };
         let mut file = File::open(path).map_err(io_error)?;
         let len = file.metadata().map_err(io_error)?.len();
-        let mut buffer = buffer(len)?;
-        file.read_exact(bytemuck::cast_slice_mut(&mut buffer))
+        let mut start = Vec::with_capacity(HEADER_BYTES);
+        (&mut file)
+            .take(HEADER_BYTES as u64)
+            .read_to_end(&mut start)
             .map_err(io_error)?;
+        let mut buffer = buffer(&start, len)?;
+        let (first, rest) = bytemuck::cast_slice_mut(&mut buffer).split_at_mut(start.len());
+        first.copy_from_slice(&start);
+        file.read_exact(rest).map_err(io_error)?;
         Self::from_buffer(buffer)
     }
 
     /// Copies a catalog into an aligned buffer and checks it.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CatalogError> {
-        let mut buffer = buffer(bytes.len() as u64)?;
+        let start = &bytes[..bytes.len().min(HEADER_BYTES)];
+        let mut buffer = buffer(start, bytes.len() as u64)?;
         bytemuck::cast_slice_mut(&mut buffer).copy_from_slice(bytes);
         Self::from_buffer(buffer)
     }
@@ -123,11 +130,16 @@ pub(crate) fn list(ends: &[u32], id: usize) -> Range<usize> {
     start as usize..ends[id] as usize
 }
 
-fn buffer(len: u64) -> Result<Box<[u64]>, CatalogError> {
-    if !len.is_multiple_of(8) || len < (format::HEADER_WORDS * 4) as u64 {
-        return Err(CatalogError::damaged("the file is cut short"));
-    }
-    let words =
-        usize::try_from(len / 8).map_err(|_| CatalogError::new(CatalogErrorKind::TooLarge))?;
-    Ok(vec![0; words].into_boxed_slice())
+/// Space for a file of `len` bytes, when its first bytes are the header of a catalog of
+/// that length. A wrong file then costs no memory, and too little memory is an error.
+fn buffer(start: &[u8], len: u64) -> Result<Box<[u64]>, CatalogError> {
+    let (_, layout) = header(start, len)?;
+    let words = layout.file_len / 8;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(words).map_err(|_| {
+        let message = format!("there is not enough memory for its {len} bytes");
+        CatalogError::new(CatalogErrorKind::Io(message))
+    })?;
+    buffer.resize(words, 0);
+    Ok(buffer.into_boxed_slice())
 }

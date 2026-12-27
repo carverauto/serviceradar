@@ -341,9 +341,29 @@ fn normalize_named_values_for_base(ctx: &mut ResolverContext) {
         if typ.base != BaseType::Bits || typ.enums.is_empty() || !typ.bits.is_empty() {
             continue;
         }
+        let module = typ.module();
+        let module = module.and_then(|module| ctx.resolved_to_module.get(&module).copied());
         let values = std::mem::take(&mut ctx.mib.type_mut(type_id).enums);
-        ctx.mib.type_mut(type_id).bits = values;
+        ctx.mib.type_mut(type_id).bits = bits_from_values(ctx, module, values);
     }
+}
+
+/// The named values of a refinement as bits. A number that is no position is reported and
+/// left out, as in a BITS list.
+pub(super) fn bits_from_values(
+    ctx: &mut ResolverContext,
+    module: Option<IrModuleId>,
+    mut values: Vec<NamedValue>,
+) -> Vec<NamedValue> {
+    values.retain(|value| {
+        let bad = crate::lower::bad_bit(value.value, &value.label);
+        let is_bit = bad.is_none();
+        if let Some((code, message)) = bad {
+            ctx.emit_diagnostic(code, module, Some(value.range), message);
+        }
+        is_bit
+    });
+    values
 }
 
 /// Build a dependency graph of types and resolve parent references in topo order.
@@ -367,6 +387,8 @@ fn resolve_type_ref_parents_graph(ctx: &mut ResolverContext) -> HashSet<TypeId> 
                     .module_symbol_to_type
                     .get(&ir_id)
                     .and_then(|m| m.get(&typedef.name))
+                // Only the definition that made the type says what its parent is.
+                && ctx.mib.raw().type_(type_id).range() == Some(typedef.range)
             {
                 type_to_parent_ref.push((
                     type_id,

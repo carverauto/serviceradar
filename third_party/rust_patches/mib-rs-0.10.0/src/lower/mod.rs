@@ -238,6 +238,7 @@ impl DefinitionCounts {
                 ir::Definition::NotificationGroup(_) => counts.notification_groups += 1,
                 ir::Definition::ModuleCompliance(_) => counts.compliances += 1,
                 ir::Definition::AgentCapabilities(_) => counts.capabilities += 1,
+                ir::Definition::Unreadable(_) => {}
             }
         }
         counts
@@ -371,6 +372,11 @@ fn lower_definition(
             }
             None
         }
+        ast::Definition::Unreadable(d) => Some(ir::Definition::Unreadable(ir::Unreadable {
+            name: d.name.name.clone(),
+            range: d.span,
+            is_type: d.is_type,
+        })),
         ast::Definition::Error(_) => None,
     }
 }
@@ -641,7 +647,7 @@ fn check_macro_imports(
             ir::Definition::AgentCapabilities(_) => {
                 used_macros.insert("AGENT-CAPABILITIES");
             }
-            ir::Definition::ValueAssignment(_) => {}
+            ir::Definition::ValueAssignment(_) | ir::Definition::Unreadable(_) => {}
         }
     }
 
@@ -1082,6 +1088,19 @@ fn lower_variation(v: &ast::Variation, ctx: &mut LoweringContext<'_>) -> ir::Var
 
 // --- Type syntax lowering ---
 
+/// Why a number is no position of a bit.
+pub(crate) fn bad_bit(position: i64, name: &str) -> Option<(DiagCode, String)> {
+    if position < 0 {
+        let message = format!("negative BITS position {position} for {name:?}");
+        return Some((DiagCode::BitsNumberNegative, message));
+    }
+    let max = 65535 * 8 - 1;
+    (position > max).then(|| {
+        let message = format!("BITS position {position} for {name:?} exceeds maximum ({max})");
+        (DiagCode::BitsNumberTooLarge, message)
+    })
+}
+
 fn lower_type_syntax(syntax: &ast::TypeSyntax, ctx: &mut LoweringContext<'_>) -> ir::TypeSyntax {
     match syntax {
         ast::TypeSyntax::TypeRef(ident) => ir::TypeSyntax::TypeRef {
@@ -1168,25 +1187,9 @@ fn lower_type_syntax(syntax: &ast::TypeSyntax, ctx: &mut LoweringContext<'_>) ->
                     );
                 }
                 let pos = nb.value;
-                let position = if pos < 0 {
-                    ctx.emit_diagnostic(
-                        DiagCode::BitsNumberNegative,
-                        nb.span,
-                        format!("negative BITS position {} for {:?}", pos, nb.name.name),
-                    );
-                    0
-                } else if pos >= 65535 * 8 {
-                    ctx.emit_diagnostic(
-                        DiagCode::BitsNumberTooLarge,
-                        nb.span,
-                        format!(
-                            "BITS position {} for {:?} exceeds maximum ({})",
-                            pos,
-                            nb.name.name,
-                            65535 * 8 - 1
-                        ),
-                    );
-                    0
+                let position = if let Some((code, message)) = bad_bit(pos, &nb.name.name) {
+                    ctx.emit_diagnostic(code, nb.span, message);
+                    continue;
                 } else {
                     if pos >= 128 {
                         ctx.emit_diagnostic(

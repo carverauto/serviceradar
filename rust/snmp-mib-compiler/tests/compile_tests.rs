@@ -76,24 +76,34 @@ fn a_version_1_trap_gets_the_oid_that_a_converted_trap_has() {
 /// carries as an OID below snmpTraps.
 #[test]
 fn a_generic_version_1_trap_gets_the_oid_of_the_generic_trap() {
-    let trap = |name: &str, number: u32| {
-        format!("{name} TRAP-TYPE ENTERPRISE snmp DESCRIPTION \"x\" ::= {number}\n")
+    let trap = |name: &str, enterprise: &str, number: u32| {
+        format!("{name} TRAP-TYPE ENTERPRISE {enterprise} DESCRIPTION \"x\" ::= {number}\n")
     };
     let text = format!(
         "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
-         IMPORTS mgmt FROM RFC1155-SMI TRAP-TYPE FROM RFC-1215;\n\
-         snmp OBJECT IDENTIFIER ::= {{ mgmt 1 11 }}\n{}{}{}END\n",
-        trap("firstGeneric", 0),
-        trap("lastGeneric", 5),
-        trap("specific", 6)
+         IMPORTS mgmt, internet FROM RFC1155-SMI TRAP-TYPE FROM RFC-1215;\n\
+         snmp OBJECT IDENTIFIER ::= {{ mgmt 1 11 }}\n\
+         snmpTraps OBJECT IDENTIFIER ::= {{ internet 6 3 1 1 5 }}\n{}{}{}{}{}{}END\n",
+        trap("firstGeneric", "snmp", 0),
+        trap("secondGeneric", "snmpTraps", 1),
+        trap("lastGeneric", "snmp", 5),
+        trap("specific", "snmp", 6),
+        trap("firstOther", "snmpTraps", 6),
+        trap("lastOther", "snmpTraps", u32::MAX),
     );
     let compiled = Collection::single(&text).compile();
 
     let generic = |number| compiled.name(&[1, 3, 6, 1, 6, 3, 1, 1, 5, number]);
     assert_eq!(generic(1), "ACME-TRAP-MIB::firstGeneric");
+    assert_eq!(generic(2), "ACME-TRAP-MIB::secondGeneric");
     assert_eq!(generic(6), "ACME-TRAP-MIB::lastGeneric");
     let specific = compiled.name(&[1, 3, 6, 1, 2, 1, 11, 0, 6]);
     assert_eq!(specific, "ACME-TRAP-MIB::specific");
+    // Also below snmpTraps, any other number belongs to the enterprise.
+    let other = |number| compiled.name(&[1, 3, 6, 1, 6, 3, 1, 1, 5, 0, number]);
+    assert_eq!(other(6), "ACME-TRAP-MIB::firstOther");
+    assert_eq!(other(u32::MAX), "ACME-TRAP-MIB::lastOther");
+    assert_eq!(generic(7), "");
 }
 
 #[test]

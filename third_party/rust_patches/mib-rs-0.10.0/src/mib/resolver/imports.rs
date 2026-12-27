@@ -75,8 +75,8 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
 
     // Group imports by source module, preserving the order in which source
     // modules first appear. Symbols that appear in multiple groups (e.g.,
-    // DisplayString imported from both RFC1213-MIB and SNMPv2-TC) are kept
-    // only in the first group, so that iteration order is deterministic and
+    // DisplayString imported from both RFC1213-MIB and SNMPv2-TC) come from the
+    // first group that has them, so that iteration order is deterministic and
     // matches the MIB's import ordering.
     struct DuplicateImport {
         symbol: String,
@@ -87,20 +87,22 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
     let mut order: Vec<String> = Vec::new();
     let mut by_module: HashMap<String, Vec<(String, SourceRange)>> = HashMap::new();
     let mut seen_symbols: HashMap<String, String> = HashMap::new(); // symbol -> first module
+    let mut seen_imports: HashSet<(&str, &str)> = HashSet::new();
     let mut duplicates: Vec<DuplicateImport> = Vec::new();
     for imp in &m.imports {
-        if let Some(first_mod) = seen_symbols.get(&imp.symbol) {
-            if *first_mod != imp.module {
-                duplicates.push(DuplicateImport {
-                    symbol: imp.symbol.clone(),
-                    first_module: first_mod.clone(),
-                    second_module: imp.module.clone(),
-                    range: imp.range,
-                });
-            }
+        if !seen_imports.insert((&imp.symbol, &imp.module)) {
             continue;
         }
-        seen_symbols.insert(imp.symbol.clone(), imp.module.clone());
+        if let Some(first_mod) = seen_symbols.get(&imp.symbol) {
+            duplicates.push(DuplicateImport {
+                symbol: imp.symbol.clone(),
+                first_module: first_mod.clone(),
+                second_module: imp.module.clone(),
+                range: imp.range,
+            });
+        } else {
+            seen_symbols.insert(imp.symbol.clone(), imp.module.clone());
+        }
         match by_module.entry(imp.module.clone()) {
             std::collections::hash_map::Entry::Vacant(e) => {
                 order.push(imp.module.clone());
@@ -117,7 +119,8 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
             Some(ir_mod),
             Some(dup.range),
             format!(
-                "duplicate import: {:?} already imported from {:?}, ignoring import from {:?}",
+                "duplicate import: {:?} already imported from {:?}, the import from {:?} counts only \
+                 when that fails",
                 dup.symbol, dup.first_module, dup.second_module,
             ),
         );
@@ -125,10 +128,12 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
 
     for from_module in &order {
         let symbols = by_module.get(from_module).unwrap();
-        // Filter out MACRO symbols.
+        // Filter out MACRO symbols, and those that an import before this one has.
+        let found = ctx.module_imports.get(&ir_mod);
         let non_macro: Vec<&(String, SourceRange)> = symbols
             .iter()
             .filter(|(name, _)| !is_macro_symbol(name))
+            .filter(|(name, _)| !found.is_some_and(|found| found.contains_key(name)))
             .collect();
 
         if non_macro.is_empty() {
@@ -406,15 +411,16 @@ fn try_import_forwarding(
     false
 }
 
-fn candidate_import_source_module<'a>(
+/// The modules that a module imports a symbol from, in the order of the text.
+fn candidate_import_source_modules<'a>(
     ctx: &'a ResolverContext,
     candidate: IrModuleId,
     symbol: &str,
-) -> Option<&'a str> {
+) -> impl Iterator<Item = &'a str> {
     let m = &ctx.modules[candidate.index()];
     m.imports
         .iter()
-        .find(|imp| imp.symbol == symbol)
+        .filter(move |imp| imp.symbol == symbol)
         .map(|imp| imp.module.as_str())
 }
 
@@ -424,13 +430,19 @@ struct ImportTraversal {
 }
 
 fn traverse_import_candidate(
-    ctx: &ResolverContext,
+    ctx: &mut ResolverContext,
     candidate: IrModuleId,
     symbol: &str,
     stage: ImportResolutionStage,
 ) -> ImportTraversal {
     let mut attempts = Vec::new();
-    let resolved = explore_import_candidate(ctx, candidate, symbol, &mut attempts, stage);
+    let mut explored = HashSet::new();
+    let resolved =
+        explore_import_candidate(ctx, candidate, symbol, &mut attempts, stage, &mut explored);
+    if resolved.is_none() {
+        let dead_ends = ctx.import_dead_ends.entry(symbol.to_owned()).or_default();
+        dead_ends.extend(explored);
+    }
     ImportTraversal { resolved, attempts }
 }
 
@@ -487,7 +499,7 @@ fn try_partial_resolution(
 }
 
 fn resolve_imported_symbol(
-    ctx: &ResolverContext,
+    ctx: &mut ResolverContext,
     candidates: &[IrModuleId],
     symbol: &str,
     stage: ImportResolutionStage,
@@ -562,7 +574,8 @@ pub(super) fn copy_import_provenance_to_modules(ctx: &mut ResolverContext) {
     let mut records = Vec::new();
     for (&module, modes) in &ctx.import_resolution_modes {
         for (symbol, &mode) in modes {
-            let declared_module = candidate_import_source_module(ctx, module, symbol)
+            let declared_module = candidate_import_source_modules(ctx, module, symbol)
+                .next()
                 .unwrap_or_default()
                 .to_owned();
             let target = ctx
@@ -648,8 +661,12 @@ fn explore_import_candidate(
     symbol: &str,
     attempts: &mut Vec<ImportAttemptInternal>,
     stage: ImportResolutionStage,
+    explored: &mut HashSet<IrModuleId>,
 ) -> Option<(IrModuleId, Vec<IrModuleId>)> {
-    let mut active = HashSet::new();
+    // Every import asks for its symbol, so each module that does not lead to it is looked at
+    // only once.
+    let dead_ends = ctx.import_dead_ends.get(symbol);
+    let is_dead_end = |module| dead_ends.is_some_and(|dead_ends| dead_ends.contains(&module));
     let mut path = Vec::new();
     // The candidates still to try below each module of `path` that is being explored.
     let mut remaining: Vec<std::vec::IntoIter<IrModuleId>> = Vec::new();
@@ -672,36 +689,32 @@ fn explore_import_candidate(
                 attempts.push(attempt(&path, None, ImportAttemptOutcome::Resolved));
                 return Some((candidate, path));
             }
-            if !active.insert(candidate) {
-                attempts.push(attempt(&path, None, ImportAttemptOutcome::Cycle));
+            let is_new = !is_dead_end(candidate) && explored.insert(candidate);
+            let sources = candidate_import_source_modules(ctx, candidate, symbol);
+            let sources: Vec<&str> = sources.filter(|_| is_new).collect();
+            let names = sources.iter().flat_map(|source| ctx.module_names(source));
+            let versions = names.filter_map(|name| ctx.module_index.get(name));
+            let candidates = versions.flat_map(|found| ordered_import_candidates(ctx, found));
+            let candidates: Vec<IrModuleId> = candidates.collect();
+            if candidates.is_empty() {
+                // Modules can import a symbol from many places, so only the first failure is
+                // kept. Its path can be as long as the number of modules.
+                if attempts.is_empty() {
+                    let (missing, outcome) = match sources.first() {
+                        _ if !is_new && explored.contains(&candidate) => {
+                            (None, ImportAttemptOutcome::Cycle)
+                        }
+                        Some(source) => (
+                            Some(source.to_string()),
+                            ImportAttemptOutcome::ModuleNotFound,
+                        ),
+                        None => (None, ImportAttemptOutcome::SymbolNotDefined),
+                    };
+                    attempts.push(attempt(&path, missing, outcome));
+                }
                 path.pop();
             } else {
-                let source_candidates =
-                    candidate_import_source_module(ctx, candidate, symbol).map(|source_name| {
-                        let found = ctx.module_index.get(source_name);
-                        (source_name, found.cloned().unwrap_or_default())
-                    });
-                match source_candidates {
-                    Some((_, source_candidates)) if !source_candidates.is_empty() => {
-                        let ordered = ordered_import_candidates(ctx, &source_candidates);
-                        remaining.push(ordered.into_iter());
-                    }
-                    Some((source_name, _)) => {
-                        let missing = Some(source_name.to_owned());
-                        attempts.push(attempt(
-                            &path,
-                            missing,
-                            ImportAttemptOutcome::ModuleNotFound,
-                        ));
-                        active.remove(&candidate);
-                        path.pop();
-                    }
-                    None => {
-                        attempts.push(attempt(&path, None, ImportAttemptOutcome::SymbolNotDefined));
-                        active.remove(&candidate);
-                        path.pop();
-                    }
-                }
+                remaining.push(candidates.into_iter());
             }
         }
         let candidates = remaining.last_mut()?;
@@ -709,9 +722,7 @@ fn explore_import_candidate(
             Some(candidate) => next = Some(candidate),
             None => {
                 remaining.pop();
-                if let Some(explored) = path.pop() {
-                    active.remove(&explored);
-                }
+                path.pop();
             }
         }
     }

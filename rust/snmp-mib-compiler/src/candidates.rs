@@ -5,8 +5,10 @@ use crate::detail::{Detail, ModuleDetail};
 use crate::library::{Library, ModuleId};
 use crate::manifest::PackClass;
 use crate::parsed::line_of;
+use mib_rs::compile::token::{SyntaxKind, tokenize};
 use mib_rs::mib::{NamedValue, Notification, Object};
-use mib_rs::{Mib, SourceRange};
+use mib_rs::raw::NodeId;
+use mib_rs::{Access, Mib, SourceOrigin, SourceRange, SourceSet};
 use snmp_mib::{Definition, Kind, MAX_OID_LEN, Severity};
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -86,10 +88,17 @@ impl Extracted {
 
 /// `own` holds the modules to extract, by name.
 pub(crate) fn extract(library: &Library, own: &Closure, mib: &Mib) -> Extracted {
+    let tables = nodes_of(mib, |object| object.declared_kind() == mib_rs::Kind::Table);
+    let rows = nodes_of(mib, |object| match object.declared_kind() {
+        mib_rs::Kind::Scalar => is_row_below(object, &tables),
+        kind => kind == mib_rs::Kind::Row,
+    });
     let mut extractor = Extractor {
         library,
         own,
         mib,
+        rows,
+        tables,
         extracted: Extracted::default(),
     };
     for object in mib.objects() {
@@ -124,19 +133,28 @@ struct Extractor<'a> {
     library: &'a Library<'a>,
     own: &'a Closure,
     mib: &'a Mib,
+    tables: HashSet<NodeId>,
+    rows: HashSet<NodeId>,
     extracted: Extracted,
 }
 
 impl Extractor<'_> {
     fn object(&mut self, object: Object<'_>) {
-        let kind = match object.declared_kind() {
+        // `mib-rs` looks for the table and the row only in the module of the object.
+        let is_column = above(object).is_some_and(|above| self.rows.contains(&above));
+        let declared = match object.declared_kind() {
+            mib_rs::Kind::Scalar if is_column => mib_rs::Kind::Column,
+            mib_rs::Kind::Scalar if is_row_below(object, &self.tables) => mib_rs::Kind::Row,
+            declared => declared,
+        };
+        let kind = match declared {
             mib_rs::Kind::Table => Kind::Table,
             mib_rs::Kind::Row => Kind::Row,
             mib_rs::Kind::Column => Kind::Column,
             _ => Kind::Scalar,
         };
         let detail = Detail::new(
-            object.declared_kind(),
+            declared,
             object.status(),
             object.description(),
             object.reference(),
@@ -286,12 +304,30 @@ impl Extractor<'_> {
         });
     }
 
-    /// The `SYNTAX` clause as written, on one line.
+    /// The `SYNTAX` clause as written, on one line and without its comments.
     fn written_syntax(&self, object: Object<'_>) -> String {
         let range = self.mib.raw().object(object.id()).syntax_range();
         let text = range.and_then(|range| self.mib.source(range.source())?.slice(range).ok());
-        let text = String::from_utf8_lossy(text.unwrap_or_default());
-        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut sources = SourceSet::new();
+        let text = text.unwrap_or_default().into();
+        let id = sources.insert(SourceOrigin::memory("SYNTAX"), "SYNTAX", text);
+        let Some(document) = id.ok().and_then(|id| sources.get(id)) else {
+            return String::new();
+        };
+        let mut syntax = String::new();
+        let mut end = 0;
+        for token in tokenize(document).0 {
+            let range = token.span.byte_range();
+            if token.kind == SyntaxKind::Comment {
+                continue;
+            }
+            if range.start > end && !range.is_empty() {
+                syntax.push(' ');
+            }
+            end = range.end;
+            syntax += &String::from_utf8_lossy(&document.bytes()[range]);
+        }
+        let words: Vec<&str> = syntax.split_whitespace().collect();
         words.join(" ")
     }
 }
@@ -323,6 +359,26 @@ impl<'a> Place<'a> {
             of_module: None,
         }
     }
+}
+
+fn above(object: Object<'_>) -> Option<NodeId> {
+    Some(object.node()?.parent()?.id())
+}
+
+/// Objects of several modules can share a node, so all of them are asked.
+fn nodes_of(mib: &Mib, is_kind: impl Fn(Object<'_>) -> bool) -> HashSet<NodeId> {
+    let objects = mib.objects().filter(|object| is_kind(*object));
+    objects
+        .filter_map(|object| Some(object.node()?.id()))
+        .collect()
+}
+
+/// Whether a scalar is the row of a table in another module. A SEQUENCE is no type that an
+/// object can have, so an object with a type is not a row.
+fn is_row_below(object: Object<'_>, tables: &HashSet<NodeId>) -> bool {
+    object.access() == Access::NotAccessible
+        && object.ty().is_none()
+        && above(object).is_some_and(|above| tables.contains(&above))
 }
 
 fn usable(oid: &[u32]) -> bool {

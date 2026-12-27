@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::lexer::{Lexer, SyntaxKind, Token, ends_module_oid};
+use crate::lexer::{Lexer, SyntaxKind, Token, ends_module_oid, starts_definition};
 use crate::source::{ByteOffset, SourceDocument, SourceRange};
 use crate::types::{Access, AccessKeyword, DiagCode, Diagnostic, DiagnosticConfig, Status};
 use tracing::{debug, debug_span, info_span, trace};
@@ -43,6 +43,9 @@ pub struct Parser<'src, 'cfg> {
     diag_config: &'cfg DiagnosticConfig,
     eof_token: Token,
     syntax_depth: usize,
+    /// Whether the last OID that was tried could not be read, so that no later one takes its
+    /// place.
+    oid_unreadable: bool,
     /// The modules with a lowercase name that the module can write in front of a dot: itself
     /// and those that it imports from. Other names in front of a dot are steps of an OID.
     lowercase_modules: HashSet<String>,
@@ -56,6 +59,11 @@ fn is_stray_mark(kind: SyntaxKind) -> bool {
         kind,
         SyntaxKind::Dot | SyntaxKind::Comma | SyntaxKind::Semicolon | SyntaxKind::Colon
     )
+}
+
+/// Whether the imports can name a symbol with this token.
+fn is_import_symbol(kind: SyntaxKind) -> bool {
+    kind.is_macro_keyword() || kind.is_type_keyword() || kind.is_name()
 }
 
 fn next_non_comment(lexer: &mut Lexer<'_, '_>) -> Token {
@@ -105,6 +113,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             diag_config,
             eof_token,
             syntax_depth: 0,
+            oid_unreadable: false,
             lowercase_modules: HashSet::new(),
         }
     }
@@ -154,12 +163,14 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         Err(error)
     }
 
-    /// Like the stray mark in `expect`, for the clauses of an object.
-    fn skip_stray_mark_before_clause(&mut self) {
-        if is_stray_mark(self.peek().kind) && self.peek_nth(1).kind.is_clause_keyword() {
+    /// Whether an optional clause starts here, after the stray mark that `expect` skips too.
+    fn at_clause(&mut self, clause: SyntaxKind) -> bool {
+        let next = self.peek_nth(1).kind;
+        if is_stray_mark(self.peek().kind) && (next == clause || next.is_clause_keyword()) {
             self.record_parse_error(self.make_error("expected a clause".to_string()));
             self.advance();
         }
+        self.check(clause)
     }
 
     fn skip_stray_mark(&mut self, message: &str) -> bool {
@@ -301,48 +312,62 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
     }
 
-    /// Takes a name inside a definition. Where a definition or a module header starts,
-    /// there is no name.
-    fn expect_name(&mut self, accepted: bool, what: &str) -> Result<Token, Diagnostic> {
-        if accepted && !self.at_definition_start() {
-            return Ok(self.advance());
+    /// Takes a name inside a definition, after the stray mark that `expect` skips too. Where
+    /// a definition or a module header starts, there is no name.
+    fn expect_name(
+        &mut self,
+        accepts: fn(SyntaxKind) -> bool,
+        what: &str,
+    ) -> Result<Token, Diagnostic> {
+        let error = self.make_error(format!("expected {what}"));
+        if is_stray_mark(self.peek().kind) && accepts(self.peek_nth(1).kind) {
+            self.record_parse_error(error.clone());
+            self.advance();
         }
-        Err(self.make_error(format!("expected {what}")))
+        if accepts(self.peek().kind) && !self.at_definition_start() {
+            let token = self.advance();
+            return Ok(token);
+        }
+        Err(error)
     }
 
-    fn expect_identifier(&mut self) -> Result<Token, Diagnostic> {
-        let kind = self.peek().kind;
-        let forbidden = kind == SyntaxKind::ForbiddenKeyword;
-        let token = self.expect_name(kind.is_identifier() || forbidden, "identifier")?;
-        if forbidden {
+    fn report_reserved(&mut self, token: Token) {
+        if token.kind == SyntaxKind::ForbiddenKeyword {
             let name = self.text(token.span).to_string();
             self.emit_diagnostic_with(DiagCode::KeywordReserved, token.span, || {
                 format!("identifier {:?} is a reserved ASN.1 keyword", name)
             });
         }
+    }
+
+    fn expect_identifier(&mut self) -> Result<Token, Diagnostic> {
+        let token = self.expect_name(SyntaxKind::is_name, "identifier")?;
+        self.report_reserved(token);
         Ok(token)
     }
 
     /// A name read where no definition can start: the name of a module, or a module in
     /// the imports.
     fn take_identifier(&mut self) -> Result<Token, Diagnostic> {
-        if self.peek().kind.is_identifier() {
-            return Ok(self.advance());
+        if self.peek().kind.is_name() {
+            let token = self.advance();
+            self.report_reserved(token);
+            return Ok(token);
         }
         self.expect_identifier()
     }
 
     fn expect_index_object(&mut self) -> Result<Token, Diagnostic> {
-        let kind = self.peek().kind;
         self.expect_name(
-            kind.is_identifier() || kind.is_type_keyword(),
+            |kind| kind.is_name() || kind.is_type_keyword(),
             "index object",
         )
     }
 
     fn expect_enum_label(&mut self) -> Result<Token, Diagnostic> {
-        let kind = self.peek().kind;
-        self.expect_name(kind.is_identifier() || kind.is_keyword(), "enum label")
+        let token = self.expect_name(|kind| kind.is_name() || kind.is_keyword(), "enum label")?;
+        self.report_reserved(token);
+        Ok(token)
     }
 
     fn parse_identifier_as_ident(&mut self) -> Result<Ident, Diagnostic> {
@@ -351,10 +376,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn parse_quoted_string(&mut self) -> Result<QuotedString, Diagnostic> {
-        if !self.check(SyntaxKind::QuotedString) {
-            return Err(self.make_error("expected quoted string".to_string()));
-        }
-        let token = self.advance();
+        let token = self.expect(SyntaxKind::QuotedString)?;
         let full_text = self.text(token.span);
         let content = if full_text.len() >= 2 && full_text.ends_with('"') {
             &full_text[1..full_text.len() - 1]
@@ -371,7 +393,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn parse_optional_reference(&mut self) -> Result<Option<QuotedString>, Diagnostic> {
-        if !self.check(SyntaxKind::KwReference) {
+        if !self.at_clause(SyntaxKind::KwReference) {
             return Ok(None);
         }
         self.advance();
@@ -425,6 +447,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                         self.advance();
                     }
                 }
+                // The closing brace is missing, and the OID of the object starts here.
+                SyntaxKind::ColonColonEqual => return Ok(()),
                 _ => {
                     self.advance();
                 }
@@ -470,12 +494,20 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             }
             let token = self.expect_identifier()?;
             idents.push(self.make_ident(token));
-            if !self.check(SyntaxKind::Comma) {
+            if self.check(SyntaxKind::Comma) {
+                self.advance(); // consume comma
+            } else if !self.at_wrong_separator() {
                 break;
             }
-            self.advance(); // consume comma
         }
         Ok(idents)
+    }
+
+    /// Whether another mark stands for the comma between two names. A dot does not: it can
+    /// belong to a name with its module.
+    fn at_wrong_separator(&self) -> bool {
+        matches!(self.peek().kind, SyntaxKind::Semicolon | SyntaxKind::Colon)
+            && self.peek_nth(1).kind.is_name()
     }
 
     fn parse_braced_identifier_list(&mut self) -> Result<Vec<Ident>, Diagnostic> {
@@ -488,10 +520,11 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     // ---- Error recovery ----
 
     /// Skip to the next definition boundary. Returns the OID assignment of the
-    /// definition that failed if one is found on the way.
-    fn recover_to_definition(&mut self) -> Option<OidAssignment> {
+    /// definition that failed if one is found on the way. `previous` is a token of it that was
+    /// read already.
+    fn recover_to_definition(&mut self, mut previous: Option<SyntaxKind>) -> Option<OidAssignment> {
         while !self.is_eof() && !self.check(SyntaxKind::KwEnd) {
-            if self.at_definition_start() {
+            if self.at_definition_start() || self.at_nameless_definition(previous) {
                 break;
             }
             let current = self.peek().kind;
@@ -499,33 +532,112 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             if is_stray_mark(next) {
                 next = self.peek_nth(2).kind;
             }
+            if current.is_clause_keyword() {
+                // The braces before it were a list in a clause.
+                self.oid_unreadable = false;
+            }
 
             self.advance();
+            previous = Some(current);
             if current == SyntaxKind::ColonColonEqual
                 && next == SyntaxKind::LBrace
+                && !self.oid_unreadable
                 && let Ok(oid) = self.parse_oid_assignment()
+                && !self.is_list_of_clause(&oid)
             {
                 return Some(oid);
             }
         }
+        self.oid_unreadable = false;
         None
     }
 
-    /// Whether a definition or a module header starts here.
+    /// Whether the keywords of a definition stand here without its name, after the token
+    /// `previous` of another definition that cannot be read.
+    fn at_nameless_definition(&self, previous: Option<SyntaxKind>) -> bool {
+        let [first, second, third] = self.buf.map(|token| token.kind);
+        let starts = (first.is_macro_keyword() && second.is_clause_keyword())
+            || (first == SyntaxKind::KwObject
+                && second == SyntaxKind::KwIdentifier
+                && third == SyntaxKind::ColonColonEqual);
+        starts && !matches!(previous, None | Some(SyntaxKind::KwSyntax))
+    }
+
+    /// Whether the braces that were just read as an OID are a list, such as
+    /// `{ up(1), down(2) }`, in a clause of a definition that goes on.
+    fn is_list_of_clause(&self, oid: &OidAssignment) -> bool {
+        let next = self.peek().kind;
+        let is_list = oid.components.len() == 1 || self.text(oid.span).contains(',');
+        is_list && (next.is_clause_keyword() || next == SyntaxKind::ColonColonEqual)
+    }
+
+    /// Whether a definition, the imports or a module header starts here.
     fn at_definition_start(&self) -> bool {
         let current = self.peek().kind;
         let next = self.peek_nth(1).kind;
         self.at_module_header()
-            || (current.is_identifier() && next.is_macro_keyword())
-            || (current.is_identifier()
-                && next == SyntaxKind::ColonColonEqual
+            || current == SyntaxKind::KwImports
+            || (current.is_name() && next.is_macro_keyword())
+            || (next == SyntaxKind::ColonColonEqual
+                && starts_definition(current, next, self.peek_nth(2).kind)
                 && !self.value_follows())
-            || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwTextualConvention)
-            || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwMacro)
-            || (current.is_identifier()
+            || (next == SyntaxKind::KwMacro
+                && starts_definition(current, next, self.peek_nth(2).kind))
+            || (current.is_name()
                 && next == SyntaxKind::KwObject
                 && self.peek_nth(2).kind == SyntaxKind::KwIdentifier
                 && self.assignment_follows())
+            || self.at_mark_after_name()
+            || self.unreadable_name_len() > 0
+    }
+
+    /// Whether a definition starts here with a stray mark after its name.
+    fn at_mark_after_name(&self) -> bool {
+        let [name, mark, third] = self.buf.map(|token| token.kind);
+        let starts = matches!(third, SyntaxKind::KwObject | SyntaxKind::ColonColonEqual)
+            || third.is_macro_keyword();
+        if !is_stray_mark(mark) || !starts {
+            return false;
+        }
+        let mut lexer = self.lexer.fork();
+        let fourth = next_non_comment(&mut lexer).kind;
+        starts_definition(name, third, fourth)
+            && match third {
+                SyntaxKind::ColonColonEqual => {
+                    !matches!(fourth, SyntaxKind::LBrace | SyntaxKind::Number)
+                }
+                SyntaxKind::KwObject => {
+                    next_non_comment(&mut lexer).kind == SyntaxKind::ColonColonEqual
+                }
+                _ => true,
+            }
+    }
+
+    /// The tokens of a definition's name that is no name, or 0: a word with an unexpected
+    /// character, or two names with a dot, such as `acme.port`. A part of it is not the name.
+    fn unreadable_name_len(&self) -> usize {
+        let [first, dot, last] = self.buf;
+        let (len, macro_kind, after) = if first.kind == SyntaxKind::ErrorToken {
+            (1, dot.kind, last.kind)
+        } else if first.kind.is_name()
+            && dot.kind == SyntaxKind::Dot
+            && last.kind.is_name()
+            && first.span.end() == dot.span.start()
+            && dot.span.end() == last.span.start()
+        {
+            let mut lexer = self.lexer.fork();
+            let macro_kind = next_non_comment(&mut lexer).kind;
+            if macro_kind != SyntaxKind::KwObject {
+                (3, macro_kind, SyntaxKind::EofToken)
+            } else {
+                (3, macro_kind, next_non_comment(&mut lexer).kind)
+            }
+        } else {
+            return 0;
+        };
+        let starts = macro_kind.is_macro_keyword()
+            || (macro_kind == SyntaxKind::KwObject && after == SyntaxKind::KwIdentifier);
+        if starts { len } else { 0 }
     }
 
     /// Whether an OID or a number comes after the next two tokens, with the stray mark that
@@ -632,40 +744,51 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
 
         let mut imports = Vec::new();
-        if self.check(SyntaxKind::KwImports) {
-            match self.parse_imports() {
-                Ok(imp) => {
-                    debug!(
-                        target: "mib_rs::parser",
-                        component = "parser",
-                        module = %module_name,
-                        import_count = imp.len(),
-                        "parsed imports",
-                    );
-                    imports = imp;
-                }
-                Err(diag) => {
-                    debug!(
-                        target: "mib_rs::parser",
-                        component = "parser",
-                        module = %module_name,
-                        reason = "imports_parse_failed",
-                        "failed to parse imports",
-                    );
-                    self.record_parse_error(diag);
-                }
-            }
-        }
-
-        let sources = imports.iter().map(|import| import.from_module.name.clone());
-        self.lowercase_modules.extend(sources);
-
         let mut body: Vec<Definition> = Vec::new();
         while !self.at_module_end() && !self.is_eof() {
             self.skip_exports();
 
             if self.check(SyntaxKind::KwEnd) || self.is_eof() || self.at_module_header() {
                 break;
+            }
+
+            if self.check(SyntaxKind::KwImports) {
+                if !imports.is_empty() || !body.is_empty() {
+                    self.record_parse_error(
+                        self.make_error("IMPORTS after the start of the module".to_string()),
+                    );
+                }
+                let read = self.parse_imports();
+                debug!(
+                    target: "mib_rs::parser",
+                    component = "parser",
+                    module = %module_name,
+                    import_count = read.len(),
+                    "parsed imports",
+                );
+                let sources = read.iter().map(|import| import.from_module.name.clone());
+                self.lowercase_modules.extend(sources);
+                imports.extend(read);
+                continue;
+            }
+
+            let unreadable = self.unreadable_name_len();
+            if unreadable > 0 {
+                let name = cover(self.peek().span, self.peek_nth(unreadable - 1).span);
+                let error = format!("{:?} is not a name", self.text(name));
+                self.record_parse_error(self.make_error(error));
+                for _ in 0..unreadable {
+                    self.advance();
+                }
+                self.recover_to_definition(None);
+                continue;
+            }
+            if self.at_mark_after_name() {
+                let mut error = self.make_error("expected a definition after its name".to_string());
+                error.range = Some(self.peek_nth(1).span);
+                self.record_parse_error(error);
+                self.buf[1] = self.buf[2];
+                self.buf[2] = next_non_comment(&mut self.lexer);
             }
 
             let pos_before = self.current_span();
@@ -680,19 +803,33 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             );
             let name_token = self.peek();
             let next = self.peek_nth(1).kind;
-            let named = name_token.kind.is_identifier()
+            let named = name_token.kind.is_name()
                 && (next.is_macro_keyword()
                     || (next == SyntaxKind::KwObject
                         && self.peek_nth(2).kind == SyntaxKind::KwIdentifier));
+            let is_type = (named && next == SyntaxKind::KwTextualConvention)
+                || (next == SyntaxKind::ColonColonEqual
+                    && (name_token.kind.is_identifier() || name_token.kind.is_type_keyword())
+                    && !self.value_follows());
+            let is_trap = named && next == SyntaxKind::KwTrapType;
             match self.parse_definition() {
                 Ok(def) => body.push(def),
                 Err(diag) => {
                     self.record_parse_error(diag);
                     // Keep the name and OID, so that definitions below it still resolve. An
                     // empty OID stands for one that cannot be read, so that the name means
-                    // nothing else.
-                    let oid = self.recover_to_definition();
-                    if named {
+                    // nothing else. Traps and types are not written with an OID, so only
+                    // their name is taken.
+                    // A trap that failed was read up to its last clause.
+                    let previous = is_trap.then_some(SyntaxKind::KwTrapType);
+                    let oid = self.recover_to_definition(previous);
+                    if (is_type || is_trap) && (oid.is_none() || !named) {
+                        body.push(Definition::Unreadable(UnreadableDef {
+                            name: self.make_ident(name_token),
+                            span: name_token.span,
+                            is_type,
+                        }));
+                    } else if named {
                         let name = self.make_ident(name_token);
                         let oid = oid.unwrap_or_else(|| OidAssignment {
                             components: Vec::new(),
@@ -756,8 +893,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     fn skip_exports(&mut self) {
         while self.check(SyntaxKind::KwExports) {
             self.advance();
-            if self.check(SyntaxKind::Semicolon) {
-                self.advance();
+            if let Err(error) = self.expect(SyntaxKind::Semicolon) {
+                self.record_parse_error(error);
             }
         }
     }
@@ -767,9 +904,9 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         if !self.check(SyntaxKind::KwEnd) {
             return false;
         }
-        let after = self.peek_nth(2).kind;
-        if self.peek_nth(1).kind.is_identifier()
-            && (after.is_macro_keyword() || after == SyntaxKind::KwObject)
+        let (first, second) = (self.peek_nth(1).kind, self.peek_nth(2).kind);
+        if starts_definition(first, second, SyntaxKind::EofToken)
+            || (first.is_name() && (second.is_macro_keyword() || second == SyntaxKind::KwObject))
         {
             self.record_parse_error(self.make_error("END before the last definition".to_string()));
             self.advance();
@@ -788,7 +925,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     /// Whether a module header starts here: a name, then `DEFINITIONS`, or a module OID
     /// in braces and `DEFINITIONS`.
     fn at_module_header(&self) -> bool {
-        if !self.peek().kind.is_identifier() {
+        if !self.peek().kind.is_name() {
             return false;
         }
         match self.peek_nth(1).kind {
@@ -834,8 +971,9 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
     // ---- Import parsing ----
 
-    fn parse_imports(&mut self) -> Result<Vec<ImportClause>, Diagnostic> {
-        self.expect(SyntaxKind::KwImports)?;
+    /// Reads the imports. A mistake costs only the clause that it is in.
+    fn parse_imports(&mut self) -> Vec<ImportClause> {
+        self.advance(); // consume IMPORTS
 
         let mut clauses = Vec::new();
 
@@ -849,27 +987,15 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             }
 
             // Collect symbols until FROM
-            loop {
-                let kind = self.peek().kind;
-                if kind == SyntaxKind::KwFrom
-                    || kind == SyntaxKind::Semicolon
-                    || kind == SyntaxKind::KwEnd
-                    || kind == SyntaxKind::EofToken
-                    || self.at_imports_end()
-                {
-                    break;
-                }
-
-                if kind.is_macro_keyword() || kind.is_type_keyword() || kind.is_identifier() {
+            while !self.at_symbols_end() {
+                if is_import_symbol(self.peek().kind) {
                     let token = self.advance();
                     symbols.push(self.make_ident(token));
                 } else {
                     self.record_parse_error(self.make_error("expected symbol or FROM".to_string()));
-                    if !is_stray_mark(kind) {
-                        // Keep the clauses that were read.
-                        return Ok(clauses);
+                    while !self.at_symbols_end() && !is_import_symbol(self.peek().kind) {
+                        self.advance();
                     }
-                    self.advance();
                 }
 
                 if self.check(SyntaxKind::Comma) {
@@ -877,7 +1003,6 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
 
-            // Neither error costs the other clauses.
             if let Err(error) = self.expect(SyntaxKind::KwFrom) {
                 self.record_parse_error(error);
                 break;
@@ -896,6 +1021,17 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             };
             let from_module = self.make_ident(module_token);
 
+            // Skip the OID of the module
+            if self.check(SyntaxKind::LBrace) {
+                self.advance();
+                while !self.check(SyntaxKind::RBrace) && !self.at_symbols_end() {
+                    self.advance();
+                }
+                if let Err(error) = self.expect(SyntaxKind::RBrace) {
+                    self.record_parse_error(error);
+                }
+            }
+
             let span = cover(start, self.last_span);
             clauses.push(ImportClause {
                 symbols,
@@ -910,22 +1046,25 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             self.record_parse_error(self.make_error("unexpected end of imports".to_string()));
         }
 
-        Ok(clauses)
+        clauses
+    }
+
+    fn at_symbols_end(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            SyntaxKind::KwFrom | SyntaxKind::Semicolon | SyntaxKind::KwEnd | SyntaxKind::EofToken
+        ) || self.at_imports_end()
     }
 
     /// The imports end here without their `;`. Names of macros follow module names in
     /// the imports, so a definition is only recognized by its first clause.
     fn at_imports_end(&self) -> bool {
-        self.at_definition_after_imports() || self.at_module_header()
-    }
-
-    /// The `;` that ends the imports is missing and the first definition starts here.
-    fn at_definition_after_imports(&self) -> bool {
-        let (second, third) = (self.peek_nth(1).kind, self.peek_nth(2).kind);
-        self.peek().kind.is_identifier()
-            && ((second.is_macro_keyword() && third.is_clause_keyword())
-                || (second == SyntaxKind::KwObject && third == SyntaxKind::KwIdentifier)
-                || second == SyntaxKind::ColonColonEqual)
+        let [first, second, third] = self.buf.map(|token| token.kind);
+        starts_definition(first, second, third)
+            // A name in front of a comma or the `;` is one of the imports.
+            || (!matches!(second, SyntaxKind::Comma | SyntaxKind::Semicolon)
+                && self.at_mark_after_name())
+            || self.at_module_header()
     }
 
     // ---- Definition dispatch ----
@@ -937,32 +1076,24 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         match second {
             // Value assignment: name OBJECT IDENTIFIER ::=
             SyntaxKind::KwObject
-                if first.is_identifier() && self.peek_nth(2).kind == SyntaxKind::KwIdentifier =>
+                if first.is_name() && self.peek_nth(2).kind == SyntaxKind::KwIdentifier =>
             {
                 self.parse_value_assignment()
             }
 
             // SMI macro definitions dispatched by keyword
-            SyntaxKind::KwObjectType if first.is_identifier() => self.parse_object_type(),
-            SyntaxKind::KwModuleIdentity if first.is_identifier() => self.parse_module_identity(),
-            SyntaxKind::KwObjectIdentity if first.is_identifier() => self.parse_object_identity(),
-            SyntaxKind::KwNotificationType if first.is_identifier() => {
-                self.parse_notification_type()
-            }
-            SyntaxKind::KwTrapType if first.is_identifier() => self.parse_trap_type(),
+            SyntaxKind::KwObjectType if first.is_name() => self.parse_object_type(),
+            SyntaxKind::KwModuleIdentity if first.is_name() => self.parse_module_identity(),
+            SyntaxKind::KwObjectIdentity if first.is_name() => self.parse_object_identity(),
+            SyntaxKind::KwNotificationType if first.is_name() => self.parse_notification_type(),
+            SyntaxKind::KwTrapType if first.is_name() => self.parse_trap_type(),
             SyntaxKind::KwTextualConvention if first == SyntaxKind::UppercaseIdent => {
                 self.parse_textual_convention()
             }
-            SyntaxKind::KwObjectGroup if first.is_identifier() => self.parse_object_group(),
-            SyntaxKind::KwNotificationGroup if first.is_identifier() => {
-                self.parse_notification_group()
-            }
-            SyntaxKind::KwModuleCompliance if first.is_identifier() => {
-                self.parse_module_compliance()
-            }
-            SyntaxKind::KwAgentCapabilities if first.is_identifier() => {
-                self.parse_agent_capabilities()
-            }
+            SyntaxKind::KwObjectGroup if first.is_name() => self.parse_object_group(),
+            SyntaxKind::KwNotificationGroup if first.is_name() => self.parse_notification_group(),
+            SyntaxKind::KwModuleCompliance if first.is_name() => self.parse_module_compliance(),
+            SyntaxKind::KwAgentCapabilities if first.is_name() => self.parse_agent_capabilities(),
 
             // Type assignment or assignment-style TC: TypeName ::= ...
             // Type keywords (IpAddress, Counter32, etc.) can appear on LHS in base
@@ -972,7 +1103,11 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     || first == SyntaxKind::LowercaseIdent
                     || first.is_type_keyword() =>
             {
-                if self.peek_nth(2).kind == SyntaxKind::KwTextualConvention {
+                let mut value = self.peek_nth(2).kind;
+                if is_stray_mark(value) {
+                    value = next_non_comment(&mut self.lexer.fork()).kind;
+                }
+                if value == SyntaxKind::KwTextualConvention {
                     return self.parse_textual_convention_with_assignment();
                 }
                 if first == SyntaxKind::LowercaseIdent {
@@ -1020,37 +1155,32 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::KwSyntax)?;
         let syntax = self.parse_syntax_clause()?;
 
-        self.skip_stray_mark_before_clause();
         // UNITS (optional)
-        let units = if self.check(SyntaxKind::KwUnits) {
+        let units = if self.at_clause(SyntaxKind::KwUnits) {
             self.advance();
             Some(self.parse_quoted_string()?)
         } else {
             None
         };
 
-        self.skip_stray_mark_before_clause();
         // ACCESS / MAX-ACCESS / MIN-ACCESS (required)
         let access = self.parse_access_clause()?;
 
-        self.skip_stray_mark_before_clause();
         // STATUS
-        let status = if self.check(SyntaxKind::KwStatus) {
+        let status = if self.at_clause(SyntaxKind::KwStatus) {
             Some(self.parse_status_clause()?)
         } else {
             None
         };
 
-        self.skip_stray_mark_before_clause();
         // DESCRIPTION (optional)
-        let description = if self.check(SyntaxKind::KwDescription) {
+        let description = if self.at_clause(SyntaxKind::KwDescription) {
             self.advance();
             Some(self.parse_quoted_string()?)
         } else {
             None
         };
 
-        self.skip_stray_mark_before_clause();
         // REFERENCE (optional)
         let reference = self.parse_optional_reference()?;
 
@@ -1058,7 +1188,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let (index, augments) = self.parse_index_or_augments()?;
 
         // DEFVAL (optional)
-        let defval = if self.check(SyntaxKind::KwDefval) {
+        let defval = if self.at_clause(SyntaxKind::KwDefval) {
             Some(self.parse_defval_clause()?)
         } else {
             None
@@ -1112,7 +1242,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // REVISION clauses (0+)
         let mut revisions = Vec::new();
-        while self.check(SyntaxKind::KwRevision) {
+        while self.at_clause(SyntaxKind::KwRevision) {
             let rev_start = self.current_span();
             self.advance();
             let date = self.parse_quoted_string()?;
@@ -1187,7 +1317,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::KwNotificationType)?;
 
         // OBJECTS (optional)
-        let objects = if self.check(SyntaxKind::KwObjects) {
+        let objects = if self.at_clause(SyntaxKind::KwObjects) {
             self.advance();
             self.parse_braced_identifier_list()?
         } else {
@@ -1228,45 +1358,111 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         self.expect(SyntaxKind::KwTrapType)?;
 
-        // ENTERPRISE
+        // ENTERPRISE, an OBJECT IDENTIFIER value. Only one name can be kept, with or without
+        // braces.
         self.expect(SyntaxKind::KwEnterprise)?;
+        let has_braces = self.check(SyntaxKind::LBrace);
+        if has_braces {
+            self.advance();
+        }
         let enterprise_token = self.expect_identifier()?;
-        let enterprise = self.make_ident(enterprise_token);
+        if has_braces {
+            self.expect(SyntaxKind::RBrace)?;
+        }
+        if !self.at_enterprise_end() {
+            return Err(self.make_error("expected a clause".to_string()));
+        }
 
-        // VARIABLES (optional)
-        let variables = if self.check(SyntaxKind::KwVariables) {
-            self.advance();
-            self.parse_braced_identifier_list()?
-        } else {
-            Vec::new()
+        let mut trap = TrapTypeDef {
+            name,
+            enterprise: self.make_ident(enterprise_token),
+            variables: Vec::new(),
+            description: None,
+            reference: None,
+            trap_number: 0,
+            span: start,
         };
-
-        // DESCRIPTION (optional)
-        let description = if self.check(SyntaxKind::KwDescription) {
-            self.advance();
-            Some(self.parse_quoted_string()?)
-        } else {
-            None
-        };
-
-        // REFERENCE (optional)
-        let reference = self.parse_optional_reference()?;
+        if let Err(error) = self.parse_trap_clauses(&mut trap) {
+            // The enterprise and the number make the OID, whatever stands between them.
+            if !self.skip_to_trap_number() {
+                return Err(error);
+            }
+            self.record_parse_error(error);
+        }
 
         // ::= number
         self.expect(SyntaxKind::ColonColonEqual)?;
         let num_token = self.expect(SyntaxKind::Number)?;
-        let trap_number = self.parse_u32(num_token.span, "trap number")?;
+        trap.trap_number = self.parse_u32(num_token.span, "trap number")?;
+        trap.span = cover(start, self.last_span);
+        Ok(Definition::TrapType(trap))
+    }
 
-        let span = cover(start, self.last_span);
-        Ok(Definition::TrapType(TrapTypeDef {
-            name,
-            enterprise,
-            variables,
-            description,
-            reference,
-            trap_number,
-            span,
-        }))
+    /// Whether the name of the enterprise is complete: a clause, also a misspelled one, or
+    /// the number comes next, and not another part of the name.
+    fn at_enterprise_end(&self) -> bool {
+        let [first, second, third] = self.buf.map(|token| token.kind);
+        let (clause, value) = if is_stray_mark(first) {
+            (second, third)
+        } else {
+            (first, second)
+        };
+        clause.is_clause_keyword()
+            || matches!(
+                clause,
+                SyntaxKind::ColonColonEqual | SyntaxKind::QuotedString
+            )
+            || (clause.is_name() && matches!(value, SyntaxKind::LBrace | SyntaxKind::QuotedString))
+    }
+
+    fn parse_trap_clauses(&mut self, trap: &mut TrapTypeDef) -> Result<(), Diagnostic> {
+        // VARIABLES (optional)
+        if self.at_clause(SyntaxKind::KwVariables) {
+            self.advance();
+            trap.variables = self.parse_braced_identifier_list()?;
+        }
+
+        // DESCRIPTION (optional)
+        if self.at_clause(SyntaxKind::KwDescription) {
+            self.advance();
+            trap.description = Some(self.parse_quoted_string()?);
+        }
+
+        // REFERENCE (optional)
+        trap.reference = self.parse_optional_reference()?;
+
+        if self.at_assignment() {
+            return Ok(());
+        }
+        Err(self.make_error("expected '::='".to_string()))
+    }
+
+    /// Whether `::=` comes next, with the stray mark that `expect` skips.
+    fn at_assignment(&self) -> bool {
+        let first = self.peek().kind;
+        first == SyntaxKind::ColonColonEqual
+            || (is_stray_mark(first) && self.peek_nth(1).kind == SyntaxKind::ColonColonEqual)
+    }
+
+    /// Skips to the `::=` in front of the number of a trap. Stops at another `::=`, and where
+    /// the next definition starts.
+    fn skip_to_trap_number(&mut self) -> bool {
+        let mut previous = None;
+        while !self.is_eof()
+            && !self.check(SyntaxKind::KwEnd)
+            && !self.at_definition_start()
+            && !self.at_nameless_definition(previous)
+        {
+            if self.check(SyntaxKind::ColonColonEqual) {
+                let mut value = self.peek_nth(1).kind;
+                if is_stray_mark(value) {
+                    value = self.peek_nth(2).kind;
+                }
+                return value == SyntaxKind::Number;
+            }
+            previous = Some(self.advance().kind);
+        }
+        false
     }
 
     fn parse_textual_convention(&mut self) -> Result<Definition, Diagnostic> {
@@ -1318,7 +1514,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
     fn parse_textual_convention_body(&mut self) -> Result<TcBody, Diagnostic> {
         // DISPLAY-HINT (optional)
-        let display_hint = if self.check(SyntaxKind::KwDisplayHint) {
+        let display_hint = if self.at_clause(SyntaxKind::KwDisplayHint) {
             self.advance();
             Some(self.parse_quoted_string()?)
         } else {
@@ -1491,7 +1687,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // MODULE clauses (0+)
         let mut modules = Vec::new();
-        while self.check(SyntaxKind::KwModule) {
+        while self.at_clause(SyntaxKind::KwModule) {
             modules.push(self.parse_compliance_module()?);
         }
 
@@ -1516,8 +1712,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::KwModule)?;
 
         // Optional module name
-        let module_name = if self.check(SyntaxKind::UppercaseIdent) {
-            let token = self.expect_name(true, "module name")?;
+        let module_name = if self.peek().kind.is_name() {
+            let token = self.expect_name(SyntaxKind::is_name, "module name")?;
             Some(self.make_ident(token))
         } else {
             None
@@ -1531,7 +1727,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         };
 
         // Optional MANDATORY-GROUPS
-        let mandatory_groups = if self.check(SyntaxKind::KwMandatoryGroups) {
+        let mandatory_groups = if self.at_clause(SyntaxKind::KwMandatoryGroups) {
             self.advance();
             self.parse_braced_identifier_list()?
         } else {
@@ -1540,7 +1736,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // GROUP and OBJECT refinements
         let mut compliances = Vec::new();
-        while self.check(SyntaxKind::KwGroup) || self.check(SyntaxKind::KwObject) {
+        while self.at_clause(SyntaxKind::KwGroup) || self.at_clause(SyntaxKind::KwObject) {
             if self.check(SyntaxKind::KwGroup) {
                 compliances.push(Compliance::Group(self.parse_compliance_group()?));
             } else {
@@ -1587,7 +1783,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let (syntax, write_syntax) = self.parse_optional_syntax_clauses()?;
 
         // Optional MIN-ACCESS
-        let min_access = if self.check(SyntaxKind::KwMinAccess) {
+        let min_access = if self.at_clause(SyntaxKind::KwMinAccess) {
             Some(self.parse_access_clause()?)
         } else {
             None
@@ -1611,14 +1807,14 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     fn parse_optional_syntax_clauses(
         &mut self,
     ) -> Result<(Option<SyntaxClause>, Option<SyntaxClause>), Diagnostic> {
-        let syntax = if self.check(SyntaxKind::KwSyntax) {
+        let syntax = if self.at_clause(SyntaxKind::KwSyntax) {
             self.advance();
             Some(self.parse_syntax_clause()?)
         } else {
             None
         };
 
-        let write_syntax = if self.check(SyntaxKind::KwWriteSyntax) {
+        let write_syntax = if self.at_clause(SyntaxKind::KwWriteSyntax) {
             self.advance();
             Some(self.parse_syntax_clause()?)
         } else {
@@ -1653,7 +1849,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // SUPPORTS clauses (0+)
         let mut supports = Vec::new();
-        while self.check(SyntaxKind::KwSupports) {
+        while self.at_clause(SyntaxKind::KwSupports) {
             supports.push(self.parse_supports_module()?);
         }
 
@@ -1693,7 +1889,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // VARIATION clauses (0+)
         let mut variations = Vec::new();
-        while self.check(SyntaxKind::KwVariation) {
+        while self.at_clause(SyntaxKind::KwVariation) {
             variations.push(self.parse_variation_clause()?);
         }
 
@@ -1717,14 +1913,14 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let (syntax, write_syntax) = self.parse_optional_syntax_clauses()?;
 
         // Optional ACCESS
-        let access = if self.check(SyntaxKind::KwAccess) {
+        let access = if self.at_clause(SyntaxKind::KwAccess) {
             Some(self.parse_access_clause()?)
         } else {
             None
         };
 
         // Optional CREATION-REQUIRES
-        let creation_requires = if self.check(SyntaxKind::KwCreationRequires) {
+        let creation_requires = if self.at_clause(SyntaxKind::KwCreationRequires) {
             self.advance();
             self.parse_braced_identifier_list()?
         } else {
@@ -1732,7 +1928,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         };
 
         // Optional DEFVAL
-        let defval = if self.check(SyntaxKind::KwDefval) {
+        let defval = if self.at_clause(SyntaxKind::KwDefval) {
             Some(self.parse_defval_clause()?)
         } else {
             None
@@ -1786,22 +1982,37 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
     // ---- Clause parsers ----
 
+    /// Skips a stray mark in front of the word of a clause. A word that is the name of the
+    /// next definition does not belong to the clause.
+    fn expect_status_access(&mut self, what: &str) -> Result<(), Diagnostic> {
+        let error = self.make_error(format!("expected {what}"));
+        if is_stray_mark(self.peek().kind) && self.peek_nth(1).kind.is_status_access_keyword() {
+            self.record_parse_error(error.clone());
+            self.advance();
+        }
+        if self.at_definition_start() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn parse_access_clause(&mut self) -> Result<AccessClause, Diagnostic> {
         let start = self.current_span();
 
-        let keyword = if self.check(SyntaxKind::KwMaxAccess) {
+        let keyword = if self.at_clause(SyntaxKind::KwMaxAccess) {
             self.advance();
             AccessKeyword::MaxAccess
-        } else if self.check(SyntaxKind::KwAccess) {
+        } else if self.at_clause(SyntaxKind::KwAccess) {
             self.advance();
             AccessKeyword::Access
-        } else if self.check(SyntaxKind::KwMinAccess) {
+        } else if self.at_clause(SyntaxKind::KwMinAccess) {
             self.advance();
             AccessKeyword::MinAccess
         } else {
             return Err(self.make_error("expected MAX-ACCESS, MIN-ACCESS, or ACCESS".to_string()));
         };
 
+        self.expect_status_access("access value")?;
         let value = match self.peek().kind {
             SyntaxKind::KwReadOnly => {
                 self.advance();
@@ -1846,6 +2057,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let start = self.current_span();
         self.expect(SyntaxKind::KwStatus)?;
 
+        self.expect_status_access("status value")?;
         let value = match self.peek().kind {
             SyntaxKind::KwCurrent => {
                 self.advance();
@@ -1877,7 +2089,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     fn parse_index_or_augments(
         &mut self,
     ) -> Result<(Option<IndexClause>, Option<AugmentsClause>), Diagnostic> {
-        if self.check(SyntaxKind::KwIndex) {
+        if self.at_clause(SyntaxKind::KwIndex) {
             let start = self.current_span();
             self.advance();
             self.expect(SyntaxKind::LBrace)?;
@@ -1919,7 +2131,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
                 if self.check(SyntaxKind::Comma) {
                     self.advance();
-                } else {
+                } else if !self.at_wrong_separator() {
                     break;
                 }
             }
@@ -1929,7 +2141,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             return Ok((Some(IndexClause { items, span }), None));
         }
 
-        if self.check(SyntaxKind::KwAugments) {
+        if self.at_clause(SyntaxKind::KwAugments) {
             let start = self.current_span();
             self.advance();
             self.expect(SyntaxKind::LBrace)?;
@@ -1948,9 +2160,19 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::KwDefval)?;
         self.expect(SyntaxKind::LBrace)?;
 
-        let value = self.parse_defval()?;
+        let mut value = self.parse_defval()?;
 
-        self.expect(SyntaxKind::RBrace)?;
+        // A value that cannot be read does not cost the object its kind.
+        if !self.check(SyntaxKind::RBrace) {
+            self.record_parse_error(self.make_error("expected '}'".to_string()));
+            self.skip_braced_content(false)?;
+            value = DefVal::Unparsed {
+                span: cover(start, self.last_span),
+            };
+        }
+        if !self.check(SyntaxKind::ColonColonEqual) {
+            self.expect(SyntaxKind::RBrace)?;
+        }
         let span = cover(start, self.last_span);
         Ok(DefValClause { value, span })
     }
@@ -1997,27 +2219,26 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     span: token.span,
                 })
             }
-            SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent => {
-                let token = self.expect_name(true, "DEFVAL value")?;
-                Ok(DefVal::Identifier(self.make_ident(token)))
-            }
             SyntaxKind::LBrace => {
                 self.advance(); // consume opening brace
-                self.parse_defval_braced_content()
-            }
-            kind if kind.is_keyword() => {
-                // Enum labels can be keywords
-                let token = self.advance();
-                Ok(DefVal::Identifier(self.make_ident(token)))
-            }
-            _ => {
-                // Unknown - skip to matching brace
                 let start = self.current_span();
-                // We're inside DEFVAL { ... }, just skip unknown content
-                Ok(DefVal::Unparsed {
-                    span: cover(start, self.current_span()),
+                self.parse_defval_braced_content().or_else(|error| {
+                    self.skip_braced_content(true)?; // consume inner closing brace
+                    self.record_parse_error(error);
+                    Ok(DefVal::Unparsed {
+                        span: cover(start, self.last_span),
+                    })
                 })
             }
+            // Enum labels can be keywords
+            kind if kind.is_name() || kind.is_keyword() => {
+                let token = self.expect_enum_label()?;
+                Ok(DefVal::Identifier(self.make_ident(token)))
+            }
+            // The caller skips unknown content.
+            _ => Ok(DefVal::Unparsed {
+                span: self.current_span(),
+            }),
         }
     }
 
@@ -2044,8 +2265,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             return Ok(result);
         }
 
-        if kind.is_identifier() || kind.is_keyword() {
-            let first_token = self.expect_name(true, "DEFVAL value")?;
+        if kind.is_name() || kind.is_keyword() {
+            let first_token = self.expect_enum_label()?;
             let first_ident = self.make_ident(first_token);
 
             // If next is comma or RBrace, this is BITS labels
@@ -2135,10 +2356,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     ) -> Result<(), Diagnostic> {
         while !self.check(SyntaxKind::RBrace) && !self.is_eof() {
             let kind = self.peek().kind;
-            if kind == SyntaxKind::Number
-                || kind == SyntaxKind::LowercaseIdent
-                || kind == SyntaxKind::UppercaseIdent
-            {
+            if kind == SyntaxKind::Number || kind.is_name() {
                 let comp = self.parse_oid_component("OID component number")?;
                 components.push(comp);
             } else {
@@ -2158,6 +2376,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn parse_type_syntax(&mut self) -> Result<TypeSyntax, Diagnostic> {
+        self.skip_stray_mark("expected type syntax");
         if self.syntax_depth == MAX_SYNTAX_DEPTH {
             return Err(self.make_error(format!(
                 "type is nested more than {MAX_SYNTAX_DEPTH} levels deep"
@@ -2301,7 +2520,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
             // Named type reference (identifier)
             SyntaxKind::UppercaseIdent | SyntaxKind::LowercaseIdent => {
-                let token = self.expect_name(true, "type")?;
+                let token = self.expect_name(SyntaxKind::is_name, "type")?;
                 let ident = self.make_ident(token);
 
                 if token.kind == SyntaxKind::LowercaseIdent {
@@ -2485,7 +2704,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
             SyntaxKind::UppercaseIdent | SyntaxKind::ForbiddenKeyword => {
-                let token = self.expect_name(true, "range value")?;
+                let token = self.expect_name(SyntaxKind::is_name, "range value")?;
                 Ok(RangeValue::Named(self.make_ident(token)))
             }
             _ => Err(self.make_error("expected range value".to_string())),
@@ -2493,6 +2712,14 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     // ---- Named numbers and sequence fields ----
+
+    /// Whether a list ends here, also with a stray mark in front of the brace.
+    fn at_braces_end(&self) -> bool {
+        let kind = self.peek().kind;
+        kind == SyntaxKind::RBrace
+            || kind == SyntaxKind::EofToken
+            || (is_stray_mark(kind) && self.peek_nth(1).kind == SyntaxKind::RBrace)
+    }
 
     fn parse_named_numbers(&mut self) -> Result<Vec<NamedNumber>, Diagnostic> {
         self.expect(SyntaxKind::LBrace)?;
@@ -2505,7 +2732,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let mut items = Vec::new();
 
         loop {
-            if self.check(SyntaxKind::RBrace) || self.is_eof() {
+            if self.at_braces_end() {
                 break;
             }
 
@@ -2553,7 +2780,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     fn parse_sequence_fields(&mut self) -> Result<Vec<SequenceField>, Diagnostic> {
         let mut fields = Vec::new();
 
-        while !self.check(SyntaxKind::RBrace) && !self.is_eof() {
+        while !self.at_braces_end() {
             let field_start = self.current_span();
             let name_token = self.expect_identifier()?;
             let name = self.make_ident(name_token);
@@ -2579,6 +2806,13 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     // ---- OID assignment parsing ----
 
     fn parse_oid_assignment(&mut self) -> Result<OidAssignment, Diagnostic> {
+        self.oid_unreadable = true;
+        let oid = self.parse_oid_braces()?;
+        self.oid_unreadable = false;
+        Ok(oid)
+    }
+
+    fn parse_oid_braces(&mut self) -> Result<OidAssignment, Diagnostic> {
         let start = self.current_span();
         self.expect(SyntaxKind::LBrace)?;
 
@@ -2591,10 +2825,52 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             components.push(comp);
         }
 
+        // A character that was skipped can be what is left of a step or of its name. Text that
+        // a mark hides is a comment, except where the number after the last name should be.
+        let end = self.current_span().byte_range().start;
+        let is_lost = self.lexer.skipped_in(start.byte_range().start..end)
+            || (matches!(
+                components.last(),
+                Some(OidComponent::Name(_) | OidComponent::QualifiedName { .. })
+            ) && self.lexer.hidden_in(self.last_span.byte_range().end..end));
+        if is_lost {
+            return Err(self.make_error("expected OID component".to_string()));
+        }
+
         self.expect(SyntaxKind::RBrace)?;
+        if self.at_more_steps() {
+            return Err(self.make_error("the OID goes on after its '}'".to_string()));
+        }
 
         let span = cover(start, self.last_span);
         Ok(OidAssignment { components, span })
+    }
+
+    /// Whether more steps and another brace follow the brace of an OID on its line. The steps
+    /// in front of it alone are the OID of something else.
+    fn at_more_steps(&self) -> bool {
+        let is_step = |kind: SyntaxKind| {
+            kind.is_name()
+                || matches!(
+                    kind,
+                    SyntaxKind::Number | SyntaxKind::LParen | SyntaxKind::RParen
+                )
+        };
+        let between = self.last_span.byte_range().end..self.current_span().byte_range().start;
+        let between = &self.document.bytes()[between];
+        if between.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+            return false;
+        }
+        let mut lexer = self.lexer.fork();
+        let after = std::iter::from_fn(|| Some(next_non_comment(&mut lexer).kind));
+        let mut kinds = self.buf.map(|token| token.kind).into_iter().chain(after);
+        // Where a definition follows, the brace is a stray mark after its name.
+        is_step(self.peek().kind)
+            && kinds.find(|kind| !is_step(*kind)) == Some(SyntaxKind::RBrace)
+            && !kinds.next().is_some_and(|kind| {
+                kind.is_macro_keyword()
+                    || matches!(kind, SyntaxKind::KwObject | SyntaxKind::ColonColonEqual)
+            })
     }
 
     fn parse_oid_component(
@@ -2610,7 +2886,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     span: token.span,
                 })
             }
-            SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent => {
+            kind if kind.is_name() => {
                 let token = self.expect_identifier()?;
                 let ident = self.make_ident(token);
 
@@ -2618,8 +2894,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 let is_module = token.kind == SyntaxKind::UppercaseIdent
                     || self.lowercase_modules.contains(&ident.name);
                 if self.check(SyntaxKind::Dot) && is_module {
-                    let next = self.peek_nth(1).kind;
-                    if next == SyntaxKind::LowercaseIdent || next == SyntaxKind::UppercaseIdent {
+                    if self.peek_nth(1).kind.is_name() {
                         self.advance(); // consume dot
                         let name_token = self.expect_identifier()?;
                         let name_ident = self.make_ident(name_token);
@@ -2728,7 +3003,7 @@ fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                 // A quote without a partner starts no string.
                 let close = rest[1..].iter().position(|byte| *byte == b'"');
                 at += close.map_or(1, |close| close + 2);
-            } else if rest[0].is_ascii_alphabetic() {
+            } else if rest[0].is_ascii_alphanumeric() {
                 let start = at;
                 while at < text.len()
                     && (text[at].is_ascii_alphanumeric() || matches!(text[at], b'_' | b'-'))
@@ -2736,7 +3011,10 @@ fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                 {
                     at += 1;
                 }
-                return Some(start..at);
+                // Not a number.
+                if text[start..at].iter().any(u8::is_ascii_alphabetic) {
+                    return Some(start..at);
+                }
             } else {
                 at += 1;
             }

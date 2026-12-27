@@ -7,7 +7,7 @@ use crate::report::{Finding, FindingKind};
 use crate::{CompileError, parsed::ParsedFile};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -42,6 +42,8 @@ pub(crate) struct Library<'m> {
     copies: Vec<BTreeMap<Arc<str>, Vec<ModuleId>>>,
     /// For each import-only pack, the files that were not read yet.
     unread: Vec<BTreeMap<&'m str, Vec<&'m PackFile>>>,
+    /// Pack, path and module of every file of an import-only pack.
+    listed: HashSet<(usize, &'m Path, &'m str)>,
     /// The files that were read, by pack and listed path. A file with several modules can
     /// be listed once for each.
     read: HashMap<(usize, &'m Path), Range<ModuleId>>,
@@ -60,6 +62,7 @@ impl<'m> Library<'m> {
             index: vec![BTreeMap::new(); packs.len()],
             copies: vec![BTreeMap::new(); packs.len()],
             unread: vec![BTreeMap::new(); packs.len()],
+            listed: HashSet::new(),
             read: HashMap::new(),
             findings: Vec::new(),
         };
@@ -70,6 +73,7 @@ impl<'m> Library<'m> {
             for file in files {
                 match &file.module {
                     Some(module) if pack.import_only => {
+                        library.listed.insert((number, &file.path, module));
                         library.unread[number].entry(module).or_default().push(file);
                     }
                     _ => library.add(number, file)?,
@@ -177,12 +181,12 @@ impl<'m> Library<'m> {
             return Err(CompileError::limit("module count", MAX_MODULES, place));
         }
 
-        let kind = if modules.is_empty() {
-            FindingKind::NothingLoaded
-        } else {
-            FindingKind::ParseError
-        };
-        for (line, reason) in outside {
+        let nothing = modules.is_empty();
+        for (number, (line, reason)) in outside.into_iter().enumerate() {
+            let kind = match number {
+                0 if nothing => FindingKind::NothingLoaded,
+                _ => FindingKind::ParseError,
+            };
             self.report_file(kind, pack, file, line, reason);
         }
         let first = self.modules.len();
@@ -194,7 +198,19 @@ impl<'m> Library<'m> {
                     format!("LAST-UPDATED {date:?} is not a date, so the module has no revision");
                 self.report_file(FindingKind::InvalidRevision, pack, file, *line, reason);
             }
+            let line = parsed.line;
             self.modules.push(LibraryModule { pack, file, parsed });
+            // An import reads only the files that are listed for it, so a module that is not
+            // listed would be there or not depending on what else is imported.
+            let key = (pack, listed.path.as_path(), &*name);
+            if self.pack(pack).import_only && !self.listed.contains(&key) {
+                let reason = format!(
+                    "the manifest does not list module {:?} for this file",
+                    &*name
+                );
+                self.report_file(FindingKind::ModuleMismatch, pack, file, line, reason);
+                continue;
+            }
             self.copies[pack].entry(name).or_default().push(added);
             self.choose_copy(pack, added);
         }

@@ -226,7 +226,7 @@ fn create_resolved_objects(
 
         // Resolve type reference.
         let obj_name = obj.entity.name.clone();
-        let resolved = resolve_type_syntax(ctx, ir_id, &syntax, &obj_name, syntax.range());
+        let mut resolved = resolve_type_syntax(ctx, ir_id, &syntax, &obj_name, syntax.range());
         obj.typ = resolved.type_id;
         let direct_values_are_bits = resolved.type_id.is_some_and(|type_id| {
             ctx.mib
@@ -236,16 +236,13 @@ fn create_resolved_objects(
                 == BaseType::Bits
         });
         if direct_values_are_bits && resolved.bits.is_empty() {
-            obj.declared_bits = resolved.enums.clone();
-        } else {
-            obj.declared_enums = resolved.enums.clone();
-            obj.declared_bits = resolved.bits.clone();
+            let values = std::mem::take(&mut resolved.enums);
+            resolved.bits = super::types::bits_from_values(ctx, Some(ir_id), values);
         }
+        obj.declared_enums = resolved.enums.clone();
+        obj.declared_bits = resolved.bits.clone();
         obj.enums = resolved.enums;
         obj.bits = resolved.bits;
-        if direct_values_are_bits && obj.bits.is_empty() {
-            obj.bits = std::mem::take(&mut obj.enums);
-        }
         obj.sizes = resolved.sizes;
         obj.ranges = resolved.ranges;
         obj.declared_sizes = resolved.declared_sizes;
@@ -405,8 +402,16 @@ fn collect_module_object_structure(
                     .and_then(|symbols| symbols.get(&object.name))
                     .map(|node| ctx.mib.tree().oid_of(*node).clone());
                 let parent_oid = oid.as_ref().and_then(Oid::parent);
+                // The name of a step can be a label of another node or stand further up, so
+                // it is the parent only when it has the OID of the parent.
                 let explicit_parent =
                     declared_local_parent(&object.oid, module.name.as_str(), &object_names)
+                        .filter(|parent| {
+                            let symbols = ctx.module_symbol_to_node.get(&ir_mod);
+                            let parent = symbols.and_then(|symbols| symbols.get(parent));
+                            let parent = parent.map(|node| ctx.mib.tree().oid_of(*node));
+                            oid.is_none() || parent == parent_oid.as_ref()
+                        })
                         .unwrap_or_default();
                 let syntax_name = declared_syntax_name(&object.syntax).unwrap_or_default();
                 let indexed = !object.index.is_empty() || !object.augments.is_empty();
@@ -1198,8 +1203,9 @@ fn lookup_object_by_name(
     ir_mod: IrModuleId,
     name: &str,
 ) -> Option<ObjectId> {
-    if let Some(obj_id) = lookup_object_in_module_scope(ctx, ir_mod, name) {
-        return Some(obj_id);
+    let known = lookup_known_object(ctx, ir_mod, name);
+    if known.object.is_some() || known.is_known {
+        return known.object;
     }
     if super::rules::allows_global_fallback(ResolutionDomain::Object, ctx.strictness)
         && let Some(obj_id) = ctx.mib.object_by_name(name)
@@ -1563,11 +1569,16 @@ fn only_object(ctx: &ResolverContext, name: &str) -> Option<ObjectId> {
     one_node.then_some(object)
 }
 
-fn lookup_notification_object(
-    ctx: &mut ResolverContext,
-    ir_mod: IrModuleId,
-    name: &str,
-) -> NotificationObjectLookup {
+/// What a name means in the scope of a module.
+struct KnownObject {
+    object: Option<ObjectId>,
+    node: Option<NodeId>,
+    /// Whether the module defines or imports the name. No object of another module takes its
+    /// place then, but a label or a trap with the name is neither.
+    is_known: bool,
+}
+
+fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str) -> KnownObject {
     // A module that defines or imports the name says which one it means, and its own
     // definition comes first.
     let own = ctx.module_oid_def_names.get(&ir_mod);
@@ -1583,7 +1594,32 @@ fn lookup_notification_object(
     {
         ctx.mark_import_used(ir_mod, name);
     }
-    if let Some((object, _)) = object {
+    let node = node.map(|(node, _)| node);
+
+    // Many modules declare an object of another module again as an identifier, such as
+    // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
+    // same object, but an object with another name is not.
+    let same = || {
+        let mut objects = ctx.mib.objects_by_name.get(name)?.iter();
+        let node = Some(node?);
+        objects.find(|object| ctx.mib.raw().object(**object).node() == node)
+    };
+    let object = object.map(|(object, _)| object).or_else(|| same().copied());
+    let imports = &ctx.modules[ir_mod.index()].imports;
+    KnownObject {
+        object,
+        node,
+        is_known: is_own || imports.iter().any(|import| import.symbol == name),
+    }
+}
+
+fn lookup_notification_object(
+    ctx: &mut ResolverContext,
+    ir_mod: IrModuleId,
+    name: &str,
+) -> NotificationObjectLookup {
+    let known = lookup_known_object(ctx, ir_mod, name);
+    if let Some(object) = known.object {
         let has_node = ctx.mib.raw().object(object).node().is_some();
         return NotificationObjectLookup {
             object: has_node.then_some(object),
@@ -1591,30 +1627,14 @@ fn lookup_notification_object(
         };
     }
 
-    if let Some((node, _)) = node {
-        // Many modules declare an object of another module again as an identifier, such as
-        // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
-        // same object, but an object with another name is not.
-        let mut objects = ctx.mib.objects_by_name.get(name).into_iter().flatten();
-        return NotificationObjectLookup {
-            object: objects
-                .find(|object| ctx.mib.raw().object(**object).node() == Some(node))
-                .copied(),
-            node_found: true,
-        };
-    }
-
-    // No object of another module takes the place of one that has no OID.
-    let imports = &ctx.modules[ir_mod.index()].imports;
-    let is_known = is_own || imports.iter().any(|import| import.symbol == name);
     let fallback =
         super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness);
-    let object = (fallback && !is_known)
+    let object = (fallback && !known.is_known)
         .then(|| only_object(ctx, name))
         .flatten();
     NotificationObjectLookup {
         object,
-        node_found: object.is_some(),
+        node_found: object.is_some() || known.node.is_some(),
     }
 }
 

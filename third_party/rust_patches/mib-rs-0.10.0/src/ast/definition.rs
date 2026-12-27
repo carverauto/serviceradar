@@ -41,6 +41,8 @@ pub enum Definition {
     AgentCapabilities(AgentCapabilitiesDef),
     /// MACRO definition (body skipped).
     MacroDefinition(MacroDefinitionDef),
+    /// SMIv1 trap or type that cannot be read. Its name is still taken.
+    Unreadable(UnreadableDef),
     /// Recovered parse error placeholder.
     Error(ErrorDef),
 }
@@ -73,7 +75,7 @@ delegate_def!(name:
     ObjectType, ModuleIdentity, ObjectIdentity, NotificationType,
     TrapType, TextualConvention, TypeAssignment, ValueAssignment,
     ObjectGroup, NotificationGroup, ModuleCompliance, AgentCapabilities,
-    MacroDefinition;
+    MacroDefinition, Unreadable;
     no_name: Error
 );
 
@@ -81,7 +83,7 @@ delegate_def!(span:
     ObjectType, ModuleIdentity, ObjectIdentity, NotificationType,
     TrapType, TextualConvention, TypeAssignment, ValueAssignment,
     ObjectGroup, NotificationGroup, ModuleCompliance, AgentCapabilities,
-    MacroDefinition, Error
+    MacroDefinition, Unreadable, Error
 );
 
 /// OBJECT-TYPE macro invocation (SMIv1/v2).
@@ -404,6 +406,18 @@ pub struct MacroDefinitionDef {
     pub name: Ident,
     /// Source span from the name through `END`.
     pub span: SourceRange,
+}
+
+/// An SMIv1 trap or a type that cannot be read. Neither has an OID of its own that could be
+/// missing, so it is no [`ValueAssignmentDef`] with an empty OID.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnreadableDef {
+    /// Name of the trap or type.
+    pub name: Ident,
+    /// Source span of the name.
+    pub span: SourceRange,
+    /// Whether it is a type.
+    pub is_type: bool,
 }
 
 /// Placeholder for a definition that failed to parse.

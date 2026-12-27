@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{self, OidComponent};
+use crate::ir::OidComponent;
 use crate::types::ResolutionDomain;
 
 use super::super::types::NodeId;
@@ -96,9 +96,8 @@ impl Names {
             imported: HashMap::new(),
         };
         for (module, m) in ctx.all_modules() {
-            let without_oid = m.definitions.iter().filter(|definition| {
-                definition.oid().is_none() && !matches!(definition, ir::Definition::TypeDef(_))
-            });
+            let without_oid = m.definitions.iter();
+            let without_oid = without_oid.filter(|def| def.oid().is_none() && !def.is_type());
             let without_oid = without_oid.map(|definition| definition.name().to_string());
             names.without_oid.insert(module, without_oid.collect());
             let imported = m.imports.iter().map(|import| import.symbol.clone());
@@ -228,8 +227,7 @@ impl Names {
 
     /// What `module.name` means: a definition or a label of that module.
     fn qualified(&self, ctx: &ResolverContext, module: &str, name: &str) -> Option<Target> {
-        let versions = ctx.module_index.get(module)?;
-        versions.iter().find_map(|&version| {
+        ctx.module_versions(module).into_iter().find_map(|version| {
             if let Some(position) = get(&self.definitions, version, name) {
                 return Some(Target::Definition(position));
             }
@@ -242,7 +240,7 @@ impl Names {
         })
     }
 
-    fn component(
+    pub fn component(
         &self,
         ctx: &ResolverContext,
         module: IrModuleId,
@@ -275,9 +273,9 @@ impl Names {
         name: &str,
     ) -> bool {
         let imported = ctx.module_imports.get(&module).and_then(|of| of.get(name));
-        let versions = of_module.and_then(|of| ctx.module_index.get(of));
+        let versions = of_module.map_or_else(Vec::new, |of| ctx.module_versions(of));
         let modules = [&module].into_iter().chain(imported);
-        let mut modules = modules.chain(versions.into_iter().flatten());
+        let mut modules = modules.chain(&versions);
         !modules.any(|&module| self.defines(ctx, module, name))
     }
 

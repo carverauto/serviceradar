@@ -84,23 +84,23 @@ pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
     let (oid_defs, trap_defs) = collect_oid_definitions(ctx);
 
     let names = Names::new(ctx, &oid_defs);
-    let steps = oid_steps::resolve(ctx, &names, &oid_defs);
+    let all = oid_steps::resolve(ctx, &names, &oid_defs);
 
     name_roots(ctx);
     let mut labels = HashSet::new();
-    for (position, (od, steps)) in oid_defs.iter().zip(&steps).enumerate() {
+    for (position, (od, steps)) in oid_defs.iter().zip(&all).enumerate() {
         name_labels(ctx, &names, &mut labels, position, od, steps);
         if od.is_superseded() {
             continue;
         }
         match steps.last() {
             Some(node) => finalize_oid_definition(ctx, od, node),
-            None => record_failure(ctx, od, steps),
+            None => record_failure(ctx, &names, &all, od, steps),
         }
     }
 
     // Resolve TRAP-TYPE definitions separately.
-    let enterprises = find_enterprises(ctx, &names, &oid_defs, &steps, &trap_defs);
+    let enterprises = find_enterprises(ctx, &names, &oid_defs, &all, &trap_defs);
     resolve_trap_type_definitions(ctx, &trap_defs, &enterprises);
 }
 
@@ -108,6 +108,7 @@ fn collect_oid_definitions(ctx: &mut ResolverContext) -> (Vec<OidDef>, Vec<OidDe
     let mut oid_defs = Vec::new();
     let mut trap_defs = Vec::new();
     let mut notif_without_oid: Vec<(IrModuleId, SourceRange, String)> = Vec::new();
+    let mut unreadable_traps: Vec<(IrModuleId, SourceRange, String)> = Vec::new();
 
     for (ir_id, m) in ctx.all_modules() {
         for (def_idx, def) in m.definitions.iter().enumerate() {
@@ -226,7 +227,10 @@ fn collect_oid_definitions(ctx: &mut ResolverContext) -> (Vec<OidDef>, Vec<OidDe
                         kind: OidDefKind::AgentCapabilities,
                     });
                 }
-                ir::Definition::TypeDef(_) => {} // skip types
+                ir::Definition::Unreadable(d) if !d.is_type => {
+                    unreadable_traps.push((ir_id, d.range, d.name.clone()));
+                }
+                ir::Definition::TypeDef(_) | ir::Definition::Unreadable(_) => {} // skip types
             }
         }
     }
@@ -238,6 +242,10 @@ fn collect_oid_definitions(ctx: &mut ResolverContext) -> (Vec<OidDef>, Vec<OidDe
             Some(range),
             format!("notification {:?} has no OID or trap info", name),
         );
+    }
+    for (ir_id, range, name) in unreadable_traps {
+        let message = format!("unresolved OID: {name:?} is a trap that cannot be read");
+        ctx.emit_diagnostic(DiagCode::OidOrphan, Some(ir_id), Some(range), message);
     }
 
     (oid_defs, trap_defs)
@@ -323,11 +331,65 @@ fn name_labels(
     }
 }
 
+/// The node that a name inside an OID leads to.
+fn node_of(ctx: &mut ResolverContext, all: &[Steps], target: Target) -> Option<NodeId> {
+    match target {
+        Target::Root(number) => {
+            let root = ctx.mib.tree().root();
+            Some(ctx.mib.tree.get_or_create_child(root, number))
+        }
+        Target::Definition(position) => all[position].last(),
+        Target::Label { definition, step } => all[definition].node(step),
+    }
+}
+
+/// Why a step of an OID has no node.
+fn why_unknown(
+    ctx: &mut ResolverContext,
+    names: &Names,
+    all: &[Steps],
+    module: IrModuleId,
+    component: &ir::OidComponent,
+) -> UnresolvedReason {
+    if let Some(target) = names.component(ctx, module, component) {
+        return match node_of(ctx, all, target) {
+            Some(_) => UnresolvedReason::ParentElsewhere,
+            None => UnresolvedReason::ParentWithoutOid,
+        };
+    }
+    let (of_module, name) = match component {
+        ir::OidComponent::Number { .. } => return UnresolvedReason::ComponentNotFound,
+        ir::OidComponent::Name { name, .. } | ir::OidComponent::NamedNumber { name, .. } => {
+            (None, name)
+        }
+        ir::OidComponent::QualifiedName { module, name, .. }
+        | ir::OidComponent::QualifiedNamedNumber { module, name, .. } => {
+            (Some(module.as_str()), name)
+        }
+    };
+    // What defines the name without giving it an OID is a trap.
+    if names.names_node(ctx, module, of_module, name) {
+        UnresolvedReason::ComponentNotFound
+    } else {
+        UnresolvedReason::ParentWithoutOid
+    }
+}
+
 /// Reports why a definition has no OID.
-fn record_failure(ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
-    let components = oid_steps::components(ctx, od);
+fn record_failure(
+    ctx: &mut ResolverContext,
+    names: &Names,
+    all: &[Steps],
+    od: &OidDef,
+    steps: &Steps,
+) {
+    let components = oid_steps::components(ctx, od).to_vec();
     let (reason, component) = match steps.failure {
-        Some(Failure::Unknown) => (UnresolvedReason::ComponentNotFound, steps.nodes.len()),
+        Some(Failure::Unknown) => {
+            let step = steps.nodes.len();
+            let reason = why_unknown(ctx, names, all, od.ir_mod, &components[step]);
+            (reason, step)
+        }
         Some(Failure::Cycle) => (UnresolvedReason::DependencyCycle, steps.nodes.len()),
         Some(Failure::TooLong) => {
             let range = components[steps.nodes.len() - 1].range();
@@ -646,7 +708,7 @@ fn find_enterprises(
     oid_defs: &[OidDef],
     steps: &[Steps],
     trap_defs: &[OidDef],
-) -> Vec<Option<NodeId>> {
+) -> Vec<Result<NodeId, UnresolvedReason>> {
     let targets = trap_defs.iter().map(|od| {
         let name = enterprise_of(ctx, od)?;
         names.target(ctx, od.ir_mod, name)
@@ -664,20 +726,18 @@ fn find_enterprises(
     let mut enterprises = Vec::with_capacity(trap_defs.len());
     for (od, target) in trap_defs.iter().zip(targets) {
         let name = enterprise_of(ctx, od).unwrap_or_default().to_string();
+        if let Some(Target::Definition(_)) = target
+            && !defines_with_oid(ctx, od.ir_mod, &name)
+        {
+            ctx.mark_import_used(od.ir_mod, &name);
+        }
         enterprises.push(match target {
-            None if names.is_used(od.ir_mod, &name) => None,
-            None => elsewhere.get(&name).copied().flatten(),
-            Some(Target::Root(number)) => {
-                let root = ctx.mib.tree().root();
-                Some(ctx.mib.tree.get_or_create_child(root, number))
+            None if names.is_used(od.ir_mod, &name) => Err(UnresolvedReason::ComponentNotFound),
+            None => {
+                let node = elsewhere.get(&name).copied().flatten();
+                node.ok_or(UnresolvedReason::ComponentNotFound)
             }
-            Some(Target::Definition(position)) => {
-                if !defines_with_oid(ctx, od.ir_mod, &name) {
-                    ctx.mark_import_used(od.ir_mod, &name);
-                }
-                steps[position].last()
-            }
-            Some(Target::Label { definition, step }) => steps[definition].node(step),
+            Some(target) => node_of(ctx, steps, target).ok_or(UnresolvedReason::ParentWithoutOid),
         });
     }
     enterprises
@@ -687,11 +747,12 @@ fn find_enterprises(
 fn resolve_trap_type_definitions(
     ctx: &mut ResolverContext,
     trap_defs: &[OidDef],
-    enterprises: &[Option<NodeId>],
+    enterprises: &[Result<NodeId, UnresolvedReason>],
 ) {
     // snmpTraps OID: 1.3.6.1.6.3.1.1.5
     let snmp_traps_oid = [1u32, 3, 6, 1, 6, 3, 1, 1, 5];
-    // RFC 1215 defines the generic traps 0 to 5 with the enterprise snmp.
+    // RFC 1215 defines the generic traps 0 to 5 with the enterprise snmp. Other numbers are
+    // specific to the enterprise, also below snmpTraps.
     let snmp_oid = [1u32, 3, 6, 1, 2, 1, 11];
 
     for (od, &enterprise_node) in trap_defs.iter().zip(enterprises) {
@@ -715,14 +776,14 @@ fn resolve_trap_type_definitions(
         };
 
         let enterprise_node = match enterprise_node {
-            Some(n) => n,
-            None => {
+            Ok(n) => n,
+            Err(reason) => {
                 let mod_name = ctx.modules[od.ir_mod.index()].name.clone();
                 ctx.record_unresolved_oid(
                     od.name(),
                     &enterprise_name,
                     &mod_name,
-                    UnresolvedReason::EnterpriseNotFound,
+                    reason,
                     od.ir_mod,
                     range,
                 );
@@ -744,19 +805,11 @@ fn resolve_trap_type_definitions(
             );
             continue;
         }
-        let trap_node = if enterprise_oid.len() == snmp_traps_oid.len()
-            && enterprise_oid
-                .iter()
-                .zip(snmp_traps_oid.iter())
-                .all(|(a, b)| a == b)
-        {
+        let trap_node = if trap_number <= 5 && enterprise_oid.iter().eq(snmp_traps_oid.iter()) {
             // Generic trap: snmpTraps.(trapNumber+1)
-            let Some(arc) = trap_number.checked_add(1) else {
-                let mod_name = ctx.modules[od.ir_mod.index()].name.clone();
-                ctx.record_trap_number_overflow(od.name(), mod_name, od.ir_mod, range);
-                continue;
-            };
-            ctx.mib.tree.get_or_create_child(enterprise_node, arc)
+            ctx.mib
+                .tree
+                .get_or_create_child(enterprise_node, trap_number + 1)
         } else if trap_number <= 5 && enterprise_oid.iter().eq(snmp_oid.iter()) {
             let mut node = ctx.mib.tree.root();
             for arc in snmp_traps_oid.into_iter().chain([trap_number + 1]) {
