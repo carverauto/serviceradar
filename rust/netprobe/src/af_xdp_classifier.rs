@@ -27,7 +27,6 @@ const IPPROTO_ICMP: u16 = 1;
 const IPPROTO_ICMPV6: u16 = 58;
 const IPPROTO_TCP: u16 = 6;
 const IPPROTO_UDP: u16 = 17;
-const FLOW_TABLE_ENTRY_CLASSIFYING: u32 = 0;
 const CLASSIFIER_IDLE_SLEEP: Duration = Duration::from_millis(1);
 
 #[repr(C)]
@@ -178,16 +177,40 @@ impl FlowTableWriter for AyaFlowTableWriter {
         classified_as: u32,
         _observed_at_unix_nano: i64,
     ) -> Result<()> {
-        let mut entry = self.map.get(&key, 0).unwrap_or_else(|_| FlowTableEntry {
-            classified_as: FLOW_TABLE_ENTRY_CLASSIFYING,
+        let existing = self.map.get(&key, 0).ok();
+        let entry = updated_flow_table_entry(
+            existing,
+            classified_as,
+            crate::census::runtime::monotonic_now_ns(),
+        );
+        self.map.insert(key, entry, 0)?;
+        Ok(())
+    }
+}
+
+fn updated_flow_table_entry(
+    existing: Option<FlowTableEntry>,
+    classified_as: u32,
+    now_ns: u64,
+) -> FlowTableEntry {
+    match existing {
+        Some(mut entry) => {
+            entry.classified_as = classified_as;
+            // TC-created entries carry packets_seen >= 1 and own last_seen_ns in
+            // kernel space. Pure AF_XDP mirror entries have packets_seen == 0, so
+            // refresh last_seen_ns monotonically on subsequent classifications.
+            if entry.packets_seen == 0 {
+                entry.last_seen_ns = entry.last_seen_ns.max(now_ns);
+            }
+            entry
+        }
+        None => FlowTableEntry {
+            classified_as,
             packets_seen: 0,
             packets_redirected: 0,
             reserved: 0,
-            last_seen_ns: crate::census::runtime::monotonic_now_ns(),
-        });
-        entry.classified_as = classified_as;
-        self.map.insert(key, entry, 0)?;
-        Ok(())
+            last_seen_ns: now_ns,
+        },
     }
 }
 
@@ -672,6 +695,36 @@ mod tests {
         assert_eq!(event.protocol, "ssh");
         assert_eq!(event.interface_name, "eth0");
         assert_eq!(classifier.flow_table.entries.len(), 1);
+    }
+
+    #[test]
+    fn updated_flow_table_entry_refreshes_mirror_timestamp_monotonically_and_preserves_tc() {
+        let created = super::updated_flow_table_entry(None, 3, 1_000);
+        assert_eq!(created.classified_as, 3);
+        assert_eq!(created.packets_seen, 0);
+        assert_eq!(created.last_seen_ns, 1_000);
+
+        let refreshed = super::updated_flow_table_entry(Some(created), 5, 2_500);
+        assert_eq!(refreshed.classified_as, 5);
+        assert_eq!(refreshed.packets_seen, 0);
+        assert_eq!(refreshed.last_seen_ns, 2_500);
+
+        let non_regressing = super::updated_flow_table_entry(Some(refreshed), 6, 1_500);
+        assert_eq!(non_regressing.classified_as, 6);
+        assert_eq!(non_regressing.last_seen_ns, 2_500);
+
+        let tc_owned = FlowTableEntry {
+            classified_as: 0,
+            packets_seen: 4,
+            packets_redirected: 2,
+            reserved: 0,
+            last_seen_ns: 900,
+        };
+        let tc_updated = super::updated_flow_table_entry(Some(tc_owned), 7, 5_000);
+        assert_eq!(tc_updated.classified_as, 7);
+        assert_eq!(tc_updated.packets_seen, 4);
+        assert_eq!(tc_updated.packets_redirected, 2);
+        assert_eq!(tc_updated.last_seen_ns, 900);
     }
 
     fn tcp_packet(source_port: u16, destination_port: u16, payload: &[u8]) -> Vec<u8> {

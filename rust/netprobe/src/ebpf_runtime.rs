@@ -9,7 +9,9 @@ use tokio::sync::broadcast;
 
 use std::{
     collections::{HashSet, VecDeque},
-    io,
+    ffi::CStr,
+    io, mem,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -327,16 +329,44 @@ fn start_capture(
     };
     let tap_active = packet_tap_consumers.is_some();
 
+    // Set up and attach dedicated mirror AF_XDP/XDP BEFORE populating
+    // interface_allowlist or starting sampling/classifier threads. In mixed
+    // mode, a mirror failure disables only the mirror path (leaving the
+    // healthy default-route TC tap running without rollback).
+    let has_tap = !tap_interfaces.is_empty();
+    let (active_af_xdp_interfaces, mut af_xdp_consumers) = if !af_xdp_interfaces.is_empty() {
+        let mirror_setup = isolate_mirror_setup(has_tap, &af_xdp_names, || {
+            let consumers = start_mirror_af_xdp(ebpf, &af_xdp_interfaces, &af_xdp_names)?;
+            Ok(consumers)
+        });
+        match mirror_setup {
+            Ok(Some(consumers)) => (af_xdp_interfaces.clone(), Some(consumers)),
+            Ok(None) => {
+                unload_xdp_program(ebpf);
+                (Vec::new(), None)
+            }
+            Err(err) => {
+                unload_xdp_program(ebpf);
+                return Err(err);
+            }
+        }
+    } else {
+        (Vec::new(), None)
+    };
+    let mut active_af_xdp_names = interface_names(&active_af_xdp_interfaces);
+    let active_mirror_entries = build_allowlist_entries(&[], &active_af_xdp_interfaces, false);
+
     let allowlist_entries =
-        build_allowlist_entries(&tap_interfaces, &af_xdp_interfaces, tap_active);
+        build_allowlist_entries(&tap_interfaces, &active_af_xdp_interfaces, tap_active);
     let interface_allowlist = Arc::new(Mutex::new(populate_interface_allowlist(
         ebpf,
         &allowlist_entries,
     )?));
     let sampler_allowlist = Arc::clone(&interface_allowlist);
+    let mirror_allowlist = Arc::clone(&interface_allowlist);
     let sampler_entries = allowlist_entries.clone();
 
-    let started = (move || -> Result<_> {
+    let started = (|ebpf: &mut Ebpf| -> Result<_> {
         let sampling_runtime =
             AdaptiveSamplingRuntime::start(sampler_allowlist, sampler_entries, metrics.clone())
                 .context("failed to start adaptive sampling runtime")?;
@@ -344,19 +374,9 @@ fn start_capture(
         if let Some(consumers) = packet_tap_consumers.as_mut() {
             streams.extend(consumers.take_streams());
         }
-        let af_xdp_consumers = if !af_xdp_interfaces.is_empty() {
-            populate_xsk_slot_bases(ebpf, &af_xdp_interfaces)?;
-            let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
-            let mut consumers = af_xdp::AfXdpConsumers::start_resolved_with_registry(
-                &af_xdp_interfaces,
-                xsk_registry,
-            )
-            .context("failed to start AF_XDP interface consumers")?;
+        if let Some(consumers) = af_xdp_consumers.as_mut() {
             streams.extend(consumers.take_streams());
-            Some(consumers)
-        } else {
-            None
-        };
+        }
 
         let (classifier_runtime, dpi_keepalive) = if !streams.is_empty() {
             let runtime = AfXdpClassifierRuntime::start_from_streams(
@@ -378,14 +398,37 @@ fn start_capture(
         // the TC classifiers so every ingress/egress packet reaches p0f (and,
         // when tap_active, the TC packet tap).
         setup_tc_tail_calls(ebpf, tap_active)?;
-        attach_tc_programs(ebpf, &config.capture_interfaces)?;
+        if !tap_names.is_empty() {
+            attach_tc_programs(ebpf, &tap_names)?;
+        }
+        if !active_af_xdp_names.is_empty() {
+            let mirror_tc = isolate_mirror_setup(has_tap, &active_af_xdp_names, || {
+                attach_tc_programs(ebpf, &active_af_xdp_names)
+            });
+            match mirror_tc {
+                Ok(Some(())) => {}
+                Ok(None) => {
+                    remove_allowlist_entries(
+                        &mut mirror_allowlist
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                        &active_mirror_entries,
+                    );
+                    unload_xdp_program(ebpf);
+                    active_af_xdp_names.clear();
+                }
+                Err(err) => {
+                    unload_xdp_program(ebpf);
+                    return Err(err);
+                }
+            }
+        }
 
         // XDP redirect is strictly limited to non-default-route interfaces.
-        if !af_xdp_names.is_empty() {
-            attach_xdp_program(ebpf, &af_xdp_names)?;
+        if !active_af_xdp_names.is_empty() {
             log::info!(
                 "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, and census active; {mdns_status})",
-                af_xdp_names.join(",")
+                active_af_xdp_names.join(",")
             );
         }
         if !tap_names.is_empty() {
@@ -402,10 +445,11 @@ fn start_capture(
             }
         }
         Ok((sampling_runtime, classifier_runtime, dpi_keepalive))
-    })();
+    })(ebpf);
     let (sampling_runtime, classifier_runtime, dpi_keepalive) = match started {
         Ok(started) => started,
         Err(err) => {
+            unload_xdp_program(ebpf);
             remove_allowlist_entries(
                 &mut interface_allowlist
                     .lock()
@@ -459,6 +503,41 @@ where
         }
     }
     (tap_interfaces, af_xdp_interfaces)
+}
+
+fn isolate_mirror_setup<T, F>(
+    has_tap_interfaces: bool,
+    mirror_names: &[String],
+    setup: F,
+) -> Result<Option<T>>
+where
+    F: FnOnce() -> Result<T>,
+{
+    match setup() {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if has_tap_interfaces => {
+            log::warn!(
+                "netprobe AF_XDP/XDP mirror capture disabled on {}: {err:#}; default-route TC tap remains active",
+                mirror_names.join(",")
+            );
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn start_mirror_af_xdp(
+    ebpf: &mut Ebpf,
+    af_xdp_interfaces: &[af_xdp::AfXdpInterface],
+    af_xdp_names: &[String],
+) -> Result<af_xdp::AfXdpConsumers> {
+    populate_xsk_slot_bases(ebpf, af_xdp_interfaces)?;
+    let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
+    let consumers =
+        af_xdp::AfXdpConsumers::start_resolved_with_registry(af_xdp_interfaces, xsk_registry)
+            .context("failed to start AF_XDP interface consumers")?;
+    attach_xdp_program(ebpf, af_xdp_names)?;
+    Ok(consumers)
 }
 
 fn interface_names(interfaces: &[af_xdp::AfXdpInterface]) -> Vec<String> {
@@ -826,6 +905,10 @@ fn unload_capture_programs(ebpf: &mut Ebpf) {
             log::debug!("{name} was not unloaded during capture rollback: {err}");
         }
     }
+    unload_xdp_program(ebpf);
+}
+
+fn unload_xdp_program(ebpf: &mut Ebpf) {
     if let Some(program) = ebpf.program_mut("netprobe_xdp_ingress")
         && let Ok(program) = <&mut Xdp>::try_from(program)
         && let Err(err) = program.unload()
@@ -863,18 +946,18 @@ fn is_default_route_interface(interface: &str) -> bool {
 }
 
 fn default_route_interfaces() -> HashSet<String> {
-    let mut interfaces = HashSet::new();
-    // IPv4: /proc/net/route rows with Destination 00000000 are the default route.
-    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
-        for line in contents.lines().skip(1) {
-            let mut fields = line.split_whitespace();
-            if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
-                && dest == "00000000"
-            {
-                interfaces.insert(iface.to_owned());
-            }
+    let mut interfaces = match ipv4_default_route_ifindexes_netlink() {
+        Ok(ifindexes) => ifindexes
+            .into_iter()
+            .filter_map(ifindex_to_name)
+            .collect::<HashSet<_>>(),
+        Err(err) => {
+            log::warn!(
+                "netlink IPv4 default-route enumeration failed ({err}); falling back to /proc/net/route"
+            );
+            ipv4_default_route_interfaces_proc()
         }
-    }
+    };
     // IPv6: /proc/net/ipv6_route rows with a /0 prefix (dest len 00) are default.
     if let Ok(contents) = std::fs::read_to_string("/proc/net/ipv6_route") {
         for line in contents.lines() {
@@ -885,6 +968,294 @@ fn default_route_interfaces() -> HashSet<String> {
         }
     }
     interfaces
+}
+
+fn ipv4_default_route_interfaces_proc() -> HashSet<String> {
+    let mut interfaces = HashSet::new();
+    // IPv4 fallback: /proc/net/route rows with Destination 00000000 are default.
+    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
+        for line in contents.lines().skip(1) {
+            let mut fields = line.split_whitespace();
+            if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
+                && dest == "00000000"
+            {
+                interfaces.insert(iface.to_owned());
+            }
+        }
+    }
+    interfaces
+}
+
+fn ifindex_to_name(ifindex: u32) -> Option<String> {
+    let mut buf = [0 as libc::c_char; libc::IF_NAMESIZE];
+    // SAFETY: `buf` is a valid writable buffer of length IF_NAMESIZE.
+    let ptr = unsafe { libc::if_indextoname(ifindex, buf.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `if_indextoname` returns a NUL-terminated string inside `buf`.
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+fn ipv4_default_route_ifindexes_netlink() -> io::Result<Vec<u32>> {
+    for attempt in 0..2 {
+        match dump_ipv4_default_route_ifindexes_once() {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted && attempt == 0 => continue,
+            result => return result,
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::Interrupted))
+}
+
+fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
+    // SAFETY: creating a NETLINK_ROUTE socket takes only scalar constants.
+    let raw_fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if raw_fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw_fd` is a newly created valid socket descriptor owned here.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+
+    let timeout = libc::timeval {
+        tv_sec: 2,
+        tv_usec: 0,
+    };
+    // SAFETY: `timeout` is a valid timeval matching SO_RCVTIMEO.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&timeout as *const libc::timeval).cast(),
+            mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let request = build_ipv4_route_dump_request(1);
+    let mut kernel_addr: libc::sockaddr_nl = unsafe { mem::zeroed() };
+    kernel_addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    // SAFETY: `request` and `kernel_addr` are valid initialized buffers.
+    let sent = unsafe {
+        libc::sendto(
+            fd.as_raw_fd(),
+            request.as_ptr().cast(),
+            request.len(),
+            0,
+            (&kernel_addr as *const libc::sockaddr_nl).cast(),
+            mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if sent as usize != request.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "short write sending RTM_GETROUTE request",
+        ));
+    }
+
+    let mut ifindexes = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        // SAFETY: `buf` is valid writable memory of length `buf.len()`.
+        let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "netlink route dump ended before NLMSG_DONE",
+            ));
+        }
+        let (batch, done) = parse_ipv4_default_route_messages(&buf[..n as usize])?;
+        ifindexes.extend(batch);
+        if done {
+            return Ok(ifindexes);
+        }
+    }
+}
+
+const NLMSG_HDRLEN: usize = 16;
+const RTMSG_LEN: usize = 12;
+const RTATTR_HDRLEN: usize = 4;
+const RTNH_LEN: usize = 8;
+
+fn netlink_align(len: usize) -> usize {
+    (len + 3) & !3
+}
+
+fn build_ipv4_route_dump_request(seq: u32) -> [u8; NLMSG_HDRLEN + RTMSG_LEN] {
+    let mut msg = [0u8; NLMSG_HDRLEN + RTMSG_LEN];
+    let total_len = msg.len() as u32;
+    let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
+    msg[0..4].copy_from_slice(&total_len.to_ne_bytes());
+    msg[4..6].copy_from_slice(&libc::RTM_GETROUTE.to_ne_bytes());
+    msg[6..8].copy_from_slice(&flags.to_ne_bytes());
+    msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+    // nlmsg_pid = 0 (kernel).
+    // rtmsg: rtm_family = AF_INET, rtm_table = RT_TABLE_UNSPEC (all tables).
+    msg[NLMSG_HDRLEN] = libc::AF_INET as u8;
+    msg[NLMSG_HDRLEN + 4] = libc::RT_TABLE_UNSPEC;
+    msg
+}
+
+fn parse_ipv4_default_route_messages(stream: &[u8]) -> io::Result<(Vec<u32>, bool)> {
+    let mut ifindexes = Vec::new();
+    let mut offset = 0usize;
+    let mut done = false;
+
+    while offset + NLMSG_HDRLEN <= stream.len() {
+        let nlmsg_len =
+            u32::from_ne_bytes(stream[offset..offset + 4].try_into().expect("4-byte slice"))
+                as usize;
+        let nlmsg_type = u16::from_ne_bytes(
+            stream[offset + 4..offset + 6]
+                .try_into()
+                .expect("2-byte slice"),
+        );
+        let nlmsg_flags = u16::from_ne_bytes(
+            stream[offset + 6..offset + 8]
+                .try_into()
+                .expect("2-byte slice"),
+        );
+        if nlmsg_len < NLMSG_HDRLEN || offset + nlmsg_len > stream.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated netlink route message",
+            ));
+        }
+        if (nlmsg_flags & libc::NLM_F_DUMP_INTR as u16) != 0 {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+
+        let payload = &stream[offset + NLMSG_HDRLEN..offset + nlmsg_len];
+        match i32::from(nlmsg_type) {
+            libc::NLMSG_DONE => {
+                done = true;
+                break;
+            }
+            libc::NLMSG_ERROR => {
+                if payload.len() < 4 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated NLMSG_ERROR payload",
+                    ));
+                }
+                let errno = i32::from_ne_bytes(payload[0..4].try_into().expect("4-byte slice"));
+                if errno != 0 {
+                    return Err(io::Error::from_raw_os_error(-errno));
+                }
+            }
+            t if t == i32::from(libc::RTM_NEWROUTE) => {
+                parse_ipv4_default_route_payload(payload, &mut ifindexes);
+            }
+            _ => {}
+        }
+
+        let step = netlink_align(nlmsg_len);
+        if step == 0 || offset.saturating_add(step) > stream.len() {
+            break;
+        }
+        offset += step;
+    }
+
+    Ok((ifindexes, done))
+}
+
+fn parse_ipv4_default_route_payload(payload: &[u8], out: &mut Vec<u32>) {
+    if payload.len() < RTMSG_LEN {
+        return;
+    }
+    let rtm_family = payload[0];
+    let rtm_dst_len = payload[1];
+    let rtm_type = payload[7];
+    // Include default routes across ALL routing tables (main, custom < 255 in
+    // rtm_table, and extended policy tables >= 255 carried in RTA_TABLE).
+    if rtm_family != libc::AF_INET as u8 || rtm_dst_len != 0 || rtm_type != libc::RTN_UNICAST {
+        return;
+    }
+
+    let attrs = &payload[RTMSG_LEN..];
+    let mut offset = 0usize;
+    while offset + RTATTR_HDRLEN <= attrs.len() {
+        let rta_len =
+            u16::from_ne_bytes(attrs[offset..offset + 2].try_into().expect("2-byte slice"))
+                as usize;
+        let rta_type = u16::from_ne_bytes(
+            attrs[offset + 2..offset + 4]
+                .try_into()
+                .expect("2-byte slice"),
+        );
+        if rta_len < RTATTR_HDRLEN || offset + rta_len > attrs.len() {
+            break;
+        }
+        let value = &attrs[offset + RTATTR_HDRLEN..offset + rta_len];
+        match rta_type {
+            libc::RTA_OIF => {
+                if value.len() >= 4 {
+                    let ifindex = u32::from_ne_bytes(value[0..4].try_into().expect("4-byte slice"));
+                    if ifindex > 0 {
+                        out.push(ifindex);
+                    }
+                }
+            }
+            libc::RTA_MULTIPATH => {
+                parse_multipath_ifindexes(value, out);
+            }
+            // Intentionally do not filter on RTA_TABLE: policy-routed default
+            // routes in non-main tables must still be kept off XDP redirect.
+            libc::RTA_TABLE => {}
+            _ => {}
+        }
+        let step = netlink_align(rta_len);
+        if step == 0 || offset.saturating_add(step) > attrs.len() {
+            break;
+        }
+        offset += step;
+    }
+}
+
+fn parse_multipath_ifindexes(value: &[u8], out: &mut Vec<u32>) {
+    let mut offset = 0usize;
+    while offset + RTNH_LEN <= value.len() {
+        let rtnh_len =
+            u16::from_ne_bytes(value[offset..offset + 2].try_into().expect("2-byte slice"))
+                as usize;
+        if rtnh_len < RTNH_LEN || offset + rtnh_len > value.len() {
+            break;
+        }
+        let ifindex = i32::from_ne_bytes(
+            value[offset + 4..offset + 8]
+                .try_into()
+                .expect("4-byte slice"),
+        );
+        if ifindex > 0 {
+            out.push(ifindex as u32);
+        }
+        let step = netlink_align(rtnh_len);
+        if step == 0 || offset.saturating_add(step) > value.len() {
+            break;
+        }
+        offset += step;
+    }
 }
 
 fn sysfs_lower_devices(interface: &str) -> Vec<String> {
@@ -1882,7 +2253,8 @@ mod mode_tests {
 
     use super::{
         INTERFACE_FLAG_TC_TAP, allowlist_entry_config, build_allowlist_entries,
-        default_route_carriers, partition_capture_interfaces,
+        default_route_carriers, isolate_mirror_setup, netlink_align,
+        parse_ipv4_default_route_messages, partition_capture_interfaces,
     };
     use crate::af_xdp::AfXdpInterface;
 
@@ -1961,5 +2333,149 @@ mod mode_tests {
 
         let degraded = build_allowlist_entries(&tap, &af_xdp, false);
         assert_eq!(allowlist_entry_config(&degraded[0], 16).flags, 0);
+    }
+
+    fn append_aligned(buf: &mut Vec<u8>, bytes: &[u8]) {
+        buf.extend_from_slice(bytes);
+        while !buf.len().is_multiple_of(4) {
+            buf.push(0);
+        }
+    }
+
+    fn encode_rtattr(rta_type: u16, value: &[u8]) -> Vec<u8> {
+        let len = (4 + value.len()) as u16;
+        let mut out = Vec::with_capacity(netlink_align(len as usize));
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(&rta_type.to_ne_bytes());
+        append_aligned(&mut out, value);
+        out
+    }
+
+    fn encode_nexthop(ifindex: i32, trailing_attr: &[u8]) -> Vec<u8> {
+        let len = (8 + trailing_attr.len()) as u16;
+        let mut out = Vec::with_capacity(netlink_align(len as usize));
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.push(0); // rtnh_flags
+        out.push(0); // rtnh_hops
+        out.extend_from_slice(&ifindex.to_ne_bytes());
+        append_aligned(&mut out, trailing_attr);
+        out
+    }
+
+    fn encode_nlmsg(nlmsg_type: u16, flags: u16, payload: &[u8]) -> Vec<u8> {
+        let len = (16 + payload.len()) as u32;
+        let mut out = Vec::with_capacity(netlink_align(len as usize));
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(&nlmsg_type.to_ne_bytes());
+        out.extend_from_slice(&flags.to_ne_bytes());
+        out.extend_from_slice(&1u32.to_ne_bytes()); // seq
+        out.extend_from_slice(&0u32.to_ne_bytes()); // pid
+        append_aligned(&mut out, payload);
+        out
+    }
+
+    fn encode_route_msg(
+        family: u8,
+        dst_len: u8,
+        table: u8,
+        rtm_type: u8,
+        attrs: &[Vec<u8>],
+    ) -> Vec<u8> {
+        let mut payload = vec![family, dst_len, 0, 0, table, 0, 0, rtm_type, 0, 0, 0, 0];
+        for attr in attrs {
+            payload.extend_from_slice(attr);
+        }
+        encode_nlmsg(nix::libc::RTM_NEWROUTE, 0, &payload)
+    }
+
+    #[test]
+    fn netlink_parser_finds_ecmp_multipath_and_policy_table_default_routes() {
+        let mut stream = Vec::new();
+        // Main table ECMP default route across ifindexes 2 and 3 (with nested gateway attr).
+        let gw_attr = encode_rtattr(nix::libc::RTA_GATEWAY, &[192, 0, 2, 1]);
+        let mut multipath = encode_nexthop(2, &gw_attr);
+        multipath.extend_from_slice(&encode_nexthop(3, &[]));
+        stream.extend_from_slice(&encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_UNICAST,
+            &[encode_rtattr(nix::libc::RTA_MULTIPATH, &multipath)],
+        ));
+
+        // Extended policy routing table (table 1000 via RTA_TABLE) with default route on ifindex 5.
+        stream.extend_from_slice(&encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_COMPAT,
+            nix::libc::RTN_UNICAST,
+            &[
+                encode_rtattr(nix::libc::RTA_TABLE, &1000u32.to_ne_bytes()),
+                encode_rtattr(nix::libc::RTA_OIF, &5u32.to_ne_bytes()),
+            ],
+        ));
+
+        // Non-default route (/24) and non-unicast default route (blackhole) must be ignored.
+        stream.extend_from_slice(&encode_route_msg(
+            nix::libc::AF_INET as u8,
+            24,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_UNICAST,
+            &[encode_rtattr(nix::libc::RTA_OIF, &9u32.to_ne_bytes())],
+        ));
+        stream.extend_from_slice(&encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_BLACKHOLE,
+            &[encode_rtattr(nix::libc::RTA_OIF, &10u32.to_ne_bytes())],
+        ));
+
+        // NLMSG_DONE terminator.
+        stream.extend_from_slice(&encode_nlmsg(
+            nix::libc::NLMSG_DONE as u16,
+            0,
+            &0i32.to_ne_bytes(),
+        ));
+
+        let (ifindexes, done) = parse_ipv4_default_route_messages(&stream).unwrap();
+        assert!(done);
+        assert_eq!(ifindexes, vec![2, 3, 5]);
+    }
+
+    #[test]
+    fn netlink_parser_rejects_error_and_truncated_frames() {
+        let err_msg = encode_nlmsg(
+            nix::libc::NLMSG_ERROR as u16,
+            0,
+            &(-nix::libc::EACCES).to_ne_bytes(),
+        );
+        let err = parse_ipv4_default_route_messages(&err_msg).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(nix::libc::EACCES));
+
+        let truncated = vec![20u8, 0, 0, 0, 24, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse_ipv4_default_route_messages(&truncated).is_err());
+    }
+
+    #[test]
+    fn mixed_mode_isolates_mirror_failure_while_mirror_only_fails() {
+        let mirror_names = vec!["eth-mirror1".to_owned()];
+
+        let degraded: Option<u32> = isolate_mirror_setup(true, &mirror_names, || {
+            anyhow::bail!("simulated XDP attach failure")
+        })
+        .expect("mixed mode must keep default-route TC tap running");
+        assert_eq!(degraded, None);
+
+        let fatal: anyhow::Result<Option<u32>> = isolate_mirror_setup(false, &mirror_names, || {
+            anyhow::bail!("simulated XDP attach failure")
+        });
+        assert!(
+            fatal.is_err(),
+            "mirror-only mode must still fail on XDP error"
+        );
+
+        let ok = isolate_mirror_setup(true, &mirror_names, || Ok(42u32)).unwrap();
+        assert_eq!(ok, Some(42));
     }
 }
