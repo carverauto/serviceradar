@@ -1470,19 +1470,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     Widget? activeVideo;
     var showVideo = false;
     final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
-    final hideInlineRecording =
+    final player = _hlsPlayer;
+    final showInlineRecording =
         _isRecordingMode &&
-        (_isNativeExternalPipActive || _pendingDartHlsPosition != null);
+        !_isNativeExternalPipActive &&
+        _pendingDartHlsPosition == null &&
+        player != null &&
+        player.isInitialized;
     final showPipIndicator = _isRecordingMode
         ? showNativePip && !_isActiveRecordingFailed
         : _pipController.isPipActive && !_pipController.isInPipWindow;
-    if (_isRecordingMode) {
-      final player = _hlsPlayer;
-      if (!hideInlineRecording && player != null && player.isInitialized) {
-        activeVideo = player.buildView(fit: BoxFit.contain);
-        showVideo = true;
-      }
-    } else if (!_isLiveDisabledByBootstrap && liveState.peer != null) {
+    if (showInlineRecording) {
+      activeVideo = player.buildView(fit: BoxFit.contain);
+      showVideo = true;
+    } else if (!_isRecordingMode &&
+        !_isLiveDisabledByBootstrap &&
+        liveState.peer != null) {
       activeVideo = liveState.peer!.buildVideoView(fit: BoxFit.contain);
       showVideo =
           liveState.hasFirstFrame || liveState.phase == CameraLivePhase.live;
@@ -1493,7 +1496,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (_posterBytes != null && !hideInlineRecording)
+          if (_posterBytes != null && !_isRecordingMode)
             Image.memory(
               _posterBytes!,
               fit: BoxFit.contain,
@@ -1514,13 +1517,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               duration: fadeDuration,
               child: activeVideo,
             ),
-          if (!hideInlineRecording &&
-              _isRecordingMode &&
-              _recordingsController.state.showOverlays)
+          if (showInlineRecording && _recordingsController.state.showOverlays)
             Builder(
               builder: (_) {
                 final activeOverlays = _recordingsController.activeOverlaysAt(
-                  _hlsPlayer?.position ?? Duration.zero,
+                  player.position,
                 );
                 if (activeOverlays.isEmpty) {
                   return const SizedBox.shrink();
@@ -1528,7 +1529,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 return CameraDetectionOverlay(
                   key: const ValueKey<String>('camera_detection_overlay'),
                   detections: activeOverlays,
-                  videoAspectRatio: _hlsPlayer?.aspectRatio,
+                  videoAspectRatio: player.aspectRatio,
                   highlightFrameId:
                       _recordingsController.state.highlightFrameId,
                 );

@@ -510,6 +510,18 @@ void _dispatchForegroundLifecycle(WidgetTester tester) {
   }
 }
 
+final Finder _stageSnapshot = find.byWidgetPredicate(
+  (w) =>
+      w is Image &&
+      find
+          .ancestor(
+            of: find.byWidget(w),
+            matching: find.byType(CameraBlockThumbnail),
+          )
+          .evaluate()
+          .isEmpty,
+);
+
 Future<void> _emitNativePipEvent(
   WidgetTester tester,
   Map<String, Object?> payload,
@@ -1909,9 +1921,15 @@ void main() {
         final h = await _RecordingHarness.mount(
           tester,
           platform: TargetPlatform.iOS,
+          overlayDetectionOffset: const Duration(seconds: 95),
         );
         final hlsFactory = h.hlsFactory;
         final playbackBodies = h.playbackBodies;
+        final inlineVideo = find.byKey(const ValueKey('pip_fake_hls'));
+        final overlay = find.byKey(
+          const ValueKey<String>('camera_detection_overlay'),
+        );
+        expect(_stageSnapshot, findsOneWidget);
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -1920,6 +1938,8 @@ void main() {
         expect(hlsFactory.created, hasLength(1));
         final player = hlsFactory.created.first;
         expect(player.isPlaying, isTrue);
+        expect(inlineVideo, findsOneWidget);
+        expect(_stageSnapshot, findsNothing);
 
         // Start iOS PiP (floating native overlay, inPipWindow: false).
         await tester.tap(
@@ -1944,6 +1964,7 @@ void main() {
           'positionMs': 95000,
           'isPlaying': true,
         });
+        hlsFactory.holdInitialization = true;
         await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
@@ -1959,6 +1980,18 @@ void main() {
           (playbackBodies.first['from_us']! as int) +
               const Duration(seconds: 95).inMicroseconds,
         );
+        final replacement = hlsFactory.created.last;
+        expect(replacement, isNot(same(player)));
+        expect(replacement.isInitialized, isFalse);
+        expect(_stageSnapshot, findsNothing);
+        expect(inlineVideo, findsNothing);
+        expect(overlay, findsNothing);
+
+        replacement.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(inlineVideo, findsOneWidget);
+        expect(_stageSnapshot, findsNothing);
       },
     );
 
@@ -2074,12 +2107,17 @@ void main() {
           'positionMs': 95000,
           'isPlaying': true,
         });
+        await tester.pump();
+        expect(_stageSnapshot, findsNothing);
+        expect(find.byKey(const ValueKey('pip_fake_hls')), findsNothing);
         final renewalGate = h.playbackGate = Completer<void>();
         replacement.seekExpiresTicket = true;
         replacement.initGate!.complete();
         await tester.pump();
         await tester.pump();
         expect(replacement.playCount, 0);
+        expect(_stageSnapshot, findsNothing);
+        expect(find.byKey(const ValueKey('pip_fake_hls')), findsNothing);
         h.playbackGate = null;
         renewalGate.complete();
         await tester.pump();
@@ -2269,20 +2307,10 @@ void main() {
         final overlay = find.byKey(
           const ValueKey<String>('camera_detection_overlay'),
         );
-        final stageSnapshot = find.byWidgetPredicate(
-          (w) =>
-              w is Image &&
-              find
-                  .ancestor(
-                    of: find.byWidget(w),
-                    matching: find.byType(CameraBlockThumbnail),
-                  )
-                  .evaluate()
-                  .isEmpty,
-        );
         Duration scrubberPosition() => tester
             .widget<CameraPlaybackScrubber>(find.byType(CameraPlaybackScrubber))
             .position;
+        expect(_stageSnapshot, findsOneWidget);
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
@@ -2291,7 +2319,7 @@ void main() {
         await tester.pump();
         expect(overlay, findsOneWidget);
         expect(find.text('Boxes (1)'), findsOneWidget);
-        expect(stageSnapshot, findsOneWidget);
+        expect(_stageSnapshot, findsNothing);
         await tester.tap(pipButton);
         await tester.pump();
         await h.emitNativeEvent(tester, {
@@ -2314,7 +2342,7 @@ void main() {
         expect(inlineVideo, findsNothing);
         expect(overlay, findsNothing);
         expect(find.text('Boxes'), findsOneWidget);
-        expect(stageSnapshot, findsNothing);
+        expect(_stageSnapshot, findsNothing);
 
         final playsBefore = player.playCount;
         await tester.tap(find.byIcon(Icons.forward_10_rounded));
