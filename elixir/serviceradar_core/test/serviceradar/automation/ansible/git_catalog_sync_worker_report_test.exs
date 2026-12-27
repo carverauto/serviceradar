@@ -181,9 +181,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     local_only = "host must be localhost if a path is present"
     port = "Port number was not a decimal number between 0 and 65535"
     access = "fatal: unable to access 'https://git.example.com/playbooks.git/'"
+    bad_port = "URL rejected: Port number was not a decimal number between 0 and 65535"
+    malformed = "URL rejected: Malformed input to a URL function"
+    refused = "Couldn't connect to server"
 
-    # The last two messages are made up; the others are what git prints when HTTPS_PROXY
-    # holds the value in them.
+    # The proxy messages are what git prints when HTTPS_PROXY holds the value in them. The
+    # 'unable to access' messages are what it prints when its configuration rewrites the
+    # repository's address to one with credentials: it removes those up to the first @, but
+    # only when that @ comes before any slash. The other messages are made up.
     for {output, expected} <- [
           {"fatal: Invalid proxy URL 'svc:Secret#1@proxy.example.invalid:3128': #{socks_only}",
            "fatal: Invalid proxy URL '<proxy>': #{socks_only}"},
@@ -197,6 +202,25 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
            "fatal: credential url cannot be parsed: <credentials>"},
           {"fatal: no route through svc:Secret@proxy.example.invalid",
            "fatal: no route through <credentials>@proxy.example.invalid"},
+          {"fatal: unable to access 'https://deploy:Sec/r@et1@example.invalid/x.git/': #{bad_port}",
+           "fatal: unable to access '<credentials>@example.invalid/x.git/': #{bad_port}"},
+          {"fatal: unable to access 'https://deploy:S\u00A0ec/r1@example.invalid/x.git/': #{bad_port}",
+           "fatal: unable to access '<credentials>@example.invalid/x.git/': #{bad_port}"},
+          {"fatal: unable to access 'https://deploy:S ec/r1@example.invalid/x.git/': #{malformed}",
+           "fatal: unable to access '<credentials>@example.invalid/x.git/': #{malformed}"},
+          {"fatal: unable to access 'https://deploy:S'e': /%40#?@example.invalid/x.git/': #{malformed}",
+           "fatal: unable to access '<credentials>@example.invalid/x.git/': #{malformed}"},
+          {"fatal: https://deploy:S ec/ret1@example.invalid/x.git/info/refs not valid",
+           "fatal: <credentials>@example.invalid/x.git/info/refs not valid"},
+          {"fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: deploy",
+           "fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: <host>"},
+          {"fatal: unable to access 'https://deploy:12/3@example.invalid/x.git/': " <>
+             "Failed to connect to deploy port 12 after 0 ms: #{refused}",
+           "fatal: unable to access '<credentials>@example.invalid/x.git/': " <>
+             "Failed to connect to <host> after 0 ms: #{refused}"},
+          {"#{access}: Failed to connect to git.example.com port 443 after 0 ms: #{refused}",
+           "fatal: unable to access '<repository>': " <>
+             "Failed to connect to git.example.com port 443 after 0 ms: #{refused}"},
           {"fatal: Invalid proxy type 'socks9': expected one of 'socks5', 'http'",
            "fatal: Invalid proxy type 'socks9': expected one of 'socks5', 'http'"}
         ] do
@@ -221,6 +245,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     # Git can truncate the diagnostic before the closing quote, after an embedded apostrophe.
     assert failure_reason(base, "fatal: Unsupported proxy syntax in 'svc:ex'ample#{token}") ==
              "fatal: Unsupported proxy syntax in '<proxy>'"
+
+    # Git leaves out what does not fit in 4096 bytes, here the @ that ends the credentials.
+    cut = "fatal: unable to access 'https://deploy:" <> String.duplicate("k/", 2027)
+    assert failure_reason(base, cut) == "fatal: unable to access '<credentials>"
   end
 
   test "a cache directory that cannot be created is recorded without its path", %{tmp_dir: tmp} do
@@ -233,6 +261,36 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     assert result == {:error, {:cache_directory, :enotdir}}
     assert rows == %{}
     assert recorded.last_sync_status == :error
+    assert recorded.last_sync_summary == "git sync failed: " <> reason
+    assert recorded.parse_diagnostics == %{"git_error" => reason}
+  end
+
+  test "a failure git reports about the cache directory is recorded without its path", %{
+    tmp_dir: tmp,
+    base: base
+  } do
+    File.mkdir_p!(Path.join(tmp, "volume"))
+    File.ln_s!("volume", base)
+
+    for {output, expected} <- [
+          {"fatal: could not create work tree dir '#{base}/repo-1': Permission denied",
+           "fatal: could not create work tree dir '<cache>': Permission denied"},
+          {"fatal: not a git repository (or any parent up to mount point #{base})",
+           "fatal: not a git repository (or any parent up to mount point <cache>)"}
+        ] do
+      assert failure_reason(base, output) == expected
+    end
+
+    # Git runs inside the clone and prints the path with that link resolved.
+    source = new_source!(tmp)
+    commit!(source)
+    assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
+    File.write!(Path.join([base, "repo-1", ".git", "index.lock"]), "")
+
+    {result, _rows, recorded} = sync_catalog(base, git_runner: git_from(source))
+
+    reason = "fatal: Unable to create '<cache>/.git/index.lock': File exists."
+    assert result == {:error, {:git_failed, 128, reason}}
     assert recorded.last_sync_summary == "git sync failed: " <> reason
     assert recorded.parse_diagnostics == %{"git_error" => reason}
   end
