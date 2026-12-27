@@ -127,7 +127,7 @@ fn lookup_key_of(key: EventKey) -> LookupKey {
 }
 
 fn owner_id_for(id: u64, generation: u64, count: u64) -> u64 {
-    let owners = (count + 127) / 128;
+    let owners = count.div_ceil(128);
     (((id - 1) / 128) + generation) % owners + 1
 }
 
@@ -137,6 +137,10 @@ struct BatchBuilder {
     owner_map: HashMap<u64, u16>,
     events: Vec<WireEvent>,
     wire_buf: Vec<u8>,
+    count: u64,
+    messages: u64,
+    total_events: u64,
+    total_bytes: u64,
 }
 
 struct OwnedBatchOwner {
@@ -147,7 +151,7 @@ struct OwnedBatchOwner {
 }
 
 impl BatchBuilder {
-    fn new() -> Self {
+    fn new(count: u64) -> Self {
         let mut cmdline = b"synthetic-service ".to_vec();
         cmdline.resize(cmdline.len() + CMDLINE_PAD_LEN, b'x');
         Self {
@@ -156,6 +160,10 @@ impl BatchBuilder {
             owner_map: HashMap::with_capacity(64),
             events: Vec::with_capacity(ROWS_PER_MESSAGE),
             wire_buf: Vec::with_capacity(64 * 1024),
+            count,
+            messages: 0,
+            total_events: 0,
+            total_bytes: 0,
         }
     }
 
@@ -167,12 +175,8 @@ impl BatchBuilder {
         first: i64,
         seen: i64,
         op: LeaseOp,
-        count: u64,
-        messages: &mut u64,
-        total_events: &mut u64,
-        total_bytes: &mut u64,
     ) {
-        let oid = owner_id_for(id, generation, count);
+        let oid = owner_id_for(id, generation, self.count);
         let owner_idx = match self.owner_map.get(&oid) {
             Some(&idx) => idx,
             None => {
@@ -201,21 +205,15 @@ impl BatchBuilder {
             remote: synthetic_remote(id, generation),
         });
         if self.events.len() == ROWS_PER_MESSAGE {
-            self.flush(conn, messages, total_events, total_bytes);
+            self.flush(conn);
         }
     }
 
-    fn flush(
-        &mut self,
-        conn: &mut NatsConn,
-        messages: &mut u64,
-        total_events: &mut u64,
-        total_bytes: &mut u64,
-    ) {
+    fn flush(&mut self, conn: &mut NatsConn) {
         if self.events.is_empty() {
             return;
         }
-        let seq = *messages + 1;
+        let seq = self.messages + 1;
         let borrowed: Vec<OwnerInput<'_>> = self
             .owners
             .iter()
@@ -251,9 +249,9 @@ impl BatchBuilder {
             !ack.contains("\"duplicate\":true"),
             "unexpected duplicate ack"
         );
-        *messages = seq;
-        *total_events += self.events.len() as u64;
-        *total_bytes += self.wire_buf.len() as u64;
+        self.messages = seq;
+        self.total_events += self.events.len() as u64;
+        self.total_bytes += self.wire_buf.len() as u64;
         self.events.clear();
         self.owners.clear();
         self.owner_map.clear();
@@ -261,10 +259,7 @@ impl BatchBuilder {
 }
 
 fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
-    let mut builder = BatchBuilder::new();
-    let mut messages = 0u64;
-    let mut total_events = 0u64;
-    let mut total_bytes = 0u64;
+    let mut builder = BatchBuilder::new(count);
 
     for seen in [-7200i64, -5400, -3600, -1800] {
         for id in 1..=count {
@@ -279,10 +274,6 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
                 } else {
                     LeaseOp::Renew
                 },
-                count,
-                &mut messages,
-                &mut total_events,
-                &mut total_bytes,
             );
         }
     }
@@ -290,140 +281,30 @@ fn seed(conn: &mut NatsConn, count: u64, profile: Profile) -> (u64, u64, u64) {
     for id in 1..=count {
         let depth = profile.depth(id);
         if depth == 1 {
-            builder.push_event(
-                conn,
-                id,
-                0,
-                -7200,
-                0,
-                LeaseOp::Renew,
-                count,
-                &mut messages,
-                &mut total_events,
-                &mut total_bytes,
-            );
+            builder.push_event(conn, id, 0, -7200, 0, LeaseOp::Renew);
         } else {
             let first_close = -25 * (depth as i64 - 1);
-            builder.push_event(
-                conn,
-                id,
-                0,
-                -7200,
-                first_close,
-                LeaseOp::Close,
-                count,
-                &mut messages,
-                &mut total_events,
-                &mut total_bytes,
-            );
+            builder.push_event(conn, id, 0, -7200, first_close, LeaseOp::Close);
             for generation in 1..depth {
                 let first = first_close + (generation as i64 - 1) * 25;
-                builder.push_event(
-                    conn,
-                    id,
-                    generation,
-                    first,
-                    first,
-                    LeaseOp::Open,
-                    count,
-                    &mut messages,
-                    &mut total_events,
-                    &mut total_bytes,
-                );
+                builder.push_event(conn, id, generation, first, first, LeaseOp::Open);
                 if generation != depth - 1 {
-                    builder.push_event(
-                        conn,
-                        id,
-                        generation,
-                        first,
-                        first + 25,
-                        LeaseOp::Close,
-                        count,
-                        &mut messages,
-                        &mut total_events,
-                        &mut total_bytes,
-                    );
+                    builder.push_event(conn, id, generation, first, first + 25, LeaseOp::Close);
                 }
             }
         }
     }
 
     // 6 control events: duplicate close, stale renewal after close, expiry boundaries.
-    builder.push_event(
-        conn,
-        count + 1,
-        0,
-        -120,
-        -120,
-        LeaseOp::Open,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
-    builder.push_event(
-        conn,
-        count + 1,
-        0,
-        -120,
-        -60,
-        LeaseOp::Close,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
-    builder.push_event(
-        conn,
-        count + 1,
-        0,
-        -120,
-        -60,
-        LeaseOp::Close,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
-    builder.push_event(
-        conn,
-        count + 1,
-        0,
-        -120,
-        -90,
-        LeaseOp::Renew,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
-    builder.push_event(
-        conn,
-        count + 2,
-        0,
-        -4000,
-        -3601,
-        LeaseOp::Open,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
-    builder.push_event(
-        conn,
-        count + 3,
-        0,
-        -5000,
-        -4501,
-        LeaseOp::Open,
-        count,
-        &mut messages,
-        &mut total_events,
-        &mut total_bytes,
-    );
+    builder.push_event(conn, count + 1, 0, -120, -120, LeaseOp::Open);
+    builder.push_event(conn, count + 1, 0, -120, -60, LeaseOp::Close);
+    builder.push_event(conn, count + 1, 0, -120, -60, LeaseOp::Close);
+    builder.push_event(conn, count + 1, 0, -120, -90, LeaseOp::Renew);
+    builder.push_event(conn, count + 2, 0, -4000, -3601, LeaseOp::Open);
+    builder.push_event(conn, count + 3, 0, -5000, -4501, LeaseOp::Open);
 
-    builder.flush(conn, &mut messages, &mut total_events, &mut total_bytes);
-    (messages, total_events, total_bytes)
+    builder.flush(conn);
+    (builder.messages, builder.total_events, builder.total_bytes)
 }
 
 fn process_rss_bytes() -> u64 {
@@ -472,7 +353,7 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
     );
     let executable = env::var("NATS_SERVER_BIN").expect("NATS_SERVER_BIN not set");
 
-    assert!((100..=2_500_000).contains(&count) && count % 100 == 0);
+    assert!((100..=2_500_000).contains(&count) && count.is_multiple_of(100));
     let dir = temp_dir(profile.as_str());
 
     let seed_start = Instant::now();
