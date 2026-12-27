@@ -201,6 +201,9 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
   bool get isAuthError => ticketExpired;
 
   @override
+  double? get aspectRatio => 16 / 9;
+
+  @override
   String? get errorDescription => null;
 
   @override
@@ -395,6 +398,26 @@ class _RecordingHarness {
       return gate == null ? response : gate.future.then((_) => response);
     }
     return _json(200, {'ok': true});
+  }
+}
+
+void _dispatchBackgroundLifecycle(WidgetTester tester) {
+  for (final state in const [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
+}
+
+void _dispatchForegroundLifecycle(WidgetTester tester) {
+  for (final state in const [
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
   }
 }
 
@@ -999,7 +1022,7 @@ void main() {
         expect(player.isPlaying, isFalse);
 
         // Background lifecycle during PiP does not exit recording mode.
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         expect(find.text('Back to live'), findsOneWidget);
         expect(h.playbackRequests, 1);
@@ -1046,9 +1069,7 @@ void main() {
           'positionMs': 95000,
           'isPlaying': true,
         });
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         expect(hlsFactory.created, hasLength(2));
         final nextPlayer = hlsFactory.created.last;
@@ -1502,7 +1523,7 @@ void main() {
         // Dart video_player pauses while native AVPlayer drives iOS PiP.
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
@@ -1513,9 +1534,7 @@ void main() {
         await tester.pump();
         expect(player.seeks, isEmpty);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         expect(player.seeks, [const Duration(seconds: 95)]);
         expect(player.isPlaying, isFalse);
@@ -1551,7 +1570,7 @@ void main() {
         });
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
@@ -1564,9 +1583,7 @@ void main() {
           appLock.onForeground(_fixedNow.add(const Duration(minutes: 2))),
           isTrue,
         );
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
 
@@ -1604,7 +1621,7 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
@@ -1613,9 +1630,7 @@ void main() {
           'isPlaying': true,
         });
         locked = true;
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         locked = false;
 
@@ -1629,11 +1644,9 @@ void main() {
         expect(selected.isPlaying, isFalse);
         final playsBefore = selected.playCount;
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(selected.isPlaying, isFalse);
@@ -1758,7 +1771,7 @@ void main() {
         'isPlaying': true,
       });
       await tester.pump();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      _dispatchBackgroundLifecycle(tester);
       await tester.pump();
       return player;
     }
@@ -1778,9 +1791,7 @@ void main() {
         final player = await restoreWithSlowSeek(tester, h, seekGate);
 
         locked = true;
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         seekGate.complete();
         await tester.pump();
@@ -1812,9 +1823,7 @@ void main() {
         await tester.pump();
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(player.seeks, [const Duration(seconds: 95)]);
@@ -1844,7 +1853,7 @@ void main() {
         });
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'restored',
@@ -1856,9 +1865,7 @@ void main() {
         expect(player.seeks, isEmpty);
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(player.seeks, [const Duration(seconds: 95)]);
@@ -1888,7 +1895,7 @@ void main() {
         });
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         await _emitNativePipEvent(tester, {
           'event': 'progress',
@@ -1914,9 +1921,7 @@ void main() {
 
         // The operator returns to the app while the floating player keeps
         // playing the replacement window.
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
 
@@ -2068,7 +2073,7 @@ void main() {
         // Dart video_player pauses while native AVPlayer drives iOS PiP.
         expect(player.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         final renewalGate = h.playbackGate = Completer<void>();
         await _emitNativePipEvent(tester, {
@@ -2091,9 +2096,7 @@ void main() {
         await tester.pump();
         expect(hlsFactory.created, hasLength(1));
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(hlsFactory.created, hasLength(2));
@@ -2125,7 +2128,7 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
 
         h.rejectPlayback = true;
@@ -2146,9 +2149,7 @@ void main() {
         await tester.pump();
         final seeksBeforeResume = List.of(player.seeks);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(hlsFactory.created, hasLength(1));
@@ -2824,7 +2825,7 @@ void main() {
           'event': 'active',
           'inPipWindow': true,
         });
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         expect(player.isPlaying, isTrue);
 
@@ -2856,9 +2857,7 @@ void main() {
         expect(nextPlayer.isPlaying, isFalse);
 
         // Reopening the app keeps the dismissed recording paused.
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(nextPlayer.isPlaying, isFalse);
@@ -2928,7 +2927,7 @@ void main() {
           'event': 'active',
           'inPipWindow': true,
         });
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         expect(player.isPlaying, isTrue);
 
@@ -2951,9 +2950,7 @@ void main() {
         expect(pipController.isPipActive, isTrue);
 
         await _emitNativePipEvent(tester, {'event': 'restored'});
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         nextPlayer.initGate!.complete();
         await tester.pump();
         await tester.pump();
@@ -2983,7 +2980,7 @@ void main() {
           'event': 'active',
           'inPipWindow': true,
         });
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         expect(player.isPlaying, isTrue);
 
@@ -3012,9 +3009,7 @@ void main() {
         expect(nextPlayer.isInitialized, isTrue);
         expect(nextPlayer.isPlaying, isFalse);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
+        _dispatchForegroundLifecycle(tester);
         await tester.pump();
         await tester.pump();
         expect(nextPlayer.isInitialized, isTrue);
@@ -3701,7 +3696,7 @@ void main() {
         );
         await tester.pump();
         expect(pipController.isPipActiveOrEntering, isTrue);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         expect(peerFactory.created.first.disposed, isFalse);
 

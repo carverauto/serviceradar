@@ -3305,10 +3305,13 @@ void main() {
         final api = _makeApi(client);
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
 
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: pipController,
               camera: CameraSource.fromJson(
                 _camJson(_cam1Id, 'North entrance', site: 'North campus'),
               ),
@@ -3571,10 +3574,13 @@ void main() {
         final api = _makeApi(client);
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
 
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              pipController: pipController,
               camera: CameraSource.fromJson(
                 _camJson(_cam1Id, 'North entrance', site: 'North campus'),
               ),
