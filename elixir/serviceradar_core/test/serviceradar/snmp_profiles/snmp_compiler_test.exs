@@ -467,6 +467,45 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert is_list(affected)
       assert Enum.all?(pollers, &(&1 in affected))
+
+      named_uid = "sr:scope-name-#{unique}"
+
+      named =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: named_uid,
+            ip: "192.0.2.19",
+            name: "Scope-Name-#{unique}",
+            agent_id: "agent-name-reporter-#{unique}",
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      name_pollers = ["agent-name-poller-a-#{unique}", "agent-name-poller-b-#{unique}"]
+      name_explicit = scope_profile(actor, "name explicit #{unique}", name_pollers, nil)
+
+      SNMPTarget
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "SyntheticCaseNameTarget",
+          host: String.downcase(named.name),
+          snmp_profile_id: name_explicit.id,
+          version: :v2c
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      name_affected = SNMPCompiler.affected_agents_for_device(named_uid)
+
+      assert is_list(name_affected)
+      assert Enum.all?(name_pollers, &(&1 in name_affected))
     end
 
     @tag :integration
@@ -2646,6 +2685,49 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert [%{"host" => host}] = config_a["targets"]
       assert String.downcase(host) == lower_host
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an explicit hostname owned at an address shares one agent with a query device polled there",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-crossgroup-a-#{unique}"
+      agent_b = "agent-crossgroup-b-#{unique}"
+      shared_host = "crossgroup-#{unique}.example.com"
+      tag_val = "dedup-crossgroup-#{unique}"
+
+      {:ok, _addressed} =
+        create_dedup_device(actor, %{
+          uid: shared_host,
+          hostname: "crossgroup-other-#{unique}.example.com",
+          ip: "192.0.2.236",
+          agent_id: agent_a
+        })
+
+      {:ok, _named} =
+        create_dedup_device(actor, %{
+          uid: "sr:crossgroup-named-#{unique}",
+          hostname: shared_host,
+          agent_id: agent_b,
+          tags: %{"crossgroup_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Cross Group Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.crossgroup_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "CrossGroup#{unique}", shared_host, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "host" => ^shared_host}] = config_a["targets"]
+      assert id == target.id
       assert config_b["targets"] == []
     end
 

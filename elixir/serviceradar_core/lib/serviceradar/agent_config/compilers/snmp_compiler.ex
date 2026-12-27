@@ -270,14 +270,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         |> Enum.map(& &1.alias_value)
 
       hosts =
-        Enum.reject(
-          [device.uid, device.ip, device.name, polling_host | interface_hosts ++ alias_hosts],
-          &is_nil/1
-        )
+        for host <-
+              [device.uid, device.ip, device.name, device.hostname, polling_host] ++
+                interface_hosts ++ alias_hosts,
+            host = endpoint_host(host),
+            is_binary(host),
+            uniq: true,
+            do: host
 
       explicit_profiles =
-        hosts
-        |> explicit_targets_query(device.hostname)
+        SNMPTarget
+        |> Ash.Query.filter(string_downcase(host) in ^hosts)
         |> Ash.Query.select(:snmp_profile_id)
         |> Ash.read!(actor: actor)
         |> MapSet.new(& &1.snmp_profile_id)
@@ -310,13 +313,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       Logger.warning("SNMP ownership lookup failed: #{Exception.message(error)}")
       :all_online
   end
-
-  defp explicit_targets_query(hosts, hostname) when is_binary(hostname) and hostname != "" do
-    hostname = String.downcase(hostname)
-    Ash.Query.filter(SNMPTarget, host in ^hosts or string_downcase(host) == ^hostname)
-  end
-
-  defp explicit_targets_query(hosts, _hostname), do: Ash.Query.filter(SNMPTarget, host in ^hosts)
 
   defp profile_consumes_device?(profile, device_uid, explicit_profiles, actor) do
     if MapSet.member?(explicit_profiles, profile.id) do
@@ -1431,14 +1427,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp endpoint_owner(item, host, nil, pool),
     do: target_owner_agent(endpoint_key(item, host), nil, pool)
 
-  defp endpoint_owner(item, host, decision, pool) do
+  defp endpoint_owner(item, _host, decision, pool) do
     {affinity, agents} =
       Map.get(decision.split, item_key(item), {decision.affinity, decision.rule_agents})
 
     eligible = if agents == :any, do: pool, else: Enum.filter(pool, &(&1 in agents))
 
     target_owner_agent(
-      endpoint_key(item, host),
+      endpoint_key(item, decision.host),
       affinity,
       if(eligible == [], do: pool, else: eligible)
     )
@@ -1612,7 +1608,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   defp load_endpoint_owners(hosts, ownership, actor) do
-    hosts = hosts |> Enum.reject(&is_nil/1) |> Enum.uniq()
+    hosts =
+      hosts
+      |> Enum.reject(&is_nil/1)
+      |> MapSet.new()
+      |> linked_hosts(explicit_links(ownership.explicit))
+      |> MapSet.to_list()
 
     if hosts == [] do
       {:ok, %{}}
@@ -1625,11 +1626,69 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
            users = endpoint_users(candidates, polling_hosts, MapSet.new(hosts)),
            {:ok, identities} <- compiled_identities(users, hosts, ownership, actor),
            {:ok, eligible} <- identity_eligibility(identities, ownership, actor) do
-        {:ok,
-         Map.new(identities, fn {host, entries} ->
-           {host, endpoint_decision(host, entries, eligible)}
-         end)}
+        components = endpoint_components(identities)
+
+        decisions =
+          identities
+          |> Enum.group_by(fn {host, _entries} -> components[host] end, &elem(&1, 1))
+          |> Map.new(fn {component, entries} ->
+            decision = endpoint_decision(List.flatten(entries), eligible)
+            {component, Map.put(decision, :host, component)}
+          end)
+
+        {:ok, Map.new(components, fn {host, component} -> {host, decisions[component]} end)}
       end
+    end
+  end
+
+  # Hosts an explicit target joins: the one it is owned on and the one it
+  # emits. Every host joined to a loaded host is loaded too, so the targets
+  # emitting one host string are decided together.
+  defp explicit_links(explicit) do
+    for %{host: host, target: target} <- emitting_explicit(explicit),
+        emitted = endpoint_host(target.host),
+        is_binary(host) and is_binary(emitted) and host != emitted,
+        uniq: true,
+        do: {host, emitted}
+  end
+
+  defp linked_hosts(hosts, links) do
+    expanded =
+      Enum.reduce(links, hosts, fn {owned, emitted}, acc ->
+        if MapSet.member?(acc, owned) or MapSet.member?(acc, emitted),
+          do: acc |> MapSet.put(owned) |> MapSet.put(emitted),
+          else: acc
+      end)
+
+    if MapSet.size(expanded) == MapSet.size(hosts),
+      do: hosts,
+      else: linked_hosts(expanded, links)
+  end
+
+  defp endpoint_components(identities) do
+    parents =
+      for {host, entries} <- identities,
+          entry <- entries,
+          emitted = emitted_host(entry),
+          is_map_key(identities, emitted),
+          reduce: %{} do
+        parents -> join_components(parents, host, emitted)
+      end
+
+    Map.new(identities, fn {host, _entries} -> {host, component_root(parents, host)} end)
+  end
+
+  defp join_components(parents, left, right) do
+    case Enum.sort([component_root(parents, left), component_root(parents, right)]) do
+      [root, root] -> parents
+      [root, other] -> Map.put(parents, other, root)
+    end
+  end
+
+  defp component_root(parents, host) do
+    case Map.get(parents, host, host) do
+      ^host -> host
+      parent -> component_root(parents, parent)
     end
   end
 
@@ -1694,9 +1753,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     host_set = MapSet.new(hosts)
 
     explicit =
-      for %{host: host} = entry <- ownership.explicit,
+      for %{host: host} = entry <- emitting_explicit(ownership.explicit),
           MapSet.member?(host_set, host),
-          match?({:ok, [_ | _]}, compile_oids(entry.target.oid_configs)),
           do: entry
 
     with {:ok, selected} <- query_identity_uids(users, ownership, actor) do
@@ -1708,6 +1766,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       {:ok, Enum.group_by(explicit ++ queried, & &1.host)}
     end
   end
+
+  defp emitting_explicit(explicit),
+    do: Enum.filter(explicit, &match?({:ok, [_ | _]}, compile_oids(&1.target.oid_configs)))
 
   defp query_identity_uids(_users, %{query_oids?: false}, _actor), do: {:ok, MapSet.new()}
 
@@ -1791,23 +1852,24 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp rule_usable?(:unusable, _fallback?), do: false
   defp rule_usable?(_pass_or_unmatched, fallback?), do: fallback?
 
-  # The targets that survive on a host are those resolving a credential on
-  # some agent, less the query devices an explicit target on that same host
-  # replaces (`merge_targets/2`). Their affinity and the agents that can compile
-  # all of them decide the owner; when no agent can, the targets emitting one
-  # host string share the owner of the one `merge_targets/2` keeps first, an
-  # explicit target ahead of query devices, and a replaced query device follows
-  # the explicit targets on its host.
-  defp endpoint_decision(host, entries, eligible) do
-    replacer =
-      Enum.find(entries, fn %{target: target} = entry ->
-        target != nil and endpoint_host(target.host) == host and eligible.(entry) != []
-      end)
+  # The targets that survive on joined hosts are those resolving a credential
+  # on some agent, less the query devices an explicit target emitting their
+  # host replaces (`merge_targets/2`). Their affinity and the agents that can
+  # compile all of them decide the owner; when no agent can, the targets
+  # emitting one host string share the owner of the one `merge_targets/2` keeps
+  # first, an explicit target ahead of query devices, and a replaced query
+  # device follows the explicit targets emitting its host.
+  defp endpoint_decision(entries, eligible) do
+    replacing =
+      for %{target: target} = entry <- entries,
+          target != nil and eligible.(entry) != [],
+          into: MapSet.new(),
+          do: endpoint_host(target.host)
 
-    replaced = if replacer, do: Enum.filter(entries, &is_nil(&1.target)), else: []
+    {replaced, rest} =
+      Enum.split_with(entries, &(is_nil(&1.target) and MapSet.member?(replacing, &1.host)))
 
-    surviving =
-      Enum.reject(entries, &((not is_nil(replacer) and is_nil(&1.target)) or eligible.(&1) == []))
+    surviving = Enum.reject(rest, &(eligible.(&1) == []))
 
     agent_sets = for entry <- surviving, agents = eligible.(entry), is_list(agents), do: agents
 
@@ -1824,7 +1886,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       [] when agent_sets != [] ->
         deciders =
           surviving
-          |> Enum.group_by(&emitted_host(&1, host))
+          |> Enum.group_by(&emitted_host/1)
           |> Map.new(fn {emitted, group} -> {emitted, Enum.min_by(group, &decider_rank/1)} end)
 
         %{
@@ -1833,7 +1895,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
           split:
             for(
               entry <- surviving ++ replaced,
-              decider = Map.get(deciders, emitted_host(entry, host)),
+              decider = Map.get(deciders, emitted_host(entry)),
               decider != nil,
               into: %{},
               do: {entry_key(entry), {decider.agent_id, eligible.(decider)}}
@@ -1845,10 +1907,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp emitted_host(%{target: nil}, host), do: host
-
-  defp emitted_host(%{target: target} = entry, _host),
-    do: endpoint_host(target.host) || entry_key(entry)
+  defp emitted_host(%{target: nil, host: host}), do: host
+  defp emitted_host(%{target: target} = entry), do: endpoint_host(target.host) || entry_key(entry)
 
   defp decider_rank(%{target: nil, identity: uid}), do: {1, uid}
   defp decider_rank(%{target: target}), do: {0, target.name, target.id}
