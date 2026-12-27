@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -650,6 +652,21 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                                 ),
                               ),
                             ],
+                            const SizedBox(height: ShiftSpacing.small),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                key: const ValueKey<String>(
+                                  'connect_privacy_button',
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => unawaited(
+                                        openServiceRadarPrivacyPolicy(context),
+                                      ),
+                                child: const Text('Privacy policy'),
+                              ),
+                            ),
                           ],
                         ),
                       ),

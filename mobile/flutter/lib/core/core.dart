@@ -3,6 +3,7 @@ export 'auth/app_lock.dart';
 export 'auth/oauth_session.dart';
 export 'models/models.dart';
 export 'network/api_auth.dart';
+export 'network/external_url.dart';
 export 'network/http_transport.dart';
 export 'network/serviceradar_api.dart';
 export 'queries/query_builder.dart';
