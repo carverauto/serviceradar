@@ -1151,14 +1151,14 @@ least-privilege role from this table rather than reading the catalog module.
 
 | Key | Gates | Default roles |
 | --- | --- | --- |
-| `notifications.channels.view` | The Channels tab and channel health; also the read side of the Providers tab (a channel is unreadable without knowing what kind of destination it is); also entry to `/settings/notifications` at all | Operator |
+| `notifications.channels.view` | Read channels, channel health and provider details. The API omits provider definitions unless you also have `notifications.providers.manage` | Operator |
 | `notifications.channels.manage` | The channel editor - create, edit, enable, disable, delete, including provider configuration and secret references | Admin |
 | `notifications.routes.view` | Reading routes, escalation policies, escalation steps, schedules, templates, and silences; the routing preview | Operator |
 | `notifications.routes.manage` | Authoring routes, escalation policies, steps, and schedules | Admin |
-| `notifications.providers.manage` | The write side of the Providers tab: provider enable/disable, and [declarative definition upload](./notification-providers.md), versioning, and rollback | Admin |
+| `notifications.providers.manage` | Enable or disable providers, [upload or replace definitions](./notification-providers.md), read version history and roll back | Admin |
 | `notifications.deliveries.view` | The Delivery Log, including suppressed rows and their reasons; the delivery history on an alert page | Helpdesk |
 | `notifications.test.send` | Test-send from a channel. **Separate from channel edit on purpose**: a test send performs real egress with real credentials | Admin |
-| `notifications.silences.manage` | Silence authoring and cancellation. Separate from routes because writing a silence *stops a page* - and an empty matcher set mutes the deployment | Operator |
+| `notifications.silences.manage` | Create, edit, cancel and delete silences. Separate from routes because writing a silence *stops a page* - and an empty matcher set mutes the deployment | Operator |
 | `notifications.stream.subscribe` | Subscribing to the `stream` provider live topic and its durable replay cursor | Operator |
 
 Two deliberate design notes:

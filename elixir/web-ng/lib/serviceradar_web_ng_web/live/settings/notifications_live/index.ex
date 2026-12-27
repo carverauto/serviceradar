@@ -114,7 +114,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       Access.authorize_current_access(scope)
     else
       if Access.any_access?(scope),
-        # --- params ---------------------------------------------------------------
         do: {:ok, scope},
         else: {:error, :permission_revoked}
     end
@@ -155,6 +154,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     |> stream(:providers, [])
     |> stream(:deliveries, [])
   end
+
+  # --- params ---------------------------------------------------------------
 
   @impl true
   def handle_params(params, _uri, socket) do
@@ -233,7 +234,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   # annotate; it simply renders the permitted tab, and the URL is corrected the
   # moment the socket connects.
   defp patch_to_tab(socket, tab) do
-    # --- loading --------------------------------------------------------------
     if connected?(socket) do
       push_patch(socket, to: ~p"/settings/notifications/#{tab.id}")
     else
@@ -272,6 +272,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       tab -> {:fallback, tab, message}
     end
   end
+
+  # --- loading --------------------------------------------------------------
 
   defp load_tab(socket, tab) do
     if connected?(socket) do
@@ -346,8 +348,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   # A trimmed index rather than the full records: the escalation editor, the
-  # --- the single authorization gate ----------------------------------------
-
   # failover picker, and the edge-route warning need identity and route, not the
   # provider configuration of every channel held in socket memory.
   defp trim_index(channels) do
@@ -366,8 +366,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
        }}
     end)
   end
-
-  # --- channels -------------------------------------------------------------
 
   defp active_providers(scope) do
     scope
@@ -397,6 +395,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
   defp policy_channel_sets(_policy), do: []
 
+  # --- the single authorization gate ----------------------------------------
+
   @impl true
   def handle_event(event, params, socket) do
     case Access.authorize_event(socket.assigns.current_scope, event) do
@@ -412,6 +412,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
         {:noreply, socket}
     end
   end
+
+  # --- channels -------------------------------------------------------------
 
   defp handle_authorized("new_channel", _params, socket) do
     {:noreply,
@@ -478,7 +480,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       {:error, _rejection, message} ->
         {:noreply, put_flash(socket, :error, "Could not save the channel: #{message}")}
 
-      # --- routes ---------------------------------------------------------------
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not save the channel: #{error_message(reason)}")}
     end
@@ -533,6 +534,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end
   end
 
+  # --- routes ---------------------------------------------------------------
+
   defp handle_authorized("new_route", _params, socket) do
     {:noreply, assign(socket, :route_form, blank_route_form())}
   end
@@ -565,7 +568,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
              socket
              |> put_flash(:info, "Route saved")
              |> assign(:route_form, nil)
-             # --- escalation policies ---------------------------------------------------
              |> do_load_tab("routes")}
 
           {:error, reason} ->
@@ -624,10 +626,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
      end)}
   end
 
-  # --- silences --------------------------------------------------------------
   defp handle_authorized("preview_routing", _params, socket) do
     {:noreply, assign(socket, :preview, routing_preview(socket))}
   end
+
+  # --- escalation policies ---------------------------------------------------
 
   defp handle_authorized("new_policy", _params, socket) do
     {:noreply, assign(socket, :policy_form, blank_policy_form())}
@@ -689,8 +692,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     {:noreply, update_steps(socket, &move(&1, position, direction))}
   end
 
-  # --- providers -------------------------------------------------------------
   defp handle_authorized("move_step", _params, socket), do: {:noreply, socket}
+
+  # --- silences --------------------------------------------------------------
 
   defp handle_authorized("new_silence", _params, socket) do
     {:noreply, assign(socket, :silence_form, blank_silence_form())}
@@ -712,8 +716,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
     {:noreply, assign(socket, :silence_form, with_blast_radius(form, socket.assigns.current_scope))}
   end
-
-  # --- declarative provider upload and versioning ----------------------------
 
   defp handle_authorized("save_silence", %{"silence" => params}, socket) do
     form = merge_silence_form(socket.assigns.silence_form, params)
@@ -765,6 +767,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end
   end
 
+  # --- providers -------------------------------------------------------------
+
   defp handle_authorized("confirm_disable_provider", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
     affected = channels_for_provider(scope, id)
@@ -775,7 +779,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
        message:
          "These channels become unusable and their deliveries will be recorded with suppression reason channel disabled:",
        event: "disable_provider",
-       # --- delivery log ----------------------------------------------------------
        confirm_label: "Disable provider",
        id: to_string(id),
        items: Enum.map(affected, & &1.name)
@@ -789,6 +792,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp handle_authorized("enable_provider", %{"id" => id}, socket) do
     toggle_provider(socket, id, :activate, "Provider activated")
   end
+
+  # --- declarative provider upload and versioning ----------------------------
 
   defp handle_authorized("new_provider_upload", _params, socket) do
     {:noreply,
@@ -804,7 +809,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp handle_authorized("cancel_provider_upload", _params, socket) do
-    # --- live updates ----------------------------------------------------------
     {:noreply, assign(socket, :provider_upload, nil)}
   end
 
@@ -826,8 +830,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       {:noreply, assign(socket, :provider_versions, version_panel(socket, provider))}
     end)
   end
-
-  # --- render ----------------------------------------------------------------
 
   defp handle_authorized("close_provider_versions", _params, socket) do
     {:noreply, assign(socket, :provider_versions, nil)}
@@ -855,6 +857,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       roll_back(socket, provider, integer_or_nil(version))
     end)
   end
+
+  # --- delivery log ----------------------------------------------------------
 
   defp handle_authorized("filter_deliveries", params, socket) do
     query = params |> DeliveryFilters.parse() |> DeliveryFilters.to_params()
@@ -887,6 +891,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
   defp handle_authorized(_event, _params, socket), do: {:noreply, socket}
 
+  # --- live updates ----------------------------------------------------------
+
   @impl true
   def handle_info({:notification_delivery, delivery}, socket) do
     # Re-checked here, not only at subscribe: a permission revoked mid-session
@@ -909,6 +915,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # --- render ----------------------------------------------------------------
 
   @impl true
   def render(assigns) do
@@ -1009,8 +1017,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       </Shell.settings_chrome>
     </Layouts.app>
     """
-
-    # --- channel form helpers --------------------------------------------------
   end
 
   defp tab_links(assigns) do
@@ -1031,6 +1037,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp deliveries_path(query), do: ~p"/settings/notifications/deliveries?#{query}"
+
+  # --- channel form helpers --------------------------------------------------
 
   defp blank_channel_form(providers) do
     provider = List.first(providers)
@@ -1395,8 +1403,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
          |> refresh_version_panel(updated)
          |> do_load_tab("providers")}
 
-      # --- route form helpers ----------------------------------------------------
-
       {:error, reason} ->
         {:noreply, assign(socket, :provider_upload, Map.put(form, :error, error_message(reason)))}
     end
@@ -1501,6 +1507,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     |> first_or_nil()
   end
 
+  # --- route form helpers ----------------------------------------------------
+
   defp blank_route_form do
     %{
       mode: :new,
@@ -1587,7 +1595,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
   defp update_rows(socket, fun) do
     cond do
-      # --- policy form helpers ---------------------------------------------------
       socket.assigns.route_form ->
         assign(socket, :route_form, Map.update!(socket.assigns.route_form, :rows, fun))
 
@@ -1681,6 +1688,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp preview_status_display(:matched_continue), do: {"Matched", "success"}
   defp preview_status_display(:not_matched), do: {"Did not match", "ghost"}
   defp preview_status_display(:not_evaluated), do: {"Not evaluated", "ghost"}
+
+  # --- policy form helpers ---------------------------------------------------
 
   defp blank_policy_form do
     %{
@@ -1811,8 +1820,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     Map.put(form, :warning, EdgeRouteSafety.evaluate(sets, index))
   end
 
-  # --- silence form helpers --------------------------------------------------
-
   defp empty_step_number(steps) do
     steps
     |> Enum.find_index(&((&1["channel_ids"] || []) == []))
@@ -1924,8 +1931,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end
   end
 
-  # --- alerts ----------------------------------------------------------------
-
   defp attach_channels(scope, step, channel_ids) do
     Enum.reduce_while(channel_ids, :ok, fn channel_id, :ok ->
       NotificationEscalationStepChannel
@@ -1938,10 +1943,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end)
   end
 
+  # --- silence form helpers --------------------------------------------------
+
   defp blank_silence_form do
     now = DateTime.utc_now()
-
-    # --- fetches ---------------------------------------------------------------
 
     %{
       mode: :new,
@@ -1983,8 +1988,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       error: nil
     }
   end
-
-  # --- scalars ---------------------------------------------------------------
 
   defp merge_silence_form(nil, params), do: merge_silence_form(blank_silence_form(), params)
 
@@ -2059,6 +2062,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     end
   end
 
+  # --- alerts ----------------------------------------------------------------
+
   defp recent_alerts(scope, limit) do
     Alert
     |> Ash.Query.for_read(:active)
@@ -2073,6 +2078,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
   defp alert_title(%{title: title}) when is_binary(title), do: title
   defp alert_title(_alert), do: "(untitled alert)"
+
+  # --- fetches ---------------------------------------------------------------
 
   defp fetch_channel(scope, id) do
     NotificationChannel
@@ -2113,6 +2120,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
   defp first_or_nil({:ok, records}), do: List.first(records)
   defp first_or_nil(_other), do: nil
+
+  # --- scalars ---------------------------------------------------------------
 
   defp scope_user_id(%{user: %{id: id}}), do: id
   defp scope_user_id(_scope), do: nil

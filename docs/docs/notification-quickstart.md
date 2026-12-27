@@ -9,7 +9,8 @@ then explains the pieces you just created. For the full object model,
 suppression reasons, escalation, and the delivery firehose, see
 [How Notifications Work](./notifications.md).
 
-You need an **Admin** role. Channel edit and test-send are admin-only.
+Use the **Admin** role or a custom role with the required
+[notification permissions](./notifications.md#permissions).
 
 ## How it works
 
