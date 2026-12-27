@@ -248,8 +248,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     |> Enum.reverse()
   end
 
-  defp tokenize_char(ch, {tokens_rev, current, quote, depth, true}),
-    do: {tokens_rev, current <> ch, quote, depth, false}
+  defp tokenize_char(ch, {tokens_rev, current, quote, depth, true}), do: {tokens_rev, current <> ch, quote, depth, false}
 
   defp tokenize_char("\\", {tokens_rev, current, quote, depth, false}),
     do: {tokens_rev, current <> "\\", quote, depth, true}
@@ -991,7 +990,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp read_list_items([")"], current, items, false), do: {:ok, Enum.reverse([current | items])}
   defp read_list_items([], _current, _items, _quoted), do: :error
   defp read_list_items(["\\" | _rest], _current, _items, _quoted), do: :error
-  defp read_list_items(["\"" | rest], current, items, quoted), do: read_list_items(rest, current <> "\"", items, not quoted)
+
+  defp read_list_items(["\"" | rest], current, items, quoted),
+    do: read_list_items(rest, current <> "\"", items, not quoted)
+
   defp read_list_items([ch | rest], current, items, true), do: read_list_items(rest, current <> ch, items, true)
   defp read_list_items(["," | rest], current, items, false), do: read_list_items(rest, "", [current | items], false)
   defp read_list_items([ch | _rest], _current, _items, false) when ch in ["'", "(", ")", "[", "]"], do: :error
