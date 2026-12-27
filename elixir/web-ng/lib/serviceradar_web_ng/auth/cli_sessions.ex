@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Auth.CliSessions do
   @moduledoc """
-  CLI session management context for the Settings UI.
+  CLI session management for Settings and the JSON API.
 
   Wraps `ServiceRadar.Identity.CliSession` reads + the revoke flow.
   Revoke flips the metadata row to `:revoked` *and* writes a

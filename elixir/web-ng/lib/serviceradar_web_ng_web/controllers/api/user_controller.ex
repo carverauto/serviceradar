@@ -2,8 +2,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
   @moduledoc """
   JSON API controller for admin user management.
 
-  Provides endpoints for listing users, creating users, updating roles,
-  and deactivating/reactivating accounts.
+  Provides endpoints for listing and creating users, updating roles,
+  setting local passwords, and deactivating or reactivating accounts.
   """
 
   use ServiceRadarWebNGWeb, :controller

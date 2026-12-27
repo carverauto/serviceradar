@@ -1,10 +1,10 @@
 defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   @moduledoc """
-  The mobile sign-ins that Settings lists and ends.
+  Mobile sign-ins shared by Settings and the JSON API.
 
   Everything is authorized as the signed-in user by the policies of
   `McpOAuthGrant`. Callers get plain maps, so no token and no identity provider
-  data reaches a page.
+  data reaches a page or API response.
   """
 
   alias ServiceRadar.Actors.SystemActor
