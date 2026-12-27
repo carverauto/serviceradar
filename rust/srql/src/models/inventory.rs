@@ -226,6 +226,39 @@ impl DeviceRow {
         let agents_up = agent_count("up");
         let agents_total = agent_count("total");
 
+        let metadata_json = self
+            .metadata
+            .map_or(serde_json::json!({}), serde_json::Value::from);
+        let passive = metadata_json.get("passive_classification");
+        let meta_or_passive = |key: &str, passive_key: &str| -> serde_json::Value {
+            metadata_json
+                .get(key)
+                .filter(|v| !v.is_null())
+                .cloned()
+                .or_else(|| {
+                    passive
+                        .and_then(|p| p.get(passive_key))
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                })
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let device_class = meta_or_passive("device_class", "device_class");
+        let purdue_level = meta_or_passive("purdue_level", "purdue_level");
+        let firmware_version = meta_or_passive("firmware_version", "firmware_version");
+        let classification_confidence = meta_or_passive("classification_confidence", "confidence");
+        let classification_pack_version =
+            meta_or_passive("classification_pack_version", "rule_pack_version");
+        let observed_protocols = match meta_or_passive("observed_protocols", "observed_protocols") {
+            serde_json::Value::Array(items) => serde_json::Value::Array(items),
+            _ => serde_json::json!([]),
+        };
+        let classification_evidence =
+            match meta_or_passive("classification_evidence", "evidence_sources") {
+                serde_json::Value::Array(items) => serde_json::Value::Array(items),
+                _ => serde_json::json!([]),
+            };
+
         serde_json::json!({
             // OCSF Core Identity
             "uid": self.uid,
@@ -246,6 +279,15 @@ impl DeviceRow {
             "subnet_uid": self.subnet_uid,
             "vlan_uid": self.vlan_uid,
             "region": self.region,
+
+            // Passive asset classification projection (OCSF + Purdue)
+            "device_class": device_class,
+            "purdue_level": purdue_level,
+            "firmware_version": firmware_version,
+            "observed_protocols": observed_protocols,
+            "classification_confidence": classification_confidence,
+            "classification_pack_version": classification_pack_version,
+            "classification_evidence": classification_evidence,
 
             // OCSF Temporal
             "first_seen_time": self.first_seen_time,
@@ -295,9 +337,7 @@ impl DeviceRow {
             "tags": self
                 .tags
                 .map_or(serde_json::json!({}), serde_json::Value::from),
-            "metadata": self
-                .metadata
-                .map_or(serde_json::json!({}), serde_json::Value::from),
+            "metadata": metadata_json,
             "deleted_at": self.deleted_at,
             "deleted_by": self.deleted_by,
             "deleted_reason": self.deleted_reason,

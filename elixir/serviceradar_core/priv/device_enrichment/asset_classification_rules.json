@@ -1,0 +1,294 @@
+{
+  "schema_version": 1,
+  "pack_version": "2026.12.1",
+  "rules": [
+    {
+      "id": "dhcp-vclass-hp-printer",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 700,
+      "confidence": 85,
+      "match": {
+        "dhcp_vendor_class_contains": ["hp laserjet", "hp officejet", "hp pagewide", "hewlett-packard"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "vendor_name": "HP",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "dhcp-vclass-brother-printer",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 700,
+      "confidence": 85,
+      "match": {
+        "dhcp_vendor_class_contains": ["brother"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "vendor_name": "Brother",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "dhcp-vclass-axis-camera",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["axis"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "vendor_name": "Axis Communications",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "dhcp-vclass-yealink-phone",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["yealink"]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Yealink",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "dhcp-vclass-poly-phone",
+      "enabled": true,
+      "family": "dhcp",
+      "priority": 710,
+      "confidence": 88,
+      "match": {
+        "dhcp_vendor_class_contains": ["polycom", "poly "]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Poly",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "onvif-nvt-camera",
+      "enabled": true,
+      "family": "rtsp_onvif",
+      "priority": 730,
+      "confidence": 90,
+      "match": {
+        "onvif_types_contains": ["NetworkVideoTransmitter"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "onvif-nvs-nvr",
+      "enabled": true,
+      "family": "rtsp_onvif",
+      "priority": 730,
+      "confidence": 88,
+      "match": {
+        "onvif_types_contains": ["NetworkVideoStorage"]
+      },
+      "set": {
+        "asset_class": "nvr",
+        "role": "video_recorder"
+      }
+    },
+    {
+      "id": "ipp-printer-generic",
+      "enabled": true,
+      "family": "ipp_jetdirect",
+      "priority": 680,
+      "confidence": 82,
+      "match": {
+        "protocols_contains": ["ipp", "jetdirect"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "sip-banner-yealink",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 720,
+      "confidence": 87,
+      "match": {
+        "sip_banner_contains": ["yealink"]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Yealink",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "sip-banner-poly",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 720,
+      "confidence": 87,
+      "match": {
+        "sip_banner_contains": ["polycom", "polyedge", "poly "]
+      },
+      "set": {
+        "asset_class": "voip_phone",
+        "vendor_name": "Poly",
+        "role": "voip_handset"
+      }
+    },
+    {
+      "id": "sip-banner-asterisk-pbx",
+      "enabled": true,
+      "family": "sip_sdp",
+      "priority": 715,
+      "confidence": 85,
+      "match": {
+        "sip_banner_contains": ["asterisk", "freepbx"]
+      },
+      "set": {
+        "asset_class": "pbx",
+        "role": "sip_pbx"
+      }
+    },
+    {
+      "id": "ssdp-gateway-router",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 660,
+      "confidence": 78,
+      "match": {
+        "ssdp_target_contains": ["InternetGatewayDevice"]
+      },
+      "set": {
+        "asset_class": "router",
+        "role": "gateway"
+      }
+    },
+    {
+      "id": "ssdp-media-device",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 650,
+      "confidence": 74,
+      "match": {
+        "ssdp_target_contains": ["MediaRenderer", "MediaServer"]
+      },
+      "set": {
+        "asset_class": "media_device",
+        "role": "media_endpoint"
+      }
+    },
+    {
+      "id": "ssdp-printer",
+      "enabled": true,
+      "family": "ssdp",
+      "priority": 660,
+      "confidence": 78,
+      "match": {
+        "ssdp_target_contains": ["Printer:"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "nbns-domain-controller",
+      "enabled": true,
+      "family": "nbns",
+      "priority": 630,
+      "confidence": 76,
+      "match": {
+        "nbns_roles_contains": ["domain_controller"]
+      },
+      "set": {
+        "asset_class": "server",
+        "os_family": "Windows",
+        "role": "domain_controller"
+      }
+    },
+    {
+      "id": "nbns-file-server",
+      "enabled": true,
+      "family": "nbns",
+      "priority": 610,
+      "confidence": 65,
+      "match": {
+        "nbns_roles_contains": ["file_server"]
+      },
+      "set": {
+        "asset_class": "server",
+        "role": "file_server"
+      }
+    },
+    {
+      "id": "mdns-service-printer",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 680,
+      "confidence": 82,
+      "match": {
+        "mdns_services_contains": ["_ipp._tcp", "_ipps._tcp", "_pdl-datastream._tcp"]
+      },
+      "set": {
+        "asset_class": "printer",
+        "role": "network_printer"
+      }
+    },
+    {
+      "id": "mdns-service-axis-camera",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 690,
+      "confidence": 84,
+      "match": {
+        "mdns_services_contains": ["_axis-video._tcp"]
+      },
+      "set": {
+        "asset_class": "ip_camera",
+        "vendor_name": "Axis Communications",
+        "role": "video_camera"
+      }
+    },
+    {
+      "id": "mdns-service-sonos",
+      "enabled": true,
+      "family": "mdns",
+      "priority": 685,
+      "confidence": 82,
+      "match": {
+        "mdns_services_contains": ["_sonos._tcp"]
+      },
+      "set": {
+        "asset_class": "speaker",
+        "vendor_name": "Sonos"
+      }
+    },
+    {
+      "id": "recog-banner-openssh",
+      "enabled": true,
+      "family": "l7_banner",
+      "priority": 450,
+      "confidence": 58,
+      "match": {
+        "recog_product_contains": ["openssh"]
+      },
+      "set": {
+        "asset_class": "server"
+      }
+    }
+  ]
+}

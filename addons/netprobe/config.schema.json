@@ -107,6 +107,30 @@
           "description": "Protocol identifiers to inspect (e.g. \"tls\", \"http\", \"dns\").",
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 }
+        },
+        "max_events_per_sec": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "cpu_budget_pct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 0
+        },
+        "allow_passive_host_creation": {
+          "type": "boolean",
+          "default": false
+        },
+        "capture": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dhcp_hostname": { "type": "boolean", "default": false },
+            "dhcp_vendor_class": { "type": "boolean", "default": false },
+            "http_uri": { "type": "boolean", "default": false }
+          }
         }
       }
     }

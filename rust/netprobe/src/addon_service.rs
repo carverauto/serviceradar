@@ -41,6 +41,7 @@ use crate::attribution::ProcessSnapshotSender;
 use crate::banner_command;
 use crate::capabilities;
 use crate::capture_plan::CapturePlan;
+use crate::classifier::{ASSET_CLASSIFICATION_SCHEMA, AssetClassificationBatch, RulePack};
 use crate::fingerprint::{
     FINGERPRINT_ENGINE_VERSION, JA4_BASE_SPEC_REVISION, MUONFP_CORPUS_REVISION,
     P0F_CORPUS_REVISION, RECOG_CORPUS_REVISION, SATORI_CORPUS_REVISION,
@@ -60,6 +61,7 @@ pub const MDNS_SCHEMA: &str = "serviceradar.netprobe.mdns.v1";
 pub const PROCESS_SCHEMA: &str = "serviceradar.netprobe.process.v1";
 pub const FINGERPRINT_SCHEMA: &str = "serviceradar.netprobe.fingerprint.v1";
 pub const DPI_SCHEMA: &str = "serviceradar.netprobe.dpi.v1";
+pub const CLASSIFICATION_SCHEMA: &str = ASSET_CLASSIFICATION_SCHEMA;
 
 const ADDON_ID: &str = "netprobe";
 
@@ -100,6 +102,7 @@ pub struct TelemetryChannels {
     pub process: ProcessSnapshotSender,
     pub fingerprint: broadcast::Sender<FingerprintEvent>,
     pub dpi: broadcast::Sender<DpiEvent>,
+    pub asset_classification: Option<broadcast::Sender<AssetClassificationBatch>>,
 }
 
 /// netprobe's `AddonService` implementation.
@@ -217,6 +220,17 @@ impl Addon for NetprobeAddon {
                 SERVICERADAR_RECOG_ADDITIONS_REVISION.to_owned(),
             ),
         ]);
+
+        if let Ok(pack) = RulePack::bundled() {
+            details.insert(
+                "classification_rule_pack.version".to_owned(),
+                pack.version.clone(),
+            );
+            details.insert(
+                "classification_rule_pack.sha256".to_owned(),
+                pack.sha256.clone(),
+            );
+        }
 
         // An absent capture interface leaves netprobe running (attribution, and
         // capture on whatever interfaces exist), so it is DEGRADED, not
@@ -363,6 +377,21 @@ impl Addon for NetprobeAddon {
             },
         );
 
+        let classification = self.channels.asset_classification.as_ref().map(|tx| {
+            BroadcastStream::new(tx.subscribe()).filter_map(|item| {
+                let batch = item.ok()?;
+                let payload = serde_json::to_vec(&batch).ok()?;
+                Some(Ok(batch_for(
+                    CLASSIFICATION_SCHEMA,
+                    String::new(),
+                    format!("classification-{}", batch.generated_at_unix_nano),
+                    batch.generated_at_unix_nano,
+                    payload,
+                    u64::from(batch.dropped_since_last),
+                )))
+            })
+        });
+
         // Resolved ONCE per stream: it can only change on a config apply, and
         // re-reading the lock per snapshot would buy nothing.
         let collector_ip = self.runtime_config.collector_ip();
@@ -379,7 +408,16 @@ impl Addon for NetprobeAddon {
                  so a process listing cannot name the host it describes"
             );
 
-            return Box::pin(census.merge(mdns).merge(fingerprint).merge(dpi));
+            return match classification {
+                Some(stream) => Box::pin(
+                    census
+                        .merge(mdns)
+                        .merge(fingerprint)
+                        .merge(dpi)
+                        .merge(stream),
+                ),
+                None => Box::pin(census.merge(mdns).merge(fingerprint).merge(dpi)),
+            };
         }
 
         // A watch stream yields the current listing first, then each change. The
@@ -409,13 +447,23 @@ impl Addon for NetprobeAddon {
             },
         );
 
-        Box::pin(
-            census
-                .merge(mdns)
-                .merge(process)
-                .merge(fingerprint)
-                .merge(dpi),
-        )
+        match classification {
+            Some(stream) => Box::pin(
+                census
+                    .merge(mdns)
+                    .merge(process)
+                    .merge(fingerprint)
+                    .merge(dpi)
+                    .merge(stream),
+            ),
+            None => Box::pin(
+                census
+                    .merge(mdns)
+                    .merge(process)
+                    .merge(fingerprint)
+                    .merge(dpi),
+            ),
+        }
     }
 }
 
@@ -719,6 +767,7 @@ mod tests {
                 process: process.clone(),
                 fingerprint: fingerprint.clone(),
                 dpi: dpi.clone(),
+                asset_classification: None,
             },
             process,
             fingerprint,
@@ -770,6 +819,33 @@ mod tests {
         let decoded = DeviceCensusSnapshot::decode(envelope.payload.as_slice())
             .expect("envelope payload is the snapshot");
         assert_eq!(decoded.snapshot_id, snapshot.snapshot_id);
+    }
+
+    #[test]
+    fn an_asset_classification_batch_becomes_a_discovery_record() {
+        let pack = RulePack::bundled().expect("bundled rule pack loads");
+        let batch = AssetClassificationBatch::new(&pack, vec![], 1_700_000_000_000_000_000, 3);
+        let payload = serde_json::to_vec(&batch).expect("serializes batch");
+
+        let telemetry = batch_for(
+            CLASSIFICATION_SCHEMA,
+            String::new(),
+            "classification-1700000000000000000".to_owned(),
+            batch.generated_at_unix_nano,
+            payload,
+            u64::from(batch.dropped_since_last),
+        );
+
+        let record = &telemetry.records[0];
+        let envelope = discovery_pb::DiscoveryEnvelope::decode(record.payload.as_slice())
+            .expect("payload is a DiscoveryEnvelope");
+        assert_eq!(envelope.schema, CLASSIFICATION_SCHEMA);
+
+        let decoded: AssetClassificationBatch =
+            serde_json::from_slice(envelope.payload.as_slice()).expect("batch round-trips");
+        assert_eq!(decoded.rule_pack_version, pack.version);
+        assert_eq!(decoded.rule_pack_sha256, pack.sha256);
+        assert_eq!(decoded.dropped_since_last, 3);
     }
 
     #[test]

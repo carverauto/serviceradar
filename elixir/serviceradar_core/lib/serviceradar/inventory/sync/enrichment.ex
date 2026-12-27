@@ -4,6 +4,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
   SNMP metadata, plus classification metadata merging.
   """
 
+  alias ServiceRadar.Inventory.AssetClassification
   alias ServiceRadar.Inventory.Sync.FieldAliases
   alias ServiceRadar.Inventory.Sync.Normalize
 
@@ -12,6 +13,13 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     classification_rule_id
     classification_confidence
     classification_reason
+    classification_pack_version
+    device_class
+    purdue_level
+    os_family
+    firmware_version
+    observed_protocols
+    classification_evidence
   )
 
   # OS, software and platform product names. They say what runs on a device or
@@ -48,8 +56,12 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
   """
   def infer_vendor_and_model(update, classification) do
     metadata = update.metadata || %{}
+    passive? = passive_asset_classification_update?(metadata)
+    passive = Map.get(metadata, "passive_classification") || %{}
+
     explicit_vendor = Normalize.first_meaningful_string(metadata, FieldAliases.vendor_aliases())
     ruled_vendor = Map.get(classification, :vendor_name)
+    passive_vendor = if passive?, do: Normalize.get_string(passive, ["vendor_name"])
     sys_object_id = sys_object_id_from_metadata(metadata)
     sys_descr = sys_descr_from_metadata(metadata)
 
@@ -57,6 +69,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
       [
         explicit_vendor,
         ruled_vendor,
+        passive_vendor,
         vendor_from_sys_object_id(sys_object_id),
         vendor_from_sys_descr(sys_descr)
       ]
@@ -72,18 +85,41 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
           end
 
         hardware ->
-          {hardware, :hardware}
+          # Passive asset classification vendor writes stay strictly at :oui
+          # (strength: 2) so they never outrank authoritative hardware or manual
+          # writers, while full detail lives in metadata.passive_classification.
+          if passive? and explicit_vendor in [nil, ""] do
+            {hardware, :oui}
+          else
+            {hardware, :hardware}
+          end
       end
+
+    passive_model =
+      if passive? and not not_vendor_evidence?(passive_vendor),
+        do: Normalize.get_string(passive, ["model"])
 
     model =
       infer_model(
         metadata,
         if(not_vendor_evidence?(explicit_vendor), do: nil, else: :explicit),
-        if(not_vendor_evidence?(ruled_vendor), do: nil, else: Map.get(classification, :model))
+        if(not_vendor_evidence?(ruled_vendor),
+          do: passive_model,
+          else: Map.get(classification, :model) || passive_model
+        )
       )
 
     %{vendor: vendor, vendor_class: vendor_class, model: model}
   end
+
+  defp passive_asset_classification_update?(metadata) when is_map(metadata) do
+    String.downcase(to_string(metadata["identity_source"] || "")) ==
+      "netprobe_asset_classification" or
+      (is_map(metadata["passive_classification"]) and
+         map_size(metadata["passive_classification"]) > 0)
+  end
+
+  defp passive_asset_classification_update?(_metadata), do: false
 
   @doc "True for an OS, software or platform name, which is not vendor evidence."
   def not_vendor_evidence?(value) when is_binary(value),
@@ -399,6 +435,14 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
       (role_type = role_type(role)) != nil ->
         with_evidence(role_type, :reported)
 
+      (passive_class = get_in(metadata, ["passive_classification", "device_class"])) not in [
+        nil,
+        "",
+        "unknown"
+      ] ->
+        {type, type_id} = AssetClassification.ocsf_type_for_class(passive_class)
+        {type, type_id, :rule}
+
       true ->
         case infer_device_type_from_snmp(metadata) do
           {nil, _type_id} -> {nil, 0, nil}
@@ -554,20 +598,69 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
   end
 
   def merge_classification_metadata(metadata, classification) do
+    existing_passive = if is_map(metadata), do: Map.get(metadata, "passive_classification")
+    existing_protocols = if is_map(metadata), do: Map.get(metadata, "observed_protocols")
+    existing_evidence = if is_map(metadata), do: Map.get(metadata, "classification_evidence")
+    existing_class = if is_map(metadata), do: Map.get(metadata, "device_class")
+    existing_purdue = if is_map(metadata), do: Map.get(metadata, "purdue_level")
+    existing_firmware = if is_map(metadata), do: Map.get(metadata, "firmware_version")
+    existing_os_family = if is_map(metadata), do: Map.get(metadata, "os_family")
+
+    existing_pack_version =
+      if is_map(metadata), do: Map.get(metadata, "classification_pack_version")
+
     metadata = strip_classification_metadata(metadata)
 
-    case Map.get(classification, :rule_id) do
-      nil ->
-        metadata
+    metadata =
+      case Map.get(classification, :rule_id) do
+        nil ->
+          metadata
 
-      rule_id ->
-        metadata
-        |> Map.put("classification_source", Map.get(classification, :source))
-        |> Map.put("classification_rule_id", rule_id)
-        |> Map.put("classification_confidence", Map.get(classification, :confidence))
-        |> Map.put("classification_reason", Map.get(classification, :reason))
-    end
+        rule_id ->
+          metadata
+          |> Map.put("classification_source", Map.get(classification, :source))
+          |> Map.put("classification_rule_id", rule_id)
+          |> Map.put("classification_confidence", Map.get(classification, :confidence))
+          |> Map.put("classification_reason", Map.get(classification, :reason))
+      end
+
+    protocols =
+      AssetClassification.normalize_protocols(
+        List.wrap(existing_protocols) ++ List.wrap(Map.get(classification, :observed_protocols))
+      )
+
+    evidence =
+      AssetClassification.normalize_evidence(
+        List.wrap(Map.get(classification, :evidence)) ++ List.wrap(existing_evidence)
+      )
+
+    metadata
+    |> maybe_put_map_value("passive_classification", existing_passive)
+    |> maybe_put_map_value(
+      "classification_pack_version",
+      Map.get(classification, :pack_version) || existing_pack_version
+    )
+    |> maybe_put_map_value(
+      "device_class",
+      Map.get(classification, :device_class) || existing_class
+    )
+    |> maybe_put_map_value(
+      "purdue_level",
+      AssetClassification.normalize_purdue_level(
+        Map.get(classification, :purdue_level) || existing_purdue
+      )
+    )
+    |> maybe_put_map_value("os_family", Map.get(classification, :os_family) || existing_os_family)
+    |> maybe_put_map_value(
+      "firmware_version",
+      Map.get(classification, :firmware_version) || existing_firmware
+    )
+    |> maybe_put_non_empty_list("observed_protocols", protocols)
+    |> maybe_put_non_empty_list("classification_evidence", evidence)
   end
+
+  defp maybe_put_non_empty_list(map, _key, []), do: map
+  defp maybe_put_non_empty_list(map, key, list), do: Map.put(map, key, list)
 
   def strip_classification_metadata(metadata) when is_map(metadata) do
     Enum.reduce(@classification_metadata_keys, metadata, &Map.delete(&2, &1))

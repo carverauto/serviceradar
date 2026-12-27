@@ -148,6 +148,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/ptz/(move|hold|stop|preset|release)$}},
       {"POST", ~r{^/api/query$}},
       {"GET", ~r{^/api/srql/catalog$}},
+      {"GET", ~r{^/api/devices/[^/]+/classification$}},
       {"GET", ~r{^/api/cameras/search$}},
       {"GET", ~r{^/api/cameras/[^/]+/snapshot$}},
       {"GET", ~r{^/api/cameras/[^/]+/timeline$}},

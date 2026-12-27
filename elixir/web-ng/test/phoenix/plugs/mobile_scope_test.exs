@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     {"POST", "/api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/ptz/release"},
     {"POST", "/api/query"},
     {"GET", "/api/srql/catalog"},
+    {"GET", "/api/devices/dev-synthetic-01/classification"},
     {"GET", "/api/cameras/search"},
     {"GET", "/api/cameras/00000000-0000-4000-8000-0000000000c1/snapshot"},
     {"GET", "/api/cameras/00000000-0000-4000-8000-0000000000c1/timeline"},

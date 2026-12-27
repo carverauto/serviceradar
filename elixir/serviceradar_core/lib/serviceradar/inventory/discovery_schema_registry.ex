@@ -106,6 +106,13 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistry do
       policy_class: :enrichment_only,
       subject: :agent_host,
       decoder: Decoders.Process
+    },
+    "serviceradar.netprobe.asset_classification.v1" => %{
+      source: "passive-netprobe",
+      identity_source: "netprobe_asset_classification",
+      policy_class: :enrichment_only,
+      subject: :observed_host,
+      decoder: Decoders.AssetClassification
     }
   }
 

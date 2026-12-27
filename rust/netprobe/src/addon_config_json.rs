@@ -68,11 +68,29 @@ impl Default for AddonConfigJson {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct CaptureFlagsJson {
+    #[serde(default)]
+    pub dhcp_hostname: bool,
+    #[serde(default)]
+    pub dhcp_vendor_class: bool,
+    #[serde(default)]
+    pub http_uri: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct DpiJson {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub protocols: Vec<String>,
+    #[serde(default)]
+    pub max_events_per_sec: u32,
+    #[serde(default)]
+    pub cpu_budget_pct: u32,
+    #[serde(default)]
+    pub allow_passive_host_creation: bool,
+    #[serde(default)]
+    pub capture: CaptureFlagsJson,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

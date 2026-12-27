@@ -8,11 +8,14 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
   """
 
   alias ServiceRadar.Cluster.ClusterRPC
+  alias ServiceRadar.Inventory.AssetClassification
+  alias ServiceRadar.Inventory.ClassificationRulePack
   alias ServiceRadar.YAMLDocument
 
   require Logger
 
   @persistent_term_key {__MODULE__, :rules}
+  @rule_pack_key {__MODULE__, :rule_pack}
   @default_rules_dir "/var/lib/serviceradar/rules/device-enrichment"
 
   # A rule file of up to 1 MiB stays well inside each of these.
@@ -92,14 +95,37 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
   def classify(update) when is_map(update) do
     ctx = build_context(update)
 
-    rules()
-    |> Enum.find(&matches_rule?(&1, ctx))
-    |> apply_rule(ctx)
+    yaml_result =
+      rules()
+      |> Enum.find(&matches_rule?(&1, ctx))
+      |> apply_rule(ctx)
+
+    pack_result =
+      case rule_pack() do
+        nil -> nil
+        pack -> ClassificationRulePack.evaluate(pack, rule_pack_context(update, ctx))
+      end
+
+    fuse_classifications(yaml_result, pack_result, ctx)
+  end
+
+  @doc "Returns metadata about the loaded shared JSON classification rule pack, if available."
+  @spec rule_pack_info() ::
+          %{pack_version: String.t(), sha256: String.t(), rule_count: non_neg_integer()} | nil
+  def rule_pack_info do
+    case rule_pack() do
+      %{pack_version: version, sha256: sha256, rules: rules} ->
+        %{pack_version: version, sha256: sha256, rule_count: length(rules)}
+
+      _ ->
+        nil
+    end
   end
 
   @spec reload() :: :ok
   def reload do
     :persistent_term.erase(@persistent_term_key)
+    :persistent_term.erase(@rule_pack_key)
     :ok
   end
 
@@ -194,6 +220,115 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
       loaded ->
         loaded
     end
+  end
+
+  defp rule_pack do
+    case :persistent_term.get(@rule_pack_key, :missing) do
+      :missing ->
+        loaded =
+          case ClassificationRulePack.load_bundled() do
+            {:ok, pack} ->
+              pack
+
+            {:error, reason} ->
+              Logger.warning("Asset classification rule pack unavailable: #{inspect(reason)}")
+              nil
+          end
+
+        :persistent_term.put(@rule_pack_key, loaded)
+        loaded
+
+      loaded ->
+        loaded
+    end
+  end
+
+  defp rule_pack_context(update, ctx) do
+    metadata = Map.get(update, :metadata) || %{}
+    passive = Map.get(metadata, "passive_classification") || %{}
+
+    protocols =
+      AssetClassification.normalize_protocols(
+        List.wrap(metadata["observed_protocols"]) ++ List.wrap(passive["observed_protocols"])
+      )
+
+    mdns_services =
+      case Map.get(ctx, "mdns.service_types") do
+        list when is_list(list) -> list
+        value when is_binary(value) -> String.split(value, ~r/[,\s]+/, trim: true)
+        _ -> []
+      end
+
+    %{
+      "sys_descr" => Map.get(ctx, "sys_descr_raw"),
+      "sys_object_id" => Map.get(ctx, "sys_object_id"),
+      "dhcp_vendor_class" => passive["captured_vendor_class"] || metadata["dhcp_vendor_class"],
+      "dhcp_prl_csv" => passive["dhcp_prl_csv"] || metadata["dhcp_prl_csv"],
+      "ssdp_target_type" => passive["ssdp_target_type"] || metadata["ssdp_target_type"],
+      "ssdp_server" => passive["ssdp_server"] || metadata["ssdp_server"],
+      "nbns_roles" => List.wrap(passive["nbns_roles"]),
+      "onvif_types" => List.wrap(passive["onvif_types"]),
+      "rtsp_server" => passive["rtsp_server"],
+      "sip_banner" => passive["sip_banner"],
+      "mdns_services" => mdns_services,
+      "p0f_os_family" => Map.get(ctx, "passive_fingerprint.tcp.os_family"),
+      "ja4" => Map.get(ctx, "passive_fingerprint.tls.ja4"),
+      "hassh" => passive["hassh"],
+      "recog_product" => passive["recog_product"],
+      "observed_protocols" => protocols,
+      "mac_vendor" => metadata["mac_vendor"]
+    }
+  end
+
+  defp fuse_classifications(yaml_result, nil, _ctx), do: yaml_result
+
+  defp fuse_classifications(%{rule_id: nil}, pack_result, _ctx) do
+    %{
+      vendor_name: pack_result.vendor_name,
+      model: pack_result.model,
+      type: pack_result.type,
+      type_id: pack_result.type_id,
+      os_family: pack_result.os_family,
+      device_class: pack_result.device_class,
+      purdue_level: pack_result.purdue_level,
+      firmware_version: pack_result.firmware_version,
+      rule_id: pack_result.rule_id,
+      confidence: pack_result.confidence,
+      reason: pack_result.reason,
+      source: pack_result.source,
+      pack_version: pack_result.pack_version,
+      evidence: pack_result.evidence,
+      disagreement: pack_result.disagreement
+    }
+  end
+
+  defp fuse_classifications(yaml_result, pack_result, _ctx) do
+    yaml_conf = yaml_result.confidence || 0
+
+    yaml_evidence = [
+      %{
+        "family" => "yaml_rule",
+        "signal" => yaml_result.source,
+        "rule_id" => yaml_result.rule_id,
+        "weight" => yaml_conf,
+        "disagreement" => false
+      }
+    ]
+
+    merged_evidence =
+      AssetClassification.normalize_evidence(pack_result.evidence ++ yaml_evidence)
+
+    # Built-in and operator YAML rules keep precedence over the shared JSON
+    # rule pack for single-valued type/vendor/model outputs; the rule pack
+    # contributes semantic device_class, purdue_level, firmware, pack version,
+    # and fused evidence additively.
+    yaml_result
+    |> Map.put(:device_class, pack_result.device_class)
+    |> Map.put(:purdue_level, pack_result.purdue_level)
+    |> Map.put(:firmware_version, pack_result.firmware_version)
+    |> Map.put(:pack_version, pack_result.pack_version)
+    |> Map.put(:evidence, merged_evidence)
+    |> Map.put(:disagreement, pack_result.disagreement)
   end
 
   defp load_rules do

@@ -33,7 +33,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompilerTest do
       assert config["capture_interfaces"] == []
       assert config["binary_overrides"] == %{}
       assert config["device_bindings"] == []
-      assert config["dpi"] == %{"enabled" => false, "protocols" => []}
+
+      assert config["dpi"] == %{
+               "enabled" => false,
+               "protocols" => [],
+               "max_events_per_sec" => 0,
+               "cpu_budget_pct" => 0,
+               "allow_passive_host_creation" => false,
+               "capture" => %{
+                 "dhcp_hostname" => false,
+                 "dhcp_vendor_class" => false,
+                 "http_uri" => false
+               }
+             }
+
       assert config["flow_attribution"] == %{"tcp" => false, "udp" => false, "quic" => false}
       assert config["process_snapshot_interval_s"] == 0
       assert config["default_sample_interval_ms"] == 0
@@ -80,7 +93,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompilerTest do
       assert config["enabled"] == true
       assert config["default_sample_interval_ms"] == 60_000
       assert config["capture_interfaces"] == ["eth0"]
-      assert config["dpi"] == %{"enabled" => false, "protocols" => []}
+
+      assert config["dpi"] == %{
+               "enabled" => false,
+               "protocols" => [],
+               "max_events_per_sec" => 0,
+               "cpu_budget_pct" => 0,
+               "allow_passive_host_creation" => false,
+               "capture" => %{
+                 "dhcp_hostname" => false,
+                 "dhcp_vendor_class" => false,
+                 "http_uri" => false
+               }
+             }
+
       assert config["flow_attribution"] == %{"tcp" => false, "udp" => false, "quic" => false}
       assert config["process_snapshot_interval_s"] == 0
 
@@ -89,7 +115,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompilerTest do
                  "ip" => "192.0.2.10",
                  "profile_name" => "High Priority",
                  "fingerprint" => %{"tcp" => false, "tls" => true, "http" => true},
-                 "dpi" => %{"enabled" => false, "protocols" => []},
+                 "dpi" => %{
+                   "enabled" => false,
+                   "protocols" => [],
+                   "max_events_per_sec" => 0,
+                   "cpu_budget_pct" => 0,
+                   "allow_passive_host_creation" => false,
+                   "capture" => %{
+                     "dhcp_hostname" => false,
+                     "dhcp_vendor_class" => false,
+                     "http_uri" => false
+                   }
+                 },
                  "sample_interval_ms" => 60_000
                }
              ] = config["device_bindings"]
@@ -177,11 +214,33 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompilerTest do
           "10.1.2.3"
         )
 
-      assert config["dpi"] == %{"enabled" => true, "protocols" => ["dns", "http1", "ssh"]}
+      assert config["dpi"] == %{
+               "enabled" => true,
+               "protocols" => ["dns", "http1", "ssh"],
+               "max_events_per_sec" => 0,
+               "cpu_budget_pct" => 0,
+               "allow_passive_host_creation" => false,
+               "capture" => %{
+                 "dhcp_hostname" => false,
+                 "dhcp_vendor_class" => false,
+                 "http_uri" => false
+               }
+             }
 
       assert [
                %{
-                 "dpi" => %{"enabled" => true, "protocols" => ["dns", "http1", "ssh"]}
+                 "dpi" => %{
+                   "enabled" => true,
+                   "protocols" => ["dns", "http1", "ssh"],
+                   "max_events_per_sec" => 0,
+                   "cpu_budget_pct" => 0,
+                   "allow_passive_host_creation" => false,
+                   "capture" => %{
+                     "dhcp_hostname" => false,
+                     "dhcp_vendor_class" => false,
+                     "http_uri" => false
+                   }
+                 }
                }
              ] = config["device_bindings"]
     end

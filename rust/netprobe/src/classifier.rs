@@ -798,6 +798,37 @@ impl HostSignalCache {
     }
 }
 
+/// Returns true only when a passive observation is eligible to emit a companion
+/// on-segment presence sighting for unmanaged host discovery (Phase 3, Task 3.2).
+///
+/// Requires explicit opt-in (`allow_passive_host_creation`), an L2 broadcast or
+/// multicast frame (unicast OT responses such as Modbus FC 43/14 stay
+/// enrichment-only), on-segment `SegmentScope` verification (`!off_segment`), an
+/// anchorable non-randomized source MAC, and a usable bound IP (if present).
+pub fn should_emit_companion_presence(
+    allow_passive_host_creation: bool,
+    is_l2_broadcast_or_multicast: bool,
+    off_segment: bool,
+    mac: Option<MacAddress>,
+    ip: Option<IpAddr>,
+) -> bool {
+    if !allow_passive_host_creation || !is_l2_broadcast_or_multicast || off_segment {
+        return false;
+    }
+    let Some(mac) = mac else {
+        return false;
+    };
+    if mac.is_group() || mac.is_locally_administered() {
+        return false;
+    }
+    if let Some(ip) = ip
+        && (ip.is_unspecified() || ip.is_loopback())
+    {
+        return false;
+    }
+    true
+}
+
 /// Evaluates a versioned `RulePack` over a `HostSignalCache`.
 pub struct ClassifierEngine {
     pack: Arc<RulePack>,
@@ -1148,6 +1179,80 @@ fn default_true() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn companion_presence_enforces_dire_safe_broadcast_and_mac_gates() {
+        let burned_in = MacAddress::new([0x00, 0x00, 0x5e, 0x00, 0x53, 0x21]);
+        let randomized = MacAddress::new([0x02, 0x00, 0x5e, 0x00, 0x53, 0x23]);
+        let usable_ip: IpAddr = "192.0.2.50".parse().unwrap();
+        let unspecified: IpAddr = "0.0.0.0".parse().unwrap();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+        // Default off
+        assert!(!should_emit_companion_presence(
+            false,
+            true,
+            false,
+            Some(burned_in),
+            Some(usable_ip),
+        ));
+        // Unicast OT response stays enrichment-only even when opted in
+        assert!(!should_emit_companion_presence(
+            true,
+            false,
+            false,
+            Some(burned_in),
+            Some(usable_ip),
+        ));
+        // Off-segment routed frame denied
+        assert!(!should_emit_companion_presence(
+            true,
+            true,
+            true,
+            Some(burned_in),
+            Some(usable_ip),
+        ));
+        // Randomized MAC denied even with a valid IP
+        assert!(!should_emit_companion_presence(
+            true,
+            true,
+            false,
+            Some(randomized),
+            Some(usable_ip),
+        ));
+        // Missing MAC denied (no alias-IP substitute)
+        assert!(!should_emit_companion_presence(
+            true,
+            true,
+            false,
+            None,
+            Some(usable_ip),
+        ));
+        // Unspecified / loopback IPs denied
+        assert!(!should_emit_companion_presence(
+            true,
+            true,
+            false,
+            Some(burned_in),
+            Some(unspecified),
+        ));
+        assert!(!should_emit_companion_presence(
+            true,
+            true,
+            false,
+            Some(burned_in),
+            Some(loopback),
+        ));
+        // Eligible on-segment broadcast/multicast with burned-in MAC and usable IP passes
+        assert!(should_emit_companion_presence(
+            true,
+            true,
+            false,
+            Some(burned_in),
+            Some(usable_ip),
+        ));
+    }
     use super::*;
 
     fn test_engine(capture_flags: CaptureFlags) -> ClassifierEngine {

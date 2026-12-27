@@ -181,13 +181,55 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompiler do
     protocols =
       normalize_dpi_protocols(Map.get(dpi, "protocols", Map.get(dpi, :protocols, [])), dpi)
 
+    capture = Map.get(dpi, "capture", Map.get(dpi, :capture, %{}))
+
     %{
       "enabled" => Map.get(dpi, "enabled", Map.get(dpi, :enabled, protocols != [])) == true,
-      "protocols" => protocols
+      "protocols" => protocols,
+      "max_events_per_sec" =>
+        non_neg_int(Map.get(dpi, "max_events_per_sec", Map.get(dpi, :max_events_per_sec, 0))),
+      "cpu_budget_pct" =>
+        dpi
+        |> Map.get("cpu_budget_pct", Map.get(dpi, :cpu_budget_pct, 0))
+        |> non_neg_int()
+        |> min(100),
+      "allow_passive_host_creation" =>
+        Map.get(
+          dpi,
+          "allow_passive_host_creation",
+          Map.get(dpi, :allow_passive_host_creation, false)
+        ) == true,
+      "capture" => normalize_capture_flags(capture)
     }
   end
 
-  defp normalize_dpi(_dpi), do: %{"enabled" => false, "protocols" => []}
+  defp normalize_dpi(_dpi) do
+    %{
+      "enabled" => false,
+      "protocols" => [],
+      "max_events_per_sec" => 0,
+      "cpu_budget_pct" => 0,
+      "allow_passive_host_creation" => false,
+      "capture" => normalize_capture_flags(nil)
+    }
+  end
+
+  defp normalize_capture_flags(capture) when is_map(capture) do
+    %{
+      "dhcp_hostname" =>
+        Map.get(capture, "dhcp_hostname", Map.get(capture, :dhcp_hostname, false)) == true,
+      "dhcp_vendor_class" =>
+        Map.get(capture, "dhcp_vendor_class", Map.get(capture, :dhcp_vendor_class, false)) == true,
+      "http_uri" => Map.get(capture, "http_uri", Map.get(capture, :http_uri, false)) == true
+    }
+  end
+
+  defp normalize_capture_flags(_capture) do
+    %{"dhcp_hostname" => false, "dhcp_vendor_class" => false, "http_uri" => false}
+  end
+
+  defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
+  defp non_neg_int(_value), do: 0
 
   defp normalize_flow_attribution(flow_attribution) when is_map(flow_attribution) do
     %{
@@ -219,7 +261,37 @@ defmodule ServiceRadar.AgentConfig.Compilers.VisibilityCompiler do
     "ftp" => "ftp",
     "quic" => "quic",
     "mqtt" => "mqtt",
-    "bittorrent" => "bittorrent"
+    "bittorrent" => "bittorrent",
+    # Phase 1 IT/IoT passive classification dissectors
+    "dhcp" => "dhcpv4_asset",
+    "dhcpv4-asset" => "dhcpv4_asset",
+    "dhcpv6-asset" => "dhcpv6_asset",
+    "ssdp" => "ssdp_upnp",
+    "ssdp-upnp" => "ssdp_upnp",
+    "nbns" => "nbns_role",
+    "nbns-role" => "nbns_role",
+    "llmnr" => "llmnr_header",
+    "llmnr-header" => "llmnr_header",
+    "ipp" => "ipp_jetdirect",
+    "jetdirect" => "ipp_jetdirect",
+    "ipp-jetdirect" => "ipp_jetdirect",
+    "rtsp" => "rtsp_onvif",
+    "onvif" => "rtsp_onvif",
+    "rtsp-onvif" => "rtsp_onvif",
+    "sip" => "sip_sdp",
+    "sdp" => "sip_sdp",
+    "sip-sdp" => "sip_sdp",
+    "snmp-passive" => "snmp_passive",
+    # Phase 2 OT/ICS/BMS passive dissectors (opt-in, default off)
+    "modbus-tcp" => "modbus_tcp",
+    "ethernet-ip-cip" => "ethernet_ip_cip",
+    "bacnet-ip" => "bacnet_ip",
+    "s7comm" => "s7comm",
+    "opc-ua" => "opc_ua",
+    "dnp3" => "dnp3",
+    "iec104" => "iec104",
+    "profinet-dcp" => "profinet_dcp",
+    "cea852-lonworks" => "cea852_lonworks"
   }
   @dpi_protocols @dpi_protocol_aliases |> Map.values() |> Enum.uniq()
 

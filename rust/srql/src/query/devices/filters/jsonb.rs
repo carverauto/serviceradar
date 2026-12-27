@@ -6,7 +6,7 @@ use crate::{
 use diesel::{
     dsl::{not, sql},
     prelude::*,
-    sql_types::{Array, Bool, Text},
+    sql_types::{Array, BigInt, Bool, Text},
 };
 
 pub(in crate::query::devices) fn parse_bool(raw: &str) -> Result<bool> {
@@ -120,4 +120,72 @@ pub(super) fn apply_tags_filter<'a>(
             "tags filter only supports equality and list filters".into(),
         )),
     }
+}
+
+pub(super) fn apply_jsonb_array_filter<'a>(
+    query: DeviceQuery<'a>,
+    filter: &Filter,
+    column: &str,
+    key: &str,
+) -> Result<DeviceQuery<'a>> {
+    let array_expr = format!("coalesce({column}->'{key}', '[]'::jsonb)");
+
+    match filter.op {
+        FilterOp::Eq | FilterOp::NotEq => {
+            let value = filter.value.as_scalar()?.to_string();
+            let expr = sql::<Bool>(&format!("{array_expr} ? ")).bind::<Text, _>(value);
+            if matches!(filter.op, FilterOp::NotEq) {
+                Ok(query.filter(not(expr)))
+            } else {
+                Ok(query.filter(expr))
+            }
+        }
+        FilterOp::In | FilterOp::NotIn => {
+            let values = filter.value.as_list()?.to_vec();
+            if values.is_empty() {
+                return Ok(query);
+            }
+            let expr = sql::<Bool>(&format!("{array_expr} ?| ")).bind::<Array<Text>, _>(values);
+            if matches!(filter.op, FilterOp::NotIn) {
+                Ok(query.filter(not(expr)))
+            } else {
+                Ok(query.filter(expr))
+            }
+        }
+        _ => Err(ServiceError::InvalidRequest(format!(
+            "JSONB array field '{column}.{key}' only supports equality and list filters"
+        ))),
+    }
+}
+
+pub(super) fn apply_jsonb_int_filter<'a>(
+    query: DeviceQuery<'a>,
+    filter: &Filter,
+    column: &str,
+    key: &str,
+) -> Result<DeviceQuery<'a>> {
+    let value: i64 =
+        filter.value.as_scalar()?.parse().map_err(|_| {
+            ServiceError::InvalidRequest(format!("field '{key}' must be an integer"))
+        })?;
+    let int_expr = format!(
+        "(CASE WHEN ({column}->>'{key}') ~ '^-?[0-9]+$' THEN ({column}->>'{key}')::bigint ELSE NULL END)"
+    );
+
+    let op_sql = match filter.op {
+        FilterOp::Eq => "=",
+        FilterOp::NotEq => "!=",
+        FilterOp::Gt => ">",
+        FilterOp::Gte => ">=",
+        FilterOp::Lt => "<",
+        FilterOp::Lte => "<=",
+        _ => {
+            return Err(ServiceError::InvalidRequest(format!(
+                "numeric field '{key}' only supports equality and comparison filters"
+            )));
+        }
+    };
+
+    let expr = sql::<Bool>(&format!("{int_expr} {op_sql} ")).bind::<BigInt, _>(value);
+    Ok(query.filter(expr))
 }
