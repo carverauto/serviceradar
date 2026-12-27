@@ -429,7 +429,9 @@ restricts scans to inventory until the lookup succeeds.
 
 When restricted, each target must match the inventory IP of a non-deleted
 device the requester can view. Without `devices.view`, every target fails
-this check. If any target fails, ServiceRadar refuses the entire scan.
+this check. If any target fails, ServiceRadar refuses the entire scan,
+creates no agent command, and removes the pending run from scan history.
+
 `POST /api/v1/scans` returns HTTP 409 with `error` set to
 `targets_not_in_inventory` and only the rejected addresses in `missing`.
 The scan page lists those addresses and lets users with permission add
