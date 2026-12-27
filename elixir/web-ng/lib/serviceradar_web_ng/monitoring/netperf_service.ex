@@ -146,16 +146,11 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   defp do_update_policy(scope, policy, attrs, opts) do
-    responder_ids = Keyword.get(opts, :responder_ids)
-
-    cond do
-      attrs == %{} and not is_list(responder_ids) ->
-        {:error, :empty_update}
-
-      is_list(responder_ids) ->
+    case Keyword.get(opts, :responder_ids) do
+      responder_ids when is_list(responder_ids) ->
         save_policy_with_responders(:edit_policy, policy, attrs, responder_ids, scope)
 
-      true ->
+      _ ->
         with {:ok, updated} <- NetperfPolicy.update_policy(policy, attrs, scope: scope) do
           reload_policy(updated.id, scope)
         end
@@ -288,8 +283,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
-  defp do_update_responder(_scope, _responder, attrs) when map_size(attrs) == 0, do: {:error, :empty_update}
-
   defp do_update_responder(scope, responder, attrs) do
     {enabled, field_attrs} = Map.pop(attrs, :enabled)
 
@@ -395,14 +388,8 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   def update_profile(scope, id, attrs) when is_binary(id) and is_map(attrs) do
     with {:ok, scope} <- authorize(scope),
          {:ok, profile} <- fetch_profile(scope, id) do
-      do_update_profile(scope, profile, attrs)
+      NetperfProfile.update_profile(profile, attrs, scope: scope)
     end
-  end
-
-  defp do_update_profile(_scope, _profile, attrs) when map_size(attrs) == 0, do: {:error, :empty_update}
-
-  defp do_update_profile(scope, profile, attrs) do
-    NetperfProfile.update_profile(profile, attrs, scope: scope)
   end
 
   @doc "Deletes a Netperf profile by ID."
