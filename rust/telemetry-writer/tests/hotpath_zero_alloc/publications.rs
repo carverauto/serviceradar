@@ -226,3 +226,67 @@ fn mtr_broadcast_handoff_reuses_summary_slots() {
         assert_eq!(summary["commands"][15]["command_id"], "example-command");
     }
 }
+
+#[test]
+fn large_inline_log_reuses_projection_and_encoded_buffers_after_ack() {
+    use super::{MessageView, ScratchArena, SinkFormat, TransformContext, TransformOutcome,
+        TransformOutputs, SYNTHETIC_TS_MICROS, build_otlp_logs_payload, payloads::snapshots_with_settings,
+        dispatch_dataset, prealloc_sinks, DatasetId};
+
+    let body = format!("accepted connection {}", "x".repeat(8192));
+    let payload = build_otlp_logs_payload("sýslog.example.com", &body, "192.0.2.1");
+    let msg = MessageView {
+        subject: "logs.normalized.syslog",
+        payload: &payload,
+        nats_msg_id: Some("00000000-0000-4000-8000-000000000003"),
+        stream: "LOGS",
+        stream_seq: 3,
+        ingest_identity: "agent-example-01",
+        ingest_agent_id: "agent-example-01",
+        ingest_partition: "default",
+        log_schema: Some("otlp-normalized-v1"),
+        content_type: None,
+        otlp_signal: None,
+        leaf_source: None,
+        late_admission_grant: None,
+        edge_transport_provenance: None,
+        reply_to: None, ruleset_id: None,
+        received_at_us: SYNTHETIC_TS_MICROS,
+    };
+    let ctx = TransformContext {
+        snapshots: &snapshots_with_settings(br#"{"candidate_inline_max_bytes":32768}"#),
+        starrocks_enabled: true,
+        msg_idx: 1,
+    };
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let mut outputs = TransformOutputs::with_capacity(256);
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
+    let mut cycle = || {
+        let result = dispatch_dataset(DatasetId::Logs, &msg, &ctx, &mut arena,
+            &mut sinks, &mut outputs).unwrap();
+        assert_eq!(result, TransformOutcome::Stored);
+        assert_eq!(outputs.candidates.len(), 1);
+        assert!(outputs.candidates[0].inline_payload_json.contains(body.as_str()));
+        let now = Instant::now();
+        queue.enqueue_candidate(1, &outputs.candidates[0], false, now);
+        outputs.clear();
+        let item = queue.pop_due(now).expect("inline candidate");
+        assert!(item.subject.starts_with("alerts.candidates."));
+        assert!(item.encoded.len() > 8192);
+        queue.complete(item);
+        assert!(queue.is_empty());
+        for sink in &mut sinks {
+            sink.clear_reuse();
+        }
+        arena.reset_scratch();
+    };
+    for _ in 0..4 {
+        cycle();
+    }
+    sealed(|| {
+        for _ in 0..4 {
+            cycle();
+        }
+    });
+}

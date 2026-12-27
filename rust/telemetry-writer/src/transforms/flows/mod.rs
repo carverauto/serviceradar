@@ -75,6 +75,13 @@ pub(super) fn write_str_slice_json(items: &[String], dst: &mut String) {
 // Helpers
 // ---------------------------------------------------------------------------
 
+fn counter_total(base: u64, inbound: u64, outbound: u64) -> u64 {
+    match (inbound, outbound) {
+        (0, 0) => base,
+        _ => inbound.saturating_add(outbound),
+    }
+}
+
 /// Converts an unsigned wire counter to a signed BIGINT column value.
 pub(super) fn row_rejected(err: &crate::arena::RowError) -> TransformOutcome {
     TransformOutcome::DeadLetter {

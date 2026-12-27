@@ -29,6 +29,7 @@ pub(super) fn string_field(dst: &mut String, key: &str, value: &str) {
 
 fn acquire(outputs: &mut TransformOutputs, rule: &str, revision: u64, recovery: bool, id: &str) -> Candidate {
     let mut c = outputs.candidate_pool.pop().unwrap_or_default();
+    outputs.candidate_pool_bytes -= TransformOutputs::candidate_bytes(&c);
     prost::Message::clear(&mut c);
     for field in [
         &mut c.group_key, &mut c.group_values_json, &mut c.record_id,
@@ -373,7 +374,6 @@ fn large_log_fanout_never_buffers_inline_payloads() {
         assert!(c.inline_payload_json.is_empty() && c.inline_payload_json.capacity() <= 4096);
         assert_eq!(c.rule_read_fields_json, "{}");
     }
-    out.deferred_candidates[0].inline_payload_json.reserve(600 * 1024);
     out.clear();
     assert_eq!(out.candidate_pool.len(), 128);
     let retained: usize = out.candidate_pool.iter().map(|c| c.inline_payload_json.capacity()).sum();
@@ -460,7 +460,7 @@ fn core_template_aliases_and_match_values_survive_both_envelopes() {
 }
 
 #[test]
-fn recycling_large_inline_fanout_releases_payload_storage() {
+fn recycling_large_inline_fanout_respects_pool_budget() {
     let mut out = TransformOutputs::default();
     let row = serde_json::json!({"body":"x".repeat(300 * 1024)});
     let fields = vec!["body".into()].into();
@@ -471,13 +471,13 @@ fn recycling_large_inline_fanout_releases_payload_storage() {
     assert_eq!(out.candidates.len(), 64);
     assert!(out.candidates.iter().all(|c| c.inline_payload_json.len() > 300 * 1024));
     out.clear();
-    assert_eq!(out.candidate_pool.len(), 64);
-    for c in &out.candidate_pool {
-        let retained = c.candidate_id.capacity() + [
+    let retained: usize = out.candidate_pool.iter().map(|c| {
+        c.candidate_id.capacity() + [
             &c.rule_id, &c.group_key, &c.group_values_json, &c.signal_type, &c.record_id,
             &c.stored_table, &c.stored_record_ref, &c.seasonal_disposition,
             &c.rule_read_fields_json, &c.inline_payload_json,
-        ].iter().map(|s| s.capacity()).sum::<usize>();
-        assert!(retained <= 16 * 1024 * 1024 / 4096);
-    }
+        ].iter().map(|s| s.capacity()).sum::<usize>()
+    }).sum();
+    assert!((300 * 1024..=16 * 1024 * 1024).contains(&retained));
+    assert_eq!(out.candidate_pool_bytes, retained);
 }

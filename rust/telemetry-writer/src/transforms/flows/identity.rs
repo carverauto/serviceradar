@@ -12,16 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Flow record identity matching Elixir
-//! `ServiceRadar.Analytics.StarRocks.Identity.hash_observation/1` and the
-//! `FieldParser.parse_timestamp/1` instants it hashes.
-
 use std::io::Write as _;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use crate::transforms::ids::encode_hex_lower;
+use crate::transforms::ids::{deterministic_uuid_v7, timestamp_ms_from_micros};
 
 /// An Elixir `DateTime` in UTC: an instant plus the sub-second precision
 /// `DateTime.to_string/1` prints.
@@ -206,9 +201,8 @@ fn write_json_to_writer(v: &Value, out: &mut Vec<u8>) {
 /// The 24 hashed fields in `Identity.hash_observation/1` order.
 pub(super) const OBSERVATION_PARTS: usize = 24;
 
-/// `"obs-"` followed by the first 32 lowercase hex digits of SHA-256 over the
-/// parts joined with `|`.
 pub(super) fn hash_observation(
+    time_us: i64,
     parts: &[Part<'_>; OBSERVATION_PARTS],
     writer: &mut Vec<u8>,
     out: &mut [u8; 36],
@@ -220,7 +214,5 @@ pub(super) fn hash_observation(
         }
         part.write_to(writer);
     }
-    let digest = Sha256::digest(writer.as_slice());
-    out[..4].copy_from_slice(b"obs-");
-    encode_hex_lower(&digest[..16], &mut out[4..36]);
+    deterministic_uuid_v7(timestamp_ms_from_micros(time_us), writer, out);
 }

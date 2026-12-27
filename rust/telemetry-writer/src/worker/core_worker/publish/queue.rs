@@ -78,6 +78,7 @@ pub struct PendingPublishQueue {
     pub(super) schedule: Schedule,
     in_flight: Vec<InFlightPublish>,
     free: Vec<PendingPublish>,
+    free_bytes: usize,
     report: ReapReport,
     pub(super) seen: crate::transforms::PendingSeenKeys,
     max_concurrent: usize,
@@ -85,6 +86,13 @@ pub struct PendingPublishQueue {
     max_pending: usize,
     max_backoff: Duration,
     attempt_timeout: Duration,
+}
+
+impl PendingPublish {
+    fn retained_bytes(&self) -> usize {
+        self.subject.capacity() + self.msg_id.capacity() + self.encoded.capacity()
+            + self.order_key.as_ref().map_or(0, |key| key.capacity())
+    }
 }
 
 impl PendingPublishQueue {
@@ -108,6 +116,7 @@ impl PendingPublishQueue {
             schedule: Schedule::new(max_pending),
             in_flight: Vec::with_capacity(max_concurrent),
             free: Vec::with_capacity(max_pending),
+            free_bytes: 0,
             report: ReapReport::default(),
             seen: Default::default(),
             max_concurrent: max_concurrent.max(1),
@@ -150,6 +159,7 @@ impl PendingPublishQueue {
 
     fn slot(&mut self, msg_idx: u32, kind: PubKind, now: Instant) -> PendingPublish {
         if let Some(mut slot) = self.free.pop() {
+            self.free_bytes -= slot.retained_bytes();
             slot.msg_idx = msg_idx;
             slot.kind = kind;
             slot.attempts = 0;
@@ -216,9 +226,9 @@ impl PendingPublishQueue {
         self.schedule.complete(&item);
         if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. })
             && self.free.len() < crate::transforms::MAX_POOLED_OUTPUTS
-            && item.subject.capacity() + item.msg_id.capacity() + item.encoded.capacity()
-                + item.order_key.as_ref().map_or(0, |key| key.capacity()) <= crate::transforms::MAX_SLOT_BYTES
+            && self.free_bytes + item.retained_bytes() <= crate::transforms::MAX_POOL_BYTES
         {
+            self.free_bytes += item.retained_bytes();
             self.free.push(item);
         }
     }
@@ -378,7 +388,7 @@ impl PendingPublishQueue {
 }
 
 #[test]
-fn completed_large_publications_do_not_pin_encoded_buffers() {
+fn completed_large_publications_respect_pool_budget() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
     let now = Instant::now();
     let mut candidate = Candidate {
@@ -399,5 +409,6 @@ fn completed_large_publications_do_not_pin_encoded_buffers() {
         item.encoded.capacity() + item.subject.capacity() + item.msg_id.capacity()
             + item.order_key.as_ref().unwrap().capacity()
     }).sum();
-    assert!(retained <= 16 * 1024 * 1024);
+    assert!((300 * 1024..=16 * 1024 * 1024).contains(&retained));
+    assert_eq!(queue.free_bytes, retained);
 }

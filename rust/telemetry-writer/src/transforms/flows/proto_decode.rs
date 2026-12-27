@@ -182,20 +182,12 @@ pub(super) fn transform_flow_protobuf(
     let direction_label = infer_direction_label(flow.bytes_in, flow.bytes_out);
     let dst_service_label = well_known_service(flow.proto, flow.dst_port);
 
-    let bytes_total = if flow.bytes > 0 {
-        flow.bytes
-    } else {
-        flow.bytes_in.saturating_add(flow.bytes_out)
-    };
-    let packets_total = if flow.packets > 0 {
-        flow.packets
-    } else {
-        flow.packets_in.saturating_add(flow.packets_out)
-    };
-    let (Some(bytes_total), Some(packets_total)) =
+    let bytes_total = super::counter_total(flow.bytes, flow.bytes_in, flow.bytes_out);
+    let packets_total = super::counter_total(flow.packets, flow.packets_in, flow.packets_out);
+    let (Some(bytes_i64), Some(packets_i64)) =
         (counter_i64(bytes_total), counter_i64(packets_total))
     else {
-        return Ok(out_of_range("bytes_total/packets_total", bytes_total));
+        return Ok(out_of_range("bytes_total/packets_total", bytes_total.max(packets_total)));
     };
 
     let src_ip_str = src_ip.map(|(_, s)| s);
@@ -210,8 +202,8 @@ pub(super) fn transform_flow_protobuf(
         Part::nonzero(u64::from(flow.dst_port)),
         Part::nonzero(u64::from(flow.proto)),
         Part::opt_str(sampler_str),
-        Part::Unsigned(flow.bytes),
-        Part::Unsigned(flow.packets),
+        Part::Unsigned(bytes_total),
+        Part::Unsigned(packets_total),
         Part::nonzero(flow.bytes_out),
         Part::nonzero(flow.packets_out),
         Part::opt_time(start),
@@ -228,7 +220,7 @@ pub(super) fn transform_flow_protobuf(
         Part::Nil,
     ];
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(&parts, &mut arena.scratch_bytes, &mut obs_id_buf);
+    hash_observation(time_us, &parts, &mut arena.scratch_bytes, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) {
@@ -254,8 +246,8 @@ pub(super) fn transform_flow_protobuf(
         sink.push_opt_str(direction_label); // 15: direction_label
         sink.push_opt_str(dst_service_label); // 16: dst_service_label
         sink.push_str(app); // 17: app
-        sink.push_i64(bytes_total); // 18: bytes_total
-        sink.push_i64(packets_total); // 19: packets_total
+        sink.push_i64(bytes_i64); // 18: bytes_total
+        sink.push_i64(packets_i64); // 19: packets_total
         sink.push_opt_timestamp_micros(start_us); // 20: start_time
         sink.push_opt_timestamp_micros(end_us); // 21: end_time
         sink.push_opt_i64((flow.src_as > 0).then_some(i64::from(flow.src_as))); // 22: src_as_number

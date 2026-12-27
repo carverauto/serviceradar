@@ -284,8 +284,11 @@ pub fn event_payload(prefix: &str) -> Vec<u8> {
 }
 
 pub fn build_synthetic_snapshots() -> SnapshotRegistry {
+    snapshots_with_settings(br#"{"candidate_inline_max_bytes":1280}"#)
+}
+
+pub fn snapshots_with_settings(settings: &[u8]) -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
-    let settings = br#"{"candidate_inline_max_bytes":1280}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
     let rules = br#"{"event_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000017","enabled":true,"signal":"event",

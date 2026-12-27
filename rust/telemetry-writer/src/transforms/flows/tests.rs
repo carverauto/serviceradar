@@ -141,15 +141,64 @@ fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
 }
 
 #[test]
-fn json_flow_id_matches_elixir_observation_hash() {
+fn json_flow_uuidv7_is_preserved_by_attribution() {
     let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","src_port":443,"dst_addr":"198.51.100.20","dst_port":51000,"protocol":6,"bytes":1000,"packets":10}"#;
     let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", payload);
     assert_eq!(res, TransformOutcome::Stored);
     let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
-    assert_eq!(row["id"], "obs-29eb618863679c99957091c8dcec42d1");
+    assert_eq!(row["id"], "01977420-dc00-79eb-a188-63679c999570");
+    let update = serde_json::to_vec(&serde_json::json!({
+        "id": row["id"], "time": "2025-06-15T15:06:40Z", "attribution_version": 1, "pid": 42
+    })).unwrap();
+    let (result, mut updates) = run(transform_attribution_updates, "events.flow.attribution", &update);
+    assert_eq!(result, TransformOutcome::Stored);
+    assert_eq!(only_row(&mut updates, TableId::FlowAttributionUpdate)["id"], row["id"]);
     assert_eq!(row["src_endpoint_port"], 443);
     assert_eq!(row["dst_endpoint_port"], 51000);
     assert_eq!(row["bytes_total"], 1000);
+}
+
+#[test]
+fn ipfix_initiator_and_responder_both_count_toward_totals_and_identity() {
+    use crate::transforms::logs::tests::pb;
+    let sample = |inbound, packets| {
+        let mut flow = Vec::new();
+        for (field, value) in [
+            (1, 4), (9, 100), (10, 7), (110, 1_750_000_000_000_000_000),
+            (113, inbound), (114, 100), (115, packets), (116, 7),
+        ] {
+            pb::uint(field, value, &mut flow);
+        }
+        let (result, mut sinks) = run(transform_flows, "flows.raw.ipfix", &flow);
+        assert_eq!(result, TransformOutcome::Stored);
+        only_row(&mut sinks, TableId::OcsfNetworkActivity)
+    };
+    let row = sample(60, 3);
+    assert_eq!(row["bytes_total"], 160);
+    assert_eq!(row["packets_total"], 10);
+    assert_ne!(row["id"], sample(61, 3)["id"]);
+    assert_ne!(row["id"], sample(60, 4)["id"]);
+}
+
+#[test]
+fn json_directional_counters_supply_totals_and_identity_without_base_fields() {
+    let sample = |inbound, packets| {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "timestamp": 1750000000, "bytes_in": inbound, "bytesOut": 100,
+            "packetsIn": packets, "packets_out": 7
+        })).unwrap();
+        let (result, mut sinks) = run(transform_flows, "flows.raw.netflow", &payload);
+        assert_eq!(result, TransformOutcome::Stored);
+        only_row(&mut sinks, TableId::OcsfNetworkActivity)
+    };
+    let row = sample(60, 3);
+    assert_eq!(row["bytes_total"], 160);
+    assert_eq!(row["packets_total"], 10);
+    assert_ne!(row["id"], sample(61, 3)["id"]);
+    assert_ne!(row["id"], sample(60, 4)["id"]);
+    let overflow = br#"{"bytesIn":9223372036854775807,"bytesOut":1}"#;
+    let (result, _) = run(transform_flows, "flows.raw.netflow", overflow);
+    assert_eq!(reason(&result), "flow_field_out_of_range");
 }
 
 #[test]
@@ -168,7 +217,7 @@ fn json_flow_counter_beyond_bigint_is_dead_lettered() {
 #[test]
 fn attribution_update_without_device_uid_preserves_traffic() {
     let payload =
-        br#"{"id":"obs-0001","time":"2026-02-01T00:00:00Z","attribution_version":3,"pid":42}"#;
+        br#"{"id":"019c1650-2400-7000-8000-000000000001","time":"2026-02-01T00:00:00Z","attribution_version":3,"pid":42}"#;
     let (res, mut sinks) = run(
         transform_attribution_updates,
         "events.flow.attribution",
@@ -182,7 +231,7 @@ fn attribution_update_without_device_uid_preserves_traffic() {
 
 #[test]
 fn attribution_update_with_full_row_keeps_version_and_wide_uid() {
-    let payload = br#"{"id":"obs-0002","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":5000000000,"uid":3000000000,"partition":"default","workload_identity":{"kind":"pod"}}"#;
+    let payload = br#"{"id":"019c1650-2400-7000-8000-000000000002","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":5000000000,"uid":3000000000,"partition":"default","workload_identity":{"kind":"pod"}}"#;
     let (res, mut sinks) = run(
         transform_attribution_updates,
         "events.flow.attribution",
@@ -198,7 +247,7 @@ fn attribution_update_with_full_row_keeps_version_and_wide_uid() {
 
 #[test]
 fn attribution_update_with_scalar_document_is_dead_lettered() {
-    let payload = br#"{"id":"obs-0003","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":1,"workload_identity":7}"#;
+    let payload = br#"{"id":"019c1650-2400-7000-8000-000000000003","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":1,"workload_identity":7}"#;
     let (res, _) = run(
         transform_attribution_updates,
         "events.flow.attribution",

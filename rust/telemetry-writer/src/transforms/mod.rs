@@ -115,6 +115,7 @@ pub struct TransformOutputs {
     promotion_device: String,
     promotion_metadata: String,
     candidate_pool: Vec<Candidate>,
+    candidate_pool_bytes: usize,
     projection: Vec<u8>,
     pub(crate) seasonal_order: Vec<(usize, &'static str)>,
     pub(crate) event_rows: Vec<String>,
@@ -138,7 +139,7 @@ pub struct TransformOutputs {
 }
 
 pub(crate) const MAX_POOLED_OUTPUTS: usize = 4_096;
-pub(crate) const MAX_SLOT_BYTES: usize = 16 * 1024 * 1024 / MAX_POOLED_OUTPUTS;
+pub(crate) const MAX_POOL_BYTES: usize = 16 * 1024 * 1024;
 
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
@@ -150,6 +151,7 @@ impl TransformOutputs {
             promotion_metadata: String::new(),
             projection: Vec::new(),
             seasonal_order: Vec::new(),
+            candidate_pool_bytes: 0,
             candidate_pool: Vec::with_capacity(cap.min(MAX_POOLED_OUTPUTS)),
             event_rows: Vec::new(),
             event_count: 0,
@@ -215,23 +217,20 @@ impl TransformOutputs {
         self.state_inputs.push(input);
     }
 
-    pub(crate) fn recycle_candidate(&mut self, mut candidate: Candidate) {
-        if self.candidate_pool.len() < MAX_POOLED_OUTPUTS {
-            let mut remaining = MAX_SLOT_BYTES;
-            for field in [
-                &mut candidate.rule_id, &mut candidate.group_key, &mut candidate.group_values_json,
-                &mut candidate.signal_type, &mut candidate.record_id, &mut candidate.stored_table,
-                &mut candidate.stored_record_ref, &mut candidate.seasonal_disposition,
-                &mut candidate.rule_read_fields_json, &mut candidate.inline_payload_json,
-            ] {
-                if field.capacity() > remaining {
-                    *field = String::new();
-                }
-                remaining -= field.capacity();
-            }
-            if candidate.candidate_id.capacity() > remaining {
-                candidate.candidate_id = Vec::new();
-            }
+    fn candidate_bytes(c: &Candidate) -> usize {
+        c.candidate_id.capacity() + [
+            &c.rule_id, &c.group_key, &c.group_values_json, &c.signal_type, &c.record_id,
+            &c.stored_table, &c.stored_record_ref, &c.seasonal_disposition,
+            &c.rule_read_fields_json, &c.inline_payload_json,
+        ].iter().map(|s| s.capacity()).sum::<usize>()
+    }
+
+    pub(crate) fn recycle_candidate(&mut self, candidate: Candidate) {
+        let bytes = Self::candidate_bytes(&candidate);
+        if self.candidate_pool.len() < MAX_POOLED_OUTPUTS
+            && self.candidate_pool_bytes + bytes <= MAX_POOL_BYTES
+        {
+            self.candidate_pool_bytes += bytes;
             self.candidate_pool.push(candidate);
         }
     }

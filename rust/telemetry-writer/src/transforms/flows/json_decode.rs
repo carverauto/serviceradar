@@ -104,7 +104,6 @@ pub(super) fn transform_flow_json(
         .and_then(|t| dst_ip_parsed.and_then(|ip| t.value.prefix_tags_for(ip)));
 
     let first = |keys: &[&str]| keys.iter().find_map(|k| obj.get(*k).filter(|v| truthy(v)));
-    let safe_int = |keys: &[&str]| first(keys).and_then(Value::as_i64);
     let timestamp = obj.get("timestamp").filter(|v| !v.is_null());
     let time = timestamp
         .and_then(parse_json_timestamp)
@@ -114,15 +113,25 @@ pub(super) fn transform_flow_json(
         .map(|v| parse_json_timestamp(v).unwrap_or(ExDateTime::new(msg.received_at_us, 6)));
     let end = first(&["end_time", "endTime"])
         .map(|v| parse_json_timestamp(v).unwrap_or(ExDateTime::new(msg.received_at_us, 6)));
-    let zero = Value::from(0);
-    let octets = first(&["octets", "bytes"]).unwrap_or(&zero);
-    let packets_v = first(&["packets"]).unwrap_or(&zero);
-    let bytes = octets.as_u64().unwrap_or(0);
-    let packets = packets_v.as_u64().unwrap_or(0);
-    let bytes_in = safe_int(&["bytes_in", "bytesIn"]);
-    let bytes_out = safe_int(&["bytes_out", "bytesOut"]);
-    let packets_in = safe_int(&["packets_in", "packetsIn"]);
-    let packets_out = safe_int(&["packets_out", "packetsOut"]);
+    let mut counters = [None; 6];
+    for (slot, value) in counters.iter_mut().zip([
+        first(&["octets", "bytes"]),
+        first(&["packets"]),
+        first(&["bytes_in", "bytesIn"]),
+        first(&["bytes_out", "bytesOut"]),
+        first(&["packets_in", "packetsIn"]),
+        first(&["packets_out", "packetsOut"]),
+    ]) {
+        if let Some(value) = value {
+            let Some(n) = value.as_u64().filter(|&n| counter_i64(n).is_some()) else {
+                return Ok(out_of_range("bytes/packets", value));
+            };
+            *slot = Some(n);
+        }
+    }
+    let [bytes, packets, bytes_in, bytes_out, packets_in, packets_out] = counters;
+    let bytes = super::counter_total(bytes.unwrap_or(0), bytes_in.unwrap_or(0), bytes_out.unwrap_or(0));
+    let packets = super::counter_total(packets.unwrap_or(0), packets_in.unwrap_or(0), packets_out.unwrap_or(0));
     let (Some(bytes_i64), Some(packets_i64)) = (counter_i64(bytes), counter_i64(packets)) else {
         return Ok(out_of_range("bytes/packets", bytes.max(packets)));
     };
@@ -155,10 +164,10 @@ pub(super) fn transform_flow_json(
         dst_port_v.map_or(Part::Nil, Part::Int),
         opt_json(obj.get("protocol")),
         opt_json(sampler),
-        Part::Json(octets),
-        Part::Json(packets_v),
-        bytes_out.map_or(Part::Nil, Part::Int),
-        packets_out.map_or(Part::Nil, Part::Int),
+        Part::Unsigned(bytes),
+        Part::Unsigned(packets),
+        bytes_out.map_or(Part::Nil, Part::Unsigned),
+        packets_out.map_or(Part::Nil, Part::Unsigned),
         Part::opt_time(start),
         Part::opt_time(end),
         Part::Nil,
@@ -177,11 +186,11 @@ pub(super) fn transform_flow_json(
         Part::Nil,
     ];
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(&parts, &mut arena.scratch_bytes, &mut obs_id_buf);
+    hash_observation(time_us, &parts, &mut arena.scratch_bytes, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
     let direction_label = infer_direction_label(
-        bytes_in.and_then(|v| u64::try_from(v).ok()).unwrap_or(0),
-        bytes_out.and_then(|v| u64::try_from(v).ok()).unwrap_or(0),
+        bytes_in.unwrap_or(0),
+        bytes_out.unwrap_or(0),
     );
     let fit_i32 = |v: Option<&Value>| {
         v.and_then(Value::as_i64)
@@ -253,10 +262,10 @@ pub(super) fn transform_flow_json(
         } else {
             sink.push_null();
         } // 38
-        sink.push_opt_i64(bytes_in); // 39
-        sink.push_opt_i64(bytes_out); // 40
-        sink.push_opt_i64(packets_in); // 41
-        sink.push_opt_i64(packets_out); // 42
+        sink.push_opt_i64(bytes_in.and_then(counter_i64)); // 39
+        sink.push_opt_i64(bytes_out.and_then(counter_i64)); // 40
+        sink.push_opt_i64(packets_in.and_then(counter_i64)); // 41
+        sink.push_opt_i64(packets_out.and_then(counter_i64)); // 42
         sink.push_i32(sampling_rate); // 43
         sink.push_i32(0); // 44
         sink.push_opt_str(sampler.and_then(Value::as_str)); // 45
