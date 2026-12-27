@@ -116,6 +116,7 @@ pub(in crate::worker) struct CoreWorker {
     held: HashMap<HeldKey, HeldSource>,
     handback: Vec<jetstream_pull::AckHandle>,
     bindings: Vec<BindingState>,
+    binding_indices: HashMap<(Arc<str>, Arc<str>), usize>,
     next_poll_binding: usize,
     leases: LeaseManager,
     store_ready: bool,
@@ -204,6 +205,9 @@ impl CoreWorker {
             in_flight_loads: Vec::new(),
             held: HashMap::new(),
             handback: Vec::new(),
+            binding_indices: bindings.iter().enumerate().map(|(i, b)| {
+                ((Arc::from(b.binding.stream), Arc::from(b.durable.as_str())), i)
+            }).collect(),
             bindings,
             next_poll_binding: 0,
             leases,
@@ -465,9 +469,9 @@ impl CoreWorker {
     }
 
     /// Index of the binding a delivery came from.
-    pub(super) fn binding_index(&self, stream: &str, consumer: &str) -> Option<usize> {
-        self.bindings
-            .iter()
-            .position(|b| b.binding.stream == stream && b.durable == consumer)
+    pub(super) fn binding_index(&self, handle: &jetstream_pull::AckHandle) -> Option<usize> {
+        handle.binding_idx.or_else(|| {
+            self.binding_indices.get(&(handle.stream.clone(), handle.consumer.clone())).copied()
+        })
     }
 }

@@ -302,7 +302,9 @@ async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_tur
     }).await.unwrap();
     stream.create_consumer(jetstream::consumer::pull::Config {
         durable_name: Some("ordered".into()),
-        ack_wait: Duration::from_millis(150),
+        ack_wait: Duration::from_secs(15),
+        max_deliver: -1,
+        backoff: [15, 15, 30, 60, 300].map(Duration::from_secs).to_vec(),
         ..Default::default()
     }).await.unwrap();
     nats.js.publish("example.logs", "held".into()).await.unwrap().await.unwrap();
@@ -313,6 +315,7 @@ async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_tur
     first.pull(1, 1 << 20).await.unwrap().unwrap();
     let delivery = first.next_message().await.unwrap().unwrap();
     drop(first);
+    nats.js.publish("example.logs", "later".into()).await.unwrap().await.unwrap();
 
     let client = nats.client.clone();
     let mut requests = client.subscribe("SLOW.>").await.unwrap();
@@ -329,13 +332,17 @@ async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_tur
     });
     let slow = jetstream::with_prefix(nats.client.clone(), "SLOW");
     let session = tokio::time::timeout(Duration::from_secs(3), bind(slow)).await.unwrap().unwrap();
+    assert_eq!(session.consumer_info().num_ack_pending, 1);
+    assert_eq!(session.consumer_info().config.backoff.last(), Some(&Duration::from_secs(300)));
     worker.bindings[0].session = Some(session);
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(worker.issue_pull(0, 1, 1 << 20).await.unwrap().unwrap().is_none());
+    tokio::time::sleep(Duration::from_millis(15_250)).await;
     let start = Instant::now();
     worker.issue_pull(0, 1, 1 << 20).await.expect("recovery cancelled").unwrap().unwrap();
     assert!(start.elapsed() >= Duration::from_millis(50));
     let msg = worker.bindings[0].session.as_mut().unwrap()
         .next_message_timeout(Duration::from_secs(2)).await.unwrap().unwrap();
     assert_eq!(msg.handle.stream_sequence, delivery.handle.stream_sequence);
+    assert_eq!(msg.handle.delivered, 2);
     proxy.abort();
 }

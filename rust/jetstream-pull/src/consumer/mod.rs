@@ -8,7 +8,7 @@ use async_nats::jetstream::consumer::{self, PullConsumer, pull};
 use async_nats::jetstream::context::{
     ConsumerInfoError, ConsumerInfoErrorKind, GetStreamErrorKind,
 };
-use async_nats::jetstream::{Context, ErrorCode, Message};
+use async_nats::jetstream::{Context, ErrorCode};
 use tracing::{debug, warn};
 
 pub use self::session::PullSession;
@@ -28,7 +28,8 @@ pub enum ConsumerState {
 
 /// A message returned by [`PullSession`] paired with its move-only [`AckHandle`].
 pub struct PulledMessage {
-    pub message: Message,
+    pub message: async_nats::Message,
+    pub pending: u64,
     pub handle: AckHandle,
     pub byte_len: usize,
     local_retries: u32,

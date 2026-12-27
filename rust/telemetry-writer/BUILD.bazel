@@ -86,7 +86,11 @@ rust_test(
 
 rust_test(
     name = "hotpath_zero_alloc_test",
-    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + ["fixtures/wire.rs"],
+    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + ["fixtures/wire.rs", "src/test_nats.rs"],
+    data = ["@nats_server_linux_amd64//:nats_server"],
+    env = {
+        "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
+    },
     crate_root = "tests/hotpath_zero_alloc/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )

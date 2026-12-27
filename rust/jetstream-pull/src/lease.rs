@@ -29,7 +29,10 @@ pub struct ReturnedDeliveries(HashMap<String, (u64, u64)>);
 
 impl ReturnedDeliveries {
     pub fn record(&mut self, handle: &crate::AckHandle) {
-        let entry = self.0.entry(handle.consumer.clone()).or_insert((0, 0));
+        let entry = match self.0.get_mut(handle.consumer.as_ref()) {
+            Some(entry) => entry,
+            None => self.0.entry(handle.consumer.to_string()).or_default(),
+        };
         if entry.1 != 0 && entry.0.checked_add(1) != Some(handle.consumer_sequence) {
             entry.1 = u64::MAX;
         }

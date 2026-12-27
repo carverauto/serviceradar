@@ -48,12 +48,7 @@ impl AckBatcher {
 
     /// Queues a positive `+ACK` for batched flush.
     pub fn queue_ack(&mut self, handle: AckHandle) {
-        self.ledger.push(PlannedAck {
-            reply: handle.reply,
-            stream_sequence: handle.stream_sequence,
-            consumer_sequence: handle.consumer_sequence,
-            kind: QueuedAck::Ack,
-        });
+        self.ledger.push(handle.planned_ack());
     }
 
     /// Queues a batch of positive `+ACK`s.
@@ -136,6 +131,21 @@ impl AckBatcher {
 
         let (to_emit, acks_collapsed) = self.ledger.take_plan(lowest_unacked_stream_sequence);
 
+        Self::send_plan(&self.client, to_emit, acks_collapsed).await
+    }
+
+    pub async fn flush_explicit(
+        client: &async_nats::Client,
+        handles: &[AckHandle],
+    ) -> Result<FlushReport> {
+        Self::send_plan(client, handles.iter().map(AckHandle::planned_ack), 0).await
+    }
+
+    async fn send_plan(
+        client: &async_nats::Client,
+        to_emit: impl IntoIterator<Item = PlannedAck>,
+        acks_collapsed: usize,
+    ) -> Result<FlushReport> {
         let mut report = FlushReport {
             acks_collapsed,
             ..FlushReport::default()
@@ -153,7 +163,7 @@ impl AckBatcher {
                 consumer_sequence = item.consumer_sequence,
                 "publishing queued jetstream ack frame"
             );
-            self.client
+            client
                 .publish(item.reply, payload)
                 .await
                 .map_err(|err| PullError::Ack(format!("publish ack frame failed: {err}")))?;
@@ -161,7 +171,7 @@ impl AckBatcher {
         }
 
         if report.wire_writes > 0 {
-            self.client
+            client
                 .flush()
                 .await
                 .map_err(|err| PullError::Ack(format!("flush ack frames failed: {err}")))?;

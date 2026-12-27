@@ -16,6 +16,7 @@
 mod batcher;
 mod ledger;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_nats::Subject;
@@ -63,7 +64,7 @@ impl DlqPubAckProof {
     }
 
     pub(crate) fn verify_for(&self, handle: &AckHandle) -> Result<()> {
-        if self.stream == handle.stream {
+        if self.stream == handle.stream.as_ref() {
             return Err(PullError::InvalidDlqProof(format!(
                 "DLQ proof stream '{}' is the source stream of the terminated message",
                 self.stream
@@ -141,8 +142,9 @@ impl QueuedAck {
 #[derive(Debug, PartialEq, Eq)]
 pub struct AckHandle {
     pub reply: Subject,
-    pub stream: String,
-    pub consumer: String,
+    pub stream: Arc<str>,
+    pub consumer: Arc<str>,
+    pub binding_idx: Option<usize>,
     pub stream_sequence: u64,
     pub consumer_sequence: u64,
     pub delivered: i64,
@@ -152,21 +154,39 @@ pub struct AckHandle {
 
 impl AckHandle {
     /// Extracts an [`AckHandle`] from a delivered JetStream [`Message`].
-    pub fn from_message(msg: &Message, ack_policy: AckPolicy) -> Result<Self> {
+    pub fn from_message(
+        msg: &Message,
+        ack_policy: AckPolicy,
+        stream: &Arc<str>,
+        consumer: &Arc<str>,
+    ) -> Result<(Self, u64)> {
         let reply = msg.reply.clone().ok_or(PullError::MissingReplySubject)?;
         let info = msg.info().map_err(|err| {
             PullError::PullProtocol(format!("failed to parse ack subject: {err}"))
         })?;
-        Ok(Self {
+        if info.stream != stream.as_ref() || info.consumer != consumer.as_ref() {
+            return Err(PullError::PullProtocol("delivery does not match bound consumer".into()));
+        }
+        Ok((Self {
             reply,
-            stream: info.stream.to_string(),
-            consumer: info.consumer.to_string(),
+            stream: stream.clone(),
+            consumer: consumer.clone(),
+            binding_idx: None,
             stream_sequence: info.stream_sequence,
             consumer_sequence: info.consumer_sequence,
             delivered: info.delivered,
             byte_len: msg.message.length,
             ack_policy,
-        })
+        }, info.pending))
+    }
+
+    pub fn planned_ack(&self) -> PlannedAck {
+        PlannedAck {
+            reply: self.reply.clone(),
+            stream_sequence: self.stream_sequence,
+            consumer_sequence: self.consumer_sequence,
+            kind: QueuedAck::Ack,
+        }
     }
 
     /// Zero-based transient retry attempt index derived from JetStream's
@@ -181,8 +201,8 @@ impl AckHandle {
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         reply: Subject,
-        stream: impl Into<String>,
-        consumer: impl Into<String>,
+        stream: impl Into<Arc<str>>,
+        consumer: impl Into<Arc<str>>,
         stream_sequence: u64,
         consumer_sequence: u64,
         delivered: i64,
@@ -193,6 +213,7 @@ impl AckHandle {
             reply,
             stream: stream.into(),
             consumer: consumer.into(),
+            binding_idx: None,
             stream_sequence,
             consumer_sequence,
             delivered,

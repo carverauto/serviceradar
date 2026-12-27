@@ -40,7 +40,8 @@ enum Disposition {
 }
 
 impl CoreWorker {
-    pub(super) async fn ingest(&mut self, io: &mut Io, bi: usize, pulled: PulledMessage) {
+    pub(super) async fn ingest(&mut self, io: &mut Io, bi: usize, mut pulled: PulledMessage) {
+        pulled.handle.binding_idx = Some(bi);
         let block = self.bindings[bi].lease_block_id;
         if block.is_some_and(|id| !self.leases.holds_block(id)) {
             self.handback.push(pulled.handle);
@@ -49,7 +50,7 @@ impl CoreWorker {
         let handle = &pulled.handle;
         let received_at_us =
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
-        let message = &pulled.message.message;
+        let message = &pulled.message;
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
         let raw = message.subject.as_str();
         let normalized = logical_subject(raw, &mut logical);
@@ -196,13 +197,13 @@ impl CoreWorker {
                 self.outputs.clear();
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(pulled.handle);
-                self.held.insert(key, HeldSource { message: pulled.message.message, dataset });
+                self.held.insert(key, HeldSource { message: pulled.message, dataset });
                 self.dead_letter(msg_idx, target, &reason, &detail);
             }
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(pulled.handle);
-                self.held.insert(key, HeldSource { message: pulled.message.message, dataset });
+                self.held.insert(key, HeldSource { message: pulled.message, dataset });
                 let now = Instant::now();
                 for idx in 0..self.sinks.len() {
                     if self.sinks[idx].row_count() > 0 {
@@ -338,7 +339,7 @@ pub(super) fn header<'a>(headers: Option<&'a HeaderMap>, name: &str) -> Option<&
 }
 
 pub(super) fn clone_handle(h: &jetstream_pull::AckHandle) -> jetstream_pull::AckHandle {
-    jetstream_pull::AckHandle::from_parts(
+    let mut copy = jetstream_pull::AckHandle::from_parts(
         h.reply.clone(),
         h.stream.clone(),
         h.consumer.clone(),
@@ -347,7 +348,9 @@ pub(super) fn clone_handle(h: &jetstream_pull::AckHandle) -> jetstream_pull::Ack
         h.delivered,
         h.byte_len,
         h.ack_policy,
-    )
+    );
+    copy.binding_idx = h.binding_idx;
+    copy
 }
 
 #[cfg(test)]

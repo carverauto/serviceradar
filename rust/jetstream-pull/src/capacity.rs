@@ -1,7 +1,7 @@
 //! Pure sans-I/O pull capacity accounting, partial-pull settlement (#7812),
 //! and in-flight `+WPI` lease tracking (D4).
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use async_nats::Subject;
@@ -347,7 +347,7 @@ pub struct InFlightEntry {
 /// settling either delivery twice is a no-op.
 #[derive(Debug, Default)]
 pub struct InFlightTracker {
-    entries: BTreeMap<u64, InFlightEntry>,
+    entries: HashMap<u64, InFlightEntry>,
 }
 
 impl InFlightTracker {

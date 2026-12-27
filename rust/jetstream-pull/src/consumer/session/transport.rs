@@ -14,6 +14,16 @@ use crate::capacity::{PullSettlement, PullSettlementReason};
 use crate::consumer::PulledMessage;
 use crate::{PullError, Result};
 
+pub(super) fn recovery_wait(info: &async_nats::jetstream::consumer::Info) -> Duration {
+    let schedule = &info.config.backoff;
+    let step = if info.num_redelivered == 0 {
+        schedule.first()
+    } else {
+        schedule.last()
+    };
+    step.copied().unwrap_or(info.config.ack_wait)
+}
+
 impl PullSession {
     pub fn progress_interval(&self) -> Duration {
         let broker = &self.consumer.cached_info().config;
@@ -39,15 +49,20 @@ impl PullSession {
         let byte_len = raw.length;
         let js_msg = Message {
             message: raw,
-            context: self.js.clone(),
+            context: self.js.take().expect("session context"),
         };
-        let handle = AckHandle::from_message(&js_msg, self.ack_policy)?;
+        let parsed = AckHandle::from_message(
+            &js_msg, self.ack_policy, &self.identity.0, &self.identity.1,
+        );
+        self.js = Some(js_msg.context);
+        let (handle, pending) = parsed?;
         self.in_flight.insert(&handle, received_at);
         let settlement = self.capacity.record_message(byte_len, received_at);
         Ok((
             PulledMessage {
                 local_retries: 0,
-                message: js_msg,
+                message: js_msg.message,
+                pending,
                 handle,
                 byte_len,
             },

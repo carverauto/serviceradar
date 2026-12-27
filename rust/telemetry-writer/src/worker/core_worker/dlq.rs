@@ -58,7 +58,7 @@ pub(super) enum DlqTarget {
 pub(super) struct PendingDlq {
     msg_idx: u32,
     bi: usize,
-    stream: String,
+    stream: std::sync::Arc<str>,
     stream_seq: u64,
     consumer_seq: u64,
     subject: String,
@@ -108,7 +108,7 @@ impl CoreWorker {
         let handle = &state.handle;
         let (stream, consumer) = (handle.stream.clone(), handle.consumer.clone());
         let (stream_seq, consumer_seq) = (handle.stream_sequence, handle.consumer_sequence);
-        let Some(bi) = self.binding_index(&stream, &consumer) else {
+        let Some(bi) = self.binding_index(handle) else {
             warn!(%stream, %consumer, "dead letter for an unknown binding");
             return;
         };
@@ -220,7 +220,7 @@ fn build_dead_letter(
     reason: &str,
     detail: &str,
 ) -> (String, HeaderMap, Bytes) {
-    let stream = handle.stream.as_str();
+    let stream = handle.stream.as_ref();
     let stream_seq = handle.stream_sequence;
     let msg = &source.message;
     let msg_id = format!("dlq:{stream}:{stream_seq}");

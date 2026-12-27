@@ -18,18 +18,16 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use async_nats::jetstream::consumer::AckPolicy;
 use jetstream_pull::AckBatcher;
 use tracing::warn;
 
-use super::ingest::clone_handle;
 use super::{BindingState, CoreWorker, Io};
 
 impl CoreWorker {
     /// Moves ack-ready handles from the tracker onto their binding's queue.
     pub(super) fn collect_ack_ready(&mut self) {
         while let Some(handle) = self.tracker.pop_ack_ready() {
-            match self.binding_index(&handle.stream, &handle.consumer) {
+            match self.binding_index(&handle) {
                 Some(bi) => self.bindings[bi].pending_acks.push(handle),
                 None => {
                     warn!(stream = %handle.stream, consumer = %handle.consumer, "ack-ready message for an unknown binding")
@@ -56,11 +54,13 @@ impl CoreWorker {
             if Instant::now() >= deadline {
                 return;
             }
-            let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
-            batcher.queue_acks(self.bindings[bi].pending_acks.iter().map(clone_handle));
-            let Some(flush_res) = broker_wait(
-                &mut self.bindings, &mut self.shutdown_rx, draining, deadline, batcher.flush(),
-            ).await else {
+            let pending = std::mem::take(&mut self.bindings[bi].pending_acks);
+            let result = broker_wait(
+                &mut self.bindings, &mut self.shutdown_rx, draining, deadline,
+                AckBatcher::flush_explicit(&io.client, &pending),
+            ).await;
+            self.bindings[bi].pending_acks = pending;
+            let Some(flush_res) = result else {
                 if !self.shutting_down() || draining {
                     warn!(consumer = %self.bindings[bi].durable, "batched +ACK flush timed out");
                 }
@@ -114,7 +114,7 @@ impl CoreWorker {
             Ok(Ok(report)) => {
                 let mut returned = std::collections::HashMap::new();
                 for handle in &self.handback {
-                    if let Some(id) = self.binding_index(&handle.stream, &handle.consumer)
+                    if let Some(id) = self.binding_index(handle)
                         .and_then(|bi| self.bindings[bi].lease_block_id)
                     {
                         returned.entry(id).or_insert_with(jetstream_pull::lease::ReturnedDeliveries::default).record(handle);

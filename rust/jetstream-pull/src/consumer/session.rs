@@ -24,7 +24,8 @@ use crate::{PullError, Result};
 /// Active long-poll pull session bound to a single consumer.
 pub struct PullSession {
     consumer: PullConsumer,
-    js: Context,
+    identity: (std::sync::Arc<str>, std::sync::Arc<str>),
+    js: Option<Context>,
     client: Client,
     config: PullConfig,
     ack_policy: AckPolicy,
@@ -50,17 +51,17 @@ impl PullSession {
         ordered_single_worker: bool,
     ) -> Self {
         let info = consumer.cached_info();
-        let ack_policy = info.config.ack_policy;
         let recover_after = (ordered_single_worker && info.num_ack_pending > 0).then(|| {
-            Instant::now() + info.config.backoff.iter().copied().max().unwrap_or(info.config.ack_wait)
+            Instant::now() + transport::recovery_wait(info)
         });
         let capacity = PullCapacity::new(config.max_messages, config.max_bytes);
         Self {
+            ack_policy: info.config.ack_policy,
+            identity: (info.stream_name.as_str().into(), info.name.as_str().into()),
             consumer,
-            js,
+            js: Some(js),
             client,
             config,
-            ack_policy,
             ordered_single_worker,
             recover_after,
             capacity,

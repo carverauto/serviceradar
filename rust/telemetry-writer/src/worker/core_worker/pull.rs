@@ -88,9 +88,7 @@ impl CoreWorker {
             (idx, result) = tokio::task::unconstrained(ready) => match result {
                 Ok(None) => {}
                 Ok(Some(msg)) => {
-                    if let Ok(info) = msg.message.info() {
-                        self.bindings[idx].pending = (Instant::now(), info.pending);
-                    }
+                    self.bindings[idx].pending = (Instant::now(), msg.pending);
                     self.ingest(io, idx, msg).await;
                 }
                 Err(err) => {
@@ -411,12 +409,10 @@ impl CoreWorker {
             if Instant::now() >= deadline { return processed > 0; }
             match session.next_with_external_timer().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
-                    if let Ok(info) = pulled.message.info() {
-                        state.pending = (Instant::now(), info.pending);
-                    }
+                    state.pending = (Instant::now(), pulled.pending);
                     processed += 1;
                     let held_before = self.held.len();
-                    let length = pulled.message.message.length;
+                    let length = pulled.byte_len;
                     self.ingest(io, bi, pulled).await;
                     if self.held.len() > held_before {
                         let held = &mut self.bindings[bi].held_usage;
