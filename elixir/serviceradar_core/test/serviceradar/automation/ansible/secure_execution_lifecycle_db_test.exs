@@ -216,7 +216,10 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
 
       Enum.any?(1..200, fn _ ->
         Process.sleep(10)
-        Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [backend]).rows == [[true]]
+
+        Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [backend]).rows == [
+          [true]
+        ]
       end)
     end)
   end
