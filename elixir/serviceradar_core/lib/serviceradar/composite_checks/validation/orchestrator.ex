@@ -653,21 +653,33 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
         options: %{"timeout_ms" => Keyword.get(opts, :timeout_ms, 3_000)}
       }
 
-      with {:ok, scan} <- ScanRun.create(attrs, actor: actor),
-           {:ok, command_id} <-
-             AgentCommandBus.dispatch_adhoc_scan(agent_id, targets,
-               scan_run_id: scan.id,
-               modes: modes,
-               ports: ports,
-               timeout_ms: Keyword.get(opts, :timeout_ms),
-               actor: actor
-             ) do
+      with {:ok, scan} <- ScanRun.create(attrs, actor: actor) do
+        dispatch_scan(scan, targets, Keyword.get(opts, :timeout_ms), actor)
+      end
+    end
+  end
+
+  defp dispatch_scan(scan, targets, timeout_ms, actor) do
+    case AgentCommandBus.dispatch_adhoc_scan(scan.agent_id, targets,
+           scan_run_id: scan.id,
+           modes: scan.modes,
+           ports: scan.ports,
+           timeout_ms: timeout_ms,
+           actor: actor
+         ) do
+      {:ok, command_id} ->
         ScanRun.update_status(scan, %{scan_command_id: command_id, status: :running},
           actor: actor
         )
 
         {:ok, scan.id}
-      end
+
+      {:error, {:targets_not_in_inventory, _missing}} = refused ->
+        _ = ScanRun.discard_refused(scan, actor: actor)
+        refused
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

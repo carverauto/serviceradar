@@ -13,6 +13,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceAgentAvailability
+  alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Scans.ScanResult
@@ -292,6 +293,46 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
 
     assert MapSet.new(commands, & &1.agent_id) == MapSet.new([agent_a, agent_b])
     assert Enum.all?(commands, &(&1.payload["targets"] == [ip]))
+  end
+
+  test "a probe refused by an inventory-restricted scan policy leaves no scan run behind" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    device = create_device!(unique_ip())
+    secondary_ip = unique_ip()
+
+    DeviceIdentifier
+    |> Ash.Changeset.for_create(:register, %{
+      device_id: device.uid,
+      identifier_type: :ip,
+      identifier_value: secondary_ip,
+      partition: "default",
+      source: "test"
+    })
+    |> Ash.create!(actor: actor())
+
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => secondary_ip},
+        actor: actor(),
+        enqueue?: false
+      )
+
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, run} = ValidationRun.get_by_id(run.id, actor: actor())
+    assert run.error =~ "targets_not_in_inventory"
+
+    assert ScanRun.by_agent!(agent_a, actor: actor()) == []
+    assert ScanRun.by_agent!(agent_b, actor: actor()) == []
+
+    assert AgentCommand
+           |> Ash.Query.filter(agent_id in ^[agent_a, agent_b])
+           |> Ash.read!(actor: actor()) == []
   end
 
   test "uncovered vantages cannot pass using fresh background availability" do

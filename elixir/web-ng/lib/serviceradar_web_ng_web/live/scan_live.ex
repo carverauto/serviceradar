@@ -130,6 +130,7 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
   # --- scan execution ---
 
   defp run_scan(socket, scope) do
+    socket = assign(socket, :missing_ips, [])
     targets = socket.assigns.valid_targets
     modes = selected_modes(socket.assigns.form)
     agent_id = socket.assigns.form["agent_id"]
@@ -187,14 +188,13 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
          |> assign(:running, true)
          |> assign(:scan_run, run)
          |> assign(:scan_command_id, command_id)
-         |> assign(:missing_ips, [])
          |> assign(:error, nil)
          |> assign(:results, [])
          |> put_flash(:info, "Scan queued for #{length(targets)} target(s).")}
 
       {:error, {:targets_not_in_inventory, missing}} ->
         # A refused request leaves no run behind.
-        _ = Ash.destroy(run, scope: scope)
+        _ = ScanRun.discard_refused(run, scope: scope)
 
         {:noreply,
          socket

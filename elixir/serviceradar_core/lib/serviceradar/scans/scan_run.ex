@@ -20,6 +20,8 @@ defmodule ServiceRadar.Scans.ScanRun do
 
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
+  require Logger
+
   @scans_read_check {ActorHasPermission, permission: "scans.read"}
   @scans_execute_check {ActorHasPermission, permission: "scans.execute"}
 
@@ -47,6 +49,29 @@ defmodule ServiceRadar.Scans.ScanRun do
     :started_at,
     :finished_at
   ]
+
+  @doc """
+  Deletes a run whose dispatch was refused before any command was created, so a
+  refused request leaves no run behind. A failed delete is logged with the run id
+  and returned; callers still report the refusal.
+  """
+  @spec discard_refused(Ash.Resource.record(), keyword()) :: :ok | {:error, term()}
+  def discard_refused(run, opts) do
+    case Ash.destroy(run, opts) do
+      :ok ->
+        :ok
+
+      {:error, reason} = error ->
+        Logger.warning(
+          "Could not delete refused ad-hoc scan run #{run.id}: #{describe_error(reason)}"
+        )
+
+        error
+    end
+  end
+
+  defp describe_error(reason) when is_exception(reason), do: Exception.message(reason)
+  defp describe_error(reason), do: inspect(reason)
 
   postgres do
     table "adhoc_scan_runs"
