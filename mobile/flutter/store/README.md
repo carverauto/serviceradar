@@ -28,8 +28,8 @@ Team IDs to git.
   distribution.
 - **iOS Background Modes**: `audio` is declared in `ios/Runner/Info.plist`
   solely to satisfy Apple Picture-in-Picture background playback requirements.
-  Live camera audio starts muted until the operator unmutes it, and is muted
-  again when the app returns behind App Lock.
+  See [Camera playback](../README.md#camera-playback) for live audio and
+  App Lock behavior.
 
 ## iOS (TestFlight / App Store Connect)
 

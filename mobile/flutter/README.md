@@ -9,13 +9,13 @@ sign-in succeeds. From the top level of a secondary tab, Back returns to Home.
 While the app loads its lock settings or waits for you to unlock it, neither
 the Back button nor the predictive Back gesture dismisses the screen underneath.
 
+## Camera playback
+
 Live camera views start muted. If the stream includes audio, tap the speaker
 to unmute or mute it. The view keeps your choice when it reconnects. The
 speaker stays disabled for video-only streams, and recordings play muted.
-If the app returns behind App Lock, for example after leaving
-Picture-in-Picture, live audio is muted again; unmute it after unlocking.
-
-## Camera playback
+If you return to a locked app, live audio is muted again. You can unmute it
+after unlocking.
 
 On supported devices, Picture-in-Picture (PiP) keeps live video or a recording
 visible while you use another app.
