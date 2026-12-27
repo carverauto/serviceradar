@@ -978,7 +978,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     } else if (player.isAuthError) {
       unawaited(_renewExpiredTicket());
     } else {
-      _pendingDartHlsPosition = null;
       _markRecordingFailed();
     }
   }

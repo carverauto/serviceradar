@@ -2388,6 +2388,7 @@ void main() {
         await tester.pump();
         expect(inlineVideo, findsOneWidget);
         expect(overlay, findsOneWidget);
+        expect(find.text('Boxes (1)'), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
@@ -2416,6 +2417,16 @@ void main() {
         expect(inlineVideo, findsNothing);
         expect(overlay, findsNothing);
         expect(_stageSnapshot, findsNothing);
+        expect(find.text('Boxes'), findsOneWidget);
+        expect(find.text('Boxes (1)'), findsNothing);
+        expect(
+          tester
+              .widget<CameraPlaybackScrubber>(
+                find.byType(CameraPlaybackScrubber),
+              )
+              .position,
+          const Duration(seconds: 95),
+        );
       },
     );
 
