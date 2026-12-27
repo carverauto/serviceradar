@@ -201,6 +201,8 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
       conflicts
       |> Enum.map(&conflict_row(&1, now))
       |> Enum.reject(&is_nil/1)
+      |> Enum.sort_by(&{open_conflict_key(&1), &1.current_ip || "", &1.current_mac || ""})
+      |> Enum.uniq_by(&open_conflict_key/1)
 
     case rows do
       [] ->
@@ -995,6 +997,12 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
         updated_at: now
       }
     end
+  end
+
+  # One row per open conflict (`@open_conflict_target`): a bulk upsert cannot touch one row twice.
+  defp open_conflict_key(row) do
+    {row.source_type, row.source_id || "", row.conflict_category, row.device_uid || "",
+     row.source_identifier_type || "", row.source_identifier_value || ""}
   end
 
   defp persist_conflict_rows(rows) do

@@ -552,7 +552,6 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       ctrl_a = Ecto.UUID.generate()
       ctrl_b = Ecto.UUID.generate()
       hw_mac = mac(suffix, 8)
-      uid = "sr:" <> Ecto.UUID.generate()
 
       payload_a = awx_discovery_payload(%{
         "hostname" => "dual-#{suffix}",
@@ -585,12 +584,13 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       })
 
       assert :ok = DeviceDiscoveryIngestor.ingest(payload_a, %{partition: "default"}, actor: actor)
+      owner_a = integration_owner("awx:v2:#{ctrl_a}:host:11")
+
       assert :ok = DeviceDiscoveryIngestor.ingest(payload_b, %{partition: "default"}, actor: actor)
 
-      owner_a = integration_owner("awx:v2:#{ctrl_a}:host:11")
-      owner_b = integration_owner("awx:v2:#{ctrl_b}:host:22")
-      assert owner_a == owner_b
-      refute owner_a == uid
+      assert integration_owner("awx:v2:#{ctrl_a}:host:11") == owner_a
+      assert integration_owner("awx:v2:#{ctrl_b}:host:22") == owner_a
+      assert live?(owner_a)
 
       metadata = device_metadata(owner_a)
       index = AwxMembershipReconciler.device_evidence_index([%{uid: owner_a, metadata: metadata}])

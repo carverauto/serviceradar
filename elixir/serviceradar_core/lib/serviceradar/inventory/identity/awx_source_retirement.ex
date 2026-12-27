@@ -701,7 +701,8 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
 
     sql = """
     UPDATE platform.ocsf_devices AS d
-    SET source_retired_at = CAST($5 AS timestamp)
+    SET source_retired_at = CAST($5 AS timestamp),
+        metadata = COALESCE(d.metadata, '{}'::jsonb) - 'awx' - 'awx_memberships'
     WHERE d.uid = CAST($4 AS text) AND #{retired_only}
       AND COALESCE(d.discovery_sources, ARRAY[]::text[]) <@ ARRAY['#{@source}']::text[]
     RETURNING d.source_retired_at

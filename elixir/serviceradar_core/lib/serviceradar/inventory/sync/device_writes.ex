@@ -1164,8 +1164,15 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     # One batched diagnostic write instead of an insert per IP collision, and one batched write
     # of the matching identity decisions. Pre-refused AWX/guest-inferred address claims ride
     # alongside so they commit with the same batch attribution.
-    pre_refused = build_awx_refused_conflicts(records)
-    conflicts = Enum.reverse(conflicts) ++ pre_refused
+    conflicts = Enum.reverse(conflicts)
+    claimed = MapSet.new(conflicts, &{&1.device_uid, &1.current_ip})
+
+    pre_refused =
+      records
+      |> build_awx_refused_conflicts()
+      |> Enum.reject(&MapSet.member?(claimed, {&1.device_uid, &1.current_ip}))
+
+    conflicts = conflicts ++ pre_refused
     _ = SourceIdentityDrift.record_conflicts(conflicts)
     _ = DecisionLog.record_many(Enum.map(conflicts, &active_ip_decision/1))
 
@@ -1590,7 +1597,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       |> Map.get(:awx_refused_address_claims, [])
       |> Enum.map(fn claim ->
         SourceIdentityDrift.build_active_ip_conflict(
-          %{record | metadata: claim.metadata || %{}},
+          %{record | mac: Map.get(claim, :mac), metadata: claim.metadata || %{}},
           claim.existing_device_uid,
           claim.ip,
           source_type: claim.source_type,

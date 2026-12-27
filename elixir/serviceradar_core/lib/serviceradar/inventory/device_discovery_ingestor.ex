@@ -830,7 +830,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> map_value(["metadata"])
       |> Kernel.||(%{})
       |> stringify_map()
-      |> enrich_awx_proxmox_metadata(device, envelope)
+      |> enrich_awx_proxmox_metadata(device, with_inherited_source(envelope, payload))
       |> Normalize.strip_retired_awx_ids()
       |> maybe_put_awx_memberships()
 
@@ -1155,7 +1155,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   def sanitize_awx_payload(payload) when is_map(payload) do
     payload =
       if discovery_envelope?(payload) do
-        sanitize_awx_envelope(payload)
+        sanitize_awx_envelope(payload, payload)
       else
         payload
       end
@@ -1166,7 +1166,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
           sanitized =
             Enum.map(list, fn
               entry when is_map(entry) ->
-                if discovery_envelope?(entry), do: sanitize_awx_envelope(entry), else: entry
+                if discovery_envelope?(entry),
+                  do: sanitize_awx_envelope(entry, payload),
+                  else: entry
 
               other ->
                 other
@@ -1182,16 +1184,27 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   def sanitize_awx_payload(payload), do: payload
 
-  defp sanitize_awx_envelope(envelope) do
+  defp sanitize_awx_envelope(envelope, payload) do
+    context = with_inherited_source(envelope, payload)
+
     Enum.reduce(["devices", "assets"], envelope, fn key, acc ->
       case Map.get(acc, key) do
         list when is_list(list) ->
-          Map.put(acc, key, Enum.map(list, &sanitize_awx_device(&1, envelope)))
+          Map.put(acc, key, Enum.map(list, &sanitize_awx_device(&1, context)))
 
         _ ->
           acc
       end
     end)
+  end
+
+  # A discovery envelope without its own source reports under the payload's source, as
+  # `device_update/4` does.
+  defp with_inherited_source(envelope, payload) do
+    case {string_value(envelope, ["source"]), string_value(payload, ["source"])} do
+      {nil, source} when is_binary(source) -> Map.put(envelope, "source", source)
+      _ -> envelope
+    end
   end
 
   defp sanitize_awx_device(device, envelope) when is_map(device) do
@@ -1296,16 +1309,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp merge_awx_proxmox_macs(base, []), do: base
 
   defp merge_awx_proxmox_macs(base, macs) when is_list(macs) do
-    existing_macs =
-      case Map.get(base, "mac_addresses") do
-        list when is_list(list) -> list
-        _ -> []
-      end
-
     combined_macs =
-      (existing_macs ++ macs)
-      |> Enum.map(&IdentityReconciler.normalize_mac/1)
-      |> Enum.filter(&present?/1)
+      (List.wrap(Map.get(base, "mac_addresses")) ++ macs)
+      |> Enum.flat_map(&Mac.normalize_mac_list/1)
       |> Enum.uniq()
 
     if combined_macs == [] do
@@ -1364,10 +1370,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
     entries = for {:awx, _index, entry} <- tagged, do: entry
 
-    with {:ok, owners} <- load_awx_scoped_owners(entries),
+    with {:ok, unavailable} <- load_unavailable_receivers(entries),
+         {:ok, owners} <- load_awx_scoped_owners(entries),
          {:ok, holders} <- load_awx_mac_holders(entries) do
       entries =
         entries
+        |> Enum.map(&Map.put(&1, :unavailable_uids, unavailable))
         |> Enum.map(&admit_awx_phase_a(&1, owners, holders, actor))
         |> refuse_same_batch_mac_conflicts()
         |> execute_awx_merges(actor)
@@ -1514,18 +1522,76 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
       entry.scoped_primary != nil ->
         macs = if(entry.macs_refused?, do: [], else: entry.admissible_macs)
-        key = derive_awx_receiver_uid(entry.scoped_primary, macs, entry.partition)
+
+        key =
+          entry.scoped_primary
+          |> derive_awx_receiver_uid(macs, entry.partition)
+          |> available_receiver_uid(entry.unavailable_uids)
+
         Map.merge(entry, %{status: :keep, receiver_key: key})
 
       not entry.macs_refused? and entry.admissible_macs != [] ->
         # Q3: unheld, unrefused admissible MAC without a valid scoped primary seeds
         # a deterministic device (consistent with D6).
-        key = derive_awx_receiver_uid(nil, entry.admissible_macs, entry.partition)
+        key =
+          nil
+          |> derive_awx_receiver_uid(entry.admissible_macs, entry.partition)
+          |> available_receiver_uid(entry.unavailable_uids)
+
         Map.merge(entry, %{status: :keep, receiver_key: key})
 
       true ->
         # Q4/Q5/refused unkeyed: skip and count as :no_identity_evidence.
         Map.merge(entry, %{status: :skip, receiver_key: nil})
+    end
+  end
+
+  @receiver_reseed_depth 5
+
+  # A derived uid naming a deleted or source-retired row is no eligible receiver: the seed
+  # moves along its reseed chain (`Ids.reseeded_device_id/1`) to the first uid without one.
+  defp available_receiver_uid(uid, unavailable) do
+    chain = receiver_uid_chain(uid)
+    Enum.find(chain, List.last(chain), &(not MapSet.member?(unavailable, &1)))
+  end
+
+  defp receiver_uid_chain(uid),
+    do: uid |> Stream.iterate(&Ids.reseeded_device_id/1) |> Enum.take(@receiver_reseed_depth + 1)
+
+  @awx_unavailable_receivers_sql """
+  SELECT d.uid
+  FROM platform.ocsf_devices d
+  WHERE d.uid = ANY($1::text[])
+    AND (d.deleted_at IS NOT NULL OR d.source_retired_at IS NOT NULL)
+  """
+
+  defp load_unavailable_receivers(entries) do
+    candidates =
+      entries
+      |> Enum.flat_map(fn entry ->
+        cond do
+          entry.scoped_primary != nil ->
+            Enum.map(
+              [entry.admissible_macs, []],
+              &derive_awx_receiver_uid(entry.scoped_primary, &1, entry.partition)
+            )
+
+          entry.admissible_macs != [] ->
+            [derive_awx_receiver_uid(nil, entry.admissible_macs, entry.partition)]
+
+          true ->
+            []
+        end
+      end)
+      |> Enum.flat_map(&receiver_uid_chain/1)
+      |> Enum.uniq()
+
+    if candidates == [] do
+      {:ok, MapSet.new()}
+    else
+      with {:ok, rows} <- awx_query(@awx_unavailable_receivers_sql, [candidates]) do
+        {:ok, MapSet.new(rows, fn [uid] -> uid end)}
+      end
     end
   end
 
@@ -1540,7 +1606,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   # Q8: if two or more distinct receivers in one partition claim the same previously unseen
   # admissible MAC in one batch, refuse the full MAC set on every competing observation. The
-  # decision names the competing observations' receivers as they stand after the refusal.
+  # decision names each competing observation's receiver as it stands after the refusal, or the
+  # receiver it claimed when the refusal leaves it without one.
   defp refuse_same_batch_mac_conflicts(entries) do
     contested =
       entries
@@ -1566,8 +1633,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     Enum.each(contested, fn {{partition, mac}, claimants} ->
       first_two =
         claimants
-        |> Enum.map(&Map.fetch!(by_index, &1.index).receiver_key)
-        |> Enum.reject(&is_nil/1)
+        |> Enum.map(&(Map.fetch!(by_index, &1.index).receiver_key || &1.receiver_key))
         |> Enum.uniq()
         |> Enum.sort()
         |> Enum.take(2)
@@ -1738,11 +1804,20 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     %{
       ip: ip,
       existing_device_uid: existing_uid,
+      mac: if(entry.macs_refused?, do: nil, else: List.first(entry.admissible_macs)),
       source_type: source_type,
-      source_id: nil,
+      source_id: string_value(entry.metadata, ["sync_service_id"]),
       source_identifier_type: id_type,
       source_identifier_value: id_value,
-      metadata: Map.take(entry.metadata, ["site", "Site", "site_code", "site_name", "location"])
+      metadata:
+        Map.take(entry.metadata, [
+          "sync_service_id",
+          "site",
+          "Site",
+          "site_code",
+          "site_name",
+          "location"
+        ])
     }
   end
 
@@ -1914,7 +1989,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
    AND d.deleted_at IS NULL
    AND d.source_retired_at IS NULL
    AND d.partition = $2
-  WHERE g.vmid = ANY($1)
+  WHERE g.provider = 'proxmox'
+    AND g.vmid = ANY($1)
   ORDER BY d.uid
   """
 
@@ -2091,8 +2167,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         String.downcase(to_string(info.node)) == String.downcase(to_string(guest.node))
 
     guest.vmid == vmid and compatible_node? and
-      not MapSet.disjoint?(awx_mac_set, guest.hw_macs) and
-      not Mac.distinct_hardware?(awx_mac_set, guest.hw_macs)
+      not MapSet.disjoint?(awx_mac_set, guest.hw_macs)
   end
 
   defp guest_matches?(_guest, _info, _awx_mac_set), do: false
