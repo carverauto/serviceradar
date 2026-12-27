@@ -912,6 +912,25 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @operator_roles
         },
         %{
+          key: "snmp.mibs.view",
+          section: "settings",
+          resource: "snmp.mibs",
+          action: "view",
+          label: "View SNMP MIBs",
+          description: "Browse compiled SNMP MIB catalogs, search objects, and view OID metadata",
+          default_roles: @all_roles
+        },
+        %{
+          key: "settings.snmp_mibs.manage",
+          section: "settings",
+          resource: "settings.snmp_mibs",
+          action: "manage",
+          label: "Manage SNMP MIBs",
+          description:
+            "Upload, compile, activate, remove, roll back operator MIB modules, and override notification severities",
+          default_roles: @admin_roles
+        },
+        %{
           key: "settings.sysmon_profiles.manage",
           section: "settings",
           resource: "settings.sysmon_profiles",

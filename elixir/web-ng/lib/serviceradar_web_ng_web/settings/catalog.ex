@@ -1737,6 +1737,34 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       badge: nil,
       hidden_from_nav: false
     },
+    %{
+      id: :snmp_mibs,
+      category: :network_services,
+      parent_group: :net_discovery,
+      subgroup: "Profiles",
+      title: "SNMP MIB Library",
+      description: "Upload, compile, activate, and roll back operator SNMP MIB modules.",
+      icon: "hero-book-open",
+      route: "/settings/snmp/mibs",
+      live_view: ServiceRadarWebNGWeb.Settings.SnmpMibsLive,
+      permission: "settings.snmp_mibs.manage",
+      order: 35,
+      has_own_stats: false,
+      feature_flag: nil,
+      capability: nil,
+      match_prefixes: nil,
+      keywords: [
+        "snmp",
+        "mib",
+        "oid",
+        "trap",
+        "upload",
+        "catalog",
+        "severity"
+      ],
+      badge: nil,
+      hidden_from_nav: false
+    },
 
     # === Network Services · Discovery (leaves) ===============================
     %{

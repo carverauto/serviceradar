@@ -10,6 +10,7 @@ import Config
 alias ServiceRadar.Automation.Ansible
 alias ServiceRadar.Automation.Callbacks
 alias ServiceRadar.Automation.Northbound
+alias ServiceRadar.SNMP.Mibs
 
 # Ash configuration
 config :ash,
@@ -148,6 +149,7 @@ config :serviceradar_core,
     ServiceRadar.SweepJobs,
     ServiceRadar.SysmonProfiles,
     ServiceRadar.SNMPProfiles,
+    Mibs,
     ServiceRadar.NetworkConfig,
     ServiceRadar.NetworkChanges,
     ServiceRadar.NetworkDiscovery,
@@ -409,6 +411,7 @@ config :serviceradar_web_ng,
     ServiceRadar.SweepJobs,
     ServiceRadar.SysmonProfiles,
     ServiceRadar.SNMPProfiles,
+    Mibs,
     ServiceRadar.NetworkConfig,
     ServiceRadar.NetworkChanges,
     ServiceRadar.NetworkDiscovery,

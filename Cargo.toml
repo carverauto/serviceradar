@@ -15,6 +15,7 @@ members = [
     "elixir/serviceradar_core/native/vulnerability_catalog_nif",
     "elixir/serviceradar_core/native/zen_nif",
     "elixir/serviceradar_core/native/rule_index_nif",
+    "elixir/serviceradar_core/native/snmp_mib_nif",
     "elixir/serviceradar_srql/native/srql_nif",
     "elixir/serviceradar_object_storage/native/longshore_nif",
     "elixir/web-ng/native/god_view_nif",

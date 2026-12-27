@@ -7,8 +7,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.SNMP.MibTranslator
   alias ServiceRadarWebNG.Observability.SignalDisplay
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder
+  alias ServiceRadarWebNGWeb.LogLive.SnmpTrapPanel
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.ResourceDetail
   alias ServiceRadarWebNGWeb.Observability.StreamQueryModalComponent
@@ -29,6 +31,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      |> assign(:log, nil)
      |> assign(:resource_context, nil)
      |> assign(:signal_display, nil)
+     |> assign(:trap_view, nil)
+     |> assign(:show_raw_oids, false)
      |> assign(:error, nil)
      |> assign(:show_rule_builder, false)
      |> assign(:stream_entries, [])
@@ -86,6 +90,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      |> assign(:log, log)
      |> assign(:resource_context, context)
      |> assign(:signal_display, build_signal_display(log))
+     |> assign(:trap_view, MibTranslator.trap_view_model(log))
+     |> assign(:show_raw_oids, false)
      |> assign(:error, error)
      |> assign(:stream_entries, stream)
      |> assign(:stream_query, stream_query)
@@ -102,6 +108,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   @impl true
   def handle_event("open_rule_builder", _params, socket) do
     {:noreply, assign(socket, :show_rule_builder, true)}
+  end
+
+  def handle_event("toggle_raw_oids", _params, socket) do
+    {:noreply, assign(socket, :show_raw_oids, not socket.assigns.show_raw_oids)}
   end
 
   def handle_event("set_body_mode", %{"mode" => mode}, socket) when mode in ~w(parsed raw json highlighted) do
@@ -309,6 +319,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.log_message_hero log={@log} body_mode={@body_mode} />
+              <SnmpTrapPanel.panel
+                :if={is_map(@trap_view)}
+                log={@log}
+                trap_view={@trap_view}
+                show_raw_oids={@show_raw_oids}
+              />
               <ResourceDetail.panel
                 :if={@resource_context}
                 context={@resource_context}

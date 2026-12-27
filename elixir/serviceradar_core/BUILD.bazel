@@ -1402,6 +1402,7 @@ CORE_SRCS = [
 CORE_EXTRA_CONFIG = [
     "config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Observability.RuleIndexNif, skip_compilation?: true",
+    "config :serviceradar_core, ServiceRadar.SNMP.MibCatalogNif, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Observability.DispositionKernels, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Dgraph.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.NetworkConfig.Native, skip_compilation?: true",
@@ -1419,6 +1420,7 @@ CORE_NATIVE_LIBS = {
     "//elixir/serviceradar_core/native/vulnerability_catalog_nif:vulnerability_catalog_nif": "vulnerability_catalog_nif",
     "//elixir/serviceradar_core/native/zen_nif:zen_nif": "zen_nif",
     "//elixir/serviceradar_core/native/rule_index_nif:rule_index_nif": "rule_index_nif",
+    "//elixir/serviceradar_core/native/snmp_mib_nif:snmp_mib_nif": "snmp_mib_nif",
 }
 
 CORE_DEPS = [
