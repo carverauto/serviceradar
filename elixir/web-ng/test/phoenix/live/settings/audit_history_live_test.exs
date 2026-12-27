@@ -92,6 +92,45 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     refute has_element?(live, "tr[phx-value-id='#{version_id_for(by_admin)}']")
   end
 
+  test "the actor filter finds a row that records only the id by the email the page shows", %{
+    conn: conn
+  } do
+    author = AccountsFixtures.user_fixture(%{role: :admin})
+    author_email = to_string(author.email)
+    account = "locked-actor-#{System.unique_integer([:positive])}"
+    by_author = lock_actor(account, %{id: to_string(author.id), role: :admin})
+    by_other = lock_actor("#{account}-other", admin_actor())
+
+    {:ok, live, _html} = live(conn, @path)
+
+    author_cell = "tr[phx-value-id='#{version_id_for(by_author)}'] td:nth-child(4)"
+    assert has_element?(live, author_cell, author_email)
+
+    live
+    |> element("form[phx-change='filter']")
+    |> render_change(%{"actor" => author_email})
+
+    assert has_element?(live, author_cell, author_email)
+    refute has_element?(live, "tr[phx-value-id='#{version_id_for(by_other)}']")
+  end
+
+  test "a row that records no actor shows a dash, not the account named in its inputs", %{
+    conn: conn
+  } do
+    locked_account = Ecto.UUID.generate()
+
+    lockout =
+      AuthLockout
+      |> Ash.Changeset.for_create(:lock, %{actor_id: locked_account})
+      |> Ash.create!(authorize?: false)
+
+    {:ok, live, _html} = live(conn, @path)
+
+    actor_cell = "tr[phx-value-id='#{version_id_for(lockout)}'] td:nth-child(4)"
+    assert has_element?(live, actor_cell, ~r/\A\s*—\s*\z/)
+    refute has_element?(live, actor_cell, locked_account)
+  end
+
   test "clicking a row opens a modal with the diff", %{conn: conn} do
     actor = admin_actor()
     lockout = lock_actor("locked-actor-#{System.unique_integer([:positive])}", actor)
