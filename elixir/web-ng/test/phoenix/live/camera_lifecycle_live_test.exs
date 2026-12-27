@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
   alias ServiceRadar.Camera.Lifecycle
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Test.CameraRelayFixtures
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
@@ -173,7 +174,10 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
     assert has_element?(removed, "#flash-error", "device is deleted")
     assert %{retired_reason: "operator_removed"} = reload!(source, system)
 
+    :ok = DevicePubSub.subscribe()
     assert :ok = Restore.restore(scope, device.uid)
+    device_uid = device.uid
+    assert_receive {:device_updated, ^device_uid, %Device{deleted_at: nil}}
     assert %{retired_reason: "operator_removed"} = reload!(source, system)
 
     removed |> element("#{row}-restore") |> render_click()

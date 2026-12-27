@@ -13,7 +13,6 @@ defmodule ServiceRadarWebNG.Devices.Restore do
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Camera.Lifecycle, as: CameraLifecycle
   alias ServiceRadar.Inventory.Device
-  alias ServiceRadar.Inventory.DevicePubSub
 
   require Ash.Query
 
@@ -61,11 +60,12 @@ defmodule ServiceRadarWebNG.Devices.Restore do
     case Ash.bulk_update(query, :restore, %{allow_retained: true},
            scope: scope,
            return_errors?: true,
-           return_records?: false
+           return_records?: true,
+           notify?: true,
+           return_notifications?: true
          ) do
-      %Ash.BulkResult{status: :success} ->
-        # A bulk update sends no notifications.
-        NotificationQueue.after_commit(fn -> DevicePubSub.broadcast_invalidated([device_uid]) end)
+      %Ash.BulkResult{status: :success, notifications: notifications} ->
+        NotificationQueue.notify_after_commit(notifications || [])
         :ok
 
       %Ash.BulkResult{status: :partial_success, errors: errors} ->
