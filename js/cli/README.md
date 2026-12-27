@@ -627,11 +627,14 @@ Use a user-bound ServiceRadar API token through the protected CLI credential
 store or `SERVICERADAR_TOKEN`. Use a write-capable token for queries, prepare,
 launch and scheduling. Default device-code grants do not authorize these
 routes. ServiceRadar checks the active user and RBAC on each request. The
-CLI never connects to AWX. The Go helper forwards `srctl ansible` to the
-companion `serviceradar-cli` installed on PATH.
+CLI never connects to AWX. Before using `srctl ansible`, check the
+[companion CLI path](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/cli-reference.md#ansible)
+to avoid the deprecated compatibility symlink.
 
-Choose the reviewed, input-free package maintenance playbook UUID in the
-Ansible catalog. The playbook determines what runs. Start with a canary.
+Set `URL` to the instance's HTTPS origin without a path, query or fragment.
+Set `PLAYBOOK` to the UUID of the reviewed, input-free package maintenance
+playbook in the Ansible catalog. The playbook determines what runs. Start
+with a canary.
 
 ```sh
 serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --devices "$CANARY" --mode check
