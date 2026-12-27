@@ -220,10 +220,7 @@ impl DpiPipeline {
                     ));
                 }
                 (137, _) | (_, 137) => {
-                    let obs = nbns::parse_nbns(payload)?;
-                    if !obs.is_response && obs.opcode == 0 {
-                        return None;
-                    }
+                    let obs = nbns::parse_nbns(payload, flow.source_ip)?;
                     return Some((
                         ip_anchor(flow.source_ip)?,
                         EvidenceFamily::Nbns,
@@ -887,6 +884,14 @@ mod tests {
                 .expect("NBNS response attributed to responder");
         assert_eq!(anchor.ip_string().as_deref(), Some("192.0.2.10"));
         assert_eq!(signals.nbns_roles, vec!["domain_controller"]);
+
+        let mut wins_answer = nbns_packet(0x8400, 0x1c);
+        let owner = wins_answer.len() - 4;
+        wins_answer[owner..].copy_from_slice(&[198, 51, 100, 7]);
+        assert!(
+            DpiPipeline::observe_classification_packet(&udp_packet(137, 137, &wins_answer), flags)
+                .is_none()
+        );
 
         let mut offer = dhcp_discover();
         offer[242] = 2;

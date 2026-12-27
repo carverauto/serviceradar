@@ -51,8 +51,9 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     })
 }
 
-/// Keep only product/version tokens: drop anything carrying a URI scheme or
-/// `@`, and any run of numeric tokens that together form a phone number.
+/// Keep only product/version tokens: drop any token carrying a URI, `@`, or
+/// seven or more digits, and any run of numeric tokens that together form a
+/// phone number.
 fn product_tokens(banner: &str) -> Option<String> {
     let mut kept: Vec<&str> = Vec::new();
     let mut numeric_run: Vec<&str> = Vec::new();
@@ -69,7 +70,7 @@ fn product_tokens(banner: &str) -> Option<String> {
         }
         numeric_run.clear();
         run_digits = 0;
-        if !carries_address(trimmed) {
+        if !is_identifying(trimmed) {
             kept.push(token);
         }
     }
@@ -86,9 +87,11 @@ fn is_phone_chars(token: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '/'))
 }
 
-fn carries_address(token: &str) -> bool {
+fn is_identifying(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
     token.contains('@')
+        || token.contains("://")
+        || token.chars().filter(char::is_ascii_digit).count() >= MIN_PHONE_DIGITS
         || ["sip:", "sips:", "tel:"]
             .iter()
             .any(|scheme| lower.contains(scheme))
@@ -128,7 +131,7 @@ m=video 4002 RTP/AVP 96\r\n";
 
         let obs = parse_sip(raw).expect("valid SIP invite parses");
         assert!(!obs.is_response);
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W 96.86.0.70"));
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
         assert!(obs.has_audio);
         assert!(obs.has_video);
         assert!(!format!("{obs:?}").contains("5550100"));
@@ -150,13 +153,18 @@ Server: ExamplePBX 20.1 <sip:100@pbx.example.com> tel:+15550100123\r\n\r\n";
         let agent = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
 User-Agent: ExamplePhone +1 555 0100 123 user@pbx.example.com T54W 96.86.0.70\r\n\r\n";
         let obs = parse_sip(agent).expect("SIP request parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W 96.86.0.70"));
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
 
         let only_identity = b"SIP/2.0 200 OK\r\n\
 Server: sip:200@pbx.example.com 555-0142\r\n\
 User-Agent: ExamplePhone\r\n\r\n";
         let obs = parse_sip(only_identity).expect("SIP response parses");
         assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
+
+        let separated = b"SIP/2.0 200 OK\r\n\
+Server: ExamplePBX https://example.com/contact 555.010.1234 ext=5550101234 2.4.1\r\n\r\n";
+        let obs = parse_sip(separated).expect("SIP response parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX 2.4.1"));
     }
 
     #[test]

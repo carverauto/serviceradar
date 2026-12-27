@@ -1,10 +1,13 @@
 //! Bounded passive IPP (`tcp/631`) and JetDirect/PJL (`tcp/9100`) dissector.
 //!
-//! Requires valid IPP binary framing or a PJL `@PJL INFO ID` response; the
-//! HTTP `POST /ipp/` request line is accepted only under explicit opt-in.
+//! Requires valid IPP binary framing (raw, or as an `application/ipp` HTTP
+//! body) or a PJL `@PJL INFO ID` response; the HTTP `POST /ipp/` request line
+//! alone is accepted only under explicit opt-in.
 //! Rejects arbitrary opaque bytes sent on printer ports.
 
-use crate::dpi::text_headers::{MAX_TOKEN_LEN, bounded_slice, sanitize_token, split_header_block};
+use crate::dpi::text_headers::{
+    MAX_TOKEN_LEN, bounded_slice, header_token, sanitize_token, split_header_block,
+};
 
 const PJL_UEL: &[u8] = b"\x1b%-12345X";
 
@@ -26,6 +29,7 @@ pub fn parse_ipp_or_jetdirect(
 ) -> Option<PrinterObservation> {
     let slice = bounded_slice(payload);
     parse_pjl(slice)
+        .or_else(|| parse_ipp_http_body(slice))
         .or_else(|| capture_http_uri.then(|| parse_ipp_http(slice)).flatten())
         .or_else(|| parse_ipp_binary(slice))
 }
@@ -40,6 +44,20 @@ fn parse_ipp_http(slice: &[u8]) -> Option<PrinterObservation> {
         protocol: PrintProtocol::Ipp,
         model_hint: None,
     })
+}
+
+fn parse_ipp_http_body(slice: &[u8]) -> Option<PrinterObservation> {
+    let (first_line, headers) = split_header_block(slice)?;
+    if !first_line.starts_with("HTTP/1.") && !first_line.starts_with("POST ") {
+        return None;
+    }
+    let content_type = header_token(headers, "content-type")?;
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    if !media_type.eq_ignore_ascii_case("application/ipp") {
+        return None;
+    }
+    let body_start = slice.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    parse_ipp_binary(slice.get(body_start..)?)
 }
 
 fn parse_ipp_binary(slice: &[u8]) -> Option<PrinterObservation> {
@@ -123,6 +141,28 @@ mod tests {
         ] {
             assert!(parse_ipp_or_jetdirect(rejected, true).is_none());
         }
+    }
+
+    #[test]
+    fn http_framed_ipp_body_parses_without_uri_opt_in() {
+        let body = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01];
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\nContent-Length: 9\r\n\r\n"
+                .to_vec();
+        response.extend_from_slice(&body);
+        let obs = parse_ipp_or_jetdirect(&response, false).expect("IPP HTTP response parses");
+        assert_eq!(obs.protocol, PrintProtocol::Ipp);
+
+        let mut request =
+            b"POST /ipp/print HTTP/1.1\r\nContent-Type: application/ipp\r\n\r\n".to_vec();
+        request.extend_from_slice(&[0x02, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x01, 0x01]);
+        assert!(parse_ipp_or_jetdirect(&request, false).is_some());
+
+        let headers_only = b"HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\n\r\n";
+        assert!(parse_ipp_or_jetdirect(headers_only, false).is_none());
+        let mut wrong_type = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec();
+        wrong_type.extend_from_slice(&body);
+        assert!(parse_ipp_or_jetdirect(&wrong_type, false).is_none());
     }
 
     #[test]

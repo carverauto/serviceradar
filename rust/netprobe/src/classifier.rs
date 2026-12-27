@@ -728,26 +728,44 @@ impl ClassifierEngine {
             .asset_class
             .clone()
             .unwrap_or_else(|| "unknown".to_owned());
-        let vendor_name = family_matches
+        // Supplemental attributes come only from evidence compatible with the
+        // winning class; conflicting evidence still feeds the disagreement cap.
+        let compatible: Vec<&ClassificationRule> = family_matches
             .iter()
-            .find_map(|(rule, _)| rule.set.vendor_name.clone());
-        let os_family = family_matches
+            .map(|(rule, _)| *rule)
+            .filter(|rule| {
+                rule.set
+                    .asset_class
+                    .as_deref()
+                    .is_none_or(|class| class == asset_class)
+            })
+            .collect();
+        let vendor_name = compatible
             .iter()
-            .find_map(|(rule, _)| rule.set.os_family.clone());
-        let role = winner.set.role.clone().or_else(|| {
-            family_matches
-                .iter()
-                .find_map(|(rule, _)| rule.set.role.clone())
-        });
-        let purdue_level = family_matches
+            .find_map(|rule| rule.set.vendor_name.clone());
+        let os_family = compatible
             .iter()
-            .find_map(|(rule, _)| rule.set.purdue_level);
+            .find_map(|rule| rule.set.os_family.clone());
+        let role = compatible.iter().find_map(|rule| rule.set.role.clone());
+        let purdue_level = compatible.iter().find_map(|rule| rule.set.purdue_level);
 
-        // Model ambiguity rule: omit `model` when multiple conflicting models
-        // were observed on the same anchor rather than picking the first sorted.
-        let model = match host.models.len() {
-            1 => host.models.iter().next().cloned(),
-            0 => winner.set.model.clone(),
+        // Model ambiguity rule: omit `model` whenever observed model hints and
+        // compatible rule outcomes name more than one distinct model.
+        let mut models: BTreeMap<String, &str> = BTreeMap::new();
+        for candidate in host.models.iter().map(String::as_str).chain(
+            compatible
+                .iter()
+                .filter_map(|rule| rule.set.model.as_deref()),
+        ) {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() {
+                models
+                    .entry(trimmed.to_ascii_lowercase())
+                    .or_insert(trimmed);
+            }
+        }
+        let model = match models.len() {
+            1 => models.values().next().map(|model| (*model).to_owned()),
             _ => None,
         };
 
@@ -1219,7 +1237,9 @@ mod tests {
 
     #[test]
     fn coalescer_refreshes_on_latest_host_activity_not_winning_evidence_time() {
-        let mut engine = test_engine(CaptureFlags::default());
+        let pack = Arc::new(RulePack::bundled().expect("bundled rule pack validates"));
+        let mut engine =
+            ClassifierEngine::new(pack, 4, Duration::from_secs(3600), CaptureFlags::default());
         let anchor = AnchorKey::Ip("192.0.2.60".parse().unwrap());
         let mut coalescer =
             ClassificationCoalescer::new(Duration::from_secs(60), 4, DEFAULT_CACHE_TTL);
@@ -1245,11 +1265,125 @@ mod tests {
             .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 1_000_000_000)
             .unwrap();
         assert!(coalescer.should_emit(anchor, &first_sip));
-        let later_sip = engine
-            .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 70_000_000_000)
+        assert_eq!(first_sip.matched_rule_ids[0], "dhcp-vclass-yealink-phone");
+
+        let mid_sip = engine
+            .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 30_000_000_000)
             .unwrap();
-        assert_eq!(later_sip.observed_at_unix_nano, 70_000_000_000);
+        assert_eq!(mid_sip.digest(), first_sip.digest());
+        assert!(!coalescer.should_emit(anchor, &mid_sip));
+
+        let later_sip = engine
+            .observe(1, anchor, EvidenceFamily::SipSdp, sip(), 61_000_000_000)
+            .unwrap();
+        assert_eq!(later_sip.digest(), first_sip.digest());
+        assert_eq!(later_sip.matched_rule_ids, first_sip.matched_rule_ids);
+        assert_eq!(later_sip.observed_at_unix_nano, 61_000_000_000);
         assert!(coalescer.should_emit(anchor, &later_sip));
+    }
+
+    #[test]
+    fn winning_class_does_not_borrow_vendor_from_conflicting_evidence() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.80".parse().unwrap());
+        engine.observe(
+            1,
+            anchor,
+            EvidenceFamily::Dhcp,
+            HostSignals {
+                protocol: Some("dhcp".to_owned()),
+                dhcp_vendor_class: Some("Yealink".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        let obs = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("onvif".to_owned()),
+                    onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        assert_eq!(obs.asset_class, "ip_camera");
+        assert_eq!(obs.vendor_name, None);
+        assert!(obs.disagreement);
+        assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
+    }
+
+    #[test]
+    fn model_is_omitted_when_rule_and_packet_models_disagree() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"ipp-model-a","family":"ipp_jetdirect","priority":10,"confidence":80,
+             "match":{"protocols_contains":["jetdirect"]},
+             "set":{"asset_class":"printer","model":"Model-A"}},
+            {"id":"ssdp-model-c","family":"ssdp","priority":5,"confidence":70,
+             "match":{"ssdp_target_contains":["Printer:"]},
+             "set":{"asset_class":"printer","model":"Model-C"}}
+        ]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let mut engine =
+            ClassifierEngine::new(pack, 4, Duration::from_secs(60), CaptureFlags::default());
+        let printer = AnchorKey::Ip("192.0.2.90".parse().unwrap());
+        let only_rule = engine
+            .observe(
+                1,
+                printer,
+                EvidenceFamily::IppJetdirect,
+                HostSignals {
+                    protocol: Some("jetdirect".to_owned()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(only_rule.model.as_deref(), Some("Model-A"));
+
+        let hint_conflict = engine
+            .observe(
+                1,
+                printer,
+                EvidenceFamily::IppJetdirect,
+                HostSignals {
+                    protocol: Some("jetdirect".to_owned()),
+                    ipp_model_hint: Some("Model-B".to_owned()),
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        assert_eq!(hint_conflict.model, None);
+
+        let other = AnchorKey::Ip("192.0.2.91".parse().unwrap());
+        engine.observe(
+            1,
+            other,
+            EvidenceFamily::IppJetdirect,
+            HostSignals {
+                protocol: Some("jetdirect".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        let rule_conflict = engine
+            .observe(
+                1,
+                other,
+                EvidenceFamily::Ssdp,
+                HostSignals {
+                    protocol: Some("ssdp".to_owned()),
+                    ssdp_target_type: Some("urn:schemas-upnp-org:device:Printer:1".to_owned()),
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        assert_eq!(rule_conflict.model, None);
     }
 
     #[test]

@@ -118,7 +118,6 @@ const DHCP_PAD_OPTION: u8 = 0;
 const DHCPV6_OPTION_CLIENT_ID: u16 = 1;
 const DHCPV6_OPTION_ORO: u16 = 6;
 const DHCPV6_OPTION_VENDOR_CLASS: u16 = 16;
-const DHCPV6_OPTION_FQDN: u16 = 39;
 
 /// Parser limits. The public summary parsers keep their historical unbounded
 /// behavior; classification parsing applies the strict Phase 1 bounds.
@@ -158,7 +157,7 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
     }
 
     let hlen = payload[2];
-    let chaddr = if payload[1] == 1 && hlen == 6 {
+    let chaddr = if bounds.classification && payload[1] == 1 && hlen == 6 {
         let octets: [u8; 6] = payload.get(28..34)?.try_into().ok()?;
         (octets != [0; 6]).then_some(octets)
     } else {
@@ -209,12 +208,14 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
             }
             DHCP_VENDOR_CLASS_OPTION => {
                 summary.vendor_class_present = true;
-                vendor_class = sanitize_bytes(value, MAX_TOKEN_LEN);
+                if bounds.classification {
+                    vendor_class = sanitize_bytes(value, MAX_TOKEN_LEN);
+                }
             }
-            DHCP_OPTION_HOSTNAME => {
+            DHCP_OPTION_HOSTNAME if bounds.classification => {
                 hostname = sanitize_bytes(value, MAX_TOKEN_LEN);
             }
-            DHCP_CLIENT_ID_OPTION => {
+            DHCP_CLIENT_ID_OPTION if bounds.classification => {
                 client_id_type = value.first().copied();
             }
             _ => {}
@@ -264,7 +265,6 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
         vendor_class_present: false,
     };
     let mut vendor_class = None;
-    let mut hostname = None;
     let mut duid_type = None;
     let mut duid_enterprise_number = None;
     let mut vendor_class_enterprise_number = None;
@@ -284,7 +284,7 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
         summary.option_order.push(code);
 
         match code {
-            DHCPV6_OPTION_CLIENT_ID if value.len() >= 2 => {
+            DHCPV6_OPTION_CLIENT_ID if bounds.classification && value.len() >= 2 => {
                 let kind = u16::from_be_bytes([value[0], value[1]]);
                 duid_type = Some(kind);
                 if kind == 2 && value.len() >= 6 {
@@ -301,7 +301,7 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
             }
             DHCPV6_OPTION_VENDOR_CLASS => {
                 summary.vendor_class_present = true;
-                if value.len() >= 6 {
+                if bounds.classification && value.len() >= 6 {
                     vendor_class_enterprise_number =
                         Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
                     let class_len = usize::from(u16::from_be_bytes([value[4], value[5]]));
@@ -311,9 +311,6 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                         vendor_class = sanitize_bytes(class_bytes, MAX_TOKEN_LEN);
                     }
                 }
-            }
-            DHCPV6_OPTION_FQDN if value.len() > 1 => {
-                hostname = decode_fqdn_labels(&value[1..]);
             }
             _ => {}
         }
@@ -327,35 +324,8 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
         duid_enterprise_number,
         vendor_class_enterprise_number,
         vendor_class,
-        hostname,
+        hostname: None,
     })
-}
-
-fn decode_fqdn_labels(data: &[u8]) -> Option<String> {
-    let mut offset = 0usize;
-    let mut labels = Vec::new();
-    let mut total = 0usize;
-    while offset < data.len() && labels.len() < 16 {
-        let len = usize::from(data[offset]);
-        offset += 1;
-        if len == 0 {
-            break;
-        }
-        if len > 63 {
-            return None;
-        }
-        let end = offset.checked_add(len)?;
-        let raw = data.get(offset..end)?;
-        total = total.checked_add(len + 1)?;
-        if total > MAX_TOKEN_LEN {
-            break;
-        }
-        if let Some(label) = sanitize_bytes(raw, len) {
-            labels.push(label);
-        }
-        offset = end;
-    }
-    (!labels.is_empty()).then(|| labels.join("."))
 }
 
 fn message_type(value: u8) -> DhcpMessageType {
@@ -384,7 +354,8 @@ fn csv_u16(values: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DhcpMessageType, parse_dhcpv4, parse_dhcpv4_internal, parse_dhcpv6, parse_dhcpv6_internal,
+        DhcpMessageType, SUMMARY_BOUNDS, parse_dhcpv4, parse_dhcpv4_internal, parse_dhcpv4_with,
+        parse_dhcpv6, parse_dhcpv6_internal, parse_dhcpv6_with,
     };
 
     #[test]
@@ -442,7 +413,7 @@ mod tests {
         assert_eq!(obs.duid_enterprise_number, Some(32473));
         assert_eq!(obs.vendor_class_enterprise_number, Some(64496));
         assert_eq!(obs.vendor_class(), Some("secret-vendor"));
-        assert_eq!(obs.hostname(), Some("client.example.com"));
+        assert_eq!(obs.hostname(), None);
 
         let debug = format!("{obs:?}");
         assert!(!debug.contains("secret-vendor"));
@@ -484,6 +455,22 @@ mod tests {
         assert!(obs.summary.vendor_class_present);
         assert_eq!(obs.vendor_class(), None);
         assert_eq!(obs.vendor_class_enterprise_number, None);
+    }
+
+    #[test]
+    fn summary_parsing_extracts_no_classification_fields() {
+        let v4 = parse_dhcpv4_with(&dhcpv4_packet(), SUMMARY_BOUNDS).expect("parses");
+        assert!(v4.summary.vendor_class_present);
+        assert_eq!(v4.vendor_class(), None);
+        assert_eq!(v4.hostname(), None);
+        assert_eq!(v4.chaddr, None);
+        assert_eq!(v4.client_id_type, None);
+
+        let v6 = parse_dhcpv6_with(&dhcpv6_packet(), SUMMARY_BOUNDS).expect("parses");
+        assert!(v6.summary.vendor_class_present);
+        assert_eq!(v6.vendor_class(), None);
+        assert_eq!(v6.duid_enterprise_number, None);
+        assert_eq!(v6.vendor_class_enterprise_number, None);
     }
 
     #[test]
