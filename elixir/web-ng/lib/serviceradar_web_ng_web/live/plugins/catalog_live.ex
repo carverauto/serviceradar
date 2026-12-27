@@ -1780,37 +1780,18 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   defp scope_actor(%{user: user}) when not is_nil(user), do: user
   defp scope_actor(_scope), do: nil
 
-  defp save_repository(nil, params, scope) do
-    attrs = repository_attrs(params)
-    actor = scope_actor(scope)
-
-    with :ok <- authorize_repository_token(params, actor),
-         {:ok, repository} <-
-           PluginRepository
-           |> Ash.Changeset.for_create(:create, attrs, actor: actor)
-           |> Ash.create()
-           |> normalize_repository_result() do
-      apply_repository_token(repository, params, scope)
-    end
-  end
-
   defp save_repository(id, params, scope) do
-    attrs = repository_attrs(params)
     actor = scope_actor(scope)
 
-    with :ok <- authorize_repository_token(params, actor),
-         {:ok, repository} <- fetch_repository(id, actor),
-         {:ok, repository} <-
-           repository
-           |> Ash.Changeset.for_update(:update, attrs, actor: actor)
-           |> Ash.update()
-           |> normalize_repository_result() do
-      apply_repository_token(repository, params, scope)
+    with :ok <- authorize_repository_token(params, actor) do
+      id
+      |> RepositoryCredentials.save(repository_attrs(params), token_change(params), actor: actor)
+      |> normalize_save_result()
     end
   end
 
-  # The token is stored after the repository is written, so a user who may not
-  # store one is refused first. A refused save then changes nothing.
+  # A user who may not store a token is refused before anything is written, with
+  # the rule's own sentence.
   defp authorize_repository_token(params, actor) do
     if submitted_token(params) == "" or CredentialDestinationAuthorized.permitted?(actor),
       do: :ok,
@@ -1822,18 +1803,20 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   # The token field is write-only: an empty value on an edit means "leave the
   # existing token alone", not "clear it". Clearing is its own explicit action,
   # so a save cannot silently drop a credential the operator did not re-type.
-  defp apply_repository_token(repository, params, scope) do
+  defp token_change(params) do
     case submitted_token(params) do
-      "" ->
-        {:ok, repository}
-
-      token ->
-        case RepositoryCredentials.put_token(repository, token, actor: scope_actor(scope)) do
-          {:ok, repository} -> {:ok, repository}
-          {:error, reason} -> {:error, ["access token: #{format_error(reason)}"]}
-        end
+      "" -> :keep
+      token -> {:replace, token}
     end
   end
+
+  defp normalize_save_result({:ok, repository}), do: {:ok, repository}
+
+  defp normalize_save_result({:error, :repository_not_found}), do: {:error, ["That repository no longer exists."]}
+
+  defp normalize_save_result({:error, %_{} = error}), do: normalize_repository_result({:error, error})
+
+  defp normalize_save_result({:error, reason}), do: {:error, ["access token: #{format_error(reason)}"]}
 
   defp repository_attrs(params) do
     %{
@@ -1843,13 +1826,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
       signing_key_id: String.trim(Map.get(params, "signing_key_id") || ""),
       signing_public_key: String.trim(Map.get(params, "signing_public_key") || "")
     }
-  end
-
-  defp fetch_repository(id, actor) do
-    case PluginRepository.get_by_id(id, actor: actor) do
-      {:ok, repository} -> {:ok, repository}
-      {:error, reason} -> {:error, [format_error(reason)]}
-    end
   end
 
   defp update_repository_state(repository, action, scope) do

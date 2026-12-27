@@ -410,6 +410,99 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert rotation_state(previous_id) == :active
     end
 
+    test "removing from a stale record detaches and retires the stored token", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, with_first} = RepositoryCredentials.put_token(repository, "ghp_first", actor: system)
+      first_id = with_first.credential_secret_id
+      :ok = issue_live_grant(first_id)
+
+      {:ok, with_second} =
+        RepositoryCredentials.put_token(with_first, "ghp_second", actor: system)
+
+      second_id = with_second.credential_secret_id
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(with_first, actor: repo_admin())
+
+      assert reload(repository).credential_secret_id == nil
+      assert rotation_state(second_id) == :disabled
+      assert rotation_state(first_id) == :active
+    end
+
+    test "replacing from a stale record replaces and retires the stored token", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, with_first} = RepositoryCredentials.put_token(repository, "ghp_first", actor: system)
+      first_id = with_first.credential_secret_id
+      :ok = issue_live_grant(first_id)
+
+      {:ok, with_second} =
+        RepositoryCredentials.put_token(with_first, "ghp_second", actor: system)
+
+      second_id = with_second.credential_secret_id
+
+      assert {:ok, with_third} =
+               RepositoryCredentials.put_token(with_first, "ghp_third", actor: system)
+
+      assert reload(repository).credential_secret_id == with_third.credential_secret_id
+      assert rotation_state(second_id) == :disabled
+      assert rotation_state(first_id) == :active
+    end
+
+    test "token writes without an actor are refused and change nothing", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
+
+      previous_id = repository.credential_secret_id
+
+      for opts <- [[], [actor: nil]] do
+        assert {:error, :actor_required} =
+                 RepositoryCredentials.put_token(repository, "ghp_refused", opts)
+
+        assert {:error, :actor_required} = RepositoryCredentials.clear_token(repository, opts)
+      end
+
+      assert reload(repository).credential_secret_id == previous_id
+      assert rotation_state(previous_id) == :active
+      assert repository_secret_ids(repository) == [previous_id]
+    end
+
+    test "a save that moves the repository and replaces its token stores both or neither", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_kept", actor: system)
+      previous_id = repository.credential_secret_id
+      moved = "https://github.com/acme/moved-#{System.unique_integer([:positive])}"
+      attrs = %{repo_url: moved}
+      change = {:replace, "ghp_new"}
+
+      result =
+        with_usage_source_unavailable(fn ->
+          RepositoryCredentials.save(repository.id, attrs, change, actor: system)
+        end)
+
+      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
+      stored = reload(repository)
+      assert stored.repo_url == repository.repo_url
+      assert stored.credential_secret_id == previous_id
+      assert repository_secret_ids(repository) == [previous_id]
+
+      assert {:ok, saved} =
+               RepositoryCredentials.save(repository.id, attrs, change, actor: system)
+
+      stored = reload(repository)
+      assert stored.repo_url == moved
+      assert stored.credential_secret_id == saved.credential_secret_id
+      assert saved.credential_secret_id != previous_id
+      assert rotation_state(previous_id) == :disabled
+    end
+
     test "a failed usage lookup refuses the removal and changes nothing", %{
       repository: repository
     } do

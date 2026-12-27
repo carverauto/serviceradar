@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Plugins.PluginRepository
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.AccountsFixtures
 
   @moduletag :web_ng_shared_fixture_db
@@ -144,6 +145,50 @@ defmodule ServiceRadarWebNGWeb.Settings.RepositoryCredentialPermissionLiveTest d
 
       assert %{repo_url: ^moved, credential_secret_id: kept} = reload(repository)
       assert kept == secret.id
+    end
+
+    test "an administrator's move with a new token stores both together", %{conn: conn, user: user} do
+      repository = plugin_repository!()
+      moved = plugin_url()
+      lv = open_plugins(conn, user)
+
+      edit_plugin(lv, repository, %{"repo_url" => moved, "github_token" => "example-token-2"})
+
+      assert [secret] = pasted_secrets(moved)
+      assert %{repo_url: ^moved, credential_secret_id: stored} = reload(repository)
+      assert stored == secret.id
+    end
+
+    test "an administrator's move with a new token stores neither when the usage lookup fails", %{
+      conn: conn,
+      user: user
+    } do
+      repository = plugin_repository!()
+      moved = plugin_url()
+      lv = open_plugins(conn, user)
+
+      with_usage_source_unavailable(fn ->
+        edit_plugin(lv, repository, %{"repo_url" => moved, "github_token" => "example-token-2"})
+      end)
+
+      assert [error] = plugin_form_errors(lv)
+      assert error =~ "credential_usage_unavailable"
+      stored = reload(repository)
+      assert stored.repo_url == repository.repo_url
+      assert stored.credential_secret_id == repository.credential_secret_id
+      assert pasted_secrets(moved) == []
+    end
+  end
+
+  # Hides one credential usage source inside this test's sandbox transaction, so
+  # the inventory lookup fails the way a broken source would.
+  defp with_usage_source_unavailable(fun) do
+    Repo.query!("ALTER TABLE platform.horizon_integrations RENAME TO _horizon_integrations_hidden")
+
+    try do
+      fun.()
+    after
+      Repo.query!("ALTER TABLE platform._horizon_integrations_hidden RENAME TO horizon_integrations")
     end
   end
 

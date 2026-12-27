@@ -46,21 +46,74 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   @provider "github"
   @lifecycle_actor SystemActor.system(:plugin_repository_credentials_lifecycle)
 
+  @type token_change :: :keep | {:replace, String.t()} | :clear
+
+  @doc """
+  Writes a repository's settings and its token change as one operation.
+
+  `repository_id` is `nil` to create a repository. `attrs` are the settings to
+  write (`%{}` writes none), and `token_change` is `:keep`, `{:replace, token}`
+  or `:clear`. Everything runs in one transaction against the repository row,
+  read again and locked by id, so the reference that is replaced or detached and
+  the secret considered for retirement are the stored ones. If any part fails
+  (authorization, validation, the usage lookup or the retirement) nothing is
+  stored. `opts` must carry the `:actor` the writes are authorized as.
+  """
+  @spec save(Ecto.UUID.t() | nil, map(), token_change(), keyword()) ::
+          {:ok, PluginRepository.t()} | {:error, term()}
+  def save(repository_id, attrs, token_change, opts) when is_map(attrs) and is_list(opts) do
+    with {:ok, actor} <- required_actor(opts),
+         {:ok, token_change} <- normalize_token_change(token_change) do
+      transact(fn ->
+        with {:ok, repository} <- write_settings(repository_id, attrs, actor) do
+          apply_token_change(repository, token_change, actor)
+        end
+      end)
+    end
+  end
+
   @doc """
   Stores `token` for `repository`, replacing any token already bound.
 
   Replacement creates a new secret, moves the repository's reference to it, then
   retires the previous one if nothing else uses it, all in one transaction.
-  Nothing is left active and unreferenced.
+  Nothing is left active and unreferenced. Only the repository's id is used;
+  the reference replaced is the one stored when the row is locked.
   """
   @spec put_token(PluginRepository.t(), String.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
-  def put_token(repository, token, opts \\ [])
+  def put_token(%PluginRepository{id: id}, token, opts) when is_list(opts),
+    do: save(id, %{}, {:replace, token}, opts)
 
-  def put_token(%PluginRepository{} = repository, token, opts) when is_binary(token) do
+  def put_token(_repository, _token, _opts), do: {:error, :invalid_repository}
+
+  @doc """
+  Detaches the repository's credential and retires the secret behind it.
+
+  Retire rather than detach-only: a secret bound to nothing should not stay
+  `:active`. Retiring means `disable_rotation`. A secret that is still in use is
+  only detached. Detaching and retiring happen in one transaction, against the
+  reference stored when the row is locked.
+  """
+  @spec clear_token(PluginRepository.t(), keyword()) ::
+          {:ok, PluginRepository.t()} | {:error, term()}
+  def clear_token(%PluginRepository{id: id}, opts) when is_list(opts),
+    do: save(id, %{}, :clear, opts)
+
+  def clear_token(_repository, _opts), do: {:error, :invalid_repository}
+
+  defp required_actor(opts) do
+    case Keyword.get(opts, :actor) do
+      nil -> {:error, :actor_required}
+      actor -> {:ok, actor}
+    end
+  end
+
+  defp normalize_token_change(:keep), do: {:ok, :keep}
+  defp normalize_token_change(:clear), do: {:ok, :clear}
+
+  defp normalize_token_change({:replace, token}) when is_binary(token) do
     token = String.trim(token)
-    actor = actor(opts)
-    previous = repository.credential_secret_id
 
     cond do
       token == "" ->
@@ -84,16 +137,11 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
         {:error, :token_contains_whitespace}
 
       true ->
-        transact(fn ->
-          with {:ok, repository} <- create_secret_and_attach(repository, token, actor),
-               :ok <- retire_if_unused(previous) do
-            {:ok, repository}
-          end
-        end)
+        {:ok, {:replace, token}}
     end
   end
 
-  def put_token(_repository, _token, _opts), do: {:error, :invalid_token}
+  defp normalize_token_change(_token_change), do: {:error, :invalid_token}
 
   defp url_like?(token) do
     case URI.parse(token) do
@@ -102,33 +150,55 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
     end
   end
 
-  @doc """
-  Detaches the repository's credential and retires the secret behind it.
-
-  Retire rather than detach-only: a secret bound to nothing should not stay
-  `:active`. Retiring means `disable_rotation`. A secret that is still in use is
-  only detached. Detaching and retiring happen in one transaction.
-  """
-  @spec clear_token(PluginRepository.t(), keyword()) ::
-          {:ok, PluginRepository.t()} | {:error, term()}
-  def clear_token(repository, opts \\ [])
-
-  def clear_token(%PluginRepository{credential_secret_id: nil} = repository, _opts),
-    do: {:ok, repository}
-
-  def clear_token(%PluginRepository{} = repository, opts) do
-    actor = actor(opts)
-    secret_id = repository.credential_secret_id
-
-    transact(fn ->
-      with {:ok, repository} <- detach(repository, actor),
-           :ok <- retire_if_unused(secret_id) do
-        {:ok, repository}
-      end
-    end)
+  defp write_settings(nil, attrs, actor) do
+    PluginRepository
+    |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+    |> Ash.create(return_notifications?: true)
+    |> queue_notifications()
   end
 
-  def clear_token(_repository, _opts), do: {:error, :invalid_repository}
+  defp write_settings(repository_id, attrs, actor) when map_size(attrs) == 0,
+    do: lock_repository(repository_id, actor)
+
+  defp write_settings(repository_id, attrs, actor) do
+    with {:ok, repository} <- lock_repository(repository_id, actor) do
+      repository
+      |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+      |> Ash.update(return_notifications?: true)
+      |> queue_notifications()
+    end
+  end
+
+  defp lock_repository(repository_id, actor) do
+    PluginRepository
+    |> Ash.Query.for_read(:by_id, %{id: repository_id}, actor: actor)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one()
+    |> case do
+      {:ok, %PluginRepository{} = repository} -> {:ok, repository}
+      {:ok, nil} -> {:error, :repository_not_found}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp apply_token_change(repository, :keep, _actor), do: {:ok, repository}
+
+  defp apply_token_change(%{credential_secret_id: nil} = repository, :clear, _actor),
+    do: {:ok, repository}
+
+  defp apply_token_change(%PluginRepository{} = repository, :clear, actor) do
+    with {:ok, detached} <- detach(repository, actor),
+         :ok <- retire_if_unused(repository.credential_secret_id) do
+      {:ok, detached}
+    end
+  end
+
+  defp apply_token_change(%PluginRepository{} = repository, {:replace, token}, actor) do
+    with {:ok, replaced} <- create_secret_and_attach(repository, token, actor),
+         :ok <- retire_if_unused(repository.credential_secret_id) do
+      {:ok, replaced}
+    end
+  end
 
   @doc """
   Resolves the repository's PAT for an outbound GitHub request.
