@@ -125,7 +125,6 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       per_dataset_rows: normalize_map(fetch(payload, :per_dataset_rows, %{})),
       unstored: normalize_map(fetch(payload, :unstored, %{})),
       consumer_lag: normalize_map(fetch(payload, :consumer_lag, %{})),
-      required_streams: normalize_string_list(fetch(payload, :required_streams, [])),
       active_streams: normalize_string_list(fetch(payload, :active_streams, [])),
       last_seen_at_ms: seen_at_ms
     }

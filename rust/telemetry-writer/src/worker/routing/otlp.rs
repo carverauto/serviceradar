@@ -35,7 +35,7 @@ pub(crate) fn delivery_dataset(
 ) -> Result<DatasetId, TransformOutcome> {
     let shared = matches!(binding, DatasetId::Logs | DatasetId::Events);
     let protobuf = content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"));
-    if protobuf && let Some(signal) = signal {
+    if (shared || protobuf) && let Some(signal) = signal {
         let tagged = match signal {
             "logs" => Some(DatasetId::Logs),
             "traces" => Some(DatasetId::OtelTraces),
@@ -59,12 +59,12 @@ pub(crate) fn delivery_dataset(
     }
     let dataset = logical_dataset(subject);
     if shared {
-        if let Some(dataset) = otlp_dataset(raw, settings)
-            .or_else(|| (raw != subject).then(|| otlp_dataset(subject, settings)).flatten())
-        {
-            return Ok(dataset);
-        }
         if protobuf {
+            if let Some(target) = otlp_dataset(raw, settings)
+                .or_else(|| (raw != subject).then(|| otlp_dataset(subject, settings)).flatten())
+            {
+                return Ok(target);
+            }
             let fallback = if subject.ends_with(".traces.raw") {
                 Some(DatasetId::OtelTraces)
             } else if subject.ends_with(".metrics.raw") || subject.ends_with(".metrics.derived") {
@@ -108,6 +108,31 @@ mod tests {
         }
         let name = "otel.metrics.raw";
         assert_eq!(delivery_dataset(OtelMetrics, name, name, proto, Some("metrics_raw"), 0, None), Ok(OtelMetrics));
+    }
+
+    #[test]
+    fn configured_routes_require_wire_evidence_on_shared_subjects() {
+        use DatasetId::{Events, FlowAttributionUpdates, Logs};
+        for (tail, expected) in [
+            ("analytics.inventory.lifecycle", Events),
+            ("analytics.prediction.transition", Events),
+            ("flow.attribution", FlowAttributionUpdates),
+            ("example.traces.raw", Events),
+        ] {
+            let name = format!("events.{tail}");
+            let partitioned = format!("events.v1.b017.{tail}");
+            for raw in [&name, &partitioned] {
+                let settings = serde_json::from_value(serde_json::json!({
+                    "otlp_log_subjects":[raw], "otlp_prefixes":["events.example"]
+                })).unwrap();
+                for binding in [Events, Logs] {
+                    for content in [None, Some("application/json")] {
+                        assert_eq!(delivery_dataset(binding, raw, &name, content, None, 0, Some(&settings)), Ok(expected));
+                    }
+                    assert_eq!(delivery_dataset(binding, raw, &name, None, Some("logs"), 0, Some(&settings)), Ok(Logs));
+                }
+            }
+        }
     }
 
     #[test]

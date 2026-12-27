@@ -29,18 +29,23 @@ fn target(event: &Value) -> Option<(&'static str, &str)> {
     let anomaly = &attrs["anomaly"];
     let event_type = attrs.get("event_type").or_else(|| resource.get("event_type"))?.as_str()?;
     let state = anomaly.get("state").or_else(|| attrs.get("anomaly.state"))?.as_str()?;
-    let verdict = attrs.get("verdict_source").or_else(|| anomaly.get("verdict_source"))
-        .or_else(|| resource.get("service_radar.verdict_source"))
-        .or_else(|| resource.get("serviceradar.verdict_source"))?;
-    if verdict != "edge-spike" || !matches!(event_type, "anomaly" | "anomaly_detection")
-        || !matches!(state, "open" | "anomaly_open" | "anomalous") {
+    let verdict = [
+        &attrs["verdict_source"], &anomaly["verdict_source"],
+        &resource["service_radar.verdict_source"], &resource["service_radar"]["verdict_source"],
+        &resource["serviceradar.verdict_source"], &resource["serviceradar"]["verdict_source"],
+    ].into_iter().find(|v| !v.is_null() && v.as_bool() != Some(false))?;
+    let matches = |value: &str, options: &[&str]| options.iter().any(|s| value.eq_ignore_ascii_case(s));
+    if verdict != "edge-spike" || !matches(event_type, &["anomaly", "anomaly_detection"])
+        || !matches(state, &["open", "anomaly_open", "anomalous"]) {
         return None;
     }
     let class = anomaly.get("metric_class").or_else(|| attrs.get("anomaly.metric_class"))?.as_str()?;
-    let source = match class.to_ascii_lowercase().as_str() {
-        "cpu" | "sysmon.cpu" => "cpu_seasonal",
-        "memory" | "mem" | "sysmon.memory" | "sysmon.mem" => "memory_seasonal",
-        _ => return None,
+    let source = if matches(class, &["cpu", "sysmon.cpu"]) {
+        "cpu_seasonal"
+    } else if matches(class, &["memory", "mem", "sysmon.memory", "sysmon.mem"]) {
+        "memory_seasonal"
+    } else {
+        return None;
     };
     let series = anomaly.get("series_key").or_else(|| attrs.get("anomaly.series_key"))?.as_str()?;
     (!series.is_empty()).then_some((source, series))
@@ -76,6 +81,25 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, li
     Ok(())
 }
 
+#[test]
+fn seasonal_sources_follow_core_precedence() {
+    for resource in [
+        serde_json::json!({"service_radar.verdict_source":"edge-spike"}),
+        serde_json::json!({"service_radar":{"verdict_source":"edge-spike"}}),
+        serde_json::json!({"serviceradar.verdict_source":"edge-spike"}),
+        serde_json::json!({"serviceradar":{"verdict_source":"edge-spike"}}),
+    ] {
+        let mut event = serde_json::json!({"unmapped":{
+            "log_resource_attributes": resource,
+            "log_attributes":{"event_type":"ANOMALY", "anomaly.state":"OPEN",
+                "anomaly.series_key":"mem-a", "anomaly.metric_class":"MEM"}
+        }});
+        assert_eq!(target(&event), Some(("memory_seasonal", "mem-a")));
+        event["unmapped"]["log_attributes"]["verdict_source"] = "other".into();
+        assert_eq!(target(&event), None);
+    }
+}
+
 #[tokio::test]
 async fn current_window_overrides_spoofed_disposition_before_truncation() {
     use std::time::Duration;
@@ -94,8 +118,8 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
         let mut out = TransformOutputs::default();
         out.candidates.push(serviceradar_telemetry_proto::Candidate {
             seasonal_disposition: "pending".into(), record_timestamp_ns: 42, kind: 1,
-            inline_payload_json: serde_json::json!({"unmapped":{"event_type":"anomaly","verdict_source":"edge-spike",
-                "anomaly":{"state":"open","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
+            inline_payload_json: serde_json::json!({"metadata":{"service_radar":{"verdict_source":"edge-spike"}},
+                "unmapped":{"event_type":"ANOMALY", "anomaly":{"state":"OPEN","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
             ..Default::default()
         });
         let deadline = Instant::now() + Duration::from_millis(20);

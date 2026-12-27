@@ -311,11 +311,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   end
 
   defdelegate current_fence(finding_id), to: InventoryDefaults
-  defdelegate finding_event_id(finding_id, entity_key, observed_at_ns), to: InventoryDefaults
-
-  defdelegate finding_event_id(finding_id, entity_key, observed_at_ns, meta),
-    to: InventoryDefaults
-
   defdelegate upsert_finding(payload), to: InventoryDefaults
   defdelegate publish_event(subject, event), to: InventoryDefaults
   defdelegate deterministic_uuid_v7(ts_ms, seed), to: InventoryDefaults

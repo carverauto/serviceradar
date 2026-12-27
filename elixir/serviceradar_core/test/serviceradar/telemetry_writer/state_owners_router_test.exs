@@ -325,14 +325,27 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert {:ok, %{id: event_id, producer_kind: "vulnerability_assessment"}} =
                InventoryDefaults.upsert_finding(vuln_payload, FakeRepo)
 
-      assert event_id == "019b1000-177b-7129-ba54-7e2c9a2827d1"
+      assert event_id == "019b1000-177b-7a1e-bab5-602e422df0f9"
 
       assert_received {:upsert_finding, _sql,
-                       [id_bin, _, 2002, 2, 200_203, 3, "Close", 4, "resolved", _, _, unmapped]}
+                       [id_bin, _, 2002, 2, 200_203, 3, "Close", 4, "resolved", _, _, unmapped, nil]}
 
       assert Ecto.UUID.load!(id_bin) == event_id
       assert unmapped["finding_id"] == "CVE-2026-0001"
       assert unmapped["finding_version"] == 3
+
+      key = "019b1000-0000-7000-8000-0000000000a1"
+
+      for {version, expected} <- [
+            {1, "019b1000-177b-7817-8d1e-b0b6f4fbc340"},
+            {2, "019b1000-177b-7e36-812d-b8348f9982a4"},
+            {3, "019b1000-177b-7744-b0f6-88222340ff3b"},
+            {1, "019b1000-177b-7817-8d1e-b0b6f4fbc340"}
+          ] do
+        payload = %{vuln_payload | finding_id: key, version_fence: version}
+        assert {:ok, %{id: ^expected, finding_id: ^key}} = InventoryDefaults.upsert_finding(payload, FakeRepo)
+        assert_received {:upsert_finding, _, _}
+      end
 
       pkg_payload = %{
         entity_key: "sr:dev-2",
@@ -349,7 +362,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert String.at(pkg_id, 19) in ["8", "9", "a", "b"]
 
       assert_received {:upsert_finding, _sql,
-                       [_, _, 1008, 1, 100_801, 1, "Causal Signal", _, "added", "pkg added", _, _]}
+                       [_, _, 1008, 1, 100_801, 1, "Causal Signal", _, "added", "pkg added", _, _, nil]}
     end
 
     test "replay emits only committed transitions and duplicate inserts are idempotent" do

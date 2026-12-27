@@ -6,7 +6,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.Repo
-  alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
 
   @package_change_events ~w(added removed version_changed)
   @resolved_statuses ~w(resolved closed fixed not_affected)
@@ -21,10 +20,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   @finding_upsert_sql """
   INSERT INTO platform.ocsf_events (
     id, time, class_uid, category_uid, type_uid, activity_id, activity_name,
-    severity_id, status, message, device, unmapped
+    severity_id, status, message, device, unmapped, log_name
   )
   VALUES ($1::uuid, $2::timestamptz, $3::int, $4::int, $5::int, $6::int, $7::text,
-          $8::int, $9::text, $10::text, $11::jsonb, $12::jsonb)
+          $8::int, $9::text, $10::text, $11::jsonb, $12::jsonb, $13::text)
   ON CONFLICT (id, time) DO UPDATE SET
     class_uid = EXCLUDED.class_uid,
     category_uid = EXCLUDED.category_uid,
@@ -35,7 +34,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
     status = EXCLUDED.status,
     message = EXCLUDED.message,
     device = EXCLUDED.device,
-    unmapped = EXCLUDED.unmapped
+    unmapped = EXCLUDED.unmapped,
+    log_name = EXCLUDED.log_name
   """
 
   @doc "Reads the maximum committed `finding_version` fence from `platform.ocsf_events`."
@@ -61,22 +61,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
   def current_fence(other, _repo), do: {:error, {:invalid_finding_id, other}}
 
-  @doc """
-  Derives a canonical RFC 9562 UUIDv7 event ID for an inventory finding or
-  package-change signal, accepting both UUID and non-UUID `finding_id` values.
-  """
-  @spec finding_event_id(String.t(), String.t(), integer() | nil, map()) :: String.t()
-  def finding_event_id(finding_id, entity_key, observed_at_ns, meta \\ %{}) do
-    case PromotionAlertOwner.uuid_v7_timestamp_ms(finding_id || "") do
-      {:ok, _} ->
-        finding_id
-
-      :error ->
-        ts_ms = finding_ts_ms(finding_id, observed_at_ns, meta)
-        deterministic_uuid_v7(ts_ms, "analytics-inv:#{entity_key}:#{finding_id}")
-    end
-  end
-
   @doc "Persists an inventory vulnerability finding or package-change lifecycle row."
   @spec upsert_finding(map(), module()) :: {:ok, map()} | {:error, term()}
   def upsert_finding(payload, repo \\ Repo) when is_map(payload) do
@@ -90,8 +74,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
       observed_at_ns = get_field(payload, :observed_at_ns)
       observed_at = ns_to_datetime(observed_at_ns)
       meta = decode_json(get_field(payload, :payload_json))
-      event_uuid = finding_event_id(finding_id, entity_key, observed_at_ns, meta)
       finding_id = non_empty(get_field(payload, :fence_key)) || finding_id
+      seed = <<"analytics-inv:", byte_size(entity_key)::32, entity_key::binary, finding_id::binary, version_fence::64>>
+      event_uuid = deterministic_uuid_v7(DateTime.to_unix(observed_at, :millisecond), seed)
+      log_name = non_empty(meta["log_name"]) || get_field(payload, :source_subject)
       kind = producer_kind(meta)
 
       {class_uid, category_uid, type_uid, activity_id, activity_name, status, message} =
@@ -122,7 +108,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
         status,
         message,
         %{"uid" => device_uid},
-        unmapped
+        unmapped,
+        log_name
       ]
 
       case repo.query(@finding_upsert_sql, params) do
@@ -131,7 +118,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
            %{
              finding_id: finding_id,
              id: event_uuid,
-             log_name: non_empty(meta["log_name"]) || get_field(payload, :source_subject),
+             log_name: log_name,
              time: observed_at,
              class_uid: class_uid,
              category_uid: category_uid,
@@ -156,7 +143,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   @doc "Publishes an inventory lifecycle event to JetStream and waits for PubAck."
   @spec publish_event(String.t(), map()) :: :ok | {:error, term()}
   def publish_event(subject, event) when is_binary(subject) and is_map(event) do
-    msg_id = "analytics-inv:#{event.finding_id}:#{event.version_fence}"
+    msg_id = "analytics-inv:#{event.id}"
 
     with {:ok, body} <- Jason.encode(event) do
       JetStreamPublish.publish(subject, body, msg_id: msg_id)
@@ -210,27 +197,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
     {2002, 2, type_uid, activity_id, activity_name, status, message}
   end
 
-  defp finding_ts_ms(finding_id, observed_at_ns, meta) do
-    ref = non_empty(meta["assessment_ref"])
-    prefix = finding_id |> String.split(":", parts: 2) |> List.first()
-
-    cond do
-      match?({:ok, _}, PromotionAlertOwner.uuid_v7_timestamp_ms(ref)) ->
-        {:ok, ts} = PromotionAlertOwner.uuid_v7_timestamp_ms(ref)
-        ts
-
-      match?({:ok, _}, PromotionAlertOwner.uuid_v7_timestamp_ms(prefix)) ->
-        {:ok, ts} = PromotionAlertOwner.uuid_v7_timestamp_ms(prefix)
-        ts
-
-      is_integer(observed_at_ns) and observed_at_ns > 0 ->
-        div(observed_at_ns, 1_000_000)
-
-      true ->
-        0
-    end
-  end
-
   defp dump_uuid_or_nil(value) do
     case Ecto.UUID.dump(value) do
       {:ok, bin} -> bin
@@ -266,7 +232,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   defp decode_json(_), do: %{}
 
   defp ns_to_datetime(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
-  defp ns_to_datetime(_), do: DateTime.utc_now()
+  defp ns_to_datetime(_), do: DateTime.from_unix!(0)
 
   defp non_empty(value) when is_binary(value) do
     case String.trim(value) do

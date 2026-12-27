@@ -495,3 +495,5 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     }));
     assert!(prost::Message::encoded_len(cand) <= 400);
 }
+
+mod inventory;

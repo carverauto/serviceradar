@@ -285,17 +285,15 @@ pub fn transform_analytics_signals(
             Ok(id) => id.to_string(),
             Err(_) => format!("inv-finding:{entity_key}:{assessment_ref}:{raw_finding_id}"),
         };
-        let finding_uuid = if parse_uuid_v7_bytes(raw_finding_id).is_some() {
-            raw_finding_id.to_owned()
-        } else {
-            let ts = parse_uuid_v7_bytes(assessment_ref)
-                .map(|bytes| (u128::from_be_bytes(bytes) >> 80) as u64)
-                .unwrap_or_else(|| timestamp_ms_from_micros(observed_at_us));
-            let bytes = deterministic_uuid_v7_bytes(ts, fence_key.as_bytes());
-            let mut uuid_buf = [0u8; 36];
-            format_uuid_bytes_lower(&bytes, &mut uuid_buf);
-            std::str::from_utf8(&uuid_buf).unwrap_or("").to_owned()
-        };
+        use sha2::{Digest, Sha256};
+        let seed = Sha256::new_with_prefix(b"analytics-inv:")
+            .chain_update((entity_key.len() as u32).to_be_bytes())
+            .chain_update(entity_key)
+            .chain_update(&fence_key)
+            .chain_update(version_fence.to_be_bytes());
+        let finding_uuid = serviceradar_telemetry_proto::partition::finish_deterministic_uuidv7(
+            timestamp_ms_from_micros(observed_at_us), seed,
+        );
         let block = u32::from(block_for_key(&fence_key));
         outputs.state_inputs.push(make_state_input(
             msg,
@@ -304,7 +302,7 @@ pub fn transform_analytics_signals(
             block,
             state_input::Payload::AnalyticsInventoryInput(AnalyticsInventoryInput {
                 entity_key: entity_key.to_owned(),
-                finding_id: finding_uuid,
+                finding_id: finding_uuid.to_string(),
                 fence_key,
                 version_fence,
                 observed_at_ns: observed_at_us.saturating_mul(1_000),

@@ -86,7 +86,7 @@ fn inventory_vulnerability_assessments_derive_unique_uuid_and_monotonic_version_
         "finding_id":"CVE-2026-0001",
         "status":"resolved",
         "finding_version":"2026-01-02T03:05:05.200000Z",
-        "timestamp":"2026-01-02T03:05:05.200000Z"
+        "timestamp":"2026-01-02T03:04:05.100000Z"
     }"#;
     let open_dev_b = br#"{
         "event_id":"endpoint-vulnerability-assessment:019b1000-0000-7000-8000-0000000000b2",
@@ -140,7 +140,8 @@ fn inventory_vulnerability_assessments_derive_unique_uuid_and_monotonic_version_
     let a2 = inv(&out2);
     let b1 = inv(&out3);
     assert!(uuid::Uuid::parse_str(&a1.finding_id).is_ok());
-    assert_eq!(a1.finding_id, a2.finding_id);
+    assert_eq!(a1.fence_key, a2.fence_key);
+    assert_ne!(a1.finding_id, a2.finding_id);
     assert_ne!(a1.finding_id, b1.finding_id);
     assert!(a2.version_fence > a1.version_fence);
     assert_ne!(
@@ -297,4 +298,29 @@ fn nested_prediction_clear_reaches_the_episode_owner_as_a_clear() {
     let Some(Payload::AnalyticsPredictionInput(pred)) = &input.payload else { panic!() };
     assert_eq!(pred.series_key, "cpu-a");
     assert_eq!(pred.transition_kind, "anomaly_clear");
+}
+
+#[test]
+fn inventory_uuid_fence_survives_reopen_and_replay() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let key = "019b1000-0000-7000-8000-0000000000a1";
+    for (version, expected) in [
+        (1, "019b1000-177b-7817-8d1e-b0b6f4fbc340"),
+        (2, "019b1000-177b-7e36-812d-b8348f9982a4"),
+        (3, "019b1000-177b-7744-b0f6-88222340ff3b"),
+        (1, "019b1000-177b-7817-8d1e-b0b6f4fbc340"),
+    ] {
+        let payload = serde_json::json!({
+            "entity_key": "sr:dev-1", "finding_id": key, "finding_version": version,
+            "timestamp": 1765500000123_i64, "status": if version == 2 { "resolved" } else { "open" }
+        }).to_string();
+        let msg = base_msg("signals.analytics.inventory.vulnerability_assessment", payload.as_bytes());
+        let mut out = TransformOutputs::default();
+        transform_analytics_signals(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+        assert_eq!(inv(&out).fence_key, key);
+        assert_eq!(inv(&out).finding_id, expected);
+    }
 }

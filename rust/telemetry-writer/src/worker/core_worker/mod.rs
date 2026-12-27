@@ -27,7 +27,6 @@ mod seasonal;
 mod leases;
 mod publish;
 mod pull;
-pub(super) use pull::required_durables;
 mod settings;
 
 use std::collections::{HashMap, VecDeque};

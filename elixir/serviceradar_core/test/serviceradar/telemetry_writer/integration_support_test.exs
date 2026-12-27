@@ -433,7 +433,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert "serviceradar-event-writer-logs-b127" in state.required_streams
       assert "serviceradar-event-writer-snmp-traps-b064" in state.required_streams
       {upper, lower} = Enum.split_with(state.required_streams, &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1))
-      heartbeat = fn names -> %{ready: true, cutover_open: true, active_streams: names, required_streams: names} end
+      heartbeat = fn names -> %{ready: true, cutover_open: true, active_streams: names} end
 
       live =
         state

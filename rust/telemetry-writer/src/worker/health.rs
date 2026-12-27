@@ -319,7 +319,6 @@ impl HealthProbeState {
             store_ready,
             bindings_ok,
             readiness_reason,
-            required_streams: Vec::new(),
             consumer_lag: consumer_lag.into_iter().map(|(key, (_, n))| (key, n)).collect(),
             per_dataset_rows,
             unstored,
@@ -339,7 +338,6 @@ impl HealthProbeState {
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplicaHealthReport {
     pub readiness_reason: &'static str,
-    pub required_streams: Vec<String>,
     pub consumer_lag: BTreeMap<String, u64>,
     pub per_dataset_rows: BTreeMap<String, u64>,
     pub unstored: BTreeMap<String, u64>,

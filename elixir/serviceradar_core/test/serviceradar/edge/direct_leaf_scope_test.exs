@@ -50,7 +50,9 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
   test "keeps dedicated events consumers separate from collector routes" do
     for name <- ~w(otel.metrics.raw otel.traces.raw pdns.ocsf falco.logs pdns.ocsf.v1.b017.example
                    falco.logs.v1.b127.example rum.beacons.example availability.transitions.example
-                   bmp.events.example siem.events.example) do
+                   bmp.events.example siem.events.example events.analytics.inventory.lifecycle
+                   events.analytics.prediction.transition events.flow.attribution events.ocsf.processed
+                   events.v1.b017.analytics.inventory.lifecycle events.v1.b127.flow.attribution) do
       assert {:error, :invalid_subject_scope} = DirectLeafScope.subjects("otel", name)
     end
 

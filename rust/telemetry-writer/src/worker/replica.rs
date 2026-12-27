@@ -153,14 +153,8 @@ impl ReplicaServices {
 
     async fn publish_metrics(&self, js: &async_nats::jetstream::Context) {
         let now = unix_now_ms();
-        let mut report = self.health.report();
+        let report = self.health.report();
         let totals = super::health::aggregate(&report.workers);
-        report.required_streams = super::core_worker::required_durables(
-            &self.config.consumer_base,
-            &self.config.active_datasets(),
-            &self.config.ordered_block_ids,
-            report.cutover_open,
-        );
         let replica = snapshot_client::sha256_hex(self.config.replica_id.as_bytes());
         let subject = format!("{REPLICA_HEALTH_SUBJECT}.{replica}");
         match serde_json::to_vec(&report) {

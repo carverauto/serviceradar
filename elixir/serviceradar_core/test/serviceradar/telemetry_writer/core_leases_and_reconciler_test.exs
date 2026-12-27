@@ -197,6 +197,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       query = fn _, [] ->
         {:ok, %{rows: [["invalid.example", "otel.metrics.raw"], ["rum.beacons", nil],
+                       ["invalid.example", "events.analytics.inventory.lifecycle"],
+                       ["invalid.example", "events.v1.b017.flow.attribution"],
                        ["invalid.example", "logs.*"], ["metrics.custom", nil],
                        ["invalid.example", "metrics.custom"], ["events.otlp", "logs.collector.only.example"],
                        ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"],
@@ -218,6 +220,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       refute "otel.metrics.raw" in snapshot["otlp_log_subjects"]
       refute "metrics.custom" in snapshot["otlp_log_subjects"]
       refute "logs.*" in snapshot["otlp_log_subjects"]
+      refute "events.analytics.inventory.lifecycle" in snapshot["otlp_log_subjects"]
+      refute "events.v1.b017.flow.attribution" in snapshot["otlp_log_subjects"]
       assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]

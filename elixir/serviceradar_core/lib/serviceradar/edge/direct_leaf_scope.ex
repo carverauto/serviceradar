@@ -112,7 +112,8 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   def partitioned?(name), do: Regex.match?(~r/\A(?:logs|events)\.v1\.b(?:0[0-9]{2}|1[01][0-9]|12[0-7])\./, name)
 
   def valid_subject_name?(value) when is_binary(value) do
-    not Regex.match?(~r/\Alogs\.(?:v1\.b[0-9]{3}\.)?normalized\./, value) and
+    not Regex.match?(~r/\Aevents\.(?:v1\.b[0-9]{3}\.)?(?:analytics|flow|ocsf|syslog|snmp)(?:\.|\z)/, value) and
+      not Regex.match?(~r/\Alogs\.(?:v1\.b[0-9]{3}\.)?normalized\./, value) and
       (not Regex.match?(~r/\A(?:logs|events)\.v1\.b[0-9]{3}(?:\.|\z)/, value) or partitioned?(value)) and
       Enum.all?(String.split(value, "."), &valid_subject_token?/1)
   end

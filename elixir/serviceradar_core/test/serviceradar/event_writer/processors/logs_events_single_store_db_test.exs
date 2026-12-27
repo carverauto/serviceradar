@@ -15,6 +15,7 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   alias ServiceRadar.EventWriter.Processors.Logs
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefaults
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.ScriptedStatefulAlertEngine
   alias ServiceRadar.TestSupport.StreamLoadFE
@@ -62,6 +63,41 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     ScriptedStatefulAlertEngine.use_in_test()
 
     {:ok, fe_http: StreamLoadFE.start!()}
+  end
+
+  test "inventory versions retain their source subject and maximum fence in CNPG" do
+    key = marker()
+    source = "signals.analytics.inventory.vulnerability_assessment"
+    now = DateTime.to_unix(DateTime.utc_now(), :nanosecond)
+
+    ids =
+      for {version, status, subject} <- [
+            {1, "open", nil}, {2, "resolved", source}, {3, "open", source}, {1, "open", source}
+          ] do
+        payload = %{
+          entity_key: "sr:dev-1",
+          finding_id: key,
+          version_fence: version,
+          observed_at_ns: now,
+          source_subject: subject,
+          payload_json: Jason.encode!(%{status: status})
+        }
+
+        assert {:ok, %{id: id, log_name: ^subject}} = InventoryDefaults.upsert_finding(payload)
+        id
+      end
+
+    assert [first, _, _, replay] = ids
+    assert first == replay
+    assert length(Enum.uniq(ids)) == 3
+    assert {:ok, 3} = InventoryDefaults.current_fence(key)
+
+    result = SQL.query!(Repo, """
+    SELECT status, log_name FROM platform.ocsf_events
+    WHERE unmapped ->> 'finding_id' = $1 ORDER BY unmapped ->> 'finding_version'
+    """, [key])
+
+    assert result.rows == [["open", source], ["resolved", source], ["open", source]]
   end
 
   for dataset <- [:logs, :events] do

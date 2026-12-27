@@ -197,34 +197,11 @@ async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
 }
 
 #[test]
-fn heartbeat_tracks_cutover_and_singleton_edge_durables() {
-    use DatasetId::{EdgeRecord, EdgeRecordRecovery, K8sNodes, Logs};
-    let active = [EdgeRecord, EdgeRecordRecovery, Logs, K8sNodes];
-    let required = |blocks: &[u16], open| {
-        let mut names = super::required_durables(DEFAULT_CONSUMER_BASE, &active, blocks, open);
-        names.sort();
-        names
-    };
-    assert_eq!(required(&[0, 1], false), ["serviceradar-event-writer-k8s-nodes"]);
-    assert_eq!(required(&[0, 1], true), [
-        "serviceradar-event-writer-edge-record",
-        "serviceradar-event-writer-edge-record-recovery",
-        "serviceradar-event-writer-k8s-nodes",
-        "serviceradar-event-writer-logs-b000",
-        "serviceradar-event-writer-logs-b001",
-    ]);
-    assert_eq!(required(&[1], true), [
-        "serviceradar-event-writer-k8s-nodes",
-        "serviceradar-event-writer-logs-b001",
-    ]);
-}
-
-#[test]
 fn custom_consumer_base_applies_only_to_shared_and_edge_durables() {
     use DatasetId::{EdgeRecord, Logs, OtelTraces, SnmpTraps};
-    let mut names = super::required_durables(
-        "example-writer", &[EdgeRecord, Logs, OtelTraces, SnmpTraps], &[0], true,
-    );
+    let mut names: Vec<_> = build_bindings(
+        "example-writer", &[EdgeRecord, Logs, OtelTraces, SnmpTraps], &[0],
+    ).into_iter().map(|binding| binding.durable).collect();
     names.sort();
     assert_eq!(names, [
         "example-writer-edge-record",

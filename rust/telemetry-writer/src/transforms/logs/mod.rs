@@ -86,6 +86,7 @@ pub fn transform(
     }
     let suffix = tail(subject);
     let configured = suffix == Some("otel")
+        || msg.otlp_signal == Some("logs")
         || msg.content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
         || ctx.snapshots.settings.load().is_some_and(|settings| {
             settings.value.otlp_log_subjects.iter().any(|s| {
