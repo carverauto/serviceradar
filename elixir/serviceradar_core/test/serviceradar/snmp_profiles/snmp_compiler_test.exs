@@ -49,6 +49,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     def record(_diagnostic), do: :ok
   end
 
+  defp clear_scope_profiles(actor) do
+    for profile <- Ash.read!(SNMPProfile, actor: actor) do
+      profile =
+        if profile.is_default do
+          profile
+          |> Ash.Changeset.for_update(:unset_default, %{}, actor: actor)
+          |> Ash.update!(actor: actor)
+        else
+          profile
+        end
+
+      Ash.destroy!(profile, actor: actor)
+    end
+  end
+
   defp scope_profile(actor, name, agents, query) do
     SNMPProfile
     |> Ash.Changeset.for_create(
@@ -309,18 +324,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       actor = SystemActor.system(:test)
       uid = "sr:scope-device-#{System.unique_integer([:positive])}"
 
-      for profile <- Ash.read!(SNMPProfile, actor: actor) do
-        profile =
-          if profile.is_default do
-            profile
-            |> Ash.Changeset.for_update(:unset_default, %{}, actor: actor)
-            |> Ash.update!(actor: actor)
-          else
-            profile
-          end
-
-        Ash.destroy!(profile, actor: actor)
-      end
+      clear_scope_profiles(actor)
 
       device =
         Device
@@ -429,6 +433,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     test "device invalidation includes pollers of an explicit target naming the device in another case" do
       actor = SystemActor.system(:test)
       unique = System.unique_integer([:positive])
+      clear_scope_profiles(actor)
       uid = "sr:scope-case-#{unique}"
 
       device =
@@ -4597,9 +4602,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert {:ok, other_config} = SNMPCompiler.compile_profile(other, actor, agent_id: agent_id)
       assert length(other_config["targets"]) == 2
 
-      # The limit is the agent's: an agent on the default compiles all four.
-      assert {:ok, wide} =
-               SNMPCompiler.compile_profile(profile, actor, agent_id: "wide-#{agent_id}")
+      # Move the profile to an agent using the default limit.
+      wide_agent = "wide-#{agent_id}"
+
+      reassigned =
+        profile
+        |> Ash.Changeset.for_update(:update, %{agent_ids: [wide_agent]}, actor: actor)
+        |> Ash.update!(actor: actor)
+
+      assert {:ok, wide} = SNMPCompiler.compile_profile(reassigned, actor, agent_id: wide_agent)
 
       assert length(wide["targets"]) == 4
     end

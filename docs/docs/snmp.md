@@ -256,17 +256,21 @@ The profile with the highest priority that matches a device is used. If no targe
 
 Within a partition, agents using the same profile divide the work. Core
 assigns each polling host to one agent, keeping explicit targets and query
-results that use the same management address together. If credential rules
+results that use the same management address together. If credential requirements
 leave no single agent able to poll every target on a host, core instead
-assigns each target to an agent that can poll it, while targets that poll
-the same address string still share one agent. Different profiles
-make independent assignments, so avoid overlapping their targets.
+assigns distinct polling addresses separately. Targets with the same
+host still share one agent, even when the spelling differs only in case.
+Different profiles make independent assignments, so avoid overlapping
+their targets.
 
 Core normally chooses among online agents that advertise SNMP support.
-Pinning a profile restricts the pool to the listed agents. Core considers
-agent-scoped credential rules and prefers the device's assigned agent when
-eligible. If there is no shared eligible preference, core uses a stable
-hash to select the owner.
+Pinning a profile restricts the pool to the listed agents. When several
+agents qualify, core checks credential metadata, including agent-scoped
+rules, and prefers the device's assigned agent when eligible. If only one agent
+has a usable rule and the fallback credential is incomplete, that agent
+polls the device even if another agent discovered it. Only the owner
+loads credentials for the target. If there is no shared eligible
+preference, core uses a stable hash to select the owner.
 
 When agents connect or disconnect, core refreshes SNMP configuration in
 the affected partition. Make sure potential replacement agents can reach

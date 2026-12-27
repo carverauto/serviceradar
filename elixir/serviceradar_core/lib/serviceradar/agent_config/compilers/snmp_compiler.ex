@@ -2256,7 +2256,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     }
   end
 
-  # Resolve credentials: device override → profile fallback
   defp log_credential_refusal(kind, id, reason) do
     Logger.warning(
       "SNMPCompiler: skipping #{kind} #{id} because credential resolution refused - #{inspect(reason)}"

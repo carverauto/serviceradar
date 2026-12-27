@@ -1030,7 +1030,9 @@ yourself, tick **Remove stored ...** under **Stored on this profile** on the edi
 form and save. A blank password field keeps the stored value.
 
 Only credentials of kind `snmp` are offered on an SNMP profile; the resolver
-cannot read any other payload shape.
+cannot read any other payload shape. For polling, use internally stored
+credentials. The SNMP compiler has no broker grant to resolve external
+references, even when the provider is enabled.
 
 **The one remaining file-based credential path.** The Go agent still reads SNMP
 community strings and v3 passwords from a local file when one is present:
@@ -1047,35 +1049,31 @@ credentials from the file. Do not add new deployments to this path.
 
 #### Manual SNMP target credentials
 
-A manual (legacy) SNMP target on a profile is polled with the first of these
-that gives a usable credential:
+A manual (legacy) SNMP target uses the following credential order:
 
-1. the SNMP override of the device the target's host belongs to (the device
-   whose uid, confirmed IP alias, or IP it is, or the sole live device whose
-   hostname or name it is);
+1. the matching inventory device's SNMP override;
 2. a monitoring rule scoped to the polling agent or its partition whose target
    query selects that device;
 3. the target's own credential;
 4. the credential of the profile the target belongs to.
 
-This is the order query-selected devices and Mapper follow, with the target's
-own credential added before its profile's. A rule outranks the target's own
-credential; to give one device a credential ahead of every rule, set that
-device's SNMP override. A host that belongs to no device (or whose hostname or
-name matches more than one live device) has no override and is selected by no
-rule, whatever the rule's scope or priority, so it starts at the target's own
-credential. If the secret broker refuses the override's, the
-rule's or the target's own credential, the target is skipped rather than polled
-with a later one.
+The compiler matches the host within the agent's partition, ignoring case.
+It checks confirmed IP aliases, device UIDs, IP addresses, hostnames and
+device names in that order. If the first matching field identifies multiple
+devices, or no field matches, credential selection starts at step 3. Otherwise the same
+device determines both credential selection and
+[polling affinity](./snmp.md#polling-across-agents).
+
+If the broker refuses the selected credential or the credential is
+incomplete, the compiler skips the target without trying a later credential.
 A target with no usable credential is not polled; the compiler logs a warning
 and emits `[:serviceradar, :snmp, :target_without_credential]`, and the
 profile's list of manual targets marks a target **No credential** when neither
 it nor its profile has one.
 
-A manual target that resolves a credential, its own or one inherited from its
-profile, is the operator's explicit choice for its host: it replaces a
-query-selected target for the same host, and the device is polled only with
-the manual target's OIDs, not the profile template's.
+A manual target that compiles with a credential and pollable OIDs replaces
+a query-selected target for the same host. The compiler trims whitespace
+and ignores case when comparing hosts. Only the manual target's OIDs apply.
 
 Before this, an explicit target on a host that belongs to a device ignored the
 device's override and its profile's credential: it was polled with a matching
