@@ -160,13 +160,12 @@ impl DpiPipeline {
 }
 
 impl DpiPipeline {
-    /// Extract privacy-safe Phase 1 classification signals from a packet
-    /// without altering the minimal `DpiEvent` output of `analyze_packet`.
+    /// Extract local classification signals separately from [`Self::analyze_packet`].
+    /// Treat the result as sensitive even with default [`CaptureFlags`].
     ///
-    /// Evidence is attributed only to the endpoint it describes: DHCP client
-    /// messages to the client, discovery announcements and responses to the
-    /// responder, and service-port protocols to the endpoint holding the
-    /// service port. Queries and searches yield no evidence.
+    /// Attribute DHCP to the client, discovery announcements and SIP to
+    /// the sender, and printing and RTSP to the service endpoint. Ignore
+    /// SSDP searches and LLMNR queries.
     #[allow(dead_code)]
     pub fn observe_classification_packet(
         packet: &[u8],

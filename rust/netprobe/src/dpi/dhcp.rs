@@ -27,10 +27,9 @@ impl DhcpObservation {
     }
 }
 
-/// Internal-only DHCP view retaining bounded Options 60/16, 12/39, 61/1, and
-/// `chaddr` strictly for local rule-pack classification. Raw sensitive strings
-/// are redacted in `Debug` and must never leave netprobe unless explicitly
-/// authorized by `VisibilityProfile.dpi.capture.*`.
+/// Bounded local view for classification. Keep client ID and DUID metadata
+/// separate from the public summary. `Debug` redacts identifying strings.
+/// See [`crate::classifier::CaptureFlags`] for DHCP output restrictions.
 #[derive(Clone, Eq, PartialEq)]
 pub struct DhcpInternalObservation {
     pub summary: DhcpObservation,

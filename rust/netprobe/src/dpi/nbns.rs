@@ -187,11 +187,12 @@ fn read_record(payload: &[u8], offset: usize) -> Option<ResourceRecord<'_>> {
 /// 6-byte entries and one of them names `sender`.
 fn nb_owner_group(rdata: &[u8], sender_v4: Option<[u8; 4]>) -> Option<bool> {
     let ip = sender_v4?;
-    if rdata.is_empty() || rdata.len() % NB_ENTRY_LEN != 0 {
+    let (entries, remainder) = rdata.as_chunks::<NB_ENTRY_LEN>();
+    if entries.is_empty() || !remainder.is_empty() {
         return None;
     }
-    rdata
-        .chunks_exact(NB_ENTRY_LEN)
+    entries
+        .iter()
         .take(MAX_RECORDS)
         .find(|entry| entry[2..6] == ip)
         .map(|entry| u16::from_be_bytes([entry[0], entry[1]]) & NAME_FLAG_GROUP != 0)

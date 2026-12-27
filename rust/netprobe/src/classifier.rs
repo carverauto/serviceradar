@@ -1,14 +1,12 @@
 //! Multi-signal passive asset classification engine (Phase 1, #7954).
 //!
-//! Fuses orthogonal evidence families observed locally on the wire (DHCPv4/v6
-//! Options 55/60/12/61, SSDP/UPnP, NBNS, LLMNR, IPP/JetDirect, RTSP/ONVIF,
-//! SIP/SDP, mDNS, p0f, TLS JA4/JA4S, SSH HASSH, Recog, and observed L7
-//! protocols) against a versioned, license-clean JSON rule pack.
+//! [`ClassifierEngine`] matches caller-supplied [`HostSignals`] against a
+//! versioned JSON rule pack. Packet extraction is separate from live DPI.
+//! Keep classification batches out of DiscoveryIngestor until core registers
+//! the decoder in Phase 3.
 //!
-//! IEEE OUI lookup is intentionally delegated to core `MacVendor` (Q4); this
-//! crate ships no duplicate OUI table. Raw sensitive tokens (DHCP Option 12
-//! hostnames, Option 60 vendor class strings, NBNS names) stay inside process
-//! memory unless explicit `CaptureFlags` opt-in bits are enabled.
+//! Core owns IEEE OUI lookup through `MacVendor`. See [`CaptureFlags`] for
+//! the boundary between local processing and classification output.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -91,8 +89,11 @@ impl EvidenceFamily {
     }
 }
 
-/// Explicit opt-in flags mirroring `VisibilityProfile.dpi.capture.*`.
-/// Default is strictly false for every identifying field.
+/// All flags default to false. DHCP hostnames and vendor classes may be
+/// present in local [`HostSignals`] regardless of these flags. The engine
+/// requires the corresponding opt-in to cache or emit either string.
+/// Packet extraction uses `http_uri` to allow IPP detection from the HTTP
+/// request line alone. The URI is never included in classification output.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CaptureFlags {
     pub dhcp_hostname: bool,
@@ -134,8 +135,8 @@ impl AnchorKey {
     }
 }
 
-/// Normalized signal delivered into `HostSignalCache` by Phase 1 dissectors
-/// or existing fingerprint modules.
+/// Local input to [`ClassifierEngine::observe`]. See [`CaptureFlags`] before
+/// handling identifying fields.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct HostSignals {
     pub protocol: Option<String>,
@@ -430,11 +431,11 @@ impl AssetClassificationObservation {
         ]);
         for proto in &self.observed_protocols {
             hasher.update(proto.as_bytes());
-            hasher.update([b',']);
+            hasher.update(b",");
         }
         for rule_id in &self.matched_rule_ids {
             hasher.update(rule_id.as_bytes());
-            hasher.update([b',']);
+            hasher.update(b",");
         }
         hasher.finalize().into()
     }
@@ -567,17 +568,15 @@ impl<V: Default> TimedLru<V> {
     }
 }
 
-/// The retained evidence for one family, with the packet-derived model and
-/// firmware hints reported by that same evidence so a weaker or replaced
-/// observation cannot lend metadata to the retained rule outcome.
+/// See [`HostSignalCache::record`] for how hints survive rule changes.
 struct FamilyState {
     rule_index: Option<usize>,
     observed_at_unix_nano: i64,
     hints: FamilyHints,
 }
 
-/// Lossless, constant-size fold of model names compared case-insensitively:
-/// no model, exactly one, or more than one distinct model.
+/// Only a unique model can be published. Distinct names (ignoring ASCII
+/// case) or an overlength model make the result ambiguous.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum ModelState {
     #[default]
@@ -661,10 +660,9 @@ impl HostSignalCache {
     /// strongest matching rule in the pack (lower is stronger) and
     /// `rule_models` the models declared by every matching rule of that family.
     /// A family slot keeps its stronger rule when weaker traffic of that family
-    /// arrives. Model hints fold across rules that agree on the asset class
-    /// (in either arrival order) while firmware stays with the retained rule,
-    /// and service-less mDNS announcements fold in unmatched; a rule of a
-    /// different class replaces or is ignored without lending its hints.
+    /// arrives. Merge model hints unless both rules specify different asset
+    /// classes. Firmware stays with the retained rule. An unmatched mDNS
+    /// announcement can supplement hints only when it names no service.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
@@ -920,10 +918,9 @@ impl ClassifierEngine {
             .iter()
             .skip(1)
             .any(|(rule, _)| rule.set.asset_class.as_deref() == Some(asset_class.as_str()))
+            && confidence < CORROBORATION_CEILING
         {
-            if confidence < CORROBORATION_CEILING {
-                confidence = confidence.saturating_add(5).min(CORROBORATION_CEILING);
-            }
+            confidence = confidence.saturating_add(5).min(CORROBORATION_CEILING);
         }
         if disagreement {
             confidence = confidence.min(DISAGREEMENT_CONFIDENCE_CAP);
