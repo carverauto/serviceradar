@@ -7,7 +7,10 @@ defmodule ServiceRadar.Security.AuditHistoryAshEventsTest do
   (per-resource Ash policies -- here, `ApiEvent`'s own `settings.audit.view`
   policy) preserved exactly.
   """
-  use ServiceRadar.DataCase, async: true
+  # Serial: StatefulAlertRule writes fire platform.fence_alert_rule_admission(),
+  # which takes a global pg_advisory_xact_lock('alert-evaluation:admission:v1')
+  # and deadlocks (40P01) against concurrent async transactions.
+  use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.User
