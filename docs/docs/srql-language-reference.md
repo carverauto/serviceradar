@@ -795,6 +795,15 @@ in:deleted_device_sightings last_seen_at:>=2026-01-02T00:00:00Z
 | `span_id` | | OpenTelemetry span ID |
 | `episode_uid` | | Anomaly episode UID (`metadata.service_radar.episode_uid`; exact equality and lists only; negation keeps events without the key) |
 | `source_event_id` | | Source event ID on fired alert events (`unmapped.source_event_id` or `metadata.serviceradar.diagnostics.source.source_event_id`; exact equality and lists only; negation keeps events without the key) |
+| `repository` | | GitHub repository in `owner/name` form |
+| `endpoint_id` | | Webhook endpoint UUID |
+| `outcome` | | Normalized result (`failure`, `success` or `neutral`) |
+| `environment` | | Deployment environment |
+| `workflow_id` | | GitHub workflow ID |
+| `head_branch` | | Branch of the workflow run |
+
+These six webhook filters match exact values or lists in
+`unmapped.log_attributes`. Negation keeps events that lack the field.
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
 

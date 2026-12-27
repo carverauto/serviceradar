@@ -70,7 +70,8 @@ defmodule ServiceRadar.Events.AuditWriter do
           actor: map() | nil,
           details: map() | nil,
           message: String.t() | nil,
-          severity: severity()
+          severity: severity(),
+          status: :success | :failure
         ]
 
   @doc """
@@ -148,6 +149,7 @@ defmodule ServiceRadar.Events.AuditWriter do
       actor = Keyword.get(opts, :actor)
       details = Keyword.get(opts, :details, %{})
       severity = Keyword.get(opts, :severity, :informational)
+      failed = Keyword.get(opts, :status, :success) == :failure
 
       {activity_id, activity_name, action_verb} = activity_for_action(action)
       severity_id = severity_to_id(severity)
@@ -169,8 +171,8 @@ defmodule ServiceRadar.Events.AuditWriter do
         severity_id: severity_id,
         severity: OCSF.severity_name(severity_id),
         message: message,
-        status_id: OCSF.status_success(),
-        status: "Success",
+        status_id: if(failed, do: OCSF.status_failure(), else: OCSF.status_success()),
+        status: if(failed, do: "Failure", else: "Success"),
         status_code: nil,
         status_detail: nil,
         metadata:

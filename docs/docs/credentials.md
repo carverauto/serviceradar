@@ -73,6 +73,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | UniFi Network | Yes | A Mapper discovery job can also select a credential directly. See [UniFi Network](#unifi-network). |
 | NetBox | Yes, from `<first-release>` | The rule itself. Through 1.4.49 there is no `netbox` provider on this page and the token is a plugin assignment parameter -- see [NetBox](#netbox) |
 | AWX / AAP | No | **Settings -> Ansible -> Controllers**, per controller and purpose |
+| GitHub webhook | No | **Inbound webhooks**, per endpoint. Select an internally encrypted HMAC-SHA256 signing secret. See [GitHub webhook setup and rotation](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md). |
 | Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |

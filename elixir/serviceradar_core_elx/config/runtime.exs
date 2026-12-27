@@ -2052,7 +2052,8 @@ if config_env() == :prod do
         Config.edge_record_audit_stream(),
         Config.edge_record_security_quarantine_stream(),
         Config.edge_record_recovery_stream(),
-        Config.edge_record_dead_letter_stream()
+        Config.edge_record_dead_letter_stream(),
+        Config.webhook_records_stream()
         # No ATTRIBUTED_FLOW registration: flow.attributed.> is a retired
         # demo-canary route with no production publisher (see
         # remove-flow-events-drain-consumers). Do not re-add an

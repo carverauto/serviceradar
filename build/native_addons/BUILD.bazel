@@ -118,6 +118,7 @@ sh_test(
     srcs = ["validate_manifests_test.sh"],
     args = [
         "$(rootpath //go/tools/addon-manifest-validator:addon-manifest-validator)",
+        "$(rootpath //addons/webhook:addon.yaml)",
         "$(rootpath //addons/sample-addon:addon.yaml)",
         "$(rootpath //addons/rust-sample-addon:addon.yaml)",
         "$(rootpath //addons/netprobe:addon.yaml)",
@@ -142,6 +143,7 @@ sh_test(
         "//addons/rust-sample-addon:addon.yaml",
         "//addons/sample-addon:addon.yaml",
         "//addons/scalibr-endpoint-inventory:addon.yaml",
+        "//addons/webhook:addon.yaml",
         "//addons/workload-identity:addon.yaml",
         "//go/tools/addon-manifest-validator",
     ],

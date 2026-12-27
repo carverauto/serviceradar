@@ -15,6 +15,22 @@ Each entry's "language" selects how the per-arch binary is produced:
 """
 
 ADDON_BUNDLES = [
+    {
+        "name": "webhook_addon_bundle",
+        "addon_id": "webhook",
+        "repository_name": "serviceradar-addon-webhook",
+        "language": "go",
+        "binary": "//go/cmd/webhook-addon:serviceradar-webhook-addon",
+        "binary_name": "serviceradar-webhook-addon",
+        "platforms": [
+            ("linux", "amd64"),
+            ("linux", "arm64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/webhook:addon.yaml"),
+            ("config.schema.json", "//addons/webhook:config.schema.json"),
+        ],
+    },
     # NOTE: the advisory-producer add-on was retired and local advisory feeds
     # were later replaced by the external vulnerability service client in
     # core-elx (use-vulnerability-service).

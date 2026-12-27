@@ -69,6 +69,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "an event older than the default window still opens by id", %{conn: conn} do
+    {:ok, _lv, html} = live(conn, ~p"/events/60000000-0000-4000-8000-000000000001")
+
+    assert html =~ "GitHub example/widget deployment_status failure"
+    refute html =~ "Event not found"
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "a source-only Proxmox guest reference links its collection target, never as the affected device", %{
     conn: conn
   } do
@@ -726,6 +734,20 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
         String.starts_with?(query, "in:devices") and match?(%Scope{}, scope) and
             ServiceRadarWebNG.SRQL.EntityAccess.authorize(query, scope) != :ok ->
           {:error, :forbidden}
+
+        String.contains?(query, "in:events") and String.contains?(query, "60000000-0000-4000-8000-000000000001") ->
+          if String.contains?(query, "time:") do
+            {:ok, %{"results" => []}}
+          else
+            row = %{
+              "id" => "60000000-0000-4000-8000-000000000001",
+              "time" => "2025-01-02T03:04:05Z",
+              "message" => "GitHub example/widget deployment_status failure",
+              "log_provider" => "github"
+            }
+
+            {:ok, %{"results" => [row]}}
+          end
 
         String.contains?(query, "40000000-0000-4000-8000-000000000004") and
             String.contains?(query, "context:resource") ->

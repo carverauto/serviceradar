@@ -46,10 +46,42 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
     do: %{
       @s3_compatible_provider => s3_compatible(),
       @snmp_provider => snmp(),
+      "github-webhook" => github_webhook(),
       "unifi" => unifi(),
       @vulnerability_service_provider => vulnerability_service(),
       "alienvault-otx-core" => otx()
     }
+
+  def github_webhook do
+    %{
+      "provider" => "github-webhook",
+      "label" => "GitHub webhook",
+      "description" => "Signing secret for incoming GitHub deliveries.",
+      "plugin_id" => "github-webhook",
+      "plugin_version" => "native",
+      "purposes" => ["webhook_signing"],
+      "scope_types" => ["agent"],
+      "auth_methods" => [
+        %{
+          "id" => "hmac_sha256",
+          "label" => "HMAC-SHA256",
+          "credential_kind" => "opaque",
+          "fields" => [
+            %{
+              "id" => "signing_key",
+              "label" => "Signing secret",
+              "control" => "password",
+              "required" => true,
+              "secret" => true,
+              "public" => false
+            }
+          ],
+          "payload" => %{"format" => "scalar", "field" => "signing_key"}
+        }
+      ],
+      "provisioning" => %{"mode" => "credential_only"}
+    }
+  end
 
   def unifi do
     %{

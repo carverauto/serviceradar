@@ -168,6 +168,16 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
           "Add-on (feature set) assignments are delivered in the unified addons section."
       },
       %Entry{
+        id: :webhook_agent_config,
+        resource: ServiceRadar.Webhooks.Endpoint,
+        config_type: :agent,
+        generator: AgentConfigGenerator,
+        affected_agents: {DependencyResolvers, :webhook_agents, []},
+        dispatch: :push_affected_agents,
+        action_names: [:create, :create_edge, :update, :rotate, :finish_rotation, :destroy],
+        description: "Refresh the assigned webhook receiver policy and signing grants."
+      },
+      %Entry{
         id: :addon_package_agent_config,
         resource: AddonPackage,
         config_type: :agent,

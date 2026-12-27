@@ -515,6 +515,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
+  pipeline :inbound_webhook do
+    plug(SecurityHeaders)
+    plug(RateLimit, bucket: :inbound_webhook, limit: 600, window_seconds: 60, subject: :ip, response_mode: :json)
+  end
+
   pipeline :stream_metadata_webhook do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
@@ -598,6 +603,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through([:notification_callback, :rate_limit_notification_callback])
 
     post("/:provider", NotificationCallbackController, :create)
+  end
+
+  scope "/api/webhooks/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through(:inbound_webhook)
+    post("/:id", InboundWebhookController, :create)
   end
 
   # Public webhook ingress for external camera stream-metadata integrations.
@@ -1051,6 +1061,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     patch("/network-credential-secrets/:id", NetworkCredentialSecretController, :update)
     delete("/network-credential-secrets/:id", NetworkCredentialSecretController, :delete)
     post("/network-credential-secrets/:id/rotate", NetworkCredentialSecretController, :rotate)
+
+    get("/webhook-endpoints", WebhookEndpointController, :index)
+    post("/webhook-endpoints", WebhookEndpointController, :create)
+    get("/webhook-endpoints/:id", WebhookEndpointController, :show)
+    patch("/webhook-endpoints/:id", WebhookEndpointController, :update)
+    delete("/webhook-endpoints/:id", WebhookEndpointController, :delete)
+    post("/webhook-endpoints/:id/rotate", WebhookEndpointController, :rotate)
+    post("/webhook-endpoints/:id/finish-rotation", WebhookEndpointController, :finish_rotation)
+    get("/webhook-endpoints/:id/deliveries", WebhookEndpointController, :deliveries)
 
     get("/network-credential-rules", NetworkCredentialRuleController, :index)
     post("/network-credential-rules", NetworkCredentialRuleController, :create)
@@ -1649,6 +1668,8 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/data-retention", Settings.DataRetentionLive, :index)
       live("/settings/recording", Settings.RecordingLive, :index)
       live("/settings/cameras/metadata", Settings.CameraMetadataLive.Index, :index)
+
+      live("/settings/integrations/webhooks", Settings.WebhooksLive, :index)
 
       # Integration sources configuration
       live("/settings/networks/integrations", Settings.IntegrationsLive.Index, :index)

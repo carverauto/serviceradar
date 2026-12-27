@@ -117,6 +117,7 @@ ServiceRadar currently ships these native add-ons:
 | `netprobe` | `serviceradar-netprobe.service` | Host network visibility and NetFlow-to-process attribution. Policy is [Visibility Profiles](./visibility-profiles.md). | Linux hosts and Kubernetes worker-node agents |
 | `workload-identity` | `serviceradar-workload-identity.service` | Container, pod, namespace, image, and runtime metadata | Kubernetes workers, Docker hosts, and Docker Compose hosts |
 | `powerdns` | `serviceradar-powerdns-addon` | PowerDNS Recursor protobuf ingest and RPZ-to-OCSF DNS Activity mapping | DNS resolver hosts running ServiceRadar Agent |
+| `webhook` | `serviceradar-webhook-addon` | [Receive signed GitHub webhooks](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md#agent-placement) through the [record relay](./data-pipeline.md#native-add-on-record-relay) | Linux agents behind a local HTTPS proxy |
 
 Native add-ons are assigned from **Settings > Agents > Add-ons**, not from the base
 agent release page. The base agent release catalog only rolls the `serviceradar-agent`

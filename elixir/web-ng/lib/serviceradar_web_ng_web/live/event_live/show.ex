@@ -65,14 +65,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp show_detail(event_id, uri, socket) do
     detail_query = detail_query_for_event(event_id)
-
-    {result, context} =
-      ResourceDetail.read(
-        "events",
-        detail_query <> " limit:1",
-        socket.assigns.current_scope,
-        &srql_module().query(&1, &2)
-      )
+    {result, context} = read_detail(detail_query, event_id, socket.assigns.current_scope)
 
     {event, error} = load_event(result)
     stream_query = stream_query_for_event(event)
@@ -426,6 +419,22 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         else
           {nil, "Failed to load event: #{error_msg}"}
         end
+    end
+  end
+
+  # A linked event can be older than the default window, such as a delivery
+  # whose provider time predates its relay, so a miss retries by id alone.
+  defp read_detail(detail_query, event_id, scope) do
+    read = fn query ->
+      ResourceDetail.read("events", query <> " limit:1", scope, &srql_module().query(&1, &2))
+    end
+
+    case read.(detail_query) do
+      {{:ok, %{"results" => []}}, _} when is_binary(event_id) ->
+        read.(~s|in:events id:"#{escape_value(event_id)}"|)
+
+      found ->
+        found
     end
   end
 
