@@ -4361,12 +4361,24 @@ void main() {
         expect(h.pipController.isPipActive, isTrue);
         expect(fullscreenPip, findsNothing);
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
+        final indicator = find.byKey(
+          const ValueKey<String>('camera_native_pip_indicator'),
+        );
+        expect(indicator, findsOneWidget);
+        expect(
+          find.descendant(
+            of: indicator,
+            matching: find.text('Playing in Picture-in-Picture'),
+          ),
+          findsOneWidget,
+        );
 
         await h.emitNativeEvent(tester, {'event': 'restored'});
         await tester.pump();
         expect(h.pipController.isPipActive, isFalse);
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
         expect(fullscreenPip, findsOneWidget);
+        expect(indicator, findsNothing);
         expect(peer.disposed, isFalse);
       },
     );
@@ -4404,6 +4416,10 @@ void main() {
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
         expect(qualityPill, findsNothing);
         expect(find.byKey(const ValueKey('pip_fake_webrtc')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('camera_native_pip_indicator')),
+          findsNothing,
+        );
 
         await h.emitNativeEvent(tester, {'event': 'restored'});
         await tester.pump();

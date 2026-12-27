@@ -1470,6 +1470,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     Widget? activeVideo;
     var showVideo = false;
     final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
+    final showPipIndicator = _isRecordingMode
+        ? showNativePip && !_isActiveRecordingFailed
+        : _pipController.isPipActive && !_pipController.isInPipWindow;
     if (_isRecordingMode) {
       final player = _hlsPlayer;
       if (!showNativePip && player != null && player.isInitialized) {
@@ -1528,25 +1531,31 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 );
               },
             ),
-          if (showNativePip && !_isActiveRecordingFailed)
-            Center(
+          if (showPipIndicator)
+            ColoredBox(
               key: const ValueKey<String>('camera_native_pip_indicator'),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  const Icon(
-                    Icons.picture_in_picture_alt_rounded,
-                    color: Colors.white70,
-                    size: 36,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _nativeHlsPlaying
-                        ? 'Playing in Picture-in-Picture'
-                        : 'Paused in Picture-in-Picture',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                ],
+              color: Colors.black54,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const Icon(
+                      Icons.picture_in_picture_alt_rounded,
+                      color: Colors.white70,
+                      size: 36,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      !_isRecordingMode || _nativeHlsPlaying
+                          ? 'Playing in Picture-in-Picture'
+                          : 'Paused in Picture-in-Picture',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           if (_isRecordingMode &&
