@@ -2384,6 +2384,19 @@ fn refused_omission_cap_closes_the_omitted_lease_in_place() {
     assert!(!shard.is_address_monitored(1, ip6(212)));
     assert!(!shard.is_address_monitored(1, ip6(213)));
     assert_accounting(&shard);
+
+    // After the closed leases retire (60 + 900) the omission at 70 is still
+    // inside its horizon (970), so the same delayed renewal stays refused.
+    shard.advance_time(965);
+    for ev in [
+        socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 50, 60, false),
+        socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 50, 60, false),
+    ] {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(false), "{ev:?}");
+    }
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), None);
+    assert!(!shard.is_address_monitored(1, ip6(213)));
+    assert_accounting(&shard);
 }
 
 #[test]
@@ -2746,6 +2759,289 @@ fn overwritten_tombstone_still_blocks_its_stale_open() {
         } else {
             shard.advance_time(51);
             assert!(!shard.is_address_monitored(1, ip6(227)));
+        }
+        assert_accounting(&shard);
+    }
+}
+
+fn omitted_shard(agent: &'static [u8], o: &OwnerInput<'_>, events: &[WireEvent]) -> OwnershipShard {
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    for ev in events {
+        assert_eq!(shard.apply_event(o, ev), Ok(true));
+    }
+    shard.advance_time(61);
+    assert!(shard.begin_snapshot(agent, 70));
+    assert_eq!(shard.complete_snapshot(agent), 0);
+    shard
+}
+
+#[test]
+fn post_snapshot_renewal_never_reopens_an_omitted_lease_in_any_order() {
+    // Oracle: design.md requires arrival-order independence and keeps an
+    // omitted lease closed at the snapshot. Open [0, 60), omit at 70; renewals
+    // at 80 and 50 (TTL 60) end validity at 70 in both orders.
+    let o = owner(b"agent-post", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(229), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr_ev = EventKey::Address(AddrKey::new(1, ip6(230)));
+    let renew = |last_seen| {
+        [
+            socket_ev(LeaseOp::Renew, sock_ev, 1, 0, last_seen, 60, false),
+            socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, last_seen, 60, false),
+        ]
+    };
+    for order in [[80, 50], [50, 80]] {
+        let mut shard = omitted_shard(
+            b"agent-post",
+            &o,
+            &[
+                socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false),
+                socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 0, 60, false),
+            ],
+        );
+        for last_seen in order {
+            for ev in renew(last_seen) {
+                assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+            }
+        }
+        assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), Some(1));
+        assert_eq!(
+            found_pid(&shard, &LookupKey::Endpoint(sock), 75),
+            None,
+            "{order:?}"
+        );
+        assert!(!shard.is_address_monitored(1, ip6(230)), "{order:?}");
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn earlier_close_tightens_the_omission_boundary() {
+    // Oracle: an explicit close is terminal and only an earlier close shortens
+    // validity (design.md). OPEN [0, 60), omit at 70, redelivered OPEN, CLOSE
+    // at 65, then a renewal at 50 (TTL 60): validity ends at 65, not 70.
+    let o = owner(b"agent-close", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(231), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr_ev = EventKey::Address(AddrKey::new(1, ip6(232)));
+    let open = [
+        socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false),
+        socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 0, 60, false),
+    ];
+    let mut shard = omitted_shard(b"agent-close", &o, &open);
+    for ev in open.iter().copied().chain([
+        socket_ev(LeaseOp::Close, sock_ev, 1, 0, 65, 60, true),
+        socket_ev(LeaseOp::AddrClose, addr_ev, 2, 0, 65, 60, true),
+        socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 50, 60, false),
+        socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 50, 60, false),
+    ]) {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true), "{ev:?}");
+    }
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 64), Some(1));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), None);
+    assert!(!shard.is_address_monitored(1, ip6(232)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn earlier_snapshot_reporting_an_omitted_lease_does_not_close_it() {
+    // Oracle: a SNAPSHOT closes only leases it omits (design.md). Replaying an
+    // earlier snapshot at 50 that reports the lease must keep validity
+    // through the later omission at 70.
+    let o = owner(b"agent-rep", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(233), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr_ev = EventKey::Address(AddrKey::new(1, ip6(234)));
+    let mut shard = omitted_shard(
+        b"agent-rep",
+        &o,
+        &[
+            socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false),
+            socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 0, 60, false),
+        ],
+    );
+    assert!(shard.begin_snapshot(b"agent-rep", 50));
+    for ev in [
+        socket_ev(LeaseOp::Snapshot, sock_ev, 1, 0, 50, 60, false),
+        socket_ev(LeaseOp::Snapshot, addr_ev, 2, 0, 50, 60, false),
+    ] {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+    }
+    assert_eq!(shard.complete_snapshot(b"agent-rep"), 0);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), Some(1));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 70), None);
+
+    // Reporting an explicitly closed lease in an earlier snapshot keeps it too.
+    let closed_sock = EndpointKey::new(1, 6, ip6(240), 443);
+    let closed_ev = EventKey::Endpoint(closed_sock);
+    for ev in [
+        socket_ev(LeaseOp::Open, closed_ev, 3, 0, 0, 600, false),
+        socket_ev(LeaseOp::Close, closed_ev, 3, 0, 70, 600, true),
+    ] {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+    }
+    assert!(shard.begin_snapshot(b"agent-rep", 55));
+    for ev in [
+        socket_ev(LeaseOp::Snapshot, sock_ev, 1, 0, 55, 60, false),
+        socket_ev(LeaseOp::Snapshot, addr_ev, 2, 0, 55, 60, false),
+        socket_ev(LeaseOp::Snapshot, closed_ev, 3, 0, 55, 600, false),
+    ] {
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+    }
+    assert_eq!(shard.complete_snapshot(b"agent-rep"), 0);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), Some(1));
+    assert_eq!(
+        found_pid(&shard, &LookupKey::Endpoint(closed_sock), 65),
+        Some(1)
+    );
+    assert!(!shard.is_address_monitored(1, ip6(234)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn address_omitted_at_its_exact_finish_keeps_an_eviction_tombstone() {
+    // Oracle: design.md keeps a renewal observed before an omitting snapshot
+    // closed. A snapshot dated exactly at the TTL finish (60) still omits the
+    // lease, so its delayed renewal must not displace B after eviction.
+    let o_a = owner(b"agent-a", 1, b"", b"");
+    let o_b = owner(b"agent-b", 2, b"", b"");
+    let addr = AddrKey::new(1, ip6(235));
+    let addr_ev = EventKey::Address(addr);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 1, 0, 0, 60, false)
+        ),
+        Ok(true)
+    );
+    shard.advance_time(61);
+    assert!(shard.begin_snapshot(b"agent-a", 60));
+    assert_eq!(shard.complete_snapshot(b"agent-a"), 0);
+    assert_eq!(
+        shard.apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 65, 65, 10, false)
+        ),
+        Ok(true)
+    );
+    shard.advance_time(76);
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 1, 0, 50, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 1);
+    assert!(!shard.is_address_monitored(1, ip6(235)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn tombstone_discarded_with_its_key_still_blocks_stale_open() {
+    // Oracle: an explicit close is terminal for the whole horizon
+    // (design.md). A's lower-ranked close at 40 is kept as a tombstone; when
+    // B retires at 110 the key goes away, but A's OPEN must stay refused
+    // until A's close leaves the horizon (140).
+    let o = owner(b"agent-key", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(236), 443);
+    let cases = [
+        (EventKey::Endpoint(sock), LeaseOp::Open, LeaseOp::Close),
+        (
+            EventKey::Address(AddrKey::new(1, ip6(237))),
+            LeaseOp::AddrOpen,
+            LeaseOp::AddrClose,
+        ),
+    ];
+    for (key, open_op, close_op) in cases {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            history_cap: 1,
+            horizon_secs: 100,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        for ev in [
+            socket_ev(open_op, key, 2, 0, 0, 600, false),
+            socket_ev(close_op, key, 1, 0, 40, 600, true),
+            socket_ev(close_op, key, 2, 0, 10, 600, true),
+        ] {
+            assert_eq!(shard.apply_event(&o, &ev), Ok(true), "{ev:?}");
+        }
+        shard.advance_time(111);
+        assert_eq!(
+            shard.apply_event(&o, &socket_ev(open_op, key, 1, 0, 0, 600, false)),
+            Ok(false),
+            "{key:?}"
+        );
+        if let EventKey::Endpoint(_) = key {
+            assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 200), None);
+        } else {
+            assert!(!shard.is_address_monitored(1, ip6(237)));
+        }
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn refused_higher_ranked_close_still_blocks_stale_open() {
+    // Oracle: the configured byte ceiling, set to exactly what closed B uses,
+    // so A's close at 40 (which would evict B) is refused. A's OPEN must stay
+    // refused after B retires until A's close leaves the horizon (140).
+    let o = owner(b"agent-hi", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(238), 443);
+    let cases = [
+        (EventKey::Endpoint(sock), LeaseOp::Open, LeaseOp::Close),
+        (
+            EventKey::Address(AddrKey::new(1, ip6(239))),
+            LeaseOp::AddrOpen,
+            LeaseOp::AddrClose,
+        ),
+    ];
+    for (key, open_op, close_op) in cases {
+        let config = |max_bytes| ShardConfig {
+            history_cap: 1,
+            horizon_secs: 100,
+            ..budget_config(max_bytes)
+        };
+        let prepare = |shard: &mut OwnershipShard| {
+            shard.advance_time(0);
+            for ev in [
+                socket_ev(open_op, key, 2, 0, 0, 600, false),
+                socket_ev(close_op, key, 2, 0, 10, 600, true),
+            ] {
+                assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+            }
+        };
+        let mut probe = OwnershipShard::new(config(usize::MAX));
+        prepare(&mut probe);
+        let need = probe.memory_stats().total_allocated_bytes();
+
+        let mut shard = OwnershipShard::new(config(need));
+        prepare(&mut shard);
+        assert_eq!(
+            shard.apply_event(&o, &socket_ev(close_op, key, 1, 0, 40, 600, true)),
+            Ok(false)
+        );
+        shard.advance_time(111);
+        assert_eq!(
+            shard.apply_event(&o, &socket_ev(open_op, key, 1, 0, 0, 600, false)),
+            Ok(false),
+            "{key:?}"
+        );
+        if let EventKey::Endpoint(_) = key {
+            assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 200), None);
+        } else {
+            assert!(!shard.is_address_monitored(1, ip6(239)));
         }
         assert_accounting(&shard);
     }
