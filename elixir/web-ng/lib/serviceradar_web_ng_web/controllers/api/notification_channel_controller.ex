@@ -271,6 +271,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       :record_test_dispatch,
       %{
         channel_id: channel.id,
+        dedupe_key: "test-send:" <> Ecto.UUID.generate(),
         alert_snapshot: TestSend.sample_alert(),
         execution_route: channel.execution_route,
         agent_uid: channel.agent_uid,

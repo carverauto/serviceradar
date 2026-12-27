@@ -279,11 +279,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   def replace_changeset(provider, %Definition{} = definition, scope) do
     provider
     |> Ash.Changeset.for_update(:update, update_attrs(definition, provider.definition_version), scope: scope)
-    |> Ash.Changeset.filter(definition_version_filter(provider.definition_version))
+    |> Ash.Changeset.filter(definition_version: provider.definition_version)
   end
-
-  defp definition_version_filter(nil), do: [definition_version: [is_nil: true]]
-  defp definition_version_filter(version), do: [definition_version: version]
 
   @doc "The version number an upload over `current_version` produces."
   @spec next_version(term()) :: pos_integer()

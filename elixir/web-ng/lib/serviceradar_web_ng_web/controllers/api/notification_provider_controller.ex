@@ -208,7 +208,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
 
   defp find_version_entry(scope, provider, version_number) do
     with {:ok, entries} <- provider_history(scope, provider) do
-      case ProviderVersions.find(entries, version_number) do
+      case entries |> ProviderVersions.supersedable() |> ProviderVersions.find(version_number) do
         nil -> {:error, :version_not_found}
         entry -> {:ok, entry}
       end

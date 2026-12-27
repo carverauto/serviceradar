@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview
 
   require Ash.Query
@@ -121,7 +122,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   def preview(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, routes} <- list_routes(scope, nil, nil),
+         {:ok, routes} <- Data.read_routes(scope),
          {:ok, alert_info, subject} <- resolve_preview_subject(scope, params) do
       case subject do
         nil ->

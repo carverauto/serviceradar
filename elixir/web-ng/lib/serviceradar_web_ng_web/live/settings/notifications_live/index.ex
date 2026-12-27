@@ -834,7 +834,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     with_declarative_provider(socket, id, fn provider ->
       panel = version_panel(socket, provider)
 
-      case ProviderVersions.find(panel.entries, integer_or_nil(version)) do
+      case panel.entries |> ProviderVersions.supersedable() |> ProviderVersions.find(integer_or_nil(version)) do
         nil ->
           {:noreply, put_flash(socket, :error, "That provider version is not available.")}
 
@@ -1391,7 +1391,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     scope = socket.assigns.current_scope
     entries = version_entries(scope, provider)
 
-    with entry when not is_nil(entry) <- ProviderVersions.find(entries, number),
+    with entry when not is_nil(entry) <- entries |> ProviderVersions.supersedable() |> ProviderVersions.find(number),
          {:ok, definition} <- Definition.parse(entry.definition),
          {:ok, updated} <-
            provider |> ProviderUpload.replace_changeset(definition, scope) |> Ash.update() do
@@ -1632,10 +1632,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   # marked terminal is the one `Router.match/3` actually halted on.
   defp routing_preview(socket) do
     scope = socket.assigns.current_scope
-    routes = Data.list_routes(scope)
 
-    case recent_alerts(scope, 1) do
-      [alert | _rest] ->
+    case {Data.read_routes(scope), recent_alerts(scope, 1)} do
+      {{:error, _reason}, _alerts} ->
+        %{description: "Routes could not be read, so no preview is available.", rows: []}
+
+      {{:ok, routes}, [alert | _rest]} ->
         {_decision, classified} = RoutePreview.evaluate(alert, routes)
 
         %{
@@ -1644,7 +1646,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
           rows: Enum.map(classified, &preview_row/1)
         }
 
-      [] ->
+      {{:ok, _routes}, []} ->
         %{description: "No active alert is available to preview against.", rows: []}
     end
   end

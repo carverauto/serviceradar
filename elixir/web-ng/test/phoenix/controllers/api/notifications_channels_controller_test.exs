@@ -361,6 +361,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       assert id == body["data"]["id"]
     end
 
+    test "repeated saved test-sends to a disabled channel are each recorded as suppressed", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      channel = NotificationsFixtures.channel_fixture(%{enabled: false})
+
+      bodies =
+        for _attempt <- 1..2 do
+          conn
+          |> ApiHelpers.key_conn(key)
+          |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{})
+          |> json_response(200)
+        end
+
+      assert Enum.map(bodies, & &1["outcome"]) == [%{"result" => "suppressed"}, %{"result" => "suppressed"}]
+      assert Enum.all?(bodies, &(&1["data"]["suppression_reason"] == "channel_disabled"))
+
+      recorded =
+        NotificationDelivery
+        |> NotificationsFixtures.read_all()
+        |> Enum.filter(&(&1.channel_id == channel.id))
+
+      assert length(recorded) == 2
+      assert Enum.all?(recorded, &(&1.is_test and &1.state == :suppressed))
+      assert MapSet.new(recorded, & &1.id) == MapSet.new(bodies, & &1["data"]["id"])
+    end
+
     test "saved test-send answers 429 when the channel's rate limit is spent and cancels the unsent delivery", %{
       conn: conn,
       admin_write_key: key

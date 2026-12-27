@@ -330,6 +330,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
             parameters: [id_param()],
             body: "NotificationProviderRollback",
             responses: %{
+              "404" =>
+                error_response("No superseded version with that number; the current version is not a rollback target"),
               "409" => error_response("The provider definition changed while this rollback was being applied")
             }
           )

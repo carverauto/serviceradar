@@ -269,6 +269,17 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
       assert rolled["data"]["definition_version"] == 3
       assert rolled["meta"]["rolled_back_from"] == 1
 
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> post(~p"/api/admin/notifications/providers/#{provider_id}/rollback", %{"version" => 3})
+             |> response(404)
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> get(~p"/api/admin/notifications/providers/#{provider_id}")
+             |> json_response(200)
+             |> get_in(["data", "definition_version"]) == 3
+
       disabled =
         conn
         |> ApiHelpers.key_conn(key)

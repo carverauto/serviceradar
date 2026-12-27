@@ -133,6 +133,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
     |> read(scope)
   end
 
+  @doc """
+  Every route, in evaluation order, without the presentation limit. A routing
+  preview evaluates these, because a candidate omitted here would be one the
+  dispatcher still evaluates.
+  """
+  @spec read_routes(term()) :: {:ok, [struct()]} | {:error, term()}
+  def read_routes(scope) do
+    NotificationRoute
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.sort(priority: :asc, id: :asc)
+    |> Ash.read(scope: scope)
+  end
+
   @doc "Escalation policies with their ordered steps and each step's channel set."
   @spec list_policies(term()) :: [struct()]
   def list_policies(scope) do
