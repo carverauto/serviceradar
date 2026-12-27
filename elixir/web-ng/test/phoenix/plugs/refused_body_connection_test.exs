@@ -81,6 +81,33 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
     end
   end
 
+  # RFC 9112, section 7.1: a chunked body announces no length and ends with an
+  # empty chunk.
+  test "a refused chunked body closes an HTTP/1.1 connection", %{port: port} do
+    socket = HTTPWire.open_http1(port)
+    chunks = [json(@small + 1)]
+
+    {status, headers, response} =
+      HTTPWire.http1_chunked(socket, "POST", "/topology/query", [{"content-type", @json}], chunks)
+
+    assert answer(status, headers, response) == @malformed
+    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
+    assert HTTPWire.await_close(socket) == :closed
+  end
+
+  test "a chunked body read to its end leaves an HTTP/1.1 connection open for the next request", %{port: port} do
+    socket = HTTPWire.open_http1(port)
+    chunks = [~s({"value":), ~s("example"})]
+
+    for attempt <- ["first", "second"] do
+      {status, headers, response} =
+        HTTPWire.http1_chunked(socket, "POST", "/api/v1/identity/resolve", [{"content-type", @json}], chunks)
+
+      assert answer(status, headers, response) == {401, "unauthorized"}, attempt
+      assert List.keyfind(headers, "connection", 0) == nil, attempt
+    end
+  end
+
   test "a small-limit route hands a body at its limit to the route", %{port: port} do
     for {path, content_type, limit, _refusal, {expected, connection}} <- @small_limit_routes do
       socket = HTTPWire.open_http1(port)

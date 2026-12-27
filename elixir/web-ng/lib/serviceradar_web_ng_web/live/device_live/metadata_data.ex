@@ -25,10 +25,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
 
   def row_metadata(_row), do: %{}
 
+  @doc """
+  The row's metadata without the link targets this module adds to it.
+  """
+  def device_metadata(row), do: row |> row_metadata() |> Map.drop(@server_built_keys)
+
   def enrich_integration_metadata(nil, _scope), do: nil
 
   def enrich_integration_metadata(row, scope) when is_map(row) do
-    metadata = row |> row_metadata() |> Map.drop(@server_built_keys)
+    metadata = device_metadata(row)
     sync_service_id = Map.get(metadata, "sync_service_id")
 
     Map.put(row, "metadata", put_integration_links(metadata, sync_service_id, scope))

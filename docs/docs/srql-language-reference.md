@@ -116,7 +116,17 @@ in:devices hostname:%.lab          # ends with ".lab"
 in:devices hostname:%core%         # contains "core"
 ```
 
-A value with no `%` is matched for exact equality.
+Quoting a single value preserves spaces but still lets SRQL interpret `%` as
+a wildcard and a leading `<` or `>` as a comparison. On fields that support
+lists, use a one-item list to match those characters literally. For example,
+`in:devices vendor_name:("<unknown>")` matches the vendor name `<unknown>`.
+
+Device breakdown links, **Find similar** in **All Metadata**, and dashboard
+links for datastores without a device use this form when needed. Keep the
+parentheses when editing these searches. The visual builder leaves lists
+such as `("80% full")` and `("<unknown>")` in the text editor so it won't
+change their meaning. On the Devices page, **Include deleted** preserves
+these lists when you toggle it.
 
 ## Time scoping
 

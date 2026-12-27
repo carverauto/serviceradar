@@ -7012,6 +7012,7 @@ dependencies = [
  "aya-build",
  "aya-log",
  "base64 0.22.1",
+ "bytes",
  "clap",
  "crossbeam-channel",
  "env_logger",

@@ -227,17 +227,61 @@ impl Names {
 
     /// What `module.name` means: a definition or a label of that module.
     fn qualified(&self, ctx: &ResolverContext, module: &str, name: &str) -> Option<Target> {
-        ctx.module_versions(module).into_iter().find_map(|version| {
-            if let Some(position) = get(&self.definitions, version, name) {
-                return Some(Target::Definition(position));
+        let mut versions = ctx.module_versions(module).into_iter();
+        versions.find_map(|version| self.in_module(ctx, version, name))
+    }
+
+    fn in_module(&self, ctx: &ResolverContext, module: IrModuleId, name: &str) -> Option<Target> {
+        if let Some(position) = get(&self.definitions, module, name) {
+            return Some(Target::Definition(position));
+        }
+        if ctx.snmpv2_smi == Some(module)
+            && let Some(number) = ROOTS.iter().position(|root| *root == name)
+        {
+            return Some(Target::Root(number as u32));
+        }
+        self.label(module, name)
+    }
+
+    /// Records the names of an OID that an old module name led to in the module that replaced
+    /// it. Only a name that decides a node counts, up to the first step that has none. Of a
+    /// superseded definition, that is what its last label needs.
+    pub fn record_replaced(&self, ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
+        let components = components(ctx, od).to_vec();
+        let is_label = |step: &usize| {
+            let label = self.written_label(ctx, od.ir_mod, *step, &components[*step]);
+            label.is_some()
+        };
+        // No step is looked up behind the one that makes an OID too long.
+        let failed = usize::from(steps.failure != Some(Failure::TooLong));
+        let mut used = components.len().min(steps.nodes.len() + failed);
+        if od.is_superseded() {
+            used = (0..used).rfind(is_label).unwrap_or(0);
+        }
+        for (step, component) in components[..used].iter().enumerate() {
+            let (of, name, range) = match component {
+                OidComponent::QualifiedName {
+                    module,
+                    name,
+                    range,
+                } => (module, name, *range),
+                OidComponent::QualifiedNamedNumber {
+                    module,
+                    name,
+                    range,
+                    ..
+                } if step == 0 => (module, name, *range),
+                _ => continue,
+            };
+            let versions = ctx.module_versions(of).into_iter();
+            let mut versions = versions.filter(|it| self.in_module(ctx, *it, name).is_some());
+            let version = versions
+                .next()
+                .map(|it| ctx.modules[it.index()].name.clone());
+            if let Some(version) = version.filter(|version| version != of) {
+                ctx.record_replaced_symbol(od.ir_mod, [of, &version], name, range);
             }
-            if ctx.snmpv2_smi == Some(version)
-                && let Some(number) = ROOTS.iter().position(|root| *root == name)
-            {
-                return Some(Target::Root(number as u32));
-            }
-            self.label(version, name)
-        })
+        }
     }
 
     pub fn component(

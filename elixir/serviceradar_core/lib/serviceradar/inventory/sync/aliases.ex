@@ -17,7 +17,9 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.IdentityReconciler
+  alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Repo
 
@@ -197,6 +199,29 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
     :ok
   end
 
+  @doc """
+  Strips, from each AWX-admitted observation whose `{device_id, address_key}` is in
+  `refused` (`DeviceWrites.bulk_upsert_devices/4`), its alias inputs for that address
+  (`Normalize.strip_ip_alias_inputs/2`): a refused address is no sighting either.
+  """
+  def strip_refused_awx_aliases(resolved_updates, refused) do
+    if MapSet.size(refused) == 0 do
+      resolved_updates
+    else
+      Enum.map(resolved_updates, fn {update, device_id} = resolved ->
+        ip = Map.get(update, :ip)
+
+        if Map.get(update, :awx_admitted_uid) != nil and
+             MapSet.member?(refused, {device_id, Address.key(ip)}) do
+          {Map.update(update, :metadata, %{}, &Normalize.strip_ip_alias_inputs(&1, ip)),
+           device_id}
+        else
+          resolved
+        end
+      end)
+    end
+  end
+
   def process_alias_conflicts(resolved_updates, actor) do
     merged_ips =
       resolved_updates
@@ -231,6 +256,7 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
 
   defp alias_merge_allowed?(update, ids) do
     cond do
+      Map.get(update, :awx_admitted_uid) != nil -> false
       has_non_mac_identifier?(update, ids) -> true
       SourcePolicy.mapper_like_source?(update) -> false
       true -> false

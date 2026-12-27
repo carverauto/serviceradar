@@ -13,7 +13,8 @@ Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`
 `mib_rs_clause_tests.rs`, `label_tests.rs`,
 `oid_step_tests.rs`, `standard_name_tests.rs`, `trap_oid_tests.rs`, `type_tests.rs`, `import_tests.rs`,
 `object_tests.rs` and `report_tests.rs`, or for trap OIDs in
-`compile_tests.rs` and for import and type chains in `limit_tests.rs`.
+`compile_tests.rs`, for import and type chains in `limit_tests.rs` and for
+comment runs in quoted text in `process_tests.rs`.
 The date that is read once has no test, because it changes only the time a compile takes:
 
 | Fix | File |
@@ -56,7 +57,7 @@ The date that is read once has no test, because it changes only the time a compi
 | A definition with a name that cannot be read, such as `acme.port`, is reported and skipped, and no other definition gets its OID. | `src/parser/mod.rs` |
 | `---` closes a comment also when blanks of any kind follow it at the end of the line. | `src/lexer/mod.rs` |
 | An apostrophe in front of text opens no hex or binary literal: a literal of several lines has only hex digits. | `src/lexer/mod.rs` |
-| A string without its closing quote, or after a quote too many, ends at the next line that starts like a clause, an OID, a definition or the header of a module. It does so only when the token after the next quote cannot follow a string, because a description can quote MIB text. A quoted word in a MACRO body ends there too. | `src/lexer/mod.rs` |
+| A string without its closing quote, or after a quote too many, ends at the next line that starts like a clause, an OID, a definition or the header of a module. It does so only when the token after the next quote cannot follow a string, because a description can quote MIB text. A quoted word in a MACRO body ends there too. Comment lines in front of such a line are read once. | `src/lexer/mod.rs` |
 | An SMIv1 trap keeps its OID when a clause between its enterprise and its number cannot be read. The enterprise can stand in braces. An enterprise of several parts is reported and gives no OID. | `src/parser/mod.rs` |
 | Module-qualified names such as `Module.name` are supported in OIDs. OBJECTS, VARIABLES and ENTERPRISE require unqualified names and report a parse error for this syntax. | `src/parser/mod.rs` |
 | A list in front of another clause is not the OID of a definition that cannot be read, and an OID with more steps after its closing brace on the same line cannot be read. The OID of a later definition does not take its place. | `src/parser/mod.rs` |
@@ -72,13 +73,16 @@ The date that is read once has no test, because it changes only the time a compi
 | A module without an END reaches to the header of the next module or to the end of the file, also when an EXPORTS list or MACRO body never ends. | `src/lexer/mod.rs`, `src/parser/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources, can be imported, and can stand in front of a name in an OID, also when the imports come after it. | `src/scan.rs`, `src/parser/mod.rs` |
 
-Four changes are not fixes: `parser::names_longer_than` finds names that the compiler
+Five changes are not fixes: `parser::names_longer_than` finds names that the compiler
 refuses (`src/parser/mod.rs`); the home directory comes from the standard library, so
 the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, and the choice between definitions of one name,
 `definitions_that_count`, so that the compiler follows the same rules
-(`src/lib.rs`, `src/mib/resolver/`); and `Mib::oid_labels` lists every label
+(`src/lib.rs`, `src/mib/resolver/`); `Mib::replaced_symbols` lists the symbols that an
+import, OID or conformance clause with an old module name takes from its replacement.
+Mandatory group names keep their source ranges for this report, so the compiler can say
+where another vendor supplied a symbol (`src/mib/`, `src/ir/definition.rs`, `src/lower/mod.rs`); and `Mib::oid_labels` lists every label
 `name(number)` of an OID and the roots `iso`, `ccitt` and `joint-iso-ccitt`, because a
 node keeps only one name and the compiler ranks all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
 

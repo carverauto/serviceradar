@@ -111,6 +111,111 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     assert integration_device.ip == nil
   end
 
+  # Two spellings of one address (RFC 4291 sections 2.2 and 2.5.5.2): what the holder stores,
+  # and what the incoming record reports.
+  for {kind, stored, reported} <- [
+        {"expanded IPv6", "2001:db8:0:0:0:0:3:~s", "2001:db8::3:~s"},
+        {"zero-padded IPv6", "2001:0db8::4:~s", "2001:db8::4:~s"},
+        {"zone-qualified IPv6", "2001:db8::6:~s%eth0", "2001:db8::6:~s"},
+        {"IPv4-mapped", "::ffff:198.51.100.~B", "198.51.100.~B"},
+        {"hexadecimal IPv4-mapped", "::ffff:c000:02~2.16.0B", "192.0.2.~B"}
+      ] do
+    test "a holder stored under the #{kind} spelling still holds the reported address", %{
+      actor: actor
+    } do
+      n = rem(System.unique_integer([:positive]), 254) + 1
+      arg = if String.contains?(unquote(reported), "~B"), do: n, else: Integer.to_string(n, 16)
+      stored = unquote(stored) |> :io_lib.format([arg]) |> to_string() |> String.downcase()
+      reported = unquote(reported) |> :io_lib.format([arg]) |> to_string() |> String.downcase()
+      integration_id = "integration-#{System.unique_integer([:positive])}"
+      holder_uid = "sr:" <> Ecto.UUID.generate()
+
+      {:ok, _holder} =
+        Device
+        |> Ash.Changeset.for_create(:create, %{uid: holder_uid, hostname: "preexisting"})
+        |> Ash.create(actor: actor)
+
+      Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [stored, holder_uid])
+
+      update = %{
+        "ip" => reported,
+        "hostname" => "incoming",
+        "source" => "integration-test",
+        "metadata" => %{
+          "integration_type" => "test-integration",
+          "integration_id" => integration_id
+        }
+      }
+
+      assert :ok = SyncIngestor.ingest_updates([update], actor: actor)
+
+      {:ok, [%DeviceIdentifier{device_id: incoming_uid}]} =
+        DeviceIdentifier
+        |> Ash.Query.filter(
+          identifier_type == :integration_id and identifier_value == ^integration_id
+        )
+        |> Ash.read(actor: actor)
+
+      assert incoming_uid != holder_uid
+
+      assert Map.new(
+               Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
+                 [holder_uid, incoming_uid]
+               ]).rows,
+               fn [uid, ip] -> {uid, ip} end
+             ) == %{
+               holder_uid => stored,
+               incoming_uid => nil
+             }
+    end
+  end
+
+  test "an IP-only sighting stays on the holder of its exact spelling of a shared address", %{
+    actor: actor
+  } do
+    hextet =
+      (rem(System.unique_integer([:positive]), 0xFFFE) + 1)
+      |> Integer.to_string(16)
+      |> String.downcase()
+
+    own = "2001:db8::8:#{hextet}"
+    other = "2001:0db8::8:#{hextet}"
+    long_ago = ~N[2026-01-01 00:00:00]
+
+    [own_uid, other_uid] =
+      for {name, ip} <- [{"exact-holder", own}, {"padded-holder", other}] do
+        uid = "sr:" <> Ecto.UUID.generate()
+
+        {:ok, _device} =
+          Device
+          |> Ash.Changeset.for_create(:create, %{uid: uid, hostname: name})
+          |> Ash.create(actor: actor)
+
+        Repo.query!(
+          "UPDATE platform.ocsf_devices SET ip = $1, last_seen_time = '2026-01-01 00:00:00' WHERE uid = $2",
+          [ip, uid]
+        )
+
+        uid
+      end
+
+    assert :ok =
+             SyncIngestor.ingest_updates([%{"ip" => own, "source" => "sweep"}], actor: actor)
+
+    rows =
+      "SELECT uid, ip, last_seen_time FROM platform.ocsf_devices WHERE uid = ANY($1)"
+      |> Repo.query!([[own_uid, other_uid]])
+      |> Map.fetch!(:rows)
+      |> Map.new(fn [uid, ip, seen] -> {uid, {ip, naive_seconds(seen)}} end)
+
+    assert {^own, own_seen} = rows[own_uid]
+    assert NaiveDateTime.after?(own_seen, long_ago)
+    assert rows[other_uid] == {other, long_ago}
+  end
+
+  defp naive_seconds(%DateTime{} = at), do: at |> DateTime.to_naive() |> naive_seconds()
+  defp naive_seconds(%NaiveDateTime{} = at), do: NaiveDateTime.truncate(at, :second)
+
   # #4705: an existing device never adopts a provisional seed. A device that moves onto an
   # address a sweep has seeded keeps its own record and takes the address, and the conflict is
   # recorded. The write used to land on the seed instead, leaving the device at its old address
@@ -323,7 +428,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     actor: actor
   } do
     ip = unique_test_ip()
-    integration_id = "awx:host:host-#{System.unique_integer([:positive])}"
+    integration_id = "awx:v2:ctrl-1:host:#{System.unique_integer([:positive])}"
 
     {:ok, agent_device} =
       Device

@@ -2,11 +2,15 @@
 
 use crate::CompileError;
 use crate::candidates::{Extracted, extract};
-use crate::closure::Closure;
+use crate::closure::{Closure, place};
 use crate::library::{Library, ModuleId};
-use crate::parsed::{diagnostic_config, is_syntax, line_of};
+use crate::manifest::PackClass;
+use crate::parsed::{ParsedModule, diagnostic_config, is_syntax, line_of};
 use crate::report::{Finding, FindingKind};
-use mib_rs::{DiagCode, LoadError, Loader, Mib, ResolverStrictness, SourceCandidate, SourceOrigin};
+use mib_rs::{
+    DiagCode, LoadError, Loader, Mib, ResolverStrictness, SourceCandidate, SourceOrigin,
+    SourceRange,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::Arc;
@@ -70,6 +74,7 @@ pub(crate) fn resolve(
         }
     };
 
+    report_replaced(library, &closure, &mib, findings);
     closure.retain(|_, id| library.modules[*id].pack == pack);
     let extracted = extract(library, &closure, &mib);
     let oid_problems = report_diagnostics(library, &closure, &mib, findings);
@@ -77,6 +82,41 @@ pub(crate) fn resolve(
         report_module(library, id, &extracted, &oid_problems, findings);
     }
     Ok(extracted)
+}
+
+/// Reports each symbol that is not in an old module, and that the resolver took from the
+/// module of another vendor that replaced it.
+fn report_replaced(library: &Library, closure: &Closure, mib: &Mib, findings: &mut Vec<Finding>) {
+    for symbol in mib.replaced_symbols() {
+        let writer = mib.module_by_id(symbol.module).name();
+        let names = [writer, &symbol.old_module, &symbol.new_module];
+        let [Some(&writer), Some(&old), Some(&new)] = names.map(|name| closure.get(name)) else {
+            continue;
+        };
+        let pack_of = |id: ModuleId| library.modules[id].pack;
+        let is_related = library.pack(pack_of(new)).class == PackClass::Standard
+            || [writer, old].map(pack_of).contains(&pack_of(new));
+        if is_related {
+            continue;
+        }
+        let line = file_line(&library.modules[writer].parsed, mib, Some(symbol.range));
+        let mut finding = library.finding(FindingKind::ImportFromOtherPack, writer, line);
+        finding.name = symbol.old_module.as_str().into();
+        finding.reason = format!(
+            "{} is not in it and is taken from {} {}",
+            symbol.name,
+            symbol.new_module,
+            place(library, Some(new))
+        );
+        findings.push(finding);
+    }
+}
+
+/// The line in the file of a place in a module, or else the one of the module.
+fn file_line(parsed: &ParsedModule, mib: &Mib, range: Option<SourceRange>) -> usize {
+    range
+        .and_then(|range| Some(line_of(mib.source(range.source())?, range)))
+        .map_or(parsed.line, |line| parsed.file_line(line))
 }
 
 fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {
@@ -133,10 +173,7 @@ fn report_diagnostics(
             _ => continue,
         };
         let parsed = &library.modules[id].parsed;
-        let line = diagnostic
-            .range
-            .and_then(|range| Some(line_of(mib.source(range.source())?, range)))
-            .map_or(parsed.line, |line| parsed.file_line(line));
+        let line = file_line(parsed, mib, diagnostic.range);
         let mut finding = library.finding(kind, id, line);
         finding.reason = diagnostic.message.clone();
         findings.push(finding);

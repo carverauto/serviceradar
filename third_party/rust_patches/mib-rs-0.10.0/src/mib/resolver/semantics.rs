@@ -1720,6 +1720,7 @@ fn create_resolved_compliances(ctx: &mut ResolverContext) {
         struct CompModData {
             module_name: String,
             mandatory_groups: Vec<String>,
+            mandatory_group_ranges: Vec<SourceRange>,
             groups: Vec<ComplianceGroup>,
             objects: Vec<CompObjData>,
             range: SourceRange,
@@ -1780,6 +1781,7 @@ fn create_resolved_compliances(ctx: &mut ResolverContext) {
                         CompModData {
                             module_name,
                             mandatory_groups: cm.mandatory_groups.clone(),
+                            mandatory_group_ranges: cm.mandatory_group_ranges.clone(),
                             groups,
                             objects,
                             range: cm.range,
@@ -1814,6 +1816,16 @@ fn create_resolved_compliances(ctx: &mut ResolverContext) {
                         ctx.mark_import_used(ir_id, &object.object);
                     }
                 }
+            }
+
+            for (name, &range) in cmd.mandatory_groups.iter().zip(&cmd.mandatory_group_ranges) {
+                ctx.record_conformance_alias(ir_id, &cmd.module_name, name, range);
+            }
+            for group in &cmd.groups {
+                ctx.record_conformance_alias(ir_id, &cmd.module_name, &group.group, group.range);
+            }
+            for obj in &cmd.objects {
+                ctx.record_conformance_alias(ir_id, &cmd.module_name, &obj.object, obj.range);
             }
 
             let objects: Vec<ComplianceObject> = cmd
@@ -1992,7 +2004,11 @@ fn create_resolved_capabilities(ctx: &mut ResolverContext) {
             let mut obj_vars = Vec::new();
             let mut notif_vars = Vec::new();
 
+            for group in &sd.includes {
+                ctx.record_conformance_alias(ir_id, &sd.module_name, &group.name, group.range);
+            }
             for var in &sd.variations {
+                ctx.record_conformance_alias(ir_id, &sd.module_name, &var.name, var.range);
                 let is_notif = is_notification_variation(ctx, ir_id, &sd.module_name, var);
 
                 if is_notif {

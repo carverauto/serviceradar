@@ -13,7 +13,7 @@ use crate::types::{
     DiagCode, Diagnostic, DiagnosticConfig, Language, ResolutionDomain, ResolverStrictness,
 };
 
-use super::super::mib::Mib;
+use super::super::mib::{Mib, ReplacedSymbol};
 use super::super::types::*;
 
 /// Reason an imported or referenced symbol could not be resolved.
@@ -290,6 +290,25 @@ impl ResolverContext {
         [Some(name), alias].into_iter().flatten()
     }
 
+    /// Records a symbol that an old module name led to in the module that replaced it.
+    pub fn record_replaced_symbol(
+        &mut self,
+        module: IrModuleId,
+        [old_module, new_module]: [&str; 2],
+        name: &str,
+        range: SourceRange,
+    ) {
+        if let Some(&module) = self.module_to_resolved.get(&module) {
+            self.mib.replaced_symbols.push(ReplacedSymbol {
+                module,
+                old_module: old_module.to_string(),
+                new_module: new_module.to_string(),
+                name: name.to_string(),
+                range,
+            });
+        }
+    }
+
     /// The modules that a written module name can mean, in the order to try them.
     pub fn module_versions(&self, name: &str) -> Vec<IrModuleId> {
         let versions = self.module_names(name);
@@ -472,6 +491,22 @@ impl ResolverContext {
         None
     }
 
+    /// Only the named module and its alias count, never an unrelated global match.
+    pub(super) fn record_conformance_alias(
+        &mut self,
+        writer: IrModuleId,
+        module: &str,
+        name: &str,
+        range: SourceRange,
+    ) {
+        if let Some(alias) = self.module_names(module).nth(1)
+            && let Some(target) = self.lookup_conformance_node(writer, module, name)
+            && self.modules[target.module.index()].name == alias
+        {
+            self.record_replaced_symbol(writer, [module, alias], name, range);
+        }
+    }
+
     /// Retain a SUPPORTS-scoped reference with exact selected-version
     /// provenance when it resolves.
     pub(super) fn supports_oid_ref(
@@ -481,6 +516,7 @@ impl ResolverContext {
         name: &str,
         range: SourceRange,
     ) -> OidRef {
+        self.record_conformance_alias(mod_id, supports_module, name, range);
         let target = self.lookup_conformance_node(mod_id, supports_module, name);
         if target.is_some_and(|target| target.used_import) {
             self.mark_import_used(mod_id, name);
