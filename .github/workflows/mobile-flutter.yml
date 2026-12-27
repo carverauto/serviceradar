@@ -114,7 +114,13 @@ jobs:
           signer_digest() {
             "$apksigner" verify --print-certs "build/app/outputs/flutter-apk/app-$1.apk" \
               | tee "build/$1-certs.txt" | tr -d '\r' \
-              | awk '/^[[:space:]]*Signer #1[[:space:]].*certificate .*SHA-256 digest:/ {print tolower($NF)}'
+              | awk '{
+                line = tolower($0)
+                if (!found && line ~ /^[[:space:]]*(signer #1|v[0-9]+ signer:)[[:space:]].*certificate .*sha-256 digest:[[:space:]]*[0-9a-f]+[[:space:]]*$/ && length($NF) == 64) {
+                  found = 1
+                  print tolower($NF)
+                }
+              }'
           }
           release_digest="$(signer_digest release)"
           debug_digest="$(signer_digest debug)"
