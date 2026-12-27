@@ -267,7 +267,12 @@ in:attributed_flows threat_source:alienvault_otx time:last_24h sort:time:desc li
 ```
 
 Current matches are cache memberships, not flow counts. Threat-aware `in:flows`
-defaults to `time:last_24h` when `time:` is omitted.
+defaults to `time:last_24h` when `time:` is omitted. `threat_matched:`,
+`threat_observed_ip:`, and `threat_severity:` read scalar columns through the
+plain `cnpg_platform` catalog. `threat_indicator:`, `threat_source:`, and
+`near:`/`src_near:`/`dst_near:` execute through `cnpg_platform.native_query(...)`
+(exact PostGIS `ST_DWithin` spheroid semantics for proximity, PostgreSQL `cidr`
+and `text[]` semantics for threat filters) and require StarRocks 4.2 or newer.
 
 `ip:` / `port:` / `cidr:` / `tag:` match **either** endpoint. Directional forms
 are `src_*` / `dst_*`. `port:22` is “SSH either direction”.

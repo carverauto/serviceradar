@@ -61,14 +61,18 @@ source/destination threat summaries without duplicating flow rows.
 
 #### Scenario: StarRocks answers threat filters through the JDBC catalog
 
-- **GIVEN** flows are stored in StarRocks 4.1, whose JDBC catalog has no
-  pass-through query and cannot read PostgreSQL `text[]` or `cidr` columns
-- **WHEN** a client filters flows with `threat_source` or `threat_indicator`
-- **THEN** SRQL SHALL read the scalar `ip_threat_intel_sources_catalog` and
-  `threat_intel_indicator_members_catalog` views, where PostgreSQL itself
-  evaluates indicator containment
-- **AND** the selected endpoints SHALL equal those the PostgreSQL definitions
-  select (`sources && ARRAY[...]`, `indicator = <cidr>`, `indicator >>= <ip>`)
+- **GIVEN** flows are stored in StarRocks 4.2 or newer
+- **WHEN** a client filters flows with `threat_matched`, `threat_observed_ip`, or
+  `threat_severity`
+- **THEN** SRQL SHALL read scalar columns of `cnpg_platform.platform.ip_threat_intel_cache`
+  directly with predicate pushdown
+- **AND** when a client filters flows with `threat_source` or `threat_indicator`, SRQL
+  SHALL execute a validated read-only PostgreSQL `SELECT` through
+  `TABLE(cnpg_platform.native_query(...))` so PostgreSQL evaluates its own array and
+  `inet`/`cidr` semantics (`sources && ARRAY[...]`, `indicator = <cidr>`,
+  `indicator >>= <ip>`)
+- **AND** StarRocks clusters older than 4.2 SHALL be refused with an explicit version
+  error before submitting `native_query` SQL
 
 #### Scenario: Query attributed threat-matched flows
 

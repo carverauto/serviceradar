@@ -12,26 +12,91 @@ defmodule ServiceRadar.Analytics.StarRocks.QueryTest do
   @moduletag :db_free
 
   test "execute submits compiled SQL on the MySQL query path" do
-    sql = "SELECT id, bytes_in FROM serviceradar.ocsf_network_activity LIMIT 1"
+    for sql <- [
+          "SELECT id, bytes_in FROM serviceradar.ocsf_network_activity LIMIT 1",
+          "SELECT id, bytes_in FROM serviceradar.ocsf_network_activity " <>
+            "WHERE flow_source = 'example cnpg_platform.native_query(' LIMIT 1"
+        ] do
+      mysql = fn submitted ->
+        assert submitted == sql
 
-    mysql = fn submitted ->
-      assert submitted == sql
+        {:ok,
+         %Postgrex.Result{
+           command: :select,
+           columns: ["id", "bytes_in"],
+           rows: [["flow-alpha-0001", 1200]],
+           num_rows: 1,
+           connection_id: nil
+         }}
+      end
 
-      {:ok,
-       %Postgrex.Result{
-         command: :select,
-         columns: ["id", "bytes_in"],
-         rows: [["flow-alpha-0001", 1200]],
-         num_rows: 1,
-         connection_id: nil
-       }}
+      assert {:ok, %Postgrex.Result{columns: columns, rows: rows, num_rows: 1}} =
+               Query.execute(sql, mysql: mysql)
+
+      assert columns == ["id", "bytes_in"]
+      assert rows == [["flow-alpha-0001", 1200]]
+    end
+  end
+
+  test "native catalog filters require StarRocks 4.2 or newer before submitting the filter" do
+    previous = Application.get_env(:serviceradar_core, StarRocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)
+
+    Application.put_env(
+      :serviceradar_core,
+      StarRocks,
+      Keyword.put(previous, :catalog_enabled, true)
+    )
+
+    sql =
+      "SELECT ip FROM TABLE(cnpg_platform.native_query(" <>
+        "'SELECT ip FROM platform.ip_geo_enrichment_cache'))"
+
+    for version <- [
+          "3.5.99",
+          "4.0.99",
+          "4.1.8",
+          "4.1.99-example",
+          "4.2.0",
+          "4.2.1-fa60c05",
+          "5.0.0-example"
+        ] do
+      mysql = fn
+        "SELECT current_version()" ->
+          send(self(), :version_probed)
+          {:ok, %Postgrex.Result{rows: [[version]]}}
+
+        ^sql ->
+          send(self(), :filter_submitted)
+          {:ok, %Postgrex.Result{columns: ["ip"], rows: [["192.0.2.10"]]}}
+      end
+
+      if String.starts_with?(version, ["3.", "4.0.", "4.1."]) do
+        assert {:error, {:starrocks_native_query_requires_version, "4.2", ^version}} =
+                 Query.execute(sql, mysql: mysql)
+
+        refute_received :filter_submitted
+      else
+        assert {:ok, %Postgrex.Result{rows: [["192.0.2.10"]]}} =
+                 Query.execute(sql, mysql: mysql)
+
+        assert_received :filter_submitted
+      end
+
+      assert_received :version_probed
     end
 
-    assert {:ok, %Postgrex.Result{columns: columns, rows: rows, num_rows: 1}} =
-             Query.execute(sql, mysql: mysql)
+    assert {:error, {:starrocks_version_unknown, "custom-build"}} =
+             Query.execute(sql,
+               mysql: fn "SELECT current_version()" ->
+                 {:ok, %Postgrex.Result{rows: [["custom-build"]]}}
+               end
+             )
 
-    assert columns == ["id", "bytes_in"]
-    assert rows == [["flow-alpha-0001", 1200]]
+    assert {:error, :connect_failed} =
+             Query.execute(sql,
+               mysql: fn "SELECT current_version()" -> {:error, :connect_failed} end
+             )
   end
 
   test "catalog join SQL is a MySQL error, never a PostgreSQL fallback" do
