@@ -11,11 +11,10 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Automation.Northbound.Catalog, as: NorthboundCatalog
   alias ServiceRadar.Automation.Northbound.InvocationService, as: NorthboundInvocationService
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   plug RequireJsonObjectBody when action in [:launch]
 
@@ -27,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
   @doc "GET /api/v1/northbound-actions"
   def index(conn, _params) do
-    with {:ok, scope} <- authorize(conn, @view_permission),
+    with {:ok, scope} <- UserScope.authorize(conn, [@view_permission]),
          {:ok, actions} <- list_actions(scope, access: :view) do
       json(conn, %{"data" => Enum.map(actions, &serialize_action/1)})
     else
@@ -46,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   def launch(conn, _params) do
     body = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, fresh_scope} <- authorize(conn, @launch_permission),
+    with {:ok, fresh_scope} <- UserScope.authorize(conn, [@launch_permission]),
          :ok <- reject_unknown_keys(body),
          {:ok, targets} <- parse_targets(body),
          {:ok, on_error} <- parse_on_error(body),
@@ -154,19 +153,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
       "state" => to_string(invocation.state),
       "target_count" => length(batch)
     }
-  end
-
-  defp authorize(conn, permission) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [permission]) do
-          {:ok, fresh_scope} -> {:ok, fresh_scope}
-          {:error, _reason} -> {:error, :forbidden}
-        end
-
-      _ ->
-        {:error, :unauthorized}
-    end
   end
 
   defp reject_unknown_keys(body) do

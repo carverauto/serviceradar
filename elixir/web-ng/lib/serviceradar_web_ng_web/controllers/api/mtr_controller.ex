@@ -8,9 +8,9 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Diagnostics.MtrRunner
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   plug RequireJsonObjectBody
 
@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   def create(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, result} <- MtrRunner.run_single(scope, params, strict?: true) do
       conn
       |> put_status(:accepted)
@@ -32,20 +32,13 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   def bulk(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, result} <- MtrRunner.run_bulk(scope, params, strict?: true) do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
     else
       {:error, reason} -> render_error(conn, reason)
-    end
-  end
-
-  defp current_user_scope(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
-      _ -> {:error, :unauthorized}
     end
   end
 
@@ -125,7 +118,9 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   defp validation_message(:missing_targets), do: "Provide at least one target or a target_query"
 
   defp validation_message(:invalid_targets),
-    do: "targets must be an array of non-blank strings and may not be combined with target_query"
+    do:
+      "targets must be an array of at most #{MtrRunner.max_manual_targets()} distinct non-blank strings " <>
+        "and may not be combined with target_query"
 
   defp validation_message(:invalid_target_query), do: "target_query must be a string"
   defp validation_message(:invalid_protocol), do: "protocol must be icmp, udp, or tcp"

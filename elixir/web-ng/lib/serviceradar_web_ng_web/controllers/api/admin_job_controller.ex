@@ -8,15 +8,14 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Jobs.JobCatalog
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   @permission "settings.jobs.manage"
 
   @doc "GET /api/admin/jobs"
   def index(conn, _params) do
-    case authorize_current(conn) do
+    case UserScope.authorize(conn, [@permission]) do
       {:ok, _scope} ->
         json(conn, %{"data" => Enum.map(job_catalog().list_all_jobs(), &job_to_json/1)})
 
@@ -30,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
 
   @doc "POST /api/admin/jobs/:id/trigger"
   def trigger(conn, %{"id" => raw_id}) do
-    with {:ok, _scope} <- authorize_current(conn),
+    with {:ok, _scope} <- UserScope.authorize(conn, [@permission]),
          {:ok, job} <- job_catalog().get_job(raw_id),
          {:ok, oban_job} <- job_catalog().trigger_job(job) do
       conn
@@ -50,19 +49,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
       {:error, :not_found} -> send_error(conn, :not_found, "not_found", "Job not found")
       {:error, :no_worker} -> send_error(conn, :unprocessable_entity, "no_worker", "Job has no triggerable worker")
       {:error, reason} -> send_error(conn, :unprocessable_entity, "trigger_failed", format_reason(reason))
-    end
-  end
-
-  defp authorize_current(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [@permission]) do
-          {:ok, fresh_scope} -> {:ok, fresh_scope}
-          {:error, _reason} -> {:error, :forbidden}
-        end
-
-      _ ->
-        {:error, :unauthorized}
     end
   end
 

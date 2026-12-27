@@ -9,10 +9,9 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Edge.DeadLetters
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   plug RequireJsonObjectBody when action in [:replay, :purge]
 
@@ -21,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   @doc "GET /api/admin/edge/dead-letters"
   def index(conn, _params) do
-    with {:ok, _scope} <- authorize_current(conn),
+    with {:ok, _scope} <- UserScope.authorize(conn, [@permission]),
          {:ok, inventory} <- dead_letters_module().inventory() do
       json(conn, %{"data" => inventory})
     else
@@ -38,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   defp execute_action(conn, action) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- authorize_current(conn),
+    with {:ok, scope} <- UserScope.authorize(conn, [@permission]),
          {:ok, group} <- parse_group(params),
          {:ok, summary} <- run_action(action, group, actor_map(scope)) do
       json(conn, %{"data" => serialize_summary(summary)})
@@ -49,19 +48,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   defp run_action(:replay, group, actor), do: dead_letters_module().replay(group, actor)
   defp run_action(:purge, group, actor), do: dead_letters_module().purge(group, actor)
-
-  defp authorize_current(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [@permission]) do
-          {:ok, fresh_scope} -> {:ok, fresh_scope}
-          {:error, _reason} -> {:error, :forbidden}
-        end
-
-      _ ->
-        {:error, :unauthorized}
-    end
-  end
 
   # Preserves presence of `:contract` and `:reason` keys when explicitly supplied
   # (including JSON `null` -> `nil`, which selects messages missing that header).

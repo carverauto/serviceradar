@@ -149,6 +149,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
           {%{"targets" => ["192.0.2.10"], "concurrency" => 1_000}, "invalid_concurrency"},
           {%{"targets" => ["192.0.2.10"], "max_hops" => nil}, "invalid_max_hops"},
           {%{"targets" => nil}, "invalid_targets"},
+          {%{"targets" => Enum.map(1..5_001, &"host#{&1}.example.com")}, "invalid_targets"},
           {%{"target_query" => ""}, "invalid_target_query"},
           {%{}, "missing_targets"}
         ] do

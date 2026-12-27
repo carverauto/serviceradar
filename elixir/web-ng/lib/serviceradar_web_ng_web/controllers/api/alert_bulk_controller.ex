@@ -12,9 +12,9 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   @custom_snooze_value AlertActions.custom_snooze_value()
   @action_keys %{
@@ -37,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   defp run_bulk(conn, action) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          :ok <- reject_unknown_keys(params, Map.fetch!(@action_keys, action)),
          {:ok, ids} <- extract_ids(params),
          {:ok, note} <- extract_note(params),
@@ -65,13 +65,6 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
 
       {:error, {:selection_too_large, _limit} = reason} ->
         send_error(conn, :bad_request, "selection_too_large", AlertActions.describe_error(reason))
-    end
-  end
-
-  defp current_user_scope(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
-      _ -> {:error, :unauthorized}
     end
   end
 

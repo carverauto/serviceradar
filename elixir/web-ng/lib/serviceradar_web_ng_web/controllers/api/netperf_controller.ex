@@ -8,9 +8,9 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Monitoring.NetperfService
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
@@ -28,14 +28,14 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   # --- Policies ---------------------------------------------------------------
 
   def list_policies(conn, _params) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, policies} <- NetperfService.list_policies(scope) do
       json(conn, %{"data" => Enum.map(policies, &policy_to_json/1)})
     end
   end
 
   def show_policy(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, policy} <- NetperfService.get_policy(scope, id) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
@@ -44,7 +44,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def create_policy(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs, responder_ids} <- parse_policy_params(params, false),
          {:ok, policy} <- NetperfService.create_policy(scope, attrs, responder_ids || []) do
       conn
@@ -59,7 +59,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def update_policy(conn, %{"id" => id}) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs, responder_ids} <- parse_policy_params(params, true),
          opts = if(is_list(responder_ids), do: [responder_ids: responder_ids], else: []),
          {:ok, policy} <- NetperfService.update_policy(scope, id, attrs, opts) do
@@ -71,21 +71,21 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   def enable_policy(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, true) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
   end
 
   def disable_policy(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, false) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
   end
 
   def delete_policy(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          :ok <- NetperfService.delete_policy(scope, id) do
       send_resp(conn, :no_content, "")
     end
@@ -94,14 +94,14 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   # --- Responders -------------------------------------------------------------
 
   def list_responders(conn, _params) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, responders} <- NetperfService.list_responders(scope) do
       json(conn, %{"data" => Enum.map(responders, &responder_to_json/1)})
     end
   end
 
   def show_responder(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, responder} <- NetperfService.get_responder(scope, id) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
@@ -110,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def create_responder(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs} <- parse_responder_params(params, false),
          {:ok, responder} <- NetperfService.create_responder(scope, attrs) do
       conn
@@ -125,7 +125,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def update_responder(conn, %{"id" => id}) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs} <- parse_responder_params(params, true),
          {:ok, responder} <- NetperfService.update_responder(scope, id, attrs) do
       json(conn, %{"data" => responder_to_json(responder)})
@@ -136,28 +136,28 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   def enable_responder(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, true) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def disable_responder(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, false) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def bump_authority_epoch(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, responder} <- NetperfService.bump_authority_epoch(scope, id) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def delete_responder(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          :ok <- NetperfService.delete_responder(scope, id) do
       send_resp(conn, :no_content, "")
     end
@@ -166,14 +166,14 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   # --- Profiles ---------------------------------------------------------------
 
   def list_profiles(conn, _params) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, profiles} <- NetperfService.list_profiles(scope) do
       json(conn, %{"data" => Enum.map(profiles, &profile_to_json/1)})
     end
   end
 
   def show_profile(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, profile} <- NetperfService.get_profile(scope, id) do
       json(conn, %{"data" => profile_to_json(profile)})
     end
@@ -182,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def create_profile(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs} <- parse_profile_params(params, false),
          {:ok, profile} <- NetperfService.create_profile(scope, attrs) do
       conn
@@ -197,7 +197,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def update_profile(conn, %{"id" => id}) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, attrs} <- parse_profile_params(params, true),
          {:ok, profile} <- NetperfService.update_profile(scope, id, attrs) do
       json(conn, %{"data" => profile_to_json(profile)})
@@ -208,7 +208,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   def delete_profile(conn, %{"id" => id}) do
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          :ok <- NetperfService.delete_profile(scope, id) do
       send_resp(conn, :no_content, "")
     else
@@ -231,7 +231,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   def create_run(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, sender_agent_id, run_params} <- parse_run_request(params),
          {:ok, command_id} <- NetperfService.dispatch_run(scope, sender_agent_id, run_params) do
       conn
@@ -292,15 +292,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
       {:error, reason} ->
         send_dispatch_error(conn, :bad_gateway, "dispatch_failed", reason)
-    end
-  end
-
-  # --- Authorization ----------------------------------------------------------
-
-  defp current_user_scope(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
-      _ -> {:error, :unauthorized}
     end
   end
 

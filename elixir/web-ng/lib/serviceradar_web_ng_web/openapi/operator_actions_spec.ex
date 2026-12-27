@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   @moduledoc false
 
   alias ServiceRadarWebNG.AlertActions
+  alias ServiceRadarWebNG.Diagnostics.MtrRunner
 
   def paths do
     %{
@@ -308,7 +309,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "required" => ["agent_id"],
         "properties" => %{
           "agent_id" => %{"type" => "string"},
-          "targets" => %{"type" => "array", "items" => %{"type" => "string"}},
+          "targets" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => MtrRunner.max_manual_targets(),
+            "items" => %{"type" => "string", "minLength" => 1}
+          },
           "target_query" => %{"type" => "string"},
           "protocol" => %{"type" => "string", "enum" => ["icmp", "udp", "tcp"]},
           "execution_profile" => %{"type" => "string", "enum" => ["fast", "balanced", "deep"]},

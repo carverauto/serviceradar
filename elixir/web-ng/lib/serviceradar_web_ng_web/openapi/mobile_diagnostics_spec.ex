@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
   alias OpenApiSpex.Operation
   alias OpenApiSpex.PathItem
   alias OpenApiSpex.Schema
+  alias ServiceRadarWebNG.Diagnostics.MtrRunner
 
   @spec paths(String.t()) :: map()
   def paths(tag) do
@@ -46,7 +47,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
       "MobileMtrBulkRunRequest" => %{
         object(%{
           agent_id: string("Agent UID that executes the bulk job"),
-          targets: array(string()),
+          targets: %Schema{
+            type: :array,
+            minItems: 1,
+            maxItems: MtrRunner.max_manual_targets(),
+            items: %Schema{type: :string, minLength: 1}
+          },
           target_query: string("SRQL query selecting target devices"),
           protocol: one_of(["icmp", "udp", "tcp"]),
           execution_profile: one_of(["fast", "balanced", "deep"]),

@@ -9,9 +9,9 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.Api.UserScope
 
   @result_routing_fields [:gateway_node, "gateway_node", :response_subject, "response_subject"]
 
@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   def query(conn, %{"uid" => uid}) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, result} <- EndpointInventoryRunner.query_device(scope, uid, params, source: "api") do
       conn
       |> put_status(:accepted)
@@ -35,7 +35,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   def cohort_query(conn, _params) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, answer} <- EndpointInventoryRunner.query_cohort(scope, params, source: "api") do
       json(conn, %{"data" => sanitize_cohort_answer(answer)})
     else
@@ -47,20 +47,13 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   def scan(conn, %{"uid" => uid}) do
     params = RequireJsonObjectBody.json_body(conn)
 
-    with {:ok, scope} <- current_user_scope(conn),
+    with {:ok, scope} <- UserScope.fetch(conn),
          {:ok, result} <- EndpointInventoryRunner.force_fresh_scan(scope, uid, params, source: "api") do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
     else
       {:error, reason} -> render_error(conn, reason)
-    end
-  end
-
-  defp current_user_scope(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
-      _ -> {:error, :unauthorized}
     end
   end
 

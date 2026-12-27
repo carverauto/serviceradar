@@ -201,6 +201,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
 
   defp bulk_error(:missing_targets), do: "Provide at least one target or an SRQL query"
   defp bulk_error(:missing_agent), do: "Please select an agent"
+  defp bulk_error(:invalid_targets), do: "Provide at most #{MtrRunner.max_manual_targets()} distinct targets"
   defp bulk_error(:empty_srql_targets), do: "SRQL query returned no eligible targets"
   defp bulk_error(:forbidden), do: "You do not have permission to query these SRQL targets"
   defp bulk_error({:srql_query_failed, reason}), do: "SRQL target resolution failed: #{inspect(reason)}"

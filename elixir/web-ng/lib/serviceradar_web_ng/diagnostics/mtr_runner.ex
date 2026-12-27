@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   @default_selector_limit 100
   @max_api_selector_limit 500
   @max_form_selector_limit 5_000
+  @max_manual_targets @max_form_selector_limit
   @max_hops_limit 64
   @single_keys ~w(agent_id target protocol)
   @bulk_keys ~w(agent_id targets target_query protocol execution_profile concurrency selector_limit tcp_port max_hops)
@@ -51,6 +52,10 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
       end
     end
   end
+
+  @doc "Largest number of distinct manual targets one bulk job accepts."
+  @spec max_manual_targets() :: pos_integer()
+  def max_manual_targets, do: @max_manual_targets
 
   @doc "Dispatches a bulk `mtr.bulk_run` job from manual targets or an SRQL target query."
   @spec run_bulk(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -290,6 +295,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   defp manual_targets(_params), do: []
 
   defp wrap_manual_targets([]), do: {:error, :missing_targets}
+  defp wrap_manual_targets(targets) when length(targets) > @max_manual_targets, do: {:error, :invalid_targets}
   defp wrap_manual_targets(targets), do: {:ok, targets}
 
   defp with_entity("in:" <> _ = query), do: query
