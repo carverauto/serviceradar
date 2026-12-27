@@ -160,6 +160,29 @@ impl DeviceObservation {
     }
 }
 
+/// Segment scopes keyed by the interface index an observation arrived on, so
+/// an observation from any captured interface is judged against that
+/// interface's own segment. Each scope is loaded once, on first use.
+pub struct SegmentScopes<F> {
+    scopes: HashMap<u32, SegmentScope>,
+    load: F,
+}
+
+impl<F: FnMut(u32) -> SegmentScope> SegmentScopes<F> {
+    pub fn new(load: F) -> Self {
+        Self {
+            scopes: HashMap::new(),
+            load,
+        }
+    }
+
+    pub fn for_interface(&mut self, interface_index: u32) -> &SegmentScope {
+        self.scopes
+            .entry(interface_index)
+            .or_insert_with(|| (self.load)(interface_index))
+    }
+}
+
 /// The address space directly reachable on the observing interface.
 ///
 /// Only a device on the same broadcast domain sends frames with its own MAC.
@@ -1000,6 +1023,39 @@ mod tests {
 
     const SEC: u64 = 1_000_000_000;
 
+    #[test]
+    fn each_ecmp_carrier_judges_locality_against_its_own_segment() {
+        let mut loads = Vec::new();
+        let mut scopes = SegmentScopes::new(|interface_index| {
+            loads.push(interface_index);
+            match interface_index {
+                2 => SegmentScope::new(vec![("192.0.2.0".parse().unwrap(), 24)]),
+                3 => SegmentScope::new(vec![("198.51.100.0".parse().unwrap(), 24)]),
+                _ => SegmentScope::default(),
+            }
+        });
+        let on = |interface_index: u32, ip: &str| DeviceObservation {
+            kind: ObservationKind::ArpReply,
+            mac: MacAddress::new([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+            ip: Some(ip.parse().unwrap()),
+            interface_index,
+            observed_ns: SEC,
+            randomized_mac: false,
+            arp_probe: false,
+            gratuitous: false,
+        };
+
+        let secondary = on(3, "198.51.100.7");
+        assert!(!secondary.is_off_segment(scopes.for_interface(3)));
+        assert!(secondary.can_anchor_identity(scopes.for_interface(3)));
+        let primary = on(2, "192.0.2.7");
+        assert!(!primary.is_off_segment(scopes.for_interface(2)));
+        let routed = on(2, "198.51.100.7");
+        assert!(routed.is_off_segment(scopes.for_interface(2)));
+        drop(scopes);
+        assert_eq!(loads, vec![3, 2]);
+    }
+
     fn entry(mac: [u8; 6], ip: Option<&str>, kind: ObservationKind) -> CensusEntry {
         CensusEntry {
             mac: MacAddress::new(mac),
@@ -1360,7 +1416,7 @@ mod tests {
 pub mod runtime {
     use super::{
         CENSUS_RATE_CEILING_PER_SEC, CENSUS_WATCHDOG_INTERVAL, CensusTable, CensusWatchdog,
-        DeviceObservation, SegmentScope, build_snapshot, parse_l2_ring_record,
+        DeviceObservation, SegmentScope, SegmentScopes, build_snapshot, parse_l2_ring_record,
     };
     use crate::proto::netprobe::DeviceCensusSnapshot;
     use anyhow::Result;
@@ -1470,6 +1526,20 @@ pub mod runtime {
         SegmentScope::new(prefixes)
     }
 
+    fn segment_scope_for_index(interface_index: u32) -> SegmentScope {
+        let mut buf = [0 as nix::libc::c_char; nix::libc::IF_NAMESIZE];
+        // SAFETY: `buf` is a valid writable buffer of length IF_NAMESIZE.
+        let name = unsafe { nix::libc::if_indextoname(interface_index, buf.as_mut_ptr()) };
+        if name.is_null() {
+            return SegmentScope::default();
+        }
+        // SAFETY: `if_indextoname` wrote a NUL-terminated name into `buf`.
+        match unsafe { std::ffi::CStr::from_ptr(name) }.to_str() {
+            Ok(name) => segment_scope_for(name),
+            Err(_) => SegmentScope::default(),
+        }
+    }
+
     struct CensusConsumer {
         interface_name: String,
         /// Distinguishes snapshots from THIS netprobe process.
@@ -1482,7 +1552,7 @@ pub mod runtime {
         /// process start time makes reuse require two starts in the same
         /// nanosecond on the same interface.
         snapshot_id_prefix: String,
-        scope: SegmentScope,
+        scopes: SegmentScopes<fn(u32) -> SegmentScope>,
         ring: aya::maps::RingBuf<aya::maps::MapData>,
         drops: Option<aya::maps::PerCpuArray<aya::maps::MapData, u64>>,
         counters: Arc<CensusCounters>,
@@ -1537,12 +1607,13 @@ pub mod runtime {
                         if observation.randomized_mac {
                             self.counters.randomized.fetch_add(1, Ordering::Relaxed);
                         }
-                        if observation.is_off_segment(&self.scope) {
+                        let scope = self.scopes.for_interface(observation.interface_index);
+                        if observation.is_off_segment(scope) {
                             self.counters.off_segment.fetch_add(1, Ordering::Relaxed);
                         }
-                        if self.table.observe(&observation, &self.scope) {
+                        if self.table.observe(&observation, scope) {
                             self.counters.tracked.fetch_add(1, Ordering::Relaxed);
-                            log_observation(&self.interface_name, &self.scope, &observation);
+                            log_observation(&self.interface_name, scope, &observation);
                         }
                     }
                     None => {
@@ -1714,8 +1785,7 @@ pub mod runtime {
             };
             let counters = Arc::new(CensusCounters::default());
             let interface_name = interface_name.into();
-            let scope = segment_scope_for(&interface_name);
-            if scope.is_empty() {
+            if segment_scope_for(&interface_name).is_empty() {
                 log::warn!(
                     "netprobe census could not determine the segment for {interface_name}: observations will record presence but anchor no identity"
                 );
@@ -1725,7 +1795,7 @@ pub mod runtime {
             let mut consumer = CensusConsumer {
                 interface_name,
                 snapshot_id_prefix,
-                scope,
+                scopes: SegmentScopes::new(segment_scope_for_index as fn(u32) -> SegmentScope),
                 ring: aya::maps::RingBuf::try_from(map)?,
                 drops,
                 counters: Arc::clone(&counters),
