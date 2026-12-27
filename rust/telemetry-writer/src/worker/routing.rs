@@ -264,9 +264,9 @@ fn logical_dataset(subject: &str) -> DatasetId {
         DatasetId::AvailabilityTransitions
     } else if starts("rum.beacons.") {
         DatasetId::RumBeacons
-    } else if starts("otel.metrics") {
+    } else if has_child(subject, "otel.metrics") {
         DatasetId::OtelMetrics
-    } else if starts("otel.traces") {
+    } else if has_child(subject, "otel.traces") {
         DatasetId::OtelTraces
     } else if starts("metrics.") {
         DatasetId::Metrics

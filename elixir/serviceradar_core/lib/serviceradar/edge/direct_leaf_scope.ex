@@ -70,24 +70,34 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   defp match_tokens?(_subject, _pattern), do: false
 
-  def other_stream_subjects do
+  def competing_subjects do
     streams = Config.load().streams ++ Config.load_flow().streams
-    sources = for stream <- streams, Config.jetstream_stream_name(stream) != "events", do: stream.subject
+    sources =
+      for stream <- streams,
+          Config.jetstream_stream_name(stream) != "events" or stream.name not in ["EVENTS", "LOGS"],
+          pattern <- consumer_patterns(stream),
+          do: pattern
     writer = [StateStreamSpec.state_stream_config(), StateStreamSpec.dlq_stream_config(),
               StateStreamSpec.snmp_traps_stream_config(), StateStreamSpec.health_stream_config(1)]
     sources ++ Enum.flat_map(writer, & &1.subjects)
   end
 
+  defp consumer_patterns(%{name: name, subject: subject}) when name in ["PDNS_OCSF", "FALCO"],
+    do: [subject, "#{subject}.v1.>"]
+
+  defp consumer_patterns(stream), do: [stream.subject]
+
   def available?(name, patterns) do
     valid_subject_name?(name) and not Enum.any?(patterns, &subject_within_scope?(name, &1))
   end
 
-  def signals(prefix), do: for(suffix <- ~w(traces.raw metrics.raw metrics.derived), do: "#{prefix}.#{suffix}")
+  def custom_signals("otel"), do: []
+  def custom_signals(prefix), do: for(suffix <- ~w(traces.raw metrics.raw metrics.derived), do: "#{prefix}.#{suffix}")
 
-  def subjects(prefix, explicit, patterns \\ other_stream_subjects()) do
+  def subjects(prefix, explicit, patterns \\ competing_subjects()) do
     subject = prefix || @default_subject
 
-    with true <- is_binary(subject) and Enum.all?(signals(subject), &available?(&1, patterns)),
+    with true <- is_binary(subject) and Enum.all?(custom_signals(subject), &available?(&1, patterns)),
          logs = explicit || default_logs_subject(subject),
          true <- available?(logs, patterns) do
       {:ok, subject, logs}

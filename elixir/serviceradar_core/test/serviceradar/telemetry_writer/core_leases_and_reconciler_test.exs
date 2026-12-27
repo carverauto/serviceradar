@@ -196,7 +196,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end
 
       query = fn _, [] ->
-        {:ok, %{rows: [["invalid.example", "logs.*"], ["metrics.custom", nil],
+        {:ok, %{rows: [["invalid.example", "otel.metrics.raw"], ["rum.beacons", nil],
+                       ["invalid.example", "logs.*"], ["metrics.custom", nil],
                        ["invalid.example", "metrics.custom"], ["events.otlp", "logs.collector.only.example"],
                        ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"],
                        ["events.custom", "logs.v1.b127.example"], ["invalid.example", "logs.v1.b128.example"]]}}
@@ -214,6 +215,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "collectorlogs" in snapshot["otlp_log_subjects"]
       assert "logs.v1.b127.example" in snapshot["otlp_log_subjects"]
       refute "logs.v1.b128.example" in snapshot["otlp_log_subjects"]
+      refute "otel.metrics.raw" in snapshot["otlp_log_subjects"]
       refute "metrics.custom" in snapshot["otlp_log_subjects"]
       refute "logs.*" in snapshot["otlp_log_subjects"]
       assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
@@ -304,6 +306,11 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"]["max_deliver"] ==
                -1
 
+      logs_key = "events.serviceradar-event-writer-logs-b000"
+      Agent.update(streams, fn state ->
+        update_in(state, [:durables, logs_key, "filter_subjects"], &["otel.metrics.raw" | &1])
+      end)
+
       assert :ok =
                StateStreamReconciler.reconcile_with(request,
                  profile: :compact,
@@ -315,6 +322,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "STATE_V1" in Agent.get(streams, & &1.updates)
       updated = Agent.get(streams, & &1.durables)
       assert "edge.example.metrics.raw" in updated["events.serviceradar-event-writer-events-b000"]["filter_subjects"]
+      refute "otel.metrics.raw" in updated[logs_key]["filter_subjects"]
       assert "collectorlogs" in updated["events.serviceradar-event-writer-logs-b000"]["filter_subjects"]
     end
   end

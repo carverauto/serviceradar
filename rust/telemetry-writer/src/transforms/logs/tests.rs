@@ -98,7 +98,6 @@ pub(crate) fn rows(sinks: &[TableRowSink], table: TableId) -> Vec<Value> {
         .map(|sl| serde_json::from_slice(&sink.bytes()[sl.start..sl.end]).unwrap())
         .collect()
 }
-
 pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
     MessageView {
         subject,
@@ -111,6 +110,7 @@ pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         ingest_partition: "",
         log_schema: None,
         content_type: None,
+        otlp_signal: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,

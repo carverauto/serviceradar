@@ -33,17 +33,32 @@ pub(crate) fn delivery_dataset(
     attempt: u32,
     settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
 ) -> Result<DatasetId, TransformOutcome> {
-    let dataset = logical_dataset(subject);
-    if matches!(binding, DatasetId::Logs | DatasetId::Events) {
-        let protobuf = content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"));
-        if protobuf {
-            match signal {
-                Some("logs") => return Ok(DatasetId::Logs),
-                Some("traces") => return Ok(DatasetId::OtelTraces),
-                Some("metrics_raw" | "metrics_derived") => return Ok(DatasetId::OtelMetrics),
-                _ => {}
+    let shared = matches!(binding, DatasetId::Logs | DatasetId::Events);
+    let protobuf = content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"));
+    if protobuf && let Some(signal) = signal {
+        let tagged = match signal {
+            "logs" => Some(DatasetId::Logs),
+            "traces" => Some(DatasetId::OtelTraces),
+            "metrics_raw" | "metrics_derived" => Some(DatasetId::OtelMetrics),
+            _ => None,
+        };
+        if let Some(target) = tagged {
+            if shared || binding == target {
+                return Ok(target);
+            }
+            if matches!(binding, DatasetId::OtelMetrics | DatasetId::OtelTraces
+                | DatasetId::PowerDns | DatasetId::Falco | DatasetId::RumBeacons
+                | DatasetId::AvailabilityTransitions | DatasetId::AnalyticsSignals)
+            {
+                return Err(TransformOutcome::DeadLetter {
+                    reason: "conflicting_otlp_signal".to_owned(),
+                    detail: signal.to_owned(),
+                });
             }
         }
+    }
+    let dataset = logical_dataset(subject);
+    if shared {
         if let Some(dataset) = otlp_dataset(raw, settings)
             .or_else(|| (raw != subject).then(|| otlp_dataset(subject, settings)).flatten())
         {
@@ -77,6 +92,23 @@ pub(crate) fn delivery_dataset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedicated_consumers_never_decode_tagged_logs_as_other_signals() {
+        use DatasetId::*;
+        let proto = Some("application/x-protobuf");
+        for (binding, name) in [
+            (OtelMetrics, "otel.metrics.raw"), (OtelTraces, "otel.traces.raw"),
+            (PowerDns, "pdns.ocsf"), (Falco, "falco.logs"), (RumBeacons, "rum.beacons.example"),
+            (AvailabilityTransitions, "availability.transitions.example"),
+            (AnalyticsSignals, "bmp.events.example"), (AnalyticsSignals, "siem.events.example"),
+        ] {
+            assert!(matches!(delivery_dataset(binding, name, name, proto, Some("logs"), 0, None),
+                Err(TransformOutcome::DeadLetter { .. })));
+        }
+        let name = "otel.metrics.raw";
+        assert_eq!(delivery_dataset(OtelMetrics, name, name, proto, Some("metrics_raw"), 0, None), Ok(OtelMetrics));
+    }
 
     #[test]
     fn direct_leaf_protobuf_waits_for_the_routing_snapshot() {

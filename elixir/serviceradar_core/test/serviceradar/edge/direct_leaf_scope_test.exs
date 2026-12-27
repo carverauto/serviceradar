@@ -47,6 +47,21 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
     end
   end
 
+  test "keeps dedicated events consumers separate from collector routes" do
+    for name <- ~w(otel.metrics.raw otel.traces.raw pdns.ocsf falco.logs pdns.ocsf.v1.b017.example
+                   falco.logs.v1.b127.example rum.beacons.example availability.transitions.example
+                   bmp.events.example siem.events.example) do
+      assert {:error, :invalid_subject_scope} = DirectLeafScope.subjects("otel", name)
+    end
+
+    for prefix <- ~w(otel.metrics otel.traces rum.beacons availability.transitions bmp.events siem.events) do
+      assert {:error, :invalid_subject_scope} = DirectLeafScope.subjects(prefix, "logs.example")
+    end
+
+    assert {:ok, "otel", "logs.otel"} = DirectLeafScope.subjects("otel", nil)
+    assert {:ok, _, "events.otlp.metrics"} = DirectLeafScope.subjects(nil, "events.otlp.metrics")
+  end
+
   test "only admits routable OTLP subjects and hub-sourced streams" do
     for name <- ~w(metrics.custom traps.snmp.v1.example arancini.updates.example logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
       for key <- ~w(subject logs_subject) do

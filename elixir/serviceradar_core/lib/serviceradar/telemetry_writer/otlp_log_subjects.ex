@@ -17,7 +17,7 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
 
   def load(query \\ &ServiceRadar.Repo.query/2) do
     with {:ok, %{rows: rows}} <- query.(@sql, []) do
-      patterns = DirectLeafScope.other_stream_subjects()
+      patterns = DirectLeafScope.competing_subjects()
       direct =
         Enum.flat_map(rows, fn [prefix, logs] ->
           case DirectLeafScope.subjects(prefix, logs, patterns) do
@@ -37,7 +37,7 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   end
 
   def configured(extra \\ []) do
-    patterns = DirectLeafScope.other_stream_subjects()
+    patterns = DirectLeafScope.competing_subjects()
     sources = for s <- Config.load().streams, s.name == "LOGS", do: s.subject
     {prefixes, logs} = Enum.unzip(extra)
     names =
@@ -52,12 +52,11 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   end
 
   def filters(%{logs: logs, prefixes: prefixes}) do
-    signals =
-      for prefix <- prefixes, prefix != "otel",
-          name <- DirectLeafScope.signals(prefix),
-          do: name
+    patterns = DirectLeafScope.competing_subjects()
+    signals = Enum.flat_map(prefixes, &DirectLeafScope.custom_signals/1)
 
     (Enum.map(logs, &{&1, "logs"}) ++ Enum.map(signals, &{&1, "events"}))
+    |> Enum.filter(fn {name, _} -> DirectLeafScope.available?(name, patterns) end)
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.group_by(fn
       {"events." <> _, _} -> "events"

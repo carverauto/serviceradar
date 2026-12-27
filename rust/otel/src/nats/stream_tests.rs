@@ -30,7 +30,7 @@ fn missing_subjects_skips_required_subjects_covered_by_existing_wildcards() {
 }
 
 #[test]
-fn reconcile_subjects_replaces_legacy_specific_subjects_with_required_wildcards() {
+fn reconcile_subjects_replaces_only_descendants_of_required_wildcards() {
     let existing_subjects = vec![
         "otel.traces".to_string(),
         "otel.metrics".to_string(),
@@ -46,6 +46,8 @@ fn reconcile_subjects_replaces_legacy_specific_subjects_with_required_wildcards(
     assert_eq!(
         reconcile_subjects(&existing_subjects, &required_subjects),
         vec![
+            "otel.traces".to_string(),
+            "otel.metrics".to_string(),
             "logs.otel".to_string(),
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
@@ -104,6 +106,7 @@ fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
     for (subject, logs_subject, expected) in [
         ("otel", None, "logs.otel"),
         ("events.otlp", None, "events.otlp.logs"),
+        ("events.otlp", Some("events.otlp.metrics".to_owned()), "events.otlp.metrics"),
         ("events.otlp", Some("logs.custom".to_owned()), "logs.custom"),
     ] {
         let config = NATSConfig { subject: subject.into(), logs_subject, ..NATSConfig::default() };
@@ -111,7 +114,9 @@ fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
         assert!(created.subjects.iter().any(|s| s == expected));
         let mut existing = created;
         existing.subjects.retain(|s| s != expected);
-        assert_eq!(plan_reconcile(&existing, 0, &config).missing_subjects, vec![expected]);
+        let plan = plan_reconcile(&existing, 0, &config);
+        assert_eq!(plan.missing_subjects, vec![expected]);
+        assert!(plan.config.subjects.iter().any(|s| s == expected));
     }
 }
 

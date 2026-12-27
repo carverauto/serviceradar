@@ -232,7 +232,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp retain_routes(request, specs) do
     owners = Enum.filter(specs, &(&1.block == 0 and &1.family in ["logs", "events"]))
     filters = Enum.flat_map(owners, & &1.filter_subject)
-    patterns = ServiceRadar.Edge.DirectLeafScope.other_stream_subjects()
+    patterns = ServiceRadar.Edge.DirectLeafScope.competing_subjects()
     Enum.reduce_while(owners, {:ok, specs}, fn owner, {:ok, current} ->
       subject = "$JS.API.CONSUMER.INFO.#{owner.stream}.#{owner.durable_name}"
       with {:ok, body} <- request.(subject, ""),

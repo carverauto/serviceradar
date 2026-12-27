@@ -148,6 +148,7 @@ pub(super) fn store_records(
         };
         let nested = MessageView {
             subject,
+            otlp_signal: None,
             payload: record.payload,
             nats_msg_id: (!record.event_id.is_empty()).then_some(record.event_id),
             ..*msg

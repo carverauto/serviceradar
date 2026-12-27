@@ -63,11 +63,12 @@ impl CoreWorker {
         } else { raw };
         let binding = self.bindings[bi].binding.dataset;
         let content_type = header(message.headers.as_ref(), "Content-Type");
+        let otlp_signal = header(message.headers.as_ref(), "Sr-Otlp-Signal");
         let route = {
             let settings = matches!(binding, DatasetId::Logs | DatasetId::Events)
                 .then(|| self.snapshots.settings.load()).flatten();
             delivery_dataset(
-                binding, raw, subject, content_type, header(message.headers.as_ref(), "Sr-Otlp-Signal"),
+                binding, raw, subject, content_type, otlp_signal,
                 pulled.retry_attempt(), settings.as_ref().map(|s| &s.value),
             )
         };
@@ -98,6 +99,7 @@ impl CoreWorker {
                 ingest_partition: header(headers, "Sr-Partition").unwrap_or(""),
                 log_schema: header(headers, "Sr-Log-Schema"),
                 content_type,
+                otlp_signal,
                 leaf_source: headers.and_then(|h| {
                     extract_leaf_source_header(h.iter().flat_map(|(k, vs)| {
                         vs.iter()

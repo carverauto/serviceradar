@@ -77,10 +77,22 @@ fn derived_metrics_normalize_ids_use_metadata_timestamp_and_fill_not_null_column
         &mut point,
     );
     let payload = derived_batch(&point);
-    for subject in ["events.otlp.metrics.derived", "edge.example.metrics.derived"] {
+    for (subject, signal) in [
+        ("events.otlp.metrics.derived", None),
+        ("edge.example.metrics.derived", None),
+        ("events.custom.derived", Some("metrics_derived")),
+        ("events.custom.metrics.raw", Some("metrics_derived")),
+    ] {
         let mut sinks = ndjson_sinks();
         let mut out = TransformOutputs::default();
-        let result = run_with(transform_metrics, &msg(subject, &payload), false, &mut sinks, &mut out);
+        let mut message = msg(subject, &payload);
+        message.otlp_signal = signal;
+        let result = run_with(
+            |message, ctx, arena, sinks, out| crate::transforms::dispatch_dataset(
+                crate::tables::DatasetId::OtelMetrics, message, ctx, arena, sinks, out,
+            ),
+            &message, false, &mut sinks, &mut out,
+        );
         assert_eq!(result, TransformOutcome::Stored);
         assert_eq!(rows(&sinks, TableId::OtelMetrics)[0]["trace_id"], "0123456789abcdef0123456789abcdef");
     }
@@ -159,7 +171,8 @@ fn metric_points_catalog_only_resources_with_points_and_saturate_u64() {
         &resource_metrics("svc-with-points", &[with_point]),
         &mut req,
     );
-    let m = msg("otel.metrics.raw", &req);
+    let mut m = msg("events.custom.metrics.derived", &req);
+    m.otlp_signal = Some("metrics_raw");
     let mut sinks = ndjson_sinks();
     let mut out = TransformOutputs::default();
     assert_eq!(

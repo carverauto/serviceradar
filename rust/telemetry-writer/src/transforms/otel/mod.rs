@@ -37,9 +37,17 @@ pub fn transform_metrics(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    if msg.subject.ends_with(".metrics.derived")
-        || (msg.subject.starts_with(DERIVED_METRICS_PREFIX) && !msg.subject.ends_with(".metrics.raw"))
-    {
+    let derived = match msg.otlp_signal {
+        Some("metrics_derived") => true,
+        Some("metrics_raw") => false,
+        Some(other) => return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_metric_signal".to_owned(),
+            detail: other.to_owned(),
+        }),
+        None => msg.subject.ends_with(".metrics.derived")
+            || (msg.subject.starts_with(DERIVED_METRICS_PREFIX) && !msg.subject.ends_with(".metrics.raw")),
+    };
+    if derived {
         metrics_derived::transform_derived_metrics(msg, ctx, arena, sinks, outputs)
     } else {
         metrics_points::transform_otlp_metric_points(msg, ctx, arena, sinks, outputs)

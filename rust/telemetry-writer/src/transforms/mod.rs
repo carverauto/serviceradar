@@ -61,6 +61,7 @@ pub struct MessageView<'a> {
     pub ingest_partition: &'a str,
     pub log_schema: Option<&'a str>,
     pub content_type: Option<&'a str>,
+    pub otlp_signal: Option<&'a str>,
     pub leaf_source: Option<LeafSourceInfo<'a>>,
     pub late_admission_grant: Option<&'a str>,
     /// Borrowed `Sr-Edge-Transport-Provenance` header (edge records only).

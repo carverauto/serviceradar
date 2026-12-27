@@ -32,7 +32,7 @@ fn subject_matches(pattern: &str, subject: &str) -> bool {
     let mut subject_index = 0;
     for (idx, token) in pattern_tokens.iter().enumerate() {
         match *token {
-            ">" => return idx == pattern_tokens.len() - 1,
+            ">" => return idx + 1 == pattern_tokens.len() && subject_index < subject_tokens.len(),
             "*" => {
                 if subject_index >= subject_tokens.len() {
                     return false;

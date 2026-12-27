@@ -79,6 +79,7 @@ fn bench_case(
         ingest_partition: "default",
         log_schema,
         content_type: None,
+        otlp_signal: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,

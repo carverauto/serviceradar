@@ -376,6 +376,7 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
         ingest_partition: "default",
         log_schema: Some("otlp-normalized-v1"),
         content_type: None,
+        otlp_signal: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
