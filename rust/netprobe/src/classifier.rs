@@ -576,21 +576,50 @@ struct FamilyState {
     hints: FamilyHints,
 }
 
-const MAX_FAMILY_HINTS: usize = 8;
+/// Lossless, constant-size fold of model names compared case-insensitively:
+/// no model, exactly one, or more than one distinct model.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+enum ModelState {
+    #[default]
+    Unseen,
+    Unique(String),
+    Conflict,
+}
+
+impl ModelState {
+    fn add(&mut self, candidate: &str) {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        match self {
+            Self::Unseen => *self = Self::Unique(trimmed.to_owned()),
+            Self::Unique(held) if held.eq_ignore_ascii_case(trimmed) => {}
+            Self::Unique(_) => *self = Self::Conflict,
+            Self::Conflict => {}
+        }
+    }
+
+    fn merge(&mut self, other: &ModelState) {
+        match other {
+            Self::Unseen => {}
+            Self::Unique(model) => self.add(model),
+            Self::Conflict => *self = Self::Conflict,
+        }
+    }
+}
 
 #[derive(Default)]
 struct FamilyHints {
-    models: BTreeSet<String>,
+    packet_models: ModelState,
+    rule_models: ModelState,
     firmware_version: Option<String>,
-    matched_rules: BTreeSet<usize>,
 }
 
 impl FamilyHints {
-    fn merge_from(&mut self, signals: &HostSignals, matched_rules: &[usize]) {
-        for &index in matched_rules {
-            if self.matched_rules.len() < MAX_FAMILY_HINTS {
-                self.matched_rules.insert(index);
-            }
+    fn merge_from(&mut self, signals: &HostSignals, rule_models: &[&str]) {
+        for model in rule_models {
+            self.rule_models.add(model);
         }
         for model in signals
             .mdns_model
@@ -598,10 +627,7 @@ impl FamilyHints {
             .chain(signals.onvif_hardware.iter())
             .chain(signals.ipp_model_hint.iter())
         {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() && self.models.len() < MAX_FAMILY_HINTS {
-                self.models.insert(trimmed.to_owned());
-            }
+            self.packet_models.add(model);
         }
         if self.firmware_version.is_none()
             && let Some(fw) = signals.firmware_version.as_deref()
@@ -632,11 +658,11 @@ impl HostSignalCache {
         }
     }
 
-    /// Record `signals` for one family. `matched_rules` lists, in ascending
-    /// pack order, every enabled rule of that family matching the signals; the
-    /// first is the strongest (lower is stronger). A family slot keeps its
-    /// stronger evidence when weaker matched traffic of that family arrives,
-    /// and folds in unmatched same-family hints such as split announcements.
+    /// Record `signals` for one family. `rule_index` is the position of the
+    /// strongest matching rule in the pack (lower is stronger) and
+    /// `rule_models` the models declared by every matching rule of that family.
+    /// A family slot keeps its stronger evidence when weaker traffic of that
+    /// family arrives; only split mDNS announcements fold unmatched hints in.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -644,11 +670,11 @@ impl HostSignalCache {
         anchor: AnchorKey,
         family: EvidenceFamily,
         signals: HostSignals,
-        matched_rules: &[usize],
+        rule_index: Option<usize>,
+        rule_models: &[&str],
         observed_at_unix_nano: i64,
         capture_flags: CaptureFlags,
     ) {
-        let rule_index = matched_rules.first().copied();
         let host = self
             .hosts
             .touch((interface_index, anchor), observed_at_unix_nano);
@@ -670,26 +696,27 @@ impl HostSignalCache {
 
         // One slot per orthogonal family: repeated traffic never duplicates
         // entries or inflates confidence, and never downgrades stronger evidence.
+        let splits_announcements = family == EvidenceFamily::Mdns;
         match host.families.get_mut(&family) {
             Some(existing) if existing.rule_index == rule_index => {
                 existing.observed_at_unix_nano = observed_at_unix_nano;
-                existing.hints.merge_from(&signals, matched_rules);
+                existing.hints.merge_from(&signals, rule_models);
             }
-            Some(existing) if rule_index.is_none() => {
-                existing.hints.merge_from(&signals, matched_rules);
+            Some(existing) if splits_announcements && rule_index.is_none() => {
+                existing.hints.merge_from(&signals, rule_models);
             }
             Some(existing)
                 if existing
                     .rule_index
-                    .is_some_and(|held| rule_index.is_some_and(|new| new > held)) => {}
+                    .is_some_and(|held| rule_index.is_none_or(|new| new > held)) => {}
             previous => {
                 let mut hints = match previous {
-                    Some(unmatched) if unmatched.rule_index.is_none() => {
+                    Some(unmatched) if splits_announcements && unmatched.rule_index.is_none() => {
                         std::mem::take(&mut unmatched.hints)
                     }
                     _ => FamilyHints::default(),
                 };
-                hints.merge_from(&signals, matched_rules);
+                hints.merge_from(&signals, rule_models);
                 host.families.insert(
                     family,
                     FamilyState {
@@ -752,22 +779,21 @@ impl ClassifierEngine {
         signals: HostSignals,
         observed_at_unix_nano: i64,
     ) -> Option<AssetClassificationObservation> {
-        let matched_rules: Vec<usize> = self
-            .pack
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| {
-                rule.enabled && rule.family == family && rule_matches(rule, &signals)
-            })
-            .map(|(index, _)| index)
-            .collect();
+        let mut rule_index = None;
+        let mut rule_models: Vec<&str> = Vec::new();
+        for (index, rule) in self.pack.rules.iter().enumerate() {
+            if rule.enabled && rule.family == family && rule_matches(rule, &signals) {
+                rule_index.get_or_insert(index);
+                rule_models.extend(rule.set.model.as_deref());
+            }
+        }
         self.cache.record(
             interface_index,
             anchor,
             family,
             signals,
-            &matched_rules,
+            rule_index,
+            &rule_models,
             observed_at_unix_nano,
             self.capture_flags,
         );
@@ -838,19 +864,25 @@ impl ClassifierEngine {
             .iter()
             .filter_map(|rule| host.families.get(&rule.family).map(|state| &state.hints))
             .collect();
-        let all_models = distinct_models(
-            host.families.values().map(|state| &state.hints),
-            host.families
-                .values()
-                .flat_map(|state| state.hints.matched_rules.iter())
-                .filter_map(|&index| self.pack.rules.get(index)),
-        );
-        let model = if all_models.len() > 1 {
+        let mut all_models = ModelState::default();
+        for state in host.families.values() {
+            all_models.merge(&state.hints.packet_models);
+            all_models.merge(&state.hints.rule_models);
+        }
+        let model = if all_models == ModelState::Conflict {
             None
         } else {
-            let compatible_models =
-                distinct_models(compatible_hints.iter().copied(), compatible.iter().copied());
-            compatible_models.into_values().next()
+            let mut compatible_models = ModelState::default();
+            for hints in &compatible_hints {
+                compatible_models.merge(&hints.packet_models);
+            }
+            for rule in &compatible {
+                compatible_models.add(rule.set.model.as_deref().unwrap_or(""));
+            }
+            match compatible_models {
+                ModelState::Unique(model) => Some(model),
+                _ => None,
+            }
         };
 
         let disagreement = has_disagreement(&family_matches, &asset_class, vendor_name.as_deref());
@@ -974,25 +1006,6 @@ impl ClassificationCoalescer {
         *last = Some((digest, now));
         true
     }
-}
-
-fn distinct_models<'a>(
-    hints: impl Iterator<Item = &'a FamilyHints>,
-    rules: impl Iterator<Item = &'a ClassificationRule>,
-) -> BTreeMap<String, String> {
-    let mut models = BTreeMap::new();
-    for candidate in hints
-        .flat_map(|hints| hints.models.iter().map(String::as_str))
-        .chain(rules.filter_map(|rule| rule.set.model.as_deref()))
-    {
-        let trimmed = candidate.trim();
-        if !trimmed.is_empty() {
-            models
-                .entry(trimmed.to_ascii_lowercase())
-                .or_insert_with(|| trimmed.to_owned());
-        }
-    }
-    models
 }
 
 fn has_disagreement(
@@ -1351,15 +1364,28 @@ mod tests {
 
     #[test]
     fn same_family_rules_naming_different_models_omit_model() {
-        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
-            {"id":"ipp-model-a","family":"ipp_jetdirect","priority":10,"confidence":80,
+        let mut rules: Vec<String> = (0..8)
+            .map(|idx| {
+                format!(
+                    r#"{{"id":"ipp-model-a-{idx}","family":"ipp_jetdirect","priority":{},"confidence":80,
+                     "match":{{"protocols_contains":["ipp"]}},
+                     "set":{{"asset_class":"printer","model":"model-a"}}}}"#,
+                    20 - idx
+                )
+            })
+            .collect();
+        rules[0] = rules[0].replace("model-a\"", "Model-A\"");
+        rules.push(
+            r#"{"id":"ipp-model-b","family":"ipp_jetdirect","priority":5,"confidence":70,
              "match":{"protocols_contains":["ipp"]},
-             "set":{"asset_class":"printer","model":"Model-A"}},
-            {"id":"ipp-model-b","family":"ipp_jetdirect","priority":5,"confidence":70,
-             "match":{"protocols_contains":["ipp"]},
-             "set":{"asset_class":"printer","model":"Model-B"}}
-        ]}"#;
-        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+             "set":{"asset_class":"printer","model":"Model-B"}}"#
+                .to_owned(),
+        );
+        let raw = format!(
+            r#"{{"schema_version":1,"pack_version":"test","rules":[{}]}}"#,
+            rules.join(",")
+        );
+        let pack = Arc::new(RulePack::parse(&raw, String::new()).expect("valid pack"));
         let mut engine =
             ClassifierEngine::new(pack, 4, Duration::from_secs(60), CaptureFlags::default());
         let obs = engine
@@ -1374,8 +1400,44 @@ mod tests {
                 1,
             )
             .expect("printer rule matches");
-        assert_eq!(obs.matched_rule_ids, vec!["ipp-model-a"]);
+        assert_eq!(obs.matched_rule_ids, vec!["ipp-model-a-0"]);
         assert_eq!(obs.model, None);
+    }
+
+    #[test]
+    fn unmatched_onvif_display_hardware_is_never_lent_to_a_recorder() {
+        let display = || HostSignals {
+            protocol: Some("onvif".to_owned()),
+            onvif_types: vec!["NetworkVideoDisplay".to_owned()],
+            onvif_hardware: vec!["Display-A".to_owned()],
+            ..Default::default()
+        };
+        let storage = || HostSignals {
+            protocol: Some("onvif".to_owned()),
+            onvif_types: vec!["NetworkVideoStorage".to_owned()],
+            ..Default::default()
+        };
+        for display_first in [true, false] {
+            let mut engine = test_engine(CaptureFlags::default());
+            let anchor = AnchorKey::Ip("192.0.2.96".parse().unwrap());
+            let order = if display_first {
+                [display(), storage()]
+            } else {
+                [storage(), display()]
+            };
+            for (tick, signals) in order.into_iter().enumerate() {
+                engine.observe(
+                    1,
+                    anchor,
+                    EvidenceFamily::RtspOnvif,
+                    signals,
+                    tick as i64 + 1,
+                );
+            }
+            let obs = engine.classify(1, anchor).expect("recorder classified");
+            assert_eq!(obs.asset_class, "nvr", "display_first={display_first}");
+            assert_eq!(obs.model, None, "display_first={display_first}");
+        }
     }
 
     #[test]

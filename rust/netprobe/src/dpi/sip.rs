@@ -43,7 +43,7 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     }
 
     let direct_request =
-        is_request && find_header_end(slice).is_some() && via_entries(headers) <= 1;
+        is_request && find_header_end(slice).is_some() && via_entries(headers) == 1;
     let banner = if direct_request {
         banner_from(headers, "user-agent")
     } else {
@@ -65,7 +65,7 @@ fn banner_from(headers: &str, name: &str) -> Option<String> {
     let value = unfolded_values(headers, |header| header.eq_ignore_ascii_case(name))
         .into_iter()
         .next()?;
-    let value = sanitize_token(&strip_comments(&value), MAX_TOKEN_LEN)?;
+    let value = sanitize_token(&strip_comments(&value).replace('\t', " "), MAX_TOKEN_LEN)?;
     product_tokens(&value)
 }
 
@@ -207,6 +207,7 @@ mod tests {
     #[test]
     fn parses_sip_banner_and_sdp_media_without_uris_or_phone_numbers() {
         let raw = b"INVITE sip:+15550100123@pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
 From: <sip:+15550100199@pbx.example.com>\r\n\
 To: <sip:+15550100123@pbx.example.com>\r\n\
 User-Agent: ExamplePhone T54W 96.86.0.70\r\n\
@@ -230,8 +231,9 @@ m=video 4002 RTP/AVP 96\r\n";
     }
 
     fn agent_banner(user_agent: &str) -> Option<String> {
-        let raw =
-            format!("REGISTER sip:pbx.example.com SIP/2.0\r\nUser-Agent: {user_agent}\r\n\r\n");
+        let raw = format!(
+            "REGISTER sip:pbx.example.com SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.40:5060\r\nUser-Agent: {user_agent}\r\n\r\n"
+        );
         parse_sip(raw.as_bytes())
             .expect("SIP request parses")
             .banner
@@ -263,6 +265,7 @@ m=video 4002 RTP/AVP 96\r\n";
             ),
             ("ExamplePhone 555 - 0100", Some("ExamplePhone")),
             ("ExamplePhone x1234 T54W", Some("ExamplePhone T54W")),
+            ("ExamplePhone\tx1234\tT54W", Some("ExamplePhone T54W")),
             (
                 "ExamplePBX ext.1234 EXT-0142 Extension_77 tel5 DN.4",
                 Some("ExamplePBX"),
@@ -307,6 +310,10 @@ Via: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy,\r\n\
 User-Agent: Yealink SIP-T54W\r\n\r\n";
         assert_eq!(parse_sip(folded).unwrap().banner, None);
 
+        let no_via = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        assert_eq!(parse_sip(no_via).unwrap().banner, None);
+
         let unterminated = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
 Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
 User-Agent: Yealink SIP-T54W\r\n";
@@ -329,6 +336,7 @@ User-Agent: Yealink SIP-T54W\r\n\r\n";
         );
 
         let nested_and_folded = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060\r\n\
 User-Agent: ExamplePBX/2.4 (build (Yealink\r\n\
 \x20bridge) Polycom) ExampleEdge\r\n\r\n";
         assert_eq!(
