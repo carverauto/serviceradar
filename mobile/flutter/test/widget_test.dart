@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -611,23 +612,47 @@ void main() {
       await tester.pumpAndSettle();
       expect(autofillDecisions(), <bool?>[false]);
 
-      // Returning to ConnectScreen and completing sign-in commits autofill
-      // before navigating away.
+      // Returning to ConnectScreen, retrying after a cancelled browser
+      // sign-in and an invalid address, then completing sign-in commits
+      // autofill without an earlier cancellation.
       container.read(appRouterProvider).go(AppRoutes.connect);
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey<String>('connect_server_field')),
-        'demo.example.com',
+      final serverField = find.byKey(
+        const ValueKey<String>('connect_server_field'),
       );
-      tester.testTextInput.log.clear();
-
       final submitButton = find.byKey(
         const ValueKey<String>('connect_submit_button'),
       );
+      Future<void> submit(String address) async {
+        await tester.enterText(serverField, address);
+        await tester.ensureVisible(submitButton);
+        await tester.tap(submitButton);
+        await tester.pumpAndSettle();
+      }
+
+      tester.testTextInput.log.clear();
+      launcher.refusalsRemaining = 1;
+      await submit('demo.example.com');
+      expect(find.text('Sign-in was cancelled.'), findsOneWidget);
+      await submit('');
+      expect(find.text('Sign-in was cancelled.'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('connect_error_banner')),
+        findsOneWidget,
+      );
+      expect(autofillDecisions(), isEmpty);
+
+      final approval = Completer<void>();
+      launcher.approvalGate = approval;
+      await tester.enterText(serverField, 'demo.example.com');
       await tester.ensureVisible(submitButton);
       await tester.tap(submitButton);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(find.text('Sign-in was cancelled.'), findsNothing);
+      expect(autofillDecisions(), isEmpty);
 
+      approval.complete();
+      await tester.pumpAndSettle();
       expect(autofillDecisions(), isNotEmpty);
       expect(autofillDecisions().first, isTrue);
     },
@@ -651,8 +676,16 @@ class _SignInHttpClient extends _FakeHttpClient {
 }
 
 class _ApprovingOAuthLauncher implements OAuthBrowserLauncher {
+  int refusalsRemaining = 0;
+  Completer<void>? approvalGate;
+
   @override
   Future<BrowserAuthResult> authorize(Uri authorizationUri) async {
+    if (refusalsRemaining > 0) {
+      refusalsRemaining--;
+      return const BrowserAuthClosed();
+    }
+    await approvalGate?.future;
     return BrowserAuthApproved(
       code: 'synthetic-auth-code',
       state: authorizationUri.queryParameters['state'] ?? '',
