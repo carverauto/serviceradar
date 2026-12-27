@@ -6,7 +6,8 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   - protocol/tcp/service/direction are pure transforms
   - hosting-provider lookups use the in-memory `provider` prefix-tag trie
     (`ProviderSource`); GiST SQL is only a boot/empty-trie fallback
-  - OUI lookups read from CNPG snapshot tables
+  - OUI lookups read from an in-memory `:persistent_term` table loaded from
+    CNPG snapshot tables and refreshed when the active snapshot changes
   """
 
   alias Ecto.Adapters.SQL
@@ -47,14 +48,22 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   LIMIT 1
   """
 
-  @oui_lookup_sql """
-  SELECT p.organization
-  FROM platform.netflow_oui_prefixes p
-  JOIN platform.netflow_oui_dataset_snapshots s ON s.id = p.snapshot_id
-  WHERE s.is_active = TRUE
-    AND p.oui_prefix_int = $1
+  @active_oui_snapshot_sql """
+  SELECT id
+  FROM platform.netflow_oui_dataset_snapshots
+  WHERE is_active = TRUE
   LIMIT 1
   """
+
+  @oui_snapshot_entries_sql """
+  SELECT oui_prefix_int, organization
+  FROM platform.netflow_oui_prefixes
+  WHERE snapshot_id = $1
+  """
+
+  @oui_snapshot_key {__MODULE__, :oui_snapshot}
+  @oui_refresh_state_key {__MODULE__, :oui_refresh_state}
+  @oui_refresh_interval_ms 60_000
 
   @provider_cache_key {__MODULE__, :provider_lookup_cache}
   @provider_lookup_fun_key {__MODULE__, :provider_lookup_fun}
@@ -656,13 +665,41 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   defp restore_process_value(key, :__serviceradar_unset__), do: Process.delete(key)
   defp restore_process_value(key, value), do: Process.put(key, value)
 
+  @doc """
+  Refreshes the in-memory OUI lookup table when the active snapshot has changed.
+
+  Options are intended for isolated tests:
+  - `:fetch_active_snapshot_id` - 0-arity function returning `{:ok, id | nil} | {:error, term()}`
+  - `:fetch_entries` - 1-arity function taking `snapshot_id` and returning `{:ok, [{prefix_int, org}]} | {:error, term()}`
+  """
+  @spec refresh_oui_cache(keyword()) ::
+          {:ok, :loaded | :unchanged | :empty} | {:error, term()}
+  def refresh_oui_cache(opts \\ []) do
+    fetch_active =
+      Keyword.get(opts, :fetch_active_snapshot_id, &default_fetch_active_oui_snapshot_id/0)
+
+    fetch_entries = Keyword.get(opts, :fetch_entries, &default_fetch_oui_entries/1)
+
+    result = do_refresh_oui_cache(fetch_active, fetch_entries)
+    bump_oui_next_check()
+    result
+  end
+
+  @doc false
+  @spec clear_oui_cache() :: :ok
+  def clear_oui_cache do
+    :persistent_term.erase(@oui_snapshot_key)
+    :persistent_term.erase(@oui_refresh_state_key)
+    :ok
+  end
+
   @spec oui_vendor_for_mac(String.t() | nil) :: String.t() | nil
   def oui_vendor_for_mac(nil), do: nil
 
   def oui_vendor_for_mac(mac) when is_binary(mac) do
     with {:ok, prefix} <- oui_prefix_int(mac),
-         {:ok, %{rows: [[org]]}} <- SQL.query(Repo, @oui_lookup_sql, [prefix]),
-         true <- is_binary(org) and org != "" do
+         table when is_map(table) <- current_oui_table(),
+         org when is_binary(org) and org != "" <- Map.get(table, prefix) do
       org
     else
       _ -> nil
@@ -671,6 +708,122 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
     e ->
       Logger.debug("FlowEnrichment OUI lookup failed", mac: mac, error: Exception.message(e))
       nil
+  end
+
+  defp current_oui_table do
+    now_ms = System.monotonic_time(:millisecond)
+    ref = oui_refresh_ref()
+    next_check = :atomics.get(ref, 1)
+
+    if now_ms >= next_check and
+         :atomics.compare_exchange(ref, 1, next_check, now_ms + @oui_refresh_interval_ms) == :ok do
+      _ = refresh_oui_cache()
+    end
+
+    case :persistent_term.get(@oui_snapshot_key, :unloaded) do
+      {_snapshot_id, table} when is_map(table) -> table
+      _ -> %{}
+    end
+  end
+
+  defp do_refresh_oui_cache(fetch_active, fetch_entries) do
+    current = :persistent_term.get(@oui_snapshot_key, :unloaded)
+
+    case fetch_active.() do
+      {:ok, nil} ->
+        if current != {nil, %{}} do
+          :persistent_term.put(@oui_snapshot_key, {nil, %{}})
+        end
+
+        {:ok, :empty}
+
+      {:ok, snapshot_id} ->
+        case current do
+          {^snapshot_id, _table} ->
+            {:ok, :unchanged}
+
+          _ ->
+            load_oui_snapshot(snapshot_id, fetch_entries)
+        end
+
+      {:error, reason} = error ->
+        Logger.debug("FlowEnrichment active OUI snapshot lookup failed", error: inspect(reason))
+        error
+    end
+  rescue
+    e ->
+      Logger.debug("FlowEnrichment OUI cache refresh failed", error: Exception.message(e))
+      {:error, e}
+  end
+
+  defp load_oui_snapshot(snapshot_id, fetch_entries) do
+    case fetch_entries.(snapshot_id) do
+      {:ok, entries} when is_list(entries) ->
+        table =
+          Enum.reduce(entries, %{}, fn
+            {prefix, org}, acc when is_integer(prefix) and is_binary(org) and org != "" ->
+              Map.put(acc, prefix, org)
+
+            _, acc ->
+              acc
+          end)
+
+        :persistent_term.put(@oui_snapshot_key, {snapshot_id, table})
+        {:ok, :loaded}
+
+      {:error, reason} = error ->
+        Logger.debug("FlowEnrichment OUI entries load failed",
+          snapshot_id: inspect(snapshot_id),
+          error: inspect(reason)
+        )
+
+        error
+    end
+  end
+
+  defp default_fetch_active_oui_snapshot_id do
+    case SQL.query(Repo, @active_oui_snapshot_sql, []) do
+      {:ok, %{rows: [[snapshot_id]]}} -> {:ok, snapshot_id}
+      {:ok, %{rows: []}} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp default_fetch_oui_entries(snapshot_id) do
+    case SQL.query(Repo, @oui_snapshot_entries_sql, [snapshot_id]) do
+      {:ok, %{rows: rows}} ->
+        entries =
+          Enum.flat_map(rows, fn
+            [prefix, org] when is_integer(prefix) and is_binary(org) and org != "" ->
+              [{prefix, org}]
+
+            _ ->
+              []
+          end)
+
+        {:ok, entries}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp oui_refresh_ref do
+    case :persistent_term.get(@oui_refresh_state_key, :undefined) do
+      :undefined ->
+        ref = :atomics.new(1, signed: true)
+        :atomics.put(ref, 1, System.monotonic_time(:millisecond) - 1)
+        :persistent_term.put(@oui_refresh_state_key, ref)
+        ref
+
+      ref ->
+        ref
+    end
+  end
+
+  defp bump_oui_next_check do
+    ref = oui_refresh_ref()
+    :atomics.put(ref, 1, System.monotonic_time(:millisecond) + @oui_refresh_interval_ms)
   end
 
   @spec normalize_mac(String.t() | nil) :: String.t() | nil

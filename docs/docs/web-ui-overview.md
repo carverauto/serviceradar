@@ -151,8 +151,9 @@ groups:
     [Network Sweeps](./network-sweeps.md) and
     [Visibility Profiles](./visibility-profiles.md).
   - **Services**: Network Flows (`/settings/flows`; NetFlow directionality
-    plus GeoIP / ipinfo enrichment), BGP / BMP, MTR, Integrations, and Prefix
-    Tags.
+    plus GeoIP / ipinfo enrichment), BGP / BMP, MTR, Integrations, Prefix
+    Tags, and Inbound webhooks (`/settings/integrations/webhooks`). See the
+    [GitHub webhook setup guide](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md).
 - **Edge Ops**
   - **Agents**: Agent Releases, Edge Pipeline Readiness
     (`/settings/agents/edge-pipeline`), Agent Deploy (`/settings/agents/deploy`),

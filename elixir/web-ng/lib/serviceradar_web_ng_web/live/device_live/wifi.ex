@@ -281,10 +281,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Wifi do
   end
 
   defp entity_from_query(query) when is_binary(query) do
-    case Regex.run(~r/(?:^|\s)in:(\S+)/, query) do
-      [_, entity] -> entity
-      _ -> @default_entity
-    end
+    query
+    |> Builder.tokenize()
+    |> Enum.find_value(@default_entity, fn
+      "in:" <> entity when entity != "" -> entity
+      _ -> nil
+    end)
   end
 
   defp entity_from_query(_query), do: @default_entity

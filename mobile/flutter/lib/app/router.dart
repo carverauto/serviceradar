@@ -177,11 +177,43 @@ final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   return controller;
 });
 
-/// Camera API scoped to the active authenticated session.
+/// The active session for camera playback, kept while App Lock is engaged so
+/// an open camera and its PiP survive a lock; requests stay gated by the lock.
+/// Sign-out, an installation change, or a session that ends while unlocked
+/// clears it, and a session for another account (a new fleet cache scope)
+/// replaces it.
+final cameraSessionProvider =
+    NotifierProvider<CameraSessionNotifier, ActiveApiSession?>(
+      CameraSessionNotifier.new,
+    );
+
+class CameraSessionNotifier extends Notifier<ActiveApiSession?> {
+  @override
+  ActiveApiSession? build() {
+    ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+    ref.watch(signOutGenerationProvider);
+    ref.listen(activeApiSessionProvider, (_, next) {
+      if (next.isLoading) return;
+      final session = next.value;
+      if (session != null) {
+        final retained = state;
+        if (retained == null ||
+            retained.baseUri != session.baseUri ||
+            retained.fleetCacheScope != session.fleetCacheScope) {
+          state = session;
+        }
+      } else if (!ref.read(appLockStateProvider).isLocked) {
+        state = null;
+      }
+    });
+    final current = ref.read(activeApiSessionProvider);
+    return current.isLoading ? null : current.value;
+  }
+}
+
+/// Camera API scoped to the active camera session.
 final cameraApiProvider = Provider<CameraApi?>((ref) {
-  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
-  ref.watch(signOutGenerationProvider);
-  final session = ref.watch(activeApiSessionProvider).value;
+  final session = ref.watch(cameraSessionProvider);
   if (session == null) return null;
   final lock = ref.watch(appLockControllerProvider);
   final clock = ref.watch(clockProvider);
@@ -211,8 +243,6 @@ final cameraApiProvider = Provider<CameraApi?>((ref) {
 /// Snapshot/thumbnail queue scoped per installation and wiped on sign-out or
 /// installation switch.
 final cameraSnapshotQueueProvider = Provider<CameraSnapshotQueue?>((ref) {
-  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
-  ref.watch(signOutGenerationProvider);
   final cameraApi = ref.watch(cameraApiProvider);
   if (cameraApi == null) return null;
   final clock = ref.watch(clockProvider);
@@ -611,59 +641,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               ? extra
               : routeArgs?.camera;
           final initialSearchHit = routeArgs?.initialSearchHit;
-          return _SessionGate(
-            builder: (ctx, r, s, _) {
-              final cameraApi = r.watch(cameraApiProvider);
-              final snapshotQueue = r.watch(cameraSnapshotQueueProvider);
-              if (cameraApi == null || snapshotQueue == null) {
-                return Scaffold(
-                  backgroundColor: ShiftPalette.of(ctx).colors.canvas,
-                  body: const Center(child: CircularProgressIndicator()),
-                );
-              }
-              final bootstrap = r.watch(bootstrapProvider).value;
-              final liveRegistry = r.watch(cameraLiveSessionRegistryProvider);
-              final store = r.read(installationStoreProvider);
-              final installationId = s.installation.id;
-              final starredIds =
-                  r.watch(starredCameraIdsProvider).value ?? const <String>{};
-              final isStarred = starredIds.contains(cameraId);
-              void onToggleStar(bool _) {
-                unawaited(
-                  store.toggleStarredCameraId(installationId, cameraId).then((
-                    _,
-                  ) {
-                    r.invalidate(starredCameraIdsProvider);
-                  }),
-                );
-              }
-
-              if (initialCamera != null) {
-                return CameraDetailScreen(
-                  camera: initialCamera,
-                  api: cameraApi,
-                  snapshotQueue: snapshotQueue,
-                  baseUri: s.baseUri,
-                  bootstrap: bootstrap,
-                  liveRegistry: liveRegistry,
-                  initialSearchHit: initialSearchHit,
-                  now: r.watch(clockProvider).now(),
-                  isStarred: isStarred,
-                  onToggleStar: onToggleStar,
-                );
-              }
-              return CameraDetailRouteLoader(
-                cameraId: cameraId,
-                api: cameraApi,
-                snapshotQueue: snapshotQueue,
-                baseUri: s.baseUri,
-                bootstrap: bootstrap,
-                liveRegistry: liveRegistry,
-                initialSearchHit: initialSearchHit,
-                isStarred: isStarred,
-                onToggleStar: onToggleStar,
-              );
-            },
+          return _CameraDetailRoute(
+            cameraId: cameraId,
+            initialCamera: initialCamera,
+            initialSearchHit: initialSearchHit,
           );
         },
       ),
@@ -897,6 +878,95 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   ref.onDispose(router.dispose);
   return router;
 });
+
+class _CameraDetailRoute extends ConsumerStatefulWidget {
+  const _CameraDetailRoute({
+    required this.cameraId,
+    this.initialCamera,
+    this.initialSearchHit,
+  });
+
+  final String cameraId;
+  final CameraSource? initialCamera;
+  final CameraSemanticSearchHit? initialSearchHit;
+
+  @override
+  ConsumerState<_CameraDetailRoute> createState() => _CameraDetailRouteState();
+}
+
+class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
+  late final CameraSource? _initialCamera = widget.initialCamera;
+  late final CameraSemanticSearchHit? _initialSearchHit =
+      widget.initialSearchHit;
+  ActiveApiSession? _argumentsSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(cameraSessionProvider);
+    final cameraApi = ref.watch(cameraApiProvider);
+    final snapshotQueue = ref.watch(cameraSnapshotQueueProvider);
+    final appLock = ref.read(appLockControllerProvider);
+    if (s == null || cameraApi == null || snapshotQueue == null) {
+      return Scaffold(
+        backgroundColor: ShiftPalette.of(context).colors.canvas,
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    _argumentsSession ??= s;
+    final ownsArguments = identical(_argumentsSession, s);
+    final camera = ownsArguments ? _initialCamera : null;
+    final initialSearchHit = ownsArguments ? _initialSearchHit : null;
+    final bootstrap = ref.watch(bootstrapProvider).value;
+    final liveRegistry = ref.watch(cameraLiveSessionRegistryProvider);
+    final pipController = ref.watch(cameraPipControllerProvider);
+    final store = ref.read(installationStoreProvider);
+    final installationId = s.installation.id;
+    final starredIds =
+        ref.watch(starredCameraIdsProvider).value ?? const <String>{};
+    final isStarred = starredIds.contains(widget.cameraId);
+    void onToggleStar(bool _) {
+      unawaited(
+        store.toggleStarredCameraId(installationId, widget.cameraId).then((_) {
+          ref.invalidate(starredCameraIdsProvider);
+        }),
+      );
+    }
+
+    if (camera != null) {
+      return CameraDetailScreen(
+        key: ObjectKey(s),
+        camera: camera,
+        api: cameraApi,
+        snapshotQueue: snapshotQueue,
+        baseUri: s.baseUri,
+        bootstrap: bootstrap,
+        liveRegistry: liveRegistry,
+        pipController: pipController,
+        initialSearchHit: initialSearchHit,
+        now: ref.watch(clockProvider).now(),
+        isStarred: isStarred,
+        onToggleStar: onToggleStar,
+        isAppLocked: () => appLock.isLocked,
+        waitUntilUnlocked: appLock.waitUntilUnlocked,
+      );
+    }
+    return CameraDetailRouteLoader(
+      key: ObjectKey(s),
+      cameraId: widget.cameraId,
+      api: cameraApi,
+      snapshotQueue: snapshotQueue,
+      baseUri: s.baseUri,
+      bootstrap: bootstrap,
+      liveRegistry: liveRegistry,
+      pipController: pipController,
+      initialSearchHit: initialSearchHit,
+      isStarred: isStarred,
+      onToggleStar: onToggleStar,
+      isAppLocked: () => appLock.isLocked,
+      waitUntilUnlocked: appLock.waitUntilUnlocked,
+    );
+  }
+}
 
 class _SessionGate extends ConsumerWidget {
   const _SessionGate({required this.builder});

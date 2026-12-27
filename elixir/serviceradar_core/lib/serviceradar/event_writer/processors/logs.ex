@@ -112,7 +112,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
     case_result
     |> IngestAttribution.attach(attribution)
     |> FieldParser.replace_row_nul()
-    |> redact_log_row()
     |> stabilize_ids(metadata)
   end
 
@@ -503,7 +502,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
         json["body"]
 
       is_map(json["body"]) or is_list(json["body"]) ->
-        json["body"] |> SecretRedaction.redact_body() |> FieldParser.encode_json()
+        FieldParser.encode_json(json["body"])
 
       is_binary(json["message"]) ->
         json["message"]
@@ -569,35 +568,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   end
 
   defp source_kind(_), do: nil
-
-  defp redact_log_row(nil), do: nil
-
-  defp redact_log_row(rows) when is_list(rows), do: Enum.map(rows, &redact_log_row/1)
-
-  defp redact_log_row(row) when is_map(row) do
-    row
-    |> redact_body_field()
-    |> redact_metadata_field(:attributes)
-    |> redact_metadata_field(:resource_attributes)
-    |> redact_metadata_field(:scope_attributes)
-  end
-
-  defp redact_body_field(row) do
-    case Map.get(row, :body) do
-      body when is_binary(body) -> Map.put(row, :body, SecretRedaction.redact_body(body))
-      _ -> row
-    end
-  end
-
-  defp redact_metadata_field(row, key) do
-    case Map.get(row, key) do
-      value when is_map(value) or is_list(value) or is_binary(value) ->
-        Map.put(row, key, SecretRedaction.redact_value(value))
-
-      _ ->
-        row
-    end
-  end
 
   # A message that came from JetStream gets row ids derived from its identity
   # and each record's position in it, so a redelivery after a failed batch
@@ -754,7 +724,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
         body
 
       body when is_map(body) or is_list(body) ->
-        body = SecretRedaction.redact_body(body)
         FieldParser.encode_json(body) || inspect(body)
 
       body ->

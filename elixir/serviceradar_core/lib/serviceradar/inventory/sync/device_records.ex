@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
 
   alias ServiceRadar.Inventory.DeviceEnrichmentRules
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.Sync.AttributeStrength
   alias ServiceRadar.Inventory.Sync.Enrichment
   alias ServiceRadar.Inventory.Sync.MacVendor
@@ -116,7 +117,19 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # A later update for the same device in this batch replaces the earlier
       # one, except for the ranked attributes, which resolve as they would in
       # two batches.
-      Map.update(acc, device_id, record, &AttributeStrength.fold_ranked(&1, record, record))
+      Map.update(acc, device_id, record, fn existing ->
+        metadata =
+          merge_awx_metadata(record.metadata || %{}, existing.metadata, record.metadata)
+
+        discovery_sources =
+          merge_discovery_sources(existing.discovery_sources, record.discovery_sources)
+
+        AttributeStrength.fold_ranked(existing, record, %{
+          record
+          | metadata: metadata,
+            discovery_sources: discovery_sources
+        })
+      end)
     end)
     |> Map.values()
   end
@@ -139,6 +152,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # sitting under the second update's vendor.
       |> MacVendor.strip_provenance()
       |> Map.merge(incoming.metadata || %{})
+      |> merge_awx_metadata(existing.metadata, incoming.metadata)
 
     merged_tags = Map.merge(existing.tags || %{}, incoming.tags || %{})
     merged_os = Map.merge(existing.os || %{}, incoming.os || %{})
@@ -188,6 +202,24 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       nil -> merged
       at -> Map.put(merged, :identity_observed_at, at)
     end
+  end
+
+  defp merge_awx_metadata(merged, existing_meta, incoming_meta) do
+    memberships =
+      Map.merge(
+        IntegrationIdentity.awx_memberships(existing_meta),
+        IntegrationIdentity.awx_memberships(incoming_meta)
+      )
+
+    merged =
+      case {Map.get(merged, "awx"), existing_meta} do
+        {nil, %{"awx" => awx}} when is_map(awx) -> Map.put(merged, "awx", awx)
+        _ -> merged
+      end
+
+    if map_size(memberships) == 0,
+      do: merged,
+      else: Map.put(merged, "awx_memberships", memberships)
   end
 
   # The batch's primary for a device: the strongest address the device's updates
@@ -328,8 +360,15 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
     end
   end
 
-  defp update_source(update),
-    do: if(update.source in [nil, ""], do: "unknown", else: update.source)
+  defp update_source(update) do
+    override = Map.get(update, :ip_source_override)
+
+    cond do
+      is_binary(override) and String.trim(override) != "" -> override
+      update.source in [nil, ""] -> "unknown"
+      true -> update.source
+    end
+  end
 
   defp update_seen_at(update) do
     case update.last_seen_time || update.timestamp do

@@ -139,7 +139,10 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{^/api/mobile/v1/dashboards/package/[^/]+$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
-      {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
+      {"POST", ~r{^/api/mobile/v1/alerts/(?!bulk/)[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
+      {"POST", ~r{^/api/mobile/v1/alerts/bulk/(acknowledge|snooze|unsnooze)$}},
+      {"POST", ~r{^/api/mobile/v1/diagnostics/mtr$}},
+      {"POST", ~r{^/api/mobile/v1/diagnostics/mtr/bulk$}},
       {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/playback$}},
       {"GET", ~r{^/api/mobile/v1/cameras/[^/]+/ptz$}},
       {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/ptz/(move|hold|stop|preset|release)$}},
@@ -194,6 +197,13 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
   @doc "Every narrow scope this deployment knows how to enforce."
   @spec known() :: [String.t()]
   def known, do: Map.keys(@routes)
+
+  @doc """
+  The narrow scopes a CLI authorization policy may allow: every known scope
+  except the apps' `mobile` and the control-plane-minted `settings.restore`.
+  """
+  @spec cli() :: [String.t()]
+  def cli, do: known() -- ["mobile", "settings.restore"]
 
   @doc "The coarse client-credential scopes, which this module does not constrain."
   @spec coarse() :: [String.t()]

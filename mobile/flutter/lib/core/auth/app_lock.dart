@@ -59,11 +59,13 @@ class AppLockController {
   DateTime? _backgroundedAt;
   bool _isLocked = false;
   bool _isHydrating = false;
+  bool _isPipActive = false;
   final List<Completer<void>> _unlockWaiters = [];
 
   int? get lockAfterSeconds => _timeoutSeconds;
   bool get isLocked => _isLocked;
   bool get isEnabled => _timeoutSeconds != null;
+  bool get isPipActive => _isPipActive;
 
   /// True between [beginHydration] and [completeHydration]; the app is held
   /// locked so no request leaves before the persisted lock setting is known.
@@ -105,6 +107,39 @@ class AppLockController {
     _isLocked = true;
   }
 
+  /// Tracks whether Picture-in-Picture is actively presenting video.
+  ///
+  /// Active PiP never locks the app by itself, so Android does not render
+  /// [AppLockScreen] inside the shrunk PiP window, but time spent away from
+  /// the app still counts toward the lock timeout and returning to the app
+  /// while PiP keeps playing is evaluated like any other foregrounding.
+  ///
+  /// When PiP ends, the lock timeout is evaluated against the time away: a
+  /// restore straight into the app ([isAppInBackground] false) locks at once
+  /// when the timeout has lapsed (always when [lockAfterSeconds] is `0`), and
+  /// a dismissal while the app stays backgrounded keeps the background timer
+  /// running from when the app was left.
+  void setPipActive(
+    bool active, {
+    bool isAppInBackground = false,
+    DateTime? at,
+  }) {
+    _isPipActive = active;
+    if (active || _isLocked) return;
+    if (isAppInBackground) {
+      _armBackgroundLock(at);
+    } else {
+      onForeground(at);
+    }
+  }
+
+  void _armBackgroundLock(DateTime? at) {
+    _backgroundedAt ??= (at ?? _clock.now()).toUtc();
+    if (_timeoutSeconds == 0) {
+      _isLocked = true;
+    }
+  }
+
   /// Called when the app moves into the background.
   void onBackground([DateTime? at]) {
     if (_isLocked) return;
@@ -135,6 +170,7 @@ class AppLockController {
   /// Called after process restart; locks immediately when app lock is enabled.
   void onRestart() {
     _backgroundedAt = null;
+    _isPipActive = false;
     if (_timeoutSeconds != null) {
       _isLocked = true;
     }

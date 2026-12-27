@@ -43,6 +43,7 @@ defmodule ServiceRadar.Edge.AgentCommand do
       transition :acknowledge, from: [:queued, :sent], to: :acknowledged
       transition :start, from: [:queued, :sent, :acknowledged], to: :running
       transition :complete, from: [:sent, :acknowledged, :running], to: :completed
+      transition :fail_unsent_launch, from: :queued, to: :failed
       transition :fail, from: [:queued, :sent, :acknowledged, :running], to: :failed
       transition :expire, from: [:queued, :sent, :acknowledged, :running], to: :expired
       transition :cancel, from: [:queued, :sent, :acknowledged, :running], to: :canceled
@@ -63,6 +64,7 @@ defmodule ServiceRadar.Edge.AgentCommand do
     define :start, action: :start
     define :update_progress, action: :update_progress
     define :complete, action: :complete
+    define :fail_unsent_launch, action: :fail_unsent_launch
     define :fail, action: :fail
     define :expire, action: :expire
     define :cancel, action: :cancel
@@ -176,6 +178,13 @@ defmodule ServiceRadar.Edge.AgentCommand do
       change set_attribute(:result_payload, arg(:result_payload))
     end
 
+    update :fail_unsent_launch do
+      filter expr(status == :queued and is_nil(sent_at))
+      change transition_state(:failed)
+      change set_attribute(:completed_at, &DateTime.utc_now/0)
+      change set_attribute(:failure_reason, "launch_not_sent")
+    end
+
     update :fail do
       argument :message, :string
       argument :failure_reason, :string
@@ -226,6 +235,7 @@ defmodule ServiceRadar.Edge.AgentCommand do
              :start,
              :update_progress,
              :complete,
+             :fail_unsent_launch,
              :fail,
              :expire,
              :cancel,

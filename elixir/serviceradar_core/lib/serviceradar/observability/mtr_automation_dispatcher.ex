@@ -13,6 +13,7 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   alias ServiceRadar.Observability.MtrVantageSelector
   alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.Repo
+  alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
 
   require Ash.Query
@@ -181,9 +182,24 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   defp srql_target_selection(srql_query, limit, opts) do
-    query = normalize_srql_target_query(srql_query, page_size_for(limit, opts))
-    collect_target_contexts(query, 0, limit, nil, [], MapSet.new(), MapSet.new(), opts)
+    with {:ok, query_limit} <- explicit_query_limit(srql_query) do
+      limit = min_target_limit(limit, query_limit)
+      query = normalize_srql_target_query(srql_query, page_size_for(limit, opts))
+      collect_target_contexts(query, 0, limit, nil, [], MapSet.new(), MapSet.new(), opts)
+    end
   end
+
+  defp explicit_query_limit(srql_query) do
+    query = SRQLQuery.ensure_target(srql_query, :devices)
+
+    with {:ok, ast} <- SRQLAst.parse(query) do
+      {:ok, normalize_target_limit(ast["limit"])}
+    end
+  end
+
+  defp min_target_limit(nil, query_limit), do: query_limit
+  defp min_target_limit(limit, nil), do: limit
+  defp min_target_limit(limit, query_limit), do: min(limit, query_limit)
 
   defp log_link_local_skips(0, _srql_query), do: :ok
 
@@ -1047,38 +1063,19 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   # `page_size` bounds one page, not the result set: collect_target_contexts/8
-  # keeps following the cursor. An explicit `limit:` already in the operator's
-  # query is left alone, because there it means the ceiling they asked for.
+  # keeps following the cursor. SRQL applies the last `limit:`, so the appended
+  # page size wins; an operator's own `limit:` is honored as the selection
+  # ceiling by srql_target_selection/3, which never pages past it.
   defp normalize_srql_target_query(query, page_size) when is_binary(query) do
-    query =
-      query
-      |> String.trim()
-      |> normalize_srql_entity_prefix()
-
-    query =
-      if String.contains?(query, " limit:") or String.starts_with?(query, "limit:") do
-        query
-      else
-        "#{query} limit:#{page_size}"
-      end
+    query = SRQLQuery.ensure_target(query, :devices)
 
     # Paged by uid, a device selection is read with keyset cursors.
-    SRQLQuery.page_by_uid(query)
+    SRQLQuery.page_by_uid("#{query} limit:#{page_size}")
   end
 
   defp maybe_put_cursor(opts, nil), do: opts
   defp maybe_put_cursor(opts, ""), do: opts
   defp maybe_put_cursor(opts, cursor), do: Keyword.put(opts, :cursor, cursor)
-
-  defp normalize_srql_entity_prefix(""), do: "in:devices"
-
-  defp normalize_srql_entity_prefix(query) when is_binary(query) do
-    if String.starts_with?(query, "in:") do
-      query
-    else
-      "in:devices " <> query
-    end
-  end
 
   defp metadata_value(map, key) when is_map(map) do
     Map.get(map, key) || map_get_existing_atom_key(map, key)

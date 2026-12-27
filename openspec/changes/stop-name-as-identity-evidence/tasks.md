@@ -8,11 +8,8 @@ invented uids and names). Unboxed database tests delete every row they create.
 ## 0. Pending change coordination (before this change is archived)
 - [ ] 0.1 Archive `add-awx-host-address-corroboration` before this change, so that this change's
       MODIFIED copy of "Hostname Agreement Is Not Identity" is the one left in `specs/`.
-- [ ] 0.2 Amend `add-ansible-integration` (device-inventory, scenario "AWX host matches a device
-      by address and host name", and `specs/ansible-integration/spec.md` "AWX Inventory as a
-      Plugin-Emitted Discovery Source", scenario "Plugin emits AWX hosts; DIRE merges with
-      existing devices", which merges an AWX host by name and `ansible_host`) to the review
-      outcome of D4.
+- [x] 0.2 Align the device-inventory and ansible-integration scenarios in
+      `add-ansible-integration` with the D4 review outcome.
 - [ ] 0.3 Amend `update-manual-device-hostname-readd`: "Manual Device Re-add Reconciliation" and
       the device-inventory "OCSF Device Schema" scenarios must not update, restore or merge a
       device matched only by hostname (D10).
@@ -75,25 +72,23 @@ invented uids and names). Unboxed database tests delete every row they create.
       rule-version test still re-evaluates a blocked component once.
 
 ## 3. AWX inventory hosts and legacy ids (A5, A7, D4, D5)
-- [ ] 3.1 `DeviceDiscoveryIngestor`: remove the `"ip_host_name"` corroboration; claim
-      `:host_inventory_record` only on a MAC match; record the D1 decision (source
-      `awx_host_name`) when the holder's label agrees and no non-name evidence accepted the
-      match; update the comments above `awx_claim_type/2` and `ip_holder_corroboration/4`.
-- [ ] 3.2 **Regression**: invert `awx_host_identity_db_test.exs` "a short AWX host name merges
+- [x] 3.1 Replace address and name corroboration in `DeviceDiscoveryIngestor` with D15
+      admission and D1 reviews.
+- [x] 3.2 **Regression**: invert `awx_host_identity_db_test.exs` "a short AWX host name merges
       into the agent-managed device holding its address under the FQDN" (line 41): no merge, no
       claim, one decision naming both.
-- [ ] 3.3 **Regression**: invert "an AWX host merges into the MAC-anchored swept device sharing
+- [x] 3.3 **Regression**: invert "an AWX host merges into the MAC-anchored swept device sharing
       its address and host name" (line 67): without an overlapping MAC it does not merge.
-- [ ] 3.4 **Guard**: an AWX host with a different name and an overlapping universally
+- [x] 3.4 **Guard**: an AWX host with a different name and an overlapping universally
       administered MAC still merges; a MAC contradiction still refuses.
 - [ ] 3.5 AWX plugin (`go/cmd/wasm-plugins/awx/identity.go`): delete `awxLegacyIDs` and stop
       emitting `legacy_integration_ids`; update the file comment and the Go tests.
-- [ ] 3.6 Core: ignore `awx:host:` values in `Ids.get_identifier_values(:integration_id, _)` and
-      in `lookup_awx_integration_owner/2`; replace its `ORDER BY ... LIMIT 1` with "exactly one
-      owner, else none". **Regression**: an AWX update carrying a legacy `awx:host:<name>` id does
+- [x] 3.6 Core: ignore `awx:host:` values in `Ids.get_identifier_values(:integration_id, _)` and
+      require exactly one eligible scoped owner in `load_awx_scoped_owners/1`.
+      **Regression**: an AWX update carrying a legacy `awx:host:<name>` id does
       not resolve to the device holding it.
-- [ ] 3.7 **Guard**: `AwxSourceRetirement` still archives `awx:host:` rows (existing tests).
-- [ ] 3.8 Migrate the `awx:host:` name-keyed ids to retired/legacy unconditionally: archive the
+- [x] 3.7 **Guard**: `AwxSourceRetirement` still archives `awx:host:` rows (existing tests).
+- [x] 3.8 Migrate the `awx:host:` name-keyed ids to retired/legacy unconditionally: archive the
       live `integration_id` rows (OC1/OC2 recorded 17 on one deployment) and migrate or archive
       the references held in device metadata (`integration_id` and `legacy_integration_ids`; OC2
       recorded 60), without waiting for a source retirement or a further check. **Regression**: a device whose metadata carries an
@@ -199,11 +194,11 @@ invented uids and names). Unboxed database tests delete every row they create.
 
 ## 11. Docs and formal model (follow-up within this change, not in the proposal PR)
 - [ ] 11.1 `docs/docs/dire-identity-model.md`: rewrite the sync adoption paragraphs (hostname
-      agreement adopts nothing; remove the integration-conflict refusal paragraph), the AWX
-      sentence, the succession and reactivation description (first-seen only, no time guard),
+      agreement adopts nothing; remove the integration-conflict refusal paragraph), the
+      succession and reactivation description (first-seen only, no time guard),
       the agent paragraph's "integration record cannot adopt an agent-bound holder by hostname"
       wording, and the telemetry table row for `hostname_agreement.refused`.
-- [ ] 11.2 `docs/docs/ansible.md` step 4: host-name agreement opens a review and never merges.
+- [x] 11.2 `docs/docs/ansible.md` step 4: host-name agreement opens a review and never merges.
 - [x] 11.3 `formal/dire/DireResolution.tla`: remove `hostAgree`/`hostAdopt` from the write
       action (adoption is `seedHold` only); make `CorroboratedBy` first-seen only; add the unsafe
       alternatives `hostname_corroborates` (hostname under the time guard) and `hostname_adopts`

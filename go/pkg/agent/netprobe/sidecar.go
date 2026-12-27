@@ -34,7 +34,6 @@ const (
 	DefaultBinaryPath                   = "/usr/local/lib/serviceradar/bin/serviceradar-netprobe"
 	DefaultLogFormat                    = "json"
 	defaultHealthPort            uint16 = 0
-	defaultSidecarEventBuffer           = 1024
 	defaultFlowAttributionBuffer        = 65_536
 	defaultApplyWaitInterval            = 100 * time.Millisecond
 	defaultDesiredApplyTimeout          = 30 * time.Second
@@ -60,10 +59,7 @@ type Sidecar struct {
 	mu                           sync.RWMutex
 	client                       *Client
 	eventClient                  *Client
-	events                       chan *netprobepb.FingerprintEvent
-	dpiEvents                    chan *netprobepb.DpiEvent
 	flowEvents                   chan *netprobepb.FlowAttributionEvent
-	processSnaps                 chan *netprobepb.ProcessSnapshot
 	droppedFlowAttributionEvents atomic.Uint64
 	healthy                      atomic.Bool
 	unhealthy                    atomic.Bool
@@ -118,13 +114,10 @@ func NewSidecar(cfg SidecarConfig) *Sidecar {
 	}
 
 	s := &Sidecar{
-		cfg:          cfg,
-		logger:       cfg.Logger,
-		events:       make(chan *netprobepb.FingerprintEvent, defaultSidecarEventBuffer),
-		dpiEvents:    make(chan *netprobepb.DpiEvent, defaultSidecarEventBuffer),
-		flowEvents:   make(chan *netprobepb.FlowAttributionEvent, defaultFlowAttributionBuffer),
-		processSnaps: make(chan *netprobepb.ProcessSnapshot, defaultSidecarEventBuffer),
-		baseCtx:      context.Background(),
+		cfg:        cfg,
+		logger:     cfg.Logger,
+		flowEvents: make(chan *netprobepb.FlowAttributionEvent, defaultFlowAttributionBuffer),
+		baseCtx:    context.Background(),
 	}
 	// Default push primitive reuses ApplyConfig (poll-for-client + Client.ApplyConfig).
 	s.applyFn = s.ApplyConfig
@@ -371,57 +364,6 @@ func (s *Sidecar) MatchBanners(ctx context.Context, batch *netprobepb.BannerBatc
 	}
 }
 
-func (s *Sidecar) EnqueueFingerprintEvent(event *netprobepb.FingerprintEvent) {
-	if event == nil {
-		return
-	}
-
-	select {
-	case s.events <- event:
-	default:
-	}
-}
-
-func (s *Sidecar) DrainEvents(max int) []*netprobepb.FingerprintEvent {
-	if max <= 0 {
-		max = defaultFlowAttributionBuffer
-	}
-
-	events := make([]*netprobepb.FingerprintEvent, 0, max)
-	for len(events) < max {
-		select {
-		case event := <-s.events:
-			if event != nil {
-				events = append(events, event)
-			}
-		default:
-			return events
-		}
-	}
-
-	return events
-}
-
-func (s *Sidecar) DrainDPIEvents(max int) []*netprobepb.DpiEvent {
-	if max <= 0 {
-		max = defaultSidecarEventBuffer
-	}
-
-	events := make([]*netprobepb.DpiEvent, 0, max)
-	for len(events) < max {
-		select {
-		case event := <-s.dpiEvents:
-			if event != nil {
-				events = append(events, event)
-			}
-		default:
-			return events
-		}
-	}
-
-	return events
-}
-
 func (s *Sidecar) DrainFlowAttributionEvents(max int) []*netprobepb.FlowAttributionEvent {
 	if max <= 0 {
 		max = defaultFlowAttributionBuffer
@@ -440,26 +382,6 @@ func (s *Sidecar) DrainFlowAttributionEvents(max int) []*netprobepb.FlowAttribut
 	}
 
 	return events
-}
-
-func (s *Sidecar) DrainProcessSnapshots(max int) []*netprobepb.ProcessSnapshot {
-	if max <= 0 {
-		max = defaultSidecarEventBuffer
-	}
-
-	snapshots := make([]*netprobepb.ProcessSnapshot, 0, max)
-	for len(snapshots) < max {
-		select {
-		case snapshot := <-s.processSnaps:
-			if snapshot != nil {
-				snapshots = append(snapshots, snapshot)
-			}
-		default:
-			return snapshots
-		}
-	}
-
-	return snapshots
 }
 
 // DroppedFlowAttributionEvents returns the cumulative number of
@@ -507,48 +429,13 @@ func (s *Sidecar) setClient(client *Client) {
 }
 
 func (s *Sidecar) forwardEvents(client *Client) {
-	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		for event := range client.Events() {
-			select {
-			case s.events <- event:
-			default:
-				// Keep the manager/IPC reader non-blocking; client-level drop metrics
-				// already cover drops before this fan-in point.
-			}
+	for event := range client.FlowAttributionEvents() {
+		select {
+		case s.flowEvents <- event:
+		default:
+			s.droppedFlowAttributionEvents.Add(1)
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		for event := range client.DpiEvents() {
-			select {
-			case s.dpiEvents <- event:
-			default:
-			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for event := range client.FlowAttributionEvents() {
-			select {
-			case s.flowEvents <- event:
-			default:
-				s.droppedFlowAttributionEvents.Add(1)
-			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for snapshot := range client.ProcessSnapshots() {
-			select {
-			case s.processSnaps <- snapshot:
-			default:
-			}
-		}
-	}()
-	wg.Wait()
+	}
 
 	s.mu.Lock()
 	if s.client == client {

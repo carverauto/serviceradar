@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
   alias ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec
   alias ServiceRadarWebNGWeb.OpenAPI.MobileCameraSpec
   alias ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec
 
   @tag_name "mobile"
 
@@ -34,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
     |> MobileDashboardSpec.paths()
     |> Map.merge(MobileAlertSpec.paths(@tag_name))
     |> Map.merge(MobileCameraSpec.paths(@tag_name))
+    |> Map.merge(MobileDiagnosticsSpec.paths(@tag_name))
     |> Map.merge(%{
       "/.well-known/serviceradar/mobile" => %PathItem{get: discovery_operation()},
       "/api/mobile/v1/bootstrap" => %PathItem{get: bootstrap_operation()}
@@ -45,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
     MobileDashboardSpec.schemas()
     |> Map.merge(MobileAlertSpec.schemas())
     |> Map.merge(MobileCameraSpec.schemas())
+    |> Map.merge(MobileDiagnosticsSpec.schemas())
     |> Map.merge(%{
       "MobileDiscovery" => discovery_schema(),
       "MobileBootstrap" => bootstrap_schema(),

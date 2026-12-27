@@ -101,6 +101,22 @@ js_test(
 )
 
 js_run_binary(
+    name = "ansible_bundle",
+    tool = "//elixir/web-ng/assets:cli_bundler",
+    srcs = [":plugin_config_sources"],
+    chdir = package_name(),
+    args = ["src/ansible.ts", "dist/ansible.js"],
+    outs = ["dist/ansible.js"],
+)
+
+js_test(
+    name = "ansible_test",
+    size = "small",
+    data = [":ansible_bundle", "package.json"],
+    entry_point = "tests/ansible.test.mjs",
+)
+
+js_run_binary(
     name = "managed_host_bundle",
     tool = "//elixir/web-ng/assets:cli_bundler",
     srcs = [":plugin_config_sources"],

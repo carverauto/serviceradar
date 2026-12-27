@@ -140,6 +140,7 @@ func assertNetprobeExecStartPre(t *testing.T, commands []string) {
 
 	installedDirs := map[string]string{}
 	removedPaths := map[string]bool{}
+	directorySetups := 0
 	for _, pre := range commands {
 		command, ok := systemdCommandPath(pre)
 		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm" && command != "/bin/sh") {
@@ -157,7 +158,12 @@ func assertNetprobeExecStartPre(t *testing.T, commands []string) {
 					removedPaths[arg] = true
 				}
 			}
+		case "/bin/sh":
+			directorySetups++
 		}
+	}
+	if directorySetups != 1 {
+		t.Fatalf("ExecStartPre has %d /bin/sh commands, want the one that prepares the netprobe directories", directorySetups)
 	}
 	for path, want := range map[string]string{
 		"/run/serviceradar":                 "serviceradar:serviceradar:0750",

@@ -21,7 +21,6 @@ pub mod ebpf_loader;
 pub mod ebpf_runtime;
 pub mod event_queue;
 pub mod executable_ownership;
-pub mod external_flow;
 pub mod fingerprint;
 pub mod framing;
 #[allow(dead_code)]
@@ -44,6 +43,7 @@ pub mod p0f_corpus;
 pub mod p0f_encode;
 #[allow(dead_code)]
 pub mod p0f_matcher;
+pub mod packet_tap;
 pub mod proto;
 #[allow(dead_code)]
 pub mod recog;

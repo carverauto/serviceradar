@@ -499,6 +499,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_kind_label(:declarative_check, count), do: count_label(count, "declarative check", "declarative checks")
 
+  defp consumer_kind_label(:webhook_endpoint, count), do: count_label(count, "webhook endpoint", "webhook endpoints")
+
   defp consumer_kind_label(:catalog_repository, count),
     do: count_label(count, "catalog repository", "catalog repositories")
 
@@ -526,6 +528,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
   defp consumer_path(%Consumer{kind: :recording_archive_settings}), do: ~p"/settings/recording?tab=archive"
 
   defp consumer_path(%Consumer{kind: :declarative_check, id: id}), do: ~p"/settings/declarative-checks/#{id}"
+
+  defp consumer_path(%Consumer{kind: :webhook_endpoint, id: id}), do: ~p"/settings/integrations/webhooks?endpoint=#{id}"
 
   defp consumer_path(%Consumer{kind: :catalog_repository, id: id}), do: ~p"/catalog?modal=repositories&repo=#{id}"
 

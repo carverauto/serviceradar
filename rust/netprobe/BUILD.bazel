@@ -81,21 +81,25 @@ NETPROBE_DEPS = [
     "//build/platforms:target_linux_aarch64_musl": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_x86_64_musl": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_arm64": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//build/platforms:target_linux_x86_64": [
         "@crates//:aya",
         "@crates//:aya-log",
+        "@crates//:bytes",
         "@crates//:procfs",
     ],
     "//conditions:default": [],

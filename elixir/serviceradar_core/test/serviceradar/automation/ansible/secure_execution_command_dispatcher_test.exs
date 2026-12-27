@@ -50,46 +50,112 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     assert context["execution_id"] == @execution_id
   end
 
-  test "launch rejects legacy metadata without immutable preflight evidence before claim" do
-    {attempt, resources} = launch_attempt(:dispatching, :dispatching)
+  test "authorization cannot outlive the command deadline or launch evidence" do
+    start = ~U[2026-07-13 13:00:00.000000Z]
+    {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
 
     resources =
+      put_in(resources.operation.approval_snapshot["approval_expires_at"], "2026-07-13T13:00:59Z")
+
+    for source <- ["serviceradar_api", "weekly:test"],
+        {seconds, deadline, reason} <- [
+          {0, 0, :secure_execution_command_deadline_elapsed},
+          {30, 30, :secure_execution_command_deadline_elapsed},
+          {59, 90, :approval_changed},
+          {60, 90, :awx_preflight_evidence_expired}
+        ] do
+      resources = put_in(resources, [:operation, :request_source], source)
+      Process.put(:dispatch_clock, start)
+      finish = DateTime.shift(start, second: seconds)
+
+      assert {:ok, :launch_denied} =
+               Dispatcher.dispatch(
+                 %{attempt | deadline_at: DateTime.shift(start, second: deadline)},
+                 now: fn -> Process.get(:dispatch_clock) end,
+                 resource_loader: fn _ -> {:ok, resources} end,
+                 preflight_evidence_reader: preflight_evidence_reader(resources),
+                 current_authorizer: fn _, _, _ ->
+                   Process.put(:dispatch_clock, finish)
+                   :ok
+                 end,
+                 authority_denial_handler: fn _, _, denied, time ->
+                   send(self(), {:denied, denied, time})
+                   :ok
+                 end,
+                 claim: fn _, _, _, _ -> send(self(), :claimed) end
+               )
+
+      assert_received {:denied, ^reason, ^finish}
+      refute_received :claimed
+    end
+  end
+
+  test "the lease starts after authorization and ends at the earlier of evidence and approval expiry" do
+    start = ~U[2026-07-13 13:00:00.000000Z]
+    {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
+    ready = DateTime.shift(start, second: 55)
+
+    for {approval, expected} <- [
+          {"2026-07-13T13:00:58Z", ~U[2026-07-13 13:00:58Z]},
+          {"2026-07-13T13:05:00Z", ~U[2026-07-13 13:01:00.000000Z]}
+        ] do
+      resources = put_in(resources.operation.approval_snapshot["approval_expires_at"], approval)
+      Process.put(:dispatch_clock, start)
+
+      assert {:ok, :dispatched} =
+               Dispatcher.dispatch(%{attempt | deadline_at: DateTime.shift(start, second: 90)},
+                 now: fn -> Process.get(:dispatch_clock) end,
+                 resource_loader: fn _ -> {:ok, resources} end,
+                 preflight_evidence_reader: preflight_evidence_reader(resources),
+                 current_authorizer: fn _, _, _ ->
+                   Process.put(:dispatch_clock, ready)
+                   :ok
+                 end,
+                 claim: fn row, token, expires, claimed_at ->
+                   send(self(), {:lease, claimed_at, expires})
+                   claim(row, token, expires, claimed_at)
+                 end,
+                 awx_dispatcher: fn row, _, _, _, _ -> {:ok, %{id: row.command_id}} end,
+                 mark_dispatched: fn row, _, _ -> {:ok, %{row | state: :dispatched}} end
+               )
+
+      assert_received {:lease, ^ready, ^expected}
+    end
+  end
+
+  test "immutable launch drift is denied before claim or external dispatch" do
+    {attempt, resources} = launch_attempt(:dispatching, :dispatching)
+
+    legacy =
       resources
       |> Map.update!(:operation, &drop_preflight_snapshot/1)
       |> Map.update!(:execution, &drop_preflight_snapshot/1)
 
-    assert {:error, :awx_preflight_attestation_required} =
-             Dispatcher.dispatch(attempt,
-               resource_loader: fn _ -> {:ok, resources} end,
-               claim: fn _, _, _, _ -> flunk("legacy launch must not acquire a lease") end,
-               awx_dispatcher: fn _, _, _, _, _ -> flunk("legacy launch must not reach AWX") end
-             )
-  end
+    for {row, current, reason} <- [
+          {attempt, legacy, :awx_preflight_attestation_required},
+          {%{attempt | dispatch_partition_id: "other"}, resources,
+           :awx_preflight_partition_drift},
+          {%{attempt | dispatch_agent_id: "edge-agent-2"}, resources, :awx_preflight_agent_drift},
+          {%{attempt | request_digest: String.duplicate("f", 64)}, resources,
+           :secure_execution_request_digest_mismatch},
+          {%{attempt | context_digest: String.duplicate("f", 64)}, resources,
+           :secure_execution_context_digest_mismatch}
+        ] do
+      assert {:ok, :launch_denied} =
+               Dispatcher.dispatch(row,
+                 resource_loader: fn _ -> {:ok, current} end,
+                 preflight_evidence_reader: preflight_evidence_reader(current),
+                 authority_denial_handler: fn denied, _, cause, _ ->
+                   send(self(), {:denied, denied.id, cause})
+                   :ok
+                 end,
+                 claim: fn _, _, _, _ -> flunk("drift must not acquire a lease") end,
+                 awx_dispatcher: fn _, _, _, _, _ -> flunk("drift must not reach AWX") end
+               )
 
-  test "launch binds the immutable preflight to the exact dispatch partition" do
-    {attempt, resources} = launch_attempt(:dispatching, :dispatching)
-    attempt = %{attempt | dispatch_partition_id: "tonka01"}
-
-    assert {:error, :awx_preflight_partition_drift} =
-             Dispatcher.dispatch(attempt,
-               resource_loader: fn _ -> {:ok, resources} end,
-               preflight_evidence_reader: preflight_evidence_reader(resources),
-               claim: fn _, _, _, _ -> flunk("partition drift must not acquire a lease") end,
-               awx_dispatcher: fn _, _, _, _, _ -> flunk("partition drift must not reach AWX") end
-             )
-  end
-
-  test "launch binds the immutable preflight to the exact dispatch agent" do
-    {attempt, resources} = launch_attempt(:dispatching, :dispatching)
-    attempt = %{attempt | dispatch_agent_id: "edge-agent-2"}
-
-    assert {:error, :awx_preflight_agent_drift} =
-             Dispatcher.dispatch(attempt,
-               resource_loader: fn _ -> {:ok, resources} end,
-               preflight_evidence_reader: preflight_evidence_reader(resources),
-               claim: fn _, _, _, _ -> flunk("agent drift must not acquire a lease") end,
-               awx_dispatcher: fn _, _, _, _, _ -> flunk("agent drift must not reach AWX") end
-             )
+      assert_received {:denied, id, ^reason}
+      assert id == row.id
+    end
   end
 
   test "launch rejects an immutable snapshot whose evidence cannot be loaded" do
@@ -99,6 +165,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
              Dispatcher.dispatch(attempt,
                resource_loader: fn _ -> {:ok, resources} end,
                preflight_evidence_reader: fn _ -> {:error, :not_found} end,
+               authority_denial_handler: fn _, _, _, _ ->
+                 flunk("evidence lookup is retryable")
+               end,
                claim: fn _, _, _, _ -> flunk("unbacked preflight must not acquire a lease") end,
                awx_dispatcher: fn _, _, _, _, _ ->
                  flunk("unbacked preflight must not reach AWX")
@@ -175,7 +244,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     {attempt, resources} = launch_attempt(:dispatching, :dispatching, now)
     test_pid = self()
 
-    assert {:error, :current_permission_denied} =
+    assert {:ok, :launch_denied} =
              Dispatcher.dispatch(attempt,
                now: now,
                resource_loader: fn ^attempt -> {:ok, resources} end,
@@ -245,22 +314,22 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     end
   end
 
-  test "immutable request digest drift fails before claim or external dispatch" do
+  test "a committed pre-send denial cannot be acknowledged as dispatched" do
     {attempt, resources} = launch_attempt(:dispatching, :dispatching)
-    attempt = %{attempt | request_digest: String.duplicate("f", 64)}
-    test_pid = self()
 
-    assert {:error, :secure_execution_request_digest_mismatch} =
-             Dispatcher.dispatch(attempt,
-               resource_loader: fn _ -> {:ok, resources} end,
-               preflight_evidence_reader: preflight_evidence_reader(resources),
-               claim: fn _, _, _, _ ->
-                 send(test_pid, :unsafe_claim)
-                 {:error, :must_not_run}
-               end
-             )
-
-    refute_receive :unsafe_claim
+    for reason <- [:delegation_changed, :awx_preflight_evidence_unavailable] do
+      assert {:ok, :launch_denied} =
+               Dispatcher.dispatch(attempt,
+                 resource_loader: fn _ -> {:ok, resources} end,
+                 preflight_evidence_reader: preflight_evidence_reader(resources),
+                 current_authorizer: &authorize_current/3,
+                 claim: &claim/4,
+                 awx_dispatcher: fn _, _, _, _, _ ->
+                   {:error, {:launch_not_sent, reason}}
+                 end,
+                 command_fetcher: fn _ -> flunk("proven denial entered reconciliation") end
+               )
+    end
   end
 
   test "dispatch crash-window reconciliation accepts only the full persisted command contract" do
@@ -329,7 +398,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
          execution_state,
          now \\ DateTime.truncate(DateTime.utc_now(), :microsecond)
        ) do
-    operation = operation(operation_state)
+    approval = %{"approval_expires_at" => DateTime.to_iso8601(DateTime.shift(now, minute: 10))}
+    operation = Map.put(operation(operation_state), :approval_snapshot, approval)
     controller = controller()
     execution = execution(execution_state, controller)
 

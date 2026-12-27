@@ -18,13 +18,10 @@ package agent
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
-	agentnetprobe "github.com/carverauto/serviceradar/go/pkg/agent/netprobe"
 	"github.com/carverauto/serviceradar/go/pkg/models"
 	netprobepb "github.com/carverauto/serviceradar/proto/agent/netprobe/v1"
-	discoverypb "github.com/carverauto/serviceradar/proto/discovery"
 )
 
 const (
@@ -110,37 +107,26 @@ func (p *PushLoop) pushNetprobeResults() bool {
 	return sent
 }
 
-// drainNetprobePayloads drains the netprobe sidecar and builds its
-// size-bounded update payloads, with a logger for a delivered drain.
+// drainNetprobePayloads drains active banner-grab fingerprint events from the
+// agent-local queue and builds size-bounded update payloads, with a logger for
+// a delivered drain.
 func (p *PushLoop) drainNetprobePayloads(agentID, partition string) ([][]byte, func()) {
-	p.server.mu.RLock()
-	netprobeSidecar := p.server.netprobeSidecar
-	p.server.mu.RUnlock()
-
-	// Outside the RLock on purpose: getSourceIP() takes p.server.mu.RLock
-	// itself, and sync.RWMutex is not reentrant -- a writer arriving between the
-	// two acquisitions deadlocks the push loop. Same reason it is getSourceIP()
-	// rather than config.HostIP: the configured value is an onboard-time pin
-	// that a re-IP'd host leaves stale.
+	// getSourceIP() takes p.server.mu.RLock itself, and is preferred over
+	// config.HostIP because the configured value is an onboard-time pin that a
+	// re-IP'd host leaves stale.
 	collectorIP := p.getSourceIP()
 
-	if netprobeSidecar == nil {
+	fingerprintEvents := p.server.drainActiveFingerprints(1000)
+	if len(fingerprintEvents) == 0 {
 		return nil, nil
 	}
 
-	fingerprintEvents := netprobeSidecar.DrainEvents(1000)
-	dpiEvents := netprobeSidecar.DrainDPIEvents(1000)
-	processSnapshots := netprobeSidecar.DrainProcessSnapshots(1000)
-	if len(fingerprintEvents) == 0 && len(dpiEvents) == 0 && len(processSnapshots) == 0 {
-		return nil, nil
-	}
-
-	opts := agentnetprobe.TranslationOptions{
+	opts := activeFingerprintTranslationOptions{
 		AgentID:     agentID,
 		GatewayID:   gatewayIDFromClient(p.gateway),
 		CollectorIP: collectorIP,
 	}
-	updates := p.netprobeUpdates(fingerprintEvents, dpiEvents, processSnapshots, opts, partition)
+	updates := p.activeFingerprintUpdates(fingerprintEvents, opts, partition)
 	if len(updates) == 0 {
 		return nil, nil
 	}
@@ -170,31 +156,26 @@ func (p *PushLoop) drainNetprobePayloads(agentID, partition string) ([][]byte, f
 		}
 		event.
 			Int("fingerprint_event_count", len(fingerprintEvents)).
-			Int("dpi_event_count", len(dpiEvents)).
-			Int("process_snapshot_count", len(processSnapshots)).
 			Int("update_count", len(updates)).
 			Int("payload_count", len(payloads)).
-			Msg("Spooled netprobe results")
+			Msg("Spooled active fingerprint results")
 	}
 }
 
-// netprobeUpdates translates one netprobe drain into discovery updates,
-// skipping (and logging) anything the translator rejects.
-func (p *PushLoop) netprobeUpdates(
+// activeFingerprintUpdates translates active banner-grab fingerprint events into
+// discovery updates, skipping (and logging) any invalid event.
+func (p *PushLoop) activeFingerprintUpdates(
 	fingerprintEvents []*netprobepb.FingerprintEvent,
-	dpiEvents []*netprobepb.DpiEvent,
-	processSnapshots []*netprobepb.ProcessSnapshot,
-	opts agentnetprobe.TranslationOptions,
+	opts activeFingerprintTranslationOptions,
 	partition string,
 ) []map[string]any {
-	updates := make([]map[string]any, 0, len(fingerprintEvents)+len(dpiEvents)+len(processSnapshots))
-	add := func(device *discoverypb.DiscoveredDevice, err error, invalidMsg string, source string) {
+	updates := make([]map[string]any, 0, len(fingerprintEvents))
+	source := string(models.DiscoverySourceSweepActive)
+	for _, event := range fingerprintEvents {
+		device, err := activeFingerprintToDiscoveredDevice(event, opts)
 		if err != nil {
-			p.logger.Warn().Err(err).Msg(invalidMsg)
-			return
-		}
-		if source == "" {
-			source = netprobeDiscoverySource(device.GetMetadata())
+			p.logger.Warn().Err(err).Msg("Skipping invalid active fingerprint event")
+			continue
 		}
 		updates = append(updates, map[string]any{
 			"ip":         device.GetIp(),
@@ -205,20 +186,6 @@ func (p *PushLoop) netprobeUpdates(
 			"metadata":   device.GetMetadata(),
 			"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
 		})
-	}
-
-	passive := string(models.DiscoverySourcePassiveNetprobe)
-	for _, event := range fingerprintEvents {
-		device, err := agentnetprobe.FingerprintEventToDiscoveredDevice(event, opts)
-		add(device, err, "Skipping invalid netprobe fingerprint event", "")
-	}
-	for _, event := range dpiEvents {
-		device, err := agentnetprobe.DpiEventToDiscoveredDevice(event, opts)
-		add(device, err, "Skipping invalid netprobe DPI event", passive)
-	}
-	for _, snapshot := range processSnapshots {
-		device, err := agentnetprobe.ProcessSnapshotToDiscoveredDevice(snapshot, opts)
-		add(device, err, "Skipping invalid netprobe process snapshot", passive)
 	}
 	return updates
 }
@@ -310,19 +277,6 @@ func buildNetprobeResultsPayloads(
 	flush()
 
 	return payloads, skipped, nil
-}
-
-func netprobeDiscoverySource(metadata map[string]string) string {
-	if metadata != nil {
-		if source := strings.TrimSpace(metadata["discovery_source"]); source != "" {
-			return source
-		}
-		if source := strings.TrimSpace(metadata["source"]); source != "" {
-			return source
-		}
-	}
-
-	return string(models.DiscoverySourcePassiveNetprobe)
 }
 
 func (p *PushLoop) pushMapperInterfaces() bool {

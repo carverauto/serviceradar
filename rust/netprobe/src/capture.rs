@@ -27,7 +27,7 @@
 //! already allowlisted, so a compromise after the drop cannot open a capture
 //! socket for anything else.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serviceradar_afpacket::Socket;
 use thiserror::Error;
 
@@ -75,6 +75,13 @@ pub enum CaptureError {
     )]
     NotPreOpened(String),
 
+    /// Allowlisted at startup, but its descriptor could not be opened then
+    /// (the interface was missing) and startup continued without it.
+    #[error(
+        "the capture descriptor for {0} could not be opened when netprobe started, so capture on it requires a netprobe restart"
+    )]
+    OpenFailedAtStartup(String),
+
     /// A session is already running. The v1 contract is one at a time.
     #[error("a capture session is already active on {0}")]
     AlreadyInUse(String),
@@ -105,6 +112,8 @@ pub struct CaptureHandles<H = Socket> {
     /// The allowlist as it stood at pre-open time, so [`CaptureHandles::take`]
     /// can tell "never allowlisted" from "allowlisted after we started".
     allowlist: Vec<String>,
+    /// Allowlisted interfaces whose descriptor failed to open at startup.
+    unopened: Vec<String>,
 }
 
 pub struct CaptureHandle<H = Socket> {
@@ -119,6 +128,15 @@ impl CaptureHandles {
     pub fn open(config: &Config) -> Result<Self> {
         open_allowlisted_interfaces(config, &AfPacketOpener)
     }
+
+    /// Privileged open with the missing-interface handling described in
+    /// [`open_allowlisted_interfaces_isolating`].
+    pub fn open_isolating<F>(config: &Config, is_confirmed_carrier: F) -> Result<Self>
+    where
+        F: Fn(&str) -> bool,
+    {
+        open_allowlisted_interfaces_isolating(config, &AfPacketOpener, is_confirmed_carrier)
+    }
 }
 
 impl<H> CaptureHandles<H> {
@@ -129,6 +147,11 @@ impl<H> CaptureHandles<H> {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.handles.is_empty()
+    }
+
+    /// Allowlisted interfaces whose descriptor failed to open at startup.
+    pub fn unopened(&self) -> &[String] {
+        &self.unopened
     }
 
     /// The allowlist as it stood at pre-open time.
@@ -154,6 +177,9 @@ impl<H> CaptureHandles<H> {
     pub fn take(&mut self, interface: &str) -> std::result::Result<H, CaptureError> {
         if !self.allowlist.iter().any(|name| name == interface) {
             return Err(CaptureError::NotAllowlisted(interface.to_string()));
+        }
+        if self.unopened.iter().any(|name| name == interface) {
+            return Err(CaptureError::OpenFailedAtStartup(interface.to_string()));
         }
 
         let slot = self
@@ -195,23 +221,68 @@ pub fn open_allowlisted_interfaces<O>(
 where
     O: CaptureOpener,
 {
+    open_allowlisted_interfaces_isolating(config, opener, |_| false)
+}
+
+/// [`open_allowlisted_interfaces`], except that an interface which is not a
+/// confirmed default-route carrier and no longer exists is skipped with a
+/// warning when at least one confirmed carrier opened. Any other open failure,
+/// a carrier failure, or a missing interface without an opened carrier is
+/// returned.
+pub fn open_allowlisted_interfaces_isolating<O, F>(
+    config: &Config,
+    opener: &O,
+    is_confirmed_carrier: F,
+) -> Result<CaptureHandles<O::Handle>>
+where
+    O: CaptureOpener,
+    F: Fn(&str) -> bool,
+{
     config.validate_capture_interfaces()?;
 
     let mut handles = Vec::with_capacity(config.capture_interfaces.len());
+    let mut failures = Vec::new();
     for interface in &config.capture_interfaces {
         config.validate_interface(interface)?;
-        let handle = opener
-            .open(interface)
-            .with_context(|| format!("failed to open capture interface {interface}"))?;
-        handles.push(CaptureHandle {
-            interface: interface.clone(),
-            handle: Some(handle),
-        });
+        match opener.open(interface) {
+            Ok(handle) => handles.push(CaptureHandle {
+                interface: interface.clone(),
+                handle: Some(handle),
+            }),
+            Err(err)
+                if !is_confirmed_carrier(interface)
+                    && matches!(
+                        err.downcast_ref::<serviceradar_afpacket::Error>(),
+                        Some(serviceradar_afpacket::Error::UnknownInterface(_))
+                    ) =>
+            {
+                failures.push((
+                    interface.clone(),
+                    err.context(format!("failed to open capture interface {interface}")),
+                ));
+            }
+            Err(err) => {
+                return Err(err.context(format!("failed to open capture interface {interface}")));
+            }
+        }
+    }
+
+    if !failures.is_empty()
+        && !handles
+            .iter()
+            .any(|handle| is_confirmed_carrier(&handle.interface))
+    {
+        let (_, err) = failures.swap_remove(0);
+        return Err(err);
+    }
+    for (_, err) in &failures {
+        log::warn!("{err:#}; default-route capture descriptors remain open");
     }
 
     Ok(CaptureHandles {
         handles,
         allowlist: config.capture_interfaces.clone(),
+        unopened: failures.into_iter().map(|(name, _)| name).collect(),
     })
 }
 
@@ -221,7 +292,10 @@ mod tests {
 
     use anyhow::Result;
 
-    use super::{CaptureError, CaptureOpener, open_allowlisted_interfaces};
+    use super::{
+        CaptureError, CaptureOpener, open_allowlisted_interfaces,
+        open_allowlisted_interfaces_isolating,
+    };
     use crate::config::Config;
 
     /// A stand-in for the real `Socket`, carrying the interface it was opened
@@ -250,6 +324,75 @@ mod tests {
             capture_interfaces: interfaces.iter().map(|s| (*s).to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    struct VanishingOpener {
+        missing: &'static str,
+    }
+
+    impl CaptureOpener for VanishingOpener {
+        type Handle = FakeHandle;
+
+        fn open(&self, interface: &str) -> Result<Self::Handle> {
+            if interface == self.missing {
+                return Err(
+                    serviceradar_afpacket::Error::UnknownInterface(interface.to_string()).into(),
+                );
+            }
+            Ok(FakeHandle(interface.to_string()))
+        }
+    }
+
+    struct FailingSocketOpener {
+        failing: &'static str,
+    }
+
+    impl CaptureOpener for FailingSocketOpener {
+        type Handle = FakeHandle;
+
+        fn open(&self, interface: &str) -> Result<Self::Handle> {
+            if interface == self.failing {
+                return Err(serviceradar_afpacket::Error::Open {
+                    interface: interface.to_string(),
+                    source: std::io::Error::from_raw_os_error(24),
+                }
+                .into());
+            }
+            Ok(FakeHandle(interface.to_string()))
+        }
+    }
+
+    #[test]
+    fn a_vanished_mirror_is_skipped_only_behind_an_opened_default_route_carrier() {
+        let config = config_with(&["eth0", "eth-mirror1"]);
+        let opener = VanishingOpener {
+            missing: "eth-mirror1",
+        };
+
+        let mut handles =
+            open_allowlisted_interfaces_isolating(&config, &opener, |name| name == "eth0").unwrap();
+        assert_eq!(handles.take("eth0"), Ok(FakeHandle("eth0".to_string())));
+        assert_eq!(
+            handles.take("eth-mirror1"),
+            Err(CaptureError::OpenFailedAtStartup("eth-mirror1".to_string()))
+        );
+
+        assert!(open_allowlisted_interfaces_isolating(&config, &opener, |_| false).is_err());
+        assert!(open_allowlisted_interfaces(&config, &opener).is_err());
+
+        let carrier_missing = VanishingOpener { missing: "eth0" };
+        assert!(
+            open_allowlisted_interfaces_isolating(&config, &carrier_missing, |name| name == "eth0")
+                .is_err()
+        );
+
+        let socket_failure = FailingSocketOpener {
+            failing: "eth-mirror1",
+        };
+        assert!(
+            open_allowlisted_interfaces_isolating(&config, &socket_failure, |name| name == "eth0")
+                .is_err()
+        );
     }
 
     #[test]

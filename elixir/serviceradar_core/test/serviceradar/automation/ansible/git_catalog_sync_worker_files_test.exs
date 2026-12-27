@@ -129,6 +129,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
 
       diagnostic =
         "warning: redirecting to https://mirror.example.com/playbooks.git/\n" <>
+          "hint: Example advice from git\n" <>
+          "remote: Example notice from the server\n" <>
           "12:00:00.000000 git.c:463               trace: built-in: git\n"
 
       runner = fn "git", args, _opts ->
@@ -388,10 +390,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     source = new_source!(tmp)
     commit!(source)
 
-    # Configuration sends the HTTPS address to another protocol; the environment is the worker's.
+    # Configuration sends the HTTPS address to another protocol; the allowed protocols are
+    # the worker's.
     rewrite_only = fn "git", args, opts ->
       rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
-      System.cmd("git", rewrite ++ args, opts)
+      run_git(rewrite ++ args, opts)
     end
 
     assert {:error, {:git_failed, _code, output}} =

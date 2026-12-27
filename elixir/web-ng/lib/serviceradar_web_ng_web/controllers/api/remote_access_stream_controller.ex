@@ -5,11 +5,11 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
   alias ServiceRadarWebNGWeb.StreamSignIn
 
   @remote_access_permission "devices.remote_access.ssh.open"
@@ -21,11 +21,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
 
     with {:ok, scope} <- require_any_stream_permission(scope),
          {:ok, normalized_id} <- normalize_uuid(session_id, "id"),
-         {:ok, %RemoteAccessSession{} = session} <-
-           remote_access_session_fetcher().(normalized_id, scope: scope),
-         :ok <- require_session_owner(scope, session),
-         :ok <- require_protocol_enabled(session),
-         {:ok, scope} <- require_session_permission(scope, session) do
+         {:ok, session} <- RemoteAccessSessionAccess.fetch(normalized_id, scope),
+         :ok <- require_protocol_enabled(session) do
       adapter = websock_adapter()
 
       conn =
@@ -48,11 +45,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
         |> put_status(:not_found)
         |> json(%{error: "not_found", message: "RDP remote access is not enabled"})
 
-      {:error, :unsupported_remote_access_protocol} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
       {:error, reason} when reason in [:forbidden, :permission_revoked] ->
         conn
         |> put_status(:forbidden)
@@ -63,17 +55,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
 
-      {:ok, nil} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, %NotFound{}} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, :not_found} ->
+      {:error, reason} when reason in [:not_found, :unsupported_remote_access_protocol] ->
         conn
         |> put_status(:not_found)
         |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
@@ -102,37 +84,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
       @remote_access_permission,
       @remote_access_rdp_permission
     ])
-  end
-
-  defp require_session_permission(scope, %RemoteAccessSession{} = session) do
-    with {:ok, permission} <- permission_for_session(session) do
-      authorization_module().authorize_current(scope, [permission])
-    end
-  end
-
-  defp require_session_owner(scope, %RemoteAccessSession{requested_by: requested_by}) do
-    with actor_id when is_binary(actor_id) <- scope_actor_id(scope),
-         owner_id when is_binary(owner_id) <- normalize_id(requested_by),
-         true <- actor_id == owner_id do
-      :ok
-    else
-      _mismatch -> {:error, :not_found}
-    end
-  end
-
-  defp scope_actor_id(%{user: %{id: id}}), do: normalize_id(id)
-  defp scope_actor_id(_scope), do: nil
-
-  defp normalize_id(id) when is_binary(id), do: id
-  defp normalize_id(id) when not is_nil(id), do: to_string(id)
-  defp normalize_id(_id), do: nil
-
-  defp permission_for_session(%RemoteAccessSession{} = session) do
-    case format_value(session.protocol) do
-      "rdp" -> {:ok, @remote_access_rdp_permission}
-      "ssh" -> {:ok, @remote_access_permission}
-      _protocol -> {:error, :unsupported_remote_access_protocol}
-    end
   end
 
   defp format_value(value) when is_atom(value), do: Atom.to_string(value)
@@ -187,14 +138,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
   defp seconds_to_milliseconds(_seconds), do: nil
 
   defp positive_integer?(value), do: is_integer(value) and value > 0
-
-  defp remote_access_session_fetcher do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :remote_access_session_fetcher,
-      fn session_id, opts -> RemoteAccessSession.get_by_id(session_id, opts) end
-    )
-  end
 
   defp websock_adapter do
     Application.get_env(:serviceradar_web_ng, :remote_access_websock_adapter, WebSockAdapter)

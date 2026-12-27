@@ -216,6 +216,9 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       device_id = reactivated_uid(ids, preloads.reactivated) ->
         device_id
 
+      pinned = admitted_uid(update) ->
+        reissued_uid(ids, preloads.reissued) || pinned
+
       device_id = strong_match(ids, preloads) ->
         device_id
 
@@ -236,6 +239,16 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
           nil -> Ids.generate_deterministic_device_id(ids)
           device_id -> device_id
         end
+    end
+  end
+
+  # The device an upstream admission decision (D15 AWX admission) settled for the update:
+  # identifier and address matching, and the hardware-MAC sibling heal, never substitute another
+  # device.
+  defp admitted_uid(update) do
+    case Map.get(update, :awx_admitted_uid) do
+      uid when is_binary(uid) and uid != "" -> uid
+      _ -> nil
     end
   end
 
@@ -759,7 +772,11 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
 
   defp heal_hardware_mac_siblings(candidates, preloads, actor) do
     Enum.map(candidates, fn {update, ids, device_id} ->
-      {update, ids, maybe_merge_hardware_mac_sibling(device_id, ids, preloads, actor)}
+      if admitted_uid(update) do
+        {update, ids, device_id}
+      else
+        {update, ids, maybe_merge_hardware_mac_sibling(device_id, ids, preloads, actor)}
+      end
     end)
   end
 

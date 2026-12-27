@@ -122,12 +122,13 @@ func TestSidecarCapturesEngineVersionOnHealthy(t *testing.T) {
 func TestSidecarDefaultFlowDrainUsesFlowBuffer(t *testing.T) {
 	sc := NewSidecar(SidecarConfig{})
 
-	for i := 0; i < defaultSidecarEventBuffer+1; i++ {
+	const legacyEventBuffer = 1024
+	for i := 0; i < legacyEventBuffer+1; i++ {
 		sc.flowEvents <- &netprobepb.FlowAttributionEvent{}
 	}
 
-	if got := len(sc.DrainFlowAttributionEvents(0)); got != defaultSidecarEventBuffer+1 {
-		t.Fatalf("DrainFlowAttributionEvents(0) drained %d, want %d", got, defaultSidecarEventBuffer+1)
+	if got := len(sc.DrainFlowAttributionEvents(0)); got != legacyEventBuffer+1 {
+		t.Fatalf("DrainFlowAttributionEvents(0) drained %d, want %d", got, legacyEventBuffer+1)
 	}
 }
 

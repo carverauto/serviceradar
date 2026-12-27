@@ -120,12 +120,10 @@
 - [x] 7.2 Add database tests for immutable collection binding, one disposition
   per source ID, all withholding reasons, stopped batches, idempotent reruns,
   retention, and legacy accounting-unavailable collections.
-- [ ] 7.3 Extend the hermetic Armis/DIRE E2E with query-overlap duplicates, two
+- [x] 7.3 Extend the hermetic Armis/DIRE E2E with query-overlap duplicates, two
   distinct IDs sharing hardware evidence, isolated two-device merge attempts,
   transitive components, and exact captured-operation/ledger parity.
-  Still open: the e2e does not name a transitive component or
-  captured-operation/ledger parity. The pair fence and the size block already
-  have unit owners; do not copy those into the e2e.
+  See the [E2E assertions](../../../docs/armis-dire-e2e.md#assertions).
 - [x] 7.4 Add UI tests for a fully reconciled run, a transport-successful but
   withheld run, stale/missing collection state, duplicate occurrences, and a
   stopped batch with unattempted IDs.

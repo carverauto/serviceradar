@@ -8,6 +8,7 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationTest do
 
   alias Ash.Changeset.OriginalDataNotAvailable
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.Validations.AwxCredential
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Inventory.DeviceSNMPCredential
@@ -387,7 +388,7 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationTest do
   end
 
   describe "kind predicates and CredentialResolver pre-broker guard" do
-    test "SNMPCredential and ControllerCredential classify usable secret kinds accurately" do
+    test "each provider's predicate classifies usable secret kinds accurately" do
       assert SNMPCredential.snmp_credential?(%{provider: "snmp", credential_kind: :snmp})
       assert SNMPCredential.snmp_credential?(%{provider: "custom", credential_kind: :snmp})
       assert SNMPCredential.snmp_credential?(%{provider: "snmp", credential_kind: :opaque})
@@ -435,6 +436,12 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationTest do
              })
 
       refute ControllerCredential.usable?(:mikrotik, nil)
+
+      assert AwxCredential.usable?(%{provider: "awx", credential_kind: :api_token})
+      assert AwxCredential.usable?(%{provider: "awx", credential_kind: :opaque})
+      refute AwxCredential.usable?(%{provider: "awx", credential_kind: :username_password})
+      refute AwxCredential.usable?(%{provider: "unifi", credential_kind: :api_token})
+      refute AwxCredential.usable?(nil)
     end
 
     test "CredentialResolver refuses non-SNMP internal and external secrets before broker resolution or auditing" do

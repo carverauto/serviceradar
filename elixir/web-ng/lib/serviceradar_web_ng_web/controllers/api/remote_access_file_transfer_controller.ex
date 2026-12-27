@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferController do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -28,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferController do
     with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @list_permission),
          {:ok, session_id} <- normalize_uuid(Map.get(params, "session_id"), "session_id"),
+         {:ok, _session} <- RemoteAccessSessionAccess.fetch(session_id, get_scope(conn)),
          {:ok, transfers} <-
            remote_access_file_transfer_manager().list_transfers(session_id, scope: get_scope(conn)) do
       json(conn, %{data: Enum.map(transfers, &transfer_json/1)})

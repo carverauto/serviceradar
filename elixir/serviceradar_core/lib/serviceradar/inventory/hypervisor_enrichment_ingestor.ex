@@ -3023,7 +3023,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           decoded
 
         _ ->
-          parse_simple_yaml_variables(trimmed)
+          parse_simple_yaml_variables(raw)
       end
     end
   end
@@ -3031,25 +3031,27 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   def parse_awx_variables(_raw), do: %{}
 
   defp parse_simple_yaml_variables(text) do
-    text
-    |> String.split(~r/\r?\n/, trim: true)
-    |> Enum.reduce(%{}, fn line, acc ->
+    lines =
+      text
+      |> String.split(~r/\r?\n/)
+      |> Enum.reject(fn line ->
+        trimmed = String.trim(line)
+
+        trimmed == "" or String.starts_with?(trimmed, "#") or
+          Regex.match?(~r/\A(?:---|\.\.\.)(?:\s|\z)/, trimmed)
+      end)
+
+    root = lines |> List.first("") |> yaml_indent()
+
+    Enum.reduce(lines, %{}, fn line, acc ->
       trimmed = String.trim(line)
 
-      if trimmed == "" or String.starts_with?(trimmed, ["#"]) do
-        acc
-      else
+      if yaml_indent(line) == root do
         case String.split(trimmed, ":", parts: 2) do
           [key, value] ->
             clean_key = String.trim(key)
 
-            clean_val =
-              value
-              |> String.trim()
-              |> String.trim_leading("\"")
-              |> String.trim_trailing("\"")
-              |> String.trim_leading("'")
-              |> String.trim_trailing("'")
+            clean_val = value |> String.trim() |> yaml_scalar() |> String.trim()
 
             if clean_key != "" and clean_val != "" do
               Map.put(acc, clean_key, clean_val)
@@ -3060,9 +3062,22 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           _ ->
             acc
         end
+      else
+        acc
       end
     end)
   end
+
+  defp yaml_indent(line), do: ~r/\A[ \t]*/ |> Regex.run(line) |> hd()
+
+  defp yaml_scalar(<<mark, rest::binary>>) when mark in [?", ?'] do
+    case String.split(rest, <<mark>>, parts: 2) do
+      [value, _tail] -> value
+      _ -> ""
+    end
+  end
+
+  defp yaml_scalar(value), do: value |> String.split(~r/(?:^|\s)#/, parts: 2) |> hd()
 
   defp extract_awx_proxmox_macs(awx, metadata, vars) do
     direct_macs =

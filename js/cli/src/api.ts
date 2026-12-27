@@ -13,6 +13,7 @@ export interface AdminSession {
 }
 
 export interface AdminRequestOptions {
+  rejectRedirects?: boolean
   // Non-2xx statuses whose JSON body is a result the caller interprets itself.
   acceptStatuses?: number[]
   // Replaces the default plugin-permission hint on 401/403 responses.
@@ -69,6 +70,7 @@ export async function adminRequest(
   let response: Response
   try {
     response = await fetch(url, {
+      ...(requestOptions.rejectRedirects ? {redirect: "error" as const} : {}),
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),

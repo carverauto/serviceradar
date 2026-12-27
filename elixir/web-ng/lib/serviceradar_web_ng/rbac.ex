@@ -60,12 +60,9 @@ defmodule ServiceRadarWebNG.RBAC do
   permission set are replaced with their current persisted values.
   """
   def authorize_current(%Scope{} = scope, permissions) do
-    case CurrentUserAuthority.authorize(scope, permissions) do
-      {:ok, %{user: user, permissions: current_permissions}} ->
-        {:ok, %{scope | user: user, permissions: current_permissions}}
-
-      _ ->
-        {:error, :permission_revoked}
+    case CurrentUserAuthority.refresh_scope(scope, permissions) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope}
+      _ -> {:error, :permission_revoked}
     end
   end
 

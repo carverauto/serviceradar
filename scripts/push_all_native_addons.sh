@@ -39,6 +39,10 @@ if [[ ${#push_targets[@]} -eq 0 ]]; then
   exit 1
 fi
 
+if [[ "${dry_run}" == false ]]; then
+  "${BAZEL_BIN}" build "${BAZEL_BUILD_FLAGS[@]}" "${push_targets[@]}"
+fi
+
 for target in "${push_targets[@]}"; do
   cmd=("${BAZEL_BIN}" run "${BAZEL_BUILD_FLAGS[@]}" "${target}")
   if [[ -n "${extra_tag}" ]]; then

@@ -77,7 +77,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
          :ok <- current_binding(operation, execution, binding, now, phase),
          {:ok, current_targets} <- current_targets(operation, execution, targets, memberships),
          {:ok, holds} <- source.active_holds(Enum.map(current_targets, & &1.device_uid)),
-         true <- holds == [] || {:error, :target_policy_changed} do
+         true <- holds == [] || {:error, :target_policy_changed},
+         :ok <- authorize_delegation(phase, operation, binding, memberships) do
       :ok
     else
       false -> {:error, :current_authority_required}
@@ -92,6 +93,24 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
 
   def authorize_attempt(_attempt, _resources, _now, _context),
     do: {:error, :current_authority_required}
+
+  defp authorize_delegation(:launch, operation, binding, memberships) do
+    case value(operation, :request_source) do
+      "weekly:" <> id ->
+        ServiceRadar.Automation.Ansible.WeeklyDelegation.authorize_dispatch(
+          id,
+          value(operation, :id),
+          value(operation, :initiator_principal_id),
+          binding,
+          memberships
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp authorize_delegation(_, _, _, _), do: :ok
 
   defp current_principal(
          operation,
@@ -305,6 +324,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
     end
   end
 
+  def approval_expiry(snapshot, now) do
+    with {:ok, expires_at} <- parse_datetime(value(snapshot, :approval_expires_at)),
+         true <- DateTime.after?(expires_at, now) || {:error, :approval_changed} do
+      {:ok, expires_at}
+    end
+  end
+
   defp exact_approval_snapshot(snapshot, binding, now, phase) do
     with true <-
            MapSet.new(Map.keys(snapshot)) == @approval_snapshot_keys ||
@@ -336,9 +362,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
            Targeting.snapshot_digest(snapshot["review_metadata"] || %{}) ==
              Targeting.snapshot_digest(value(binding, :review_metadata) || %{}) ||
              {:error, :approval_changed},
-         {:ok, expires_at} <- parse_datetime(snapshot["approval_expires_at"]),
+         {:ok, _expiry} <- approval_expiry(snapshot, now),
          {:ok, issued_at} <- parse_datetime(snapshot["issued_at"]),
-         true <- DateTime.after?(expires_at, now) || {:error, :approval_changed},
          true <- not DateTime.after?(issued_at, now) || {:error, :approval_changed},
          :ok <- current_approval_age(phase, issued_at, now) do
       :ok

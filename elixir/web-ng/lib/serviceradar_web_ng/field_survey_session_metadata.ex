@@ -154,9 +154,7 @@ defmodule ServiceRadarWebNG.FieldSurveySessionMetadata do
   end
 
   defp normalize_field(:tags, value) when is_binary(value) do
-    value
-    |> String.split([",", ";"], trim: true)
-    |> normalize_field(:tags)
+    normalize_field(:tags, String.split(value, [",", ";"], trim: true))
   end
 
   defp normalize_field(:metadata, value) when is_map(value), do: value
@@ -169,6 +167,8 @@ defmodule ServiceRadarWebNG.FieldSurveySessionMetadata do
   end
 
   defp normalize_field(_field, value), do: normalize_string(value)
+
+  defp normalize_string(nil), do: nil
 
   defp normalize_string(value) when is_binary(value) do
     value

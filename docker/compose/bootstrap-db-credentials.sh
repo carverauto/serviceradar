@@ -145,3 +145,15 @@ else
     fi
   fi
 fi
+
+writer_file="$CRED_DIR/telemetry-writer-password"
+if [ -n "${CNPG_WRITER_PASSWORD:-}" ]; then
+  write_if_changed "$writer_file" "$CNPG_WRITER_PASSWORD"
+else
+  write_if_missing "$writer_file" "$(generate_password)"
+fi
+mkdir -p "$CRED_DIR/writer"
+chmod 0755 "$CRED_DIR/writer"
+if [ ! "$writer_file" -ef "$CRED_DIR/writer/telemetry-writer-password" ]; then
+  ln -f "$writer_file" "$CRED_DIR/writer/telemetry-writer-password"
+fi

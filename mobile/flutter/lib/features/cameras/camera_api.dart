@@ -867,13 +867,25 @@ class CameraApi {
     CameraDetectionMode mode = CameraDetectionMode.all,
     CameraDetectionCategory category = CameraDetectionCategory.all,
     int? minConfidence,
-    Set<String> mutedSources = const {},
+    Iterable<String>? mutedSources,
+    Iterable<String>? mutedLabels,
     int? minSeverity,
     int page = 1,
     int perPage = 24,
   }) async {
-    final sortedMuted =
-        mutedSources.map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+    final sortedMutedSources =
+        (mutedSources ?? const <String>[])
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
+    final sortedMutedLabels =
+        (mutedLabels ?? const <String>[])
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toSet()
+            .toList()
           ..sort();
     final query = <String, String>{
       'from_us': '$fromUs',
@@ -886,7 +898,10 @@ class CameraApi {
         'stream_profile_id': streamProfileId,
       if (minConfidence != null)
         'min_confidence': '${minConfidence.clamp(0, 100)}',
-      if (sortedMuted.isNotEmpty) 'muted_sources': sortedMuted.join(','),
+      if (sortedMutedSources.isNotEmpty)
+        'muted_sources': sortedMutedSources.join(','),
+      if (sortedMutedLabels.isNotEmpty)
+        'muted_labels': sortedMutedLabels.join(','),
       if (minSeverity != null && minSeverity > 0)
         'min_severity': '$minSeverity',
     };

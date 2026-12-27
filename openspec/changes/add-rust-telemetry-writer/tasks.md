@@ -54,7 +54,7 @@ Each family merges only when it passes W1 and W2.
 - [ ] 5.3 OpenTelemetry metrics (attribute hash v2, both tables) and traces (trace write gate, refresh request).
 - [ ] 5.4 Flows, flow attribution observations and versioned attribution updates.
 - [ ] 5.5 Events, PowerDNS, AXIS MQTT events, Falco, and the Horizon projection.
-- [ ] 5.6 RUM beacons, availability transitions, MTR, generic telemetry and ad hoc scan results.
+- [ ] 5.6 RUM beacons, availability transitions, MTR and ad hoc scan results. Generic `telemetry.*` is retired and unprovisioned. Task 5.2 covers its replacement, `metrics.>`.
 - [ ] 5.7 Exposure transitions, dimensions and snapshots, per the protocol of 0.6.
 - [ ] 5.8 Trivy, Kubernetes inventory, BMP, Arancini, SIEM and analytics signals.
 - [ ] 5.9 Edge records: envelope checks, bulk contracts stored in one pass, ledger inputs, dead letter, per the protocol of 0.6.

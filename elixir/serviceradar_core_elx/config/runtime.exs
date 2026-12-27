@@ -1836,10 +1836,17 @@ if config_env() == :prod do
 
   event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
-  host_slice_subscriber_enabled =
-    System.get_env("EVENT_WRITER_HOST_SLICE_SUBSCRIBER_ENABLED", "false") in ~w(true 1 yes)
+  telemetry_writer_enabled =
+    case System.get_env("TELEMETRY_WRITER_ENABLED") do
+      nil -> false
+      value -> String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+    end
 
-  if event_writer_enabled do
+  if telemetry_writer_enabled do
+    config :serviceradar_core, :telemetry_writer, enabled: true
+  end
+
+  if event_writer_enabled or telemetry_writer_enabled do
     # EventWriter uses core's NATS connection (NATS_URL, NATS_TLS, NATS_SERVER_NAME,
     # NATS_CREDS_FILE) unless EVENT_WRITER_NATS_URL names a separate server. A default chart
     # install sets only the NATS_* variables; without this fallback EventWriter dialed
@@ -1848,7 +1855,7 @@ if config_env() == :prod do
     # never inherits core's TLS or credentials.
     if event_writer_creds == nil do
       raise """
-      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true.
+      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true or TELEMETRY_WRITER_ENABLED=true.
       Set NATS_CREDS_FILE (shared with core), or EVENT_WRITER_NATS_CREDS_FILE together
       with EVENT_WRITER_NATS_URL for a separate server.
       """
@@ -1873,7 +1880,7 @@ if config_env() == :prod do
       end
 
     config :serviceradar_core, ServiceRadar.EventWriter,
-      enabled: true,
+      enabled: event_writer_enabled,
       nats: [
         host: nats_uri.host || "localhost",
         port: nats_uri.port || 4222,
@@ -2052,7 +2059,8 @@ if config_env() == :prod do
         Config.edge_record_audit_stream(),
         Config.edge_record_security_quarantine_stream(),
         Config.edge_record_recovery_stream(),
-        Config.edge_record_dead_letter_stream()
+        Config.edge_record_dead_letter_stream(),
+        Config.webhook_records_stream()
         # No ATTRIBUTED_FLOW registration: flow.attributed.> is a retired
         # demo-canary route with no production publisher (see
         # remove-flow-events-drain-consumers). Do not re-add an
@@ -2076,7 +2084,11 @@ if config_env() == :prod do
       config :serviceradar_core, ServiceRadar.EventWriter, flow_pull_expires_ns: String.to_integer(v)
     end
 
-    config :serviceradar_core, :event_writer_enabled, true
-    config :serviceradar_core, :host_slice_subscriber_enabled, host_slice_subscriber_enabled
+    config :serviceradar_core, :event_writer_enabled, event_writer_enabled
+
+    config :serviceradar_core,
+           :host_slice_subscriber_enabled,
+           event_writer_enabled and
+             System.get_env("EVENT_WRITER_HOST_SLICE_SUBSCRIBER_ENABLED", "false") in ~w(true 1 yes)
   end
 end

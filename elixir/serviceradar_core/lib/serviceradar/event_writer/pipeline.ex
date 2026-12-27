@@ -888,6 +888,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:arancini_peers, &arancini_peers_subject?/1},
       {:arancini_routers, &arancini_routers_subject?/1},
       {:siem_causal, &siem_causal_subject?/1},
+      {:webhook_records, &(&1 == "addons.records.webhook.v1")},
       {:pdns_ocsf, &pdns_ocsf_subject?/1},
       {:falco, &falco_subject?/1},
       {:trivy, &trivy_subject?/1},
@@ -1013,6 +1014,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp get_processor(:events), do: Events
   defp get_processor(:axis_mqtt_events), do: AxisMqttEvents
+  defp get_processor(:webhook_records), do: ServiceRadar.EventWriter.Processors.WebhookRecords
   defp get_processor(:pdns_ocsf), do: PowerDNS
   defp get_processor(:falco), do: ServiceRadar.EventWriter.Processors.FalcoEvents
   defp get_processor(:trivy), do: ServiceRadar.EventWriter.Processors.TrivyReports

@@ -72,19 +72,21 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
     scope = socket.assigns.current_scope
 
     if socket.assigns.can_add_devices do
-      {added, failed} =
-        Enum.reduce(socket.assigns.missing_ips, {0, 0}, fn ip, {ok, bad} ->
-          case ManualDeviceCreator.create(scope, %{ip: ip}) do
-            {:ok, _} -> {ok + 1, bad}
-            {:error, :already_exists} -> {ok + 1, bad}
-            {:error, _} -> {ok, bad + 1}
-          end
-        end)
+      outcomes = Enum.map(socket.assigns.missing_ips, &{&1, add_missing_device(scope, &1)})
+      still_missing = for {ip, outcome} <- outcomes, outcome != :added, do: ip
+      other_address = Enum.count(outcomes, fn {_ip, outcome} -> outcome == :other_address end)
+      added = length(outcomes) - length(still_missing)
 
+      message =
+        "Added #{added} device(s) to inventory#{failed_suffix(length(still_missing))}." <>
+          other_address_note(other_address)
+
+      # The page does not render its flash, so a partial result is also the page error.
       {:noreply,
        socket
-       |> assign(:missing_ips, [])
-       |> put_flash(:info, "Added #{added} device(s) to inventory#{failed_suffix(failed)}.")}
+       |> assign(:missing_ips, still_missing)
+       |> assign(:error, if(still_missing != [], do: message))
+       |> put_flash(:info, message)}
     else
       {:noreply, assign(socket, :error, "You don't have permission to add devices.")}
     end
@@ -202,7 +204,18 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
          |> assign(:error, "#{length(missing)} target(s) are not in inventory.")}
 
       {:error, reason} ->
+        _ = ScanRun.fail_undispatched(run, reason, scope: scope)
         {:noreply, assign(socket, :error, "Failed to start scan: #{inspect(reason)}")}
+    end
+  end
+
+  # An address counts as added only when a device now has it. A device added by
+  # hand and given another address since is returned with that other address.
+  defp add_missing_device(scope, ip) do
+    case ManualDeviceCreator.create(scope, %{ip: ip}) do
+      {:ok, %{ip: ^ip}} -> :added
+      {:ok, _device} -> :other_address
+      {:error, _reason} -> :failed
     end
   end
 
@@ -320,6 +333,9 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
 
   defp failed_suffix(0), do: ""
   defp failed_suffix(n), do: " (#{n} failed)"
+
+  defp other_address_note(0), do: ""
+  defp other_address_note(n), do: " #{n} target(s) belong to an existing device with a different address."
 
   # --- render ---
 
