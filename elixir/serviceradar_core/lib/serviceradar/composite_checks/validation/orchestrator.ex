@@ -315,7 +315,8 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
               {[scan_id | ids], errs, [{agent_id, ips, outcome} | batches]}
 
             {:error, reason} ->
-              outcome = %{"state" => "not_dispatched", "reason" => undispatched_reason(reason)}
+              reason = undispatched_reason(reason)
+              outcome = %{"state" => "not_dispatched", "reason" => reason}
               {ids, [reason | errs], [{agent_id, ips, outcome} | batches]}
           end
         end
@@ -325,7 +326,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     cond do
       errors != [] and scan_ids == [] ->
-        finish(run, :failed, inspect(errors), actor)
+        finish(run, :failed, errors |> Enum.reverse() |> Enum.join("; "), actor)
         {:ok, :failed}
 
       scan_ids == [] ->
@@ -506,13 +507,20 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
             persist_official_result(check, device, row, now, actor)
           end
 
+          target_inputs =
+            if Map.get(coverage, device.device_uid) == device.coverage do
+              row.inputs
+            else
+              target_inputs(check, inputs, rules, device, now)
+            end
+
           device
           |> Ash.Changeset.for_update(
             :update,
             %{
               verdict: row.verdict,
               verdict_status: row.status,
-              inputs: row.inputs,
+              inputs: target_inputs,
               evaluated_at: now
             },
             actor: actor
@@ -523,6 +531,16 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     finish(run, :completed, nil, actor)
     {:ok, :completed}
+  end
+
+  defp target_inputs(check, inputs, rules, device, now) do
+    {:ok, [row]} =
+      Evaluation.evaluate_devices(check, inputs, rules, [device.device_uid],
+        now: now,
+        validation_coverage: %{device.device_uid => device.coverage}
+      )
+
+    row.inputs
   end
 
   defp persist_official_result(check, device, row, now, actor) do

@@ -182,7 +182,12 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
 
   @every_device %{target_query: "in:devices"}
 
-  defp covering_groups!(agent_a, agent_b, agent_b_targets \\ @every_device) do
+  defp covering_groups!(
+         agent_a,
+         agent_b,
+         agent_b_targets \\ @every_device,
+         agent_a_targets \\ @every_device
+       ) do
     profile =
       SweepProfile
       |> Ash.Changeset.for_create(
@@ -196,7 +201,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       )
       |> Ash.create!()
 
-    for {agent_id, targets} <- [{agent_a, @every_device}, {agent_b, agent_b_targets}] do
+    for {agent_id, targets} <- [{agent_a, agent_a_targets}, {agent_b, agent_b_targets}] do
       register_agent!(agent_id)
 
       SweepGroup
@@ -353,7 +358,10 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       assert error == ~s({:agent_offline, "#{agent_id}"})
     end
 
-    {:ok, %{devices: [device]}} = ValidationRun.get_by_id(run.id, actor: actor())
+    {:ok, %{devices: [device]} = failed} = ValidationRun.get_by_id(run.id, actor: actor())
+
+    assert failed.error |> String.split("; ") |> Enum.sort() ==
+             Enum.sort([~s({:agent_offline, "#{agent_a}"}), ~s({:agent_offline, "#{agent_b}"})])
 
     for agent_id <- [agent_a, agent_b] do
       assert device.coverage[agent_id]["state"] == "not_dispatched"
@@ -382,7 +390,13 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
 
     {:ok, run} = ValidationRun.get_by_id(run.id, actor: actor())
-    assert run.error =~ "targets_not_in_inventory"
+    assert run.error == "targets_not_in_inventory; targets_not_in_inventory"
+    refute run.error =~ secondary_ip
+    assert [%{ip: ^secondary_ip, coverage: coverage}] = run.devices
+
+    for agent_id <- [agent_a, agent_b] do
+      assert coverage[agent_id]["reason"] == "targets_not_in_inventory"
+    end
 
     assert ScanRun.by_agent!(agent_a, actor: actor()) == []
     assert ScanRun.by_agent!(agent_b, actor: actor()) == []
@@ -448,6 +462,72 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     assert shared.coverage[connected_agent]["state"] == "observed"
     assert shared.inputs["k8s"]["probed"] == true
     assert shared.inputs["k8s"]["reason"] == nil
+  end
+
+  test "each submitted address of one device keeps its own probe inputs" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    "192.0.2.81" |> create_device!() |> register_secondary_ip!("198.51.100.81")
+
+    refused_agent = "agent-witness-#{System.unique_integer([:positive])}"
+    connected_agent = "agent-isolation-#{System.unique_integer([:positive])}"
+
+    # The refused agent covers only the secondary address, which is not in inventory; the
+    # connected agent covers only the primary address.
+    covering_groups!(
+      refused_agent,
+      connected_agent,
+      %{static_targets: ["192.0.2.81"]},
+      %{static_targets: ["198.51.100.81"]}
+    )
+
+    check = enabled_check!(refused_agent, connected_agent)
+
+    {:ok, run} =
+      Orchestrator.start(
+        %{
+          "check" => check.slug,
+          "devices" => [%{"ip" => "192.0.2.81"}, %{"ip" => "198.51.100.81"}]
+        },
+        actor: actor(),
+        enqueue?: false
+      )
+
+    start_supervised!({ConnectedAgent, connected_agent})
+    assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor())
+
+    assert ScanRun.by_agent!(refused_agent, actor: actor()) == []
+    assert [scan] = ScanRun.by_agent!(connected_agent, actor: actor())
+    assert scan.targets == ["192.0.2.81"]
+
+    {:ok, _} =
+      ScanRun.update_status(
+        scan,
+        %{status: :completed, hosts_up: 1, finished_at: DateTime.utc_now()},
+        actor: actor()
+      )
+
+    assert {:ok, :completed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, completed} = ValidationRun.get_by_id(run.id, actor: actor())
+    devices = Map.new(completed.devices, &{&1.ip, &1})
+
+    primary = devices["192.0.2.81"]
+    assert primary.inputs["alma"]["covered"] == false
+    assert primary.inputs["alma"]["probed"] == false
+    assert primary.inputs["alma"]["reason"] == "uncovered"
+    assert primary.inputs["k8s"]["covered"] == true
+    assert primary.inputs["k8s"]["probed"] == true
+    assert primary.inputs["k8s"]["value"] == "available"
+    assert primary.inputs["k8s"]["reason"] == nil
+
+    secondary = devices["198.51.100.81"]
+    assert secondary.inputs["alma"]["covered"] == true
+    assert secondary.inputs["alma"]["probed"] == false
+    assert secondary.inputs["alma"]["reason"] == "targets_not_in_inventory"
+    assert secondary.inputs["k8s"]["covered"] == false
+    assert secondary.inputs["k8s"]["probed"] == false
+    assert secondary.inputs["k8s"]["reason"] == "uncovered"
   end
 
   test "uncovered vantages cannot pass using fresh background availability" do
