@@ -128,6 +128,12 @@ device verdict is `not_probed`; completion does not mean verification passed.
 Such a run does not overwrite the official composite result. Require
 `inputs.<key>.probed` for every vantage before treating a verdict as proof.
 
+If an agent's scan is not dispatched, that agent's `coverage` entry has the
+`state` value `not_dispatched` on every device in its batch. The `reason` there
+and in `inputs` is `targets_not_in_inventory` when at least one address in the
+batch is not in inventory, and otherwise the dispatch error, for example
+`{:agent_offline, "agent-1"}`.
+
 ## Identity rules
 
 - IP is authoritative. Partition scopes the lookup (default `default`).

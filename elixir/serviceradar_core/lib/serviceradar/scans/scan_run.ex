@@ -70,15 +70,17 @@ defmodule ServiceRadar.Scans.ScanRun do
   end
 
   @doc """
-  Ends a run whose scan could not be dispatched as failed, with the dispatch
-  error as its `error`. No agent will report on such a run, so it would otherwise
-  stay pending. A failed update is logged with the run id and returned; callers
-  still report the dispatch error.
+  Ends a run whose scan could not be dispatched as failed, with
+  `undispatched_error/1` of the dispatch error as its `error`. No agent will
+  report on such a run, so it would otherwise stay pending. A failed update is
+  logged with the run id and returned; callers still report the dispatch error.
   """
   @spec fail_undispatched(Ash.Resource.record(), term(), keyword()) ::
           {:ok, Ash.Resource.record()} | {:error, term()}
   def fail_undispatched(run, dispatch_error, opts) do
-    case update_status(run, %{status: :failed, error: inspect(dispatch_error)}, opts) do
+    attrs = %{status: :failed, error: undispatched_error(dispatch_error)}
+
+    case update_status(run, attrs, opts) do
       {:ok, _run} = ok ->
         ok
 
@@ -90,6 +92,10 @@ defmodule ServiceRadar.Scans.ScanRun do
         error
     end
   end
+
+  @doc "The text stored for a scan that was not dispatched because of `dispatch_error`."
+  @spec undispatched_error(term()) :: String.t()
+  def undispatched_error(dispatch_error), do: inspect(dispatch_error)
 
   defp describe_error(reason) when is_exception(reason), do: Exception.message(reason)
   defp describe_error(reason), do: inspect(reason)

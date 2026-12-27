@@ -292,14 +292,14 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     grouped = Enum.group_by(plans, fn {agent_id, _ip, _meta} -> agent_id end)
 
-    {scan_ids, errors, coverage_updates} =
-      Enum.reduce(grouped, {[], [], []}, fn {agent_id, entries}, {ids, errs, updates} ->
+    {scan_ids, errors, batches} =
+      Enum.reduce(grouped, {[], [], []}, fn {agent_id, entries}, {ids, errs, batches} ->
         ips = entries |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
         meta = merge_dispatch_meta(entries)
         modes = scan_modes(coverage_get(meta, "modes"))
 
         if modes == [] do
-          {ids, errs, updates}
+          {ids, errs, batches}
         else
           scan_opts = [
             modes: modes,
@@ -311,15 +311,17 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
           case dispatcher.(agent_id, ips, scan_opts) do
             {:ok, scan_id} ->
-              {[scan_id | ids], errs, [{agent_id, ips, scan_id} | updates]}
+              outcome = %{"state" => "dispatched", "scan_id" => scan_id}
+              {[scan_id | ids], errs, [{agent_id, ips, outcome} | batches]}
 
             {:error, reason} ->
-              {ids, [reason | errs], updates}
+              outcome = %{"state" => "not_dispatched", "reason" => undispatched_reason(reason)}
+              {ids, [reason | errs], [{agent_id, ips, outcome} | batches]}
           end
         end
       end)
 
-    _ = mark_dispatched(run, coverage_updates, actor)
+    _ = record_batches(run, batches, actor)
 
     cond do
       errors != [] and scan_ids == [] ->
@@ -609,20 +611,25 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
     }
   end
 
-  defp mark_dispatched(_run, [], _actor), do: :ok
+  # One address outside inventory refuses the whole batch, so this names the batch's
+  # refusal and not the device's own address.
+  defp undispatched_reason({:targets_not_in_inventory, _missing}), do: "targets_not_in_inventory"
+  defp undispatched_reason(reason), do: ScanRun.undispatched_error(reason)
 
-  defp mark_dispatched(run, updates, actor) do
+  defp record_batches(_run, [], _actor), do: :ok
+
+  defp record_batches(run, batches, actor) do
     by_agent_ips =
-      Map.new(updates, fn {agent_id, ips, scan_id} -> {agent_id, {MapSet.new(ips), scan_id}} end)
+      Map.new(batches, fn {agent_id, ips, outcome} -> {agent_id, {MapSet.new(ips), outcome}} end)
 
     Enum.each(run.devices || [], fn device ->
       coverage =
-        Enum.reduce(by_agent_ips, device.coverage || %{}, fn {agent_id, {ips, scan_id}}, acc ->
+        Enum.reduce(by_agent_ips, device.coverage || %{}, fn {agent_id, {ips, outcome}}, acc ->
           meta = acc[agent_id] || acc[to_string(agent_id)]
 
           if MapSet.member?(ips, device.ip) and coverage_get(meta, "state") == "pending" do
             key = if Map.has_key?(acc, agent_id), do: agent_id, else: to_string(agent_id)
-            Map.put(acc, key, Map.merge(meta, %{"state" => "dispatched", "scan_id" => scan_id}))
+            Map.put(acc, key, Map.merge(meta, outcome))
           else
             acc
           end
