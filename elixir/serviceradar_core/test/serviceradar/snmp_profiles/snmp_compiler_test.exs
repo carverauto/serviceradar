@@ -4788,35 +4788,50 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-      SNMPTarget
-      |> Ash.Changeset.for_create(
-        :create,
-        Map.merge(
-          %{
-            snmp_profile_id: profile.id,
-            name: "Silent #{gateway_id}",
-            host: ServiceRadar.TestSupport.unique_device_ip(),
-            port: 161,
-            version: :v2c
-          },
-          own
-        ),
-        actor: actor
-      )
-      |> Ash.create!(actor: actor)
+      silent =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          Map.merge(
+            %{
+              snmp_profile_id: profile.id,
+              name: "Silent #{gateway_id}",
+              host: ServiceRadar.TestSupport.unique_device_ip(),
+              port: 161,
+              version: :v2c
+            },
+            own
+          ),
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
 
-      {reads, result} =
+      compile = fn ->
         credential_byte_reads(fn ->
           SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
         end)
+      end
+
+      {reads, queries, result} = compile.()
 
       assert {:ok, %{"targets" => []}} = result
+      assert queries > 0
       assert reads == []
 
       {profile_id, tuned_id} = {profile.id, tuned.id}
 
       assert_received {:ambiguous_oid, %{count: 1},
                        %{profile_id: ^profile_id, target_id: ^tuned_id, agent_id: ^agent_id}}
+
+      poll_uptime(silent, actor)
+      silent_id = silent.id
+
+      {reads, _queries, result} = compile.()
+
+      assert {:ok, %{"targets" => [%{"id" => ^silent_id, "community" => "target-secret"}]}} =
+               result
+
+      assert reads != []
     end
 
     @tag :integration
@@ -5579,22 +5594,48 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
     try do
       result = fun.()
-      {drain_byte_reads([]), result}
+      {reads, queries} = drain_byte_reads([], 0)
+      {reads, queries, result}
     after
       :telemetry.detach(handler)
     end
   end
 
-  defp drain_byte_reads(reads) do
+  defp drain_byte_reads(reads, queries) do
     receive do
       {:repo_sql, sql} ->
-        if is_binary(sql) and sql =~ ~r/^SELECT [^()]*_encrypted"[^()]* FROM /,
-          do: drain_byte_reads([sql | reads]),
-          else: drain_byte_reads(reads)
+        if returns_encrypted_column?(sql),
+          do: drain_byte_reads([sql | reads], queries + 1),
+          else: drain_byte_reads(reads, queries + 1)
     after
-      0 -> Enum.reverse(reads)
+      0 -> {Enum.reverse(reads), queries}
     end
   end
+
+  defp returns_encrypted_column?("SELECT " <> rest) do
+    rest
+    |> select_list()
+    |> Enum.any?(&Regex.match?(~r/^\w+\."\w+_encrypted"$/, String.trim(&1)))
+  end
+
+  defp returns_encrypted_column?(_sql), do: false
+
+  defp select_list(sql), do: select_list(sql, 0, "", [])
+
+  defp select_list("", _depth, current, items), do: [current | items]
+  defp select_list(" FROM " <> _rest, 0, current, items), do: [current | items]
+
+  defp select_list("," <> rest, 0, current, items),
+    do: select_list(rest, 0, "", [current | items])
+
+  defp select_list("(" <> rest, depth, current, items),
+    do: select_list(rest, depth + 1, current <> "(", items)
+
+  defp select_list(")" <> rest, depth, current, items),
+    do: select_list(rest, depth - 1, current <> ")", items)
+
+  defp select_list(<<char::utf8, rest::binary>>, depth, current, items),
+    do: select_list(rest, depth, <<current::binary, char::utf8>>, items)
 
   defp drain_queries(count) do
     receive do

@@ -392,18 +392,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
     with {:ok, polling_pool} <- resolve_polling_pool(profile, partition, agent_id, actor),
          {:ok, targets} <- read_profile_targets(profile, actor),
+         target_oids = Map.new(targets, &{&1.id, compile_oids(&1.oid_configs)}),
          {:ok, oids} <- load_template_oids(profile.oid_template_ids, actor),
          :ok <- report_missing_oids(profile, oids, agent_id),
          compiled_oids = compile_template_oids(profile, oids, agent_id),
          {:ok, ownership} <-
            target_ownership(
              targets,
+             target_oids,
              profile,
              compiled_oids != [],
              [agent_id: agent_id, partition: partition, pool: polling_pool],
              actor
            ),
-         {:ok, profile_targets} <- load_profile_targets(targets, profile, actor, opts, ownership),
+         {:ok, profile_targets} <-
+           load_profile_targets(targets, target_oids, profile, actor, opts, ownership),
          {:ok, query_targets} <-
            compile_query_targets(
              target_query(profile),
@@ -1306,7 +1309,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp load_profile_targets(targets, profile, actor, opts, ownership) do
+  defp load_profile_targets(targets, target_oids, profile, actor, opts, ownership) do
     with {:ok, owned_targets} <-
            filter_owned_by_endpoint(
              targets,
@@ -1315,7 +1318,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              actor
            ),
          {:ok, identities} <- target_identities(owned_targets, ownership, opts, actor),
-         {emitting, silent} = Enum.split_with(owned_targets, &emitting_target?/1),
+         {emitting, silent} = Enum.split_with(owned_targets, &emitting?(target_oids, &1)),
          {:ok, emitting} <- CredentialResolver.load_credential_bytes(emitting, actor),
          {:ok, profile} <- profile_credential_bytes(emitting, profile, actor) do
       compiled =
@@ -1324,7 +1327,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
           target_opts = Keyword.put(opts, :device_uid, Map.get(identities, target.id))
 
-          case compile_profile_target(target, profile, actor, target_opts) do
+          compiled_target =
+            compile_profile_target(target, target_oids[target.id], profile, actor, target_opts)
+
+          case compiled_target do
             {:ok, nil} -> {:cont, {:ok, acc}}
             {:ok, compiled_target} -> {:cont, {:ok, [compiled_target | acc]}}
             {:error, reason} -> {:halt, {:error, reason}}
@@ -1360,7 +1366,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp target_ownership(targets, profile, query_oids?, scope, actor) do
+  defp target_ownership(targets, target_oids, profile, query_oids?, scope, actor) do
     case {normalize_agent_id(scope[:agent_id]), scope[:pool]} do
       {nil, _pool} ->
         {:ok, :all}
@@ -1379,7 +1385,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
       {self_id, pool} ->
         with {:ok, explicit} <- canonical_target_endpoints(targets, scope[:partition], actor),
-             emitting = emitting_explicit(explicit),
+             emitting = Enum.filter(explicit, &emitting?(target_oids, &1.target)),
              {:ok, rules} <-
                CredentialResolver.load_rule_metadata(
                  scope[:partition],
@@ -1774,9 +1780,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp emitting_explicit(explicit), do: Enum.filter(explicit, &emitting_target?(&1.target))
-
-  defp emitting_target?(target), do: match?({:ok, [_ | _]}, compile_oids(target.oid_configs))
+  defp emitting?(target_oids, target), do: match?({:ok, [_ | _]}, target_oids[target.id])
 
   defp query_identity_uids(_users, %{query_oids?: false}, _actor), do: {:ok, MapSet.new()}
 
@@ -1954,11 +1958,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   defp normalize_target_host(_host), do: nil
 
-  defp compile_profile_target(%SNMPTarget{} = target, profile, actor, opts) do
+  defp compile_profile_target(%SNMPTarget{} = target, target_oids, profile, actor, opts) do
     agent_id = Keyword.get(opts, :agent_id)
     subject = {:snmp_target_ambiguous_oid, target.id, agent_id}
 
-    case compile_oids(target.oid_configs) do
+    case target_oids do
       {:ok, []} ->
         WarningLedger.forget(subject)
         {:ok, nil}
@@ -1975,7 +1979,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp compile_profile_target(_, _, _, _), do: {:ok, nil}
+  defp compile_profile_target(_, _, _, _, _), do: {:ok, nil}
 
   defp compile_polled_target(target, oids, profile, actor, opts) do
     case profile_target_credential(target, profile, actor, opts) do
