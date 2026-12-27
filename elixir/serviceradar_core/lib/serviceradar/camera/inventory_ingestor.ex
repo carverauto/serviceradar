@@ -2559,13 +2559,11 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp ip_address?(_value), do: false
 
   defp mac_like?(value) when is_binary(value) do
-    normalized =
-      value
-      |> String.trim()
-      |> String.replace(":", "")
-      |> String.replace("-", "")
+    trimmed = String.trim(value)
+    normalized = trimmed |> String.replace(":", "") |> String.replace("-", "")
 
-    byte_size(normalized) == 12 and String.match?(normalized, ~r/\A[0-9A-Fa-f]{12}\z/)
+    match?({:error, _}, :inet.parse_strict_address(String.to_charlist(trimmed))) and
+      byte_size(normalized) == 12 and String.match?(normalized, ~r/\A[0-9A-Fa-f]{12}\z/)
   end
 
   defp first_stream_origin(streams),

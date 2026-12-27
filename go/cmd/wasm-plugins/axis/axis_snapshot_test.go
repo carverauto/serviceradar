@@ -53,6 +53,19 @@ func TestAxisSnapshot(t *testing.T) {
 		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
 	}
 
+	standaloneWithPort := axisConfig(true)
+	standaloneWithPort["host"] = "192.0.2.45:8443"
+	// A camera with neither serial nor MAC that inventory reports by its bare IP.
+	portFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
+		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+	}, false)
+	portPages := []map[string]any{
+		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
+		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+	}
+	stillOnly := map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}}
+
 	cases := []struct {
 		name         string
 		config       map[string]any
@@ -175,6 +188,30 @@ func TestAxisSnapshot(t *testing.T) {
 			wantClass:    sdk.CameraSourceFailureNotFound,
 			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
 			wantHost:     "192.0.2.22",
+		},
+		{
+			name:         "a camera configured with a port is asked directly by its bare IP",
+			config:       standaloneWithPort,
+			cameraID:     "192.0.2.45",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:8443",
+		},
+		{
+			name:         "a fleet camera configured with a port is found by its bare IP",
+			config:       portFleet,
+			cameraID:     "192.0.2.45",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:8443",
+		},
+		{
+			name:         "a paged fleet camera configured with a port is found by its bare IP",
+			pages:        portPages,
+			cameraID:     "192.0.2.45",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:8443",
 		},
 		{
 			name:      "a one-camera fleet does not answer for a camera it no longer holds",
