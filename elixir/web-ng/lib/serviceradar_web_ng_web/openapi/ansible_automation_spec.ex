@@ -102,6 +102,34 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
               )
           )
       },
+      (binding_collection() <> "/maintenance/prepare") => %{
+        "post" =>
+          operation("Prepare the Linux maintenance review", "AnsibleMaintenanceReview",
+            body: "AnsibleMaintenancePrepare",
+            human: true,
+            description:
+              human_description(
+                "ansible.controllers.manage, ansible.catalog.view, ansible.runs.view and devices.view",
+                "Takes only catalog playbook IDs on one controller, one per inventory. " <>
+                  "Returns the AWX-verified devices, account and release with a review digest. " <>
+                  "Preparation does not approve or launch."
+              )
+          )
+      },
+      (binding_collection() <> "/maintenance") => %{
+        "post" =>
+          operation("Approve the Linux maintenance review", "AnsibleMaintenanceApproval",
+            body: "AnsibleMaintenanceApprove",
+            status: "201",
+            human: true,
+            description:
+              human_description(
+                "ansible.controllers.manage, ansible.catalog.view, ansible.runs.view and devices.view",
+                "Repeats the AWX reads and requires expected_review_digest to match. " <>
+                  "Saves every selected template's approval or none. Approval runs no jobs."
+              )
+          )
+      },
       (binding_item() <> "/revoke") => %{
         "post" =>
           operation("Revoke a binding version", "AnsibleTemplateBinding",
@@ -248,6 +276,23 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
           ["attributes", "approval_ttl_seconds"]
         ),
       "AnsibleBindingReviewAttributes" => object(review_attributes, Map.keys(review_attributes)),
+      "AnsibleMaintenancePrepare" => object(%{"playbook_ids" => maintenance_playbook_ids()}, ["playbook_ids"]),
+      "AnsibleMaintenanceApprove" =>
+        object(
+          %{"playbook_ids" => maintenance_playbook_ids(), "expected_review_digest" => digest()},
+          ["playbook_ids", "expected_review_digest"]
+        ),
+      "AnsibleMaintenanceReview" =>
+        object(
+          %{
+            "review_digest" => digest(),
+            "sites" => %{"type" => "array", "items" => ref("AnsibleMaintenanceSite")}
+          },
+          ["review_digest", "sites"]
+        ),
+      "AnsibleMaintenanceSite" => object(maintenance_site_properties(), Map.keys(maintenance_site_properties())),
+      "AnsibleMaintenanceApproval" =>
+        object(%{"binding_ids" => %{"type" => "array", "items" => uuid()}}, ["binding_ids"]),
       "AnsibleOperationList" => %{"type" => "array", "items" => ref("AnsibleOperation")},
       "AnsibleOperation" => object(operation_properties(), ["id", "state"]),
       "AnsibleOperationBundle" =>
@@ -678,6 +723,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
       "additionalProperties" => false,
       "properties" => properties,
       "required" => required
+    }
+  end
+
+  defp maintenance_playbook_ids,
+    do: %{"type" => "array", "minItems" => 1, "maxItems" => 10, "uniqueItems" => true, "items" => uuid()}
+
+  defp maintenance_site_properties do
+    device = object(%{"name" => %{"type" => "string"}, "address" => %{"type" => "string"}}, ["name", "address"])
+
+    %{
+      "controller" => %{"type" => "string"},
+      "inventory" => %{"type" => "string"},
+      "template" => %{"type" => "string"},
+      "credential" => %{"type" => "string"},
+      "account" => %{"type" => "string"},
+      "devices" => %{"type" => "array", "items" => device},
+      "execution_image" => %{"type" => "string"},
+      "revision" => %{"type" => "string"}
     }
   end
 

@@ -20,6 +20,10 @@ import (
 // map[string]any by the SDK, where JSON numbers otherwise become float64 and
 // could produce a runtime-dependent digest. The only non-string scalar in the
 // contract is a boolean prompt/enabled value.
+// maintenancePlaybook is the one reviewed release whose preflight also
+// carries the template's default-variable emptiness and the SSH account name.
+const maintenancePlaybook = "upgrade-linux-packages.yml"
+
 const (
 	launchPreflightVerb           = "awx.fetch_launch_preflight"
 	launchPreflightRequestSchema  = "serviceradar.awx_launch_preflight_request.v1"
@@ -147,6 +151,7 @@ type launchPreflightTemplate struct {
 	CredentialIDs          []string                      `json:"credential_ids"`
 	ExecutionEnvironmentID string                        `json:"execution_environment_id"`
 	PromptOnLaunch         launchPreflightPromptOnLaunch `json:"prompt_on_launch"`
+	ExtraVarsEmpty         *bool                         `json:"extra_vars_empty,omitempty"`
 }
 
 // AWX exposes these flags directly on job-template responses. A missing or
@@ -194,6 +199,7 @@ type launchPreflightCredential struct {
 	Name     string                        `json:"name"`
 	Modified string                        `json:"modified"`
 	Type     launchPreflightCredentialType `json:"type"`
+	Username *string                       `json:"username,omitempty"`
 }
 
 type launchPreflightCredentialType struct {
@@ -262,7 +268,7 @@ func runFetchLaunchPreflight(cfg Config) *sdk.Result {
 
 	credentials := make([]launchPreflightCredential, 0, len(req.CredentialIDs))
 	for _, credentialID := range req.CredentialIDs {
-		credential, err := fetchLaunchPreflightCredential(cfg, credentialID)
+		credential, err := fetchLaunchPreflightCredential(cfg, credentialID, firstTemplate.Playbook == maintenancePlaybook)
 		if err != nil {
 			return errorResult(launchPreflightVerb, err)
 		}
@@ -638,6 +644,14 @@ func projectLaunchPreflightTemplate(row map[string]json.RawMessage) (launchPrefl
 		!environmentOK || !credentialsOK || !promptOK {
 		return launchPreflightTemplate{}, false
 	}
+	var extraVarsEmpty *bool
+	if playbook == maintenancePlaybook {
+		empty, ok := launchPreflightExtraVarsEmpty(row["extra_vars"])
+		if !ok {
+			return launchPreflightTemplate{}, false
+		}
+		extraVarsEmpty = &empty
+	}
 	return launchPreflightTemplate{
 		ID:                     id,
 		Name:                   name,
@@ -658,7 +672,23 @@ func projectLaunchPreflightTemplate(row map[string]json.RawMessage) (launchPrefl
 		CredentialIDs:          credentialIDs,
 		ExecutionEnvironmentID: executionEnvironmentID,
 		PromptOnLaunch:         prompt,
+		ExtraVarsEmpty:         extraVarsEmpty,
 	}, true
+}
+
+// launchPreflightExtraVarsEmpty reports whether a template's stored default
+// variables are empty. The variables themselves are never projected.
+func launchPreflightExtraVarsEmpty(raw json.RawMessage) (bool, bool) {
+	value, ok := rawString(raw)
+	if !ok {
+		return false, false
+	}
+	switch strings.TrimSpace(value) {
+	case "", "{}", "---", "--- {}":
+		return true, true
+	default:
+		return false, true
+	}
 }
 
 func rawModified(raw json.RawMessage) (string, bool) {
@@ -997,7 +1027,7 @@ func projectLaunchPreflightInventory(row map[string]json.RawMessage) (launchPref
 	return launchPreflightInventory{ID: id, Name: name, Modified: modified, Kind: kind}, true
 }
 
-func fetchLaunchPreflightCredential(cfg Config, credentialID string) (launchPreflightCredential, error) {
+func fetchLaunchPreflightCredential(cfg Config, credentialID string, withAccount bool) (launchPreflightCredential, error) {
 	response, err := getJSON(cfg, "/api/v2/credentials/"+credentialID+"/")
 	if err != nil {
 		return launchPreflightCredential{}, err
@@ -1010,7 +1040,28 @@ func fetchLaunchPreflightCredential(cfg Config, credentialID string) (launchPref
 	if !ok || credential.ID != credentialID {
 		return launchPreflightCredential{}, fmt.Errorf("AWX returned a mismatched credential")
 	}
+	if withAccount && credential.Type.Kind == "ssh" {
+		username, ok := launchPreflightCredentialUsername(row)
+		if !ok {
+			return launchPreflightCredential{}, fmt.Errorf("AWX machine credential has no verifiable username")
+		}
+		credential.Username = &username
+	}
 	return credential, nil
+}
+
+// launchPreflightCredentialUsername returns only the non-secret account name
+// of a machine credential; no other credential input is read.
+func launchPreflightCredentialUsername(row map[string]json.RawMessage) (string, bool) {
+	inputs, ok := rawObject(row["inputs"])
+	if !ok {
+		return "", false
+	}
+	username, ok := reviewedRawText(inputs["username"], maxAWXCatalogNameBytes, false)
+	if !ok || username == "$encrypted$" {
+		return "", false
+	}
+	return username, true
 }
 
 func projectLaunchPreflightCredential(row map[string]json.RawMessage) (launchPreflightCredential, bool) {

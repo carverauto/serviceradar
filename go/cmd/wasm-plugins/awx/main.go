@@ -2915,6 +2915,24 @@ func projectAWXTemplate(raw json.RawMessage) (map[string]any, bool) {
 	if hasInventory {
 		safe["inventory"] = inventoryID
 	}
+	// Non-secret discovery hints only. Launch preflight independently
+	// verifies the complete credential set and resolved environment.
+	if playbook == maintenancePlaybook {
+		var summary struct {
+			Credentials []struct {
+				ID   int    `json:"id"`
+				Kind string `json:"kind"`
+			} `json:"credentials"`
+		}
+		environment, valid := requiredRawInt(row["execution_environment"], 1, math.MaxInt32)
+		if valid && json.Unmarshal(row["summary_fields"], &summary) == nil && len(summary.Credentials) == 1 {
+			machine := summary.Credentials[0]
+			if machine.Kind == "ssh" && machine.ID > 0 && machine.ID <= math.MaxInt32 {
+				safe["machine_credential_id"] = machine.ID
+				safe["execution_environment"] = environment
+			}
+		}
+	}
 	return safe, true
 }
 

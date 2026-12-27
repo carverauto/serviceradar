@@ -39,6 +39,11 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
 
   def create_binding(conn, params), do: respond(conn, automation().create_binding(scope(conn), params), :created)
 
+  def prepare_maintenance(conn, params), do: respond(conn, automation().prepare_maintenance(scope(conn), params))
+
+  def approve_maintenance(conn, params),
+    do: respond(conn, automation().approve_maintenance(scope(conn), params), :created)
+
   def revoke_binding(conn, %{"id" => id} = params),
     do: respond(conn, automation().revoke_binding(scope(conn), id, Map.delete(params, "id")))
 
@@ -83,7 +88,9 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
         :release_membership,
         :prepare_binding,
         :create_binding,
-        :revoke_binding
+        :revoke_binding,
+        :prepare_maintenance,
+        :approve_maintenance
       ]
 
   defp permission(:weekly_list), do: "ansible.schedules.view"
@@ -92,8 +99,15 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
   defp permission(:cancel), do: "ansible.runs.cancel"
 
   defp permission(action)
-       when action in [:approve_membership, :release_membership, :prepare_binding, :create_binding, :revoke_binding],
-       do: "ansible.controllers.manage"
+       when action in [
+              :approve_membership,
+              :release_membership,
+              :prepare_binding,
+              :create_binding,
+              :revoke_binding,
+              :prepare_maintenance,
+              :approve_maintenance
+            ], do: "ansible.controllers.manage"
 
   defp permission(:bindings), do: "ansible.catalog.view"
   defp permission(_action), do: "ansible.runs.view"

@@ -132,7 +132,47 @@ core:
 
 ## Operator guide
 
-> Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
+### Approve Linux package maintenance once
+
+Set `SERVICERADAR_ANSIBLE_MAINTENANCE=true` on the web and execution services.
+Use the updated AWX agent plugin and refresh the catalog, including existing
+templates, so ServiceRadar can locate the machine credential and execution
+environment. Keep TLS verification enabled for the AWX connection.
+
+The pilot accepts only `upgrade-linux-packages.yml` from the pinned
+[Linux package release](https://github.com/carverauto/serviceradar-ansible/pull/16)
+with its reviewed execution image. The template must support check and run
+modes, use one SSH credential with a username, and have no default variables.
+Its survey must contain only the two ServiceRadar dispatch markers.
+
+1. Open **Settings -> Ansible -> Template bindings** and select a controller.
+   Under **Upgrade Linux packages**, choose one named template per inventory
+   for up to ten inventories.
+2. Select **Review setup**. Expand each device count and check the hostnames,
+   IP addresses, revision and execution image. Check the SSH username AWX
+   reports for each machine credential. Each inventory must have 1 to 100
+   active devices with approved, enabled mappings and literal IP addresses.
+3. Select **Approve once**. ServiceRadar checks AWX again and replaces the
+   selected templates' current approvals with audited versions, all or none.
+   If verification fails, review the selection again. Approval starts no jobs
+   and grants no additional launch permissions.
+
+History shows **Until revoked** for standing approvals. Use **Revoke** on
+the current version to withdraw one. Other time-limited approvals retain
+their expiry. Disabling the pilot blocks new maintenance approvals and use
+of standing approvals while preserving history and holds.
+
+Authorized operators can check or install updates on a subset of approved
+devices without rebooting them.
+Launch and dispatch recheck the reviewer's permissions and approved device
+scope. Changes to eligible devices, addresses, inventory groups or verified
+configuration require a new review. Each execution still needs short-lived
+grants.
+
+See the provisioning API for [reviewer permissions](./ansible-provisioning-api.md#authentication-and-permissions)
+and [maintenance review requests](./ansible-provisioning-api.md#linux-package-maintenance-review).
+
+> For the manual setup steps below, this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
 
 ### 1. Store purpose-scoped AWX API tokens in the credential broker
 
@@ -307,6 +347,8 @@ See [A membership stays `quarantined`](#a-membership-stays-quarantined) for what
 ### 6. Review template bindings
 
 A launch also needs a current approved binding for the AWX job template. Binding review reads existing AWX configuration through the controller's agent; it does not create or change anything in AWX, and it supports non-callback bindings only.
+
+The pilot offers a [standing review for Linux package maintenance](#approve-linux-package-maintenance-once). Use the following steps for a time-limited binding.
 
 1. Open **Settings → Ansible → Template bindings** (requires `ansible.controllers.manage`; listing also requires `ansible.catalog.view`, and choosing memberships requires `ansible.runs.view`).
 2. Choose the controller and a job template, or enter its ID. Check the suggested name, project and inventory if the template is in the catalog. Otherwise, verify the ID in AWX. Approval history loads independently of the catalog. **No saved approvals** means the lookup succeeded and found no versions. If the version lookup fails, the history is unknown.

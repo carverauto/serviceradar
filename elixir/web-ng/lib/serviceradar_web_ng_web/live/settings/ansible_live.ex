@@ -776,6 +776,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
           id="ansible-bindings-tab"
           class="space-y-4"
         >
+          <.live_component
+            module={ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup}
+            id={"maintenance-#{@binding_controller_id}-#{@current_scope.user.id}"}
+            scope={@current_scope}
+            templates={@binding_templates}
+          />
           <ReviewComponents.bindings_panel
             controllers={@review_controllers}
             controller_id={@binding_controller_id}

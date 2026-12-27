@@ -806,6 +806,8 @@ defmodule ServiceRadar.Automation.Ansible.EventIngestor do
         "job_type" => Map.get(template, "job_type"),
         "playbook" => Map.get(template, "playbook"),
         "project" => Map.get(template, "project"),
+        "machine_credential_id" => Map.get(template, "machine_credential_id"),
+        "execution_environment" => Map.get(template, "execution_environment"),
         "inventory" => Map.get(template, "inventory"),
         "survey_enabled" => Map.get(template, "survey_enabled", false),
         "ask_variables_on_launch" => Map.get(template, "ask_variables_on_launch", false),

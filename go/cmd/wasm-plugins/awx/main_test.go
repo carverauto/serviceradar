@@ -3236,3 +3236,30 @@ func TestControllerTransportErrorsNeverReachPluginResults(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestMaintenanceHintsRequireUniqueMachineCredential(t *testing.T) {
+	const template = `{"id":42,"name":"Updates","job_type":"run","playbook":"upgrade-linux-packages.yml","project":7,"inventory":8,"survey_enabled":false,"ask_variables_on_launch":false,"ask_inventory_on_launch":false,"ask_limit_on_launch":true,"ask_credential_on_launch":false,"execution_environment":12,"summary_fields":{"credentials":%s}}`
+	for _, tc := range []struct {
+		credentials string
+		want        bool
+	}{
+		{`[{"id":9,"kind":"ssh","name":"private","inputs":{"password":"secret"}}]`, true},
+		{`[{"id":9,"kind":"ssh"},{"id":10,"kind":"vault"}]`, false},
+		{`[{"id":9,"kind":"cloud"}]`, false},
+		{`[]`, false},
+	} {
+		row, ok := projectAWXTemplate(json.RawMessage(fmt.Sprintf(template, tc.credentials)))
+		if !ok {
+			t.Fatal("template unexpectedly rejected")
+		}
+		if _, exists := row["machine_credential_id"]; exists != tc.want {
+			t.Fatalf("unexpected hint: %v", row)
+		}
+		if tc.want && (row["execution_environment"] != 12 || row["machine_credential_id"] != 9) {
+			t.Fatalf("wrong projection: %v", row)
+		}
+		if strings.Contains(fmt.Sprint(row), "private") || strings.Contains(fmt.Sprint(row), "secret") {
+			t.Fatal("leaked credential details")
+		}
+	}
+}

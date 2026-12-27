@@ -22,6 +22,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
   alias ServiceRadar.Automation.Ansible.HardenedLaunchPlan
   alias ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight
+  alias ServiceRadar.Automation.Ansible.MaintenanceApproval
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher.AshAdapter
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.Targeting
@@ -90,6 +91,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
            authenticated_edge_principal(preflight_state.controller, opts),
          {:ok, preflight_attestation} <-
            attest_live_preflight(preflight_state, dispatcher_identity, now, opts),
+         :ok <-
+           MaintenanceApproval.verify_groups(preflight_state.binding, preflight_state.controller,
+             expected_controller_snapshot: preflight_state.controller_security_snapshot,
+             expected_partition_id: dispatcher_identity.partition_id
+           ),
          post_preflight_now = Keyword.get(opts, :post_preflight_now, now),
          {:ok, launch_state} <- load_launch_state(normalized, adapter, post_preflight_now),
          :ok <- check_delegation(opts, launch_state),
@@ -166,6 +172,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
              normalized.mode,
              now
            ),
+         :ok <- MaintenanceApproval.verify(binding, memberships),
          :ok <- SecureLaunchResolver.validate_addresses(binding, memberships),
          :ok <- require_action_permissions(authorization, callback_contract),
          {:ok, held_device_uids} <- adapter.active_hold_device_uids(scope.device_uids),

@@ -75,6 +75,10 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationSpecTest do
     assert paths["/api/admin/ansible-template-bindings/prepare"]["post"]["responses"]["200"]
     assert "expected_review_digest" in schemas["AnsibleBindingCreate"]["required"]
     refute Map.has_key?(schemas["AnsibleBindingPrepare"]["properties"], "reviewed_launch_snapshot")
+    assert schemas["AnsibleMaintenancePrepare"]["required"] == ["playbook_ids"]
+    assert schemas["AnsibleMaintenancePrepare"]["additionalProperties"] == false
+    assert schemas["AnsibleMaintenanceApprove"]["required"] == ["playbook_ids", "expected_review_digest"]
+    assert "account" in schemas["AnsibleMaintenanceSite"]["required"]
 
     membership = schemas["AnsibleMembership"]["properties"]
     assert membership["canonical_device_uid"] == %{"type" => "string", "nullable" => true}
@@ -121,6 +125,8 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationSpecTest do
       binding["post"],
       paths["/api/admin/ansible-template-bindings/prepare"]["post"],
       paths["/api/admin/ansible-template-bindings/{id}/revoke"]["post"],
+      paths["/api/admin/ansible-template-bindings/maintenance/prepare"]["post"],
+      paths["/api/admin/ansible-template-bindings/maintenance"]["post"],
       launch,
       prepare,
       cancel

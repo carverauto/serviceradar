@@ -38,6 +38,7 @@ routes; an empty API bearer scope grants no configuration access.
 | Weekly delegations | See [Ansible schedule permissions](./ansible.md#rbac-reference). |
 | Approve memberships, release them from quarantine, or revoke bindings | `ansible.controllers.manage` |
 | Prepare or create bindings | `ansible.controllers.manage`, plus [additional permissions for extended approvals](./ansible.md#binding-lifetime) |
+| Prepare or approve Linux package maintenance | `ansible.controllers.manage`, `ansible.catalog.view`, `ansible.runs.view`, and `devices.view` |
 
 If a change requires `settings.credentials.manage` and the caller lacks it,
 the API returns a validation error on the affected controller or repository
@@ -210,7 +211,7 @@ snapshots before they can overwrite device or membership state. Changes to the
 target identity, address, enabled/current state, or linkage evidence still
 invalidate the previous authority.
 
-Template binding review has two phases:
+Time-limited template binding review has two phases:
 
 1. `POST /ansible-template-bindings/prepare` with `controller_id`, `template_id`,
    `project_id`, `inventory_id`, `credential_ids`, `execution_environment_id`,
@@ -230,9 +231,24 @@ Template binding review has two phases:
 
 List versions with
 `GET /ansible-template-bindings?controller_id={uuid}&job_template_id={awx-id}`.
-Revoke a version with `POST /ansible-template-bindings/{id}/revoke` and an empty
-JSON object. These actions review existing AWX configuration; they do not
-provision upstream objects.
+Revoke the current version with `POST /ansible-template-bindings/{id}/revoke` and an empty
+JSON object. If another reviewer replaced the version, reload the history
+and review the current version before retrying.
+
+### Linux package maintenance review
+
+For [standing approval](./ansible.md#approve-linux-package-maintenance-once),
+use the same human reviewer for both requests.
+
+1. Send only `playbook_ids` to `POST /ansible-template-bindings/maintenance/prepare`.
+   Use distinct ServiceRadar catalog playbook UUIDs. Inspect each entry in
+   `sites` for the inventory, template, devices, credential, account, revision
+   and execution image.
+2. Send the same `playbook_ids` and the returned `review_digest` as
+   `expected_review_digest` to `POST /ansible-template-bindings/maintenance`.
+   The service repeats the AWX reads. Success returns HTTP 201 with
+   `binding_ids` for all approved versions. If the review changed, no versions
+   are saved. Prepare again and inspect the new evidence before retrying.
 
 ## Prepare, launch, and observe operations
 

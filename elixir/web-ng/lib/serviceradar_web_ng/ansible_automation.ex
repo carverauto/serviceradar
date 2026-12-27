@@ -134,6 +134,49 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
   def binding_view(binding), do: Map.take(binding, @binding_fields)
 
   @doc """
+  Prepares the single standing review of the Linux maintenance release for
+  named catalog playbooks. Callers supply only playbook IDs.
+  """
+  def prepare_maintenance(scope, params) do
+    with :ok <- exact_keys(params, ["playbook_ids"]),
+         {:ok, review} <- AwxBindingReview.prepare_maintenance(scope, params["playbook_ids"]) do
+      {:ok, maintenance_view(review)}
+    end
+  end
+
+  @doc "Approves a prepared maintenance review if its digest is unchanged. Saves all sites or none."
+  def approve_maintenance(scope, params) do
+    with :ok <- exact_keys(params, ["playbook_ids", "expected_review_digest"]),
+         {:ok, binding_ids} <-
+           AwxBindingReview.approve_maintenance(
+             scope,
+             params["playbook_ids"],
+             params["expected_review_digest"]
+           ) do
+      {:ok, %{binding_ids: binding_ids}}
+    end
+  end
+
+  defp maintenance_view(%{digest: digest, rows: rows}) do
+    %{review_digest: digest, sites: Enum.map(rows, &maintenance_site/1)}
+  end
+
+  defp maintenance_site(row) do
+    snapshot = row.attrs["reviewed_launch_snapshot"]
+
+    %{
+      controller: row.controller,
+      inventory: snapshot["inventory"]["name"],
+      template: snapshot["template"]["name"],
+      credential: hd(snapshot["credentials"])["name"],
+      account: row.account,
+      devices: row.names,
+      execution_image: snapshot["execution_environment"]["image_reference"],
+      revision: snapshot["project"]["scm_revision"]
+    }
+  end
+
+  @doc """
   Lists the AWX inventories that hold current memberships for one controller,
   with the number of proposals in each that await human review.
 
@@ -193,6 +236,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
 
     %{
       playbook_id: playbook.id,
+      maintenance?: metadata["playbook"] == ServiceRadar.Automation.Ansible.MaintenanceApproval.path(),
       name: playbook.name,
       job_template_id: playbook.awx_job_template_id,
       project_id: optional_awx_id(Map.get(metadata, "project")),
