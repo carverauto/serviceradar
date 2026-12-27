@@ -309,27 +309,15 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   end
 
   @doc "Loads enabled `NetflowAppClassificationRule` rows, propagating Ash/DB errors."
-  @spec load_flow_app_rules((-> {:ok, list()} | {:error, term()})) ::
+  @spec load_flow_app_rules((-> {:ok, list() | map()} | {:error, term()})) ::
           {:ok, binary()} | {:error, term()}
   def load_flow_app_rules(flow_rules_fun) do
     case flow_rules_fun.() do
       {:ok, list} when is_list(list) ->
-        rules =
-          Enum.map(list, fn rule ->
-            %{
-              "name" => to_string(rule.id),
-              "app_name" => rule.app_label,
-              "priority" => rule.priority || 0,
-              "protocol" => rule.protocol_num,
-              "dst_port" => rule.dst_port,
-              "src_port" => Map.get(rule, :src_port),
-              "partition" => Map.get(rule, :partition),
-              "src_cidr" => rule.src_cidr && to_string(rule.src_cidr),
-              "dst_cidr" => rule.dst_cidr && to_string(rule.dst_cidr)
-            }
-          end)
+        encode_flow_app_rules(list)
 
-        {:ok, Jason.encode!(%{"rules" => rules})}
+      {:ok, %{results: list}} when is_list(list) ->
+        encode_flow_app_rules(list)
 
       {:error, reason} ->
         {:error, reason}
@@ -343,12 +331,32 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     :exit, reason -> {:error, reason}
   end
 
+  defp encode_flow_app_rules(list) do
+    rules =
+      Enum.map(list, fn rule ->
+        %{
+          "name" => to_string(rule.id),
+          "app_name" => rule.app_label,
+          "priority" => rule.priority || 0,
+          "protocol" => rule.protocol_num,
+          "dst_port" => rule.dst_port,
+          "src_port" => Map.get(rule, :src_port),
+          "partition" => Map.get(rule, :partition),
+          "src_cidr" => rule.src_cidr && to_string(rule.src_cidr),
+          "dst_cidr" => rule.dst_cidr && to_string(rule.dst_cidr)
+        }
+      end)
+
+    {:ok, Jason.encode!(%{"rules" => rules})}
+  end
+
   @doc "Default Ash loader for enabled `NetflowAppClassificationRule` rows."
   @spec default_flow_app_rules() :: {:ok, list()} | {:error, term()}
   def default_flow_app_rules do
     actor = SystemActor.system(:snapshot_sync_worker)
 
     NetflowAppClassificationRule
+    |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(enabled == true)
     |> Ash.read(actor: actor)
   end

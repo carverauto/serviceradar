@@ -266,6 +266,7 @@ _INBOX.media-worker
       - "telemetry.writer.exposure.load"
       - "$KV.SERVICERADAR_WRITER_SNAPSHOTS.>"
       - "$KV.SERVICERADAR_WRITER_LEASES.>"
+      - "$KV.serviceradar_cutover.>"
       - "$O.SERVICERADAR_WRITER_PAYLOADS.>"
       - "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
       - "exposure.snapshots.>"

@@ -267,6 +267,16 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
             {:ok, Jason.encode!(%{"config" => cfg})}
 
+          "$JS.API.STREAM.MSG.GET.KV_serviceradar_cutover" ->
+            case Agent.get(streams, & &1[:cutover_value]) do
+              nil -> {:ok, Jason.encode!(%{"error" => %{"code" => 404, "err_code" => 10_037}})}
+              val -> {:ok, Jason.encode!(%{"message" => %{"data" => Base.encode64(val)}})}
+            end
+
+          "$KV.serviceradar_cutover.scale-alert-evaluation-pipeline" ->
+            Agent.update(streams, &Map.put(&1, :cutover_value, body))
+            {:ok, Jason.encode!(%{"stream" => "KV_serviceradar_cutover", "seq" => 1})}
+
           "$JS.API.CONSUMER.INFO." <> rest ->
             case Agent.get(streams, & &1.durables[rest]) do
               nil -> {:ok, Jason.encode!(%{error: %{code: 404}})}
@@ -320,7 +330,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert :ok =
                StateStreamReconciler.reconcile_with(request,
                  profile: :compact,
-                 otlp_subjects: subjects
+                 otlp_subjects: subjects,
+                 cutover_ready?: fn -> true end
                )
 
       snapshot =
@@ -365,6 +376,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1
+      assert st.streams["KV_serviceradar_cutover"]["config"]["allow_direct"] == true
+      assert st.cutover_value == "open"
 
       for bucket <- ~w(telemetry_block_leases SERVICERADAR_WRITER_LEASES) do
         config = st.streams["KV_#{bucket}"]["config"]

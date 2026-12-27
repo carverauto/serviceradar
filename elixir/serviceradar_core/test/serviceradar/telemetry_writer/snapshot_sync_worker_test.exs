@@ -29,7 +29,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
         Loaders.load_all(
           query_fun: query_fun,
           settings_loader: fn -> {:ok, %{Settings.defaults() | version: 4}} end,
-          flow_app_rules_fun: fn -> {:ok, flow_rules} end
+          flow_app_rules_fun: fn -> {:ok, %Ash.Page.Keyset{results: flow_rules}} end
         )
 
       assert settings.version == 4
