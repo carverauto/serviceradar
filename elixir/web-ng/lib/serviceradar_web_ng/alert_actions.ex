@@ -64,8 +64,7 @@ defmodule ServiceRadarWebNG.AlertActions do
   @deliveries_permission "notifications.deliveries.view"
   @channels_permission "notifications.channels.view"
 
-  # Bounds the fan-out of one bulk submission. The list surface renders a
-  # bounded page, so a larger selection can only come from a crafted payload.
+  # Bound per-alert reads and transactions independently of UI pagination.
   @bulk_limit 50
 
   # Bounded delivery history rendered inline on the alert page. The full log is
@@ -309,12 +308,12 @@ defmodule ServiceRadarWebNG.AlertActions do
   @doc """
   Applies `:acknowledge`, `:snooze`, or `:unsnooze` to a bounded selection of alerts.
 
-  Every id is re-authorized and re-loaded server-side; `visible_ids` is the set
-  the server itself rendered for the caller's active filter, so a client-supplied
-  id outside it is refused without disclosing whether it exists.
+  The caller's authority is refreshed once per batch. Each alert is loaded
+  under the caller's read policy. The list UI can also supply `visible_ids`
+  to restrict the selection to its rendered results.
 
-  Returns `%{succeeded: [id], failed: [{id, reason}]}`. A partial failure is
-  never reported as success.
+  Returns `{:ok, %{succeeded: [id], failed: [{id, reason}]}}` even when
+  individual actions fail. Check `failed` for per-alert errors.
   """
   @spec bulk(map(), :acknowledge | :snooze | :unsnooze, [String.t()], keyword()) ::
           {:ok, %{succeeded: [String.t()], failed: [{String.t(), String.t()}]}}
