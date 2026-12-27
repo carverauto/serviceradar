@@ -1253,7 +1253,6 @@ mod tests {
             Some(usable_ip),
         ));
     }
-    use super::*;
 
     fn test_engine(capture_flags: CaptureFlags) -> ClassifierEngine {
         let pack = Arc::new(RulePack::bundled().expect("bundled rule pack validates"));
