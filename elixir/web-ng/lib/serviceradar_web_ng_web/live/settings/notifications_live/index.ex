@@ -2068,7 +2068,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     Alert
     |> Ash.Query.for_read(:active)
     |> Ash.Query.sort(created_at: :desc)
-    |> Ash.Query.load([:device])
     |> Ash.Query.limit(limit)
     |> Ash.read(scope: scope)
     |> case do

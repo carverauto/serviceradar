@@ -83,7 +83,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
           "body" => %{
             "text" => "{{ snapshot.title }}",
             "status" => "{{ alert.status }}",
-            "message" => "{{ snapshot.message }}"
+            "message" => "{{ snapshot.message }}",
+            "event_action" => "{{ delivery.event_action }}",
+            "dedupe_key" => "{{ delivery.dedupe_key }}"
           }
         },
         "success" => %{"status" => [200]},
@@ -104,6 +106,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
     assert request.body["text"] == "ServiceRadar test notification"
     assert request.body["status"] == "pending"
     assert request.body["message"] =~ "test notification from ServiceRadar"
+    assert request.body["event_action"] == "trigger"
+    assert request.body["dedupe_key"] == "test-send:" <> delivery_id
   end
 
   defp capture(status, response) do

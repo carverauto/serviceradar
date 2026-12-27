@@ -44,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   alias Palisade.OutboundURLPolicy
   alias ServiceRadar.Automation.Northbound.ActionRedaction
   alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadar.Notifications.Dispatcher
   alias ServiceRadar.Notifications.Renderer
   alias ServiceRadar.Notifications.Transport.Request
   alias ServiceRadar.Notifications.Transport.Result
@@ -561,8 +562,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   defp request(provider, config, secrets, rendered) do
+    delivery_id = Ecto.UUID.generate()
+    dedupe_key = "test-send:" <> delivery_id
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
     %Request{
-      delivery_id: Ecto.UUID.generate(),
+      delivery_id: delivery_id,
+      dedupe_key: dedupe_key,
       alert_id: nil,
       channel_id: nil,
       provider_key: Map.get(provider, :provider_key),
@@ -583,7 +589,25 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
         "template_context" => %{
           "alert" => sample_alert(),
           "snapshot" => sample_alert(),
-          "channel" => %{"id" => @test_id, "execution_route" => "control_plane"},
+          "channel" => %{"id" => @test_id, "name" => "Unsaved test channel", "execution_route" => "control_plane"},
+          "provider" => %{
+            "key" => Map.get(provider, :provider_key),
+            "display_name" => Map.get(provider, :display_name)
+          },
+          "delivery" => %{
+            "id" => delivery_id,
+            "state" => "dispatching",
+            "attempt_count" => 1,
+            "max_attempts" => 1,
+            "occurrence_count" => 1,
+            "dedupe_key" => dedupe_key,
+            "payload_format" => to_string(rendered.payload_format),
+            "queued_at" => now,
+            "started_at" => now,
+            "lifecycle_reason" => "fire",
+            "event_action" => to_string(Dispatcher.event_action(:fire))
+          },
+          "system" => %{"now" => now},
           "links" => test_links()
         }
       }
