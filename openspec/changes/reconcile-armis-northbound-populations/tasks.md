@@ -128,7 +128,10 @@
   reconciliation equations; Test 2 asserts per-ID ledger outcomes match sent and
   withheld sets; the transitive three-device component test checks zero partial
   merges, persisted `component_block` decision coverage, and all three IDs
-  remaining eligible on distinct canonical UIDs.
+  remaining eligible on distinct canonical UIDs; the overlapping-query test
+  checks that duplicate occurrences are counted in the run accounting while
+  each Armis ID is sent and ledgered exactly once. Every ledger check is bound
+  to the collection ID of the sync run that was ingested.
 - [x] 7.4 Add UI tests for a fully reconciled run, a transport-successful but
   withheld run, stale/missing collection state, duplicate occurrences, and a
   stopped batch with unattempted IDs.
