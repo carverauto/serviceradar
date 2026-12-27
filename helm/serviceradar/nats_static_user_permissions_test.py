@@ -121,6 +121,7 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
             for subject in (
                 "$KV.SERVICERADAR_WRITER_SNAPSHOTS.settings",
                 "$KV.SERVICERADAR_WRITER_LEASES.b001",
+                "$KV.serviceradar_cutover.scale-alert-evaluation-pipeline",
                 "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
                 "$O.SERVICERADAR_WRITER_PAYLOADS.M.example",
                 "$JS.API.STREAM.INFO.KV_SERVICERADAR_WRITER_SNAPSHOTS",

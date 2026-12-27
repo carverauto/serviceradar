@@ -18,14 +18,19 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   alias ServiceRadar.Edge.DirectLeafScope
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.StateBucketSizing
+  alias ServiceRadar.Observability.StatefulAlertEngine.Rollout
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
   require Logger
 
   @default_interval_ms to_timeout(minute: 5)
+  @default_retry_ms 5_000
   @default_initial_delay_ms 1_000
-  @default_timeout_ms 5_000
+  @default_timeout_ms 15_000
+  @durable_concurrency 8
+  @cutover_bucket "serviceradar_cutover"
+  @cutover_key "scale-alert-evaluation-pipeline"
   @mutable_fields ~w(subjects max_bytes max_age max_msgs_per_subject)
 
   defstruct [
@@ -115,6 +120,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, state_cfg),
          :ok <- ensure_stream(request_fun, dlq_cfg),
          :ok <- ensure_stream(request_fun, snmp_cfg),
+         :ok <- ensure_cutover_marker(request_fun, replicas, opts),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
          :ok <-
            ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
@@ -126,11 +132,16 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   end
 
   defp ensure_durables(request_fun, specs) do
-    Enum.reduce_while(specs, :ok, fn spec, :ok ->
-      case ensure_durable(request_fun, spec) do
-        :ok -> {:cont, :ok}
-        {:error, _} = err -> {:halt, err}
-      end
+    specs
+    |> Task.async_stream(&ensure_durable(request_fun, &1),
+      max_concurrency: @durable_concurrency,
+      ordered: false,
+      timeout: @default_timeout_ms + 5_000
+    )
+    |> Enum.reduce_while(:ok, fn
+      {:ok, :ok}, :ok -> {:cont, :ok}
+      {:ok, {:error, _} = err}, :ok -> {:halt, err}
+      {:exit, reason}, :ok -> {:halt, {:error, {:durable_task_exit, reason}}}
     end)
   end
 
@@ -166,10 +177,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
   @impl true
   def handle_info(:reconcile, state) do
-    {_result, next_state} = run_reconcile(state)
+    {result, next_state} = run_reconcile(state)
 
     if state.interval_ms > 0 do
-      Process.send_after(self(), :reconcile, state.interval_ms)
+      delay =
+        if next_state.reconciled_count == 0 or match?({:error, _}, result),
+          do: min(state.interval_ms, @default_retry_ms),
+          else: state.interval_ms
+
+      Process.send_after(self(), :reconcile, delay)
     end
 
     {:noreply, next_state}
@@ -194,7 +210,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
         {:ok, state}
 
       {:error, reason} = err ->
-        Logger.debug("STATE_V1 reconcile deferred", reason: inspect(reason))
+        Logger.warning("STATE_V1 reconcile deferred", reason: inspect(reason))
         {err, %{state | last_error: reason}}
     end
   end
@@ -310,6 +326,41 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     else
       {:ok, other} -> {:error, {:stream_unavailable, stream, other}}
       {:error, _} = err -> err
+    end
+  end
+
+  defp ensure_cutover_marker(request_fun, replicas, opts) do
+    if Keyword.get(opts, :cutover_ready?, fn -> Rollout.admission_ready() == :ok end).() do
+      cfg = %{
+        name: "KV_#{@cutover_bucket}",
+        subjects: ["$KV.#{@cutover_bucket}.>"],
+        storage: "file",
+        retention: "limits",
+        discard: "new",
+        max_msgs_per_subject: 1,
+        max_bytes: 1_048_576,
+        allow_direct: true,
+        deny_delete: true,
+        allow_rollup_hdrs: true,
+        num_replicas: replicas
+      }
+
+      subj = "$KV.#{@cutover_bucket}.#{@cutover_key}"
+      get_req = Jason.encode!(%{"last_by_subj" => subj})
+
+      with :ok <- ensure_stream(request_fun, cfg),
+           {:ok, body} <- request_fun.("$JS.API.STREAM.MSG.GET.KV_#{@cutover_bucket}", get_req),
+           {:ok, decoded} <- Jason.decode(body) do
+        case decoded do
+          %{"message" => _} -> :ok
+          %{"error" => %{"code" => 404}} -> api_ok(request_fun.(subj, "open"))
+          %{"error" => %{"err_code" => 10_037}} -> api_ok(request_fun.(subj, "open"))
+          %{"error" => err} -> {:error, {:cutover_marker_error, err}}
+          other -> {:error, {:invalid_cutover_marker_response, other}}
+        end
+      end
+    else
+      :ok
     end
   end
 
@@ -449,26 +500,16 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp api_ok({:error, _} = err), do: err
 
   defp non_blank_env(name) do
-    case System.get_env(name) do
-      value when is_binary(value) ->
-        trimmed = String.trim(value)
-        if trimmed != "", do: trimmed
-
-      _ ->
-        nil
-    end
+    with value when is_binary(value) <- System.get_env(name),
+         trimmed when trimmed != "" <- String.trim(value),
+         do: trimmed,
+         else: (_ -> nil)
   end
 
   defp parse_positive_env(name) do
-    case non_blank_env(name) do
-      nil ->
-        nil
-
-      raw ->
-        case Integer.parse(raw) do
-          {n, ""} when n > 0 -> n
-          _ -> nil
-        end
-    end
+    with raw when is_binary(raw) <- non_blank_env(name),
+         {n, ""} when n > 0 <- Integer.parse(raw),
+         do: n,
+         else: (_ -> nil)
   end
 end

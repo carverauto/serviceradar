@@ -195,12 +195,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     replicas = Keyword.get(opts, :replicas, 1)
 
     with {:ok, conn} <- connect(opts) do
-      request = fn subject, body ->
-        case Gnat.request(conn, subject, body, receive_timeout: @default_timeout_ms) do
-          {:ok, %{body: resp}} -> {:ok, resp}
-          {:error, _} = error -> error
-        end
-      end
+      request = fn subject, body -> jetstream_request(conn, subject, body) end
 
       kv_cfg = %{
         name: "KV_#{manifest}",
@@ -210,12 +205,26 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
         storage: "file",
         num_replicas: replicas,
         max_msgs_per_subject: 1,
-        max_bytes: kv_max
+        max_bytes: kv_max,
+        allow_direct: true,
+        deny_delete: true,
+        allow_rollup_hdrs: true
       }
 
       with {:ok, _} <- StateBucketSizing.ensure(request, "KV_#{manifest}", kv_cfg, kv_max),
            {:ok, _} <- ensure_object_bucket(conn, payload, obj_max, replicas) do
         :ok
+      end
+    end
+  end
+
+  defp jetstream_request(conn, subject, body) do
+    with {:ok, %{body: resp}} <-
+           Gnat.request(conn, subject, body, receive_timeout: @default_timeout_ms),
+         {:ok, decoded} <- Jason.decode(resp) do
+      case decoded do
+        %{"error" => error} -> {:error, error}
+        reply -> {:ok, reply}
       end
     end
   end
