@@ -96,7 +96,9 @@ defmodule ServiceRadarCore.MixProject do
       # CVE-2026-124283: fixed in 3.38.0.
       # EEF-CVE-2026-141257, -149518, -137158, -137151: authorization bypasses;
       # fixed in 3.42.1.
-      {:ash, "~> 3.42.1"},
+      # EEF-CVE-2026-133554, -140865, -147603, -147785, -154312, -155842:
+      # policy and field-policy disclosure fixes; fixed in 3.43.0.
+      {:ash, "~> 3.43.0"},
       # The floors below are the first releases carrying the fixes for the Hex
       # advisories open against the previously locked versions
       # (`mix hex.audit`); do not lower them. The ash_postgres floor covers
