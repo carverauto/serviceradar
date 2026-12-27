@@ -296,7 +296,7 @@ async fn main() -> Result<()> {
                     args.allow_root,
                 )?;
                 capture_plan.mark_missing(handles.unopened());
-                capture_plan.mark_missing(runtime.unresolved_interfaces());
+                capture_plan.mark_missing(runtime.vanished_interfaces());
                 capture_plan.mark_disabled(runtime.disabled_interfaces());
                 capture_plan.mark_payload_unavailable(runtime.payload_unavailable_interfaces());
                 _capture_handles = Some(handles);

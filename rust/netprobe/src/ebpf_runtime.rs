@@ -92,7 +92,7 @@ pub struct NetprobeEbpfRuntime {
     // close those channels and disconnect the agent. Hold them open (no producer).
     _fingerprint_keepalive: Option<broadcast::Sender<FingerprintEvent>>,
     _dpi_keepalive: Option<broadcast::Sender<DpiEvent>>,
-    unresolved_interfaces: Vec<String>,
+    vanished_interfaces: Vec<String>,
     disabled_interfaces: Vec<String>,
     payload_unavailable_interfaces: Vec<String>,
     _ebpf: Ebpf,
@@ -200,7 +200,7 @@ impl NetprobeEbpfRuntime {
                 _sampling_runtime: Some(capture.sampling_runtime),
                 _fingerprint_keepalive: None,
                 _dpi_keepalive: capture.dpi_keepalive,
-                unresolved_interfaces: capture.unresolved_interfaces,
+                vanished_interfaces: capture.vanished_interfaces,
                 disabled_interfaces: capture.disabled_interfaces,
                 payload_unavailable_interfaces: capture.payload_unavailable_interfaces,
                 _ebpf: ebpf,
@@ -243,17 +243,17 @@ impl NetprobeEbpfRuntime {
             _sampling_runtime: None,
             _fingerprint_keepalive: Some(fingerprint_events),
             _dpi_keepalive: Some(dpi_events),
-            unresolved_interfaces: Vec::new(),
+            vanished_interfaces: Vec::new(),
             disabled_interfaces: Vec::new(),
             payload_unavailable_interfaces: Vec::new(),
             _ebpf: ebpf,
         }
     }
 
-    /// Configured interfaces that could not be resolved at startup and were
-    /// left out of capture.
-    pub fn unresolved_interfaces(&self) -> &[String] {
-        &self.unresolved_interfaces
+    /// Configured interfaces that disappeared before they could be resolved
+    /// at startup and were left out of capture.
+    pub fn vanished_interfaces(&self) -> &[String] {
+        &self.vanished_interfaces
     }
 
     /// Configured interfaces that exist but whose capture setup failed and was
@@ -270,7 +270,7 @@ impl NetprobeEbpfRuntime {
 }
 
 struct CaptureRuntimes {
-    unresolved_interfaces: Vec<String>,
+    vanished_interfaces: Vec<String>,
     disabled_interfaces: Vec<String>,
     payload_unavailable_interfaces: Vec<String>,
     classifier_runtime: Option<AfXdpClassifierRuntime>,
@@ -298,15 +298,17 @@ fn start_capture(
     let mut default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
     *default_route_capture |=
         default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
-    let (interfaces, unresolved_mirrors, mirror_resolution) = resolve_capture_interfaces(
-        &config.capture_interfaces,
-        &default_route_carriers,
-        |name| af_xdp::resolve_interfaces(&[name.to_owned()]),
-    )?;
+    let (interfaces, unresolved_mirrors, vanished_interfaces, mirror_resolution) =
+        resolve_capture_interfaces(
+            &config.capture_interfaces,
+            &default_route_carriers,
+            |name| af_xdp::resolve_interfaces(&[name.to_owned()]),
+        )?;
 
+    let observing_interface = observing_interface_name(&interfaces, &default_route_carriers);
     let fingerprint_accumulator = FingerprintAccumulator::default();
     let p0f_runtime = P0fSignatureRuntime::start_from_ebpf(
-        fingerprint_interface_name(config),
+        observing_interface.clone(),
         ebpf,
         fingerprint_events,
         fingerprint_gate,
@@ -316,28 +318,22 @@ fn start_capture(
     // Passive device census: consumes the l2_observations ring the TC
     // ingress classifier feeds. Started before the allowlist is populated
     // so no observation is produced before there is a reader.
-    let census_runtime = DeviceCensusRuntime::start_from_ebpf(
-        fingerprint_interface_name(config),
-        ebpf,
-        census_snapshots,
-    )
-    .context("failed to start passive device census runtime")?;
+    let census_runtime =
+        DeviceCensusRuntime::start_from_ebpf(observing_interface.clone(), ebpf, census_snapshots)
+            .context("failed to start passive device census runtime")?;
 
     // The mDNS collector is optional in the strong sense: it identifies
     // devices the census has already found, so losing it costs device TYPE
     // and nothing else. It must never be able to take down the census that
     // supplies the MAC binding it enriches.
-    let mdns_runtime = match MdnsRuntime::start_from_ebpf(
-        fingerprint_interface_name(config),
-        ebpf,
-        mdns_snapshots.clone(),
-    ) {
-        Ok(runtime) => Some(runtime),
-        Err(err) => {
-            log::warn!("netprobe mDNS collector disabled: {err:#}");
-            None
-        }
-    };
+    let mdns_runtime =
+        match MdnsRuntime::start_from_ebpf(observing_interface, ebpf, mdns_snapshots.clone()) {
+            Ok(runtime) => Some(runtime),
+            Err(err) => {
+                log::warn!("netprobe mDNS collector disabled: {err:#}");
+                None
+            }
+        };
     let mdns_status = if mdns_runtime.is_some() {
         "mDNS active"
     } else {
@@ -370,7 +366,11 @@ fn start_capture(
     *default_route_capture |= has_carrier_tap;
     let tap_names = interface_names(&tap_interfaces);
     let mirror_names = interface_names(&binding.mirrors);
-    let mut disabled_interfaces = Vec::new();
+    let mut disabled_interfaces: Vec<String> = unresolved_mirrors
+        .iter()
+        .filter(|name| !vanished_interfaces.contains(name))
+        .cloned()
+        .collect();
     if let Err(err) =
         isolate_unresolved_mirrors(has_carrier_tap, &unresolved_mirrors, mirror_resolution)
     {
@@ -535,7 +535,7 @@ fn start_capture(
     };
 
     Ok(CaptureRuntimes {
-        unresolved_interfaces: unresolved_mirrors,
+        vanished_interfaces,
         disabled_interfaces,
         payload_unavailable_interfaces,
         classifier_runtime,
@@ -556,11 +556,17 @@ fn flow_attribution_runtime_config(config: &Config) -> FlowAttributionRuntimeCon
     }
 }
 
-fn fingerprint_interface_name(config: &Config) -> String {
-    match config.capture_interfaces.as_slice() {
-        [interface] => interface.clone(),
-        _ => "ebpf".to_owned(),
-    }
+// The interface census, mDNS and p0f observe on: the first resolved confirmed
+// default-route carrier, else the first resolved interface.
+fn observing_interface_name(
+    interfaces: &[af_xdp::AfXdpInterface],
+    carriers: &DefaultRouteCarriers,
+) -> String {
+    interfaces
+        .iter()
+        .find(|interface| carriers.is_confirmed_carrier(&interface.name))
+        .or_else(|| interfaces.first())
+        .map_or_else(|| "ebpf".to_owned(), |interface| interface.name.clone())
 }
 
 fn partition_capture_interfaces<F>(
@@ -582,21 +588,31 @@ where
     (tap_interfaces, af_xdp_interfaces)
 }
 
+type ResolvedCaptureInterfaces = (
+    Vec<af_xdp::AfXdpInterface>,
+    Vec<String>,
+    Vec<String>,
+    Result<()>,
+);
+
 // Resolves each configured interface on its own. A confirmed default-route
 // carrier that cannot be resolved is fatal; any other unresolved interface is
 // returned by name with the combined error so the caller can isolate it like
 // any other mirror setup failure, even while incomplete discovery keeps every
-// resolved interface off XDP.
+// resolved interface off XDP. Returns the resolved interfaces, every
+// unresolved name, the subset of those that no longer exist, and the combined
+// resolution error.
 fn resolve_capture_interfaces<R>(
     names: &[String],
     carriers: &DefaultRouteCarriers,
     resolve: R,
-) -> Result<(Vec<af_xdp::AfXdpInterface>, Vec<String>, Result<()>)>
+) -> Result<ResolvedCaptureInterfaces>
 where
     R: Fn(&str) -> Result<Vec<af_xdp::AfXdpInterface>>,
 {
     let mut interfaces = Vec::new();
     let mut unresolved = Vec::new();
+    let mut vanished = Vec::new();
     let mut errors = Vec::new();
     for name in names {
         match resolve(name) {
@@ -605,6 +621,9 @@ where
                 return Err(err.context("failed to resolve capture interfaces"));
             }
             Err(err) => {
+                if interface_vanished(&err) {
+                    vanished.push(name.clone());
+                }
                 unresolved.push(name.clone());
                 errors.push(format!("{err:#}"));
             }
@@ -618,7 +637,15 @@ where
             errors.join("; ")
         ))
     };
-    Ok((interfaces, unresolved, mirror_resolution))
+    Ok((interfaces, unresolved, vanished, mirror_resolution))
+}
+
+fn interface_vanished(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<io::Error>().is_some_and(|err| {
+            err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ENODEV)
+        })
+    })
 }
 
 // Folds the carriers confirmed and the mirrors promoted while binding into the
@@ -2792,9 +2819,9 @@ mod mode_tests {
         adopt_binding_carriers, allowlist_entry_config, attach_capture_tc_programs,
         bind_mirrors_rechecking_routes, build_allowlist_entries, collect_default_route,
         collect_nexthop, default_route_carriers, default_route_ifindexes, interface_names,
-        isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align, parse_netlink_dump,
-        parse_proc_net_route_defaults, partition_capture_interfaces, resolve_capture_interfaces,
-        resolve_nexthop_ifindexes, retry_interrupted_dump,
+        isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align, observing_interface_name,
+        parse_netlink_dump, parse_proc_net_route_defaults, partition_capture_interfaces,
+        resolve_capture_interfaces, resolve_nexthop_ifindexes, retry_interrupted_dump,
     };
 
     // eBPF ABI (rust/netprobe/ebpf/src/lib.rs): INTERFACE_FLAG_TC_TAP = 1 << 0.
@@ -3485,7 +3512,7 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
         };
 
         let carriers = known_carriers(&["eth0"]);
-        let (interfaces, unresolved, mirror_resolution) =
+        let (interfaces, unresolved, _, mirror_resolution) =
             resolve_capture_interfaces(&names, &carriers, resolve).unwrap();
         assert_eq!(interfaces, vec![iface("eth0", 2, 1)]);
         assert_eq!(unresolved, vec!["eth-mirror1".to_owned()]);
@@ -3499,7 +3526,7 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
 
         let mirror_only = vec!["eth-mirror1".to_owned()];
         let no_carriers = known_carriers(&[]);
-        let (interfaces, unresolved, mirror_resolution) =
+        let (interfaces, unresolved, _, mirror_resolution) =
             resolve_capture_interfaces(&mirror_only, &no_carriers, resolve).unwrap();
         assert!(interfaces.is_empty());
         let has_carrier_tap =
@@ -3524,7 +3551,7 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
             }
         };
 
-        let (interfaces, unresolved, mirror_resolution) =
+        let (interfaces, unresolved, _, mirror_resolution) =
             resolve_capture_interfaces(&names, &carriers, resolve).unwrap();
         assert_eq!(unresolved, vec!["eth-mirror1".to_owned()]);
         let (taps, mirrors) =
@@ -3544,7 +3571,7 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
                 other => anyhow::bail!("{other} vanished"),
             }
         };
-        let (interfaces, unresolved, mirror_resolution) =
+        let (interfaces, unresolved, _, mirror_resolution) =
             resolve_capture_interfaces(&mirrors_only, &no_confirmed, mirror2_vanished).unwrap();
         let (taps, _) =
             partition_capture_interfaces(&interfaces, |name| no_confirmed.contains(name));
@@ -3566,6 +3593,54 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
     }
 
     #[test]
+    fn census_and_mdns_observe_the_confirmed_carrier_in_mixed_mode() {
+        let interfaces = vec![iface("eth0", 2, 1), iface("eth1", 3, 4)];
+        assert_eq!(
+            observing_interface_name(&interfaces, &known_carriers(&["eth0"])),
+            "eth0"
+        );
+        assert_eq!(
+            observing_interface_name(&interfaces, &known_carriers(&["eth1"])),
+            "eth1"
+        );
+        assert_eq!(
+            observing_interface_name(&interfaces[1..], &known_carriers(&[])),
+            "eth1"
+        );
+        assert_eq!(
+            observing_interface_name(&[], &known_carriers(&["eth0"])),
+            "ebpf"
+        );
+    }
+
+    #[test]
+    fn only_a_vanished_interface_is_reported_as_vanished() {
+        let names = vec![
+            "eth0".to_owned(),
+            "eth-gone".to_owned(),
+            "eth-nodev".to_owned(),
+            "eth-unreadable".to_owned(),
+        ];
+        let resolve = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
+            let err = match name {
+                "eth0" => return Ok(vec![iface("eth0", 2, 1)]),
+                "eth-gone" => std::io::Error::from(std::io::ErrorKind::NotFound),
+                "eth-nodev" => std::io::Error::from_raw_os_error(nix::libc::ENODEV),
+                _ => std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            };
+            Err(anyhow::Error::new(err).context(format!("failed to resolve ifindex for {name}")))
+        };
+
+        let (interfaces, unresolved, vanished, resolution) =
+            resolve_capture_interfaces(&names, &known_carriers(&["eth0"]), resolve).unwrap();
+
+        assert_eq!(interfaces, vec![iface("eth0", 2, 1)]);
+        assert_eq!(unresolved, names[1..].to_vec());
+        assert_eq!(vanished, names[1..3].to_vec());
+        assert!(resolution.is_err());
+    }
+
+    #[test]
     fn a_carrier_that_failed_resolution_never_permits_isolating_a_mirror_failure() {
         let names = vec!["eth-a".to_owned(), "eth-b".to_owned()];
         let resolve = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
@@ -3575,7 +3650,7 @@ eth-lan\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
             }
         };
         let startup = known_carriers(&[]);
-        let (interfaces, unresolved, mirror_resolution) =
+        let (interfaces, unresolved, _, mirror_resolution) =
             resolve_capture_interfaces(&names, &startup, resolve).unwrap();
         assert_eq!(unresolved, vec!["eth-a".to_owned()]);
         let (taps, candidates) =
