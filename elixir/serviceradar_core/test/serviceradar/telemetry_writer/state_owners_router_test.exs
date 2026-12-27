@@ -274,7 +274,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
   end
 
   describe "AnalyticsOwner defaults DB contracts (R16, R17, R18)" do
-    test "current_fence queries MAX finding_version by canonical key and propagates errors" do
+    test "current_fence queries version_fence by primary key in platform.analytics_inventory_fences and propagates errors" do
       parent = self()
 
       Process.put(:fake_router_repo_query, fn sql, params ->
@@ -283,11 +283,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       end)
 
       assert {:ok, 3} = InventoryDefaults.current_fence("CVE-2026-0001", FakeRepo)
-      assert_received {:fence_query, sql, ["CVE-2026-0001", nil]}
-      assert sql =~ "MAX((unmapped ->> 'finding_version')::bigint)"
-      assert sql =~ "unmapped ->> 'finding_id' = $1::text"
+      assert_received {:fence_query, sql, ["CVE-2026-0001"]}
+      assert sql =~ "platform.analytics_inventory_fences"
+      assert sql =~ "WHERE finding_id = $1::text"
+      refute sql =~ "platform.ocsf_events"
 
-      Process.put(:fake_router_repo_query, fn _sql, _params -> {:ok, %{rows: [[nil]]}} end)
+      Process.put(:fake_router_repo_query, fn _sql, _params -> {:ok, %{rows: []}} end)
       assert {:ok, nil} = InventoryDefaults.current_fence("CVE-2026-0001", FakeRepo)
 
       Process.put(:fake_router_repo_query, fn _sql, _params -> {:error, :db_unavailable} end)
@@ -299,7 +300,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
                InventoryDefaults.current_fence("  ", FakeRepo)
     end
 
-    test "upsert_finding accepts non-UUID CVE findings and package-change signals" do
+    test "upsert_finding persists fence state in platform.analytics_inventory_fences and builds OCSF events" do
       parent = self()
       ts_ns = 1_765_500_000_123_000_000
 
@@ -322,28 +323,34 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
           })
       }
 
-      assert {:ok, %{id: event_id, producer_kind: "vulnerability_assessment"}} =
-               InventoryDefaults.upsert_finding(vuln_payload, FakeRepo)
+      assert {:ok,
+              %{
+                id: event_id,
+                producer_kind: "vulnerability_assessment",
+                class_uid: 2002,
+                category_uid: 2,
+                type_uid: 200_203,
+                activity_id: 3,
+                activity_name: "Close",
+                severity_id: 4,
+                status: "resolved",
+                unmapped: unmapped
+              }} = InventoryDefaults.upsert_finding(vuln_payload, FakeRepo)
 
       assert event_id == "019b1000-177b-7a1e-bab5-602e422df0f9"
 
-      assert_received {:upsert_finding, _sql,
+      assert_received {:upsert_finding, sql,
                        [
-                         id_bin,
-                         _,
-                         2002,
-                         2,
-                         200_203,
+                         "CVE-2026-0001",
                          3,
-                         "Close",
-                         4,
+                         id_bin,
                          "resolved",
-                         _,
-                         _,
-                         unmapped,
-                         nil
+                         nil,
+                         %DateTime{}
                        ]}
 
+      assert sql =~ "INSERT INTO platform.analytics_inventory_fences"
+      refute sql =~ "platform.ocsf_events"
       assert Ecto.UUID.load!(id_bin) == event_id
       assert unmapped["finding_id"] == "CVE-2026-0001"
       assert unmapped["finding_version"] == 3
@@ -372,27 +379,30 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
         payload_json: Jason.encode!(%{"event_type" => "added", "message" => "pkg added"})
       }
 
-      assert {:ok, %{id: pkg_id, producer_kind: "package_change"}} =
-               InventoryDefaults.upsert_finding(pkg_payload, FakeRepo)
+      assert {:ok,
+              %{
+                id: pkg_id,
+                producer_kind: "package_change",
+                class_uid: 1008,
+                category_uid: 1,
+                type_uid: 100_801,
+                activity_id: 1,
+                activity_name: "Causal Signal",
+                status: "added",
+                message: "pkg added"
+              }} = InventoryDefaults.upsert_finding(pkg_payload, FakeRepo)
 
       assert String.at(pkg_id, 14) == "7"
       assert String.at(pkg_id, 19) in ["8", "9", "a", "b"]
 
       assert_received {:upsert_finding, _sql,
                        [
-                         _,
-                         _,
-                         1008,
+                         "inventory:agent-1:scan-1:added:hash",
                          1,
-                         100_801,
-                         1,
-                         "Causal Signal",
                          _,
                          "added",
-                         "pkg added",
-                         _,
-                         _,
-                         nil
+                         nil,
+                         %DateTime{}
                        ]}
     end
 
