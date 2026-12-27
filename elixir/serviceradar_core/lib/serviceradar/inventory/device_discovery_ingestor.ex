@@ -74,7 +74,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
-  alias ServiceRadar.Observability.PluginResultProvenance
   alias ServiceRadar.Repo
 
   require Logger
@@ -412,7 +411,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     device_context = %{
       actor: actor,
       serialize_awx?: serialize_awx?,
-      availability_evidence: availability_observation(status)
+      availability_evidence: availability_observation(status),
+      plugin_status: status
     }
 
     with :ok <- membership_preflight.(payload, %{actor: actor}),
@@ -458,7 +458,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp sync_device_inventory(updates, context) when is_list(updates) do
     updates = enrich_and_reconcile_awx_updates(updates, context.actor)
-    opts = [actor: context.actor, availability_evidence: context.availability_evidence]
+
+    opts = [
+      actor: context.actor,
+      availability_evidence: context.availability_evidence,
+      plugin_status: context.plugin_status
+    ]
 
     opts =
       if context.serialize_awx?,
@@ -665,7 +670,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       "source_instance" =>
         string_value(map_value(envelope, ["metadata"]) || %{}, ["source_instance"]) ||
           string_value(envelope, ["source_instance"]),
-      "plugin_assignment_id" => provenance_assignment_id(status),
       "facts" => discovery_facts(device, metadata)
     }
 
@@ -673,15 +677,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       {:ok, update}
     else
       {:skip, :no_identity_evidence}
-    end
-  end
-
-  defp provenance_assignment_id(status) do
-    with %{"assignment_id" => assignment_id} <- PluginResultProvenance.from_status(status),
-         {:ok, uuid} <- Ecto.UUID.cast(assignment_id) do
-      uuid
-    else
-      _ -> nil
     end
   end
 

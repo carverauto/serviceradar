@@ -54,7 +54,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       is_managed: get_bool(update, ["is_managed", :is_managed]),
       source: get_string(update, ["source", :source]) || "unknown",
       source_instance: get_string(update, ["source_instance", :source_instance]),
-      plugin_assignment_id: get_string(update, ["plugin_assignment_id", :plugin_assignment_id]),
+      plugin_assignment_id: nil,
       facts: get_map(update, ["facts", :facts])
     }
   end
