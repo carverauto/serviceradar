@@ -461,13 +461,10 @@ the kernel event.
 
 ### 5. Agent-local attribution stays primary for flows the agent observes
 
-When an agent produces the flow record itself (netprobe's local `ExternalFlowMatcher` path,
-which emits `AttributedFlowMessage` with the attribution already attached), the flow arrives
-attributed, and the `Flows` processor keeps that attribution: it does not look up the side the
-agent owns. The agent's own cache is fresher than any central index. Today no production
-producer feeds external flow records to netprobe, and `flow.host-slice.*` routing is retired.
-This change preserves the precedence for when such a producer exists and does not revive the
-replay. Flows from routers, switches and other exporters use the index.
+If an agent supplies a flow with attribution already attached, the `Flows` processor keeps
+that attribution and skips the index lookup for the side the agent owns. The agent's cache
+is fresher than the central index. The `flow.host-slice.*` replay route remains retired.
+Flows from routers, switches and other exporters use the index.
 
 ### 6. Ownership history for incident response
 

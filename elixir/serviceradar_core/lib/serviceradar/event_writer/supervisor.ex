@@ -21,13 +21,11 @@ defmodule ServiceRadar.EventWriter.Supervisor do
      edge-record processor, dead-letter and lag reporter write
   2. `EventWriter.ServiceCatalogCache` - node-local seen-cache for the OTel
      service catalog upsert; started before the pipelines that use it
-  3. `EventWriter.AnomalyEpisodeGuardTables` - owner of the anomaly episode
-     rate-guard and flood-tripwire counters; started before the pipelines
-  4. `EventWriter.FailureLog` - first failure and failure count of
+  3. `EventWriter.FailureLog` - first failure and failure count of
      each delivery still being retried
-  5. One `EventWriter.Pipeline` per consumer group of the worker streams, named
+  4. One `EventWriter.Pipeline` per consumer group of the worker streams, named
      `ServiceRadar.EventWriter.Pipeline.<Group>`
-  6. One `EventWriter.Pipeline` per consumer group of the raw-flow streams, named
+  5. One `EventWriter.Pipeline` per consumer group of the raw-flow streams, named
      `ServiceRadar.EventWriter.FlowPipeline.<Group>`, with the flow pull settings
 
   Each consumer group is its own Broadway demand domain
@@ -76,7 +74,6 @@ defmodule ServiceRadar.EventWriter.Supervisor do
       [
         ServiceRadar.Edge.PipelineStats,
         ServiceRadar.EventWriter.ServiceCatalogCache,
-        ServiceRadar.EventWriter.AnomalyEpisodeGuardTables,
         ServiceRadar.EventWriter.FailureLog
       ]
       |> pipelines(config, Pipeline)

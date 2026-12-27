@@ -1,13 +1,12 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   @moduledoc """
-  Renders the device's COMPLETE, raw metadata map in a collapsible card.
+  Renders the device metadata returned by `MetadataData.device_metadata/1` in a collapsible card.
 
   DIRE merges every integration a device was seen through into a single flat
   `metadata` map whose keys are source-scoped by prefix (e.g. `armis_*`,
   `netbox_*`, `proxmox_*`, `sweep_*`, `agent_*`, …). Curated views (the
-  Discovery Sources and Metadata sections) surface a hand-picked subset; this
-  card instead exposes *everything* the device carries so nothing an operator
-  might need is hidden.
+  Discovery Sources and Metadata sections) surface a hand-picked subset.
+  This card includes keys outside those views.
 
   It is strictly read-only — it re-presents the `metadata` already loaded on the
   device row, grouped by prefix and sorted alphabetically, collapsed by default.
@@ -17,6 +16,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   """
 
   use ServiceRadarWebNGWeb, :html
+
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
+  alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
 
   # Ordered prefix -> {group title, icon}. A metadata key's first underscore
   # token is matched against this table; unmatched keys fall into "Other".
@@ -55,7 +57,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   attr(:device_row, :map, required: true)
 
   def all_metadata_section(assigns) do
-    metadata = row_metadata(assigns.device_row)
+    metadata = MetadataData.device_metadata(assigns.device_row)
 
     assigns =
       assigns
@@ -176,22 +178,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   end
 
   # ---------------------------------------------------------------------------
-  # Metadata sourcing
-  # ---------------------------------------------------------------------------
-
-  # Metadata rides on the same device read-model row the Discovery Sources and
-  # Metadata sections read (`device_row["metadata"]`); accept string- or
-  # atom-keyed rows and fall back to an empty map for anything else.
-  defp row_metadata(row) when is_map(row) do
-    case Map.get(row, "metadata") || Map.get(row, :metadata) do
-      map when is_map(map) -> map
-      _ -> %{}
-    end
-  end
-
-  defp row_metadata(_row), do: %{}
-
-  # ---------------------------------------------------------------------------
   # Grouping
   # ---------------------------------------------------------------------------
 
@@ -239,14 +225,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   # "Find similar devices" SRQL deep-link
   # ---------------------------------------------------------------------------
   #
-  # Builds a `/devices?q=...` link that runs an SRQL query returning every other
-  # device carrying the same `metadata.<key> = <value>`. The Rust SRQL engine
-  # already exposes `metadata.<key>:value` on the devices entity, translating it
-  # to a parameterized `metadata->>'<key>' = $n` JSONB predicate with the key
-  # whitelisted (`[A-Za-z0-9_-]`, ≤64 bytes) and the value bound — so this stays
-  # injection-safe. We mirror that whitelist here and only surface the link for
-  # searchable scalars: nested (map/list) values and non-whitelisted keys get no
-  # button (they cannot form a valid `metadata.<key>` predicate).
+  # SRQL binds filter values as parameters but uses the metadata key in the
+  # JSONB expression. Mirror its key whitelist and offer links only for
+  # searchable scalars.
 
   defp build_search_path(_key, true, _value), do: nil
 
@@ -286,17 +267,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   defp searchable_query_value(_value), do: nil
 
   defp metadata_search_path(key, value) do
-    query = ~s|in:devices metadata.#{key}:"#{escape_srql_string_value(value)}"|
-    "/devices?q=" <> URI.encode(query)
-  end
-
-  # Escape backslashes and double-quotes so the value stays inside its quoted
-  # SRQL token (matches the escaping used by the devices breakdown deep-links).
-  defp escape_srql_string_value(value) do
-    value
-    |> to_string()
-    |> String.replace("\\", "\\\\")
-    |> String.replace("\"", "\\\"")
+    IndexPath.list_path(query: "in:devices metadata.#{key}:#{IndexPath.exact_filter_value(value)}")
   end
 
   defp classify(key) do

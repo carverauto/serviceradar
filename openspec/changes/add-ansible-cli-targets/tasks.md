@@ -1,0 +1,3 @@
+- [x] Implement scoped group lookup and bounded SRQL targeting.
+- [x] Add CLI preview, confirmation and history commands.
+- [x] Verify denial, target drift and successful dispatch with synthetic fixtures.

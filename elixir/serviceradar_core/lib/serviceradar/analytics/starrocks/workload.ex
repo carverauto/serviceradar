@@ -166,7 +166,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Workload do
 
   # The smallest live node bounds a valid cpu_weight. Shared-nothing clusters
   # report backends, shared-data clusters compute nodes.
-  defp min_cpu_cores(query) do
+  @spec min_cpu_cores(function()) :: {:ok, pos_integer()} | {:error, :no_live_starrocks_node}
+  def min_cpu_cores(query) do
     cores =
       Enum.flat_map(["SHOW BACKENDS", "SHOW COMPUTE NODES"], fn sql ->
         case query.(sql) do

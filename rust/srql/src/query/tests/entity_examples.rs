@@ -1426,6 +1426,29 @@ fn sweep_entities_never_expose_compiled_config_or_credentials() {
 }
 
 #[test]
+fn webhook_fields_filter_event_rows_and_counts() {
+    for field in [
+        "repository",
+        "endpoint_id",
+        "outcome",
+        "environment",
+        "workflow_id",
+        "head_branch",
+    ] {
+        for suffix in ["", " stats:count() as total"] {
+            let plan = plan_for(&format!("in:events {field}:example{suffix}"));
+            let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+            assert!(
+                sql.contains(&format!(
+                    "unmapped #>> '{{log_attributes,{field}}}' = 'example'"
+                )),
+                "{sql}"
+            );
+        }
+    }
+}
+
+#[test]
 fn event_episode_uid_restricts_rows_and_counts() {
     for suffix in ["", " stats:count() as total"] {
         let plan = plan_for(&format!("in:events episode_uid:example-episode{suffix}"));

@@ -13,7 +13,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts do
   @candidate_limit 200
   @item_limit 3
 
-  @doc "Returns no family at all without access. The deadline is absolute monotonic milliseconds."
+  @doc "Returns no family at all without access. The deadline is absolute monotonic milliseconds or `:infinity`."
   def fetch(events, scope, deadline, query \\ &SRQL.query/2) when length(events) <= 20 do
     with :ok <- EntityAccess.authorize("in:events context:resource", scope),
          :ok <- EntityAccess.authorize("in:alerts", scope) do
@@ -28,7 +28,6 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts do
 
   defp read(ids, scope, deadline, query) do
     statement = "in:alerts event_id:(#{Enum.join(ids, ",")}) sort:triggered_at:desc,id:desc limit:#{@candidate_limit}"
-    deadline = min(deadline, System.monotonic_time(:millisecond) + 2000)
     summarize(Batch.read(statement, %{scope: scope, query: query, deadline: deadline}), ids)
   end
 

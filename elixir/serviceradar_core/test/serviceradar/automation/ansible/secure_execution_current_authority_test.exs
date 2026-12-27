@@ -45,6 +45,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthorityTest do
     assert :ok = authorize(fixture)
   end
 
+  test "a weekly launch cannot fall back to ordinary launch authority", %{fixture: fixture} do
+    weekly = put_in(fixture, [:resources, :operation, :request_source], "weekly:invalid")
+    assert {:error, _} = authorize(weekly)
+  end
+
   test "rechecks a legacy singular-profile operation through launch", %{fixture: fixture} do
     owner = fixture.principal.owner
     [profile_version] = fixture.principal.authority.profile_versions

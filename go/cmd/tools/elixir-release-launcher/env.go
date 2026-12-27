@@ -33,7 +33,21 @@ var (
 	errManagedPolicyIncomplete = errors.New("managed peer policy requires both SERVICERADAR_CERT_POLICY_URL and SERVICERADAR_CERT_POLICY_KEY_FILE")
 	errManagedDistConfigCount  = errors.New("expected exactly one packaged managed distribution configuration")
 	errInvalidSSLDistOptfile   = errors.New("erlang distribution TLS options file is missing, unreadable, or empty")
+	errManagedDistFile         = errors.New("managed peer policy setting must name a regular file")
+	errManagedDistPath         = errors.New("managed peer policy path must be absolute without whitespace, quotes, backslashes or control characters")
 )
+
+// managedDistFiles lists the settings that must each name a regular file
+// before OTP starts in managed mode, the same check the evaluated option file
+// made before OTP 29.2.1.
+func managedDistFiles() []string {
+	return []string{
+		"SERVICERADAR_DIST_CERT_FILE",
+		"SERVICERADAR_DIST_KEY_FILE",
+		"SERVICERADAR_DIST_CA_FILE",
+		"SERVICERADAR_CERT_POLICY_KEY_FILE",
+	}
+}
 
 type envMap map[string]string
 
@@ -98,6 +112,22 @@ func isReadableNonEmptyRegularFile(path string) bool {
 	return true
 }
 
+// isERLFlagsWord reports whether path is absolute and survives ERL_FLAGS word
+// splitting unchanged: erlexec splits on whitespace and treats quotes and
+// backslashes specially, so those bytes and control characters are refused.
+func isERLFlagsWord(path string) bool {
+	if !strings.HasPrefix(path, "/") {
+		return false
+	}
+	for i := 0; i < len(path); i++ {
+		switch c := path[i]; {
+		case c <= ' ', c == 0x7f, c == '"', c == '\'', c == '\\':
+			return false
+		}
+	}
+	return true
+}
+
 func readTrimmedFile(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -134,11 +164,11 @@ func resolveHostname(e envMap, fallback string, hostnameFn func() (string, error
 
 func applyManagedPeerPolicy(e envMap, releaseRoot string) error {
 	url := e.get("SERVICERADAR_CERT_POLICY_URL")
-	keyFile := e.get("SERVICERADAR_CERT_POLICY_KEY_FILE")
-	if url == "" && keyFile == "" {
+	policyKeyFile := e.get("SERVICERADAR_CERT_POLICY_KEY_FILE")
+	if url == "" && policyKeyFile == "" {
 		return nil
 	}
-	if url == "" || keyFile == "" {
+	if url == "" || policyKeyFile == "" {
 		return errManagedPolicyIncomplete
 	}
 
@@ -158,6 +188,31 @@ func applyManagedPeerPolicy(e envMap, releaseRoot string) error {
 		return fmt.Errorf("%w (found %d under %s)", errManagedDistConfigCount, len(valid), releaseRoot)
 	}
 
+	// OTP reads the packaged file as data, so the certificate paths reach OTP
+	// as -ssl_dist_opt values. The file's own options take precedence over
+	// them, which keeps its verification policy fixed.
+	for _, name := range managedDistFiles() {
+		if !isRegularFile(e.get(name)) {
+			return fmt.Errorf("%w: %s", errManagedDistFile, name)
+		}
+	}
+	certFile := e.get("SERVICERADAR_DIST_CERT_FILE")
+	keyFile := e.get("SERVICERADAR_DIST_KEY_FILE")
+	caFile := e.get("SERVICERADAR_DIST_CA_FILE")
+	for _, p := range []struct{ name, path string }{
+		{"RELEASE_ROOT", valid[0]},
+		{"SERVICERADAR_DIST_CERT_FILE", certFile},
+		{"SERVICERADAR_DIST_KEY_FILE", keyFile},
+		{"SERVICERADAR_DIST_CA_FILE", caFile},
+	} {
+		if !isERLFlagsWord(p.path) {
+			return fmt.Errorf("%w: %s", errManagedDistPath, p.name)
+		}
+	}
+
+	e.appendErlFlag("-ssl_dist_opt" +
+		" server_certfile " + certFile + " server_keyfile " + keyFile + " server_cacertfile " + caFile +
+		" client_certfile " + certFile + " client_keyfile " + keyFile + " client_cacertfile " + caFile)
 	e["SSL_DIST_OPTFILE"] = valid[0]
 	e["ENABLE_TLS_DIST"] = strTrue
 	e["CLUSTER_TLS_ENABLED"] = strTrue

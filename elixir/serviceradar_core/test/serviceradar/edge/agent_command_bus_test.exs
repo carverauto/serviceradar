@@ -33,6 +33,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
+  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.TestSupport
 
@@ -1987,6 +1988,89 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
         |> Ash.read!(actor: actor)
 
       assert length(commands) == 4
+    end
+  end
+
+  describe "ad-hoc scan dispatch" do
+    setup %{agent_id: agent_id, actor: actor} do
+      start_control_session(agent_id, self(), %{
+        partition_id: "default",
+        capabilities: ["scan.run_adhoc"]
+      })
+
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          uid: "sr:" <> Ecto.UUID.generate(),
+          hostname: "scan-target.example.com",
+          ip: "192.0.2.41"
+        },
+        actor: actor
+      )
+      |> Ash.create!()
+
+      :ok
+    end
+
+    test "a restricted policy sends the agent inventory addresses only", %{
+      agent_id: agent_id,
+      actor: actor
+    } do
+      ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor)
+
+      assert {:error, {:targets_not_in_inventory, ["198.51.100.41"]}} =
+               AgentCommandBus.dispatch_adhoc_scan(agent_id, ["192.0.2.41", "198.51.100.41"],
+                 actor: actor
+               )
+
+      refute_received {:send_command, _command, _context}
+
+      assert {:ok, _command_id} =
+               AgentCommandBus.dispatch_adhoc_scan(agent_id, ["192.0.2.41"], actor: actor)
+
+      assert_received {:send_command, %Monitoring.CommandRequest{} = command, _context}
+      assert command.command_type == "scan.run_adhoc"
+      assert Jason.decode!(command.payload_json)["targets"] == ["192.0.2.41"]
+    end
+
+    test "a policy that cannot be read restricts scans to inventory", %{
+      agent_id: agent_id,
+      actor: actor
+    } do
+      Repo.query!("ALTER TABLE platform.scan_policy_settings RENAME TO _scan_policy_hidden")
+
+      try do
+        assert {:error, {:targets_not_in_inventory, ["198.51.100.41"]}} =
+                 AgentCommandBus.dispatch_adhoc_scan(agent_id, ["198.51.100.41"], actor: actor)
+
+        refute_received {:send_command, _command, _context}
+      after
+        Repo.query!("ALTER TABLE platform._scan_policy_hidden RENAME TO scan_policy_settings")
+      end
+    end
+
+    test "a deployment that never stored a policy may scan any address", %{
+      agent_id: agent_id,
+      actor: actor
+    } do
+      assert {:ok, _command_id} =
+               AgentCommandBus.dispatch_adhoc_scan(agent_id, ["198.51.100.41"], actor: actor)
+
+      assert_received {:send_command, %Monitoring.CommandRequest{}, _context}
+    end
+
+    test "a stored policy that does not restrict scans allows any address", %{
+      agent_id: agent_id,
+      actor: actor
+    } do
+      ScanPolicySettings.create_settings!(%{restrict_to_inventory: false}, actor: actor)
+
+      assert {:ok, _command_id} =
+               AgentCommandBus.dispatch_adhoc_scan(agent_id, ["198.51.100.41"], actor: actor)
+
+      assert_received {:send_command, %Monitoring.CommandRequest{} = command, _context}
+      assert Jason.decode!(command.payload_json)["targets"] == ["198.51.100.41"]
     end
   end
 

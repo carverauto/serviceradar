@@ -367,6 +367,94 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
       edit = %{name: unique_name(), credential_secret_id: other.id}
       assert {:ok, _} = update(reload(controller), edit, @ansible_manager)
     end
+
+    test "an update that writes one sync token column gives both the same token" do
+      for {column, resubmitted} <- [
+            {:sync_credential_secret_id, []},
+            {:credential_secret_id, []},
+            {:credential_secret_id, [:sync_credential_secret_id]}
+          ] do
+        controller = awx_controller!()
+        token = secret!("awx", :api_token).id
+        attrs = controller |> Map.take(resubmitted) |> Map.put(column, token)
+
+        assert {:ok, _} = update_through_changeset(controller, attrs, @credential_manager)
+
+        assert sync_columns(controller) == {token, token}
+      end
+    end
+
+    test "resubmitting the stored sync token brings a differing deprecated copy in line" do
+      sync = secret!("awx", :api_token).id
+      deprecated = secret!("awx", :api_token).id
+
+      for actor <- [@credential_manager, @ansible_manager] do
+        controller = store_sync_columns!(awx_controller!(), sync, deprecated)
+        edit = %{name: unique_name(), sync_credential_secret_id: sync}
+
+        assert {:ok, _} = update_through_changeset(controller, edit, actor)
+        assert sync_columns(controller) == {sync, sync}
+      end
+
+      controller = store_sync_columns!(awx_controller!(), sync, deprecated)
+      renamed = %{name: unique_name()}
+      assert {:ok, _} = update_through_changeset(controller, renamed, @ansible_manager)
+      assert sync_columns(controller) == {sync, deprecated}
+
+      chosen = secret!("awx", :api_token).id
+      edit = %{sync_credential_secret_id: sync, credential_secret_id: chosen}
+      assert {:ok, _} = update_through_changeset(controller, edit, @credential_manager)
+      assert sync_columns(controller) == {chosen, chosen}
+    end
+
+    test "clearing the sync token needs the permission when that puts another token into use" do
+      token = secret!("awx", :api_token).id
+      other = secret!("awx", :api_token).id
+      cleared = %{sync_credential_secret_id: nil}
+
+      differing = store_sync_columns!(awx_controller!(), token, other)
+      assert_refused(update(differing, cleared, @ansible_manager), :sync_credential_secret_id)
+      assert sync_columns(differing) == {token, other}
+
+      assert {:ok, _} = update(differing, cleared, @credential_manager)
+      assert sync_columns(differing) == {nil, other}
+
+      equal = store_sync_columns!(awx_controller!(), token, token)
+      assert {:ok, _} = update(equal, cleared, @ansible_manager)
+      assert sync_columns(equal) == {nil, token}
+    end
+
+    test "the token in use for sync is not checked again when a save fills the other column" do
+      in_use = secret!("unifi", :api_token).id
+      token = secret!("awx", :api_token).id
+      other = secret!("unifi", :api_token).id
+
+      for {sync, deprecated, filled} <- [
+            {nil, in_use, :sync_credential_secret_id},
+            {in_use, token, :credential_secret_id}
+          ] do
+        controller = store_sync_columns!(awx_controller!(), sync, deprecated)
+        name = unique_name()
+        edit = %{name: name, sync_credential_secret_id: in_use, credential_secret_id: in_use}
+
+        for column <- [:sync_credential_secret_id, :credential_secret_id] do
+          rejected = update(controller, %{edit | column => other}, @credential_manager)
+          assert message(rejected, column) == "is not an AWX credential"
+        end
+
+        # Using it for another purpose is a new choice.
+        for column <- [:execution_credential_secret_id, :callback_credential_secret_id] do
+          rejected = update(controller, %{column => in_use}, @credential_manager)
+          assert message(rejected, column) == "is not an AWX credential"
+        end
+
+        assert_refused(update(controller, edit, @ansible_manager), filled)
+        assert sync_columns(controller) == {sync, deprecated}
+
+        assert {:ok, %{name: ^name}} = update(controller, edit, @credential_manager)
+        assert sync_columns(controller) == {in_use, in_use}
+      end
+    end
   end
 
   describe "Ansible playbook repositories" do
@@ -391,6 +479,13 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
       assert {:ok, %{git_ref: "release"}} = update(bound, edit, @ansible_manager)
       assert {:ok, _} = update(bound, moved, @credential_manager)
     end
+  end
+
+  # The call the provisioning API makes.
+  defp update_through_changeset(record, attrs, actor) do
+    record
+    |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+    |> Ash.update(actor: actor)
   end
 
   defp add_seed(job, actor),
@@ -422,6 +517,29 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
   defp awx_controller! do
     {:ok, controller} = create(Controller, awx_attrs([:sync_credential_secret_id]), @system)
     reload(controller)
+  end
+
+  # A controller whose two sync token columns were stored by an older release.
+  defp store_sync_columns!(controller, sync_id, deprecated_id) do
+    Repo.query!(
+      """
+      UPDATE platform.ansible_controllers
+      SET sync_credential_secret_id = $1, credential_secret_id = $2
+      WHERE id = $3
+      """,
+      [
+        sync_id && Ecto.UUID.dump!(sync_id),
+        Ecto.UUID.dump!(deprecated_id),
+        Ecto.UUID.dump!(controller.id)
+      ]
+    )
+
+    reload(controller)
+  end
+
+  defp sync_columns(controller) do
+    stored = reload(controller)
+    {stored.sync_credential_secret_id, stored.credential_secret_id}
   end
 
   # Disabled, so saving it starts no jobs.

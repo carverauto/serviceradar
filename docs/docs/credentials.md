@@ -73,6 +73,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | UniFi Network | Yes | A Mapper discovery job can also select a credential directly. See [UniFi Network](#unifi-network). |
 | NetBox | Yes, from `<first-release>` | The rule itself. Through 1.4.49 there is no `netbox` provider on this page and the token is a plugin assignment parameter -- see [NetBox](#netbox) |
 | AWX / AAP | No | **Settings -> Ansible -> Controllers**, per controller and purpose |
+| GitHub webhook | No | **Inbound webhooks**, per endpoint. Select an internally encrypted HMAC-SHA256 signing secret. See [GitHub webhook setup and rotation](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md). |
 | Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |
@@ -549,7 +550,8 @@ omitting them preserves their values.
 AWX/AAP controller creation requires `name`, `base_url`, `agent_id`, and
 `sync_credential_secret_id`. Optional execution and callback bindings use
 `execution_credential_secret_id` and `callback_credential_secret_id`; PATCH
-with JSON `null` clears either optional binding. Tokens are never echoed back.
+with JSON `null` clears either optional binding. The sync binding is required,
+so `null` leaves it unchanged. Tokens are never echoed back.
 
 Assignment responses include `plugin_id` for identity matching. Assignment
 PATCH accepts `plugin_package_id` to select an approved package version.
@@ -728,16 +730,27 @@ to the relevant Ansible management permission, you need
 - Create a controller, paste a token, or set or replace a sync, execution,
   callback, or legacy token reference.
 - Change the controller's base URL, agent, or TLS verification while any token
-  reference remains set. Clearing the sync reference leaves the legacy fallback
-  in place.
+  reference remains set.
 - Set or replace a playbook repository credential or change its Git URL while
   a credential remains bound. The [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle)
   has additional restrictions on repository credentials.
 
-You can clear an optional reference or rename a controller without credential
-management permission. When you set or replace a controller reference, the
-credential must have provider `awx` and kind `api_token` or `opaque`. Unchanged
-references are not checked again.
+You can clear the execution or callback reference or rename a controller
+without credential management permission. You can replace the required sync reference
+but cannot clear it. The deprecated `credential_secret_id` stores a copy for
+older pods. Setting either reference updates the other. If the sync field is
+empty, the controller uses the deprecated copy for sync.
+
+Resubmitting the ID already stored in `sync_credential_secret_id` repairs a
+different deprecated copy without requiring credential management permission.
+Explicitly filling an empty sync field or changing the deprecated field still
+requires that permission, even if the credential is already in use for sync.
+
+New or changed controller references require provider `awx` and kind
+`api_token` or `opaque`. The controller skips this check for unchanged
+references and for the credential already in use for sync when copied to
+either sync field. Selecting that credential for execution or callback still
+requires the AWX check.
 
 1. **Create three purpose-scoped AWX tokens** in AWX, per
    [Ansible: store purpose-scoped tokens](./ansible.md#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker):
@@ -1047,7 +1060,9 @@ yourself, tick **Remove stored ...** under **Stored on this profile** on the edi
 form and save. A blank password field keeps the stored value.
 
 Only credentials of kind `snmp` are offered on an SNMP profile; the resolver
-cannot read any other payload shape.
+cannot read any other payload shape. For polling, use internally stored
+credentials. The SNMP compiler has no broker grant to resolve external
+references, even when the provider is enabled.
 
 **The one remaining file-based credential path.** The Go agent still reads SNMP
 community strings and v3 passwords from a local file when one is present:
@@ -1064,35 +1079,31 @@ credentials from the file. Do not add new deployments to this path.
 
 #### Manual SNMP target credentials
 
-A manual (legacy) SNMP target on a profile is polled with the first of these
-that gives a usable credential:
+A manual (legacy) SNMP target uses the following credential order:
 
-1. the SNMP override of the device the target's host belongs to (the device
-   whose uid, confirmed IP alias, or IP it is, or the sole live device whose
-   hostname or name it is);
+1. the matching inventory device's SNMP override;
 2. a monitoring rule scoped to the polling agent or its partition whose target
    query selects that device;
 3. the target's own credential;
 4. the credential of the profile the target belongs to.
 
-This is the order query-selected devices and Mapper follow, with the target's
-own credential added before its profile's. A rule outranks the target's own
-credential; to give one device a credential ahead of every rule, set that
-device's SNMP override. A host that belongs to no device (or whose hostname or
-name matches more than one live device) has no override and is selected by no
-rule, whatever the rule's scope or priority, so it starts at the target's own
-credential. If the secret broker refuses the override's, the
-rule's or the target's own credential, the target is skipped rather than polled
-with a later one.
+The compiler matches the host within the agent's partition, ignoring case.
+It checks confirmed IP aliases, device UIDs, IP addresses, hostnames and
+device names in that order. If the first matching field identifies multiple
+devices, or no field matches, credential selection starts at step 3. Otherwise the same
+device determines both credential selection and
+[polling affinity](./snmp.md#polling-across-agents).
+
+If the broker refuses the selected credential or the credential is
+incomplete, the compiler skips the target without trying a later credential.
 A target with no usable credential is not polled; the compiler logs a warning
 and emits `[:serviceradar, :snmp, :target_without_credential]`, and the
 profile's list of manual targets marks a target **No credential** when neither
 it nor its profile has one.
 
-A manual target that resolves a credential, its own or one inherited from its
-profile, is the operator's explicit choice for its host: it replaces a
-query-selected target for the same host, and the device is polled only with
-the manual target's OIDs, not the profile template's.
+A manual target that compiles with a credential and pollable OIDs replaces
+a query-selected target for the same host. The compiler trims whitespace
+and ignores case when comparing hosts. Only the manual target's OIDs apply.
 
 Before this, an explicit target on a host that belongs to a device ignored the
 device's override and its profile's credential: it was polled with a matching

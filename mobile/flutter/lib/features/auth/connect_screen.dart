@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -246,6 +248,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                 id: installation.id,
               );
               if (!mounted) return;
+              TextInput.finishAutofillContext();
               ref.invalidate(bootstrapProvider);
               setState(() => _busy = false);
               widget.onSignedIn?.call();
@@ -424,60 +427,68 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                               ),
                             ),
                             const SizedBox(height: ShiftSpacing.small),
-                            TextField(
+                            AutofillGroup(
                               key: const ValueKey<String>(
-                                'connect_server_field',
+                                'connect_autofill_group',
                               ),
-                              controller: _addressController,
-                              enabled: !_busy,
-                              keyboardType: TextInputType.url,
-                              autocorrect: false,
-                              autofillHints: const <String>[AutofillHints.url],
-                              textInputAction: TextInputAction.go,
-                              onChanged: (_) => setState(() {
-                                _userEditedAddress = true;
-                                _useDifferentAccount = false;
-                              }),
-                              onSubmitted: (_) => _connectAndSignIn(),
-                              style: ShiftTypography.body.toTextStyle(
-                                color: palette.colors.ink,
-                                platform: palette.platform,
-                              ),
-                              decoration: InputDecoration(
-                                hintText: 'radar.example',
-                                hintStyle: ShiftTypography.body.toTextStyle(
-                                  color: palette.colors.muted,
+                              onDisposeAction: AutofillContextAction.cancel,
+                              child: TextField(
+                                key: const ValueKey<String>(
+                                  'connect_server_field',
+                                ),
+                                controller: _addressController,
+                                enabled: !_busy,
+                                keyboardType: TextInputType.url,
+                                autocorrect: false,
+                                autofillHints: const <String>[
+                                  AutofillHints.url,
+                                ],
+                                textInputAction: TextInputAction.go,
+                                onChanged: (_) => setState(() {
+                                  _userEditedAddress = true;
+                                  _useDifferentAccount = false;
+                                }),
+                                onSubmitted: (_) => _connectAndSignIn(),
+                                style: ShiftTypography.body.toTextStyle(
+                                  color: palette.colors.ink,
                                   platform: palette.platform,
                                 ),
-                                filled: true,
-                                fillColor: palette.colors.surface,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: ShiftSpacing.medium,
-                                  vertical: 14,
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    ShiftRadii.control,
+                                decoration: InputDecoration(
+                                  hintText: 'radar.example',
+                                  hintStyle: ShiftTypography.body.toTextStyle(
+                                    color: palette.colors.muted,
+                                    platform: palette.platform,
                                   ),
-                                  borderSide: BorderSide(
-                                    color: palette.colors.outline,
+                                  filled: true,
+                                  fillColor: palette.colors.surface,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: ShiftSpacing.medium,
+                                    vertical: 14,
                                   ),
-                                ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    ShiftRadii.control,
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      ShiftRadii.control,
+                                    ),
+                                    borderSide: BorderSide(
+                                      color: palette.colors.outline,
+                                    ),
                                   ),
-                                  borderSide: BorderSide(
-                                    color: palette.colors.outline,
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      ShiftRadii.control,
+                                    ),
+                                    borderSide: BorderSide(
+                                      color: palette.colors.outline,
+                                    ),
                                   ),
-                                ),
-                                focusedBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    ShiftRadii.control,
-                                  ),
-                                  borderSide: BorderSide(
-                                    color: palette.colors.brand,
-                                    width: 1.5,
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      ShiftRadii.control,
+                                    ),
+                                    borderSide: BorderSide(
+                                      color: palette.colors.brand,
+                                      width: 1.5,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -641,6 +652,21 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                                 ),
                               ),
                             ],
+                            const SizedBox(height: ShiftSpacing.small),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                key: const ValueKey<String>(
+                                  'connect_privacy_button',
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => unawaited(
+                                        openServiceRadarPrivacyPolicy(context),
+                                      ),
+                                child: const Text('Privacy policy'),
+                              ),
+                            ),
                           ],
                         ),
                       ),

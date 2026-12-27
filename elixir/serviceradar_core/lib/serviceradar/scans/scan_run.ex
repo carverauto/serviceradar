@@ -1,16 +1,15 @@
 defmodule ServiceRadar.Scans.ScanRun do
   @moduledoc """
-  One user-initiated ad-hoc scan.
+  One ad-hoc scan requested by a user or a composite check validation run.
 
   Captures the chosen egress agent, requested modes (`icmp`/`tcp`/`mtr`),
-  ports, normalized target list, options, and lifecycle status. A ScanRun
-  fans out on the agent command bus: ICMP/TCP via a `scan.run_adhoc`
-  command, MTR via the existing `mtr.bulk_run` command tagged with this
-  run's id. Per-target results are stored separately (`ScanResult` +
-  `mtr_traces`) keyed on `scan_run_id`.
+  ports, normalized target list, options, and lifecycle status.
+  `ServiceRadar.Edge.AgentCommandBus.dispatch_adhoc_scan/3` dispatches
+  the requested modes together. Per-target results are stored separately
+  (`ScanResult` and `mtr_traces`) keyed on `scan_run_id`.
 
-  The table is Ash-managed. Status transitions are driven by the dispatch
-  and ingestion pipeline using a system actor (covered by `system_bypass`).
+  The table is Ash-managed. Dispatch records the command under the requesting
+  actor. Result ingestion updates the run as a system actor.
   """
 
   use Ash.Resource,
@@ -19,6 +18,8 @@ defmodule ServiceRadar.Scans.ScanRun do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  require Logger
 
   @scans_read_check {ActorHasPermission, permission: "scans.read"}
   @scans_execute_check {ActorHasPermission, permission: "scans.execute"}
@@ -47,6 +48,57 @@ defmodule ServiceRadar.Scans.ScanRun do
     :started_at,
     :finished_at
   ]
+
+  @doc """
+  Deletes a run whose dispatch was refused before any command was created, so a
+  refused request leaves no run behind. A failed delete is logged with the run id
+  and returned; callers still report the refusal.
+  """
+  @spec discard_refused(Ash.Resource.record(), keyword()) :: :ok | {:error, term()}
+  def discard_refused(run, opts) do
+    case Ash.destroy(run, opts) do
+      :ok ->
+        :ok
+
+      {:error, reason} = error ->
+        Logger.warning(
+          "Could not delete refused ad-hoc scan run #{run.id}: #{describe_error(reason)}"
+        )
+
+        error
+    end
+  end
+
+  @doc """
+  Ends a run whose scan could not be dispatched as failed, with
+  `undispatched_error/1` of the dispatch error as its `error`. No agent will
+  report on such a run, so it would otherwise stay pending. A failed update is
+  logged with the run id and returned; callers still report the dispatch error.
+  """
+  @spec fail_undispatched(Ash.Resource.record(), term(), keyword()) ::
+          {:ok, Ash.Resource.record()} | {:error, term()}
+  def fail_undispatched(run, dispatch_error, opts) do
+    attrs = %{status: :failed, error: undispatched_error(dispatch_error)}
+
+    case update_status(run, attrs, opts) do
+      {:ok, _run} = ok ->
+        ok
+
+      {:error, reason} = error ->
+        Logger.warning(
+          "Could not fail undispatched ad-hoc scan run #{run.id}: #{describe_error(reason)}"
+        )
+
+        error
+    end
+  end
+
+  @doc "The text stored for a scan that was not dispatched because of `dispatch_error`."
+  @spec undispatched_error(term()) :: String.t()
+  def undispatched_error(dispatch_error), do: inspect(dispatch_error)
+
+  defp describe_error(reason) when is_exception(reason), do: Exception.message(reason)
+  defp describe_error(reason), do: inspect(reason)
 
   postgres do
     table "adhoc_scan_runs"

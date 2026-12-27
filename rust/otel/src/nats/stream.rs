@@ -32,7 +32,7 @@ fn subject_matches(pattern: &str, subject: &str) -> bool {
     let mut subject_index = 0;
     for (idx, token) in pattern_tokens.iter().enumerate() {
         match *token {
-            ">" => return idx == pattern_tokens.len() - 1,
+            ">" => return idx + 1 == pattern_tokens.len() && subject_index < subject_tokens.len(),
             "*" => {
                 if subject_index >= subject_tokens.len() {
                     return false;
@@ -95,15 +95,11 @@ pub(crate) const OWNER_OTEL_LOG_COLLECTOR: &str = "otel-log-collector";
 
 /// Subjects the collector publishes to and therefore requires on the stream.
 fn required_subjects(config: &NATSConfig) -> Vec<String> {
-    let logs_subject = config
-        .logs_subject
-        .clone()
-        .unwrap_or_else(|| format!("{}.logs", config.subject));
     vec![
         format!("{}.traces.>", config.subject),
         format!("{}.metrics.>", config.subject),
         "rum.beacons.>".to_string(),
-        logs_subject,
+        config.effective_logs_subject().into_owned(),
     ]
 }
 
@@ -112,7 +108,7 @@ fn required_subjects(config: &NATSConfig) -> Vec<String> {
 fn create_stream_config(config: &NATSConfig) -> jetstream::stream::Config {
     jetstream::stream::Config {
         name: config.stream.clone(),
-        subjects: required_subjects(config),
+        subjects: reconcile_subjects(&[], &required_subjects(config)),
         storage: StorageType::File,
         max_bytes: config.max_bytes,
         max_age: config.max_age,

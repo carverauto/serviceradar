@@ -5,6 +5,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.CompositeChecks.CompositeCheck
   alias ServiceRadar.CompositeChecks.CompositeCheckInput
   alias ServiceRadar.CompositeChecks.CompositeCheckRule
@@ -292,14 +293,14 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     grouped = Enum.group_by(plans, fn {agent_id, _ip, _meta} -> agent_id end)
 
-    {scan_ids, errors, coverage_updates} =
-      Enum.reduce(grouped, {[], [], []}, fn {agent_id, entries}, {ids, errs, updates} ->
+    {scan_ids, errors, batches} =
+      Enum.reduce(grouped, {[], [], []}, fn {agent_id, entries}, {ids, errs, batches} ->
         ips = entries |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
         meta = merge_dispatch_meta(entries)
         modes = scan_modes(coverage_get(meta, "modes"))
 
         if modes == [] do
-          {ids, errs, updates}
+          {ids, errs, batches}
         else
           scan_opts = [
             modes: modes,
@@ -311,35 +312,43 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
           case dispatcher.(agent_id, ips, scan_opts) do
             {:ok, scan_id} ->
-              {[scan_id | ids], errs, [{agent_id, ips, scan_id} | updates]}
+              outcome = %{"state" => "dispatched", "scan_id" => scan_id}
+              {[scan_id | ids], errs, [{agent_id, ips, outcome} | batches]}
 
             {:error, reason} ->
-              {ids, [reason | errs], updates}
+              reason = undispatched_reason(reason)
+              outcome = %{"state" => "not_dispatched", "reason" => reason}
+              {ids, [reason | errs], [{agent_id, ips, outcome} | batches]}
           end
         end
       end)
 
-    _ = mark_dispatched(run, coverage_updates, actor)
-
     cond do
       errors != [] and scan_ids == [] ->
-        finish(run, :failed, inspect(errors), actor)
-        {:ok, :failed}
+        error = errors |> Enum.reverse() |> Enum.join("; ")
+        record_dispatch(run, batches, %{status: :failed, error: error}, :failed, actor)
 
       scan_ids == [] ->
-        {:ok, run} = fetch_run(run, actor)
         evaluate_and_finish(run, actor)
 
       true ->
-        run
-        |> Ash.Changeset.for_update(
-          :update,
-          %{status: :probing, scan_run_ids: Enum.reverse(scan_ids)},
-          actor: actor
-        )
-        |> Ash.update!()
+        attrs = %{status: :probing, scan_run_ids: Enum.reverse(scan_ids)}
+        record_dispatch(run, batches, attrs, :continue, actor)
+    end
+  end
 
-        {:ok, :continue}
+  defp record_dispatch(run, batches, attrs, result, actor) do
+    [ValidationRun, ValidationRunDevice]
+    |> NotificationQueue.transact(fn ->
+      :ok = record_batches(run, batches, actor)
+
+      run
+      |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+      |> Ash.update()
+    end)
+    |> case do
+      {:ok, _run} -> {:ok, result}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -484,33 +493,52 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
     uids = Enum.map(run.devices, & &1.device_uid)
     now = DateTime.utc_now()
 
-    coverage = Map.new(run.devices, &{&1.device_uid, &1.coverage})
+    device_coverage = Map.new(run.devices, &{&1.device_uid, &1.coverage})
+
+    differing =
+      Enum.reject(run.devices, &(Map.get(device_coverage, &1.device_uid) == &1.coverage))
+
+    targets =
+      Enum.map(device_coverage, fn {uid, _coverage} -> {{:device, uid}, uid} end) ++
+        Enum.map(differing, &{{:row, &1.id}, &1.device_uid})
+
+    coverage =
+      device_coverage
+      |> Map.new(fn {uid, coverage} -> {{:device, uid}, coverage} end)
+      |> Map.merge(Map.new(differing, &{{:row, &1.id}, &1.coverage}))
 
     {:ok, rows} =
       Evaluation.evaluate_devices(check, inputs, rules, uids,
         now: now,
+        targets: targets,
         validation_coverage: coverage
       )
 
-    by_uid = Map.new(rows, &{&1.device_uid, &1})
+    by_target = Map.new(rows, &{&1.target, &1})
 
     Enum.each(run.devices, fn device ->
-      case Map.get(by_uid, device.device_uid) do
+      device_row = Map.get(by_target, {:device, device.device_uid})
+
+      case device_row do
+        %{verdict: verdict} when verdict != "not_probed" ->
+          persist_official_result(check, device, device_row, now, actor)
+
+        _ ->
+          :ok
+      end
+
+      case Map.get(by_target, {:row, device.id}, device_row) do
         nil ->
           :ok
 
-        row ->
-          if row.verdict != "not_probed" do
-            persist_official_result(check, device, row, now, actor)
-          end
-
+        target ->
           device
           |> Ash.Changeset.for_update(
             :update,
             %{
-              verdict: row.verdict,
-              verdict_status: row.status,
-              inputs: row.inputs,
+              verdict: target.verdict,
+              verdict_status: target.status,
+              inputs: target.inputs,
               evaluated_at: now
             },
             actor: actor
@@ -609,20 +637,23 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
     }
   end
 
-  defp mark_dispatched(_run, [], _actor), do: :ok
+  # One address outside inventory refuses the whole batch, so this names the batch's
+  # refusal and not the device's own address.
+  defp undispatched_reason({:targets_not_in_inventory, _missing}), do: "targets_not_in_inventory"
+  defp undispatched_reason(reason), do: ScanRun.undispatched_error(reason)
 
-  defp mark_dispatched(run, updates, actor) do
+  defp record_batches(run, batches, actor) do
     by_agent_ips =
-      Map.new(updates, fn {agent_id, ips, scan_id} -> {agent_id, {MapSet.new(ips), scan_id}} end)
+      Map.new(batches, fn {agent_id, ips, outcome} -> {agent_id, {MapSet.new(ips), outcome}} end)
 
     Enum.each(run.devices || [], fn device ->
       coverage =
-        Enum.reduce(by_agent_ips, device.coverage || %{}, fn {agent_id, {ips, scan_id}}, acc ->
+        Enum.reduce(by_agent_ips, device.coverage || %{}, fn {agent_id, {ips, outcome}}, acc ->
           meta = acc[agent_id] || acc[to_string(agent_id)]
 
           if MapSet.member?(ips, device.ip) and coverage_get(meta, "state") == "pending" do
             key = if Map.has_key?(acc, agent_id), do: agent_id, else: to_string(agent_id)
-            Map.put(acc, key, Map.merge(meta, %{"state" => "dispatched", "scan_id" => scan_id}))
+            Map.put(acc, key, Map.merge(meta, outcome))
           else
             acc
           end
@@ -653,20 +684,34 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
         options: %{"timeout_ms" => Keyword.get(opts, :timeout_ms, 3_000)}
       }
 
-      with {:ok, scan} <- ScanRun.create(attrs, actor: actor),
-           {:ok, command_id} <-
-             AgentCommandBus.dispatch_adhoc_scan(agent_id, targets,
-               scan_run_id: scan.id,
-               modes: modes,
-               ports: ports,
-               timeout_ms: Keyword.get(opts, :timeout_ms)
-             ) do
+      with {:ok, scan} <- ScanRun.create(attrs, actor: actor) do
+        dispatch_scan(scan, targets, Keyword.get(opts, :timeout_ms), actor)
+      end
+    end
+  end
+
+  defp dispatch_scan(scan, targets, timeout_ms, actor) do
+    case AgentCommandBus.dispatch_adhoc_scan(scan.agent_id, targets,
+           scan_run_id: scan.id,
+           modes: scan.modes,
+           ports: scan.ports,
+           timeout_ms: timeout_ms,
+           actor: actor
+         ) do
+      {:ok, command_id} ->
         ScanRun.update_status(scan, %{scan_command_id: command_id, status: :running},
           actor: actor
         )
 
         {:ok, scan.id}
-      end
+
+      {:error, {:targets_not_in_inventory, _missing}} = refused ->
+        _ = ScanRun.discard_refused(scan, actor: actor)
+        refused
+
+      {:error, reason} = error ->
+        _ = ScanRun.fail_undispatched(scan, reason, actor: actor)
+        error
     end
   end
 

@@ -99,7 +99,7 @@ func (s *Server) flushBannerBatch(
 
 	events := bannerMatchesToFingerprintEvents(observations, matches.GetMatches())
 	for _, event := range events {
-		s.netprobeSidecar.EnqueueFingerprintEvent(event)
+		s.enqueueActiveFingerprint(event)
 	}
 	if engine != nil {
 		engine.RecordMatchBatch(bannerObservationBatchBytes(observations), len(events))

@@ -14,6 +14,8 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
 
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
+  require Ash.Expr
+
   @view_check {ActorHasPermission, permission: "ansible.runs.view"}
 
   postgres do
@@ -114,9 +116,31 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     define :mark_succeeded, action: :mark_succeeded
     define :mark_failed, action: :mark_failed
     define :mark_ambiguous, action: :mark_ambiguous
-    define :deny_before_dispatch, action: :deny_before_dispatch
-    define :deny_incomplete, action: :deny_incomplete
     define :mark_deadline_elapsed, action: :mark_deadline_elapsed
+  end
+
+  # Keep the state predicates on the pending changeset for the atomic update.
+  def deny_before_dispatch(attempt, attrs, opts) do
+    attempt
+    |> Ash.Changeset.for_update(:deny_before_dispatch, attrs, opts)
+    |> Ash.Changeset.filter(
+      Ash.Expr.expr(
+        stage == :launch_job and state in [:planned, :waiting] and
+          is_nil(lease_token) and is_nil(dispatched_at)
+      )
+    )
+    |> Ash.update()
+  end
+
+  def deny_incomplete(attempt, attrs, opts) do
+    attempt
+    |> Ash.Changeset.for_update(:deny_incomplete, attrs, opts)
+    |> Ash.Changeset.filter(
+      Ash.Expr.expr(
+        stage != :launch_job and state in [:planned, :waiting, :dispatching, :dispatched]
+      )
+    )
+    |> Ash.update()
   end
 
   actions do
@@ -192,7 +216,8 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
                (state == :planned and
                   (is_nil(next_attempt_at) or next_attempt_at <= ^arg(:now))) or
                  (state == :waiting and next_attempt_at <= ^arg(:now)) or
-                 (state == :dispatching and lease_expires_at <= ^arg(:now))
+                 (stage != :launch_job and state == :dispatching and
+                    lease_expires_at <= ^arg(:now))
              )
 
       change set_attribute(:state, :dispatching)
@@ -275,7 +300,7 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_before_dispatch do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
-      filter expr(state in [:planned, :waiting, :dispatching])
+
       change set_attribute(:state, :failed)
       change set_attribute(:next_attempt_at, nil)
       change set_attribute(:lease_token, nil)
@@ -285,7 +310,7 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_incomplete do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
-      filter expr(state in [:planned, :waiting, :dispatching, :dispatched])
+
       change set_attribute(:state, :failed)
       change set_attribute(:next_attempt_at, nil)
       change set_attribute(:lease_token, nil)

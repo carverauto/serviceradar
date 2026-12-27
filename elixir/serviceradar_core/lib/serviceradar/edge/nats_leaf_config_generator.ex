@@ -7,8 +7,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
 
   - Server name based on edge site slug
   - Local listener for collector connections (mTLS)
-  - JetStream with "edge" domain for local buffering
-  - Leaf node connection to SaaS NATS cluster (mTLS)
+  - JetStream with a unique per-site domain for local buffering
+  - Leaf node connection to SaaS NATS cluster (mTLS) with One-Path export denies
 
   ## Certificate Paths
 
@@ -20,6 +20,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   - `/etc/nats/certs/ca-chain.pem` - CA certificate chain
   - `/etc/nats/creds/account.creds` - NATS account credentials
   """
+
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
 
   @doc """
   Generates the NATS leaf configuration for an edge site.
@@ -69,10 +71,10 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     server_name = "nats-#{edge_site.slug}"
     managed_root = Keyword.get(opts, :managed_component_id)
 
-    domain =
-      if managed_root,
-        do: ServiceRadar.Edge.ManagedComponentNatsPermissions.jetstream_domain(edge_site.id),
-        else: "edge"
+    domain = jetstream_domain(edge_site)
+
+    deny_exports =
+      nats_strings(ManagedComponentNatsPermissions.raw_telemetry_subjects())
 
     local_listen = if managed_root, do: "0.0.0.0:4222", else: local_listen
 
@@ -126,6 +128,9 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
                 url: "#{leaf_server.upstream_url}"
                 #{if managed_root, do: "account: \"EDGE\"", else: ""}
     #{credentials_line}
+                # One-Path isolation: keep raw telemetry in the leaf's JetStream
+                # domain so the hub sources it instead of receiving duplicates.
+                deny_exports: #{deny_exports}
 
                 # mTLS configuration for leaf-to-SaaS connection
                 tls {
@@ -323,6 +328,14 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
 
   defp nats_strings(values), do: values |> Enum.map_join(", ", &nats_string/1) |> then(&"[#{&1}]")
   defp nats_string(value), do: Jason.encode!(to_string(value))
+
+  defp jetstream_domain(%{id: id}) when is_binary(id) and id != "",
+    do: ManagedComponentNatsPermissions.jetstream_domain(id)
+
+  defp jetstream_domain(_edge_site) do
+    raise ArgumentError,
+          "edge_site must include a non-empty :id to derive a unique JetStream domain"
+  end
 
   defp map_value(map, key) when is_map(map),
     do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

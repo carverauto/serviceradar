@@ -24,9 +24,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
     end
 
     @impl true
-    def list_current_memberships(device_uid, actor) do
-      notify({:list_current_memberships, device_uid, actor.id})
-      Process.get({__MODULE__, {:memberships, device_uid}})
+    def list_current_memberships(device_uids, actor) do
+      notify({:list_current_memberships, device_uids, actor.id})
+      {:ok, Enum.flat_map(Enum.reverse(device_uids), &result({:memberships, &1}))}
     end
 
     @impl true
@@ -75,8 +75,50 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
 
     assert_receive {:load_playbook, @playbook_id, @actor_id}
     assert_receive {:load_binding, @controller_id, 42, @actor_id}
-    assert_receive {:list_current_memberships, "sr:one", @actor_id}
-    assert_receive {:list_current_memberships, "sr:two", @actor_id}
+    assert_receive {:list_current_memberships, ["sr:one", "sr:two"], @actor_id}
+  end
+
+  test "a single AWX launch resolves 128 devices and refuses a 129th before review" do
+    uids =
+      for n <- 1..128 do
+        uid = "sr:device-#{n}"
+        put_memberships(uid, [membership(Ash.UUID.generate(), uid, n)])
+        uid
+      end
+
+    opts = [adapter: FakeAdapter, now: @now]
+    assert {:ok, plan} = SecureLaunchResolver.resolve(actor(), uids, @playbook_id, opts)
+    assert length(plan.membership_ids) == 128
+    assert_received {:list_current_memberships, ^uids, @actor_id}
+    refute_received {:list_current_memberships, _, _}
+
+    assert {:error, :too_many_devices} =
+             SecureLaunchResolver.resolve(actor(), ["sr:one" | uids], @playbook_id, opts)
+  end
+
+  test "a retained membership cannot redirect a confirmed launch" do
+    {:ok, plan} = resolve()
+
+    for change <- [[host_name: "replacement"], [ansible_host: "192.0.2.33"], [awx_host_id: 12]] do
+      put_memberships("sr:one", [membership(@membership_one, "sr:one", 7, change)])
+
+      assert {:error, :review_changed} =
+               SecureLaunchService.launch(actor(), ["sr:one", "sr:two"], @playbook_id, %{},
+                 target_review: plan.target_review,
+                 resolver_adapter: FakeAdapter,
+                 launcher: FakeLauncher,
+                 now: @now
+               )
+    end
+
+    refute_received {:secure_launch, _, _}
+  end
+
+  test "package review refuses missing addresses" do
+    snapshot = %{"template" => %{"playbook" => "upgrade-linux-packages.yml"}}
+    binding = Map.put(template_binding(), :reviewed_launch_snapshot, snapshot)
+    Process.put({FakeAdapter, :binding}, {:ok, binding})
+    assert {:error, :ansible_host_required} = resolve()
   end
 
   test "requires an active human actor before any catalog lookup" do
@@ -279,6 +321,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
   end
 
   defp put_memberships(device_uid, memberships) do
-    Process.put({FakeAdapter, {:memberships, device_uid}}, {:ok, memberships})
+    Process.put({FakeAdapter, {:memberships, device_uid}}, memberships)
   end
 end

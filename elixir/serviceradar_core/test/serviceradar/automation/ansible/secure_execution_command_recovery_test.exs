@@ -120,6 +120,43 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecoveryTest do
     assert attempt_id == attempt.id
   end
 
+  test "commandless recovery terminalizes controller, principal and attestation drift before claim" do
+    {attempt, resources} = recoverable_launch_attempt()
+    sources = [{"weekly:" <> Ecto.UUID.generate(), :planned}, {"serviceradar_api", :waiting}]
+
+    for {source, state} <- sources,
+        {reason, recovered, current} <- [
+          {:controller_disabled, attempt, put_in(resources, [:controller, :enabled], false)},
+          {:awx_preflight_partition_drift, %{attempt | dispatch_partition_id: "other"},
+           resources},
+          {:awx_preflight_agent_drift, %{attempt | dispatch_agent_id: "other"}, resources},
+          {:awx_preflight_attestation_required, attempt,
+           put_in(resources, [:execution, :immutable_launch_snapshot], nil)}
+        ] do
+      current = put_in(current, [:operation, :request_source], source)
+      recovered = %{recovered | state: state}
+
+      assert %{attempts: 1} =
+               recover(recovered, nil,
+                 dispatcher: fn pending ->
+                   Dispatcher.dispatch(pending,
+                     resource_loader: fn _ -> {:ok, current} end,
+                     preflight_evidence_reader: preflight_evidence_reader(current),
+                     authority_denial_handler: fn denied, _, cause, _ ->
+                       send(self(), {:denied, denied.id, cause})
+                       :ok
+                     end,
+                     claim: fn _, _, _, _ -> send(self(), :claimed) end
+                   )
+                 end
+               )
+
+      assert_received {:denied, id, ^reason}
+      assert id == attempt.id
+      refute_received :claimed
+    end
+  end
+
   test "recovery watchdog reauthorizes an in-flight continuation and durably contracts it" do
     current = now()
 

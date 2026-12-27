@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
@@ -88,8 +90,11 @@ class _FakePeer implements CameraWebRtcPeer {
   void Function(CameraIceCandidate)? onLocalCandidate;
   void Function(String)? onConnectionState;
   void Function()? onFirstFrame;
+  void Function()? onAudioTrack;
   String? receivedOfferSdp;
   List<CameraIceServer> receivedIceServers = const [];
+  final List<bool> audioMutedCalls = [];
+  bool? audioMutedAtOffer;
 
   @override
   Future<String> acceptOfferAndCreateAnswer({
@@ -98,9 +103,12 @@ class _FakePeer implements CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
+    this.onAudioTrack = onAudioTrack;
     receivedOfferSdp = offerSdp;
     receivedIceServers = iceServers;
+    audioMutedAtOffer = audioMutedCalls.isEmpty ? null : audioMutedCalls.last;
     this.onLocalCandidate = onLocalCandidate;
     this.onConnectionState = onConnectionState;
     this.onFirstFrame = onFirstFrame;
@@ -110,6 +118,11 @@ class _FakePeer implements CameraWebRtcPeer {
   @override
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {
     addedRemoteCandidates.add(candidate);
+  }
+
+  @override
+  Future<void> setAudioMuted(bool muted) async {
+    audioMutedCalls.add(muted);
   }
 
   @override
@@ -3514,6 +3527,138 @@ void main() {
       });
       expect(source.preferredHighProfileId, 'prof-high');
     });
+
+    test('CameraLiveController starts muted and keeps the mute choice across replacement peers', () async {
+      final peerFactory = _FakePeerFactory();
+      Completer<void>? viewerCloseGate;
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'DELETE' && path.contains('/webrtc/session/')) {
+          await viewerCloseGate?.future;
+          return _jsonResponse(200, {'data': {}});
+        }
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+              'webrtc_session': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=preloaded-offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            },
+          });
+        }
+        if (request.method == 'POST' && path.endsWith('/answer')) {
+          return _jsonResponse(200, {
+            'data': {'ice_gathering_state': 'complete'},
+          });
+        }
+        return _jsonResponse(200, {'data': {}});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: peerFactory,
+        registry: CameraLiveSessionRegistry(),
+      );
+      addTearDown(controller.dispose);
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      expect(controller.audioMuted, isTrue);
+      await controller.start(tileWidth: 1280, tileHeight: 720);
+      final first = peerFactory.created.single;
+      expect(first.audioMutedAtOffer, isTrue);
+      expect(controller.state.hasAudioTrack, isFalse);
+      first.onAudioTrack?.call();
+      expect(controller.state.hasAudioTrack, isTrue);
+
+      notifications = 0;
+      await controller.setAudioMuted(false);
+      expect(controller.audioMuted, isFalse);
+      expect(first.audioMutedCalls.last, isFalse);
+      expect(notifications, 1);
+
+      viewerCloseGate = Completer<void>();
+      final retrying = controller.retry();
+      await pumpEventQueue();
+      expect(first.disposed, isTrue);
+      expect(first.audioMutedCalls.last, isTrue);
+      expect(controller.state.hasAudioTrack, isFalse);
+      expect(controller.audioMuted, isFalse);
+      viewerCloseGate.complete();
+      await retrying;
+      expect(peerFactory.created, hasLength(2));
+
+      final second = peerFactory.created.last;
+      expect(second.audioMutedAtOffer, isFalse);
+      expect(controller.state.hasAudioTrack, isFalse);
+      first.onAudioTrack?.call();
+      expect(controller.state.hasAudioTrack, isFalse);
+
+      await controller.setAudioMuted(true);
+      expect(second.audioMutedCalls.last, isTrue);
+
+      await controller.stop();
+      await controller.start(tileWidth: 1280, tileHeight: 720);
+      expect(peerFactory.created.last.audioMutedAtOffer, isTrue);
+    });
+
+    test('FlutterWebRtcPeerFactory configures non-VoIP media audio on Android before creating renderer', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('FlutterWebRTC.Method');
+      const textureChannel = MethodChannel('FlutterWebRTC/Texture1');
+      final calls = <MethodCall>[];
+      final prevInitialized = WebRTC.initialized;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      WebRTC.initialized = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'createVideoRenderer') {
+              return <String, dynamic>{'textureId': 1};
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(textureChannel, (call) async => null);
+      addTearDown(() {
+        WebRTC.initialized = prevInitialized;
+        debugDefaultTargetPlatformOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(textureChannel, null);
+      });
+
+      final peer = await const FlutterWebRtcPeerFactory().create();
+      await peer.dispose();
+
+      expect(
+        calls.map((c) => c.method).toList(),
+        containsAllInOrder(<String>['initialize', 'createVideoRenderer']),
+      );
+      final initCall = calls.firstWhere((c) => c.method == 'initialize');
+      final options = Map<String, dynamic>.from(
+        (initCall.arguments as Map<dynamic, dynamic>)['options']
+            as Map<dynamic, dynamic>,
+      );
+      final audioConfig = Map<String, dynamic>.from(
+        options['androidAudioConfiguration'] as Map<dynamic, dynamic>,
+      );
+      expect(audioConfig['manageAudioFocus'], isFalse);
+      expect(audioConfig['androidAudioMode'], 'normal');
+      expect(audioConfig['androidAudioStreamType'], 'music');
+      expect(audioConfig['androidAudioAttributesUsageType'], 'media');
+      expect(audioConfig['androidAudioAttributesContentType'], 'movie');
+    });
   });
 
   group('Detections, semantic search, and overlays', () {
@@ -3792,6 +3937,7 @@ void main() {
           category: CameraDetectionCategory.person,
           minConfidence: 70,
           mutedSources: {'mqtt', 'plugin'},
+          mutedLabels: ['wind', 'shadow'],
           minSeverity: 2,
         );
         expect(clips.clips, isEmpty);
@@ -3800,6 +3946,7 @@ void main() {
         expect(clipReq['category'], 'person');
         expect(clipReq['min_confidence'], '70');
         expect(clipReq['muted_sources'], 'mqtt,plugin');
+        expect(clipReq['muted_labels'], 'shadow,wind');
         expect(clipReq['min_severity'], '2');
 
         final overlays = await api.fetchTimelineOverlays(
@@ -3960,18 +4107,56 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      // Smart empty + all > 0 falls back to all.
+      // Smart empty + all > 0 STAYS in Smart mode (no auto-fallback to raw recordings).
       await controller.loadDay(day);
       expect(controller.state.clipsSupported, isTrue);
+      expect(controller.state.clipsMode, CameraDetectionMode.smart);
+      expect(controller.state.clipsPage?.clips, isEmpty);
+
+      // Explicit switch to All loads the non-smart item.
+      await controller.setClipsMode(CameraDetectionMode.all);
       expect(controller.state.clipsMode, CameraDetectionMode.all);
       expect(controller.state.clipsPage?.clips.single.id, 'rec-1');
 
-      // Smart > 0 auto-selects smart.
+      // Smart > 0 on a new day resets back to Smart.
       hasSmart = true;
       final nextDay = DateTime(2026, 12, 24);
       await controller.loadDay(nextDay);
       expect(controller.state.clipsMode, CameraDetectionMode.smart);
       expect(controller.state.clipsPage?.clips.single.id, 'smart-1');
+      expect(controller.smartClips.single.id, 'smart-1');
+
+      // Visibility filters reload from page 1 with query parameters and persist.
+      await controller.toggleMutedSource('mqtt');
+      await controller.toggleMutedLabel('tree_sway');
+      await controller.setMinSeverity(3);
+      expect(controller.state.mutedSources, {'mqtt'});
+      expect(controller.state.mutedLabels, {'tree_sway'});
+      expect(controller.state.minSeverity, 3);
+      expect(controller.state.activeVisibilityFilterCount, 3);
+      final lastVisParams = http.requests
+          .lastWhere((r) => r.uri.path.endsWith('/timeline/clips'))
+          .uri
+          .queryParameters;
+      expect(lastVisParams['muted_sources'], 'mqtt');
+      expect(lastVisParams['muted_labels'], 'tree_sway');
+      expect(lastVisParams['min_severity'], '3');
+      expect(lastVisParams['page'], '1');
+
+      await controller.toggleMutedSource('mqtt');
+      expect(controller.state.mutedSources, isEmpty);
+      await controller.resetVisibilityFilters();
+      expect(controller.state.mutedSources, isEmpty);
+      expect(controller.state.mutedLabels, isEmpty);
+      expect(controller.state.minSeverity, 0);
+      expect(controller.state.hasActiveVisibilityFilters, isFalse);
+      final resetParams = http.requests
+          .lastWhere((r) => r.uri.path.endsWith('/timeline/clips'))
+          .uri
+          .queryParameters;
+      expect(resetParams.containsKey('muted_sources'), isFalse);
+      expect(resetParams.containsKey('muted_labels'), isFalse);
+      expect(resetParams.containsKey('min_severity'), isFalse);
 
       // Reconciliation & clamping.
       await controller.setClipsCategory(CameraDetectionCategory.motion);
@@ -4046,6 +4231,143 @@ void main() {
       expect(controller.state.clipsSupported, isFalse);
       expect(controller.state.coverage, isNotNull);
       expect(controller.playableBlocks, hasLength(1));
+    });
+
+    test('activeWindowMarkers filters by overlap, excludes recordings, and orders smart on top', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final dayEndUs = DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch;
+      final winStart = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final winEnd = winStart + const Duration(minutes: 10).inMicroseconds;
+
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': winStart,
+                  'timeline_end_us': winEnd,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/clips')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'total_count': 2,
+              'counts': {'all': 4, 'smart': 1, 'basic': 2},
+              'clips': [
+                {
+                  'id': 'c-smart',
+                  'category': 'person',
+                  'smart_type': 'smart',
+                  'start_us': winStart + 10000000,
+                  'end_us': winStart + 15000000,
+                  'peak_ts_us': winStart + 12000000,
+                },
+                {
+                  'id': 'c-basic',
+                  'category': 'motion',
+                  'smart_type': 'basic',
+                  'start_us': winStart + 20000000,
+                  'end_us': winStart + 25000000,
+                  'peak_ts_us': winStart + 22000000,
+                },
+              ],
+              'markers': [
+                {
+                  'id': 'm-smart',
+                  'category': 'person',
+                  'smart_type': 'smart',
+                  'start_us': winStart + 10000000,
+                  'end_us': winStart + 15000000,
+                  'peak_ts_us': winStart + 12000000,
+                },
+                {
+                  'id': 'm-motion',
+                  'category': 'motion',
+                  'smart_type': 'basic',
+                  'start_us': winStart + 20000000,
+                  'end_us': winStart + 25000000,
+                  'peak_ts_us': winStart + 22000000,
+                },
+                {
+                  'id': 'm-recording',
+                  'category': 'recording',
+                  'smart_type': 'basic',
+                  'start_us': winStart,
+                  'end_us': winEnd,
+                  'peak_ts_us': winStart,
+                },
+                {
+                  'id': 'm-outside',
+                  'category': 'vehicle',
+                  'smart_type': 'smart',
+                  'start_us': winEnd + 60000000,
+                  'end_us': winEnd + 65000000,
+                  'peak_ts_us': winEnd + 62000000,
+                },
+              ],
+            },
+          });
+        }
+        if (path.endsWith('/playback')) {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t1',
+              'expires_at': '2026-12-26T00:00:00Z',
+              'from_us': body['from_us'],
+              'to_us': body['to_us'],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/overlays')) {
+          return _jsonResponse(200, {
+            'data': {'detections': <Object>[]},
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.loadDay(day);
+      expect(controller.smartClips.map((c) => c.id), ['c-smart']);
+
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(winStart, isUtc: true),
+      );
+      // Smart mode keeps ONLY overlapping smart markers.
+      expect(controller.activeWindowMarkers.map((m) => m.id), ['m-smart']);
+
+      // All mode includes basic first and smart last, excluding recording & out-of-window.
+      await controller.setClipsMode(CameraDetectionMode.all);
+      expect(controller.activeWindowMarkers.map((m) => m.id), [
+        'm-motion',
+        'm-smart',
+      ]);
     });
 
     testWidgets(

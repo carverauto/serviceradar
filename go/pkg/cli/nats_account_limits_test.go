@@ -303,7 +303,7 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 			}
 		}
 
-		for _, bucket := range []string{"serviceradar-datasvc", "serviceradar-zen-rules"} {
+		for _, bucket := range []string{"serviceradar-datasvc", "serviceradar-zen-rules", "SERVICERADAR_WRITER_LEASES", "SERVICERADAR_WRITER_SNAPSHOTS"} {
 			kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
 				Bucket:   bucket,
 				MaxBytes: 1024 * 1024,
@@ -316,7 +316,29 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 			}
 		}
 
+		for _, subject := range []string{
+			"serviceradar.telemetry_writer.health.example", "serviceradar.telemetry_writer.heartbeat_delivery",
+			"serviceradar.telemetry_writer.seasonal", "notify.v1.example", "state.v1.example.b001",
+			"alerts.candidates.v1.b001.v0001", "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
+			"$O.SERVICERADAR_WRITER_PAYLOADS.M.example", "telemetry.writer.exposure.load",
+			"telemetry.dlq.v1.example", "telemetry.edge-record-dlq.v1.example",
+			"addons.records.example.v1", "serviceradar.horizon.bgp.example",
+			"serviceradar.horizon.outages.example", "otel.metrics.raw",
+		} {
+			sub, err := nc.SubscribeSync(subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := nc.Publish(subject, []byte("example")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sub.NextMsg(time.Second); err != nil {
+				t.Fatalf("platform round trip %s: %v", subject, err)
+			}
+		}
+
 		canonicalSubjects := []string{
+			"metrics.event_writer.warehouse",
 			"logs.internal.health",
 			"logs.internal.audit",
 			"logs.otel",

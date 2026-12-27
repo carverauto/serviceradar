@@ -12,6 +12,7 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperTargets
+  alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
@@ -131,6 +132,16 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
       agents -> agents
     end
   end
+
+  @doc "Notify only the agent hosting the endpoint. Central endpoints have no assignment."
+  def webhook_agents(%{assignment_id: id}) when is_binary(id) do
+    case Ash.get(AddonAssignment, id, actor: SystemActor.system(:webhook_agent_config)) do
+      {:ok, assignment} -> record_agent_id(assignment)
+      _ -> []
+    end
+  end
+
+  def webhook_agents(_), do: []
 
   @doc """
   Resolves a single assigned agent from common `agent_id`/`agent_uid` fields.

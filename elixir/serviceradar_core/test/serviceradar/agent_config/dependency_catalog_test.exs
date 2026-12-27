@@ -464,6 +464,64 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       assert Enum.sort(config_types) == [:mapper, :snmp]
     end
 
+    test "SNMP monitoring rule changes invalidate polling and mapper consumers, other rules only the mapper" do
+      config_types = fn type, previous, current ->
+        %Notification{
+          resource: ServiceRadar.Credentials.NetworkCredentialRule,
+          action: %{type: type, name: type},
+          data: current,
+          changeset: previous && %{data: previous}
+        }
+        |> DependencyCatalog.for_notification()
+        |> Enum.map(& &1.config_type)
+        |> Enum.sort()
+      end
+
+      snmp_rule = %{provider: "snmp", purpose: "snmp_monitoring", enabled: true}
+      other_rule = %{provider: "unifi", purpose: "api_access", enabled: true}
+
+      assert config_types.(:create, nil, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:destroy, nil, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:update, other_rule, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:update, snmp_rule, other_rule) == [:mapper, :snmp]
+      assert config_types.(:update, %{snmp_rule | enabled: false}, snmp_rule) == [:mapper, :snmp]
+      assert config_types.(:create, nil, other_rule) == [:mapper]
+      assert config_types.(:update, other_rule, other_rule) == [:mapper]
+      assert config_types.(:destroy, nil, other_rule) == [:mapper]
+    end
+
+    test "SNMP credential secret changes invalidate polling and mapper consumers, other secrets only the mapper" do
+      config_types = fn type, name, previous, current ->
+        %Notification{
+          resource: ServiceRadar.Credentials.NetworkCredentialSecret,
+          action: %{type: type, name: name},
+          data: current,
+          changeset: previous && %{data: previous}
+        }
+        |> DependencyCatalog.for_notification()
+        |> Enum.map(& &1.config_type)
+        |> Enum.sort()
+      end
+
+      snmp_secret = %{provider: "snmp", credential_kind: :snmp}
+      other_secret = %{provider: "unifi", credential_kind: :api_token}
+
+      assert config_types.(:create, :create, nil, snmp_secret) == [:mapper, :snmp]
+
+      assert config_types.(:update, :complete_rotation, snmp_secret, snmp_secret) ==
+               [:mapper, :snmp]
+
+      assert config_types.(:destroy, :destroy_permanently, nil, snmp_secret) == [:mapper, :snmp]
+      assert config_types.(:create, :create, nil, other_secret) == [:mapper]
+
+      for name <- [:edit_details, :schedule_rotation, :mark_rotation_due, :start_rotation] do
+        assert config_types.(:update, name, snmp_secret, snmp_secret) == [:mapper]
+      end
+
+      assert config_types.(:update, :complete_rotation, other_secret, other_secret) ==
+               [:mapper]
+    end
+
     test "ConfigInstance create/update/destroy invalidates the instance config_type for its target agent or fleet, while mark_delivered is ignored" do
       agent_notification = %Notification{
         resource: ConfigInstance,

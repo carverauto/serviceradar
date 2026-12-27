@@ -444,6 +444,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxInventoryObservationFenceDbTest do
           %{
             "hostname" => "host01.example.com",
             "ip" => "192.0.2.10",
+            "mac" => "00:00:5e:00:53:0a",
             "is_available" => true,
             "metadata" => %{
               "awx" => %{

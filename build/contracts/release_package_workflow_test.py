@@ -215,10 +215,10 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertEqual(set(self.scan["on"]), {"workflow_dispatch"})
         jobs = self.release["jobs"]
         dispatcher = jobs["image-security-dispatch"]
-        self.assertEqual(dispatcher["needs"], "publish")
+        self.assertEqual(dispatcher["needs"], "publish-images")
         self.assertEqual(
             set(jobs["finalize"]["needs"]),
-            {"publish", "image-security-dispatch", "solution-packs"},
+            {"publish-images", "publish", "image-security-dispatch", "solution-packs"},
         )
         self.assertEqual(dispatcher["permissions"], {"contents": "write", "actions": "write"})
 

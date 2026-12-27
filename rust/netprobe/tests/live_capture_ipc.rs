@@ -33,12 +33,11 @@ use serviceradar_netprobe::{
     },
     config::Config,
     event_queue,
-    external_flow::SharedExternalFlowMatcher,
     framing::{read_frame, write_frame},
     metrics::Metrics,
     proto::netprobe::{
-        CaptureTerminationReason, NetprobeFrame, PcapngBlock, StartRemoteCapture, netprobe_frame,
-        start_remote_capture,
+        CaptureTerminationReason, FlowAttributionEvent, NetprobeFrame, PcapngBlock,
+        StartRemoteCapture, netprobe_frame, start_remote_capture,
     },
     runtime_config::RuntimeConfig,
     server::IpcServer,
@@ -83,6 +82,7 @@ struct Harness {
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
     service: Arc<CaptureService<AfPacketActivator>>,
+    _flow_tx: event_queue::EventSender<Arc<FlowAttributionEvent>>,
 }
 
 async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
@@ -109,11 +109,9 @@ async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
     let (mdns_tx, _) = broadcast::channel(16);
     let server = IpcServer::new(
         &socket,
-        flow_tx,
         flow_rx,
         census_tx,
         mdns_tx,
-        SharedExternalFlowMatcher::new(0),
         RuntimeConfig::new(&config),
         Metrics::new().unwrap(),
         Some(Arc::clone(&service)),
@@ -134,6 +132,7 @@ async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
         shutdown,
         task,
         service,
+        _flow_tx: flow_tx,
     }
 }
 

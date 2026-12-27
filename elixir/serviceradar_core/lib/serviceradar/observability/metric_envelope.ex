@@ -164,8 +164,8 @@ defmodule ServiceRadar.Observability.MetricEnvelope do
   defp metric_batch?(_batch), do: false
 
   defp rows(%MetricBatch{} = batch) do
-    resource = batch.resource || %{}
-    ingest_identity = batch.ingest_identity || %{}
+    resource = batch.resource || %Serviceradar.Metric.V1.MetricResource{}
+    ingest_identity = batch.ingest_identity || %Serviceradar.Metric.V1.IngestIdentity{}
     created_at = DateTime.utc_now()
 
     {rows, count} =

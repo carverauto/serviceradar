@@ -287,6 +287,7 @@ generate_cert "workstation" "workstation.serviceradar" "DNS:workstation,DNS:work
 generate_cert "log-collector" "log-collector.serviceradar" "DNS:log-collector,DNS:log-collector.serviceradar,DNS:serviceradar-log-collector,DNS:localhost,IP:127.0.0.1"
 generate_cert "flow-collector" "flow-collector.serviceradar" "DNS:flow-collector,DNS:flow-collector.serviceradar,DNS:serviceradar-flow-collector,DNS:localhost,IP:127.0.0.1"
 generate_cert "bmp-collector" "bmp-collector.serviceradar" "DNS:bmp-collector,DNS:bmp-collector.serviceradar,DNS:serviceradar-bmp-collector,DNS:localhost,IP:127.0.0.1"
+generate_cert "telemetry-writer" "telemetry-writer.serviceradar" "DNS:telemetry-writer,DNS:telemetry-writer.serviceradar,DNS:serviceradar-telemetry-writer,DNS:localhost,IP:127.0.0.1"
 generate_cert "falcosidekick" "serviceradar-falcosidekick" "DNS:serviceradar-falcosidekick,DNS:falcosidekick,DNS:localhost,IP:127.0.0.1"
 generate_cert "trivy-sidecar" "serviceradar-trivy-sidecar" "DNS:serviceradar-trivy-sidecar,DNS:trivy-sidecar,DNS:localhost,IP:127.0.0.1"
 

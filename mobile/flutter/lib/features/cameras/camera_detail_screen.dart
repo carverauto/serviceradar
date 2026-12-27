@@ -17,6 +17,8 @@ import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
 import 'camera_models.dart';
 import 'camera_network_metering.dart';
+import 'camera_playback_scrubber.dart';
+import 'camera_pip_controller.dart';
 import 'camera_ptz_controller.dart';
 import 'camera_recordings_controller.dart';
 import 'camera_recordings_timeline.dart';
@@ -35,11 +37,14 @@ class CameraDetailScreen extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
+    required this.pipController,
     this.isMeteredNetwork = isActiveNetworkMetered,
     this.now,
     this.isStarred = false,
     this.onToggleStar,
     this.initialSearchHit,
+    this.isAppLocked,
+    this.waitUntilUnlocked,
   });
 
   final CameraSource camera;
@@ -50,11 +55,14 @@ class CameraDetailScreen extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
+  final CameraPipController pipController;
   final FutureOr<bool> Function() isMeteredNetwork;
   final DateTime? now;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
+  final bool Function()? isAppLocked;
+  final Future<void> Function()? waitUntilUnlocked;
 
   @override
   State<CameraDetailScreen> createState() => _CameraDetailScreenState();
@@ -62,10 +70,13 @@ class CameraDetailScreen extends StatefulWidget {
 
 class _CameraDetailScreenState extends State<CameraDetailScreen>
     with WidgetsBindingObserver {
+  static const int _maxTicketRenewalsWithoutPlayback = 2;
+
   late final CameraLiveController _liveController;
   late final CameraRecordingsController _recordingsController;
   late final CameraPtzController _ptzController;
   late final CameraHlsPlayerFactory _hlsFactory;
+  late final CameraPipController _pipController;
   final _DetailUiNotifier _uiNotifier = _DetailUiNotifier();
   late final Listenable _fullscreenListenable;
 
@@ -74,8 +85,29 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _isRecordingMode = false;
   bool _ptzPanelOpen = false;
   bool _ptzProbed = false;
-  bool _renewingTicket = false;
+  int? _renewingTicketGeneration;
+  int _ticketRenewalsWithoutPlayback = 0;
+  Duration? _playbackSinceRenewal;
+  Uri? _failedPlaylistUri;
+  bool _isIosPlatform = false;
   bool _pausedByLifecycle = false;
+  int _liveStartGeneration = 0;
+  bool _isAppInBackground = false;
+  int? _nativePipGeneration;
+  bool _hasPipSession = false;
+  Duration _nativeHlsPosition = Duration.zero;
+  bool _nativeHlsPlaying = false;
+  bool _nativeHlsPlayIntent = false;
+  CameraHlsPlayer? _seekingPlayer;
+  int _pendingSeeks = 0;
+  Duration _seekTarget = Duration.zero;
+  Future<bool> _seekChain = Future<bool>.value(true);
+  int _seekRequest = 0;
+  bool _pipSyncAwaitingUnlock = false;
+  Duration? _pendingDartHlsPosition;
+  bool _isHlsPlayerReady = false;
+  int? _inlineHlsResumeDeferredGeneration;
+  int? _dartHlsHeldPausedGeneration;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
@@ -83,6 +115,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Timer? _deferredAuxTimer;
   String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
+  Uri? _lastSyncedPlaylistUri;
+  bool _lastSyncedAutoEnter = false;
 
   bool get _isLiveDisabledByBootstrap {
     final bootstrap = widget.bootstrap;
@@ -122,11 +156,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isIosPlatform = Theme.of(context).platform == TargetPlatform.iOS;
+    if (_isIosPlatform) unawaited(_pipController.checkSupport());
+  }
+
+  @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _isStarred = widget.isStarred;
     _hlsFactory = widget.hlsPlayerFactory ?? const VideoPlayerHlsFactory();
+    _pipController = widget.pipController;
+    _pipController
+      ..addListener(_onPipControllerChanged)
+      ..addEventListener(_onPipEvent);
     _liveController = CameraLiveController(
       api: widget.api,
       cameraSourceId: widget.camera.id,
@@ -148,6 +193,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _liveController,
       _recordingsController,
       _ptzController,
+      _pipController,
       _uiNotifier,
     ]);
 
@@ -215,6 +261,17 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _deferredAuxTimer?.cancel();
     _deferredAuxTimer = null;
     WidgetsBinding.instance.removeObserver(this);
+    _pipController
+      ..removeListener(_onPipControllerChanged)
+      ..removeEventListener(_onPipEvent);
+    if (_pipController.isPipActiveOrEntering) {
+      unawaited(_pipController.exitPiP());
+    }
+    if (!_isIosPlatform) {
+      unawaited(
+        _pipController.updatePlaybackContext(null, autoEnterAllowed: false),
+      );
+    }
     _disposeHlsPlayer();
     _liveController
       ..removeListener(_onControllersChanged)
@@ -232,20 +289,339 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
-      _pausedByLifecycle = true;
+      _liveStartGeneration++;
+      _isAppInBackground = true;
       unawaited(_ptzController.release());
-      unawaited(_liveController.onBackground());
-      final player = _hlsPlayer;
-      if (player != null && player.isPlaying) {
-        unawaited(player.pause());
+      if (_pipController.isPipActiveOrEntering) {
+        return;
       }
-    } else if (state == AppLifecycleState.resumed && _pausedByLifecycle) {
-      _pausedByLifecycle = false;
-      if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
-        _maybeProbePtzCapabilities();
-        unawaited(_startLive());
+      _stopPlaybackForBackground();
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppInBackground = false;
+      _holdLiveAudioWhileLocked();
+      _holdInlineHlsWhileLocked();
+      _consumeDeferredInlineHls();
+      _syncPipContext();
+      if (_pausedByLifecycle) {
+        _pausedByLifecycle = false;
+        if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
+          _maybeProbePtzCapabilities();
+          unawaited(_startLive());
+        }
       }
     }
+  }
+
+  void _onPipControllerChanged() {
+    if (!mounted) return;
+    _notifyDetailChanged();
+  }
+
+  void _stopPlaybackForBackground() {
+    _pausedByLifecycle = true;
+    unawaited(_liveController.onBackground());
+    final player = _hlsPlayer;
+    if (player != null && player.isPlaying) {
+      unawaited(player.pause());
+    }
+  }
+
+  void _onPipEvent(CameraPipEvent event) {
+    if (!mounted) return;
+    final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
+    final eventPlaylist = event.playlistUri;
+    final describesActiveWindow =
+        eventPlaylist != null &&
+        eventPlaylist ==
+            (_activePlaylistUri ?? _recordingsController.state.playlistUri);
+    final nativePosition = describesActiveWindow ? event.position : null;
+    final nativePlayIntent = event.playIntent;
+    if (followsNativeHls && describesActiveWindow && nativePlayIntent != null) {
+      _nativeHlsPlayIntent = nativePlayIntent;
+    }
+    switch (event.type) {
+      case CameraPipEventType.active:
+        _hasPipSession = true;
+        _nativePipGeneration = event.inPipWindow
+            ? null
+            : _recordingTransitionGeneration;
+        if (event.inPipWindow) {
+          Navigator.of(context).popUntil((route) => route is! PopupRoute);
+        }
+        if (!event.inPipWindow && _isRecordingMode) {
+          _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
+          _nativeHlsPlaying = _hlsPlayer?.isPlaying ?? false;
+          _nativeHlsPlayIntent = _nativeHlsPlaying;
+          if (_nativeHlsPlaying) {
+            unawaited(_hlsPlayer!.pause());
+          }
+        }
+      case CameraPipEventType.restored:
+        _hasPipSession = false;
+        _nativePipGeneration = null;
+        if (followsNativeHls) {
+          _handOffNativeHls(nativePosition, play: _nativeHlsPlayIntent);
+        } else {
+          _holdLiveAudioWhileLocked();
+          _holdInlineHlsWhileLocked();
+        }
+        _pausedByLifecycle = false;
+      case CameraPipEventType.stopped:
+        final endedSession = _hasPipSession;
+        final stoppedGeneration =
+            _nativePipGeneration ?? _recordingTransitionGeneration;
+        _hasPipSession = false;
+        _nativePipGeneration = null;
+        if (_isRecordingMode &&
+            endedSession &&
+            stoppedGeneration == _recordingTransitionGeneration) {
+          _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
+        }
+        if (followsNativeHls) _handOffNativeHls(nativePosition, play: false);
+        _holdLiveAudioWhileLocked();
+        if (_isAppInBackground) {
+          _stopPlaybackForBackground();
+        }
+      case CameraPipEventType.progress:
+        if (!followsNativeHls || !describesActiveWindow) return;
+        final position = event.position;
+        _nativeHlsPlaying = event.isPlaying ?? _nativeHlsPlaying;
+        if (position != null) {
+          if (event.isPlaying ?? false) _notePlaybackProgress(position);
+          _nativeHlsPosition = position;
+          unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
+        }
+      case CameraPipEventType.ended:
+        if (followsNativeHls && describesActiveWindow) {
+          _nativeHlsPlaying = false;
+          _nativeHlsPosition = event.position ?? _nativeHlsPosition;
+          unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
+        }
+      case CameraPipEventType.failed:
+        if (!followsNativeHls || !describesActiveWindow) return;
+        final position = event.position;
+        if (position != null) _nativeHlsPosition = position;
+        _nativeHlsPlaying = false;
+        if (event.isAuthError) {
+          unawaited(_renewExpiredTicket());
+        } else {
+          _markRecordingFailed();
+        }
+    }
+    _notifyDetailChanged();
+  }
+
+  bool _canEnterPip(BuildContext context) =>
+      Theme.of(context).platform == TargetPlatform.iOS &&
+      _pipController.isSupported &&
+      _pipController.phase == CameraPipPhase.inactive &&
+      _pipEntryContext() != null;
+
+  CameraPipPlaybackContext? _pipEntryContext() =>
+      _isRecordingMode &&
+          (_pendingDartHlsPosition != null || _isSeekPending || _renewingTicket)
+      ? null
+      : _currentPipContext();
+
+  bool get _isSeekPending =>
+      _seekingPlayer != null && identical(_seekingPlayer, _hlsPlayer);
+
+  bool get _isNativeExternalPipActive =>
+      _nativePipGeneration == _recordingTransitionGeneration;
+
+  Duration get _recordingPosition => _isNativeExternalPipActive
+      ? _nativeHlsPosition
+      : _pendingDartHlsPosition ?? _hlsPlayer?.position ?? Duration.zero;
+
+  bool get _isRecordingPlaying => _isNativeExternalPipActive
+      ? _nativeHlsPlaying
+      : _hlsPlayer?.isPlaying ?? false;
+
+  bool get _isBackgroundedOutsidePip =>
+      _isAppInBackground && !_pipController.isInPipWindow;
+
+  bool get _canStartDartHls =>
+      !_isNativeExternalPipActive && !_isBackgroundedOutsidePip;
+
+  bool get _isInlineHlsDeferred =>
+      _isBackgroundedOutsidePip || (widget.isAppLocked?.call() ?? false);
+
+  bool get _isActiveRecordingFailed {
+    final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    return uri != null && uri == _failedPlaylistUri;
+  }
+
+  bool get _dartHlsControlsLocked =>
+      _isActiveRecordingFailed ||
+      _renewingTicket ||
+      _pendingDartHlsPosition != null ||
+      _isNativeExternalPipActive ||
+      (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
+
+  bool get _renewingTicket =>
+      _renewingTicketGeneration == _recordingTransitionGeneration;
+
+  bool get _isDartHlsHeldPaused =>
+      _dartHlsHeldPausedGeneration == _recordingTransitionGeneration;
+
+  void _handOffNativeHls(Duration? position, {required bool play}) {
+    _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
+    _pendingDartHlsPosition = position ?? _nativeHlsPosition;
+    _resumeInlineHls();
+  }
+
+  void _holdLiveAudioWhileLocked() {
+    if (_liveController.audioMuted || !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(_liveController.setAudioMuted(true));
+  }
+
+  void _holdInlineHlsWhileLocked() {
+    final player = _hlsPlayer;
+    if (!_isRecordingMode ||
+        player == null ||
+        !player.isPlaying ||
+        !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(player.pause());
+    _deferInlineHlsResume();
+  }
+
+  void _deferInlineHlsResume() {
+    _inlineHlsResumeDeferredGeneration = _recordingTransitionGeneration;
+    final waitUntilUnlocked = widget.waitUntilUnlocked;
+    if (waitUntilUnlocked == null || !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(
+      waitUntilUnlocked().then((_) {
+        if (mounted && !_isAppInBackground) _consumeDeferredInlineHls();
+      }),
+    );
+  }
+
+  void _consumeDeferredInlineHls() {
+    if (_inlineHlsResumeDeferredGeneration != _recordingTransitionGeneration) {
+      return;
+    }
+    _inlineHlsResumeDeferredGeneration = null;
+    _resumeInlineHls();
+  }
+
+  void _resumeInlineHls() {
+    if (!_isRecordingMode || _renewingTicket) return;
+    if (_isInlineHlsDeferred) {
+      _deferInlineHlsResume();
+      return;
+    }
+    final player = _hlsPlayer;
+    final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    if (uri == null || _isActiveRecordingFailed) return;
+    if (player == null) {
+      unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
+      return;
+    }
+    if (player.hasError && player.isAuthError) {
+      unawaited(_renewExpiredTicket());
+    } else if (player.hasError) {
+      unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
+    } else if (_isHlsPlayerReady) {
+      unawaited(_resumeDartHls(player));
+    }
+  }
+
+  CameraPipPlaybackContext? _currentPipContext() {
+    if (_isRecordingMode) {
+      final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+      if (uri == null || _isActiveRecordingFailed) return null;
+      if (_isNativeExternalPipActive) {
+        return CameraPipPlaybackContext(
+          mode: CameraPipMode.hls,
+          playlistUri: uri,
+          position: _nativeHlsPosition,
+        );
+      }
+      final player = _hlsPlayer;
+      if (player == null) return null;
+      final failed =
+          player.hasError && !(player.isAuthError && _renewingTicket);
+      if (player.isInitialized && !failed) {
+        return CameraPipPlaybackContext(
+          mode: CameraPipMode.hls,
+          playlistUri: uri,
+          position: player.position,
+          isPlaying: player.isPlaying,
+        );
+      }
+      final replacingDuringPip =
+          _pipController.isPipActiveOrEntering && !failed;
+      return replacingDuringPip
+          ? CameraPipPlaybackContext(mode: CameraPipMode.hls, playlistUri: uri)
+          : null;
+    }
+    final liveState = _liveController.state;
+    final peer = liveState.peer;
+    if (_isLiveDisabledByBootstrap ||
+        liveState.phase != CameraLivePhase.live ||
+        peer == null) {
+      return null;
+    }
+    final textureId = peer is PipVideoSource
+        ? (peer as PipVideoSource).videoTextureId
+        : null;
+    return CameraPipPlaybackContext(
+      mode: CameraPipMode.webrtc,
+      textureId: textureId,
+    );
+  }
+
+  void _syncPipContext() {
+    final ctx = _currentPipContext();
+    if (ctx == null && _pipController.isPipActiveOrEntering) {
+      unawaited(_pipController.exitPiP());
+    }
+    if (_isIosPlatform) {
+      final uri =
+          ctx?.mode == CameraPipMode.hls && _pipController.isPipActiveOrEntering
+          ? ctx!.playlistUri
+          : null;
+      if (uri == _lastSyncedPlaylistUri) return;
+      _lastSyncedPlaylistUri = uri;
+      if (uri != null) unawaited(_pipController.updatePlaybackContext(ctx));
+      return;
+    }
+    final locked = widget.isAppLocked?.call() ?? false;
+    if (locked) _resyncPipAfterUnlock();
+    final autoEnter =
+        !locked &&
+        ctx != null &&
+        (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
+    if (_lastSyncedAutoEnter == autoEnter) return;
+    _lastSyncedAutoEnter = autoEnter;
+    unawaited(
+      _pipController.updatePlaybackContext(null, autoEnterAllowed: autoEnter),
+    );
+  }
+
+  void _resyncPipAfterUnlock() {
+    final waitUntilUnlocked = widget.waitUntilUnlocked;
+    if (waitUntilUnlocked == null || _pipSyncAwaitingUnlock) return;
+    _pipSyncAwaitingUnlock = true;
+    unawaited(
+      waitUntilUnlocked().then((_) {
+        _pipSyncAwaitingUnlock = false;
+        if (mounted) _syncPipContext();
+      }),
+    );
+  }
+
+  Future<void> _enterPip() async {
+    final ctx = _pipEntryContext();
+    if (ctx == null) return;
+    _lastSyncedPlaylistUri = ctx.playlistUri;
+    await _pipController.enterPiP(ctx);
   }
 
   void _onControllersChanged() {
@@ -261,14 +637,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     final uri = _recordingsController.state.playlistUri;
     if (uri == null) {
-      if (_hlsPlayer != null) _disposeHlsPlayer();
+      _disposeHlsPlayer();
     } else if (_isRecordingMode && uri != _activePlaylistUri) {
       unawaited(_attachHlsPlayer(uri));
     }
+    _syncPipContext();
     setState(() {});
   }
 
   void _notifyDetailChanged() {
+    _syncPipContext();
     _uiNotifier.ping();
     if (mounted) setState(() {});
   }
@@ -303,8 +681,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _selectedStreamProfileId = profileId;
     _notifyDetailChanged();
     if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
+      final generation = ++_liveStartGeneration;
       await _liveController.stop(reason: 'profile_switched');
-      if (!mounted) return;
+      if (!mounted || generation != _liveStartGeneration) return;
       await _startLive();
     }
   }
@@ -346,7 +725,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             qualityLabel: () => _qualityLabel,
             selectedProfileId: () => _selectedStreamProfileId,
             onSelectProfile: (id) => unawaited(_selectStreamProfile(id)),
-            isPlayingRecording: () => _hlsPlayer?.isPlaying ?? false,
+            isPlayingRecording: () => _isRecordingPlaying,
             onPreviousBlock: () => unawaited(_stepPrevious()),
             onBack10: () =>
                 unawaited(_seekRelative(const Duration(seconds: -10))),
@@ -357,7 +736,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             onBackToLive: () => unawaited(_backToLive()),
             showOverlays: () => _recordingsController.state.showOverlays,
             onToggleOverlays: _recordingsController.toggleOverlays,
+            activeWindow: () => _recordingsController.state.activeWindow,
+            playbackPosition: () => _recordingPosition,
+            playbackDuration: () => _hlsPlayer?.duration,
+            activeWindowMarkers: () =>
+                _recordingsController.activeWindowMarkers,
+            onSeek: (pos) => unawaited(_seekTo(pos)),
             initialPtzVisible: _ptzPanelOpen,
+            canEnterPip: () => _canEnterPip(context),
+            onEnterPip: () => unawaited(_enterPip()),
+            isInPipWindow: () => _pipController.isInPipWindow,
           ),
         ),
       );
@@ -368,9 +756,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _startLive() async {
+    final generation = ++_liveStartGeneration;
     final probe = widget.isMeteredNetwork();
     final isMetered = probe is bool ? probe : await probe;
-    if (!mounted || _isRecordingMode) return;
+    if (!mounted ||
+        _isRecordingMode ||
+        _pausedByLifecycle ||
+        generation != _liveStartGeneration) {
+      return;
+    }
     final autoHighProfileId = (!isMetered && _selectedStreamProfileId == null)
         ? widget.camera.preferredHighProfileId
         : null;
@@ -384,7 +778,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterRecordedMode(DateTime targetUtc) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -412,7 +806,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterClip(CameraEventClip clip) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -437,7 +831,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterSemanticHit(CameraSemanticSearchHit hit) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -462,7 +856,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _jumpToNextAfter(DateTime atUtc) async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    final transitionGen = _beginRecordingTransition();
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
@@ -487,14 +881,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _selectRecordingDay(DateTime day) {
-    ++_recordingTransitionGeneration;
+    _beginRecordingTransition();
     unawaited(
       _recordingsController.loadDay(day, streamProfileId: _recordingProfileId),
     );
   }
 
   Future<void> _backToLive() async {
-    ++_recordingTransitionGeneration;
+    _beginRecordingTransition();
     _recordingsController.stopPlayback();
     _disposeHlsPlayer();
     _isRecordingMode = false;
@@ -506,43 +900,128 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
   }
 
-  Future<void> _attachHlsPlayer(Uri playlistUri) async {
+  Future<void> _attachHlsPlayer(Uri playlistUri, {Duration? resumeAt}) async {
+    final isNewPlaylist = playlistUri != _activePlaylistUri;
     _disposeHlsPlayer();
     _activePlaylistUri = playlistUri;
+    _pendingDartHlsPosition = resumeAt;
+    if (isNewPlaylist) _nativeHlsPosition = Duration.zero;
+    if (_isInlineHlsDeferred) {
+      _deferInlineHlsResume();
+      return;
+    }
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
     player.onStateChanged = () => _handleHlsStateChanged(player);
     try {
       await player.initialize();
       if (!mounted || _hlsPlayer != player) return;
-      await player.play();
-      _notifyDetailChanged();
-    } on Object {
-      if (!mounted || _hlsPlayer != player) return;
-      if (player.isAuthError) {
-        unawaited(_renewExpiredTicket());
-      } else {
+      _isHlsPlayerReady = true;
+      if (_isNativeExternalPipActive) {
         _notifyDetailChanged();
+        return;
       }
+    } on Object {
+      _handleHlsFailure(player);
+      return;
+    }
+    await _resumeDartHls(player);
+  }
+
+  Future<void> _resumeDartHls(CameraHlsPlayer player) async {
+    if (_isActiveRecordingFailed || _renewingTicket) return;
+    if (_isInlineHlsDeferred) {
+      _deferInlineHlsResume();
+      return;
+    }
+    try {
+      final resumeAt = _pendingDartHlsPosition;
+      if (resumeAt != null && resumeAt != player.position) {
+        await player.seekTo(resumeAt);
+        if (!mounted ||
+            _hlsPlayer != player ||
+            _renewingTicket ||
+            _isActiveRecordingFailed) {
+          return;
+        }
+        if (player.hasError) {
+          _handleHlsFailure(player);
+          return;
+        }
+      }
+      if (_pendingDartHlsPosition == resumeAt) _pendingDartHlsPosition = null;
+      if (_isInlineHlsDeferred) {
+        _deferInlineHlsResume();
+        _notifyDetailChanged();
+        return;
+      }
+      if (!_isDartHlsHeldPaused &&
+          _canStartDartHls &&
+          !player.isPlaying &&
+          !_hasReachedEnd(player)) {
+        await player.play();
+      }
+      if (mounted) _notifyDetailChanged();
+    } on Object {
+      _handleHlsFailure(player);
+    }
+  }
+
+  void _handleHlsFailure(CameraHlsPlayer player) {
+    if (!mounted || _hlsPlayer != player) return;
+    if (_isNativeExternalPipActive) {
+      _hlsPlayer = null;
+      _isHlsPlayerReady = false;
+      player.onStateChanged = null;
+      unawaited(player.dispose());
+      _notifyDetailChanged();
+    } else if (player.isAuthError) {
+      unawaited(_renewExpiredTicket());
+    } else {
+      _markRecordingFailed();
     }
   }
 
   void _handleHlsStateChanged(CameraHlsPlayer player) {
-    if (!mounted || _hlsPlayer != player) return;
+    if (!mounted || _hlsPlayer != player || _isActiveRecordingFailed) return;
+    if (_isNativeExternalPipActive) {
+      _notifyDetailChanged();
+      return;
+    }
     if (player.hasError && player.isAuthError) {
       unawaited(_renewExpiredTicket());
       return;
     }
+    if (player.isPlaying) _notePlaybackProgress(player.position);
     if (player.isInitialized) {
-      if (_hasReachedEnd(player) &&
-          _recordingsController.activatePrefetchedWindow()) {
-        return;
+      if (_hasReachedEnd(player)) {
+        unawaited(_advanceAtWindowEnd(player.position));
+      } else {
+        unawaited(
+          _recordingsController.prefetchNextWindowIfNeeded(player.position),
+        );
       }
-      unawaited(
-        _recordingsController.prefetchNextWindowIfNeeded(player.position),
-      );
     }
     _notifyDetailChanged();
+  }
+
+  Future<void> _advanceAtWindowEnd(Duration position) async {
+    if (_isSeekPending || _isActiveRecordingFailed) return;
+    if (_recordingsController.activatePrefetchedWindow()) return;
+    final active = _recordingsController.state.activeWindow;
+    await _recordingsController.prefetchNextWindowIfNeeded(position);
+    final player = _hlsPlayer;
+    if (!mounted ||
+        active == null ||
+        _isSeekPending ||
+        _isActiveRecordingFailed ||
+        !identical(_recordingsController.state.activeWindow, active) ||
+        !(_isNativeExternalPipActive
+            ? _nativeHlsPosition >= position
+            : player != null && _hasReachedEnd(player))) {
+      return;
+    }
+    _recordingsController.activatePrefetchedWindow();
   }
 
   bool _hasReachedEnd(CameraHlsPlayer player) {
@@ -552,27 +1031,75 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         player.position >= duration;
   }
 
+  void _notePlaybackProgress(Duration position) {
+    final since = _playbackSinceRenewal;
+    if (since == null) {
+      _playbackSinceRenewal = position;
+    } else if (position > since) {
+      _ticketRenewalsWithoutPlayback = 0;
+    }
+  }
+
+  int _beginRecordingTransition() {
+    _ticketRenewalsWithoutPlayback = 0;
+    _playbackSinceRenewal = null;
+    return ++_recordingTransitionGeneration;
+  }
+
+  void _markRecordingFailed() {
+    _failedPlaylistUri =
+        _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    final player = _hlsPlayer;
+    if (player != null) {
+      player.onStateChanged = null;
+      if (player.isPlaying) unawaited(player.pause());
+    }
+    _notifyDetailChanged();
+  }
+
   Future<void> _renewExpiredTicket() async {
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
     if (active == null) return;
-    _renewingTicket = true;
+    if (_isActiveRecordingFailed) return;
+    if (_ticketRenewalsWithoutPlayback >= _maxTicketRenewalsWithoutPlayback) {
+      _markRecordingFailed();
+      return;
+    }
+    _ticketRenewalsWithoutPlayback++;
+    _playbackSinceRenewal = null;
+    final generation = _recordingTransitionGeneration;
+    _renewingTicketGeneration = generation;
     try {
-      final resumeUs =
-          active.fromUs + (_hlsPlayer?.position.inMicroseconds ?? 0);
+      final position = _isNativeExternalPipActive
+          ? _nativeHlsPosition
+          : _pendingDartHlsPosition ??
+                (_isSeekPending ? _seekTarget : _hlsPlayer?.position) ??
+                Duration.zero;
+      final resumeUs = active.fromUs + position.inMicroseconds;
       final resumeUtc = DateTime.fromMicrosecondsSinceEpoch(
         resumeUs,
         isUtc: true,
       );
-      await _recordingsController.renewExpiredTicket(resumeUtc);
+      final window = await _recordingsController.renewExpiredTicket(resumeUtc);
+      if (window == null &&
+          mounted &&
+          identical(_recordingsController.state.activeWindow, active)) {
+        _markRecordingFailed();
+      }
     } finally {
-      _renewingTicket = false;
+      if (_renewingTicketGeneration == generation) {
+        _renewingTicketGeneration = null;
+      }
+      if (mounted) _notifyDetailChanged();
     }
   }
 
   void _disposeHlsPlayer() {
     final player = _hlsPlayer;
     _hlsPlayer = null;
+    _isHlsPlayerReady = false;
+    _pendingDartHlsPosition = null;
     _activePlaylistUri = null;
     if (player != null) {
       player.onStateChanged = null;
@@ -582,10 +1109,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _togglePlayPause() async {
     final player = _hlsPlayer;
-    if (player == null) return;
+    if (player == null || _dartHlsControlsLocked) return;
     if (player.isPlaying) {
+      _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
       await player.pause();
-    } else {
+    } else if (_canStartDartHls) {
+      _dartHlsHeldPausedGeneration = null;
       await player.play();
     }
     _notifyDetailChanged();
@@ -594,18 +1123,72 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
     if (player == null) return;
-    await player.seekTo(player.position + delta);
-    if (!mounted || _hlsPlayer != player) return;
-    if (player.isInitialized) {
-      unawaited(
-        _recordingsController.prefetchNextWindowIfNeeded(player.position),
-      );
+    final base = _isSeekPending ? _seekTarget : player.position;
+    await _seekTo(base + delta);
+  }
+
+  Future<void> _seekTo(Duration position) async {
+    final player = _hlsPlayer;
+    if (player == null || _dartHlsControlsLocked) return;
+    final active = _recordingsController.state.activeWindow;
+    final maxDuration = player.duration > Duration.zero
+        ? player.duration
+        : (active?.duration ?? Duration.zero);
+    final target = position < Duration.zero
+        ? Duration.zero
+        : (maxDuration > Duration.zero && position > maxDuration
+              ? maxDuration
+              : position);
+    if (!identical(_seekingPlayer, player)) {
+      _seekingPlayer = player;
+      _pendingSeeks = 0;
+      _seekChain = Future<bool>.value(true);
     }
+    _pendingSeeks++;
+    _seekTarget = target;
+    final request = ++_seekRequest;
     _notifyDetailChanged();
+    final seek = _seekChain.then((ok) async {
+      if (ok && request != _seekRequest) return true;
+      if (!ok ||
+          !identical(_hlsPlayer, player) ||
+          _isActiveRecordingFailed ||
+          _renewingTicket ||
+          player.hasError) {
+        return false;
+      }
+      if (_isInlineHlsDeferred) {
+        _pendingDartHlsPosition = _seekTarget;
+        _deferInlineHlsResume();
+        return false;
+      }
+      await player.seekTo(target);
+      return true;
+    });
+    _seekChain = seek.then((applied) => applied, onError: (Object _) => false);
+    var applied = false;
+    var failed = false;
+    try {
+      applied = await seek;
+    } on Object {
+      failed = true;
+    } finally {
+      if (identical(_seekingPlayer, player) && --_pendingSeeks == 0) {
+        _seekingPlayer = null;
+      }
+    }
+    if (!mounted) return;
+    if (failed) _handleHlsFailure(player);
+    if (!applied || _hlsPlayer != player || _isSeekPending) {
+      _notifyDetailChanged();
+      return;
+    }
+    _handleHlsStateChanged(player);
   }
 
   Future<void> _stepPrevious() async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    if (_recordingsController.playableBlocks.isEmpty) return;
+    final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepPreviousBlock();
     if (!mounted ||
         window == null ||
@@ -624,7 +1207,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _stepNext() async {
-    final transitionGen = ++_recordingTransitionGeneration;
+    if (_recordingsController.playableBlocks.isEmpty) return;
+    final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepNextBlock();
     if (!mounted ||
         window == null ||
@@ -645,7 +1229,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   String _formatRecordedTimestamp() {
     final active = _recordingsController.state.activeWindow;
     if (active == null) return 'Recorded clip';
-    final posUs = _hlsPlayer?.position.inMicroseconds ?? 0;
+    final posUs = _recordingPosition.inMicroseconds;
     final current = DateTime.fromMicrosecondsSinceEpoch(
       active.fromUs + posUs,
       isUtc: true,
@@ -667,9 +1251,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final palette = ShiftPalette.of(context);
     final liveState = _liveController.state;
     final recState = _recordingsController.state;
+    if (_pipController.isInPipWindow && !_isFullscreenOpen) {
+      return Scaffold(
+        key: const ValueKey<String>('camera_pip_window_stage'),
+        backgroundColor: const Color(0xFF0A1114),
+        body: Center(
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: _buildVideoStage(palette, liveState),
+          ),
+        ),
+      );
+    }
     final liveDisabled =
         _isLiveDisabledByBootstrap ||
         liveState.phase == CameraLivePhase.liveOff;
+    final canEnterPip = _canEnterPip(context);
     final subtitle = [
       if (widget.camera.site?.trim().isNotEmpty == true)
         widget.camera.site!.trim(),
@@ -740,6 +1337,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                           onPressed: _toggleStar,
                         ),
                       ],
+                      if (canEnterPip) ...<Widget>[
+                        const SizedBox(width: ShiftSpacing.small),
+                        ShiftCircleButton(
+                          key: const ValueKey<String>('camera_pip_button'),
+                          icon: Icons.picture_in_picture_alt_rounded,
+                          tooltip: 'Picture in Picture',
+                          onPressed: () => unawaited(_enterPip()),
+                        ),
+                      ],
                       const SizedBox(width: ShiftSpacing.small),
                       ShiftCircleButton(
                         key: const ValueKey<String>('camera_fullscreen_button'),
@@ -767,6 +1373,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                   ),
                 ),
                 _buildStatusRow(palette, liveState),
+                if (_isRecordingMode && recState.activeWindow != null)
+                  CameraPlaybackScrubber(
+                    window: recState.activeWindow!,
+                    position: _recordingPosition,
+                    duration: _hlsPlayer?.duration,
+                    markers: _recordingsController.activeWindowMarkers,
+                    onSeek: (pos) => unawaited(_seekTo(pos)),
+                  ),
                 if (!_isRecordingMode &&
                     !liveDisabled &&
                     _effectiveSupportsPtz &&
@@ -796,6 +1410,17 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       ),
                       onChangeClipsPage: (page) =>
                           unawaited(_recordingsController.loadClipsPage(page)),
+                      onToggleMutedSource: (source) => unawaited(
+                        _recordingsController.toggleMutedSource(source),
+                      ),
+                      onToggleMutedLabel: (label) => unawaited(
+                        _recordingsController.toggleMutedLabel(label),
+                      ),
+                      onChangeMinSeverity: (sev) =>
+                          unawaited(_recordingsController.setMinSeverity(sev)),
+                      onResetVisibilityFilters: () => unawaited(
+                        _recordingsController.resetVisibilityFilters(),
+                      ),
                       onSemanticSearch: (query, objectClass) => unawaited(
                         _recordingsController.runSemanticSearch(
                           query,
@@ -819,7 +1444,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 right: 0,
                 bottom: 0,
                 child: CameraRecordedTransportBar(
-                  isPlaying: _hlsPlayer?.isPlaying ?? false,
+                  isPlaying: _isRecordingPlaying,
                   onPrevious: () => unawaited(_stepPrevious()),
                   onBack10: () =>
                       unawaited(_seekRelative(const Duration(seconds: -10))),
@@ -843,13 +1468,25 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
     Widget? activeVideo;
     var showVideo = false;
-    if (_isRecordingMode) {
-      final player = _hlsPlayer;
-      if (player != null && player.isInitialized) {
-        activeVideo = player.buildView(fit: BoxFit.contain);
-        showVideo = true;
-      }
-    } else if (!_isLiveDisabledByBootstrap && liveState.peer != null) {
+    final showNativePip = _isRecordingMode && _isNativeExternalPipActive;
+    final player = _hlsPlayer;
+    final showInlineRecording =
+        _isRecordingMode &&
+        !_isNativeExternalPipActive &&
+        !_isActiveRecordingFailed &&
+        _pendingDartHlsPosition == null &&
+        player != null &&
+        player.isInitialized &&
+        !player.hasError;
+    final showPipIndicator = _isRecordingMode
+        ? showNativePip && !_isActiveRecordingFailed
+        : _pipController.isPipActive && !_pipController.isInPipWindow;
+    if (showInlineRecording) {
+      activeVideo = player.buildView(fit: BoxFit.contain);
+      showVideo = true;
+    } else if (!_isRecordingMode &&
+        !_isLiveDisabledByBootstrap &&
+        liveState.peer != null) {
       activeVideo = liveState.peer!.buildVideoView(fit: BoxFit.contain);
       showVideo =
           liveState.hasFirstFrame || liveState.phase == CameraLivePhase.live;
@@ -860,7 +1497,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (_posterBytes != null)
+          if (_posterBytes != null && !_isRecordingMode)
             Image.memory(
               _posterBytes!,
               fit: BoxFit.contain,
@@ -881,11 +1518,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               duration: fadeDuration,
               child: activeVideo,
             ),
-          if (_isRecordingMode && _recordingsController.state.showOverlays)
+          if (showInlineRecording && _recordingsController.state.showOverlays)
             Builder(
               builder: (_) {
                 final activeOverlays = _recordingsController.activeOverlaysAt(
-                  _hlsPlayer?.position ?? Duration.zero,
+                  player.position,
                 );
                 if (activeOverlays.isEmpty) {
                   return const SizedBox.shrink();
@@ -893,16 +1530,45 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 return CameraDetectionOverlay(
                   key: const ValueKey<String>('camera_detection_overlay'),
                   detections: activeOverlays,
-                  videoAspectRatio: _hlsPlayer?.aspectRatio,
+                  videoAspectRatio: player.aspectRatio,
                   highlightFrameId:
                       _recordingsController.state.highlightFrameId,
                 );
               },
             ),
+          if (showPipIndicator)
+            ColoredBox(
+              key: const ValueKey<String>('camera_native_pip_indicator'),
+              color: Colors.black54,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const Icon(
+                      Icons.picture_in_picture_alt_rounded,
+                      color: Colors.white70,
+                      size: 36,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      !_isRecordingMode || _nativeHlsPlaying
+                          ? 'Playing in Picture-in-Picture'
+                          : 'Paused in Picture-in-Picture',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_isRecordingMode &&
-              _hlsPlayer != null &&
-              _hlsPlayer!.hasError &&
-              !_hlsPlayer!.isAuthError)
+              (_isActiveRecordingFailed ||
+                  (!showNativePip &&
+                      _hlsPlayer != null &&
+                      _hlsPlayer!.hasError &&
+                      !_hlsPlayer!.isAuthError)))
             Center(
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -928,9 +1594,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_isRecordingMode) {
       final showOverlays = _recordingsController.state.showOverlays;
       final activeOverlayCount = showOverlays
-          ? _recordingsController
-                .activeOverlaysAt(_hlsPlayer?.position ?? Duration.zero)
-                .length
+          ? _recordingsController.activeOverlaysAt(_recordingPosition).length
           : 0;
       final boxesLabel = activeOverlayCount > 0
           ? 'Boxes ($activeOverlayCount)'
@@ -1035,6 +1699,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _isLiveDisabledByBootstrap ||
         liveState.phase == CameraLivePhase.liveOff;
     final label = liveDisabled ? 'Live off' : liveState.statusLabel;
+    final audioAvailable = !liveDisabled && liveState.hasAudioTrack;
     final detail = liveDisabled
         ? _isLiveDisabledByBootstrap
               ? _liveDisabledReason
@@ -1172,11 +1837,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             ),
           ],
           const SizedBox(width: ShiftSpacing.xsmall),
-          const ShiftCircleButton(
-            icon: Icons.volume_off_rounded,
-            tooltip: 'Audio is muted',
+          ShiftCircleButton(
+            key: const ValueKey<String>('camera_audio_toggle_button'),
+            icon: audioAvailable && !_liveController.audioMuted
+                ? Icons.volume_up_rounded
+                : Icons.volume_off_rounded,
+            tooltip: !audioAvailable
+                ? 'No audio'
+                : _liveController.audioMuted
+                ? 'Unmute audio'
+                : 'Mute audio',
             size: 36,
-            onPressed: null,
+            onPressed: audioAvailable
+                ? () => unawaited(
+                    _liveController.setAudioMuted(!_liveController.audioMuted),
+                  )
+                : null,
           ),
         ],
       ),
@@ -1200,9 +1876,12 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
+    required this.pipController,
     this.isStarred = false,
     this.onToggleStar,
     this.initialSearchHit,
+    this.isAppLocked,
+    this.waitUntilUnlocked,
   });
 
   final String cameraId;
@@ -1213,9 +1892,12 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
+  final CameraPipController pipController;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
+  final bool Function()? isAppLocked;
+  final Future<void> Function()? waitUntilUnlocked;
 
   @override
   State<CameraDetailRouteLoader> createState() =>
@@ -1320,9 +2002,12 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
           liveRegistry: widget.liveRegistry,
           peerFactory: widget.peerFactory,
           hlsPlayerFactory: widget.hlsPlayerFactory,
+          pipController: widget.pipController,
           isStarred: widget.isStarred,
           onToggleStar: widget.onToggleStar,
           initialSearchHit: widget.initialSearchHit,
+          isAppLocked: widget.isAppLocked,
+          waitUntilUnlocked: widget.waitUntilUnlocked,
         );
       },
     );

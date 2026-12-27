@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   alias ServiceRadar.Plugins.AddonRolloutTarget
   alias ServiceRadar.Plugins.AddonStatus
   alias ServiceRadar.Plugins.RetiredNativeAddons
+  alias ServiceRadar.Webhooks.Edge
   alias ServiceRadarWebNG.Plugins.AddonRolloutView
   alias ServiceRadarWebNG.Plugins.AddonRuntimePolicy
 
@@ -703,7 +704,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   defp explicitly_unhealthy?(status) do
     state = status.state |> to_string() |> String.downcase()
 
-    present(status.degradation_reason) != nil or
+    (present(status.degradation_reason) != nil and is_nil(Edge.backlog(status))) or
       state in ["circuit_open", "failed", "unhealthy", "verification_failed"]
   end
 
@@ -762,11 +763,16 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   defp expected_inactive?(_package, _status), do: false
 
   defp converged?(base, %AddonPackage{} = package, status) do
-    base.assigned_version == status.version and
-      AddonRolloutArtifact.supervision_ready?(package, status)
+    base.assigned_version == status.version and ready?(package, status)
   end
 
   defp converged?(_base, _package, _status), do: false
+
+  defp ready?(package, status) do
+    if is_nil(Edge.backlog(status)),
+      do: AddonRolloutArtifact.supervision_ready?(package, status),
+      else: AddonRolloutArtifact.supervision_state_ready?(package, status)
+  end
 
   defp convergence_grace?(assignment, now) do
     changed_at = assignment.rollout_started_at || assignment.updated_at || assignment.inserted_at

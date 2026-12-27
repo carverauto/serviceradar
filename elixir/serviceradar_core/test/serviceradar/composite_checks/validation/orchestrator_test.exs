@@ -9,14 +9,43 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
   alias ServiceRadar.CompositeChecks.RuleGenerator
   alias ServiceRadar.CompositeChecks.Validation.Orchestrator
   alias ServiceRadar.CompositeChecks.ValidationRun
+  alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceAgentAvailability
+  alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Repo
+  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Scans.ScanResult
   alias ServiceRadar.Scans.ScanRun
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepProfile
+  alias ServiceRadar.TestSupport
+
+  require Ash.Query
+
+  # A connected agent that accepts every command it is sent.
+  defmodule ConnectedAgent do
+    @moduledoc false
+    use GenServer
+
+    def start_link(agent_id), do: GenServer.start_link(__MODULE__, agent_id)
+
+    @impl true
+    def init(agent_id) do
+      TestSupport.register_agent_control_session!(agent_id, "default",
+        capabilities: ["scan.run_adhoc"]
+      )
+
+      {:ok, agent_id}
+    end
+
+    @impl true
+    def handle_call({:send_command, command, _context}, _from, agent_id) do
+      {:reply, {:ok, command.command_id}, agent_id}
+    end
+  end
 
   defp actor, do: SystemActor.system(:validation_orchestrator_test)
 
@@ -37,6 +66,19 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       actor: actor()
     )
     |> Ash.create!()
+  end
+
+  # An address that resolves to the device and is not its inventory address.
+  defp register_secondary_ip!(device, ip) do
+    DeviceIdentifier
+    |> Ash.Changeset.for_create(:register, %{
+      device_id: device.uid,
+      identifier_type: :ip,
+      identifier_value: ip,
+      partition: "default",
+      source: "test"
+    })
+    |> Ash.create!(actor: actor())
   end
 
   defp enabled_check!(agent_a, agent_b, opts \\ []) do
@@ -139,7 +181,14 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     end
   end
 
-  defp covering_groups!(agent_a, agent_b) do
+  @every_device %{target_query: "in:devices"}
+
+  defp covering_groups!(
+         agent_a,
+         agent_b,
+         agent_b_targets \\ @every_device,
+         agent_a_targets \\ @every_device
+       ) do
     profile =
       SweepProfile
       |> Ash.Changeset.for_create(
@@ -153,20 +202,19 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       )
       |> Ash.create!()
 
-    for agent_id <- [agent_a, agent_b] do
+    for {agent_id, targets} <- [{agent_a, agent_a_targets}, {agent_b, agent_b_targets}] do
       register_agent!(agent_id)
 
       SweepGroup
       |> Ash.Changeset.for_create(
         :create,
-        %{
+        Map.merge(targets, %{
           name: "g-#{agent_id}-#{System.unique_integer([:positive])}",
           partition: "default",
           interval: "1h",
           agent_id: agent_id,
-          target_query: "in:devices",
           profile_id: profile.id
-        },
+        }),
         actor: actor()
       )
       |> Ash.create!()
@@ -263,6 +311,430 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     end)
 
     refute_received {:dispatch, _, _, _}
+  end
+
+  test "a scan policy restricted to inventory still lets a run probe its devices" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    ip = unique_ip()
+    _device = create_device!(ip)
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => ip}, actor: actor(), enqueue?: false)
+
+    # Neither agent is connected, so each command is recorded and not delivered.
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    commands =
+      AgentCommand
+      |> Ash.Query.filter(agent_id in ^[agent_a, agent_b] and command_type == "scan.run_adhoc")
+      |> Ash.read!(actor: actor())
+
+    assert MapSet.new(commands, & &1.agent_id) == MapSet.new([agent_a, agent_b])
+    assert Enum.all?(commands, &(&1.payload["targets"] == [ip]))
+  end
+
+  test "a probe that cannot be dispatched ends its scan run as failed" do
+    _device = create_device!("192.0.2.71")
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => "192.0.2.71"},
+        actor: actor(),
+        enqueue?: false
+      )
+
+    # Neither agent has a control session.
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    for agent_id <- [agent_a, agent_b] do
+      assert [%{status: :failed, error: error}] = ScanRun.by_agent!(agent_id, actor: actor())
+      assert error == ~s({:agent_offline, "#{agent_id}"})
+    end
+
+    {:ok, %{devices: [device]} = failed} = ValidationRun.get_by_id(run.id, actor: actor())
+
+    assert failed.error |> String.split("; ") |> Enum.sort() ==
+             Enum.sort([~s({:agent_offline, "#{agent_a}"}), ~s({:agent_offline, "#{agent_b}"})])
+
+    for agent_id <- [agent_a, agent_b] do
+      assert device.coverage[agent_id]["state"] == "not_dispatched"
+      assert device.coverage[agent_id]["reason"] == ~s({:agent_offline, "#{agent_id}"})
+    end
+  end
+
+  test "a probe refused by an inventory-restricted scan policy leaves no scan run behind" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    device = create_device!(unique_ip())
+    secondary_ip = unique_ip()
+    register_secondary_ip!(device, secondary_ip)
+
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => secondary_ip},
+        actor: actor(),
+        enqueue?: false
+      )
+
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, run} = ValidationRun.get_by_id(run.id, actor: actor())
+    assert run.error == "targets_not_in_inventory; targets_not_in_inventory"
+    refute run.error =~ secondary_ip
+    assert [%{ip: ^secondary_ip, coverage: coverage}] = run.devices
+
+    for agent_id <- [agent_a, agent_b] do
+      assert coverage[agent_id]["reason"] == "targets_not_in_inventory"
+    end
+
+    assert ScanRun.by_agent!(agent_a, actor: actor()) == []
+    assert ScanRun.by_agent!(agent_b, actor: actor()) == []
+
+    assert AgentCommand
+           |> Ash.Query.filter(agent_id in ^[agent_a, agent_b])
+           |> Ash.read!(actor: actor()) == []
+  end
+
+  test "a finished run names the agent whose probe was refused and why" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    _shared = create_device!("192.0.2.72")
+    "192.0.2.74" |> create_device!() |> register_secondary_ip!("198.51.100.74")
+
+    refused_agent = "agent-witness-#{System.unique_integer([:positive])}"
+    connected_agent = "agent-isolation-#{System.unique_integer([:positive])}"
+
+    # The refused agent covers both devices, so its batch holds the address that is not in
+    # inventory. The connected agent covers the first device only.
+    covering_groups!(refused_agent, connected_agent, %{static_targets: ["192.0.2.72"]})
+    check = enabled_check!(refused_agent, connected_agent)
+
+    {:ok, run} =
+      Orchestrator.start(
+        %{
+          "check" => check.slug,
+          "devices" => [%{"ip" => "192.0.2.72"}, %{"ip" => "198.51.100.74"}]
+        },
+        actor: actor(),
+        enqueue?: false
+      )
+
+    start_supervised!({ConnectedAgent, connected_agent})
+    assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor())
+
+    assert ScanRun.by_agent!(refused_agent, actor: actor()) == []
+    assert [scan] = ScanRun.by_agent!(connected_agent, actor: actor())
+
+    {:ok, _} =
+      ScanRun.update_status(
+        scan,
+        %{status: :completed, hosts_up: 1, finished_at: DateTime.utc_now()},
+        actor: actor()
+      )
+
+    assert {:ok, :completed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, completed} = ValidationRun.get_by_id(run.id, actor: actor())
+    devices = Map.new(completed.devices, &{&1.ip, &1})
+
+    for ip <- ["192.0.2.72", "198.51.100.74"] do
+      device = devices[ip]
+      assert device.verdict == "not_probed"
+      assert device.coverage[refused_agent]["state"] == "not_dispatched"
+      assert device.coverage[refused_agent]["reason"] == "targets_not_in_inventory"
+      assert device.inputs["alma"]["covered"] == true
+      assert device.inputs["alma"]["probed"] == false
+      assert device.inputs["alma"]["reason"] == "targets_not_in_inventory"
+    end
+
+    shared = devices["192.0.2.72"]
+    assert shared.coverage[connected_agent]["state"] == "observed"
+    assert shared.inputs["k8s"]["probed"] == true
+    assert shared.inputs["k8s"]["reason"] == nil
+  end
+
+  # Rolled back with the test's sandbox transaction.
+  defp refuse_run_status!(run_id, status) do
+    name = "test_refuse_#{status}_#{System.unique_integer([:positive])}"
+
+    Repo.query!("""
+    ALTER TABLE platform.validation_runs ADD CONSTRAINT #{name}
+    CHECK (id <> '#{run_id}'::uuid OR status <> '#{status}')
+    """)
+
+    name
+  end
+
+  defp allow_run_status!(name) do
+    Repo.query!("ALTER TABLE platform.validation_runs DROP CONSTRAINT #{name}")
+  end
+
+  test "a refused run whose transition fails records nothing and fails on the next step" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    device = create_device!("192.0.2.93")
+    register_secondary_ip!(device, "198.51.100.93")
+
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(agent_a, agent_b)
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(%{"check" => check.slug, "ip" => "198.51.100.93"},
+        actor: actor(),
+        enqueue?: false
+      )
+
+    constraint = refuse_run_status!(run.id, "failed")
+    assert {:error, _} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, unchanged} = ValidationRun.get_by_id(run.id, actor: actor())
+    assert unchanged.status == :pending
+    assert unchanged.error == nil
+    assert [%{coverage: coverage}] = unchanged.devices
+
+    for agent_id <- [agent_a, agent_b] do
+      assert coverage[agent_id]["state"] == "pending"
+      refute Map.has_key?(coverage[agent_id], "reason")
+    end
+
+    allow_run_status!(constraint)
+    assert {:ok, :failed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, failed} = ValidationRun.get_by_id(run.id, actor: actor())
+    assert failed.status == :failed
+    assert failed.error == "targets_not_in_inventory; targets_not_in_inventory"
+    assert [%{coverage: coverage}] = failed.devices
+
+    for agent_id <- [agent_a, agent_b] do
+      assert coverage[agent_id]["state"] == "not_dispatched"
+      assert coverage[agent_id]["reason"] == "targets_not_in_inventory"
+    end
+  end
+
+  test "a mixed run whose transition fails records nothing and probes on the next step" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    _shared = create_device!("192.0.2.94")
+    "192.0.2.95" |> create_device!() |> register_secondary_ip!("198.51.100.95")
+
+    refused_agent = "agent-witness-#{System.unique_integer([:positive])}"
+    connected_agent = "agent-isolation-#{System.unique_integer([:positive])}"
+    covering_groups!(refused_agent, connected_agent, %{static_targets: ["192.0.2.94"]})
+    check = enabled_check!(refused_agent, connected_agent)
+
+    {:ok, run} =
+      Orchestrator.start(
+        %{
+          "check" => check.slug,
+          "devices" => [%{"ip" => "192.0.2.94"}, %{"ip" => "198.51.100.95"}]
+        },
+        actor: actor(),
+        enqueue?: false
+      )
+
+    start_supervised!({ConnectedAgent, connected_agent})
+
+    constraint = refuse_run_status!(run.id, "probing")
+    assert {:error, _} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, unchanged} = ValidationRun.get_by_id(run.id, actor: actor())
+    assert unchanged.status == :pending
+    assert unchanged.scan_run_ids in [nil, []]
+
+    for device <- unchanged.devices, {_agent, meta} <- device.coverage do
+      assert meta["state"] in ["pending", "uncovered"]
+      refute Map.has_key?(meta, "scan_id")
+      refute Map.has_key?(meta, "reason")
+    end
+
+    assert [%{status: :running} = first_scan] =
+             ScanRun.by_agent!(connected_agent, actor: actor())
+
+    allow_run_status!(constraint)
+    assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, probing} = ValidationRun.get_by_id(run.id, actor: actor())
+    devices = Map.new(probing.devices, &{&1.ip, &1})
+    shared = devices["192.0.2.94"]
+    scan_id = shared.coverage[connected_agent]["scan_id"]
+
+    assert probing.status == :probing
+    assert probing.scan_run_ids == [scan_id]
+    assert scan_id != first_scan.id
+    assert {:ok, %{agent_id: ^connected_agent}} = ScanRun.get(scan_id, actor: actor())
+
+    assert {:ok, %{status: :running, scan_command_id: command_id}} =
+             ScanRun.get(first_scan.id, actor: actor())
+
+    assert command_id == first_scan.scan_command_id
+
+    for ip <- ["192.0.2.94", "198.51.100.95"] do
+      assert devices[ip].coverage[refused_agent]["state"] == "not_dispatched"
+      assert devices[ip].coverage[refused_agent]["reason"] == "targets_not_in_inventory"
+    end
+  end
+
+  test "an unprobed address is not_probed even when another address of its device passed" do
+    primary = create_device!("192.0.2.91")
+    register_secondary_ip!(primary, "198.51.100.91")
+    register_secondary_ip!(primary, "198.51.100.92")
+
+    agent_a = "agent-witness-#{System.unique_integer([:positive])}"
+    agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
+
+    covering_groups!(
+      agent_a,
+      agent_b,
+      %{static_targets: ["192.0.2.91"]},
+      %{static_targets: ["192.0.2.91"]}
+    )
+
+    check = enabled_check!(agent_a, agent_b)
+
+    {:ok, run} =
+      Orchestrator.start(
+        %{
+          "check" => check.slug,
+          "devices" => [
+            %{"ip" => "198.51.100.91"},
+            %{"ip" => "192.0.2.91"},
+            %{"ip" => "198.51.100.92"}
+          ]
+        },
+        actor: actor(),
+        enqueue?: false
+      )
+
+    dispatcher = fn agent_id, targets, opts ->
+      {:ok, scan} =
+        ScanRun.create(
+          %{
+            agent_id: agent_id,
+            modes: opts[:modes],
+            ports: opts[:ports] || [],
+            targets: targets,
+            target_count: length(targets)
+          },
+          actor: actor()
+        )
+
+      hosts_up = if agent_id == agent_a, do: 1, else: 0
+
+      {:ok, _} =
+        ScanRun.update_status(
+          scan,
+          %{status: :completed, hosts_up: hosts_up, finished_at: DateTime.utc_now()},
+          actor: actor()
+        )
+
+      {:ok, scan.id}
+    end
+
+    assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor(), dispatcher: dispatcher)
+    assert {:ok, :completed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, completed} = ValidationRun.get_by_id(run.id, actor: actor())
+    devices = Map.new(completed.devices, &{&1.ip, &1})
+
+    passed = devices["192.0.2.91"]
+    assert passed.verdict == "isolated_verified"
+    assert passed.verdict_status == :healthy
+    assert passed.inputs["alma"]["probed"] == true
+    assert passed.inputs["alma"]["value"] == "available"
+    assert passed.inputs["k8s"]["probed"] == true
+    assert passed.inputs["k8s"]["value"] == "blocked"
+
+    for ip <- ["198.51.100.91", "198.51.100.92"] do
+      unprobed = devices[ip]
+      assert unprobed.verdict == "not_probed"
+      assert unprobed.verdict_status == :unknown
+
+      for key <- ["alma", "k8s"] do
+        assert unprobed.inputs[key]["covered"] == false
+        assert unprobed.inputs[key]["probed"] == false
+        assert unprobed.inputs[key]["reason"] == "uncovered"
+      end
+    end
+  end
+
+  test "each submitted address of one device keeps its own probe inputs" do
+    ScanPolicySettings.create_settings!(%{restrict_to_inventory: true}, actor: actor())
+
+    "192.0.2.81" |> create_device!() |> register_secondary_ip!("198.51.100.81")
+
+    refused_agent = "agent-witness-#{System.unique_integer([:positive])}"
+    connected_agent = "agent-isolation-#{System.unique_integer([:positive])}"
+
+    # The refused agent covers only the secondary address, which is not in inventory; the
+    # connected agent covers only the primary address.
+    covering_groups!(
+      refused_agent,
+      connected_agent,
+      %{static_targets: ["192.0.2.81"]},
+      %{static_targets: ["198.51.100.81"]}
+    )
+
+    check = enabled_check!(refused_agent, connected_agent)
+
+    {:ok, run} =
+      Orchestrator.start(
+        %{
+          "check" => check.slug,
+          "devices" => [%{"ip" => "192.0.2.81"}, %{"ip" => "198.51.100.81"}]
+        },
+        actor: actor(),
+        enqueue?: false
+      )
+
+    start_supervised!({ConnectedAgent, connected_agent})
+    assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor())
+
+    assert ScanRun.by_agent!(refused_agent, actor: actor()) == []
+    assert [scan] = ScanRun.by_agent!(connected_agent, actor: actor())
+    assert scan.targets == ["192.0.2.81"]
+
+    {:ok, _} =
+      ScanRun.update_status(
+        scan,
+        %{status: :completed, hosts_up: 1, finished_at: DateTime.utc_now()},
+        actor: actor()
+      )
+
+    assert {:ok, :completed} = Orchestrator.advance(run.id, actor: actor())
+
+    {:ok, completed} = ValidationRun.get_by_id(run.id, actor: actor())
+    devices = Map.new(completed.devices, &{&1.ip, &1})
+
+    primary = devices["192.0.2.81"]
+    assert primary.inputs["alma"]["covered"] == false
+    assert primary.inputs["alma"]["probed"] == false
+    assert primary.inputs["alma"]["reason"] == "uncovered"
+    assert primary.inputs["k8s"]["covered"] == true
+    assert primary.inputs["k8s"]["probed"] == true
+    assert primary.inputs["k8s"]["value"] == "available"
+    assert primary.inputs["k8s"]["reason"] == nil
+
+    secondary = devices["198.51.100.81"]
+    assert secondary.inputs["alma"]["covered"] == true
+    assert secondary.inputs["alma"]["probed"] == false
+    assert secondary.inputs["alma"]["reason"] == "targets_not_in_inventory"
+    assert secondary.inputs["k8s"]["covered"] == false
+    assert secondary.inputs["k8s"]["probed"] == false
+    assert secondary.inputs["k8s"]["reason"] == "uncovered"
   end
 
   test "uncovered vantages cannot pass using fresh background availability" do

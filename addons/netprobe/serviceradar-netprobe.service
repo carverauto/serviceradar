@@ -48,15 +48,18 @@ ExecStart=/usr/lib/serviceradar/addons/netprobe/current/serviceradar-netprobe \
 # The parents of the two netprobe directories belong to the serviceradar account, which
 # can replace their entries at any time. The shell therefore enters each directory, checks
 # that it is the one below that parent and not the target of a link, and changes the
-# directory it is in rather than the path.
+# directory it is in rather than the path. The parents themselves are in /run and
+# /var/lib, where only root can change entries. The check uses /bin/pwd, which asks the
+# kernel where the shell is. The builtin is not used, because in bash it answers from
+# the path name that cd was given.
 ExecStartPre=+/usr/bin/install -d -o serviceradar -g serviceradar -m 0750 /run/serviceradar
 ExecStartPre=+/bin/sh -ec 'umask 022; \
     for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do \
         if [ -L "$$(dirname "$$dir")" ]; then echo "refusing symlinked $$(dirname "$$dir")" >&2; exit 1; fi; \
         mkdir -p "$$dir"; \
-        parent="$$(cd -P "$$(dirname "$$dir")" && pwd -P)"; \
+        parent="$$(cd -P "$$(dirname "$$dir")" && /bin/pwd -P)"; \
         cd -P "$$dir"; \
-        if [ "$$(pwd -P)" != "$$parent/netprobe" ]; then echo "refusing symlinked $$dir" >&2; exit 1; fi; \
+        if [ "$$(/bin/pwd -P)" != "$$parent/netprobe" ]; then echo "refusing symlinked $$dir" >&2; exit 1; fi; \
         chown serviceradar:serviceradar .; \
         chmod 0750 .; \
         chmod ug-s .; \

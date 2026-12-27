@@ -10,6 +10,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Metrics
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
@@ -27,6 +28,10 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
   alias ServiceRadar.Observability.StatefulAlertRuleHistory
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
+  alias ServiceRadar.Webhooks.Endpoint
+  alias ServiceRadar.Webhooks.GitHub
+  alias ServiceRadar.Webhooks.Ingress
 
   @moduletag :integration
 
@@ -1755,6 +1760,147 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     # whichever revision happens to be current when a worker runs.
     assert count_alerts.(title_v1) == 1
     assert count_alerts.(title_v2) == 0
+  end
+
+  # JetStream may redeliver a failed webhook batch after a later batch has
+  # already been evaluated. The incident must follow GitHub's source times.
+  test "GitHub terminal outcomes evaluate in source-time order across redelivered batches", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    alert_title = "GitHub deployment failed #{unique}"
+    {:ok, pack} = ServiceRadar.Catalog.BuiltinPacks.get_pack("github-alerts")
+
+    template =
+      Enum.find(pack.rules, &(&1.normalized["name"] == "github_deployment_status_failure")).normalized
+
+    {:ok, _rule} =
+      StatefulAlertRule
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "github-deployments-#{unique}",
+          enabled: true,
+          signal: :event,
+          match: template["match"],
+          group_by: template["group_by"],
+          threshold: template["threshold"],
+          window_seconds: template["window_seconds"],
+          bucket_seconds: template["bucket_seconds"],
+          cooldown_seconds: template["cooldown_seconds"],
+          renotify_seconds: template["renotify_seconds"],
+          event: template["event"],
+          alert: Map.put(template["alert"], "title", alert_title)
+        },
+        actor: actor
+      )
+      |> Ash.create()
+
+    system = ServiceRadar.Actors.SystemActor.system(:webhook_ordering_test)
+
+    secret =
+      CredentialIntegrationFixtures.secret!(
+        provider: "github-webhook",
+        credential_kind: :opaque,
+        secret_payload: "synthetic-signing-key"
+      )
+
+    endpoint = fn ->
+      Ash.create!(
+        Endpoint,
+        %{
+          name: "synthetic-#{System.unique_integer([:positive])}",
+          enabled: true,
+          credential_id: secret.id,
+          subscriptions: ["deployment_status"],
+          organizations: ["example"]
+        },
+        action: :create,
+        actor: system
+      )
+    end
+
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    delivery = fn ep, state, seconds_ago ->
+      payload = %{
+        "repository" => %{"id" => 4242, "full_name" => "example/widget"},
+        "deployment" => %{"environment" => "blue", "sha" => "def456"},
+        "deployment_status" => %{
+          "state" => state,
+          "created_at" => now |> DateTime.shift(second: -seconds_ago) |> DateTime.to_iso8601()
+        }
+      }
+
+      {:ok, event} = GitHub.normalize(ep, Ecto.UUID.generate(), "deployment_status", payload, now)
+      event
+    end
+
+    evaluate = fn event ->
+      message = %{
+        data: Jason.encode!(event),
+        metadata: %{subject: "events.internal.webhooks.github"}
+      }
+
+      assert {:ok, _} = Events.process_batch([message])
+      TestSupport.complete_alert_effects!()
+
+      %{rows: [[unmapped]]} =
+        Repo.query!("SELECT unmapped FROM platform.ocsf_events WHERE id = $1", [
+          Ecto.UUID.dump!(event.id)
+        ])
+
+      unmapped["log_attributes"]["current"]
+    end
+
+    group_time = fn event ->
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
+          Ingress.group_key(event.unmapped["log_attributes"])
+        )
+
+      List.flatten(rows)
+    end
+
+    # Ingress never recorded these as published, as when JetStream stores an
+    # event but its PubAck times out. Consumption alone must order them: the
+    # failure batch is redelivered after the newer success evaluated.
+    ep = endpoint.()
+    failure = delivery.(ep, "failure", 120)
+    success = delivery.(ep, "success", 60)
+    assert group_time.(success) == []
+    assert evaluate.(success) == "true"
+    assert [stored] = group_time.(success)
+    assert NaiveDateTime.compare(stored, DateTime.to_naive(success.time)) == :eq
+    assert evaluate.(failure) == "false"
+    assert active_alerts_by_title(actor, alert_title) == []
+
+    # A success then a newer failure: the redelivered success cannot resolve it.
+    ep = endpoint.()
+    success = delivery.(ep, "success", 120)
+    failure = delivery.(ep, "failure", 60)
+    assert evaluate.(failure) == "true"
+    assert [open] = active_alerts_by_title(actor, alert_title)
+    assert evaluate.(success) == "false"
+    assert [^open] = active_alerts_by_title(actor, alert_title)
+
+    # The ordinary newer success still resolves the incident.
+    recovery = delivery.(ep, "success", 10)
+    assert evaluate.(recovery) == "true"
+    assert active_alerts_by_title(actor, alert_title) == []
+
+    # Repeated failures further apart than the stock 300 second incident gap
+    # keep the one incident open until a newer success.
+    ep = endpoint.()
+    assert evaluate.(delivery.(ep, "failure", 900)) == "true"
+    assert [open] = active_alerts_by_title(actor, alert_title)
+    assert evaluate.(delivery.(ep, "failure", 30)) == "true"
+    assert [updated] = active_alerts_by_title(actor, alert_title)
+    assert updated.id == open.id
+    assert updated.metadata["incident_occurrence_count"] == 2
+    assert evaluate.(delivery.(ep, "success", 5)) == "true"
+    assert active_alerts_by_title(actor, alert_title) == []
   end
 
   defp active_alerts_by_title(actor, title) do

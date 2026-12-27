@@ -31,6 +31,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/automation/ansible/playbook_launchable_read_test.exs",
     "test/serviceradar/automation/ansible/playbook_run_target_for_device_test.exs",
     "test/serviceradar/automation/ansible/secure_launch_authorization_test.exs",
+    "test/serviceradar/automation/ansible/weekly_delegation_db_test.exs",
     "test/serviceradar/automation/callback_grants/ash_store_db_test.exs",
     "test/serviceradar/automation/northbound/catalog_test.exs",
     "test/serviceradar/automation/northbound/history_test.exs",
@@ -118,6 +119,9 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/availability_source_profile_materializer_test.exs",
     "test/serviceradar/inventory/awx_host_identity_db_test.exs",
     "test/serviceradar/inventory/bumblebee_ingestor_test.exs",
+    "test/serviceradar/inventory/deleted_device_sighting_acknowledgement_db_test.exs",
+    "test/serviceradar/inventory/deleted_device_sighting_evidence_db_test.exs",
+    "test/serviceradar/inventory/deleted_device_sightings_db_test.exs",
     "test/serviceradar/inventory/device_facts_test.exs",
     "test/serviceradar/inventory/device_hostname_rdns_eligible_uids_db_test.exs",
     "test/serviceradar/inventory/device_metadata_merge_test.exs",
@@ -245,6 +249,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/sweep_jobs/producer_assignments_db_test.exs",
     "test/serviceradar/sweep_jobs/sweep_compiler_test.exs",
     "test/serviceradar/sysmon_profiles/sysmon_compiler_test.exs",
+    "test/serviceradar/webhooks/ingress_db_test.exs",
 ]
 
 SERIAL_INTEGRATION_MODULE_COUNTS = {
@@ -373,6 +378,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/inventory/device_identifier_cache_invalidation_test.exs": 1,
     "test/serviceradar/inventory/device_identifier_gc_worker_test.exs": 1,
     "test/serviceradar/inventory/device_lifecycle_test.exs": 1,
+    "test/serviceradar/inventory/device_scale_indexes_db_test.exs": 1,
     "test/serviceradar/inventory/dire_lifecycle_trace_test.exs": 1,
     "test/serviceradar/inventory/dire_resolution_trace_test.exs": 1,
     "test/serviceradar/inventory/endpoint_inventory_ingestor_queue_test.exs": 1,

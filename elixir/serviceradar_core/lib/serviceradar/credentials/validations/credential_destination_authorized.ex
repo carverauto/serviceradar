@@ -9,8 +9,9 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
     * change a destination attribute of a record that keeps using a stored
       credential.
 
-  Clearing a reference is allowed, and so is changing the destination of a
-  record that stores its own secret when the same action supplies a new one. A
+  Clearing a reference is allowed unless the record then uses another stored
+  credential in its place (see `:fallback`). Changing the destination of a record
+  that stores its own secret is allowed when the same action supplies a new one. A
   new secret does not lift the rule while the record still references a stored
   credential, because the reference is used in its place.
 
@@ -22,6 +23,10 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
     * `:reference` - the attribute that references the stored credential, or a
       list of them when the record uses several. The destination stays fixed
       while any of them remains set.
+    * `:fallback` - a keyword list of `reference: attribute` pairs. While the
+      reference is nil the record uses the credential in that attribute instead,
+      so clearing the reference is refused when the stored attribute holds a
+      different credential.
     * `:destination` - attributes that decide where the credential is used. An
       `{attribute, {module, function}}` entry compares what the function returns
       for the stored record and for the record with the submitted destination
@@ -96,15 +101,27 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   defp check(changeset, opts) do
     references = opts |> Keyword.fetch!(:reference) |> List.wrap()
+    fallbacks = Keyword.get(opts, :fallback, [])
 
-    case Enum.find(references, &sets?(changeset, &1)) do
+    case Enum.find(references, &sets?(changeset, &1, fallbacks[&1])) do
       nil -> check_destination(changeset, opts, Enum.any?(references, &keeps?(changeset, &1)))
       reference -> refusal(reference)
     end
   end
 
-  defp sets?(changeset, reference) do
-    CredentialReference.changed(changeset, reference) not in [:unchanged, {:changed, nil}]
+  defp sets?(changeset, reference, fallback) do
+    case CredentialReference.changed(changeset, reference) do
+      :unchanged -> false
+      {:changed, nil} -> falls_back?(changeset.data, reference, fallback)
+      _set -> true
+    end
+  end
+
+  # Whether clearing the reference puts a different stored credential into use.
+  defp falls_back?(_stored, _reference, nil), do: false
+
+  defp falls_back?(stored, reference, fallback) do
+    Map.get(stored, fallback) not in [nil, Map.get(stored, reference)]
   end
 
   defp keeps?(changeset, reference) do

@@ -1,0 +1,16 @@
+# gazelle:ignore
+
+load("@rules_proto//proto:defs.bzl", "proto_library")
+
+proto_library(
+    name = "alerts_candidate_proto",
+    srcs = ["candidate.proto"],
+    strip_import_prefix = "/proto",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "alerts_candidate_proto_src",
+    srcs = ["candidate.proto"],
+    visibility = ["//visibility:public"],
+)

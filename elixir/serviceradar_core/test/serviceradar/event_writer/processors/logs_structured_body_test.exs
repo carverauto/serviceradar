@@ -24,20 +24,9 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
     @other_varbind
   ]
 
-  @masked_varbinds [
-    %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "[REDACTED]"},
-    %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "[REDACTED]"},
-    @other_varbind
-  ]
-
   @snmp_body %{
     "event" => "trap",
     "snmp" => %{"community" => "example-community", "version" => "V2C"}
-  }
-
-  @masked_snmp_body %{
-    "event" => "trap",
-    "snmp" => %{"community" => "[REDACTED]", "version" => "V2C"}
   }
 
   @unchanged_bodies [
@@ -46,12 +35,12 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
   ]
 
   describe "a JSON log with a structured body" do
-    test "masks the community of an snmp map and keeps the other fields" do
-      assert json_body(@snmp_body) == @masked_snmp_body
+    test "preserves the community of an snmp map and keeps the other fields" do
+      assert json_body(@snmp_body) == @snmp_body
     end
 
-    test "masks a forwarded community varbind in either OID spelling" do
-      assert json_body(%{"varbinds" => @varbinds}) == %{"varbinds" => @masked_varbinds}
+    test "preserves a forwarded community varbind in either OID spelling" do
+      assert json_body(%{"varbinds" => @varbinds}) == %{"varbinds" => @varbinds}
     end
 
     test "keeps a community that is not an SNMP one, byte for byte" do
@@ -64,15 +53,15 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
   end
 
   describe "an OTLP log with a structured body" do
-    test "masks the community of an snmp map body" do
-      assert @snmp_body |> otlp_body() |> Jason.decode!() == @masked_snmp_body
+    test "preserves the community of an snmp map body" do
+      assert @snmp_body |> otlp_body() |> Jason.decode!() == @snmp_body
     end
 
-    test "masks a forwarded community varbind in a map body and in an array body" do
+    test "preserves a forwarded community varbind in a map body and in an array body" do
       assert %{"varbinds" => @varbinds} |> otlp_body() |> Jason.decode!() ==
-               %{"varbinds" => @masked_varbinds}
+               %{"varbinds" => @varbinds}
 
-      assert @varbinds |> otlp_body() |> Jason.decode!() == @masked_varbinds
+      assert @varbinds |> otlp_body() |> Jason.decode!() == @varbinds
     end
 
     test "keeps a community that is not an SNMP one, byte for byte" do
@@ -85,18 +74,18 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
   end
 
   describe "a log whose body is serialized JSON" do
-    test "masks the community of an snmp map in a string body and a message fallback" do
+    test "preserves the community of an snmp map in a string body and a message fallback" do
       text = Jason.encode!(@snmp_body)
 
-      assert text |> stored_json_body() |> Jason.decode!() == @masked_snmp_body
-      assert text |> stored_message() |> Jason.decode!() == @masked_snmp_body
-      assert text |> otlp_body() |> Jason.decode!() == @masked_snmp_body
+      assert text |> stored_json_body() |> Jason.decode!() == @snmp_body
+      assert text |> stored_message() |> Jason.decode!() == @snmp_body
+      assert text |> otlp_body() |> Jason.decode!() == @snmp_body
     end
 
-    test "masks a forwarded community varbind in a string body and a message fallback" do
-      for varbind <- Enum.take(@varbinds, 2), masked <- [%{varbind | "value" => "[REDACTED]"}] do
+    test "preserves a forwarded community varbind in a string body and a message fallback" do
+      for varbind <- Enum.take(@varbinds, 2) do
         text = Jason.encode!(%{"varbinds" => [varbind, @other_varbind]})
-        expected = %{"varbinds" => [masked, @other_varbind]}
+        expected = %{"varbinds" => [varbind, @other_varbind]}
 
         assert text |> stored_json_body() |> Jason.decode!() == expected
         assert text |> stored_message() |> Jason.decode!() == expected

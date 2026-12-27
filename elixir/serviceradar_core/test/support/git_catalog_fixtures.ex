@@ -13,6 +13,9 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
   @site_playbook "- name: Site play\n  hosts: all\n"
   @sha String.duplicate("0", 40)
 
+  # Hooks, signing and rewrites configured for the invoking user or host do not apply.
+  @no_outside_config %{"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_NOSYSTEM" => "1"}
+
   @doc "A repository on branch main with one playbook that is not committed yet."
   def new_source!(tmp) do
     source = Path.join(tmp, "source")
@@ -37,17 +40,20 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
   def git!(dir, args) do
     git = System.find_executable("git") || flunk("git is not on PATH")
 
-    config = [
-      "-c",
-      "user.name=Example",
-      "-c",
-      "user.email=dev@example.com",
-      "-c",
-      "commit.gpgsign=false"
-    ]
+    config = ["-c", "user.name=Example", "-c", "user.email=dev@example.com"]
+    opts = [cd: dir, env: @no_outside_config, stderr_to_stdout: true]
 
-    assert {output, 0} = System.cmd(git, config ++ args, cd: dir, stderr_to_stdout: true)
+    assert {output, 0} = System.cmd(git, config ++ args, opts)
     output
+  end
+
+  @doc """
+  Runs git with the options the worker passes, without the configuration of the invoking
+  user or host.
+  """
+  def run_git(args, opts) do
+    env = opts |> Keyword.get(:env, []) |> Map.new() |> Map.merge(@no_outside_config)
+    System.cmd("git", args, Keyword.put(opts, :env, env))
   end
 
   @doc """
@@ -59,7 +65,7 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
       allow_file = &List.keystore(&1, "GIT_ALLOW_PROTOCOL", 0, {"GIT_ALLOW_PROTOCOL", "file"})
       rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
 
-      System.cmd("git", rewrite ++ args, Keyword.update!(opts, :env, allow_file))
+      run_git(rewrite ++ args, Keyword.update!(opts, :env, allow_file))
     end
   end
 
@@ -73,7 +79,8 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
   path, and the recorded outcome.
 
   Options: `:git_runner` (default: the clone on disk as it is), `:git_url`, `:git_ref`, `:stored`
-  (paths the catalog already holds), `:upsert` (answers each row) and `:lookup_ref`.
+  (paths the catalog already holds), `:stored_result` (answers the read of the stored rows
+  instead of `:stored`), `:upsert` (answers each row) and `:lookup_ref`.
   Reading the stored rows sends `{:stored_rows_read, lookup_ref}` to the test process.
   """
   def sync_catalog(base, opts \\ []) do
@@ -82,6 +89,7 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
     lookup_ref = Keyword.get_lazy(opts, :lookup_ref, &make_ref/0)
     upsert = Keyword.get(opts, :upsert, &{:ok, &1})
     stored = for path <- Keyword.get(opts, :stored, []), do: %{path: path}
+    stored_result = Keyword.get(opts, :stored_result, {:ok, stored})
 
     repo = %PlaybookRepository{
       id: "repo-1",
@@ -96,7 +104,7 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
         git_runner: Keyword.get(opts, :git_runner, &on_disk_git/3),
         list_fn: fn "repo-1", _opts ->
           send(test_pid, {:stored_rows_read, lookup_ref})
-          {:ok, stored}
+          stored_result
         end,
         upsert_fn: fn args, _opts ->
           send(test_pid, {ref, :row, args})

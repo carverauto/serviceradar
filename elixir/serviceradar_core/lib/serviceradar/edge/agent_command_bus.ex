@@ -8,6 +8,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
   alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher, as: Dispatcher
   alias ServiceRadar.Automation.LaunchEnvelopes.CommandPayload
   alias ServiceRadar.Camera.RelaySourceResolver
   alias ServiceRadar.ControlRepo
@@ -19,10 +20,12 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Edge.NetperfPermitSigning
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Infrastructure.Agent, as: AgentRecord
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Monitoring.NetperfResponder
   alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
+  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.SweepJobs.AgentAssignment
 
@@ -212,7 +215,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
          :ok <- reject_sensitive_transmit_payload(transmit_payload),
          :ok <- reject_endpoint_inventory_blob_payload(command_type, transmit_payload),
          :ok <- ensure_dispatch_capacity(agent_id, command_type, dispatch.source, ash_opts),
-         {:ok, command} <- create_command(command_attrs, ash_opts) do
+         {:ok, lease} <- launch_lease(command_type, opts),
+         {:ok, command} <- create_command(command_attrs, ash_opts, lease) do
       _ = AgentCommandCleanupWorker.ensure_scheduled()
 
       payload_json =
@@ -224,6 +228,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         agent_id: agent_id,
         command_type: command_type,
         payload_json: payload_json,
+        launch_lease: lease,
         ttl_seconds: dispatch.ttl_seconds,
         created_at: dispatch.created_at,
         required_partition: dispatch.required_partition,
@@ -325,13 +330,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
           ctx
         )
 
-      {:error, {:agent_offline, _} = reason} ->
-        _ = mark_offline(command, reason, ctx.ash_opts)
-        {:error, reason}
-
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
   end
 
@@ -406,8 +406,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         send_command(command, pid, metadata, command_request, ctx)
 
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
   end
 
@@ -419,15 +418,13 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
     case bind_dispatch_partition(command, actual_partition) do
       :ok ->
-        case call_control_session(
-               ctx.agent_id,
-               pid,
-               {:send_command, command_request, command_context},
-               metadata
-             ) do
+        case handoff_command(pid, metadata, command_request, command_context, ctx) do
           {:ok, _} ->
             _ = mark_sent(command, [partition_id: actual_partition], ctx.ash_opts)
             {:ok, command.id}
+
+          {:error, _} = error when is_binary(ctx.launch_lease) ->
+            error
 
           {:error, reason} ->
             _ = mark_failed(command, reason, ctx.ash_opts)
@@ -439,9 +436,44 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         end
 
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
+  end
+
+  defp reject_before_send(command, %{launch_lease: token}, reason) when is_binary(token),
+    do: Dispatcher.reject_before_send(command.id, token, reason)
+
+  defp reject_before_send(command, ctx, {:agent_offline, _} = reason) do
+    _ = mark_offline(command, reason, ctx.ash_opts)
+    {:error, reason}
+  end
+
+  defp reject_before_send(command, ctx, reason) do
+    _ = mark_failed(command, reason, ctx.ash_opts)
+    {:error, reason}
+  end
+
+  defp handoff_command(pid, metadata, request, context, %{launch_lease: token} = ctx)
+       when is_binary(token) do
+    Dispatcher.with_launch_lease(:send, request.command_id, token, request.ttl_seconds, fn now,
+                                                                                           ttl ->
+      created_at = DateTime.to_unix(now)
+      request = %{request | created_at: created_at, ttl_seconds: ttl}
+      context = Map.put(context, :created_at, created_at)
+
+      call_control_session(
+        ctx.agent_id,
+        pid,
+        {:send_command, request, context},
+        metadata,
+        min(@send_timeout, ttl * 1000),
+        :session_missing
+      )
+    end)
+  end
+
+  defp handoff_command(pid, metadata, request, context, ctx) do
+    call_control_session(ctx.agent_id, pid, {:send_command, request, context}, metadata)
   end
 
   # Persist the mTLS/control-session partition before bytes can reach the
@@ -912,6 +944,11 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   scheduled sweep config. `opts` accepts `:scan_run_id`, `:ports`, `:modes`,
   `:timeout_ms`, `:concurrency`, `:icmp_count`, `:mtr_protocol`,
   `:mtr_max_hops`, plus the usual `:actor`/`:context`/`:ttl_seconds`.
+
+  When `ScanPolicySettings` restricts scans to inventory, every target must be
+  the IP of a device `:actor` can read. Otherwise no command is created and the
+  result is `{:error, {:targets_not_in_inventory, targets}}`, naming the targets
+  that are not. A policy that cannot be read counts as restricted.
   """
   def dispatch_adhoc_scan(agent_id, targets, opts \\ []) when is_list(targets) do
     normalized_targets =
@@ -955,12 +992,60 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       |> Keyword.get(:ttl_seconds, adhoc_scan_ttl_seconds(length(normalized_targets), modes))
       |> max(60)
 
-    dispatch(agent_id, "scan.run_adhoc", payload,
-      ttl_seconds: ttl_seconds,
-      required_capability: "scan.run_adhoc",
-      context: Keyword.get(opts, :context, %{}),
-      actor: Keyword.get(opts, :actor)
+    actor = Keyword.get(opts, :actor)
+
+    with :ok <- ensure_adhoc_scan_targets_allowed(normalized_targets, actor) do
+      dispatch(agent_id, "scan.run_adhoc", payload,
+        ttl_seconds: ttl_seconds,
+        required_capability: "scan.run_adhoc",
+        context: Keyword.get(opts, :context, %{}),
+        actor: actor
+      )
+    end
+  end
+
+  defp ensure_adhoc_scan_targets_allowed(targets, actor) do
+    if adhoc_scans_restricted_to_inventory?() do
+      case Enum.reject(targets, &adhoc_scan_target_in_inventory?(&1, actor)) do
+        [] -> :ok
+        missing -> {:error, {:targets_not_in_inventory, missing}}
+      end
+    else
+      :ok
+    end
+  end
+
+  # The policy applies to every requester, so it is read as the system and not as
+  # the requester, who may not hold the right to read it. No stored row is the
+  # default policy, which is unrestricted.
+  defp adhoc_scans_restricted_to_inventory? do
+    case ScanPolicySettings.get_settings(
+           actor: SystemActor.system(:agent_command_bus),
+           not_found_error?: false
+         ) do
+      {:ok, nil} -> false
+      {:ok, %{restrict_to_inventory: restricted?}} -> restricted?
+      {:error, reason} -> restrict_adhoc_scans_after_failed_read(reason)
+    end
+  rescue
+    exception -> restrict_adhoc_scans_after_failed_read(exception)
+  end
+
+  defp restrict_adhoc_scans_after_failed_read(reason) do
+    Logger.warning("Scan policy could not be read; restricting ad-hoc scans to inventory",
+      reason: inspect(reason)
     )
+
+    true
+  end
+
+  defp adhoc_scan_target_in_inventory?(ip, actor) do
+    case Device.get_by_ip(ip, false, actor: actor) do
+      {:ok, [_device | _]} -> true
+      _ -> false
+    end
+  rescue
+    _exception -> false
   end
 
   defp normalize_port(value) do
@@ -1426,12 +1511,19 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     list_online_sessions()
   end
 
-  defp call_control_session(agent_id, pid, request, metadata, timeout \\ @send_timeout) do
+  defp call_control_session(
+         agent_id,
+         pid,
+         request,
+         metadata,
+         timeout \\ @send_timeout,
+         missing \\ {:error, :control_session_unavailable}
+       ) do
     GenServer.call(pid, request, timeout)
   catch
     :exit, {:noproc, _} ->
       maybe_unregister_control_session(agent_id, pid, metadata)
-      {:error, :control_session_unavailable}
+      missing
 
     :exit, {:normal, _} ->
       maybe_unregister_control_session(agent_id, pid, metadata)
@@ -3147,15 +3239,38 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     if value in ["fast", "balanced", "deep"], do: value, else: "fast"
   end
 
-  defp create_command(attrs, ash_opts) do
-    if control_repo_available?() do
+  defp launch_lease(command_type, opts) do
+    if command_type == "awx.launch_job" and opts[:secure_execution_attempt] == true do
+      case Ecto.UUID.cast(opts[:launch_lease_token]) do
+        {:ok, token} -> {:ok, token}
+        :error -> {:error, :launch_lease_unavailable}
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp create_command(attrs, ash_opts, nil), do: insert_command(control_repo(), attrs, ash_opts)
+
+  defp create_command(attrs, ash_opts, token) do
+    Dispatcher.with_launch_lease(:create, attrs.command_id, token, attrs.ttl_seconds, fn now,
+                                                                                         ttl ->
+      bounded =
+        Map.merge(attrs, %{ttl_seconds: ttl, expires_at: DateTime.shift(now, second: ttl)})
+
+      insert_command(Repo, bounded, ash_opts)
+    end)
+  end
+
+  defp insert_command(repo, attrs, ash_opts) do
+    if repo == ControlRepo do
       command_id = Map.get(attrs, :command_id) || Ecto.UUID.generate()
       ttl_seconds = Map.get(attrs, :ttl_seconds) || 60
 
       expires_at =
         Map.get(attrs, :expires_at) || DateTime.shift(DateTime.utc_now(), second: ttl_seconds)
 
-      case control_repo().query(
+      case repo.query(
              """
              INSERT INTO platform.agent_commands (
                command_id,

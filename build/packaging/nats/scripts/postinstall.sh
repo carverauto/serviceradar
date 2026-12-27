@@ -9,6 +9,107 @@ root_path() {
 
 serviceradar_etc_dir="$(root_path /etc/serviceradar)"
 
+# What /var/lib, /var/log and /etc resolve to is trusted: only root can change it, and
+# root may have made one of them, or /var, a link. It is resolved once, here. The rest
+# of a path is not trusted, because the nats or the serviceradar account may be able to
+# replace entries there, so in_dir compares it literally. Under another root these
+# directories may not exist yet.
+real_path() {
+    mkdir -p "$1"
+    (cd -P "$1" && /bin/pwd -P)
+}
+real_lib_dir="$(real_path "$(root_path /var/lib)")/nats"
+real_log_dir="$(real_path "$(root_path /var/log)")/nats"
+real_config_dir="$(real_path "$(root_path /etc)")/serviceradar"
+
+# in_dir DIR COMMAND...
+# Run COMMAND on ".", from inside DIR, if the shell really is in DIR and not in the
+# target of a link. Whatever happens to the path afterwards, the command reaches that
+# directory. /bin/pwd asks the kernel where the shell is. The builtin is not used,
+# because in bash it answers from the path name that cd was given.
+in_dir() (
+    dir="$1"
+    shift
+    case "$dir" in
+        /var/lib/nats*) expected="$real_lib_dir${dir#/var/lib/nats}" ;;
+        /var/log/nats*) expected="$real_log_dir${dir#/var/log/nats}" ;;
+        /etc/serviceradar*) expected="$real_config_dir${dir#/etc/serviceradar}" ;;
+        *)
+            echo "Error: $dir is not in a prepared directory" >&2
+            exit 1
+            ;;
+    esac
+    cd -P "$postinstall_root$dir" || exit 1
+    if [ "$(/bin/pwd -P)" != "$expected" ]; then
+        echo "Error: refusing symlinked $dir" >&2
+        exit 1
+    fi
+    "$@" .
+)
+
+# Under another root the accounts may not exist, and no owner is changed.
+set_nats_owner() {
+    [ -n "$postinstall_root" ] || in_dir "$2" chown "$1"
+}
+
+# exact_mode MODE .
+# chmod keeps the set-user-ID and set-group-ID bits of a directory for a numeric mode.
+exact_mode() {
+    chmod "$1" "$2" && chmod ug-s "$2"
+}
+
+# hold_nats_dir DIR MODE
+# The nats account owns /var/lib/nats and /var/log/nats, and a server that uses them
+# may be running. Hold each as root while entries in it change, then give it to nats
+# with mode 750, also when this script stops early. MODE is the mode meanwhile. It is
+# set before the owner changes, so that the server can reach its store all the time,
+# and again after that, because until then the nats account can change it.
+held_nats_dirs=""
+hold_nats_dir() {
+    if [ -L "$postinstall_root$1" ]; then
+        echo "Error: refusing symlinked $1" >&2
+        exit 1
+    fi
+    mkdir -p "$postinstall_root$1"
+    held_nats_dirs="$1 $held_nats_dirs"
+    in_dir "$1" exact_mode "$2"
+    set_nats_owner root:root "$1"
+    in_dir "$1" exact_mode "$2"
+}
+
+# A directory stays held until it has been given to nats, so that the EXIT trap tries
+# again.
+release_nats_dirs() {
+    pending_nats_dirs=""
+    for nats_dir in $held_nats_dirs; do
+        if ! { set_nats_owner nats:serviceradar "$nats_dir" && in_dir "$nats_dir" exact_mode 750; }; then
+            pending_nats_dirs="$pending_nats_dirs $nats_dir"
+        fi
+    done
+    held_nats_dirs="$pending_nats_dirs"
+    [ -z "$held_nats_dirs" ]
+}
+trap 'release_nats_dirs || exit 1' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Runs inside /var/log/nats. With noclobber a file is only created if nothing has its
+# name, so an existing log is not truncated and a link is not followed.
+prepare_nats_logs() {
+    for nats_log in nats.log nats-error.log; do
+        if [ -L "$nats_log" ]; then
+            echo "Error: refusing symlinked /var/log/nats/$nats_log" >&2
+            exit 1
+        fi
+        if [ -e "$nats_log" ] && [ ! -f "$nats_log" ]; then
+            echo "Error: refusing /var/log/nats/$nats_log, which is not a regular file" >&2
+            exit 1
+        fi
+        [ -e "$nats_log" ] || (set -C && : > "$nats_log") || exit 1
+        [ -n "$postinstall_root" ] || chown -h nats:serviceradar "$nats_log" || exit 1
+        chmod 640 "$nats_log" || exit 1
+    done
+}
+
 validate_partition_id() {
     case "$1" in
         ""|*[!A-Za-z0-9_.-]*)
@@ -43,34 +144,33 @@ if [ -L "$serviceradar_etc_dir" ]; then
 fi
 if [ -d "$serviceradar_etc_dir" ]; then
     if [ -z "$postinstall_root" ]; then
-        chown root:root "$serviceradar_etc_dir"
+        in_dir /etc/serviceradar chown root:root
     fi
-    chmod 755 "$serviceradar_etc_dir"
+    in_dir /etc/serviceradar chmod 755
 fi
 
 # nats-server runs as the nats user and writes its JetStream store and its log
 # file. The package ships these directories root-owned, and systemd creates the
 # unit's two log files as root on first start, so without this the server
 # cannot open its log and the service restarts forever.
-for nats_dir in /var/lib/nats /var/lib/nats/jetstream /var/log/nats; do
-    if [ -L "$(root_path "$nats_dir")" ]; then
-        echo "Error: refusing symlinked $nats_dir" >&2
-        exit 1
-    fi
-    mkdir -p "$(root_path "$nats_dir")"
-    chmod 750 "$(root_path "$nats_dir")"
-done
-for nats_log in /var/log/nats/nats.log /var/log/nats/nats-error.log; do
-    if [ -L "$(root_path "$nats_log")" ]; then
-        echo "Error: refusing symlinked $nats_log" >&2
-        exit 1
-    fi
-    [ -e "$(root_path "$nats_log")" ] || : > "$(root_path "$nats_log")"
-    chmod 640 "$(root_path "$nats_log")"
-done
-if [ -z "$postinstall_root" ]; then
-    chown -R nats:serviceradar /var/lib/nats /var/log/nats
+hold_nats_dir /var/lib/nats 711
+if [ -L "$postinstall_root/var/lib/nats/jetstream" ]; then
+    echo "Error: refusing symlinked /var/lib/nats/jetstream" >&2
+    exit 1
 fi
+mkdir -p "$postinstall_root/var/lib/nats/jetstream"
+set_nats_owner nats:serviceradar /var/lib/nats/jetstream
+in_dir /var/lib/nats/jetstream exact_mode 750
+hold_nats_dir /var/log/nats 750
+in_dir /var/log/nats prepare_nats_logs
+# What the package prepares has its owner by now. The rest is the server's own files,
+# and a server that runs can remove one while chown walks the tree, which makes chown
+# fail. That must not stop an upgrade.
+if [ -z "$postinstall_root" ]; then
+    chown -h -R nats:serviceradar /var/lib/nats /var/log/nats ||
+        echo "Warning: could not change the owner of every file of the NATS server" >&2
+fi
+release_nats_dirs
 
 # Render the partition_id placeholder in the NATS server / cloud-template
 # configs (B-5 sub-issue 2). The literal token `__SERVICERADAR_PARTITION_ID__`

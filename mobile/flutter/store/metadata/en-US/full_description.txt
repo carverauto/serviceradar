@@ -1,0 +1,11 @@
+ServiceRadar connects securely to your self-hosted or cloud ServiceRadar installation using OAuth 2.0 PKCE so operators can triage alerts, inspect devices and interfaces, explore SRQL telemetry, view dashboards, and monitor live or recorded camera feeds on the go.
+
+Key capabilities:
+- Multi-installation support with Face ID / fingerprint / device passcode app lock
+- Alert triage (acknowledge, snooze, unsnooze, resolve) with anomaly context
+- Device and interface health views with offline fleet caching
+- Live WebRTC camera viewing, Picture-in-Picture, PTZ controls, and timeline playback
+- SRQL question builder, traffic breakdown, and dashboard viewer
+- iOS LiDAR FieldSurvey support
+
+Privacy policy: https://serviceradar.cloud/privacy

@@ -1438,6 +1438,65 @@ void main() {
 
   group('AppShell adaptive navigation', () {
     testWidgets(
+      'compact AppShell keeps the floating nav and tab content above Android system bar insets',
+      (tester) async {
+        const size = Size(390, 844);
+        const systemInsets = EdgeInsets.only(top: 24, bottom: 48);
+        double? bodyBottomPadding;
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: size,
+                  padding: systemInsets,
+                  viewPadding: systemInsets,
+                  disableAnimations: true,
+                ),
+                child: AppShell(
+                  homeBuilder: (_) => Builder(
+                    builder: (context) {
+                      bodyBottomPadding = MediaQuery.paddingOf(context).bottom;
+                      return const Text('Home Body');
+                    },
+                  ),
+                  alertsBuilder: (_) => const Text('Alerts Body'),
+                  devicesBuilder: (_) => const Text('Devices Body'),
+                  exploreBuilder: (_) => const Text('Explore Body'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final nav = find.byKey(const ValueKey<String>('app_shell_bottom_nav'));
+        final pill = tester.getRect(
+          find.descendant(of: nav, matching: find.byType(ClipRRect)).first,
+        );
+        final screenBottom = tester.getRect(find.byType(AppShell)).bottom;
+
+        expect(
+          pill.bottom,
+          lessThanOrEqualTo(screenBottom - systemInsets.bottom),
+        );
+        expect(bodyBottomPadding, isNotNull);
+        expect(screenBottom - bodyBottomPadding!, lessThanOrEqualTo(pill.top));
+      },
+    );
+
+    testWidgets(
       'hides permission_required tabs, caps badge at 99+, wide rail',
       (tester) async {
         final manyUnack = [

@@ -100,6 +100,12 @@ timeout, plus group overrides).
 Only that host is re-probed. The agent's scheduled fleet-wide sweep is
 not started.
 
+Validation sends [ad-hoc scans](./api-reference.md#ad-hoc-scan-targets)
+as the system actor. When scans are restricted to inventory, use the
+device's inventory IP. A secondary registered address can resolve to a UID
+at creation time and still cause the entire batch for that agent to be
+refused at dispatch.
+
 A device that matches no covering group for a vantage is `uncovered` for
 that vantage. ServiceRadar does not invent ICMP.
 
@@ -119,8 +125,36 @@ availability sample. Each vantage input includes `covered`, `probed`, and
 per-target result produces `not_probed` with `unknown` status, even if
 background availability is fresh. The run can finish `completed` while its
 device verdict is `not_probed`; completion does not mean verification passed.
-Such a run does not overwrite the official composite result. Require
+A device-level verdict of `not_probed` does not overwrite the official
+composite result. Require
 `inputs.<key>.probed` for every vantage before treating a verdict as proof.
+
+If dispatch to an agent fails, that agent's `coverage` entry has the
+`state` value `not_dispatched` on every device in its batch. The `reason` there
+is `targets_not_in_inventory` when at least one address in the batch is not in
+inventory, and otherwise the dispatch error, for example
+`{:agent_offline, "agent-1"}`. When the run is evaluated, the corresponding
+vantage input repeats the reason and reports `covered: true` and
+`probed: false`. The agent's sweep group covered the address, but the scan
+was never sent.
+
+Each submitted address has its own coverage, inputs, verdict and status.
+When two addresses resolve to the same device, an unprobed address still
+gets `not_probed` even if the other address passed.
+
+If at least one scan dispatch was attempted and every attempt failed, the run
+ends `failed` without evaluation. The run's `error` lists the reasons separated
+by `; ` and omits the refused addresses. Each device has a `null` verdict and
+an empty `inputs` object.
+
+If no agent covers any submitted address, ServiceRadar skips dispatch and
+evaluates the run. It ends `completed` with `probed: false` and reason
+`uncovered` for each vantage input.
+
+If the run's dispatch outcomes cannot be stored after its scans were sent, the
+run stays `pending` and the next attempt sends its scans again. The scan runs
+of the first attempt remain as they were dispatched, and the run records only
+the scan ids of the attempt whose outcomes were stored.
 
 ## Identity rules
 
