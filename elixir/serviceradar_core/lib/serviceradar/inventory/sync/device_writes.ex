@@ -78,7 +78,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # DB connection's search_path determines the schema
   def bulk_upsert_devices(records, strong_uids \\ MapSet.new(), resolved_updates \\ nil) do
     case bulk_upsert_devices(records, strong_uids, resolved_updates, []) do
-      {:ok, remap, _stale_uids} -> {:ok, remap}
+      {:ok, remap, _stale_uids, _awx_refused} -> {:ok, remap}
       {:error, _} = error -> error
     end
   end
@@ -97,10 +97,11 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   returned in `stale_uids` so the caller treats it as a stale pin: re-resolve once,
   then abandon.
 
-  Returns `{:ok, remap, stale_uids}`.
+  Returns `{:ok, remap, stale_uids, awx_refused}`, where `awx_refused` holds the
+  `{uid, address_key}` of every AWX-admitted record the write refused its address.
   """
   @spec bulk_upsert_devices([map()], MapSet.t(), list() | nil, keyword()) ::
-          {:ok, %{String.t() => String.t()}, [String.t()]} | {:error, term()}
+          {:ok, %{String.t() => String.t()}, [String.t()], MapSet.t()} | {:error, term()}
   def bulk_upsert_devices(records, strong_uids, resolved_updates, opts) do
     records = attach_identity_claims(records, resolved_updates)
     strong_uids = MapSet.union(strong_uids, awx_admitted_uids(records))
@@ -121,7 +122,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       # Resolve predictable active-IP collisions up front so the first insert
       # succeeds. Reactive recovery below only covers concurrent writers that
       # land between this prepare step and insert_all.
-      {prepared_records, remap, releases, stale_releases} =
+      {prepared_records, remap, releases, stale_releases, awx_refused} =
         prepare_active_ip_claims(records, strong_uids, :precheck)
 
       # Test-only barrier point (Application env :device_writes_test_hooks).
@@ -137,7 +138,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
         refresh_rollups?
       )
 
-      {:ok, remap, stale_uids}
+      {:ok, remap, stale_uids, awx_refused}
     end)
   rescue
     e in Postgrex.Error ->
@@ -162,7 +163,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
          refresh_rollups?,
          lock?
        ) do
-    {recovered_records, remap, releases, stale_releases} =
+    {recovered_records, remap, releases, stale_releases, awx_refused} =
       prepare_active_ip_claims(records, strong_uids, :retry)
 
     run_test_hook(:after_active_ip_precheck)
@@ -193,7 +194,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
            stale_releases,
            refresh_rollups?
          ) do
-      :ok -> {:ok, remap, stale_uids}
+      :ok -> {:ok, remap, stale_uids, awx_refused}
       {:error, _} = error -> error
     end
   end
@@ -272,7 +273,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # after the upsert, so a merge that commits between the upsert and this read is
   # caught as well; the window left is the one between here and the dependent
   # writes, which the identity fence covers (#4618).
-  defp follow_merged_away_uids({:ok, remap, stale_uids}, records, lock?) do
+  defp follow_merged_away_uids({:ok, remap, stale_uids, awx_refused}, records, lock?) do
     stale = MapSet.new(stale_uids)
 
     landed =
@@ -283,7 +284,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     case landed |> Map.values() |> Enum.uniq() |> merged_away_uids() do
       [] ->
-        {:ok, remap, stale_uids}
+        {:ok, remap, stale_uids, awx_refused}
 
       merged ->
         actor = SystemActor.system(:device_writes)
@@ -305,7 +306,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
         end)
 
         {:ok, Enum.reduce(landed, remap, &redirect_to_survivor(&1, &2, survivors)),
-         stale_uids ++ dead_survivor_uids}
+         stale_uids ++ dead_survivor_uids, awx_refused}
     end
   end
 
@@ -1047,6 +1048,13 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     {remapped_records, remap, releases, stale_releases} =
       remap_records_to_existing_ip(records, strong_uids)
 
+    awx_refused =
+      for %{awx_refused_ip: ip} = record <- remapped_records,
+          key <- [Address.key(ip)],
+          key != nil,
+          into: MapSet.new(),
+          do: {record.uid, key}
+
     prepared_records =
       remapped_records
       |> Enum.map(
@@ -1056,7 +1064,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           :address_claims,
           :awx_refused_address_claims,
           :awx_admitted,
-          :awx_alias_keys
+          :awx_alias_keys,
+          :awx_refused_ip
         ])
       )
       |> DeviceRecords.merge_records_by_uid()
@@ -1071,7 +1080,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       )
     end
 
-    {prepared_records, remap, releases, stale_releases}
+    {prepared_records, remap, releases, stale_releases, awx_refused}
   end
 
   defp active_ip_prepare_label(:precheck), do: "pre-resolved"
@@ -2135,6 +2144,11 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     ip = Map.get(record, :ip)
     awx_keys = Map.get(record, :awx_alias_keys) || MapSet.new()
     record = Map.put(record, :ip, nil)
+
+    record =
+      if Map.get(record, :awx_admitted) == true and is_binary(ip),
+        do: Map.put(record, :awx_refused_ip, ip),
+        else: record
 
     if is_binary(ip) and MapSet.size(awx_keys) > 0 do
       Map.update(record, :metadata, %{}, &drop_refused_alias_inputs(&1, ip, awx_keys))

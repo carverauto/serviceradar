@@ -884,6 +884,38 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
+    test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
+         %{actor: actor, suffix: suffix} do
+      shared_mac = mac(suffix, 24)
+      controller = "ctrl-rootnic-#{suffix}"
+
+      observation = fn host_id ->
+        %{
+          "integration_id" => "awx:v2:#{controller}:host:#{host_id}",
+          "proxmox_net0" => "virtio=#{String.upcase(shared_mac)},bridge=vmbr0"
+        }
+      end
+
+      payload = awx_batch_payload([observation.(1), observation.(2)])
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert Repo.query!(
+               """
+               SELECT 1 FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND subject = $1
+               """,
+               [String.upcase(String.replace(shared_mac, ":", ""))]
+             ).rows != []
+
+      for host_id <- [1, 2] do
+        meta = device_metadata(integration_owner("awx:v2:#{controller}:host:#{host_id}"))
+        refute Map.has_key?(meta, "proxmox_net0")
+        refute Map.has_key?(meta, "mac_addresses")
+      end
+    end
+
     test "Q8 names both competing receivers when the refusal returns both hosts to one owner",
          %{actor: actor, suffix: suffix} do
       holder_uid =

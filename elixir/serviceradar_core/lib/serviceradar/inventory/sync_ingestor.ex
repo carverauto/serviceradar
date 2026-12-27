@@ -185,7 +185,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
          ) do
       {:ok,
        {{remap, identifier_records, identifier_result, previous_device_states, remap_stale,
-         created_records}, pin_stale}} ->
+         created_records, awx_refused}, pin_stale}} ->
         Enum.each(remap_stale, &Fence.report_stale_target(:sync_ingestor, &1, Map.get(pins, &1)))
         stale = MapSet.union(pin_stale, remap_stale)
         keep = &(not MapSet.member?(stale, &1))
@@ -207,7 +207,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
               resolved_updates: fresh_updates,
               previous_device_states: previous_device_states,
               remap: remap,
-              identifier_result: identifier_result
+              identifier_result: identifier_result,
+              awx_refused: awx_refused
             },
             actor,
             write_opts
@@ -281,7 +282,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       # A replaced address is kept as an alias in this same transaction: written after
       # the commit, a failure would leave the new address in place with the old one
       # recorded nowhere, and a replay would read the new address as the held one.
-      with {:ok, remap, remap_stale} <-
+      with {:ok, remap, remap_stale, awx_refused} <-
              upsert_devices(device_records, strong_uids, resolved_updates),
            remap_stale = MapSet.new(remap_stale),
            created_records =
@@ -303,7 +304,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
              |> Aliases.replaced_addresses(remap)
              |> Aliases.retain_replaced_addresses(actor) do
         {:ok,
-         {remap, identifier_records, :ok, previous_device_states, remap_stale, created_records}}
+         {remap, identifier_records, :ok, previous_device_states, remap_stale, created_records,
+          awx_refused}}
       end
     end)
     |> case do
@@ -386,7 +388,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       resolved_updates: resolved_updates,
       previous_device_states: previous_device_states,
       remap: remap,
-      identifier_result: identifier_result
+      identifier_result: identifier_result,
+      awx_refused: awx_refused
     } = written
 
     if is_function(write_opts.on_batch_committed, 1) and created_records != [] do
@@ -401,7 +404,10 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     end
 
     interface_records = apply_uid_remap_to_interface_records(interface_records, remap)
-    resolved_updates = apply_uid_remap_to_resolved_updates(resolved_updates, remap)
+    resolved_updates =
+      resolved_updates
+      |> Aliases.strip_refused_awx_aliases(awx_refused)
+      |> apply_uid_remap_to_resolved_updates(remap)
 
     risk_result = upsert_source_risk_contributions(resolved_updates)
     interface_result = upsert_interfaces(interface_records)
@@ -676,7 +682,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     end
   end
 
-  defp upsert_devices([], _strong_uids, _resolved_updates), do: {:ok, %{}, []}
+  defp upsert_devices([], _strong_uids, _resolved_updates), do: {:ok, %{}, [], MapSet.new()}
 
   # Inside the fenced transaction: DeviceWrites locks every device it redirects a
   # record to and reports a record whose target is no longer live as stale.

@@ -1851,7 +1851,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   # Every copy of the observation's MACs goes with a refusal: the AWX block and its membership
   # entries carry them too, and a later guest sync reads them as hardware evidence.
   defp strip_awx_mac_evidence(metadata) do
-    metadata = Map.delete(metadata, "mac_addresses")
+    metadata = drop_awx_macs(metadata)
 
     metadata =
       case Map.get(metadata, "awx") do

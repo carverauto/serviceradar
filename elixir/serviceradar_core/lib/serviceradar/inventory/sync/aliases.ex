@@ -186,9 +186,9 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
       Application.get_env(:serviceradar_core, :identity_alias_confirm_threshold, 3)
 
     updates =
-      resolved_updates
-      |> Enum.map(fn {update, device_id} -> Map.put(update, :device_id, device_id) end)
-      |> strip_refused_awx_aliases()
+      Enum.map(resolved_updates, fn {update, device_id} ->
+        Map.put(update, :device_id, device_id)
+      end)
 
     {:ok, _events} =
       AliasEvents.process_and_persist(updates,
@@ -199,40 +199,27 @@ defmodule ServiceRadar.Inventory.Sync.Aliases do
     :ok
   end
 
-  # An AWX observation whose address another device holds after the write was refused it,
-  # so its alias inputs for that address are no sighting either
-  # (`Normalize.strip_ip_alias_inputs/2`).
-  defp strip_refused_awx_aliases(updates) do
-    awx_ips =
-      for update <- updates,
-          Map.get(update, :awx_admitted_uid) != nil,
-          value <- Address.inet_values(Map.get(update, :ip)),
-          uniq: true,
-          do: value
+  @doc """
+  Strips, from each AWX-admitted observation whose `{device_id, address_key}` is in
+  `refused` (`DeviceWrites.bulk_upsert_devices/4`), its alias inputs for that address
+  (`Normalize.strip_ip_alias_inputs/2`): a refused address is no sighting either.
+  """
+  def strip_refused_awx_aliases(resolved_updates, refused) do
+    if MapSet.size(refused) == 0 do
+      resolved_updates
+    else
+      Enum.map(resolved_updates, fn {update, device_id} = resolved ->
+        ip = Map.get(update, :ip)
 
-    holders =
-      if awx_ips == [] do
-        []
-      else
-        from(d in Device,
-          where: d.ip in ^awx_ips and is_nil(d.deleted_at),
-          select: {d.uid, d.ip}
-        )
-        |> Repo.all()
-        |> Enum.map(fn {uid, ip} -> {uid, Address.key(ip)} end)
-      end
-
-    Enum.map(updates, fn update ->
-      ip = Map.get(update, :ip)
-      key = Address.key(ip)
-
-      if Map.get(update, :awx_admitted_uid) != nil and key != nil and
-           Enum.any?(holders, fn {uid, held} -> held == key and uid != update.device_id end) do
-        Map.update(update, :metadata, %{}, &Normalize.strip_ip_alias_inputs(&1, ip))
-      else
-        update
-      end
-    end)
+        if Map.get(update, :awx_admitted_uid) != nil and
+             MapSet.member?(refused, {device_id, Address.key(ip)}) do
+          {Map.update(update, :metadata, %{}, &Normalize.strip_ip_alias_inputs(&1, ip)),
+           device_id}
+        else
+          resolved
+        end
+      end)
+    end
   end
 
   def process_alias_conflicts(resolved_updates, actor) do
