@@ -82,7 +82,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, attrs} <- group_attrs(params),
-         {:ok, group} <- fetch_group(group_id, refreshed_scope),
+         {:ok, group} <- Homepage.managed_group(refreshed_scope, group_id),
          {:ok, updated} <-
            group
            |> Ash.Changeset.for_update(:update, attrs, scope: refreshed_scope)
@@ -141,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, user_id} <- cast_member_user_id(params["user_id"]),
          {:ok, role} <- parse_member_role(params["role"]),
-         {:ok, _group} <- fetch_group(group_id, refreshed_scope),
+         {:ok, _group} <- Homepage.managed_group(refreshed_scope, group_id),
          {:ok, membership} <-
            PrivilegedMembership.add(
              refreshed_scope,
@@ -182,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
-         {:ok, _group} <- fetch_group(group_id, refreshed_scope),
+         {:ok, _group} <- Homepage.managed_group(refreshed_scope, group_id),
          {:ok, member_user_id} <- UserSessionAuth.cast_uuid(user_id),
          {:ok, membership} <- find_membership(refreshed_scope, group_id, member_user_id),
          {:ok, deleted} <- PrivilegedMembership.remove(refreshed_scope, membership.id) do
@@ -240,16 +240,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
           nil -> {:error, error}
           message -> unprocessable(conn, "choice", message)
         end
-    end
-  end
-
-  defp fetch_group(group_id, scope) do
-    case UserGroup
-         |> Ash.Query.for_read(:for_privilege_boundary, %{id: group_id}, scope: scope)
-         |> Ash.read_one(scope: scope) do
-      {:ok, %UserGroup{} = group} -> {:ok, group}
-      {:ok, nil} -> {:error, :not_found}
-      {:error, error} -> {:error, error}
     end
   end
 

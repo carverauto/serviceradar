@@ -209,7 +209,12 @@ defmodule ServiceRadarWebNG.Homepage do
 
   def set_group_homepage(_scope, _group_id, _homepage, _priority), do: {:error, :not_found}
 
-  defp managed_group(scope, group_id) do
+  @doc """
+  The user group `group_id` as `scope` reads it at the privilege boundary;
+  `{:error, :not_found}` when it is absent or hidden.
+  """
+  @spec managed_group(term(), String.t()) :: {:ok, UserGroup.t()} | {:error, term()}
+  def managed_group(scope, group_id) do
     UserGroup
     |> Ash.Query.for_read(:for_privilege_boundary, %{id: group_id}, scope: scope)
     |> Ash.read_one(scope: scope)

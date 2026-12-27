@@ -85,12 +85,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
     assert granted["access"] == "view"
     assert granted["visibility"] == "shared"
 
-    listed =
-      conn
-      |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored")
-      |> json_response(200)
-
-    assert Enum.any?(listed["dashboards"], &(&1["target_id"] == ctx.dashboard.id and &1["access"] == "view"))
+    assert %{"access" => "view"} = find_listed_dashboard(conn, ctx.group.id, ctx.dashboard.id)
 
     assert conn
            |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants")
@@ -144,12 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
            |> json_response(409)
            |> Access.get("error") == "grant_not_revocable"
 
-    relisted =
-      conn
-      |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored")
-      |> json_response(200)
-
-    assert Enum.any?(relisted["dashboards"], &(&1["target_id"] == ctx.dashboard.id and &1["access"] == "edit"))
+    assert %{"access" => "edit"} = find_listed_dashboard(conn, ctx.group.id, ctx.dashboard.id)
   end
 
   test "enforces settings.rbac.manage and dashboard share permissions", ctx do
@@ -195,6 +185,19 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
     RBAC.invalidate_user_cache(updated.id)
     RBAC.clear_process_cache()
     updated
+  end
+
+  defp find_listed_dashboard(conn, group_id, target_id, cursor \\ nil) do
+    query = if cursor, do: "source=authored&after=#{URI.encode_www_form(cursor)}", else: "source=authored"
+    page = conn |> get("/api/admin/user-groups/#{group_id}/dashboard-grants?#{query}") |> json_response(200)
+
+    case {Enum.find(page["dashboards"], &(&1["target_id"] == target_id)), page} do
+      {nil, %{"more" => true, "after" => next}} when is_binary(next) ->
+        find_listed_dashboard(conn, group_id, target_id, next)
+
+      {row, _page} ->
+        row
+    end
   end
 
   defp cleanup!(marker) do
