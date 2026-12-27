@@ -177,7 +177,7 @@ defmodule ServiceRadar.TestSupport do
                                     {{"large_ingestion", "large_ingestion"}, 1},
                                     {{"focused", "focused"}, 1}
                                   ] ++
-                                    Enum.map(0..6, fn index ->
+                                    Enum.map(0..9, fn index ->
                                       {{"async_serial", "serial_#{index}"}, 1}
                                     end)
                                 )
