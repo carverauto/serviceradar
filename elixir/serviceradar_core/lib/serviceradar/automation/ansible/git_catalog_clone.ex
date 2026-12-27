@@ -217,9 +217,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # it is replaced whole. In every other word the text up to the last @ is replaced, with
   # or without a scheme; that also shortens a mail address or a file name with an @.
   defp redact(message) do
+    # Only a quote before the cause ends a proxy value. If Git truncated the
+    # message, redact through the end of the line even if the value contains quotes.
     message
     |> String.replace(
-      ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'|.*)/,
+      ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'(?=: )|.*)/,
       "\\1'<proxy>'"
     )
     |> String.replace(~r/(credential url cannot be parsed: ).+/, "\\1<credentials>")
