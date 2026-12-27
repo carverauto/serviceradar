@@ -58,6 +58,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Cache Bazel artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
