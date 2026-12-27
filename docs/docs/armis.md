@@ -29,8 +29,9 @@ the device link.
 **Sync service** opens the matching integration's settings only if you have
 `settings.integrations.manage`. Otherwise the ID appears as plain text.
 ServiceRadar builds both links from the integration configuration and ignores
-link targets in stored metadata. **All Metadata** and **Copy JSON** still show
-the stored values.
+link targets in stored metadata. **All Metadata** excludes both link targets
+from the list, the key count, and the output of **Copy JSON**. The device and
+sync service IDs remain visible when present.
 
 ## Alerting and Enrichment
 

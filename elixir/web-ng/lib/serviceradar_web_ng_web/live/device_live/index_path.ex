@@ -49,10 +49,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexPath do
   @doc """
   Writes `value` as an SRQL filter value that matches exactly that text.
 
-  SRQL reads a leading `<` or `>` in a single value as a comparison and a `%` as
-  a wildcard, also when the value is quoted. Items of a list are compared as they
-  are, so such a value is written as a list of one. Every other value is a quoted
-  single value, which the query builder can also read and write back.
+  A one-item list keeps SRQL from treating a leading `<` or `>` as a comparison
+  or `%` as a wildcard. A quoted scalar keeps ordinary names editable in the
+  visual builder and preserves empty strings, which SRQL drops from lists.
   """
   def exact_filter_value(value) do
     text = to_string(value)

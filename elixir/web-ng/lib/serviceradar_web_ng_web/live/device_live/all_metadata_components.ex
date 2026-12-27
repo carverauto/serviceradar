@@ -1,14 +1,12 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   @moduledoc """
-  Renders the device's COMPLETE, raw metadata map in a collapsible card.
+  Renders the device metadata returned by `MetadataData.device_metadata/1` in a collapsible card.
 
   DIRE merges every integration a device was seen through into a single flat
   `metadata` map whose keys are source-scoped by prefix (e.g. `armis_*`,
   `netbox_*`, `proxmox_*`, `sweep_*`, `agent_*`, …). Curated views (the
-  Discovery Sources and Metadata sections) surface a hand-picked subset; this
-  card instead exposes *everything* the device carries so nothing an operator
-  might need is hidden. Links the page itself adds to the row are not device
-  metadata and are left out.
+  Discovery Sources and Metadata sections) surface a hand-picked subset.
+  This card includes keys outside those views.
 
   It is strictly read-only — it re-presents the `metadata` already loaded on the
   device row, grouped by prefix and sorted alphabetically, collapsed by default.
@@ -227,14 +225,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   # "Find similar devices" SRQL deep-link
   # ---------------------------------------------------------------------------
   #
-  # Builds a `/devices?q=...` link that runs an SRQL query returning every other
-  # device carrying the same `metadata.<key> = <value>`. The Rust SRQL engine
-  # already exposes `metadata.<key>:value` on the devices entity, translating it
-  # to a parameterized `metadata->>'<key>' = $n` JSONB predicate with the key
-  # whitelisted (`[A-Za-z0-9_-]`, ≤64 bytes) and the value bound — so this stays
-  # injection-safe. We mirror that whitelist here and only surface the link for
-  # searchable scalars: nested (map/list) values and non-whitelisted keys get no
-  # button (they cannot form a valid `metadata.<key>` predicate).
+  # SRQL binds filter values as parameters but uses the metadata key in the
+  # JSONB expression. Mirror its key whitelist and offer links only for
+  # searchable scalars.
 
   defp build_search_path(_key, true, _value), do: nil
 
