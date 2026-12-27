@@ -306,3 +306,39 @@ fn promoted_text_follows_the_same_policy_as_the_original_log() {
         assert_eq!(page[0]["metadata"]["event_id"], "event-1");
     }
 }
+
+#[test]
+fn sensitive_containers_are_masked_through_their_balanced_end() {
+    let policy = RedactionPolicy::builtin_enabled();
+    for value in [
+        r#"{"login":{"value":"example"}}"#,
+        r#"[["example"],{"value":[1,2]}]"#,
+        r#"{"value":"\"}]", "more":"example"}"#,
+        r#"["]",["example"]]"#,
+        r#"{\"value\":\"}\",\"more\":\"example\"}"#,
+    ] {
+        assert_eq!(
+            policy.redact_text(&format!("credentials={value} keep=yes")),
+            "credentials=[REDACTED] keep=yes"
+        );
+        assert_eq!(
+            policy.redact_text(&format!("{{:credentials, {value}}} keep=yes")),
+            "{:credentials, [REDACTED]} keep=yes"
+        );
+    }
+}
+
+#[test]
+fn configured_keys_keep_their_full_quoted_name() {
+    for key in ["account/pin", "account pin"] {
+        let policy = RedactionPolicy::with_extra_keys([key]);
+        for (input, expected) in [
+            (r#"{"KEY":"4321"}"#, r#"{"KEY":"[REDACTED]"}"#),
+            (r#"\"KEY\"=\"4321\""#, r#"\"KEY\"=\"[REDACTED]\""#),
+            (r#""KEY"=4321"#, r#""KEY"=[REDACTED]"#),
+            ("{'KEY', 4321}", "{'KEY', [REDACTED]}"),
+        ] {
+            assert_eq!(policy.redact_text(&input.replace("KEY", key)), expected.replace("KEY", key));
+        }
+    }
+}

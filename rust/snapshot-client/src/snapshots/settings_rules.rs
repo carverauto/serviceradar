@@ -81,10 +81,6 @@ impl TelemetryWriterSettingsSnapshot {
         (min, max)
     }
 
-    pub fn bucket_count_for(&self, dataset: &str, default: u32) -> u32 {
-        self.bucket_counts.get(dataset).copied().unwrap_or(default)
-    }
-
     pub fn max_in_flight_messages_for(&self, dataset: &str, default: usize) -> usize {
         self.dataset_max_in_flight_messages
             .get(dataset)

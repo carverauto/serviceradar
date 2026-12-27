@@ -1,5 +1,5 @@
 use super::keys::{KeyMatcher, contains_ignore_case, normalize_key};
-use super::values::{match_byte_list, match_value, skip_ws};
+use super::values::{match_byte_list, match_value, quoted_end, skip_ws};
 use std::borrow::Cow;
 
 // Shortest substrings every built-in sensitive key (plus `key` for raw byte-list values) contains.
@@ -150,12 +150,20 @@ fn is_key_byte(b: u8) -> bool {
 }
 
 fn match_sensitive_token(bytes: &[u8], start: usize, matcher: KeyMatcher<'_>) -> Option<usize> {
-    let mut end = start;
-    while end < bytes.len() && is_key_byte(bytes[end]) {
-        end += 1;
-    }
-    let normalized = normalize_key(std::str::from_utf8(&bytes[start..end]).ok()?)?;
-    matcher.matches(&normalized).then_some(end)
+    let inner = skip_key_quote(bytes, start);
+    let (end, next) = if inner != start {
+        let next = quoted_end(bytes, start)?;
+        (next - (inner - start), next)
+    } else {
+        let mut end = start;
+        while end < bytes.len() && is_key_byte(bytes[end]) {
+            end += 1;
+        }
+        (end, end)
+    };
+    let key = std::str::from_utf8(&bytes[inner..end]).ok()?;
+    let normalized = normalize_key(key)?;
+    matcher.matches(&normalized).then_some(next)
 }
 
 fn match_assignment(
@@ -167,9 +175,7 @@ fn match_assignment(
     if start > 0 && is_key_byte(bytes[start - 1]) {
         return None;
     }
-    let mut pos = skip_key_quote(bytes, start);
-    pos = match_sensitive_token(bytes, pos, matcher)?;
-    pos = skip_key_quote(bytes, pos);
+    let pos = match_sensitive_token(bytes, start, matcher)?;
     let value_start = match_separator(bytes, pos)?;
     let value_end = match_value(bytes, value_start, replacement)?;
     Some((value_start, value_end))
@@ -188,9 +194,7 @@ fn match_pair(
     if pos < bytes.len() && bytes[pos] == b':' {
         pos += 1;
     }
-    pos = skip_key_quote(bytes, pos);
     pos = match_sensitive_token(bytes, pos, matcher)?;
-    pos = skip_key_quote(bytes, pos);
     pos = skip_ws(bytes, pos);
     if pos >= bytes.len() || bytes[pos] != b',' {
         return None;

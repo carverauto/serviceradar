@@ -9,28 +9,76 @@ pub(super) struct RuleRecord {
 }
 
 #[derive(Default)]
+struct Slot {
+    key: String,
+    value: Value,
+    end: usize,
+    shadowed: bool,
+    text: String,
+    items: Vec<Value>,
+}
+
+#[derive(Default)]
 struct Slots {
-    keys: Vec<String>,
-    spare: Vec<Value>,
-    spare_keys: Vec<String>,
-    removed: String,
+    fields: Vec<Slot>,
+    objects: Vec<serde_json::Map<String, Value>>,
 }
 
 impl Slots {
-    fn recycle(spare: &mut Vec<Value>, value: Value) {
-        if matches!(value, Value::String(_) | Value::Object(_) | Value::Array(_)) {
-            spare.push(value);
+    fn recycle(&mut self, index: usize, value: Value) {
+        let mut child = index + 1;
+        match value {
+            Value::String(text) => self.fields[index].text = text,
+            Value::Array(mut items) => {
+                for item in items.drain(..) {
+                    self.recycle(child, item);
+                    child = self.fields[child].end;
+                }
+                self.fields[index].items = items;
+            }
+            Value::Object(mut fields) if !fields.is_empty() => {
+                while child < self.fields[index].end {
+                    if !self.fields[child].shadowed
+                        && let Some(value) = fields.get_mut(&self.fields[child].key)
+                    {
+                        self.recycle(child, value.take());
+                    }
+                    child = self.fields[child].end;
+                }
+                self.objects.push(fields);
+            }
+            _ => {}
         }
     }
 
-    fn reuse(&mut self, value: &mut Value, kind: fn(&Value) -> bool, new: impl FnOnce() -> Value) {
-        if !kind(value) {
-            Self::recycle(&mut self.spare, value.take());
-            *value = match self.spare.iter().position(kind) {
-                Some(i) => self.spare.swap_remove(i),
-                None => new(),
-            };
+    fn object(&mut self, order: &mut Vec<usize>, mut child: usize, end: usize) -> Value {
+        if child == end {
+            return Value::Object(Default::default());
         }
+        let fields = &self.fields;
+        order.clear();
+        while child < end {
+            order.push(child);
+            child = fields[child].end;
+        }
+        order.sort_unstable_by(|&a, &b| fields[a].key.cmp(&fields[b].key).then(b.cmp(&a)));
+        order.dedup_by(|a, b| {
+            let duplicate = self.fields[*a].key == self.fields[*b].key;
+            self.fields[*a].shadowed = duplicate;
+            duplicate
+        });
+        let fields = &self.fields;
+        let layout = self.objects.iter().rposition(|obj| {
+            obj.len() == order.len() && obj.keys().eq(order.iter().map(|&i| &fields[i].key))
+        });
+        let mut obj = match layout {
+            Some(i) => self.objects.swap_remove(i),
+            None => order.iter().map(|&i| (fields[i].key.clone(), Value::Null)).collect(),
+        };
+        for (field, &i) in obj.values_mut().zip(order.iter()) {
+            *field = self.fields[i].value.take();
+        }
+        Value::Object(obj)
     }
 }
 
@@ -38,12 +86,27 @@ impl RuleRecord {
     pub fn load(&mut self, encode: impl FnOnce(&mut String)) -> bool {
         self.json.clear();
         encode(&mut self.json);
+        self.slots.recycle(0, self.value.take());
         let mut decoder = Decoder {
             rest: &self.json,
             slots: &mut self.slots,
             order: &mut self.indexes,
+            used: 0,
         };
-        decoder.read(&mut self.value, 0, 0).is_some() && decoder.peek().is_none()
+        let loaded = decoder.read(0).is_some() && decoder.peek().is_none();
+        if loaded {
+            self.value = self.slots.fields[0].value.take();
+        }
+        let mut remaining = self.slots.fields.len();
+        self.slots.objects.retain(|obj| {
+            if obj.len() > remaining {
+                return false;
+            }
+            remaining -= obj.len();
+            true
+        });
+        self.slots.objects.reserve(self.slots.fields.len());
+        loaded
     }
 }
 
@@ -51,6 +114,7 @@ struct Decoder<'a> {
     rest: &'a str,
     slots: &'a mut Slots,
     order: &'a mut Vec<usize>,
+    used: usize,
 }
 
 impl Decoder<'_> {
@@ -67,91 +131,62 @@ impl Decoder<'_> {
         true
     }
 
-    fn read(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
-        match self.peek()? {
+    fn read(&mut self, depth: usize) -> Option<()> {
+        let index = self.used;
+        if index == self.slots.fields.len() {
+            self.slots.fields.push(Slot::default());
+        }
+        self.slots.fields[index].shadowed = false;
+        self.used += 1;
+        let value = match self.peek()? {
             b'"' => {
-                self.slots.reuse(value, Value::is_string, || Value::String(String::new()));
-                let Value::String(text) = value else { unreachable!() };
-                read_string(&mut self.rest, text)
+                let mut text = std::mem::take(&mut self.slots.fields[index].text);
+                read_string(&mut self.rest, &mut text)?;
+                Value::String(text)
             }
-            b'{' | b'[' if depth >= 127 => None,
-            b'{' => self.object(value, base, depth + 1),
-            b'[' => self.array(value, base, depth + 1),
+            b'{' | b'[' if depth >= 127 => return None,
+            b'{' => {
+                self.rest = &self.rest[1..];
+                while !self.take(b'}') {
+                    if self.used != index + 1 && !self.take(b',') {
+                        return None;
+                    }
+                    self.peek()?;
+                    let child = self.used;
+                    if child == self.slots.fields.len() {
+                        self.slots.fields.push(Slot::default());
+                    }
+                    read_string(&mut self.rest, &mut self.slots.fields[child].key)?;
+                    if !self.take(b':') {
+                        return None;
+                    }
+                    self.read(depth + 1)?;
+                }
+                self.slots.object(self.order, index + 1, self.used)
+            }
+            b'[' => {
+                self.rest = &self.rest[1..];
+                let mut items = std::mem::take(&mut self.slots.fields[index].items);
+                while !self.take(b']') {
+                    if !items.is_empty() && !self.take(b',') {
+                        return None;
+                    }
+                    let child = self.used;
+                    self.read(depth + 1)?;
+                    items.push(self.slots.fields[child].value.take());
+                }
+                Value::Array(items)
+            }
             b'n' | b'f' | b't' | b'-' | b'0'..=b'9' => {
                 let mut scalar = serde_json::Deserializer::from_str(self.rest).into_iter::<Value>();
                 let next = scalar.next()?.ok()?;
                 self.rest = &self.rest[scalar.byte_offset()..];
-                Slots::recycle(&mut self.slots.spare, std::mem::replace(value, next));
-                Some(())
+                next
             }
-            _ => None,
-        }
-    }
-
-    fn object(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
-        self.rest = &self.rest[1..];
-        self.slots.reuse(value, Value::is_object, || Value::Object(Default::default()));
-        let fields = value.as_object_mut()?;
-        let mut end = base;
-        while !self.take(b'}') {
-            if end != base && !self.take(b',') {
-                return None;
-            }
-            self.peek()?;
-            if end == self.slots.keys.len() {
-                self.slots.keys.push(String::with_capacity(64));
-                self.slots.spare.reserve(self.slots.keys.len());
-                self.slots.spare_keys.reserve(self.slots.keys.len());
-                self.slots.removed.reserve(64);
-            }
-            let key = &mut self.slots.keys[end];
-            read_string(&mut self.rest, key)?;
-            end += 1;
-            if !fields.contains_key(key.as_str()) {
-                let mut owned = self.slots.spare_keys.pop().unwrap_or_default();
-                owned.clone_from(key);
-                fields.insert(owned, Value::Null);
-            }
-            let field = fields.get_mut(key.as_str())?;
-            if !self.take(b':') {
-                return None;
-            }
-            self.read(field, end, depth)?;
-        }
-        let keys = &self.slots.keys[base..end];
-        let order = &mut *self.order;
-        order.clear();
-        order.extend(0..keys.len());
-        order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
-        while let Some(key) = fields.keys().find(|key| {
-            order.binary_search_by(|&i| keys[i].cmp(key)).is_err()
-        }) {
-            key.clone_into(&mut self.slots.removed);
-            let (name, field) = fields.remove_entry(self.slots.removed.as_str()).unwrap();
-            self.slots.spare_keys.push(name);
-            Slots::recycle(&mut self.slots.spare, field);
-        }
-        Some(())
-    }
-
-    fn array(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
-        self.rest = &self.rest[1..];
-        self.slots.reuse(value, Value::is_array, || Value::Array(Vec::new()));
-        let items = value.as_array_mut()?;
-        let mut i = 0;
-        while !self.take(b']') {
-            if i > 0 && !self.take(b',') {
-                return None;
-            }
-            if i == items.len() {
-                items.push(Value::Null);
-            }
-            self.read(&mut items[i], base, depth)?;
-            i += 1;
-        }
-        for old in items.drain(i..) {
-            Slots::recycle(&mut self.slots.spare, old);
-        }
+            _ => return None,
+        };
+        self.slots.fields[index].end = self.used;
+        self.slots.fields[index].value = value;
         Some(())
     }
 }
@@ -237,4 +272,13 @@ fn empty_log_attributes_allow_unmapped_fallback() {
     let clause = serde_json::json!({"attribute_equals":{"zone":"east"}});
     assert!(serviceradar_rule_index::event_matches(&record.value, clause.as_object().unwrap()));
     assert_eq!(record.value["unmapped"], serde_json::json!({"log_attributes":{}, "zone":"east"}));
+}
+
+#[test]
+fn only_the_last_duplicate_field_participates_in_reuse() {
+    let mut record = RuleRecord::default();
+    for _ in 0..3 {
+        assert!(record.load(|s| s.push_str(r#"{"a":1,"a":[{"zone":"east"}],"b":true}"#)));
+        assert_eq!(record.value, serde_json::json!({"a":[{"zone":"east"}],"b":true}));
+    }
 }

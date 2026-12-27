@@ -53,12 +53,14 @@ fn match_escaped_quoted(bytes: &[u8], start: usize) -> Option<usize> {
     }
     let mut pos = start + 2;
     while pos + 1 < bytes.len() {
-        if bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-            return Some(pos + 2);
-        }
         if bytes[pos] == b'\\' {
-            pos += 2;
-            continue;
+            let begin = pos;
+            while bytes.get(pos) == Some(&b'\\') {
+                pos += 1;
+            }
+            if bytes.get(pos) == Some(&b'"') && (pos - begin) % 4 == 1 {
+                return Some(pos + 1);
+            }
         }
         pos += 1;
     }
@@ -99,7 +101,7 @@ fn match_braced(bytes: &[u8], start: usize) -> Option<usize> {
         return None;
     }
     if bytes[start] == b'[' {
-        return match_until_close(bytes, start + 1, b'[', b']');
+        return match_until_close(bytes, start);
     }
 
     let mut pos = start;
@@ -111,16 +113,38 @@ fn match_braced(bytes: &[u8], start: usize) -> Option<usize> {
     if pos >= bytes.len() || bytes[pos] != b'{' {
         return None;
     }
-    match_until_close(bytes, pos + 1, b'{', b'}')
+    match_until_close(bytes, pos)
 }
 
-fn match_until_close(bytes: &[u8], mut pos: usize, open: u8, close: u8) -> Option<usize> {
+pub(super) fn quoted_end(bytes: &[u8], pos: usize) -> Option<usize> {
+    match *bytes.get(pos)? {
+        quote @ (b'"' | b'\'') => match_quoted(bytes, pos, quote, false),
+        b'\\' => match_escaped_quoted(bytes, pos),
+        _ => None,
+    }
+}
+
+fn match_until_close(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    let mut closes = Vec::new();
     while pos < bytes.len() {
         match bytes[pos] {
-            b if b == open => return None,
-            b if b == close => return Some(pos + 1),
-            _ => pos += 1,
+            b'{' => closes.push(b'}'),
+            b'[' => closes.push(b']'),
+            b'}' | b']' => {
+                if closes.pop()? != bytes[pos] {
+                    return None;
+                }
+                if closes.is_empty() {
+                    return Some(pos + 1);
+                }
+            }
+            b'"' | b'\'' | b'\\' => {
+                pos = quoted_end(bytes, pos)?;
+                continue;
+            }
+            _ => {}
         }
+        pos += 1;
     }
     None
 }

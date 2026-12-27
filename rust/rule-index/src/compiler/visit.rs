@@ -40,20 +40,16 @@ impl CompiledRuleIndex {
 
     pub fn visit_matches(
         &self, signal: Signal, record: &RecordView<'_>, scratch: &mut Vec<usize>,
-        mut emit: impl for<'k, 'v> FnMut(&str, u64, &[String], &mut dyn Iterator<Item = (&'k str, &'v str)>, bool, bool),
+        mut emit: impl for<'k, 'v> FnMut(&str, u64, &[String], &mut dyn Iterator<Item = (&'k str, crate::GroupValue<'v>)>, bool, bool),
     ) -> bool {
         let (rules, buckets) = match signal {
             Signal::Log => (&self.log_rules, &self.log_buckets),
             Signal::Event => (&self.event_rules, &self.event_buckets),
             Signal::Metric => (&self.metric_rules, &self.metric_buckets),
         };
-        let value = |key: &str| record.borrowed_group_value(signal, key);
+        let value = |key: &str| record.borrowed_group_value(key);
         buckets.collect_candidates(record, rules.len(), scratch);
-        if scratch.iter().any(|&idx| {
-            let r = &rules[idx];
-            r.rule.group_by.iter().any(|k| value(k).is_none())
-                || (signal == Signal::Event && r.anomaly_open)
-        }) {
+        if signal == Signal::Event && scratch.iter().any(|&idx| rules[idx].anomaly_open) {
             return false;
         }
         for &idx in scratch.iter() {
@@ -61,6 +57,9 @@ impl CompiledRuleIndex {
             let recovery = signal == Signal::Event && compiled.recovers(record.raw);
             if recovery || compiled.matches(signal, record.raw) {
                 let rule = &compiled.rule;
+                if rule.group_by.iter().any(|k| value(k).is_none()) {
+                    continue;
+                }
                 let violated = signal == Signal::Metric &&
                     crate::matcher::metric::evaluate_condition(record.raw, &rule.match_clause, false).0;
                 let mut group = rule.group_by.iter().map(|k| (k.as_str(), value(k).unwrap()));

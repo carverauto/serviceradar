@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use serde_json::Value;
-use serviceradar_rule_index::{RecordView, Signal};
+use serviceradar_rule_index::{GroupValue, RecordView, Signal};
 
 use serviceradar_telemetry_proto::{
     CandidateKind, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
@@ -28,7 +28,7 @@ pub(super) fn emit<'k, 'v>(
     violated: bool,
     recovery: bool,
     signal: &str,
-    group: &mut dyn Iterator<Item = (&'k str, &'v str)>,
+    group: &mut dyn Iterator<Item = (&'k str, GroupValue<'v>)>,
     id: &str,
     timestamp_us: i64,
     record: &Value,
@@ -55,8 +55,11 @@ pub(super) fn emit<'k, 'v>(
     c.group_values_json.push('{');
     for (key, value) in group {
         if !c.group_key.is_empty() { c.group_key.push('|'); }
-        write!(c.group_key, "{key}={value}").unwrap();
-        string_field(&mut c.group_values_json, key, value);
+        c.group_key.push_str(key);
+        c.group_key.push('=');
+        let start = c.group_key.len();
+        write!(c.group_key, "{value}").unwrap();
+        string_field(&mut c.group_values_json, key, &c.group_key[start..]);
     }
     if c.group_key.is_empty() {
         c.group_key.push_str("global");
@@ -104,8 +107,14 @@ pub(super) fn metric_reference(dst: &mut String, record: &Value, timestamp_us: i
 
 fn project(dst: &mut String, view: &RecordView<'_>, signal: Signal, groups: &str, key: &str, budget: usize) {
     if let Some(name) = key.strip_prefix("group.") {
-        if let Some(value) = view.borrowed_group_value(signal, name) {
-            string_field(dst, key, value);
+        if let Some(value) = view.borrowed_group_value(name) {
+            if let GroupValue::Text(text) = value {
+                string_field(dst, key, text);
+            } else {
+                if dst.len() > 1 { dst.push(','); }
+                push_json_str(dst, key);
+                write!(dst, ":\"{value}\"").unwrap();
+            }
         } else if let Ok(value) = sonic_rs::get_from_str(groups, &[name]) {
             if dst.len() > 1 { dst.push(','); }
             push_json_str(dst, key);

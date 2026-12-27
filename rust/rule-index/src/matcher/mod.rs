@@ -242,11 +242,8 @@ fn event_match_sources<'a>(
 }
 
 impl<'a> RecordView<'a> {
-    pub fn borrowed_group_value(&self, signal: Signal, key: &str) -> Option<&'a str> {
-        group_scalar(self.raw, key).or_else(|| match (signal, key) {
-            (Signal::Log, "service_name") | (Signal::Metric, "metric_name" | "device_id") => self.raw.get(key),
-            _ => None,
-        }).and_then(Value::as_str)
+    pub fn borrowed_group_value(&self, key: &str) -> Option<GroupValue<'a>> {
+        group_value(self.raw, key)
     }
 
     pub fn projected_field(&self, signal: Signal, key: &str) -> Option<&'a Value> {
@@ -304,55 +301,43 @@ pub fn build_group(keys: &[String], record: &Value) -> Option<(String, BTreeMap<
     if keys.is_empty() {
         return Some(("global".to_owned(), BTreeMap::new()));
     }
-    let obj = record.as_object()?;
-    let empty = Map::new();
-    let unmapped = obj
-        .get("unmapped")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let log_attributes = unmapped
-        .get("log_attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let metadata = obj.get("metadata").and_then(Value::as_object).unwrap_or(&empty);
     let mut values = BTreeMap::new();
-    if keys.len() == 1 {
-        let key = &keys[0];
-        let val_str = group_scalar(record, key).and_then(scalar_to_string)
-            .or_else(|| record_field_value(obj, key, log_attributes, unmapped, metadata))?;
-        let group_key = format!("{key}={val_str}");
-        values.insert(key.clone(), val_str);
-        return Some((group_key, values));
-    }
-
     let mut parts = Vec::with_capacity(keys.len());
-
     for key in keys {
-        let resolved = group_scalar(record, key).and_then(scalar_to_string)
-            .or_else(|| record_field_value(obj, key, log_attributes, unmapped, metadata));
-
-        let val_str = resolved?;
-        parts.push(format!("{key}={val_str}"));
-        values.insert(key.clone(), val_str);
+        let value = group_value(record, key)?.to_string();
+        parts.push(format!("{key}={value}"));
+        values.insert(key.clone(), value);
     }
-
     Some((parts.join("|"), values))
 }
 
-fn scalar_to_string(val: &Value) -> Option<String> {
+pub enum GroupValue<'a> {
+    Text(&'a str),
+    Number(&'a serde_json::Number),
+    Bool(bool),
+}
+
+impl std::fmt::Display for GroupValue<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(s) => f.write_str(s),
+            Self::Number(n) => write!(f, "{n}"),
+            Self::Bool(b) => write!(f, "{b}"),
+        }
+    }
+}
+
+fn scalar(val: &Value) -> Option<GroupValue<'_>> {
     match val {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+        Value::String(s) => Some(GroupValue::Text(s)),
+        Value::Number(n) => Some(GroupValue::Number(n)),
+        Value::Bool(b) => Some(GroupValue::Bool(*b)),
         _ => None,
     }
 }
 
-/// The first of `keys` whose value is a scalar; a null or structured value
-/// does not shadow the keys after it.
-fn first_scalar(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| obj.get(*key).and_then(scalar_to_string))
+fn first_scalar<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<GroupValue<'a>> {
+    keys.iter().find_map(|key| obj.get(*key).and_then(scalar))
 }
 
 fn non_empty_str(val: Option<&Value>) -> Option<&str> {
@@ -361,68 +346,72 @@ fn non_empty_str(val: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn record_device_uid(obj: &Map<String, Value>) -> Option<String> {
+fn record_device_uid(obj: &Map<String, Value>) -> Option<GroupValue<'_>> {
     obj.get("device")
         .and_then(Value::as_object)
         .and_then(|d| d.get("uid"))
-        .and_then(scalar_to_string)
+        .and_then(scalar)
 }
 
-fn record_agent_id(
-    log_attributes: &Map<String, Value>,
-    unmapped: &Map<String, Value>,
-    metadata: &Map<String, Value>,
-) -> Option<String> {
+fn record_agent_id<'a>(
+    log_attributes: &'a Map<String, Value>,
+    unmapped: &'a Map<String, Value>,
+    metadata: &'a Map<String, Value>,
+) -> Option<&'a str> {
     if let Some(s) = non_empty_str(log_attributes.get("agent_id")) {
-        return Some(s.to_owned());
+        return Some(s);
     }
     if let Some(health) = log_attributes.get("health").and_then(Value::as_object)
         && health.get("entity_type").and_then(Value::as_str) == Some("agent")
         && let Some(s) = non_empty_str(health.get("entity_id"))
     {
-        return Some(s.to_owned());
+        return Some(s);
     }
     if let Some(s) = non_empty_str(unmapped.get("agent_id")) {
-        return Some(s.to_owned());
+        return Some(s);
     }
     let sr = metadata
         .get("service_radar")
         .or_else(|| metadata.get("serviceradar"))
         .and_then(Value::as_object)?;
-    non_empty_str(sr.get("agent_id")).map(str::to_owned)
+    non_empty_str(sr.get("agent_id"))
 }
 
-fn record_field_value(
-    obj: &Map<String, Value>,
-    key: &str,
-    log_attributes: &Map<String, Value>,
-    unmapped: &Map<String, Value>,
-    metadata: &Map<String, Value>,
-) -> Option<String> {
+fn group_value<'a>(record: &'a Value, key: &str) -> Option<GroupValue<'a>> {
+    if let Some(value) = group_scalar(record, key) {
+        return scalar(value);
+    }
+    let obj = record.as_object()?;
     match key {
         "service_name" => first_scalar(obj, &["service_name", "log_provider"]),
         "severity_text" => first_scalar(obj, &["severity_text", "severity"]),
         "severity_number" => first_scalar(obj, &["severity_number", "severity_id"]),
         "body" => first_scalar(obj, &["body", "message"]),
         "log_name" | "log_provider" | "metric_name" | "metric_type" | "unit" | "gateway_id"
-        | "partition" | "series_key" => obj.get(key).and_then(scalar_to_string),
+        | "partition" | "series_key" => obj.get(key).and_then(scalar),
         "device" | "device.uid" => record_device_uid(obj),
         "device_uid" | "serviceradar.device_uid" => obj
             .get("device_uid")
-            .and_then(scalar_to_string)
+            .and_then(scalar)
             .or_else(|| record_device_uid(obj)),
         "device_id" | "serviceradar.device_id" => obj
             .get("device_id")
-            .and_then(scalar_to_string)
+            .and_then(scalar)
             .or_else(|| record_device_uid(obj)),
-        "agent_id" | "serviceradar.agent_id" => non_empty_str(obj.get("agent_id"))
-            .map(str::to_owned)
-            .or_else(|| record_agent_id(log_attributes, unmapped, metadata)),
-        "serviceradar.metric" | "serviceradar.metric_name" => {
-            obj.get("metric_name").and_then(scalar_to_string)
+        "agent_id" | "serviceradar.agent_id" => {
+            static EMPTY: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+            let unmapped = obj.get("unmapped").and_then(Value::as_object).unwrap_or(&EMPTY);
+            let log_attributes = unmapped.get("log_attributes").and_then(Value::as_object).unwrap_or(&EMPTY);
+            let metadata = obj.get("metadata").and_then(Value::as_object).unwrap_or(&EMPTY);
+            non_empty_str(obj.get("agent_id"))
+                .or_else(|| record_agent_id(log_attributes, unmapped, metadata))
+                .map(GroupValue::Text)
         }
-        "serviceradar.metric_type" => obj.get("metric_type").and_then(scalar_to_string),
-        "serviceradar.gateway_id" => obj.get("gateway_id").and_then(scalar_to_string),
+        "serviceradar.metric" | "serviceradar.metric_name" => {
+            obj.get("metric_name").and_then(scalar)
+        }
+        "serviceradar.metric_type" => obj.get("metric_type").and_then(scalar),
+        "serviceradar.gateway_id" => obj.get("gateway_id").and_then(scalar),
         _ => None,
     }
 }

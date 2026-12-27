@@ -286,9 +286,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             },
         ),
     ];
+    let events = ["alpha", "bravo"].map(payloads::event_payload);
     let event = MessageView {
         subject: "events.ocsf.example",
-        payload: br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection","device":{"note":"\"example\"\n\uD83D\uDE80"}}"#,
+        payload: &events[0],
         ..binary[0].1
     };
     let availability = MessageView {
@@ -313,6 +314,9 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 if dataset == DatasetId::Logs {
                     assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
                         Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(req)) if req.severity_id == 1)));
+                } else {
+                    assert_eq!(outputs.candidates[0].group_key, "port=443|active=true");
+                    assert_eq!(outputs.candidates[0].group_values_json, r#"{"port":"443","active":"true"}"#);
                 }
                 assert_eq!(outputs.candidates.len(), 1);
                 assert!(!outputs.candidates[0].inline_payload_json.is_empty());
@@ -341,30 +345,17 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         }
     };
     let mut csv_coalescers: Vec<TableCoalescer> = TableId::ALL
-        .iter()
-        .map(|&t| {
-            TableCoalescer::with_capacity(t, SinkFormat::StarRocksCsv,
-                DEFAULT_COALESCER_BYTES * 4, 256,
-            )
-        })
-        .collect();
+        .iter().map(|&t| TableCoalescer::with_capacity(
+            t, SinkFormat::StarRocksCsv, DEFAULT_COALESCER_BYTES * 4, 256,
+        )).collect();
     let mut pg_coalescers: Vec<TableCoalescer> = TableId::ALL
-        .iter()
-        .map(|&t| {
-            TableCoalescer::with_capacity(t, SinkFormat::CnpgBinaryCopy,
-                DEFAULT_COALESCER_BYTES * 4, 256,
-            )
-        })
-        .collect();
+        .iter().map(|&t| TableCoalescer::with_capacity(
+            t, SinkFormat::CnpgBinaryCopy, DEFAULT_COALESCER_BYTES * 4, 256,
+        )).collect();
     let now = Instant::now();
     for (idx, (dataset, msg)) in messages.iter().enumerate() {
         let sr_out = dispatch_dataset(
-            *dataset,
-            msg,
-            &sr_ctx,
-            &mut arena,
-            &mut csv_sinks,
-            &mut outputs,
+            *dataset, msg, &sr_ctx, &mut arena, &mut csv_sinks, &mut outputs,
         )
         .expect("warm-up csv dispatch");
         assert_eq!(sr_out, TransformOutcome::Stored, "csv {dataset:?}");
@@ -372,7 +363,11 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             handoff_sinks_to_coalescers(*dataset, idx as u32, &mut csv_sinks, &mut csv_coalescers, &mut outputs, now);
         assert!(sr_tables > 0, "csv handoff {dataset:?}");
         if *dataset != DatasetId::Flows {
-            let payload = if *dataset == DatasetId::Metrics { &metric_batches[1][..] } else { msg.payload };
+            let payload = match dataset {
+                DatasetId::Metrics => &metric_batches[1][..],
+                DatasetId::Events => &events[1],
+                _ => msg.payload,
+            };
             let pg_out = dispatch_dataset(
                 *dataset,
                 &MessageView { payload, ..*msg },
@@ -408,6 +403,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 let msg_idx = (iter * 8 + idx) as u32;
                 let msg = &MessageView {
                     payload: match dataset {
+                        DatasetId::Events => &events[iter % 2],
                         DatasetId::Metrics => &metric_batches[iter],
                         DatasetId::OtelTraces => &traces[iter + 1],
                         DatasetId::Flows => &flows[iter + 1],

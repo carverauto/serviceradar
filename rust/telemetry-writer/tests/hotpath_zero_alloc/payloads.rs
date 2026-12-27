@@ -239,13 +239,26 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
     }
 }
 
+pub fn event_payload(prefix: &str) -> Vec<u8> {
+    let mut attributes = serde_json::Map::new();
+    for i in 0..12 {
+        attributes.insert(format!("{prefix}{i}"), serde_json::json!({"label":"example"}));
+    }
+    let mut payload = br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection","device":{"note":"\"example\"\n\uD83D\uDE80","port":443,"active":true},"unmapped":{"log_attributes":"#.to_vec();
+    serde_json::to_writer(&mut payload, &attributes).unwrap();
+    payload.extend_from_slice(b"}}");
+    payload
+}
+
 pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
     let settings = br#"{"candidate_inline_max_bytes":1280}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
     let rules = br#"{"event_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000013","enabled":true,"signal":"event",
-         "match":{"body_contains":"accepted connection","subject_prefix":"events."}}],"log_rules":[
+         "match":{"body_contains":"accepted connection","subject_prefix":"events."},"group_by":["port","active"]},
+        {"rule_id":"019b1000-0000-7000-8000-000000000015","enabled":true,"signal":"event",
+         "match":{"subject_prefix":"events."},"group_by":["absent"]}],"log_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
          "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
