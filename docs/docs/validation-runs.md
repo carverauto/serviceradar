@@ -146,6 +146,11 @@ the refused addresses. A run in which no agent covers any of its devices
 attempts no dispatch: it is evaluated and ends `completed`, and each vantage
 input is not probed, with reason `uncovered`.
 
+If the run's dispatch outcomes cannot be stored after its scans were sent, the
+run stays `pending` and the next attempt sends its scans again. The scan runs
+of the first attempt remain as they were dispatched, and the run records only
+the scan ids of the attempt whose outcomes were stored.
+
 ## Identity rules
 
 - IP is authoritative. Partition scopes the lookup (default `default`).

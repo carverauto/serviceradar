@@ -561,6 +561,9 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       refute Map.has_key?(meta, "reason")
     end
 
+    assert [%{status: :running} = first_scan] =
+             ScanRun.by_agent!(connected_agent, actor: actor())
+
     allow_run_status!(constraint)
     assert {:ok, :continue} = Orchestrator.advance(run.id, actor: actor())
 
@@ -571,7 +574,13 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
 
     assert probing.status == :probing
     assert probing.scan_run_ids == [scan_id]
+    assert scan_id != first_scan.id
     assert {:ok, %{agent_id: ^connected_agent}} = ScanRun.get(scan_id, actor: actor())
+
+    assert {:ok, %{status: :running, scan_command_id: command_id}} =
+             ScanRun.get(first_scan.id, actor: actor())
+
+    assert command_id == first_scan.scan_command_id
 
     for ip <- ["192.0.2.94", "198.51.100.95"] do
       assert devices[ip].coverage[refused_agent]["state"] == "not_dispatched"
