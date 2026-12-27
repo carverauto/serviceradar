@@ -408,6 +408,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
       Alert
       |> Ash.Query.for_read(:read, %{}, scope: scope)
       |> Ash.Query.filter(id == ^alert_id)
+      |> Ash.Query.load([:device])
       |> Ash.Query.limit(1)
       |> Ash.read_one(scope: scope)
       |> case do
@@ -422,6 +423,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
     Alert
     |> Ash.Query.for_read(:active, %{}, scope: scope)
     |> Ash.Query.sort(created_at: :desc)
+    |> Ash.Query.load([:device])
     |> Ash.Query.limit(1)
     |> Ash.read_one(scope: scope)
     |> case do

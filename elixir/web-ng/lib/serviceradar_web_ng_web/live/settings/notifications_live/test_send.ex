@@ -558,6 +558,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
         "definition" => Map.get(provider, :definition),
         "template_context" => %{
           "alert" => sample_alert(),
+          "snapshot" => sample_alert(),
           "links" => test_links()
         }
       }

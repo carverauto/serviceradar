@@ -47,14 +47,68 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
     assert outcome.detail =~ "webhook_url"
   end
 
-  test "a public typed webhook proceeds past persist-time config validation" do
-    # No broker stub: resolution fails after validate_config accepts the stand-in
-    # reference. That is the contract this test locks - not a live Discord post.
-    assert {:error, outcome} =
-             TestSend.run(discord_provider(), %{}, %{"webhook_url" => @public_webhook})
+  test "a public typed webhook is posted to Discord and reported delivered" do
+    assert {:ok, outcome} =
+             TestSend.run(discord_provider(), %{}, %{"webhook_url" => @public_webhook},
+               transport_opts: [req_options: [plug: capture(200, %{"id" => "1122334455667788"})]]
+             )
 
-    refute outcome.headline == "Configuration is not valid"
-    refute outcome.headline == "Provider transport unavailable"
-    refute outcome.detail =~ "is required and must be a stored credential reference"
+    assert outcome.status == :ok
+    assert_receive {:request, request}
+    assert request.method == "POST"
+    assert request.host == "93.184.216.34"
+    assert request.path == "/api/webhooks/1234567890/abcdefghijklmnopqrstuvwxyz012345"
+    assert [%{"title" => "ServiceRadar test notification"}] = request.body["embeds"]
+  end
+
+  test "a declarative request renders the snapshot namespace the dispatcher supplies" do
+    provider = %{
+      provider_key: "snapshot_hook",
+      provider_type: :declarative,
+      payload_formats: [:plain],
+      supported_routes: [:control_plane],
+      definition_version: 1,
+      definition: %{
+        "schema_version" => 1,
+        "key" => "snapshot_hook",
+        "display_name" => "Snapshot Hook",
+        "capabilities" => ["send", "test"],
+        "payload_formats" => ["plain"],
+        "routes" => ["control_plane"],
+        "config_schema" => %{"type" => "object", "properties" => %{}},
+        "request" => %{
+          "method" => "POST",
+          "url" => "https://93.184.216.34/alerts/{{ snapshot.id }}",
+          "body_format" => "json",
+          "body" => %{"text" => "{{ snapshot.title }}"}
+        },
+        "success" => %{"status" => [200]},
+        "failure" => %{"retryable_status" => [429, "500-599"]}
+      }
+    }
+
+    assert {:ok, %{status: :ok}} =
+             TestSend.run(provider, %{}, %{}, transport_opts: [req_options: [plug: capture(200, %{})]])
+
+    assert_receive {:request, request}
+    assert request.path == "/alerts/00000000-0000-0000-0000-000000000000"
+    assert request.body == %{"text" => "ServiceRadar test notification"}
+  end
+
+  defp capture(status, response) do
+    parent = self()
+
+    fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+      send(
+        parent,
+        {:request, %{method: conn.method, host: conn.host, path: conn.request_path, body: Jason.decode!(raw)}}
+      )
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(status, Jason.encode!(response))
+    end
   end
 end
