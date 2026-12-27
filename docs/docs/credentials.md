@@ -549,7 +549,8 @@ omitting them preserves their values.
 AWX/AAP controller creation requires `name`, `base_url`, `agent_id`, and
 `sync_credential_secret_id`. Optional execution and callback bindings use
 `execution_credential_secret_id` and `callback_credential_secret_id`; PATCH
-with JSON `null` clears either optional binding. Tokens are never echoed back.
+with JSON `null` clears either optional binding. The sync binding is required,
+so `null` leaves it unchanged. Tokens are never echoed back.
 
 Assignment responses include `plugin_id` for identity matching. Assignment
 PATCH accepts `plugin_package_id` to select an approved package version.
@@ -728,16 +729,19 @@ to the relevant Ansible management permission, you need
 - Create a controller, paste a token, or set or replace a sync, execution,
   callback, or legacy token reference.
 - Change the controller's base URL, agent, or TLS verification while any token
-  reference remains set. Clearing the sync reference leaves the legacy fallback
-  in place.
+  reference remains set.
 - Set or replace a playbook repository credential or change its Git URL while
   a credential remains bound. The [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle)
   has additional restrictions on repository credentials.
 
-You can clear an optional reference or rename a controller without credential
-management permission. When you set or replace a controller reference, the
-credential must have provider `awx` and kind `api_token` or `opaque`. Unchanged
-references are not checked again.
+You can clear the execution or callback reference or rename a controller
+without credential management permission. The sync reference is required, so
+it can be replaced but not cleared. Setting it also sets the legacy reference,
+and an update that sets only the legacy reference also sets the sync reference.
+When you set or replace a controller reference, the credential must have
+provider `awx` and kind `api_token` or `opaque`. Unchanged references are not
+checked again, and neither is the credential a controller already uses for
+sync when a save copies it to the other of the sync and legacy references.
 
 1. **Create three purpose-scoped AWX tokens** in AWX, per
    [Ansible: store purpose-scoped tokens](./ansible.md#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker):

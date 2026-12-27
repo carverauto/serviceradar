@@ -90,6 +90,36 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleControllerControllerTest do
     assert attrs == %{execution_credential_secret_id: nil, callback_credential_secret_id: nil}
   end
 
+  test "PATCH treats a blank sync credential as not provided", %{conn: conn} do
+    id = AnsibleControllersStub.controller().id
+
+    conn =
+      patch(conn, ~p"/api/admin/ansible-controllers/#{id}", %{
+        "name" => "renamed-awx",
+        "sync_credential_secret_id" => ""
+      })
+
+    assert %{"name" => "renamed-awx"} = json_response(conn, 200)
+
+    assert_receive {:ansible_controllers_update, ^id, attrs, _opts}
+    assert attrs == %{name: "renamed-awx"}
+  end
+
+  test "POST refuses a blank sync credential", %{conn: conn} do
+    conn =
+      post(conn, ~p"/api/admin/ansible-controllers", %{
+        "name" => "lab-awx",
+        "base_url" => "https://awx.example.com",
+        "agent_id" => "agent-site01-01",
+        "sync_credential_secret_id" => "  "
+      })
+
+    assert %{"error" => "invalid_request", "message" => "sync_credential_secret_id is required"} =
+             json_response(conn, 400)
+
+    refute_received {:ansible_controllers_create, _attrs, _opts}
+  end
+
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 end

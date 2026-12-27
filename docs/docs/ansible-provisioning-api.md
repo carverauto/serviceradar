@@ -41,6 +41,18 @@ field. Clearing an optional reference with JSON `null` requires only the
 usual update permissions in the table. For repositories that includes
 `ansible.catalog.view` because the API reads the repository before writing.
 
+A controller's sync reference is required: JSON `null` or a blank string for
+`sync_credential_secret_id` leaves it unchanged on update and is refused on
+create, so the API can replace it but not clear it. The deprecated `credential_secret_id`, which the API neither
+accepts nor returns, holds a copy, and setting the sync reference also sets that
+copy. An older controller whose sync reference is `null` uses the copy for sync.
+
+A controller token reference must point to an AWX credential. The API checks
+this when a reference is set or changed. It does not check a reference that
+stays the same, or a sync reference set to the credential the controller already
+uses for sync. That credential is checked when it is set as the execution or
+callback reference.
+
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
 these actions. Configuration CRUD can use an appropriately scoped OAuth client.
