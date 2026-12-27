@@ -5,5 +5,7 @@ mod block_tests;
 mod decoder_tests;
 mod difference_tests;
 mod inform_tests;
+mod partition_tests;
 mod property_tests;
+mod translate_tests;
 mod wire;

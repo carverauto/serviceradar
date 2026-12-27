@@ -1,4 +1,4 @@
-//! The parts of a published trap record that come from the decoded trap.
+//! Legacy JSON trap record fields, reusing `snmp_trap` formatters.
 
 use serde::Serialize;
 use snmp_trap::{Pdu, Trap, Type, Undecoded, Value, Varbind};
@@ -78,74 +78,23 @@ impl Attributes {
 }
 
 pub fn type_name(value_type: Type) -> &'static str {
-    match value_type {
-        Type::Integer => "INTEGER",
-        Type::OctetString => "OCTET STRING",
-        Type::Null => "NULL",
-        Type::ObjectIdentifier => "OBJECT IDENTIFIER",
-        Type::IpAddress => "IP ADDRESS",
-        Type::Counter32 => "COUNTER32",
-        Type::Unsigned32 => "UNSIGNED32",
-        Type::TimeTicks => "TIMETICKS",
-        Type::Opaque => "OPAQUE",
-        Type::Counter64 => "COUNTER64",
-        Type::NoSuchObject => "NO SUCH OBJECT",
-        Type::NoSuchInstance => "NO SUCH INSTANCE",
-        Type::EndOfMibView => "END OF MIB VIEW",
-    }
+    snmp_trap::type_name(value_type)
 }
 
 /// The value for people to read, after the name of its type.
 pub fn readable(varbind: &Varbind<'_>) -> String {
-    let name = type_name(varbind.value_type);
-    match varbind.value {
-        Value::Integer(value) => format!("{name}: {value}"),
-        Value::OctetString(octets) => format!("{name}: {}", readable_octets(octets)),
-        Value::ObjectIdentifier(oid) => format!("{name}: {oid}"),
-        Value::IpAddress(address) => format!("{name}: {address}"),
-        Value::Counter32(value) | Value::Unsigned32(value) | Value::TimeTicks(value) => {
-            format!("{name}: {value}")
-        }
-        Value::Opaque(octets) => format!("{name}: {octets:?}"),
-        Value::Counter64(value) => format!("{name}: {value}"),
-        Value::Null
-        | Value::NoSuchObject
-        | Value::NoSuchInstance
-        | Value::EndOfMibView
-        | Value::Withheld => name.to_string(),
-    }
+    snmp_trap::readable_value(varbind.value_type, varbind.value)
 }
 
 /// The bytes of a value that [`readable`] does not show exactly, such as binary
-/// data or text with trailing NULs. Text shown exactly is left out, and core
-/// drops `raw` from a varbind whose text it redacts, so no copy escapes redaction.
+/// data or text with trailing NULs.
 pub fn raw<'a>(value: &Value<'a>) -> Option<&'a [u8]> {
     match value {
-        Value::OctetString(octets) if readable_octets(octets).as_bytes() != *octets => Some(octets),
+        Value::OctetString(octets) if snmp_trap::readable_octets(octets).as_bytes() != *octets => {
+            Some(octets)
+        }
         Value::Opaque(octets) => Some(octets),
         _ => None,
-    }
-}
-
-/// Text as text and anything else, such as a MAC address, as hex. An octet
-/// string does not say which it holds. A control byte that is not white space
-/// means binary data. Otherwise up to a quarter of the characters may be
-/// unreadable: agents send text in old character sets.
-fn readable_octets(octets: &[u8]) -> String {
-    let end = octets
-        .iter()
-        .rposition(|&octet| octet != 0)
-        .map_or(0, |last| last + 1);
-    let binary = octets[..end]
-        .iter()
-        .any(|octet| octet.is_ascii_control() && !matches!(octet, b'\t' | b'\n' | b'\r'));
-    let text = String::from_utf8_lossy(&octets[..end])
-        .replace(|char| matches!(char, '\u{80}'..='\u{9f}'), "\u{fffd}");
-    let unreadable = text.matches(char::REPLACEMENT_CHARACTER).count();
-    if binary || unreadable * 4 > text.chars().count() || (end == 0 && !octets.is_empty()) {
-        format!("0x{}", hex::encode(octets))
-    } else {
-        text
     }
 }
 

@@ -152,7 +152,10 @@ fn every_valid_trap_is_read_as_snmp2_reads_it(tc: TestCase) {
 /// past the end of the list.
 fn unreadable_varbind(tc: &TestCase) -> Vec<u8> {
     match tc.draw(gs::integers::<u8>().max_value(3)) {
-        0 => element(0x31, &[element(0x06, &any_oid(tc)), element(0x05, &[])].concat()),
+        0 => element(
+            0x31,
+            &[element(0x06, &any_oid(tc)), element(0x05, &[])].concat(),
+        ),
         1 => varbind(&[any_oid(tc), vec![0x81]].concat(), 0x05, &[]),
         2 => {
             let length = tc.draw(gs::integers::<usize>().max_value(7));

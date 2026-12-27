@@ -20,12 +20,14 @@ use config_bootstrap::{Bootstrap, BootstrapOptions, ConfigFormat};
 use env_logger::Env;
 use futures::Stream;
 use log::{info, warn};
+#[cfg(test)]
 use serde::Serialize;
 use serviceradar_cert_policy::nats_stream;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
-use std::{fs, net::SocketAddr, path::PathBuf};
-use tokio::net::UdpSocket;
+use std::time::Duration;
+use std::{fs, net::SocketAddr, path::Path, path::PathBuf};
 
 use tonic::{
     Request, Response, Status,
@@ -34,14 +36,21 @@ use tonic::{
 use tonic_health::server::health_reporter;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
+mod catalog_store;
 mod config;
+mod engine;
+mod metrics;
 mod msg_id;
+mod publisher;
+#[cfg(test)]
 mod receiver;
+#[cfg(test)]
 mod record;
+mod spool;
+mod udp;
 #[cfg(test)]
 mod wire;
-use config::{Config, SecurityMode};
-use msg_id::{build_trap_headers, next_msg_id};
+use config::{Config, OutputFormat, SecurityMode};
 
 pub mod serviceradar {
     pub mod edge {
@@ -74,6 +83,7 @@ struct Cli {
     config: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Default, Serialize)]
 struct Varbind {
     oid: String,
@@ -85,6 +95,7 @@ struct Varbind {
     raw: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct TrapMessage {
     source: String,
@@ -114,10 +125,20 @@ async fn main() -> Result<()> {
         pinned_path: pinned_path.clone(),
     })
     .await?;
-    let cfg: Config = bootstrap.load().await?;
+    let mut cfg: Config = bootstrap.load().await?;
+    cfg.apply_env_overrides()?;
     cfg.validate()?;
 
-    info!("Starting trap receiver on {}", cfg.listen_addr);
+    info!(
+        "Starting trap receiver on {} (format={:?}, partition={}, workers={}, state_dir={})",
+        cfg.listen_addr, cfg.output_format, cfg.partition, cfg.workers, cfg.state_dir
+    );
+    if cfg.workers > 1 {
+        warn!(
+            "workers={} requested; SO_REUSEPORT hashes 4-tuple without a source-address BPF filter and may reorder traps from multi-port senders",
+            cfg.workers
+        );
+    }
 
     if cfg.grpc_listen_addr.is_some() {
         let grpc_cfg = cfg.clone();
@@ -128,7 +149,29 @@ async fn main() -> Result<()> {
         });
     }
 
-    let socket = UdpSocket::bind(&cfg.listen_addr).await?;
+    let metrics = Arc::new(metrics::Metrics::default());
+    let state_dir = PathBuf::from(&cfg.state_dir);
+    let catalog_manager = Arc::new(catalog_store::CatalogManager::load(
+        &state_dir,
+        cfg.shipped_catalog_path.as_deref().map(Path::new),
+        Arc::clone(&metrics),
+    )?);
+    let spool = spool::DiskSpool::open(&state_dir, cfg.spool_max_bytes)?;
+
+    let listen_addr: SocketAddr = cfg
+        .listen_addr
+        .parse()
+        .with_context(|| format!("invalid listen_addr {}", cfg.listen_addr))?;
+    let reuse_port = cfg.workers > 1;
+    let mut receivers = Vec::with_capacity(cfg.workers);
+    for _ in 0..cfg.workers {
+        receivers.push(udp::UdpBatchReceiver::bind(
+            listen_addr,
+            cfg.rcvbuf_bytes,
+            reuse_port,
+            &metrics,
+        )?);
+    }
 
     let creds_path = cfg.nats_creds_path();
     let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
@@ -172,33 +215,133 @@ async fn main() -> Result<()> {
     .await
     .map_err(anyhow::Error::from_boxed)?;
     let js = if let Some(domain) = &cfg.nats_domain {
-        async_nats::jetstream::with_domain(nats_client, domain)
+        async_nats::jetstream::with_domain(nats_client.clone(), domain)
     } else {
-        async_nats::jetstream::new(nats_client)
+        async_nats::jetstream::new(nats_client.clone())
     };
 
-    if let Err(e) = ensure_stream(&js, &cfg).await {
+    // Core owns the SNMP_TRAPS stream for otlp-v1; only legacy-json ensures the events stream.
+    if cfg.output_format == OutputFormat::LegacyJson
+        && let Err(e) = ensure_stream(&js, &cfg).await
+    {
         warn!("failed to ensure stream {}: {e:#}", cfg.stream_name);
     }
 
-    let counters = Arc::new(receiver::Counters::default());
-    let reported = Arc::clone(&counters);
-    tokio::spawn(async move { reported.report().await });
+    if let (Some(kv_bucket), Some(kv_key), Some(obj_bucket)) = (
+        cfg.operator_kv_bucket.clone(),
+        cfg.operator_kv_key.clone(),
+        cfg.operator_object_bucket.clone(),
+    ) {
+        let mgr = Arc::clone(&catalog_manager);
+        let watch_js = js.clone();
+        tokio::spawn(async move {
+            catalog_store::watch_operator_layer(mgr, watch_js, kv_bucket, kv_key, obj_bucket).await;
+        });
+    }
 
-    receiver::run(&socket, &counters, async |payload| {
-        anyhow::ensure!(
-            cert_policy
-                .as_ref()
-                .is_none_or(|guard| guard.ensure_authorized().is_ok()),
-            "NATS peer certificate policy unavailable; trap delivery blocked"
-        );
-        let headers = build_trap_headers(&next_msg_id());
-        js.publish_with_headers(cfg.subject.clone(), headers, payload.into())
-            .await?
-            .await?;
-        Ok(())
-    })
-    .await
+    let reported = Arc::clone(&metrics);
+    let metrics_instance = cfg.instance_name();
+    let metrics_subject = cfg.metrics_subject();
+    let metrics_interval = Duration::from_secs(cfg.metrics_interval_secs.max(1));
+    tokio::spawn(async move {
+        reported
+            .report_loop(
+                metrics_instance,
+                metrics_interval,
+                nats_client,
+                metrics_subject,
+            )
+            .await;
+    });
+
+    let (pub_tx, pub_rx) = tokio::sync::mpsc::channel(1024);
+    let transport: Arc<dyn publisher::BatchTransport> = Arc::new(
+        publisher::JetStreamTransport::new(js, cert_policy.map(Arc::new)),
+    );
+    let mut outcome_rxs = Vec::with_capacity(receivers.len());
+    let (outcome_tx, outcome_rx) = tokio::sync::mpsc::unbounded_channel();
+    outcome_rxs.push(outcome_rx);
+    let extra_workers = receivers.len().saturating_sub(1);
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_sig = Arc::clone(&shutdown);
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        info!("shutdown signal received; sealing open batches and flushing spool");
+        shutdown_sig.store(true, Ordering::Relaxed);
+    });
+
+    let pub_metrics = Arc::clone(&metrics);
+    let publisher_handle = tokio::spawn(publisher::run_publisher(
+        transport,
+        spool,
+        pub_metrics,
+        pub_rx,
+        outcome_tx,
+    ));
+
+    let mut worker_handles = Vec::with_capacity(receivers.len());
+    let mut first_outcome = outcome_rxs.pop();
+    for (idx, rx_sock) in receivers.into_iter().enumerate() {
+        let w_cfg = cfg.clone();
+        let w_metrics = Arc::clone(&metrics);
+        let w_catalog = catalog_manager.subscribe();
+        let w_pub_tx = pub_tx.clone();
+        let w_shutdown = Arc::clone(&shutdown);
+        let w_outcome_rx = if idx == 0 {
+            first_outcome.take().unwrap()
+        } else {
+            let (_unused_tx, unused_rx) = tokio::sync::mpsc::unbounded_channel();
+            unused_rx
+        };
+        let handle = std::thread::Builder::new()
+            .name(format!("trapd-worker-{idx}"))
+            .spawn(move || {
+                engine::run_worker(
+                    rx_sock,
+                    w_cfg,
+                    w_metrics,
+                    w_catalog,
+                    w_pub_tx,
+                    w_outcome_rx,
+                    w_shutdown,
+                );
+            })
+            .context("failed to spawn trapd worker thread")?;
+        worker_handles.push(handle);
+    }
+    if extra_workers > 0 {
+        warn!("inform outcome forwarding currently binds to worker 0 when workers > 1");
+    }
+    drop(pub_tx);
+
+    for handle in worker_handles {
+        let _ = handle.join();
+    }
+    let _ = publisher_handle.await;
+    Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut sigterm) = term {
+                    let _ = sigterm.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn ensure_rustls_provider_installed() {
@@ -330,11 +473,14 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
     Ok(())
 }
 
+#[cfg(test)]
 const SYS_UP_TIME_OID: &str = "1.3.6.1.2.1.1.3.0";
+#[cfg(test)]
 const SNMP_TRAP_OID: &str = "1.3.6.1.6.3.1.1.4.1.0";
 
 /// The community string is a device credential, so it is never published:
 /// neither the message's own nor the one a proxy forwards as a varbind (RFC 3584).
+#[cfg(test)]
 fn build_message(trap: &snmp_trap::Trap<'_>, addr: SocketAddr) -> TrapMessage {
     let version = match trap.version {
         snmp_trap::Version::V1 => "V1",
@@ -369,6 +515,7 @@ fn build_message(trap: &snmp_trap::Trap<'_>, addr: SocketAddr) -> TrapMessage {
     }
 }
 
+#[cfg(test)]
 fn format_trap_body(source_ip: &str, trap_oid: Option<&str>, varbinds: &[Varbind]) -> String {
     let detail = varbinds.iter().find_map(human_varbind_text);
 
@@ -382,6 +529,7 @@ fn format_trap_body(source_ip: &str, trap_oid: Option<&str>, varbinds: &[Varbind
     }
 }
 
+#[cfg(test)]
 fn human_varbind_text(varbind: &Varbind) -> Option<String> {
     if oid_matches(&varbind.oid, SYS_UP_TIME_OID) || oid_matches(&varbind.oid, SNMP_TRAP_OID) {
         return None;
@@ -398,10 +546,12 @@ fn human_varbind_text(varbind: &Varbind) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn oid_matches(oid: &str, expected: &str) -> bool {
     oid.trim_start_matches('.') == expected
 }
 
+#[cfg(test)]
 fn unhelpful_snmp_value(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.chars().all(|ch| ch.is_ascii_digit())
@@ -414,6 +564,7 @@ fn unhelpful_snmp_value(value: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("NULL")
 }
 
+#[cfg(test)]
 fn strip_snmp_type_prefix(value: &str) -> String {
     match value.split_once(": ") {
         Some((_, rest)) => rest.trim().to_string(),
@@ -607,30 +758,9 @@ fn resolve_config_path(cli_config: Option<&str>, env_config: Option<&str>) -> St
 mod tests {
     use super::*;
     use crate::config::SecurityConfig;
-    use std::path::Path;
 
     fn base_config() -> Config {
-        Config {
-            listen_addr: "0.0.0.0:162".into(),
-            nats_url: "tls://serviceradar-nats:4222".into(),
-            nats_domain: None,
-            stream_name: "events".into(),
-            stream_replicas: 1,
-            subject: "logs.snmp".into(),
-            nats_creds_file: None,
-            nats_security: None,
-            grpc_listen_addr: Some("0.0.0.0:50043".into()),
-            grpc_security: Some(SecurityConfig {
-                cert_policy_file: None,
-                cert_policy_local_leaf_file: None,
-                mode: SecurityMode::Mtls,
-                cert_dir: Some("/etc/serviceradar/certs".into()),
-                cert_file: Some("trapd.pem".into()),
-                key_file: Some("trapd-key.pem".into()),
-                ca_file: Some("root.pem".into()),
-                client_ca_file: None,
-            }),
-        }
+        crate::config::test_base_config()
     }
 
     #[test]

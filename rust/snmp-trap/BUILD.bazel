@@ -10,6 +10,10 @@ rust_library(
     crate_name = "snmp_trap",
     crate_root = "src/lib.rs",
     edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + ["//rust/snmp-mib:snmp_mib"],
 )
 
 rust_test(
@@ -25,6 +29,10 @@ rust_test(
     },
     deps = all_crate_deps(
         cargo_only = True,
+        normal = True,
         normal_dev = True,
-    ) + [":snmp_trap"],
+    ) + [
+        ":snmp_trap",
+        "//rust/snmp-mib:snmp_mib",
+    ],
 )

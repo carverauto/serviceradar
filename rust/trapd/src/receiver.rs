@@ -2,17 +2,14 @@
 
 use crate::build_message;
 use anyhow::Result;
-use log::{info, warn};
+use log::warn;
 use snmp_trap::Trap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 use tokio::net::UdpSocket;
 
 /// Larger than any UDP payload, so a datagram is never cut.
 const BUFFER_BYTES: usize = 65_535;
-
-const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Totals since start. Every received datagram ends as malformed, published or
 /// failed.
@@ -22,17 +19,6 @@ pub struct Counters {
     malformed: AtomicU64,
     published: AtomicU64,
     failed: AtomicU64,
-}
-
-impl Counters {
-    /// Logs the totals at a fixed interval, as the flow collector does.
-    pub async fn report(&self) {
-        let mut ticker = tokio::time::interval(REPORT_INTERVAL);
-        loop {
-            ticker.tick().await;
-            info!("SNMP traps: {self}");
-        }
-    }
 }
 
 impl fmt::Display for Counters {
@@ -54,6 +40,7 @@ fn count(counter: &AtomicU64) {
 
 /// Receives until the socket fails. A datagram that cannot be decoded or
 /// published is counted and reception continues.
+#[cfg(test)]
 pub async fn run(
     socket: &UdpSocket,
     counters: &Counters,
