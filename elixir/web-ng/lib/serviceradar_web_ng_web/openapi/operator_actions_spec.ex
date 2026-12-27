@@ -472,7 +472,27 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "type" => "array",
           "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
         },
-        "spoke_selector" => %{"type" => "object", "additionalProperties" => true}
+        "spoke_selector" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "description" => "Omit a filter to match every agent; null or empty filters are rejected.",
+          "properties" => %{
+            "partition_id" => %{"type" => "string", "minLength" => 1},
+            "srql_query" => %{"type" => "string", "minLength" => 1},
+            "agent_uids" => %{
+              "type" => "array",
+              "minItems" => 1,
+              "items" => %{"type" => "string", "minLength" => 1}
+            },
+            "tags" => %{
+              "type" => "object",
+              "minProperties" => 1,
+              "additionalProperties" => %{
+                "oneOf" => [%{"type" => "string"}, %{"type" => "number"}, %{"type" => "boolean"}]
+              }
+            }
+          }
+        }
       }
     }
   end

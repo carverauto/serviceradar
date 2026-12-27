@@ -52,7 +52,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       |> json(%{"data" => policy_to_json(policy)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one policy field or responder_ids to update")
       other -> other
     end
   end
@@ -67,7 +66,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       json(conn, %{"data" => policy_to_json(policy)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one policy field or responder_ids to update")
       other -> other
     end
   end
@@ -120,7 +118,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       |> json(%{"data" => responder_to_json(responder)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one responder field to update")
       other -> other
     end
   end
@@ -134,7 +131,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       json(conn, %{"data" => responder_to_json(responder)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one responder field to update")
       other -> other
     end
   end
@@ -194,7 +190,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       |> json(%{"data" => profile_to_json(profile)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one profile field to update")
       other -> other
     end
   end
@@ -208,7 +203,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       json(conn, %{"data" => profile_to_json(profile)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
-      {:error, :empty_update} -> bad_request(conn, "Provide at least one profile field to update")
       other -> other
     end
   end
@@ -313,6 +307,13 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   # --- Parameter Parsers ------------------------------------------------------
 
   @policy_keys ~w(name description enabled mode profile_id spoke_selector responder_ids)
+  @spoke_selector_keys ~w(partition_id tags srql_query agent_uids)
+  @spoke_filter_shapes %{
+    "agent_uids" => "a non-empty list of agent uids",
+    "tags" => "a non-empty object",
+    "partition_id" => "a non-empty string",
+    "srql_query" => "a non-empty string"
+  }
   @responder_keys ~w(agent_uid name enabled advertise_address listen_port udp_enabled max_concurrent_sessions
                      max_total_bandwidth_bps)
   @profile_keys ~w(name description protocol direction bandwidth_bps duration_sec omit_sec parallel packet_length
@@ -561,11 +562,37 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   defp parse_spoke_selector(params) do
     case Map.fetch(params, "spoke_selector") do
-      :error -> {:ok, nil}
-      {:ok, %{} = selector} -> {:ok, selector}
-      {:ok, _} -> {:error, :invalid_request, "spoke_selector must be an object"}
+      :error ->
+        {:ok, nil}
+
+      {:ok, %{} = selector} ->
+        with :ok <- reject_unknown_keys(selector, @spoke_selector_keys),
+             :ok <- validate_spoke_filters(selector) do
+          {:ok, selector}
+        end
+
+      {:ok, _} ->
+        {:error, :invalid_request, "spoke_selector must be an object"}
     end
   end
+
+  defp validate_spoke_filters(selector) do
+    Enum.reduce_while(selector, :ok, fn {key, value}, :ok ->
+      if valid_spoke_filter?(key, value) do
+        {:cont, :ok}
+      else
+        message = "spoke_selector.#{key} must be #{@spoke_filter_shapes[key]}; omit it to match every agent"
+        {:halt, {:error, :invalid_request, message}}
+      end
+    end)
+  end
+
+  defp valid_spoke_filter?("agent_uids", [_ | _] = uids), do: Enum.all?(uids, &non_blank_string?/1)
+  defp valid_spoke_filter?("tags", tags) when is_map(tags) and map_size(tags) > 0, do: true
+  defp valid_spoke_filter?(key, value) when key in ["partition_id", "srql_query"], do: non_blank_string?(value)
+  defp valid_spoke_filter?(_key, _value), do: false
+
+  defp non_blank_string?(value), do: is_binary(value) and String.trim(value) != ""
 
   defp parse_policy_profile_id(params, partial?) do
     case Map.fetch(params, "profile_id") do

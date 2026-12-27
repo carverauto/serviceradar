@@ -187,6 +187,31 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     assert misspelled_selector["error"] == "invalid_request"
     assert misspelled_selector["message"] =~ "spoke_selecter"
 
+    unrestricting_selectors = [
+      %{"agent_uids" => []},
+      %{"agent_uids" => nil},
+      %{"partition_id" => nil},
+      %{"partition_id" => " "},
+      %{"tags" => %{}},
+      %{"tags" => nil},
+      %{"srql_query" => nil},
+      %{"partition_id" => "default", "agent_uid" => ["agent-01"]}
+    ]
+
+    for selector <- unrestricting_selectors do
+      assert conn
+             |> post(~p"/api/admin/netperf/policies", %{
+               "name" => policy_name,
+               "mode" => "hub_and_spoke",
+               "enabled" => true,
+               "profile_id" => profile_id,
+               "responder_ids" => [responder_id],
+               "spoke_selector" => selector
+             })
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
     policy_create =
       conn
       |> post(~p"/api/admin/netperf/policies", %{
@@ -210,7 +235,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
           %{"spoke_partition_id" => nil, "spoke_selector" => "default"},
           %{},
           %{"enable" => false}
-        ] do
+        ] ++ Enum.map(unrestricting_selectors, &%{"spoke_selector" => &1}) do
       assert conn
              |> patch(~p"/api/admin/netperf/policies/#{policy_id}", body)
              |> json_response(400)
