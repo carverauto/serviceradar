@@ -83,7 +83,7 @@ def _integration_shards_topology_test_impl(ctx):
 
     lanes = integration_lane_names()
     serial_lanes = integration_serial_lane_names()
-    expected_lanes = ["async"] + ["serial_{}".format(index) for index in range(7)]
+    expected_lanes = ["async"] + ["serial_{}".format(index) for index in range(10)]
     expected_env_keys = [
         "SERVICERADAR_INTEGRATION_MAX_CASES",
         "SERVICERADAR_ONLY_INTEGRATION",
@@ -98,10 +98,10 @@ def _integration_shards_topology_test_impl(ctx):
     asserts.equals(env, 8, INTEGRATION_ASYNC_MAX_CASES)
     asserts.equals(env, 1, INTEGRATION_SERIAL_MAX_CASES)
     asserts.equals(env, 12, INTEGRATION_REPO_POOL_SIZE)
-    asserts.equals(env, 8, INTEGRATION_MAX_BEAMS)
-    asserts.equals(env, 96, INTEGRATION_MAX_POOL_SLOTS)
+    asserts.equals(env, 11, INTEGRATION_MAX_BEAMS)
+    asserts.equals(env, 132, INTEGRATION_MAX_POOL_SLOTS)
     asserts.equals(env, 197, FROZEN_FIXTURE_USABLE_CLIENT_SLOTS)
-    asserts.equals(env, 96, integration_configured_pool_slots())
+    asserts.equals(env, 132, integration_configured_pool_slots())
     asserts.equals(env, "large_ingestion", LARGE_INGESTION_DB_SHARD)
     asserts.equals(env, 12, LARGE_INGESTION_REPO_POOL_SIZE)
     asserts.equals(env, 2, LARGE_INGESTION_BOOTSTRAP_POOL_SIZE)
@@ -109,9 +109,9 @@ def _integration_shards_topology_test_impl(ctx):
     asserts.equals(env, 15, LARGE_INGESTION_WORKFLOW_CONNECTION_SLOTS)
     asserts.equals(env, "serial_0", FIXED_EXTERNAL_RESOURCE_LANE)
 
-    asserts.equals(env, 7, serial_lane_count_for_capacity(197, 160))
-    asserts.equals(env, 7, serial_lane_count_for_capacity(107, 160))
-    asserts.equals(env, 6, serial_lane_count_for_capacity(106, 160))
+    asserts.equals(env, 10, serial_lane_count_for_capacity(197, 160))
+    asserts.equals(env, 10, serial_lane_count_for_capacity(147, 160))
+    asserts.equals(env, 9, serial_lane_count_for_capacity(146, 160))
     asserts.equals(env, 1, serial_lane_count_for_capacity(27, 160))
     asserts.equals(env, 1, serial_lane_count_for_capacity(197, 1))
 
