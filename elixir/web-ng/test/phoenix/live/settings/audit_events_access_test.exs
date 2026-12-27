@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditEventsAccessTest do
   use ExUnit.Case, async: true
 
   alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Settings.AuditLive.Events
 
   @moduletag :db_free
@@ -27,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditEventsAccessTest do
   end
 
   test "an authorized disconnected mount never loads security event rows" do
-    scope = %{user: %{role: :operator, permissions: MapSet.new(["settings.audit.view"])}}
+    scope = %Scope{user: %{role: :operator}, permissions: MapSet.new(["settings.audit.view"])}
     socket = %Socket{assigns: %{__changed__: %{}, current_scope: scope}}
     assert {:ok, socket} = Events.mount(%{}, %{}, socket)
     assert socket.assigns.can_view?
