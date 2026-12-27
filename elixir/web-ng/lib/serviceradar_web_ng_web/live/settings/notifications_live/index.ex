@@ -64,6 +64,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   alias ServiceRadar.OutboundMail
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Components
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
@@ -1635,7 +1636,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
 
     case recent_alerts(scope, 1) do
       [alert | _rest] ->
-        {_decision, classified} = RoutePreview.evaluate(RoutePreview.alert_subject(alert), routes)
+        {_decision, classified} = RoutePreview.evaluate(alert, routes)
 
         %{
           description:
@@ -1818,14 +1819,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       resolve_notifies: truthy?(form.params["resolve_notifies"])
     }
 
-    with {:ok, policy} <- save_policy(scope, form, attrs),
-         :ok <- replace_steps(scope, policy, form.steps) do
-      {:noreply,
-       socket
-       |> put_flash(:info, "Escalation policy saved")
-       |> assign(:policy_form, nil)
-       |> do_load_tab("routes")}
-    else
+    fn ->
+      with {:ok, policy} <- save_policy(scope, form, attrs),
+           :ok <- replace_steps(scope, policy, form.steps) do
+        policy
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+    |> Repo.transaction()
+    |> case do
+      {:ok, _policy} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Escalation policy saved")
+         |> assign(:policy_form, nil)
+         |> do_load_tab("routes")}
+
       {:error, reason} ->
         {:noreply, assign(socket, :policy_form, Map.put(form, :error, error_message(reason)))}
     end
@@ -2014,7 +2024,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
           Enum.filter(alerts, fn alert ->
             match?(
               {:ok, true},
-              Evaluator.evaluate(document, NotificationRouter.subject(RoutePreview.alert_subject(alert)))
+              Evaluator.evaluate(document, NotificationRouter.subject(alert))
             )
           end)
 

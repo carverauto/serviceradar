@@ -21,26 +21,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview do
     {decision, classify(routes, decision)}
   end
 
-  @doc """
-  The routing subject for a stored alert: a plain string-keyed map, matching what
-  the dispatcher builds from an alert snapshot.
-  """
-  @spec alert_subject(struct()) :: map()
-  def alert_subject(alert) do
-    %{
-      "id" => stringify(alert.id),
-      "title" => alert.title,
-      "description" => Map.get(alert, :description),
-      "severity" => stringify(Map.get(alert, :severity)),
-      "status" => stringify(Map.get(alert, :status)),
-      "source_type" => stringify(Map.get(alert, :source_type)),
-      "source_id" => stringify(Map.get(alert, :source_id)),
-      "device_uid" => Map.get(alert, :device_uid),
-      "agent_uid" => Map.get(alert, :agent_uid),
-      "metadata" => Map.get(alert, :metadata) || %{}
-    }
-  end
-
   @doc "Why a route received `status`, or nil when no explanation is needed."
   @spec note(status()) :: String.t() | nil
   def note(:matched_terminal), do: "continue is off on this route"
@@ -85,8 +65,4 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview do
       dedupe_key_template: route.dedupe_key_template
     }
   end
-
-  defp stringify(nil), do: ""
-  defp stringify(value) when is_binary(value), do: value
-  defp stringify(value), do: to_string(value)
 end

@@ -72,9 +72,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
          {:ok, document} <- extract_document(params),
          {:ok, definition} <- parse_definition(document),
-         :ok <- validate_literal_url(definition),
-         {:ok, preview} <- render_preview(definition) do
-      persist_definition(conn, scope, definition, preview)
+         :ok <- validate_literal_url(definition) do
+      persist_definition(conn, scope, definition)
     else
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
@@ -86,9 +85,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
           Definition.describe_errors(errors),
           %{errors: errors}
         )
-
-      {:error, :preview_failed, message} ->
-        NotificationsSupport.unprocessable(conn, "preview_failed", message)
 
       other ->
         other
@@ -266,20 +262,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     end
   end
 
-  defp render_preview(definition) do
-    case ProviderUpload.preview(definition) do
-      {:ok, preview} -> {:ok, preview}
-      {:error, message} -> {:error, :preview_failed, message}
-    end
-  end
-
-  defp persist_definition(conn, scope, definition, preview) do
+  defp persist_definition(conn, scope, definition) do
     case provider_for_key(scope, definition.key) do
       {:ok, nil} ->
-        create_declarative_provider(conn, scope, definition, preview)
+        create_declarative_provider(conn, scope, definition)
 
       {:ok, %{provider_type: :declarative} = existing} ->
-        update_declarative_provider(conn, scope, existing, definition, preview)
+        update_declarative_provider(conn, scope, existing, definition)
 
       {:ok, other_tier} ->
         NotificationsSupport.unprocessable(
@@ -294,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     end
   end
 
-  defp create_declarative_provider(conn, scope, definition, preview) do
+  defp create_declarative_provider(conn, scope, definition) do
     attrs = ProviderUpload.create_attrs(definition)
 
     NotificationProvider
@@ -305,27 +294,21 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
         conn
         |> put_status(:created)
         |> ConfigurationRequest.put_etag(provider)
-        |> json(%{
-          data: NotificationsSupport.provider_to_json(provider),
-          meta: %{preview: serialize_preview(preview)}
-        })
+        |> json(%{data: NotificationsSupport.provider_to_json(provider)})
 
       {:error, error} ->
         {:error, error}
     end
   end
 
-  defp update_declarative_provider(conn, scope, existing, definition, preview) do
+  defp update_declarative_provider(conn, scope, existing, definition) do
     existing
     |> replace_definition(definition, scope, [])
     |> case do
       {:ok, updated} ->
         conn
         |> ConfigurationRequest.put_etag(updated)
-        |> json(%{
-          data: NotificationsSupport.provider_to_json(updated),
-          meta: %{preview: serialize_preview(preview)}
-        })
+        |> json(%{data: NotificationsSupport.provider_to_json(updated)})
 
       {:error, error} ->
         {:error, error}
@@ -344,20 +327,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
       {:ok, _other} -> {:error, :invalid_request, "version must be a positive integer"}
       {:error, :invalid_request, msg} -> {:error, :invalid_request, msg}
     end
-  end
-
-  defp serialize_preview(preview) do
-    %{
-      method: preview.method,
-      url: preview.url,
-      headers: Map.new(preview.headers),
-      body_format: preview.body_format,
-      body: preview.body,
-      fields: preview.fields,
-      success: preview.success,
-      retryable: preview.retryable,
-      unresolved: preview.unresolved
-    }
   end
 
   defp serialize_version_entry(entry) do

@@ -402,7 +402,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
       |> Ash.read_one(scope: scope)
       |> case do
         {:ok, nil} -> {:error, :alert_not_found}
-        {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, RoutePreview.alert_subject(alert)}
+        {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert}
         {:error, error} -> {:error, error}
       end
     end
@@ -416,7 +416,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, nil} -> {:ok, nil, nil}
-      {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, RoutePreview.alert_subject(alert)}
+      {:ok, alert} -> {:ok, %{id: alert.id, title: alert.title}, alert}
       {:error, error} -> {:error, error}
     end
   end
