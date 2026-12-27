@@ -128,7 +128,7 @@ func parseAWXVariables(variables string) map[string]any {
 	for _, raw := range strings.Split(variables, "\n") {
 		raw = strings.TrimRight(raw, "\r")
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || line == "---" {
+		if line == "" || strings.HasPrefix(line, "#") || isYAMLDocumentMarker(line) {
 			continue
 		}
 		indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
@@ -154,6 +154,15 @@ func parseAWXVariables(variables string) map[string]any {
 	}
 
 	return decoded
+}
+
+func isYAMLDocumentMarker(line string) bool {
+	for _, marker := range []string{"---", "..."} {
+		if rest, ok := strings.CutPrefix(line, marker); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
 }
 
 func awxProxmoxRef(variables string) (int, string, string) {

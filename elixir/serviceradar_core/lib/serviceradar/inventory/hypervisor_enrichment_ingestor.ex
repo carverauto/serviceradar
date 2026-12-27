@@ -3036,7 +3036,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       |> String.split(~r/\r?\n/)
       |> Enum.reject(fn line ->
         trimmed = String.trim(line)
-        trimmed in ["", "---"] or String.starts_with?(trimmed, "#")
+
+        trimmed == "" or String.starts_with?(trimmed, "#") or
+          Regex.match?(~r/\A(?:---|\.\.\.)(?:\s|\z)/, trimmed)
       end)
 
     root = lines |> List.first("") |> yaml_indent()

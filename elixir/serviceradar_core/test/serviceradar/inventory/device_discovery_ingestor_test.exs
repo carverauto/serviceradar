@@ -1635,6 +1635,47 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?27/i
     end
 
+    test "sanitize_awx_payload reads an indented mapping after a commented document marker" do
+      variables =
+        "--- # inventory\n  proxmox_vmid: 209\n  proxmox_node: pve-01\n" <>
+          "  ansible_host: 192.0.2.109\n  proxmox_net0: virtio=00:00:5E:00:53:29,bridge=vmbr0\n"
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-109",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:109",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 109,
+                    "host_name" => "guest-109",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.109"
+      assert meta["awx"]["proxmox_vmid"] == 209
+      assert meta["awx"]["proxmox_node"] == "pve-01"
+      assert meta["mac_addresses"] == ["00005E005329"]
+    end
+
     test "sanitize_awx_payload reads a uniformly indented root YAML mapping" do
       variables =
         "  proxmox_net0: virtio=00:00:5E:00:53:28,bridge=vmbr0\n" <>
