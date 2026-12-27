@@ -390,6 +390,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _canEnterPip(BuildContext context) =>
       Theme.of(context).platform == TargetPlatform.iOS &&
       _pipController.isSupported &&
+      _pipController.phase == CameraPipPhase.inactive &&
       _pipEntryContext() != null;
 
   CameraPipPlaybackContext? _pipEntryContext() =>
@@ -900,6 +901,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void _handleHlsFailure(CameraHlsPlayer player) {
     if (!mounted || _hlsPlayer != player) return;
     if (_isNativeExternalPipActive) {
+      _hlsPlayer = null;
+      _isHlsPlayerReady = false;
+      player.onStateChanged = null;
+      unawaited(player.dispose());
       _notifyDetailChanged();
     } else if (player.isAuthError) {
       unawaited(_renewExpiredTicket());

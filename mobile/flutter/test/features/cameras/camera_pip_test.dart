@@ -2156,6 +2156,63 @@ void main() {
     );
 
     testWidgets(
+      'a replacement player that fails to initialize during native PiP is recreated when PiP restores',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+
+        hlsFactory.holdInitialization = true;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final replacement = hlsFactory.created.last;
+        hlsFactory.holdInitialization = false;
+        replacement.initGate!.completeError(StateError('decoder failed'));
+        await tester.pump();
+        await tester.pump();
+        expect(replacement.hasError, isFalse);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 40000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(3));
+        final recreated = hlsFactory.created.last;
+        expect(recreated.uri, replacement.uri);
+        expect(recreated.seeks, [const Duration(seconds: 40)]);
+        expect(recreated.isPlaying, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
       'a replacement player that finishes initializing after native PiP failed never seeks or plays the failed recording',
       (tester) async {
         final h = await _RecordingHarness.mount(
@@ -2440,6 +2497,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
+
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        await tester.tap(pipButton);
+        await tester.pump();
+        expect(h.pipController.phase, CameraPipPhase.entering);
+        expect(pipButton, findsNothing);
 
         // AVKit never starts PiP and native reports the attempt as stopped.
         await _emitNativePipEvent(tester, {'event': 'stopped'});
