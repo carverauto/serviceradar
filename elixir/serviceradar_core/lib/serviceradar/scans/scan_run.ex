@@ -1,16 +1,15 @@
 defmodule ServiceRadar.Scans.ScanRun do
   @moduledoc """
-  One user-initiated ad-hoc scan.
+  One ad-hoc scan requested by a user or a composite check validation run.
 
   Captures the chosen egress agent, requested modes (`icmp`/`tcp`/`mtr`),
-  ports, normalized target list, options, and lifecycle status. A ScanRun
-  fans out on the agent command bus: ICMP/TCP via a `scan.run_adhoc`
-  command, MTR via the existing `mtr.bulk_run` command tagged with this
-  run's id. Per-target results are stored separately (`ScanResult` +
-  `mtr_traces`) keyed on `scan_run_id`.
+  ports, normalized target list, options, and lifecycle status.
+  `ServiceRadar.Edge.AgentCommandBus.dispatch_adhoc_scan/3` dispatches
+  the requested modes together. Per-target results are stored separately
+  (`ScanResult` and `mtr_traces`) keyed on `scan_run_id`.
 
-  The table is Ash-managed. Status transitions are driven by the dispatch
-  and ingestion pipeline using a system actor (covered by `system_bypass`).
+  The table is Ash-managed. Dispatch records the command under the requesting
+  actor. Result ingestion updates the run as a system actor.
   """
 
   use Ash.Resource,
