@@ -3,6 +3,8 @@ defmodule ServiceRadar.Repo.Migrations.AddDeletedDeviceSightings do
   Records what still finds a device that an operator deleted.
 
   One row per deleted device, observer kind and observer reference. A repeat updates the row.
+  `address_seen_at`, `hostname_seen_at` and `mac_seen_at` hold when each reported value was
+  observed, so that a report older than one of them does not replace that value.
 
   `device_uid` cascades, so a row never outlives its device record. The retention purge keeps
   the record of an operator-deleted device as a minimal tombstone, and
@@ -45,6 +47,9 @@ defmodule ServiceRadar.Repo.Migrations.AddDeletedDeviceSightings do
       add(:address, :text)
       add(:hostname, :text)
       add(:mac, :text)
+      add(:address_seen_at, :utc_datetime_usec)
+      add(:hostname_seen_at, :utc_datetime_usec)
+      add(:mac_seen_at, :utc_datetime_usec)
       add(:first_seen_at, :utc_datetime_usec, null: false)
       add(:last_seen_at, :utc_datetime_usec, null: false)
       add(:seen_count, :bigint, null: false)
