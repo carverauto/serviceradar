@@ -4134,6 +4134,187 @@ void main() {
     );
 
     testWidgets(
+      'iOS PiP entry waits for every overlapping inline seek and starts at the last target',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.position, const Duration(seconds: 15));
+
+        final forwardGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        final backGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+        expect(player.seekRequests, [
+          const Duration(seconds: 25),
+          const Duration(seconds: 5),
+        ]);
+
+        forwardGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.position, const Duration(seconds: 25));
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        if (pipButton.evaluate().isNotEmpty) {
+          await tester.tap(pipButton, warnIfMissed: false);
+          await tester.pump();
+        }
+        expect(h.calls.where((c) => c.method == 'enterPiP'), isEmpty);
+
+        backGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.position, const Duration(seconds: 5));
+        await tester.tap(pipButton);
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['positionMs'], 5000);
+      },
+    );
+
+    testWidgets(
+      'a next window that loads while a seek back is outstanding does not replace the sought window',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = hlsFactory.created.single;
+
+        final playbackGate = h.playbackGate = Completer<void>();
+        player
+          ..totalDuration = const Duration(minutes: 10)
+          ..currentPosition = const Duration(minutes: 10)
+          ..playing = false;
+        player.onStateChanged!();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        final seekGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+        h.playbackGate = null;
+        playbackGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(1));
+        expect(player.disposed, isFalse);
+
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(1));
+        expect(player.disposed, isFalse);
+        expect(player.position, const Duration(minutes: 9, seconds: 50));
+      },
+    );
+
+    testWidgets(
+      'restoring iOS PiP while the renewed native item is still loading keeps playing per the native play intent',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        _dispatchBackgroundLifecycle(tester);
+        await tester.pump();
+
+        await h.emitNativeEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+        expect(h.nativePlaylistUrl, contains('synthetic-ticket-2'));
+
+        await h.emitNativeEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': false,
+          'playIntent': true,
+        });
+        _dispatchForegroundLifecycle(tester);
+        await tester.pump();
+        await tester.pump();
+
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement.uri.path, contains('synthetic-ticket-2'));
+        expect(replacement.seeks, [const Duration(seconds: 30)]);
+        expect(replacement.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'an inline pause survives a ticket renewal triggered by a later seek',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_play_pause_button')),
+        );
+        await tester.pump();
+        expect(player.isPlaying, isFalse);
+
+        player.seekExpiresTicket = true;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+
+        expect(h.playbackRequests, 2);
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement, isNot(same(player)));
+        expect(replacement.isInitialized, isTrue);
+        expect(replacement.isPlaying, isFalse);
+        expect(replacement.playCount, 0);
+      },
+    );
+
+    testWidgets(
       'Android live auto-entry is disarmed while App Lock covers a restored camera and re-armed after unlock',
       (tester) async {
         final appLock = AppLockController(

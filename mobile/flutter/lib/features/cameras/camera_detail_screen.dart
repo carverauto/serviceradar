@@ -99,6 +99,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _nativeHlsPlaying = false;
   bool _nativeHlsPlayIntent = false;
   CameraHlsPlayer? _seekingPlayer;
+  int _pendingSeeks = 0;
   bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -355,12 +356,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _hasPipSession = false;
         _nativePipGeneration = null;
         if (followsNativeHls) {
-          _handOffNativeHls(
-            nativePosition,
-            play: describesActiveWindow
-                ? event.isPlaying ?? false
-                : _nativeHlsPlayIntent,
-          );
+          _handOffNativeHls(nativePosition, play: _nativeHlsPlayIntent);
         } else {
           _holdInlineHlsWhileLocked();
         }
@@ -416,11 +412,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _pipEntryContext() != null;
 
   CameraPipPlaybackContext? _pipEntryContext() =>
-      _isRecordingMode &&
-          (_pendingDartHlsPosition != null ||
-              (_seekingPlayer != null && identical(_seekingPlayer, _hlsPlayer)))
+      _isRecordingMode && (_pendingDartHlsPosition != null || _isSeekPending)
       ? null
       : _currentPipContext();
+
+  bool get _isSeekPending =>
+      _seekingPlayer != null && identical(_seekingPlayer, _hlsPlayer);
 
   bool get _isNativeExternalPipActive =>
       _nativePipGeneration == _recordingTransitionGeneration;
@@ -995,12 +992,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _advanceAtWindowEnd(Duration position) async {
+    if (_isSeekPending) return;
     if (_recordingsController.activatePrefetchedWindow()) return;
     final active = _recordingsController.state.activeWindow;
     await _recordingsController.prefetchNextWindowIfNeeded(position);
     final player = _hlsPlayer;
     if (!mounted ||
         active == null ||
+        _isSeekPending ||
         !identical(_recordingsController.state.activeWindow, active) ||
         !(_isNativeExternalPipActive
             ? _nativeHlsPosition >= position
@@ -1090,6 +1089,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final player = _hlsPlayer;
     if (player == null || _dartHlsControlsLocked) return;
     if (player.isPlaying) {
+      _dartHlsHeldPausedGeneration = _recordingTransitionGeneration;
       await player.pause();
     } else if (_canStartDartHls) {
       _dartHlsHeldPausedGeneration = null;
@@ -1101,24 +1101,25 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
     if (player == null || _dartHlsControlsLocked) return;
-    _seekingPlayer = player;
+    if (!identical(_seekingPlayer, player)) {
+      _seekingPlayer = player;
+      _pendingSeeks = 0;
+    }
+    _pendingSeeks++;
     _notifyDetailChanged();
     try {
       await player.seekTo(player.position + delta);
     } finally {
-      if (identical(_seekingPlayer, player)) _seekingPlayer = null;
+      if (identical(_seekingPlayer, player) && --_pendingSeeks == 0) {
+        _seekingPlayer = null;
+      }
     }
     if (!mounted) return;
-    if (_hlsPlayer != player) {
+    if (_hlsPlayer != player || _isSeekPending) {
       _notifyDetailChanged();
       return;
     }
-    if (player.isInitialized) {
-      unawaited(
-        _recordingsController.prefetchNextWindowIfNeeded(player.position),
-      );
-    }
-    _notifyDetailChanged();
+    _handleHlsStateChanged(player);
   }
 
   Future<void> _seekTo(Duration position) async {
