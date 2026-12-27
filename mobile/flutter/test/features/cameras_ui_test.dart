@@ -283,6 +283,14 @@ void _usePhoneViewport(WidgetTester tester) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
+class _LiveDetailFixture {
+  final peerFactory = _FakeWebRtcPeerFactory();
+  int relayOpens = 0;
+  int relayCloses = 0;
+  int viewerCloseRequests = 0;
+  Completer<void>? viewerCloseGate;
+}
+
 void main() {
   group('CamerasScreen', () {
     testWidgets(
@@ -2191,79 +2199,83 @@ void main() {
       await tester.pump();
     });
 
+    Future<_LiveDetailFixture> pumpLiveDetail(WidgetTester tester) async {
+      final fixture = _LiveDetailFixture();
+      final client = _FakeHttpClient((req) async {
+        final path = req.uri.path;
+        if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
+        if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+          fixture.relayOpens++;
+          return _json(200, {
+            'data': {
+              'id': _relay1Id,
+              'camera_source_id': _cam1Id,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+            },
+          });
+        }
+        if (path.endsWith('/webrtc/session') && req.method == 'POST') {
+          return _json(200, {
+            'data': {
+              'relay_session_id': _relay1Id,
+              'viewer_session_id': _viewer1Id,
+              'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+              'ice_gathering_state': 'complete',
+            },
+          });
+        }
+        if (path.endsWith('/answer')) {
+          return _json(200, {
+            'data': {'ice_gathering_state': 'complete'},
+          });
+        }
+        if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
+          fixture.viewerCloseRequests++;
+          await fixture.viewerCloseGate?.future;
+          return _json(200, {'data': {}});
+        }
+        if (path.endsWith('/close')) {
+          fixture.relayCloses++;
+          return _json(200, {'data': {}});
+        }
+        if (path == '/api/cameras/$_cam1Id/timeline') {
+          return _json(200, makeTimelineJson(empty: true));
+        }
+        return _json(404, {'error': 'not_found'});
+      });
+
+      final api = _makeApi(client);
+      final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+      addTearDown(queue.dispose);
+
+      await tester.pumpWidget(
+        _host(
+          CameraDetailScreen(
+            isMeteredNetwork: () => false,
+            camera: makeCamera(),
+            api: api,
+            snapshotQueue: queue,
+            baseUri: _baseUri,
+            bootstrap: _bootstrap(),
+            liveRegistry: CameraLiveSessionRegistry(),
+            peerFactory: fixture.peerFactory,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      return fixture;
+    }
+
     testWidgets(
       'AppLifecycleState.hidden keeps live stream active while paused stops it',
       (tester) async {
         _usePhoneViewport(tester);
-        final peerFactory = _FakeWebRtcPeerFactory();
-        var relayCloses = 0;
-        var viewerCloses = 0;
-
-        final client = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relay1Id,
-                'camera_source_id': _cam1Id,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-              },
-            });
-          }
-          if (path.endsWith('/webrtc/session') && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relay1Id,
-                'viewer_session_id': _viewer1Id,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {'ice_gathering_state': 'complete'},
-            });
-          }
-          if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
-            viewerCloses++;
-            return _json(200, {'data': {}});
-          }
-          if (path.endsWith('/close')) {
-            relayCloses++;
-            return _json(200, {'data': {}});
-          }
-          if (path == '/api/cameras/$_cam1Id/timeline') {
-            return _json(200, makeTimelineJson(empty: true));
-          }
-          return _json(404, {'error': 'not_found'});
-        });
-
-        final api = _makeApi(client);
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-
-        await tester.pumpWidget(
-          _host(
-            CameraDetailScreen(
-              isMeteredNetwork: () => false,
-              camera: makeCamera(),
-              api: api,
-              snapshotQueue: queue,
-              baseUri: _baseUri,
-              bootstrap: _bootstrap(),
-              liveRegistry: CameraLiveSessionRegistry(),
-              peerFactory: peerFactory,
-              now: _fixedNow,
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 50));
-        final peer = peerFactory.created.single;
+        final fixture = await pumpLiveDetail(tester);
+        final peer = fixture.peerFactory.created.single;
         peer.onConnectionState?.call('connected');
         peer.onFirstFrame?.call();
         await tester.pump();
@@ -2272,8 +2284,8 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
         await tester.pump();
         expect(peer.disposed, isFalse);
-        expect(viewerCloses, 0);
-        expect(relayCloses, 0);
+        expect(fixture.viewerCloseRequests, 0);
+        expect(fixture.relayCloses, 0);
         expect(find.text('Live'), findsOneWidget);
 
         // Actual background pause stops the stream cleanly.
@@ -2281,8 +2293,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(peer.disposed, isTrue);
-        expect(viewerCloses, 1);
-        expect(relayCloses, 1);
+        expect(fixture.viewerCloseRequests, 1);
+        expect(fixture.relayCloses, 1);
 
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
@@ -2293,54 +2305,6 @@ void main() {
       'a profile switch pending across pause does not reopen live until resume',
       (tester) async {
         _usePhoneViewport(tester);
-        final peerFactory = _FakeWebRtcPeerFactory();
-        var relayOpens = 0;
-        Completer<void>? viewerCloseGate;
-        var viewerCloseRequests = 0;
-
-        final client = _FakeHttpClient((req) async {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            relayOpens++;
-            return _json(200, {
-              'data': {
-                'id': _relay1Id,
-                'camera_source_id': _cam1Id,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-              },
-            });
-          }
-          if (path.endsWith('/webrtc/session') && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relay1Id,
-                'viewer_session_id': _viewer1Id,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {'ice_gathering_state': 'complete'},
-            });
-          }
-          if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
-            viewerCloseRequests++;
-            await viewerCloseGate?.future;
-            return _json(200, {'data': {}});
-          }
-          if (path.endsWith('/close')) {
-            return _json(200, {'data': {}});
-          }
-          if (path == '/api/cameras/$_cam1Id/timeline') {
-            return _json(200, makeTimelineJson(empty: true));
-          }
-          return _json(404, {'error': 'not_found'});
-        });
 
         void background() {
           for (final state in const [
@@ -2362,28 +2326,18 @@ void main() {
           }
         }
 
-        final api = _makeApi(client);
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
+        Future<void> selectQuality(String optionKey) async {
+          await tester.tap(
+            find.byKey(const ValueKey<String>('camera_quality_button')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(ValueKey<String>(optionKey)));
+          await tester.pump();
+        }
 
-        await tester.pumpWidget(
-          _host(
-            CameraDetailScreen(
-              isMeteredNetwork: () => false,
-              camera: makeCamera(),
-              api: api,
-              snapshotQueue: queue,
-              baseUri: _baseUri,
-              bootstrap: _bootstrap(),
-              liveRegistry: CameraLiveSessionRegistry(),
-              peerFactory: peerFactory,
-              now: _fixedNow,
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 1);
+        final fixture = await pumpLiveDetail(tester);
+        final peerFactory = fixture.peerFactory;
+        expect(fixture.relayOpens, 1);
         expect(peerFactory.created, hasLength(1));
         final firstPeer = peerFactory.created.single;
         ShiftCircleButton audioButton() => tester.widget<ShiftCircleButton>(
@@ -2396,18 +2350,9 @@ void main() {
         expect(audioButton().icon, Icons.volume_up_rounded);
         expect(firstPeer.audioMutedCalls.last, isFalse);
 
-        viewerCloseGate = Completer<void>();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_quality_button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(
-            const ValueKey<String>('camera_quality_option_prof-$_cam1Id'),
-          ),
-        );
-        await tester.pump();
-        expect(viewerCloseRequests, 1);
+        var viewerCloseGate = fixture.viewerCloseGate = Completer<void>();
+        await selectQuality('camera_quality_option_prof-$_cam1Id');
+        expect(fixture.viewerCloseRequests, 1);
         expect(firstPeer.disposed, isFalse);
         expect(firstPeer.audioMutedCalls.last, isTrue);
         expect(audioButton().onPressed, isNull);
@@ -2418,66 +2363,50 @@ void main() {
         viewerCloseGate.complete();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 1);
+        expect(fixture.relayOpens, 1);
         expect(peerFactory.created, hasLength(1));
 
         foreground();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 2);
+        expect(fixture.relayOpens, 2);
         expect(peerFactory.created, hasLength(2));
 
         // Reverse ordering: pause and resume while a second switch's close is
         // still pending. The stale switch must not restart the resumed peer.
-        viewerCloseGate = Completer<void>();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_quality_button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('camera_quality_option_auto')),
-        );
-        await tester.pump();
-        expect(viewerCloseRequests, 2);
+        viewerCloseGate = fixture.viewerCloseGate = Completer<void>();
+        await selectQuality('camera_quality_option_auto');
+        expect(fixture.viewerCloseRequests, 2);
 
         background();
         await tester.pump();
         foreground();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 3);
+        expect(fixture.relayOpens, 3);
         expect(peerFactory.created, hasLength(3));
         final resumedPeer = peerFactory.created.last;
 
         viewerCloseGate.complete();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 3);
+        expect(fixture.relayOpens, 3);
         expect(peerFactory.created, hasLength(3));
         expect(resumedPeer.disposed, isFalse);
 
-        Future<void> selectQuality(String optionKey) async {
-          await tester.tap(
-            find.byKey(const ValueKey<String>('camera_quality_button')),
-          );
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(ValueKey<String>(optionKey)));
-          await tester.pump();
-        }
-
-        viewerCloseGate = Completer<void>();
+        viewerCloseGate = fixture.viewerCloseGate = Completer<void>();
         await selectQuality('camera_quality_option_prof-$_cam1Id');
-        expect(viewerCloseRequests, 3);
+        expect(fixture.viewerCloseRequests, 3);
         await selectQuality('camera_quality_option_auto');
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 4);
+        expect(fixture.relayOpens, 4);
         expect(peerFactory.created, hasLength(4));
         final replacementPeer = peerFactory.created.last;
 
         viewerCloseGate.complete();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(relayOpens, 4);
+        expect(fixture.relayOpens, 4);
         expect(peerFactory.created, hasLength(4));
         expect(replacementPeer.disposed, isFalse);
 
