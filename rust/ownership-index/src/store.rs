@@ -743,6 +743,9 @@ struct AddrLeaseId {
     lease_id: u64,
 }
 
+/// `(agent_idx, key identity, lease_id)`; see `reported_members`.
+type Member = (u32, EventKey, u64);
+
 /// `(cap, owner_at, remote_at, pre_cap_finish)`; see `omission_caps`.
 type OmissionCap = (i64, i64, i64, i64);
 
@@ -788,9 +791,9 @@ pub struct OwnershipShard {
     /// (`i64::MIN` for the one it did not). Moves into the omission cap.
     enrichment_times: PeakMap<u32, (i64, i64)>,
     /// Sparse latest completed snapshot that reported a lease no longer
-    /// retained because `history_cap` evicted or refused it, keyed by agent
-    /// and lease id; retired when the snapshot leaves the horizon.
-    reported_members: PeakMap<(u32, u64), i64>,
+    /// retained because `history_cap` evicted or refused it, keyed by agent,
+    /// key identity and lease id; retired when the snapshot leaves the horizon.
+    reported_members: PeakMap<Member, i64>,
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon
     /// address leases, retired when the lease closes, is evicted, or expires.
     addr_omission_caps: PeakMap<AddrLeaseId, i64>,
@@ -1157,10 +1160,11 @@ impl OwnershipShard {
                     tracked = true;
                     if !session.seen.contains(&(key_ref, node.lease_id()))
                         && first <= snapshot_time
-                        && self
-                            .reported_members
-                            .get(&(agent_idx, node.lease_id()))
-                            .is_none_or(|&at| at < snapshot_time)
+                        && (self.reported_members.len() == 0
+                            || self
+                                .reported_members
+                                .get(&(agent_idx, self.stored_key(key_ref), node.lease_id()))
+                                .is_none_or(|&at| at < snapshot_time))
                     {
                         if snapshot_time <= finish {
                             self.note_late_conflict(
@@ -1343,7 +1347,7 @@ impl OwnershipShard {
         }
 
         let reported = !ev.closed && ev.op == LeaseOp::Snapshot;
-        let reported_at = self.reported_member(owner.agent_id, ev.lease_id);
+        let reported_at = self.reported_member(owner.agent_id, ev);
         let (closed, finish, omitted_at) =
             self.omitted_by_snapshot(owner.agent_id, ev, ev.closed, finish, reported_at);
         let ev = &WireEvent { closed, ..*ev };
@@ -1400,10 +1404,17 @@ impl OwnershipShard {
         let agent_idx = existing.agent_idx;
         let mark =
             !ev.closed && ev.op == LeaseOp::Snapshot && self.snapshots.contains_key(&agent_idx);
-        let (cap, owner_at, remote_at, pre_cap_finish) = self.omission_caps.get(&idx).map_or(
-            (None, None, None, i64::MIN),
-            |&(cap, owner_at, remote_at, pre)| (Some(cap), Some(owner_at), Some(remote_at), pre),
-        );
+        let (cap, owner_at, remote_at, pre_cap_finish) = match self.omission_caps.get(&idx) {
+            Some(&(cap, owner_at, remote_at, pre)) => {
+                (Some(cap), Some(owner_at), Some(remote_at), pre)
+            }
+            None => self
+                .enrichment_times
+                .get(&idx)
+                .map_or((None, None, None, i64::MIN), |&(owner_at, remote_at)| {
+                    (None, Some(owner_at), Some(remote_at), i64::MIN)
+                }),
+        };
         let extends_close = ev.closed && (!node.is_closed() || cap.is_some());
         if ev.closed {
             if !extends_close {
@@ -1434,6 +1445,7 @@ impl OwnershipShard {
             None => fresh,
             Some(_) if ev.closed || loses => false,
             Some(_) if gains => true,
+            Some(i64::MIN) if cap.is_none() => fresh,
             Some(i64::MIN) => finish >= pre_cap_finish,
             Some(at) => ev.last_seen >= at,
         };
@@ -1672,7 +1684,7 @@ impl OwnershipShard {
                     .map(|s| s.snapshot_time);
                 self.reported_snapshot(agent_idx, first, finish, cap_cutoff)
                     .max(session)
-                    .map(|at| ((agent_idx, node.lease_id()), at))
+                    .map(|at| ((agent_idx, self.stored_key(kr), node.lease_id()), at))
             }
             _ => None,
         };
@@ -1946,7 +1958,7 @@ impl OwnershipShard {
             return Ok(true);
         }
 
-        let reported_at = self.reported_member(owner.agent_id, ev.lease_id);
+        let reported_at = self.reported_member(owner.agent_id, ev);
         let (closing, finish, omitted_at) =
             self.omitted_by_snapshot(owner.agent_id, ev, closing, finish, reported_at);
         let prune_cutoff = self.prune_cutoff();
@@ -2037,7 +2049,12 @@ impl OwnershipShard {
                         cap_cutoff,
                     )
                     .max(session)
-                    .map(|at| ((evicted.agent_idx, evicted.lease_id), at))
+                    .map(|at| {
+                        (
+                            (evicted.agent_idx, EventKey::Address(key), evicted.lease_id),
+                            at,
+                        )
+                    })
                 })
             }
             _ => None,
@@ -2474,7 +2491,7 @@ impl OwnershipShard {
                     || session.seen_addrs.contains(&(*key, lease.lease_id))
                     || lease.first > snapshot_time
                     || reported_members
-                        .get(&(agent_idx, lease.lease_id))
+                        .get(&(agent_idx, EventKey::Address(*key), lease.lease_id))
                         .is_some_and(|&at| at >= snapshot_time)
                 {
                     continue;
@@ -2915,12 +2932,27 @@ impl OwnershipShard {
 
     /// The latest completed snapshot recorded as reporting a lease that is no
     /// longer retained.
-    fn reported_member(&self, agent_id: &[u8], lease_id: u64) -> Option<i64> {
+    fn reported_member(&self, agent_id: &[u8], ev: &WireEvent) -> Option<i64> {
+        if self.reported_members.len() == 0 {
+            return None;
+        }
         let agent_idx = self.owners.find_agent(agent_id)?;
-        self.reported_members.get(&(agent_idx, lease_id)).copied()
+        self.reported_members
+            .get(&(agent_idx, member_key(ev.key), ev.lease_id))
+            .copied()
     }
 
-    fn reported_member_growth(&self, member: (u32, u64)) -> usize {
+    /// The identity of a stored socket key, as `reported_members` keys it.
+    fn stored_key(&self, key_ref: u32) -> EventKey {
+        let (fam, slot) = Self::unpack_key_ref(key_ref);
+        member_key(match fam {
+            KEY_FAM_ENDPOINT => EventKey::Endpoint(self.endpoints.get(slot).key),
+            KEY_FAM_EXACT => EventKey::ExactPeer(self.exact_peers.get(slot).key),
+            _ => EventKey::RelaxedPeer(self.relaxed_peers.get(slot).key),
+        })
+    }
+
+    fn reported_member_growth(&self, member: Member) -> usize {
         if self.reported_members.contains_key(&member) {
             0
         } else {
@@ -2928,7 +2960,7 @@ impl OwnershipShard {
         }
     }
 
-    fn note_reported_member(&mut self, member: (u32, u64), at: i64) {
+    fn note_reported_member(&mut self, member: Member, at: i64) {
         let latest = self.reported_members.get_or_insert_with(member, || at);
         *latest = (*latest).max(at);
     }
@@ -2956,7 +2988,7 @@ impl OwnershipShard {
         let Some(at) = completed.max(session) else {
             return true;
         };
-        let member = (agent_idx, ev.lease_id);
+        let member = (agent_idx, member_key(ev.key), ev.lease_id);
         if !self.admit(ev.connected, false, self.reported_member_growth(member)) {
             return false;
         }
@@ -3734,6 +3766,16 @@ fn addr_lease_next_event(
 }
 
 /// An address lease's finish extended to its omission cap, if any.
+/// A key with its non-identity flags cleared.
+fn member_key(key: EventKey) -> EventKey {
+    match key {
+        EventKey::Endpoint(k) => EventKey::Endpoint(EndpointKey { flags: 0, ..k }),
+        EventKey::ExactPeer(k) => EventKey::ExactPeer(ExactPeerKey { flags: 0, ..k }),
+        EventKey::RelaxedPeer(k) => EventKey::RelaxedPeer(RelaxedPeerKey { flags: 0, ..k }),
+        EventKey::Address(k) => EventKey::Address(k),
+    }
+}
+
 fn addr_omission_boundary(
     caps: &PeakMap<AddrLeaseId, i64>,
     key: AddrKey,

@@ -4505,3 +4505,85 @@ fn reaffirmed_metadata_outranks_an_older_delayed_open() {
     }
     assert_accounting(&shard);
 }
+
+#[test]
+fn plain_renewal_does_not_hide_a_later_metadata_reaffirmation() {
+    // Oracle: design.md keeps the metadata of the latest observation. B/R2
+    // replaced A at 10, a metadata-free renewal at 40 extended validity, and
+    // B/R2 was reaffirmed at 30; after omission at 110 a delayed OPEN observed
+    // at 20 with C/R3 is older than the reaffirmation and must not apply.
+    let a = owner(b"agent-plain", 1, b"ctr-a", b"");
+    let b = owner(b"agent-plain", 1, b"ctr-b", b"");
+    let c = owner(b"agent-plain", 1, b"ctr-c", b"");
+    let sock = EndpointKey::new(1, 6, ip6(226), 443);
+    let key = EventKey::Endpoint(sock);
+    let r2 = RemoteEndpoint {
+        ip: ip6(227),
+        port: 443,
+    };
+    let r3 = RemoteEndpoint {
+        ip: ip6(228),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    assert_eq!(shard.apply_event(&a, &first), Ok(true));
+    let mut enrich = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+    enrich.remote = Some(r2);
+    assert_eq!(shard.apply_event(&b, &enrich), Ok(true));
+    let renew = socket_ev(LeaseOp::Renew, key, 1, 0, 40, 60, false);
+    assert_eq!(shard.apply_event(&b, &renew), Ok(true));
+    let mut reaffirm = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    reaffirm.remote = Some(r2);
+    assert_eq!(shard.apply_event(&b, &reaffirm), Ok(true));
+    shard.advance_time(101);
+    assert!(shard.begin_snapshot(b"agent-plain", 110));
+    assert_eq!(shard.complete_snapshot(b"agent-plain"), 0);
+    let mut late = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    late.remote = Some(r3);
+    assert_eq!(shard.apply_event(&c, &late), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 50, 0) {
+        LookupOutcome::Found {
+            owner_id, remote, ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-b");
+            assert_eq!(remote, Some(r2));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}
+
+#[test]
+fn refused_membership_is_scoped_to_its_own_key() {
+    // Oracle: the snapshot contract closes every lease the snapshot omits. A
+    // refused report of lease 1 on one endpoint says nothing about lease 1 on
+    // another endpoint, which the snapshot at 70 omitted and so ends at 70.
+    let a = owner(b"agent-scoped", 1, b"", b"");
+    let b = owner(b"agent-scoped", 2, b"", b"");
+    let reported = EndpointKey::new(1, 6, ip6(229), 443);
+    let omitted = EndpointKey::new(1, 6, ip6(230), 443);
+    let (reported_ev, omitted_ev) = (EventKey::Endpoint(reported), EventKey::Endpoint(omitted));
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let open = socket_ev(LeaseOp::Open, omitted_ev, 1, 0, 0, 600, false);
+    assert_eq!(shard.apply_event(&a, &open), Ok(true));
+    assert!(shard.begin_snapshot(b"agent-scoped", 70));
+    let report_b = socket_ev(LeaseOp::Snapshot, reported_ev, 2, 60, 70, 600, false);
+    assert_eq!(shard.apply_event(&b, &report_b), Ok(true));
+    let report_a = socket_ev(LeaseOp::Snapshot, reported_ev, 1, 0, 70, 60, false);
+    assert_eq!(shard.apply_event(&a, &report_a), Ok(true));
+    shard.complete_snapshot(b"agent-scoped");
+    let omitted_lookup = LookupKey::Endpoint(omitted);
+    assert_eq!(found_pid(&shard, &omitted_lookup, 60), Some(1));
+    assert_eq!(found_pid(&shard, &omitted_lookup, 80), None);
+    assert_accounting(&shard);
+}
