@@ -1004,6 +1004,7 @@ fn lower_compliance_module(
     ir::ComplianceModule {
         module_name,
         mandatory_groups: ident_names(&m.mandatory_groups),
+        mandatory_group_ranges: m.mandatory_groups.iter().map(|g| g.span).collect(),
         groups,
         objects,
         range: m.span,

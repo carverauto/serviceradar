@@ -187,6 +187,245 @@ fn another_vendor_does_not_replace_a_module_that_the_compiler_brings() {
     }
 }
 
+/// ACME-MIB uses names of SNMPv2-SMI without an import, and nothing in its pack names that
+/// module. The copy that another vendor uses does not say what they mean.
+#[test]
+fn another_vendor_does_not_decide_about_names_that_need_no_import() {
+    let copy = "SNMPv2-SMI DEFINITIONS ::= BEGIN\n\
+        enterprises OBJECT IDENTIFIER ::= { iso org(3) dod(6) internet(1) private(4) 1 }\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99998 }\nEND\n";
+    let acme = "ACME-MIB DEFINITIONS ::= BEGIN IMPORTS enterprises FROM RFC1155-SMI;\n\
+        tank OBJECT IDENTIFIER ::= { enterprises acme(99999) 1 }\n\
+        pump OBJECT IDENTIFIER ::= { acme 2 }\nEND\n";
+    let middle = reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB");
+    let foreign = reader("FOREIGN-MIB", "foreign", "enterprises", "SNMPv2-SMI");
+    let compiled = compile(&[
+        ("other", "vendor", [copy.to_string(), foreign]),
+        ("acme", "vendor", [acme.to_string(), middle]),
+    ]);
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::pump");
+    assert_eq!(compiled.name(&enterprise(&[99998, 2])), "");
+    let copies = compiled.findings("import_from_other_copy");
+    let files: Vec<&str> = copies.iter().map(|finding| finding.0).collect();
+    assert_eq!(files, ["other/1.mib"], "{copies:?}");
+}
+
+/// Only another vendor has the module that replaced RFC-1213, and MIDDLE-MIB brings it. The
+/// report tells which symbols come from there.
+#[test]
+fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
+    let old = "older OBJECT IDENTIFIER ::= { enterprises 99001 }";
+    let new = "newer OBJECT IDENTIFIER ::= { enterprises 99002 }";
+    let imported = |imports: &str, name: &str| {
+        let import = format!("IMPORTS {imports};");
+        (import, format!("a OBJECT IDENTIFIER ::= {{ {name} 6 }}"))
+    };
+    let qualified = |body: &str| {
+        let import = "IMPORTS enterprises FROM RFC1155-SMI;".to_string();
+        (import, body.to_string())
+    };
+    let twice = |first: &str| {
+        let last = "a OBJECT IDENTIFIER ::= { enterprises 99004 6 }";
+        qualified(&format!("a OBJECT IDENTIFIER ::= {{ {first} }}\n{last}"))
+    };
+    let newer = "a OBJECT IDENTIFIER ::= { RFC-1213.newer 6 }";
+    let too_long = newer.replace("{ RFC", &format!("{{ enterprises {}RFC", "1 ".repeat(123)));
+    // The modules, the number that `a` is below, and the lines that are reported.
+    let cases = [
+        // Each symbol goes by itself.
+        (
+            old,
+            new,
+            imported("older,\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![2],
+        ),
+        (
+            old,
+            new,
+            imported("older FROM RFC-1213", "older"),
+            Some(99001),
+            vec![],
+        ),
+        // The first import that has the symbol counts, and only once.
+        (
+            old,
+            new,
+            imported("newer FROM RFC-1213\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![1],
+        ),
+        (
+            old,
+            new,
+            imported("newer FROM RFC-1213\nnewer FROM RFC1213-MIB", "newer"),
+            Some(99002),
+            vec![1],
+        ),
+        (
+            old,
+            new,
+            imported("newer FROM RFC1213-MIB\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![],
+        ),
+        // The name of the module stands in front of the symbol.
+        (old, new, qualified(newer), Some(99002), vec![2]),
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { RFC-1213.older 6 }"),
+            Some(99001),
+            vec![],
+        ),
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { RFC-1213.newer(7) 6 }"),
+            Some(99002),
+            vec![2],
+        ),
+        // Behind another step, the number decides and not the name.
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { enterprises RFC-1213.newer(99003) 6 }"),
+            Some(99003),
+            vec![],
+        ),
+        // The symbol is a label of the new module.
+        (
+            old,
+            "other OBJECT IDENTIFIER ::= { enterprises newer(99002) 1 }",
+            qualified(newer),
+            Some(99002),
+            vec![2],
+        ),
+        // The old module has the symbol, but it has no OID there.
+        (
+            "newer OBJECT IDENTIFIER ::= { missing 1 }",
+            new,
+            qualified(newer),
+            None,
+            vec![],
+        ),
+        // The OID is too long in front of the symbol, which is not looked up.
+        (old, new, qualified(&too_long), None, vec![]),
+        // Only the last `a` counts, but a label of the first one is used.
+        (
+            old,
+            new,
+            twice("RFC-1213.newer label(7) 1"),
+            Some(99004),
+            vec![2],
+        ),
+        (old, new, twice("RFC-1213.newer(7) 6"), Some(99004), vec![]),
+        (
+            old,
+            new,
+            twice("enterprises label(99005) RFC-1213.newer"),
+            Some(99004),
+            vec![],
+        ),
+    ];
+    for (old, new, (imports, body), number, lines) in cases {
+        let acme = format!("ACME-MIB DEFINITIONS ::= BEGIN {imports}\n{body}\nEND\n");
+        let compiled = compile(&[
+            (
+                "other",
+                "vendor",
+                [
+                    module_text("RFC1213-MIB", new),
+                    reader("FOREIGN-MIB", "foreign", "enterprises", "RFC1213-MIB"),
+                    String::new(),
+                ],
+            ),
+            (
+                "acme",
+                "vendor",
+                [
+                    module_text("RFC-1213", old),
+                    acme.clone(),
+                    reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB"),
+                ],
+            ),
+        ]);
+        if let Some(number) = number {
+            let name = compiled.name(&enterprise(&[number, 6]));
+            assert_eq!(name, "ACME-MIB::a", "{acme}");
+        }
+        let findings = compiled.findings("import_from_other_pack");
+        let taken =
+            "newer is not in it and is taken from RFC1213-MIB in pack other, file other/0.mib";
+        let taken = findings.iter().filter(|it| it.3 == taken);
+        let expected = lines.iter().map(|&line| ("acme/1.mib", line, "RFC-1213"));
+        let reported: Vec<_> = taken.map(|it| (it.0, it.1, it.2)).collect();
+        assert_eq!(reported, Vec::from_iter(expected), "{acme} {findings:?}");
+    }
+}
+
+/// Conformance references report the selected alias at each use. Neither the local
+/// older symbol nor the unrelated global symbol comes from the replacement.
+#[test]
+fn conformance_reports_only_symbols_taken_from_the_replacement() {
+    let new = module_text(
+        "RFC1213-MIB",
+        r#"
+newer OBJECT-TYPE SYNTAX Integer32 MAX-ACCESS read-only STATUS current DESCRIPTION "x" ::= { enterprises 99002 }
+items OBJECT-GROUP OBJECTS { newer } STATUS current DESCRIPTION "x" ::= { enterprises 99003 }"#,
+    );
+    let body = r#"ACME-MIB DEFINITIONS ::= BEGIN
+IMPORTS enterprises FROM SNMPv2-SMI AGENT-CAPABILITIES, MODULE-COMPLIANCE FROM SNMPv2-CONF;
+agent AGENT-CAPABILITIES PRODUCT-RELEASE "1" STATUS current DESCRIPTION "a"
+SUPPORTS RFC-1213 INCLUDES { items }
+VARIATION newer ACCESS read-only
+CREATION-REQUIRES { newer, older, unrelated } DESCRIPTION "v" ::= { enterprises 99005 }
+all MODULE-COMPLIANCE STATUS current DESCRIPTION "a" MODULE RFC-1213
+MANDATORY-GROUPS { items }
+GROUP items DESCRIPTION "g"
+OBJECT newer MIN-ACCESS read-only DESCRIPTION "o" ::= { enterprises 99006 }
+END"#;
+    let middle = reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB")
+        .replace("IMPORTS", "IMPORTS unrelated FROM GLOBAL-MIB");
+    let compiled = compile(&[
+        (
+            "other",
+            "vendor",
+            [
+                new,
+                reader("FOREIGN-MIB", "foreign", "enterprises", "RFC1213-MIB"),
+                node("GLOBAL-MIB", "unrelated", "enterprises 99009"),
+            ],
+        ),
+        (
+            "acme",
+            "vendor",
+            [
+                node("RFC-1213", "older", "enterprises 99001"),
+                body.to_string(),
+                middle,
+            ],
+        ),
+    ]);
+    let reported: Vec<_> = compiled
+        .findings("import_from_other_pack")
+        .into_iter()
+        .filter(|it| it.0 == "acme/1.mib" && it.2 == "RFC-1213")
+        .map(|it| (it.1, it.3.split_whitespace().next().unwrap()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (4, "items"),
+            (5, "newer"),
+            (6, "newer"),
+            (8, "items"),
+            (9, "items"),
+            (10, "newer"),
+        ]
+    );
+}
+
 /// ACOM-MIB has the same text in two packs, but means another SHARED-MIB in each.
 #[test]
 fn a_copy_with_the_same_text_is_reported_when_its_imports_differ() {

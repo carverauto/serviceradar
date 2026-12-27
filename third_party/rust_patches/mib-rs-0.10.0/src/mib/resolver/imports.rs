@@ -158,7 +158,15 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
             module_found = true;
             let resolution = resolve_import_group(ctx, ir_mod, &candidates, &missing, position > 0);
             let found = ctx.module_imports.get(&ir_mod);
-            missing.retain(|(name, _)| !found.is_some_and(|found| found.contains_key(name)));
+            let (resolved, left): (Vec<_>, Vec<_>) = missing
+                .into_iter()
+                .partition(|(name, _)| found.is_some_and(|found| found.contains_key(name)));
+            if position > 0 {
+                for (symbol, range) in resolved {
+                    ctx.record_replaced_symbol(ir_mod, [from_module, name], symbol, *range);
+                }
+            }
+            missing = left;
             trace!(
                 target: "mib_rs::resolver",
                 component = "resolver",
