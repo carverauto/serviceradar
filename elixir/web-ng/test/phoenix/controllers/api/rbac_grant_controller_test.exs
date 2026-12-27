@@ -42,11 +42,11 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
         :create,
         %{
           title: "#{marker} Dashboard",
+          dashboard_ref: Enum.random(1_000_000..9_999_999),
           slug: "#{marker}-dash",
-          visibility: :private,
-          owner_id: owner.id
+          visibility: :private
         },
-        actor: system
+        actor: owner
       )
       |> Ash.create!()
 

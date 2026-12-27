@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.TokenRevocation
+  alias ServiceRadarWebNGWeb.UserAuth
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -113,9 +114,14 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
       )
       |> Ash.create()
 
-    assert build_conn()
-           |> log_in_user(idp_user)
-           |> put_sudo_mode()
+    claims = %{"service_radar_auth_method" => "oidc", "iss" => "https://idp.example.com"}
+
+    {:ok, idp_conn} =
+      build_conn()
+      |> init_test_session(%{})
+      |> UserAuth.put_user_session(idp_user, %{identity_claims: claims})
+
+    assert idp_conn
            |> put(~p"/api/v1/user/email", %{"email" => "blocked@example.com", "current_password" => "x"})
            |> json_response(403)
            |> Access.get("error") == "idp_managed_identity"

@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.McpOAuthRefreshToken
+  alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.OAuth.Client
@@ -62,7 +63,7 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
     with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <-
            McpOAuthGrant.get_by_id(id, actor: @actor, not_found_error?: false),
          true <- Ash.can?({grant, :revoke}, scope),
-         true <- grant.user_id == scope.user.id or Ash.can?({McpOAuthGrant, :mobile_devices}, scope) do
+         true <- grant.user_id == scope.user.id or Catalog.holds?(scope.permissions, "settings.auth.manage") do
       Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: route)
     else
       {:error, _reason} -> {:error, :temporarily_unavailable}
