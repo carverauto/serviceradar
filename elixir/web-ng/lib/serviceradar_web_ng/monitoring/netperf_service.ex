@@ -528,8 +528,8 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   defp authorize(scope) do
-    case CurrentUserAuthority.authorize(scope, [@manage_permission]) do
-      {:ok, %{user: user, permissions: permissions}} -> {:ok, %{scope | user: user, permissions: permissions}}
+    case CurrentUserAuthority.refresh_scope(scope, [@manage_permission]) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope}
       {:error, _reason} -> {:error, :forbidden}
     end
   end

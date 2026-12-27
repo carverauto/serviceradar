@@ -159,8 +159,8 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   end
 
   defp authorize(scope) do
-    case CurrentUserAuthority.authorize(scope, [@run_permission]) do
-      {:ok, %{user: user, permissions: permissions}} -> {:ok, %{scope | user: user, permissions: permissions}, user}
+    case CurrentUserAuthority.refresh_scope(scope, [@run_permission]) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope, refreshed_scope.user}
       {:error, _reason} -> {:error, :permission_revoked}
     end
   end

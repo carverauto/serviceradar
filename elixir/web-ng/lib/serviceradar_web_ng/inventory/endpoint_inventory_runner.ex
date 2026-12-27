@@ -197,8 +197,8 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   defp optional_filter(_value), do: {:error, :invalid_package_filter}
 
   defp authorize(scope, permission) do
-    case CurrentUserAuthority.authorize(scope, [permission]) do
-      {:ok, %{user: user, permissions: permissions}} -> {:ok, %{scope | user: user, permissions: permissions}, user}
+    case CurrentUserAuthority.refresh_scope(scope, [permission]) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope, refreshed_scope.user}
       {:error, _reason} -> {:error, :forbidden}
     end
   end

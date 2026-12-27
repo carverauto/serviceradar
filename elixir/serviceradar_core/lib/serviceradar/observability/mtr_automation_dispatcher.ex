@@ -181,9 +181,21 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   defp srql_target_selection(srql_query, limit, opts) do
+    limit = min_target_limit(limit, explicit_query_limit(srql_query))
     query = normalize_srql_target_query(srql_query, page_size_for(limit, opts))
     collect_target_contexts(query, 0, limit, nil, [], MapSet.new(), MapSet.new(), opts)
   end
+
+  defp explicit_query_limit(srql_query) do
+    case Regex.run(~r/(?:^|\s)limit:(\d+)(?:\s|$)/, srql_query, capture: :all_but_first) do
+      [digits] -> normalize_target_limit(String.to_integer(digits))
+      nil -> nil
+    end
+  end
+
+  defp min_target_limit(nil, query_limit), do: query_limit
+  defp min_target_limit(limit, nil), do: limit
+  defp min_target_limit(limit, query_limit), do: min(limit, query_limit)
 
   defp log_link_local_skips(0, _srql_query), do: :ok
 
