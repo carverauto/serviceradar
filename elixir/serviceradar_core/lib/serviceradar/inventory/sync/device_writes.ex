@@ -2638,12 +2638,10 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
               (SELECT CASE
                  WHEN EXCLUDED.metadata -> 'awx_memberships' IS NOT NULL
                       OR s.m -> 'awx_memberships' IS NOT NULL
+                      OR (s.complete AND EXCLUDED.metadata -> 'awx' IS NOT NULL)
                    THEN jsonb_build_object(
                      'awx_memberships',
-                     (CASE WHEN jsonb_typeof(s.m -> 'awx') = 'object'
-                                AND btrim(COALESCE(s.m -> 'awx' ->> 'controller_id', '')) <> ''
-                                AND COALESCE(s.m -> 'awx' ->> 'inventory_id', '') ~ '^[1-9][0-9]*$'
-                                AND COALESCE(s.m -> 'awx' ->> 'host_id', '') ~ '^[1-9][0-9]*$'
+                     (CASE WHEN s.complete
                            THEN jsonb_build_object(
                              concat_ws(':', btrim(s.m -> 'awx' ->> 'controller_id'),
                                        s.m -> 'awx' ->> 'inventory_id', s.m -> 'awx' ->> 'host_id'),
@@ -2658,7 +2656,13 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                    )
                  ELSE '{}'::jsonb
                END
-               FROM (SELECT COALESCE(?, '{}'::jsonb) AS m) AS s)
+               FROM (SELECT m,
+                            jsonb_typeof(m -> 'awx') = 'object'
+                              AND btrim(COALESCE(m -> 'awx' ->> 'controller_id', '')) <> ''
+                              AND COALESCE(m -> 'awx' ->> 'inventory_id', '') ~ '^[1-9][0-9]*$'
+                              AND COALESCE(m -> 'awx' ->> 'host_id', '') ~ '^[1-9][0-9]*$'
+                              AS complete
+                     FROM (SELECT COALESCE(?, '{}'::jsonb) AS m) AS s0) AS s)
               """,
               # stored side: classification strip, vendor decision
               d.metadata,

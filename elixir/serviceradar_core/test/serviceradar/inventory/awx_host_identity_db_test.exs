@@ -872,9 +872,11 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
       for host_id <- [1, 2] do
         meta = device_metadata(integration_owner("awx:v2:#{controller}:host:#{host_id}"))
-        blocks = [meta["awx"] | Map.values(IntegrationIdentity.awx_memberships(meta))]
+        membership = meta["awx_memberships"]["#{controller}:3:#{host_id}"]
+        assert is_map(meta["awx"])
+        assert is_map(membership)
 
-        for block <- blocks, is_map(block) do
+        for block <- [meta["awx"], membership] do
           refute Map.has_key?(block, "mac_addresses")
           refute Map.has_key?(block, "proxmox_hwaddr")
           refute Map.has_key?(block, "proxmox_net0")
@@ -1016,6 +1018,32 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                """,
                []
              ).rows == [[owner_uid]]
+    end
+
+    test "a tuple-less observation keeps a pre-upgrade AWX block's membership",
+         %{actor: actor, suffix: suffix} do
+      controller = "ctrl-legacy-#{suffix}"
+      scoped_id = "awx:v2:#{controller}:host:1"
+      legacy = %{"controller_id" => controller, "inventory_id" => 3, "host_id" => 1}
+
+      uid =
+        create_device!(actor, %{
+          hostname: "legacy#{suffix}",
+          discovery_sources: ["awx"],
+          metadata: %{"integration_id" => scoped_id, "awx" => legacy}
+        })
+
+      register_identifier!(actor, uid, :integration_id, scoped_id, "awx")
+      refute Map.has_key?(device_metadata(uid), "awx_memberships")
+
+      ingest_awx_host!(actor, scoped_id, "legacy#{suffix}", test_ip("198.51.100"))
+
+      meta = device_metadata(uid)
+      assert meta["awx"]["host_name"] == "legacy#{suffix}"
+      membership = meta["awx_memberships"]["#{controller}:3:1"]
+      assert membership["controller_id"] == controller
+      assert to_string(membership["inventory_id"]) == "3"
+      assert to_string(membership["host_id"]) == "1"
     end
 
     for order <- [:awx_first, :awx_last] do
