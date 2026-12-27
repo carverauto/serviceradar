@@ -359,8 +359,11 @@ a D1 `awx_host_name` review.
   the device map.
 - `IntegrationIdentity.ambiguous_name_keyed?/1` rejects retired `awx:host:`
   keys; discovery and `Sync.Normalize.strip_retired_awx_ids/1` strip them;
-  `lookup_awx_scoped_owner/2` returns an owner only on a single eligible match
-  (`LIMIT 2`, never `ORDER BY last_seen DESC LIMIT 1`).
+  the scoped-owner lookup returns an owner only on a single eligible match
+  (never `ORDER BY last_seen DESC LIMIT 1`). Admission lookups are batched per
+  partition, a failed lookup refuses the batch, and the admitted device is
+  pinned through generic resolution so no identifier, address or MAC-sibling
+  match substitutes another endpoint.
 - Migration `20261227040000_archive_awx_name_keyed_identifiers` archives live
   `awx:host:` `integration_id` rows with reason `awx_name_keyed` and strips
   `awx:host:` from `integration_id`/`integrationId`/`legacy_integration_ids`/

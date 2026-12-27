@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
 
   alias ServiceRadar.Inventory.DeviceEnrichmentRules
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.Sync.AttributeStrength
   alias ServiceRadar.Inventory.Sync.Enrichment
   alias ServiceRadar.Inventory.Sync.MacVendor
@@ -197,24 +198,16 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
   end
 
   defp merge_awx_memberships(merged, existing_meta, incoming_meta) do
-    existing = awx_memberships_map(existing_meta)
-    incoming = awx_memberships_map(incoming_meta)
+    memberships =
+      Map.merge(
+        IntegrationIdentity.awx_memberships(existing_meta),
+        IntegrationIdentity.awx_memberships(incoming_meta)
+      )
 
-    if map_size(existing) == 0 and map_size(incoming) == 0 do
-      merged
-    else
-      Map.put(merged, "awx_memberships", Map.merge(existing, incoming))
-    end
+    if map_size(memberships) == 0,
+      do: merged,
+      else: Map.put(merged, "awx_memberships", memberships)
   end
-
-  defp awx_memberships_map(metadata) when is_map(metadata) do
-    case Map.get(metadata, "awx_memberships") do
-      map when is_map(map) -> map
-      _ -> %{}
-    end
-  end
-
-  defp awx_memberships_map(_metadata), do: %{}
 
   defp merge_transient_list(merged, key, existing, incoming) do
     combined =

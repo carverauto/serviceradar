@@ -60,10 +60,11 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
     }
     |> maybe_keep_transient(:awx_refused_address_claims, update)
     |> maybe_keep_transient(:ip_source_override, update)
+    |> maybe_keep_transient(:awx_admitted_uid, update)
   end
 
   defp maybe_keep_transient(normalized, key, source) do
-    case Map.get(source, key) || Map.get(source, Atom.to_string(key)) do
+    case Map.get(source, key) do
       nil -> normalized
       [] -> normalized
       value -> Map.put(normalized, key, value)

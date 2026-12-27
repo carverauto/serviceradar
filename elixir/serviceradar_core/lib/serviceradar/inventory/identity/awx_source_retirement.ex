@@ -99,17 +99,20 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   # v2 prefix pattern).
   @linked_sql """
   SELECT d.uid,
-         COALESCE(
-           CASE WHEN d.metadata -> 'awx' ->> 'controller_id' = CAST($1 AS text)
-                THEN d.metadata -> 'awx' ->> 'host_id'
-           END,
-           (SELECT e.value ->> 'host_id'
-            FROM jsonb_each(
-              CASE WHEN jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
-                   THEN d.metadata -> 'awx_memberships' ELSE '{}'::jsonb END
-            ) AS e
-            WHERE e.value ->> 'controller_id' = CAST($1 AS text)
-            LIMIT 1)
+         ARRAY(
+           SELECT DISTINCT t.host_id
+           FROM (
+             SELECT d.metadata -> 'awx' ->> 'host_id' AS host_id
+             WHERE d.metadata -> 'awx' ->> 'controller_id' = CAST($1 AS text)
+             UNION ALL
+             SELECT e.value ->> 'host_id'
+             FROM jsonb_each(
+               CASE WHEN jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
+                    THEN d.metadata -> 'awx_memberships' ELSE '{}'::jsonb END
+             ) AS e
+             WHERE e.value ->> 'controller_id' = CAST($1 AS text)
+           ) AS t
+           WHERE t.host_id IS NOT NULL
          ),
          d.last_seen_time
   FROM platform.ocsf_devices AS d
@@ -185,6 +188,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   LIMIT 1
   """
 
+  # Removes the retired hosts ($3, every host when NULL) of controller $2 from the record's AWX
+  # metadata: their `awx_memberships` tuples, the compatibility `awx` block when it names one of
+  # them, and an AWX `integration_id` matching $5. `awx` leaves `discovery_sources` only when no
+  # AWX membership, compatibility block or v2 id remains.
   @strip_sql """
   WITH pruned AS (
     SELECT d.uid,
@@ -193,22 +200,28 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
               CASE WHEN jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
                    THEN d.metadata -> 'awx_memberships' ELSE '{}'::jsonb END
             ) AS e
-            WHERE COALESCE(e.value ->> 'controller_id', '') <> CAST($2 AS text)) AS kept_memberships,
+            WHERE NOT (COALESCE(e.value ->> 'controller_id', '') = CAST($2 AS text)
+                       AND (CAST($3 AS text[]) IS NULL
+                            OR COALESCE(e.value ->> 'host_id', '') = ''
+                            OR e.value ->> 'host_id' = ANY (CAST($3 AS text[]))))) AS kept_memberships,
            EXISTS (
              SELECT 1 FROM platform.device_identifiers AS di
              WHERE di.device_id = d.uid
                AND di.identifier_type = 'integration_id'
                AND di.identifier_value LIKE 'awx:v2:%'
-               AND di.identifier_value NOT LIKE CAST($3 AS text)
-           ) AS has_other_id,
-           (d.metadata -> 'awx' ->> 'controller_id' IS NOT NULL
-            AND d.metadata -> 'awx' ->> 'controller_id' <> CAST($2 AS text)) AS keep_awx
+           ) AS has_awx_id,
+           (jsonb_typeof(d.metadata -> 'awx') = 'object'
+            AND NOT (COALESCE(d.metadata -> 'awx' ->> 'controller_id', '') = CAST($2 AS text)
+                     AND (CAST($3 AS text[]) IS NULL
+                          OR COALESCE(d.metadata -> 'awx' ->> 'host_id', '') = ''
+                          OR d.metadata -> 'awx' ->> 'host_id' = ANY (CAST($3 AS text[])))))
+             AS keep_awx
     FROM platform.ocsf_devices AS d
     WHERE d.uid = CAST($1 AS text) AND d.deleted_at IS NULL
   )
   UPDATE platform.ocsf_devices AS d
   SET discovery_sources = CASE
-        WHEN pruned.keep_awx OR pruned.kept_memberships IS NOT NULL OR pruned.has_other_id
+        WHEN pruned.keep_awx OR pruned.kept_memberships IS NOT NULL OR pruned.has_awx_id
           THEN COALESCE(d.discovery_sources, ARRAY[]::text[])
         ELSE array_remove(COALESCE(d.discovery_sources, ARRAY[]::text[]), 'awx')
       END,
@@ -219,7 +232,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
          END
          - 'awx_memberships'
          - CASE
-             WHEN d.metadata ->> 'integration_id' LIKE CAST($3 AS text)
+             WHEN d.metadata ->> 'integration_id' LIKE ANY (CAST($5 AS text[]))
                OR d.metadata ->> 'integration_id' LIKE 'awx:host:%'
                THEN ARRAY['integration_id', 'legacy_integration_ids']
              ELSE ARRAY[]::text[]
@@ -268,7 +281,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   end
 
   # The retirement plan for one controller, from what the database holds (see the moduledoc
-  # for the rule): the linked records (`%{uid:, host_id:, last_seen_time:}`), the controller's
+  # for the rule): the linked records (`%{uid:, host_ids:, last_seen_time:}`), the controller's
   # v2 ids held by live records and the linked records' legacy ids (`%{id:, device_id:, value:,
   # partition:, last_seen:}`), and per AWX host id `%{current:, last_seen_at:}` from its
   # memberships. An id last reported after `cutoff` does not retire.
@@ -295,10 +308,11 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
     held_hosts = for %{host_id: host_id} when is_integer(host_id) <- device_ids, do: host_id
     reported? = &(get_in(hosts, [&1, :current]) == true)
 
-    current? =
-      Enum.any?(held_hosts, reported?) or
-        (reported?.(device.host_id) and
-           Enum.all?(Map.get(v2_holders, device.host_id, []), &(&1 == device.uid)))
+    owned? = fn host_id ->
+      reported?.(host_id) and Enum.all?(Map.get(v2_holders, host_id, []), &(&1 == device.uid))
+    end
+
+    current? = Enum.any?(held_hosts, reported?) or Enum.any?(device.host_ids, owned?)
 
     if current? do
       stale =
@@ -307,11 +321,24 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
             reported_by?(id_reported_at(id, hosts), cutoff)
         end)
 
-      if stale != [],
-        do: %{device_id: device.uid, outcome: :stale_ids, host_ids: hosts_of(stale), ids: stale}
+      stale_metadata =
+        Enum.filter(device.host_ids, fn host_id ->
+          host_id not in held_hosts and not reported?.(host_id) and
+            reported_by?(get_in(hosts, [host_id, :last_seen_at]), cutoff)
+        end)
+
+      if stale != [] or stale_metadata != [] do
+        %{
+          device_id: device.uid,
+          outcome: :stale_ids,
+          host_ids: Enum.uniq(hosts_of(stale) ++ stale_metadata),
+          metadata_host_ids: stale_metadata,
+          ids: stale
+        }
+      end
     else
-      outcome = if reported?.(device.host_id), do: :superseded, else: :absent
-      host_ids = Enum.uniq(Enum.reject([device.host_id | held_hosts], &is_nil/1))
+      outcome = if Enum.any?(device.host_ids, reported?), do: :superseded, else: :absent
+      host_ids = Enum.uniq(device.host_ids ++ held_hosts)
 
       {reported_at, clock} = record_reported_at(device, device_ids, host_ids, outcome, hosts)
 
@@ -395,8 +422,18 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
 
     linked =
       Enum.map(Repo.query!(@linked_sql, [controller_id, pattern]).rows, fn
-        [uid, host_id, last_seen_time] ->
-          %{uid: uid, host_id: parse_host_id(host_id), last_seen_time: last_seen_time}
+        [uid, host_ids, last_seen_time] ->
+          %{
+            uid: uid,
+            host_ids:
+              host_ids
+              |> List.wrap()
+              |> Enum.map(&parse_host_id/1)
+              |> Enum.reject(&is_nil/1)
+              |> Enum.uniq()
+              |> Enum.sort(),
+            last_seen_time: last_seen_time
+          }
       end)
 
     ids = read_ids(pattern, Enum.map(linked, & &1.uid))
@@ -565,7 +602,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
 
     case plan.outcome do
       :stale_ids ->
-        Enum.filter(held, &(MapSet.member?(planned, &1.id) and unreported?.(&1)))
+        case Enum.filter(held, &(MapSet.member?(planned, &1.id) and unreported?.(&1))) do
+          [] when plan.metadata_host_ids != [] -> [:metadata_only]
+          stale -> stale
+        end
 
       _record when held == [] and plan.ids == [] ->
         if plan.clock == :membership or
@@ -587,7 +627,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
 
     if archived == length(ids) do
       with {:ok, _device} <- Device.bump_identity_revision(device, actor: ctx.actor),
-           {:ok, effect, released} <- record_effect(plan, device, ctx, now),
+           {:ok, effect, released} <- record_effect(plan, ids, device, ctx, now),
            ids = ids ++ released,
            :ok <- DecisionLog.record_many_strict(decisions(plan, ids, effect, ctx)) do
         {:ok, %{ids: ids, effect: effect}}
@@ -602,16 +642,30 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   # each of them (an address, a MAC), and a record awaiting deletion that kept them would still
   # be found by them, and would keep them from the record of the device that really has them.
   # Any other record loses only its AWX source. Returns the effect and the rows released.
-  defp record_effect(%{outcome: :stale_ids}, _device, _ctx, _now), do: {:ok, :ids_only, []}
+  # A current record keeps its AWX source and loses only the retired hosts' evidence; any other
+  # stripped record loses every tuple of the controller, none of whose hosts it still owns.
+  defp record_effect(%{outcome: :stale_ids} = plan, ids, _device, ctx, now) do
+    prefix = v2_prefix(ctx.controller_id)
+    retired_hosts = Enum.uniq(hosts_of_values(ids, prefix) ++ plan.metadata_host_ids)
+    retired_ids = Enum.map(retired_hosts, &(prefix <> Integer.to_string(&1)))
+    strip(plan.device_id, ctx.controller_id, retired_hosts, retired_ids, now)
+    {:ok, :ids_only, []}
+  end
 
-  defp record_effect(plan, device, ctx, now) do
+  defp record_effect(plan, _ids, device, ctx, now) do
     if awx_only?(device) and not other_awx_controller?(plan.device_id, ctx.controller_id) and
          mark(plan.device_id, ctx.cutoff, now) do
       release_identifiers(plan.device_id, now)
     else
-      strip(plan.device_id, ctx.controller_id, now)
+      strip(plan.device_id, ctx.controller_id, nil, [v2_prefix(ctx.controller_id) <> "%"], now)
       {:ok, :stripped, []}
     end
+  end
+
+  defp hosts_of_values(ids, prefix) do
+    ids
+    |> Enum.map(&v2_host_id(&1.value, prefix))
+    |> Enum.reject(&is_nil/1)
   end
 
   defp other_awx_controller?(device_id, controller_id) do
@@ -656,9 +710,9 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
     match?(%{rows: [_marked]}, Repo.query!(sql, params ++ [device_id, now]))
   end
 
-  defp strip(device_id, controller_id, now) do
-    pattern = v2_prefix(controller_id) <> "%"
-    _ = Repo.query!(@strip_sql, [device_id, controller_id, pattern, now])
+  defp strip(device_id, controller_id, host_ids, integration_patterns, now) do
+    host_ids = host_ids && Enum.map(host_ids, &Integer.to_string/1)
+    _ = Repo.query!(@strip_sql, [device_id, controller_id, host_ids, now, integration_patterns])
     :ok
   end
 

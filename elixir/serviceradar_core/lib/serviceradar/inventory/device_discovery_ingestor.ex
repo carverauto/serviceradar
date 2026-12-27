@@ -463,8 +463,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp sync_device_inventory(updates, context) when is_list(updates) do
-    {admitted_updates, awx_skipped} = enrich_and_reconcile_awx_updates(updates, context.actor)
+    case enrich_and_reconcile_awx_updates(updates, context.actor) do
+      {:ok, admitted_updates, awx_skipped} ->
+        ingest_admitted_updates(admitted_updates, awx_skipped, context)
 
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp ingest_admitted_updates(admitted_updates, awx_skipped, context) do
     if admitted_updates == [] do
       {:ok, [], awx_skipped}
     else
@@ -1135,18 +1143,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     Map.has_key?(base, "awx") or
       envelope_source == "awx" or
       String.downcase(to_string(Map.get(base, "integration_type") || "")) == "awx" or
-      String.downcase(to_string(Map.get(merged_input, "source") || "")) == "awx" or
-      Enum.any?(
-        [
-          "proxmox_vmid",
-          "proxmox_node",
-          "proxmox_vmtype",
-          "ansible_host",
-          "ansible_ssh_host",
-          "variables"
-        ],
-        &present?(Map.get(merged_input, &1))
-      )
+      String.downcase(to_string(Map.get(merged_input, "source") || "")) == "awx"
   end
 
   @doc false
@@ -1284,46 +1281,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
-  defp maybe_put_awx_memberships(%{"awx" => awx} = metadata) when is_map(awx) do
-    with controller_id when is_binary(controller_id) <- string_value(awx, ["controller_id"]),
-         inventory_id when is_integer(inventory_id) and inventory_id > 0 <-
-           positive_int(Map.get(awx, "inventory_id")),
-         host_id when is_integer(host_id) and host_id > 0 <-
-           positive_int(Map.get(awx, "host_id")) do
-      key = "#{controller_id}:#{inventory_id}:#{host_id}"
-
-      entry =
-        awx
-        |> stringify_map()
-        |> Map.drop(["variables"])
-        |> Map.put("controller_id", controller_id)
-        |> Map.put("inventory_id", inventory_id)
-        |> Map.put("host_id", host_id)
-
-      existing =
-        case Map.get(metadata, "awx_memberships") do
-          map when is_map(map) -> map
-          _ -> %{}
-        end
-
-      Map.put(metadata, "awx_memberships", Map.put(existing, key, entry))
-    else
-      _ -> metadata
+  defp maybe_put_awx_memberships(metadata) do
+    case IntegrationIdentity.awx_memberships(metadata) do
+      memberships when map_size(memberships) == 0 -> metadata
+      memberships -> Map.put(metadata, "awx_memberships", memberships)
     end
   end
-
-  defp maybe_put_awx_memberships(metadata), do: metadata
-
-  defp positive_int(val) when is_integer(val) and val > 0, do: val
-
-  defp positive_int(val) when is_binary(val) do
-    case Integer.parse(String.trim(val)) do
-      {parsed, ""} when parsed > 0 -> parsed
-      _ -> nil
-    end
-  end
-
-  defp positive_int(_val), do: nil
 
   defp apply_awx_proxmox_info(base, info) do
     apply_extracted_awx_info(base, info, nil)
@@ -1366,7 +1329,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     if Enum.any?(updates, &awx_update?/1) do
       do_enrich_and_reconcile_awx_updates(updates, actor)
     else
-      {updates, 0}
+      {:ok, updates, 0}
     end
   rescue
     e ->
@@ -1380,97 +1343,88 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   # D15 three-phase AWX admission engine (partition-scoped, eligible endpoints only):
   #   Phase A: resolve scoped-primary owner, count all admissible MAC holders (device column,
   #            MAC identifier row, matching guest NIC) before claim eligibility, enforce claim
-  #            type and merge guards, and record any owner+unique-holder merge.
+  #            type and merge guards, and propose any owner+unique-holder merge.
   #   Phase B: refuse same-batch competing claims of a previously unseen admissible MAC across
-  #            distinct receivers (Q8) as a full MAC-set refusal.
+  #            distinct receivers (Q8) as a full MAC-set refusal, discarding proposed merges of
+  #            refused observations, then execute the surviving merges.
   #   Phase C: finalize admitted/cleared MACs, resolve AWX-reported vs guest-inferred IP,
   #            refuse occupied or batch-contested addresses with alias suppression, emit
   #            `active_ip_conflict` claims, and emit D1 `awx_host_name` reviews only for
   #            AWX-reported addresses held by another eligible endpoint with agreeing label.
+  # Every lookup is batched per partition; a failed lookup refuses the batch with an error.
   defp do_enrich_and_reconcile_awx_updates(updates, actor) do
     tagged =
-      Enum.with_index(updates)
+      updates
+      |> Enum.with_index()
       |> Enum.map(fn {update, index} ->
-        if awx_update?(update) do
-          {:awx, index, admit_awx_phase_a(update, actor)}
-        else
-          {:other, index, update}
-        end
+        if awx_update?(update),
+          do: {:awx, index, prepare_awx_entry(update, index)},
+          else: {:other, index, update}
       end)
 
-    awx_entries =
-      for {:awx, _index, entry} <- tagged, entry.status == :keep, do: entry
+    entries = for {:awx, _index, entry} <- tagged, do: entry
 
-    q8_refused = find_same_batch_mac_conflicts(awx_entries)
+    with {:ok, owners} <- load_awx_scoped_owners(entries),
+         {:ok, holders} <- load_awx_mac_holders(entries) do
+      entries =
+        entries
+        |> Enum.map(&admit_awx_phase_a(&1, owners, holders, actor))
+        |> refuse_same_batch_mac_conflicts()
+        |> execute_awx_merges(actor)
 
-    awx_after_b =
-      Enum.map(tagged, fn
-        {:awx, index, %{status: :keep} = entry} ->
-          {:awx, index, apply_same_batch_mac_refusal(entry, q8_refused)}
+      live = Enum.filter(entries, &(&1.status == :keep))
 
-        other ->
-          other
-      end)
+      with {:ok, ip_holders} <- load_awx_ip_holders(live) do
+        ip_conflicts = find_same_batch_ip_conflicts(live)
+        by_index = Map.new(entries, &{&1.index, &1})
 
-    live_awx =
-      for {:awx, _index, entry} <- awx_after_b, entry.status == :keep, do: entry
+        {final_rev, skipped} =
+          Enum.reduce(tagged, {[], 0}, fn
+            {:other, _index, update}, {acc, skipped} ->
+              {[update | acc], skipped}
 
-    ip_conflicts = find_same_batch_ip_conflicts(live_awx)
+            {:awx, index, _prepared}, {acc, skipped} ->
+              case Map.fetch!(by_index, index) do
+                %{status: :skip} -> {acc, skipped + 1}
+                entry -> {[finalize_awx_entry(entry, ip_conflicts, ip_holders) | acc], skipped}
+              end
+          end)
 
-    {final_rev, skipped} =
-      Enum.reduce(awx_after_b, {[], 0}, fn
-        {:other, _index, update}, {acc, skipped} ->
-          {[update | acc], skipped}
-
-        {:awx, _index, %{status: :skip}}, {acc, skipped} ->
-          {acc, skipped + 1}
-
-        {:awx, _index, %{status: :keep} = entry}, {acc, skipped} ->
-          {[finalize_awx_entry(entry, ip_conflicts) | acc], skipped}
-      end)
-
-    {Enum.reverse(final_rev), skipped}
+        {:ok, Enum.reverse(final_rev), skipped}
+      end
+    end
   end
 
-  defp admit_awx_phase_a(update, actor) do
-    partition = Map.get(update, "partition") || "default"
+  defp prepare_awx_entry(update, index) do
     metadata = Map.get(update, "metadata") || %{}
-    scoped_primary = awx_scoped_primary(metadata)
-    admissible_macs = admissible_awx_macs(update)
     reported_ip = awx_reported_ip(update)
-    host_name = awx_host_name(update, metadata)
-    proxmox_info = HypervisorEnrichmentIngestor.extract_awx_proxmox_info(metadata, reported_ip)
 
-    owner_uid = lookup_awx_scoped_owner(scoped_primary, partition)
-    holders = lookup_awx_mac_holders(admissible_macs, proxmox_info, partition)
-
-    {receiver_uid, macs_refused?, matched_guest} =
-      resolve_awx_attachment(
-        owner_uid,
-        holders,
-        scoped_primary,
-        partition,
-        actor
-      )
-
-    entry = %{
+    %{
+      index: index,
       update: update,
-      partition: partition,
+      partition: Map.get(update, "partition") || "default",
       metadata: metadata,
-      scoped_primary: scoped_primary,
-      admissible_macs: admissible_macs,
+      scoped_primary: awx_scoped_primary(metadata),
+      admissible_macs: admissible_awx_macs(update),
       reported_ip: reported_ip,
-      host_name: host_name,
-      owner_uid: owner_uid,
-      receiver_uid: receiver_uid,
-      macs_refused?: macs_refused?,
-      matched_guest: matched_guest
+      host_name: awx_host_name(update, metadata),
+      proxmox_info: HypervisorEnrichmentIngestor.extract_awx_proxmox_info(metadata, reported_ip)
     }
-
-    classify_awx_entry(entry)
   end
 
-  defp resolve_awx_attachment(owner_uid, holders, scoped_primary, partition, actor) do
+  defp admit_awx_phase_a(entry, owners, holders, actor) do
+    owner_uid = Map.get(owners, {entry.partition, entry.scoped_primary})
+
+    attachment =
+      resolve_awx_attachment(entry, owner_uid, awx_entry_holders(entry, holders), actor)
+
+    entry
+    |> Map.put(:owner_uid, owner_uid)
+    |> Map.merge(attachment)
+    |> classify_awx_entry()
+  end
+
+  defp resolve_awx_attachment(entry, owner_uid, holders, actor) do
     other_holders =
       if owner_uid do
         Enum.reject(holders, &(&1.uid == owner_uid))
@@ -1490,7 +1444,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
             end
           end
 
-        {owner_uid, false, owner_guest}
+        awx_attachment(owner_uid, false, owner_guest)
 
       [holder] ->
         claim_type = if(holder.guest_match?, do: :managed_child_asset, else: :host_inventory_record)
@@ -1498,42 +1452,59 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
         cond do
           is_nil(owner_uid) and claimable? ->
-            {holder.uid, false, holder.guest}
+            awx_attachment(holder.uid, false, holder.guest)
 
           is_nil(owner_uid) ->
-            {nil, true, nil}
+            awx_attachment(nil, true, nil)
 
           claimable? and
             SourceAuthorityGuard.ensure_merge_allowed([holder.uid, owner_uid]) == :ok and
-              not MergeEngine.distinct_machines_violation(owner_uid, holder.uid, actor) ->
-            merge_opts = [
-              actor: actor,
+              is_nil(MergeEngine.distinct_machines_violation(owner_uid, holder.uid, actor)) ->
+            merge = %{
+              from: owner_uid,
+              to: holder.uid,
               reason:
                 if(holder.guest_match?,
                   do: "awx_proxmox_network_match",
                   else: "awx_host_network_match"
                 ),
               details: %{
-                "awx_integration_id" => scoped_primary,
+                "awx_integration_id" => entry.scoped_primary,
                 "guest_provider_ref" => holder.guest && holder.guest.provider_ref,
                 "corroboration" => "mac"
               }
-            ]
+            }
 
-            case IdentityReconciler.merge_devices(owner_uid, holder.uid, merge_opts) do
-              :ok -> {holder.uid, false, holder.guest}
-              _vetoed -> {owner_uid, true, nil}
-            end
+            holder.uid
+            |> awx_attachment(false, holder.guest)
+            |> Map.put(:proposed_merge, merge)
 
           true ->
-            {owner_uid, true, nil}
+            awx_attachment(owner_uid, true, nil)
         end
 
       _multiple ->
         first_two = holders |> Enum.map(& &1.uid) |> Enum.uniq() |> Enum.sort() |> Enum.take(2)
-        record_ambiguous_mac_owners(first_two, scoped_primary, partition)
-        {owner_uid, true, nil}
+        record_ambiguous_mac_owners(first_two, entry.scoped_primary, entry.partition)
+        awx_attachment(owner_uid, true, nil)
     end
+  end
+
+  defp awx_attachment(receiver_uid, macs_refused?, matched_guest) do
+    %{
+      receiver_uid: receiver_uid,
+      macs_refused?: macs_refused?,
+      matched_guest: matched_guest,
+      proposed_merge: nil
+    }
+  end
+
+  # A refused MAC set takes every MAC-based decision with it: the proposed merge, the attachment
+  # to a MAC holder and the guest matched by MAC. Only the scoped-primary owner remains.
+  defp refuse_awx_macs(entry) do
+    entry
+    |> Map.merge(awx_attachment(entry.owner_uid, true, nil))
+    |> classify_awx_entry()
   end
 
   defp classify_awx_entry(entry) do
@@ -1554,7 +1525,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
       true ->
         # Q4/Q5/refused unkeyed: skip and count as :no_identity_evidence.
-        Map.put(entry, :status, :skip)
+        Map.merge(entry, %{status: :skip, receiver_key: nil})
     end
   end
 
@@ -1568,43 +1539,65 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   # Q8: if two or more distinct receivers in one partition claim the same previously unseen
-  # admissible MAC in one batch, refuse the full MAC set on every competing observation.
-  defp find_same_batch_mac_conflicts(entries) do
-    entries
-    |> Enum.reject(& &1.macs_refused?)
-    |> Enum.flat_map(fn entry ->
-      Enum.map(entry.admissible_macs, fn mac ->
-        {{entry.partition, mac}, entry.receiver_key}
+  # admissible MAC in one batch, refuse the full MAC set on every competing observation. The
+  # decision names the competing observations' receivers as they stand after the refusal.
+  defp refuse_same_batch_mac_conflicts(entries) do
+    contested =
+      entries
+      |> Enum.filter(&(&1.status == :keep and not &1.macs_refused?))
+      |> Enum.flat_map(fn entry ->
+        Enum.map(entry.admissible_macs, &{{entry.partition, &1}, entry})
       end)
-    end)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Enum.reduce(MapSet.new(), fn {{partition, mac}, receivers}, acc ->
-      distinct = receivers |> Enum.uniq() |> Enum.sort()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.filter(fn {_key, claimants} ->
+        claimants |> Enum.map(& &1.receiver_key) |> Enum.uniq() |> length() > 1
+      end)
+      |> Enum.sort()
 
-      if length(distinct) > 1 do
-        first_two = Enum.take(distinct, 2)
-        record_ambiguous_mac_owners(first_two, nil, partition, mac)
-        Enum.reduce(distinct, acc, &MapSet.put(&2, {partition, mac, &1}))
-      else
-        acc
-      end
+    refused = MapSet.new(for {_key, claimants} <- contested, entry <- claimants, do: entry.index)
+
+    entries =
+      Enum.map(entries, fn entry ->
+        if MapSet.member?(refused, entry.index), do: refuse_awx_macs(entry), else: entry
+      end)
+
+    by_index = Map.new(entries, &{&1.index, &1})
+
+    Enum.each(contested, fn {{partition, mac}, claimants} ->
+      first_two =
+        claimants
+        |> Enum.map(&Map.fetch!(by_index, &1.index).receiver_key)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+        |> Enum.take(2)
+
+      record_ambiguous_mac_owners(first_two, nil, partition, mac)
     end)
+
+    entries
   end
 
-  defp apply_same_batch_mac_refusal(entry, q8_refused) do
-    contested? =
-      not entry.macs_refused? and
-        Enum.any?(entry.admissible_macs, fn mac ->
-          MapSet.member?(q8_refused, {entry.partition, mac, entry.receiver_key})
-        end)
+  defp execute_awx_merges(entries, actor) do
+    {entries, _merged} =
+      Enum.map_reduce(entries, MapSet.new(), fn
+        %{proposed_merge: %{from: from, to: to} = merge} = entry, merged ->
+          if MapSet.member?(merged, {from, to}) do
+            {%{entry | proposed_merge: nil}, merged}
+          else
+            merge_opts = [actor: actor, reason: merge.reason, details: merge.details]
 
-    if contested? do
-      entry
-      |> Map.put(:macs_refused?, true)
-      |> classify_awx_entry()
-    else
-      entry
-    end
+            case IdentityReconciler.merge_devices(from, to, merge_opts) do
+              :ok -> {%{entry | proposed_merge: nil}, MapSet.put(merged, {from, to})}
+              _vetoed -> {refuse_awx_macs(entry), merged}
+            end
+          end
+
+        entry, merged ->
+          {entry, merged}
+      end)
+
+    entries
   end
 
   defp find_same_batch_ip_conflicts(entries) do
@@ -1622,8 +1615,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
   end
 
-  defp finalize_awx_entry(entry, ip_conflicts) do
+  defp finalize_awx_entry(entry, ip_conflicts, ip_holders) do
     {update, metadata} = apply_awx_mac_decision(entry.update, entry.metadata, entry)
+
+    metadata =
+      if entry.scoped_primary, do: metadata, else: strip_unscoped_awx_identity(metadata)
 
     update =
       if entry.receiver_uid do
@@ -1632,8 +1628,21 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         Map.delete(update, "device_id")
       end
 
-    {update, metadata} = apply_awx_ip_decision(update, metadata, entry, ip_conflicts)
+    update = Map.put(update, :awx_admitted_uid, entry.receiver_key)
+
+    {update, metadata} = apply_awx_ip_decision(update, metadata, entry, ip_conflicts, ip_holders)
     Map.put(update, "metadata", metadata)
+  end
+
+  # Without a valid scoped primary an AWX observation is admitted on its MACs alone, so an
+  # integration id it carries (a malformed `awx:v2:` value, say) is no identity evidence.
+  defp strip_unscoped_awx_identity(metadata) do
+    Map.drop(metadata, [
+      "integration_id",
+      "integrationId",
+      "legacy_integration_ids",
+      "legacyIntegrationIds"
+    ])
   end
 
   defp apply_awx_mac_decision(update, metadata, entry) do
@@ -1647,13 +1656,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
-  defp apply_awx_ip_decision(update, metadata, entry, ip_conflicts) do
+  defp apply_awx_ip_decision(update, metadata, entry, ip_conflicts, ip_holders) do
     case awx_candidate_ip(entry) do
       nil ->
         {Map.put(update, "ip", nil), metadata}
 
       {candidate_ip, ip_kind} ->
-        holder = lookup_ip_holder_for_conflict(candidate_ip, entry.partition)
+        holder = Map.get(ip_holders, {entry.partition, candidate_ip})
         batch_claimants = Map.get(ip_conflicts, {entry.partition, candidate_ip}, [])
         db_conflict? = holder != nil and holder.uid != entry.receiver_key
         batch_conflict? = length(batch_claimants) > 1
@@ -1755,7 +1764,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     )
   end
 
-  defp record_ambiguous_mac_owners(first_two, scoped_primary, partition, contested_mac \ nil) do
+  defp record_ambiguous_mac_owners(first_two, scoped_primary, partition, contested_mac \\ nil) do
     Logger.warning(
       "DeviceDiscoveryIngestor: ambiguous_awx_mac_owners in partition #{partition}: " <>
         "#{inspect(first_two)}"
@@ -1818,40 +1827,255 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   # Controller-scoped AWX ids identify at most one eligible device in the partition.
-  # Ambiguous (2+) or retired/deleted owners yield nil rather than picking by last_seen.
-  defp lookup_awx_scoped_owner(nil, _partition), do: nil
+  # Ambiguous (2+) or retired/deleted owners yield no owner rather than picking by last_seen.
+  @awx_scoped_owner_sql """
+  SELECT di.identifier_value, di.device_id
+  FROM platform.device_identifiers di
+  JOIN platform.ocsf_devices d
+    ON d.uid = di.device_id
+   AND d.deleted_at IS NULL
+   AND d.source_retired_at IS NULL
+   AND d.partition = $2
+  WHERE di.identifier_type = 'integration_id'
+    AND di.identifier_value = ANY($1::text[])
+    AND COALESCE(di.partition, 'default') = $2
+  """
 
-  defp lookup_awx_scoped_owner(scoped_primary, partition) do
-    sql = """
-    SELECT di.device_id
+  # Eligible devices in the partition holding any of the admissible MACs ($1) in
+  # ocsf_devices.mac or a MAC identifier row, with the MACs each one holds.
+  @awx_direct_mac_holders_sql """
+  WITH matched AS (
+    SELECT m.uid, held.mac
+    FROM platform.ocsf_devices m
+    CROSS JOIN LATERAL unnest(
+      regexp_split_to_array(upper(translate(m.mac, ':-.', '')), '[,;[:space:]]+')
+    ) AS held(mac)
+    WHERE m.partition = $2
+      AND m.deleted_at IS NULL
+      AND m.source_retired_at IS NULL
+      AND m.mac IS NOT NULL
+      AND regexp_split_to_array(upper(translate(m.mac, ':-.', '')), '[,;[:space:]]+')
+          && CAST($1 AS text[])
+    UNION
+    SELECT di.device_id, di.identifier_value
     FROM platform.device_identifiers di
-    JOIN platform.ocsf_devices d
-      ON d.uid = di.device_id
-     AND d.deleted_at IS NULL
-     AND d.source_retired_at IS NULL
-     AND d.partition = $2
-    WHERE di.identifier_type = 'integration_id'
-      AND di.identifier_value = $1
+    WHERE di.identifier_type = 'mac'
       AND COALESCE(di.partition, 'default') = $2
-    LIMIT 2
-    """
+      AND di.identifier_value = ANY($1::text[])
+  )
+  SELECT d.uid,
+         d.agent_id,
+         COALESCE(d.discovery_sources, ARRAY[]::text[]),
+         COALESCE(d.metadata, '{}'::jsonb),
+         array_agg(DISTINCT matched.mac)
+  FROM matched
+  JOIN platform.ocsf_devices d
+    ON d.uid = matched.uid
+   AND d.deleted_at IS NULL
+   AND d.source_retired_at IS NULL
+   AND d.partition = $2
+  WHERE matched.mac = ANY($1::text[])
+  GROUP BY d.uid, d.agent_id, d.discovery_sources, d.metadata
+  ORDER BY d.uid
+  """
 
-    case Repo.query(sql, [scoped_primary, partition]) do
-      {:ok, %{rows: [[uid]]}} -> uid
-      _ -> nil
-    end
+  # Eligible devices in the partition bound to a Proxmox guest with one of the VMIDs ($1).
+  @awx_guest_mac_holders_sql """
+  SELECT d.uid,
+         d.agent_id,
+         COALESCE(d.discovery_sources, ARRAY[]::text[]),
+         COALESCE(d.metadata, '{}'::jsonb),
+         g.provider_ref,
+         g.vmid,
+         COALESCE(g.metadata->>'node', h.name) AS node_name,
+         COALESCE(
+           ARRAY(
+             SELECT n.mac_address
+             FROM platform.virtualization_network_interfaces n
+             WHERE n.guest_id = g.id
+               AND n.mac_address IS NOT NULL
+               AND btrim(n.mac_address) <> ''
+               AND lower(COALESCE(n.name, '')) <> 'lo'
+           ),
+           ARRAY[]::text[]
+         ) AS nic_macs,
+         COALESCE(
+           ARRAY(
+             SELECT unnest(n.ip_addresses)
+             FROM platform.virtualization_network_interfaces n
+             WHERE n.guest_id = g.id
+           ),
+           ARRAY[]::text[]
+         ) AS nic_ips
+  FROM platform.virtualization_guests g
+  LEFT JOIN platform.virtualization_hosts h ON h.id = g.host_id
+  JOIN platform.ocsf_devices d
+    ON d.uid = g.device_uid
+   AND d.deleted_at IS NULL
+   AND d.source_retired_at IS NULL
+   AND d.partition = $2
+  WHERE g.vmid = ANY($1)
+  ORDER BY d.uid
+  """
+
+  # Any non-deleted row in the partition occupies the active-IP slot (including source-retired
+  # rows); one holder per address ($1), by uid.
+  @awx_ip_holders_sql """
+  SELECT DISTINCT ON (d.ip) d.ip, d.uid, d.hostname, d.source_retired_at
+  FROM platform.ocsf_devices d
+  WHERE d.deleted_at IS NULL
+    AND d.partition = $2
+    AND d.ip = ANY($1::text[])
+    AND d.ip <> ''
+  ORDER BY d.ip, d.uid
+  """
+
+  defp load_awx_scoped_owners(entries) do
+    entries
+    |> Enum.filter(& &1.scoped_primary)
+    |> Enum.group_by(& &1.partition, & &1.scoped_primary)
+    |> reduce_ok(%{}, fn {partition, primaries}, acc ->
+      with {:ok, rows} <- awx_query(@awx_scoped_owner_sql, [Enum.uniq(primaries), partition]) do
+        owners =
+          rows
+          |> Enum.group_by(fn [value, _uid] -> value end, fn [_value, uid] -> uid end)
+          |> Enum.flat_map(fn {value, uids} ->
+            case Enum.uniq(uids) do
+              [uid] -> [{{partition, value}, uid}]
+              _ambiguous -> []
+            end
+          end)
+
+        {:ok, Map.merge(acc, Map.new(owners))}
+      end
+    end)
   end
 
-  # Count all eligible devices in `partition` holding any admissible MAC across:
+  # Holders of admissible MACs across:
   #   1. ocsf_devices.mac
   #   2. platform.device_identifiers (type = 'mac')
   #   3. matching Proxmox guest NICs (positive VMID, compatible node when both known, non-lo NIC)
-  # When one device matches both as a guest NIC and directly, the guest match takes precedence.
-  defp lookup_awx_mac_holders([], _proxmox_info, _partition), do: []
+  defp load_awx_mac_holders(entries) do
+    with_macs = Enum.filter(entries, &(&1.admissible_macs != []))
 
-  defp lookup_awx_mac_holders(admissible_macs, proxmox_info, partition) do
-    direct = lookup_direct_mac_holders(admissible_macs, partition)
-    guests = lookup_guest_mac_holders(admissible_macs, proxmox_info, partition)
+    with {:ok, direct} <- load_direct_mac_holders(with_macs),
+         {:ok, guests} <- load_guest_rows(with_macs) do
+      {:ok, %{direct: direct, guests: guests}}
+    end
+  end
+
+  defp load_direct_mac_holders(entries) do
+    entries
+    |> Enum.group_by(& &1.partition, & &1.admissible_macs)
+    |> reduce_ok(%{}, fn {partition, mac_lists}, acc ->
+      macs = mac_lists |> List.flatten() |> Enum.uniq()
+
+      with {:ok, rows} <- awx_query(@awx_direct_mac_holders_sql, [macs, partition]) do
+        holders =
+          Enum.map(rows, fn [uid, agent_id, discovery_sources, metadata, held_macs] ->
+            %{
+              uid: uid,
+              guest_match?: false,
+              guest: nil,
+              macs: MapSet.new(List.wrap(held_macs)),
+              device: holder_device(uid, agent_id, discovery_sources, metadata)
+            }
+          end)
+
+        {:ok, Map.put(acc, partition, holders)}
+      end
+    end)
+  end
+
+  defp load_guest_rows(entries) do
+    entries
+    |> Enum.flat_map(fn
+      %{proxmox_info: %{vmid: vmid}} = entry when is_integer(vmid) and vmid > 0 ->
+        [{entry.partition, vmid}]
+
+      _entry ->
+        []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> reduce_ok(%{}, fn {partition, vmids}, acc ->
+      with {:ok, rows} <- awx_query(@awx_guest_mac_holders_sql, [Enum.uniq(vmids), partition]) do
+        guests =
+          Enum.map(rows, fn [
+                              uid,
+                              agent_id,
+                              discovery_sources,
+                              metadata,
+                              provider_ref,
+                              vmid,
+                              node_name,
+                              nic_macs,
+                              nic_ips
+                            ] ->
+            %{
+              uid: uid,
+              device: holder_device(uid, agent_id, discovery_sources, metadata),
+              provider_ref: provider_ref,
+              vmid: vmid,
+              node: node_name,
+              hw_macs: SourceCorroboration.hardware_macs(nic_macs),
+              ips: guest_ips(nic_ips)
+            }
+          end)
+
+        {:ok, Map.put(acc, partition, guests)}
+      end
+    end)
+  end
+
+  defp holder_device(uid, agent_id, discovery_sources, metadata) do
+    %Device{
+      uid: uid,
+      agent_id: agent_id,
+      discovery_sources: List.wrap(discovery_sources),
+      metadata: metadata || %{}
+    }
+  end
+
+  defp guest_ips(nic_ips) do
+    nic_ips
+    |> List.wrap()
+    |> Enum.map(fn raw ->
+      raw |> to_string() |> String.split("/", parts: 2) |> hd() |> String.trim()
+    end)
+    |> Enum.filter(&valid_ip?/1)
+    |> Enum.reject(&GuestAddress.host_internal_address?(%{name: "eth0"}, &1))
+    |> Enum.uniq()
+  end
+
+  # All eligible devices in the entry's partition holding any of its admissible MACs. When one
+  # device matches both as a guest NIC and directly, the guest match takes precedence.
+  defp awx_entry_holders(%{admissible_macs: []}, _holders), do: []
+
+  defp awx_entry_holders(entry, holders) do
+    awx_mac_set = MapSet.new(entry.admissible_macs)
+
+    direct =
+      holders.direct
+      |> Map.get(entry.partition, [])
+      |> Enum.reject(&MapSet.disjoint?(awx_mac_set, &1.macs))
+
+    guests =
+      holders.guests
+      |> Map.get(entry.partition, [])
+      |> Enum.filter(&guest_matches?(&1, entry.proxmox_info, awx_mac_set))
+      |> Enum.map(fn guest ->
+        %{
+          uid: guest.uid,
+          guest_match?: true,
+          guest: %{
+            provider_ref: guest.provider_ref,
+            vmid: guest.vmid,
+            node: guest.node,
+            ips: guest.ips
+          },
+          device: guest.device
+        }
+      end)
 
     direct
     |> Map.new(&{&1.uid, &1})
@@ -1860,185 +2084,54 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> Enum.sort_by(& &1.uid)
   end
 
-  defp lookup_direct_mac_holders(admissible_macs, partition) do
-    sql = """
-    SELECT d.uid,
-           d.agent_id,
-           COALESCE(d.discovery_sources, ARRAY[]::text[]),
-           COALESCE(d.metadata, '{}'::jsonb)
-    FROM platform.ocsf_devices d
-    WHERE d.deleted_at IS NULL
-      AND d.source_retired_at IS NULL
-      AND d.partition = $2
-      AND d.uid IN (
-        SELECT m.uid
-        FROM platform.ocsf_devices m
-        WHERE m.mac IS NOT NULL
-          AND regexp_split_to_array(upper(translate(m.mac, ':-.', '')), '[,;[:space:]]+')
-              && CAST($1 AS text[])
-        UNION
-        SELECT di.device_id
-        FROM platform.device_identifiers di
-        WHERE di.identifier_type = 'mac'
-          AND COALESCE(di.partition, 'default') = $2
-          AND di.identifier_value = ANY($1::text[])
-      )
-    ORDER BY d.uid
-    """
-
-    case Repo.query(sql, [admissible_macs, partition]) do
-      {:ok, %{rows: rows}} ->
-        Enum.map(rows, fn [uid, agent_id, discovery_sources, metadata] ->
-          %{
-            uid: uid,
-            guest_match?: false,
-            guest: nil,
-            device: %Device{
-              uid: uid,
-              agent_id: agent_id,
-              discovery_sources: List.wrap(discovery_sources),
-              metadata: metadata || %{}
-            }
-          }
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp lookup_guest_mac_holders(_admissible_macs, nil, _partition), do: []
-
-  defp lookup_guest_mac_holders(admissible_macs, %{vmid: vmid} = info, partition)
+  defp guest_matches?(guest, %{vmid: vmid} = info, awx_mac_set)
        when is_integer(vmid) and vmid > 0 do
-    awx_mac_set = MapSet.new(admissible_macs)
+    compatible_node? =
+      is_nil(info.node) or is_nil(guest.node) or
+        String.downcase(to_string(info.node)) == String.downcase(to_string(guest.node))
 
-    sql = """
-    SELECT d.uid,
-           d.agent_id,
-           COALESCE(d.discovery_sources, ARRAY[]::text[]),
-           COALESCE(d.metadata, '{}'::jsonb),
-           g.provider_ref,
-           g.vmid,
-           COALESCE(g.metadata->>'node', h.name) AS node_name,
-           COALESCE(
-             ARRAY(
-               SELECT n.mac_address
-               FROM platform.virtualization_network_interfaces n
-               WHERE n.guest_id = g.id
-                 AND n.mac_address IS NOT NULL
-                 AND btrim(n.mac_address) <> ''
-                 AND lower(COALESCE(n.name, '')) <> 'lo'
-             ),
-             ARRAY[]::text[]
-           ) AS nic_macs,
-           COALESCE(
-             ARRAY(
-               SELECT unnest(n.ip_addresses)
-               FROM platform.virtualization_network_interfaces n
-               WHERE n.guest_id = g.id
-             ),
-             ARRAY[]::text[]
-           ) AS nic_ips
-    FROM platform.virtualization_guests g
-    LEFT JOIN platform.virtualization_hosts h ON h.id = g.host_id
-    JOIN platform.ocsf_devices d
-      ON d.uid = g.device_uid
-     AND d.deleted_at IS NULL
-     AND d.source_retired_at IS NULL
-     AND d.partition = $2
-    WHERE g.vmid = $1
-    ORDER BY d.uid
-    """
+    guest.vmid == vmid and compatible_node? and
+      not MapSet.disjoint?(awx_mac_set, guest.hw_macs) and
+      not Mac.distinct_hardware?(awx_mac_set, guest.hw_macs)
+  end
 
-    case Repo.query(sql, [vmid, partition]) do
-      {:ok, %{rows: rows}} ->
-        rows
-        |> Enum.reduce([], fn [
-                                uid,
-                                agent_id,
-                                discovery_sources,
-                                metadata,
-                                provider_ref,
-                                g_vmid,
-                                node_name,
-                                nic_macs,
-                                nic_ips
-                              ],
-                              acc ->
-          compatible_node? =
-            is_nil(info.node) or is_nil(node_name) or
-              String.downcase(to_string(info.node)) == String.downcase(to_string(node_name))
+  defp guest_matches?(_guest, _info, _awx_mac_set), do: false
 
-          guest_hw_macs = SourceCorroboration.hardware_macs(nic_macs)
+  defp load_awx_ip_holders(entries) do
+    entries
+    |> Enum.flat_map(fn entry ->
+      case awx_candidate_ip(entry) do
+        {ip, _kind} -> [{entry.partition, ip}]
+        nil -> []
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> reduce_ok(%{}, fn {partition, ips}, acc ->
+      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [Enum.uniq(ips), partition]) do
+        holders =
+          Map.new(rows, fn [ip, uid, hostname, retired_at] ->
+            {{partition, ip}, %{uid: uid, hostname: hostname, source_retired_at: retired_at}}
+          end)
 
-          matches? =
-            compatible_node? and
-              not MapSet.disjoint?(awx_mac_set, guest_hw_macs) and
-              not Mac.distinct_hardware?(awx_mac_set, guest_hw_macs)
+        {:ok, Map.merge(acc, holders)}
+      end
+    end)
+  end
 
-          if matches? do
-            ips =
-              nic_ips
-              |> List.wrap()
-              |> Enum.map(fn raw ->
-                raw |> to_string() |> String.split("/", parts: 2) |> hd() |> String.trim()
-              end)
-              |> Enum.filter(&valid_ip?/1)
-              |> Enum.reject(&GuestAddress.host_internal_address?(%{name: "eth0"}, &1))
-              |> Enum.uniq()
-
-            [
-              %{
-                uid: uid,
-                guest_match?: true,
-                guest: %{
-                  provider_ref: provider_ref,
-                  vmid: g_vmid,
-                  node: node_name,
-                  ips: ips
-                },
-                device: %Device{
-                  uid: uid,
-                  agent_id: agent_id,
-                  discovery_sources: List.wrap(discovery_sources),
-                  metadata: metadata || %{}
-                }
-              }
-              | acc
-            ]
-          else
-            acc
-          end
-        end)
-        |> Enum.reverse()
-
-      _ ->
-        []
+  defp awx_query(sql, params) do
+    case Repo.query(sql, params) do
+      {:ok, %{rows: rows}} -> {:ok, rows}
+      {:error, reason} -> {:error, {:awx_admission_lookup_failed, reason}}
     end
   end
 
-  defp lookup_guest_mac_holders(_admissible_macs, _info, _partition), do: []
-
-  # Any non-deleted row in `partition` occupies the active-IP slot (including source-retired rows).
-  defp lookup_ip_holder_for_conflict(ip, partition) do
-    sql = """
-    SELECT d.uid, d.hostname, d.source_retired_at
-    FROM platform.ocsf_devices d
-    WHERE d.deleted_at IS NULL
-      AND d.partition = $2
-      AND d.ip = $1
-      AND d.ip <> ''
-    LIMIT 1
-    """
-
-    case Repo.query(sql, [ip, partition]) do
-      {:ok, %{rows: [[uid, hostname, source_retired_at]]}} ->
-        %{uid: uid, hostname: hostname, source_retired_at: source_retired_at}
-
-      _ ->
-        nil
-    end
+  defp reduce_ok(enumerable, acc, fun) do
+    Enum.reduce_while(enumerable, {:ok, acc}, fn item, {:ok, acc} ->
+      case fun.(item, acc) do
+        {:ok, acc} -> {:cont, {:ok, acc}}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   # Host names agree when their first DNS labels are equal ignoring case, so `host01`,

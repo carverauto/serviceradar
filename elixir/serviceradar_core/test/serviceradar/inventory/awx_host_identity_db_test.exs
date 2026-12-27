@@ -496,9 +496,8 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
          %{actor: actor, suffix: suffix} do
       ip = test_ip()
       _holder = create_device!(actor, %{ip: ip, hostname: "holder-#{suffix}", discovery_sources: ["sweep"]})
-      hw_mac = mac(suffix, 7)
-
-      for order <- [:armis_first, :awx_first] do
+      for {order, nic} <- [armis_first: 7, awx_first: 10] do
+        hw_mac = mac(suffix, nic)
         armis_id = "armis-#{suffix}-#{order}"
         awx_id = "awx:v2:ctrl-#{suffix}-#{order}:host:#{suffix}"
 
@@ -672,6 +671,67 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                """,
                [sorted_pair]
              ).rows != []
+    end
+
+    test "Q8: the refusal names the receivers that two new scoped hosts actually land on",
+         %{actor: actor, suffix: suffix} do
+      id_a = "awx:v2:ctrl-new-#{suffix}:host:1"
+      id_b = "awx:v2:ctrl-new-#{suffix}:host:2"
+      shared_mac = mac(suffix, 11)
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => id_a, "mac_addresses" => [shared_mac]},
+          %{"integration_id" => id_b, "mac_addresses" => [shared_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      landed = Enum.sort([integration_owner(id_a), integration_owner(id_b)])
+
+      assert Repo.query!(
+               """
+               SELECT device_uids FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND subject = $1
+               """,
+               [String.upcase(String.replace(shared_mac, ":", ""))]
+             ).rows == [[landed]]
+    end
+
+    test "Q8: a refused MAC set discards the owner's proposed merge into a MAC holder",
+         %{actor: actor, suffix: suffix} do
+      holder_uid =
+        create_device!(actor, %{hostname: "swept-#{suffix}", discovery_sources: ["sweep"]})
+
+      held_mac = mac(suffix, 12)
+      contested_mac = mac(suffix, 13)
+      register_mac!(actor, holder_uid, held_mac)
+
+      {uid_a, id_a} = create_awx_record!(actor, suffix * 10 + 3)
+      {uid_b, id_b} = create_awx_record!(actor, suffix * 10 + 4)
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => id_a, "mac_addresses" => [held_mac, contested_mac]},
+          %{"integration_id" => id_b, "mac_addresses" => [contested_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert_not_merged(uid_a, holder_uid)
+      assert_not_merged(uid_b, holder_uid)
+      assert integration_owner(id_a) == uid_a
+      assert integration_owner(id_b) == uid_b
+
+      assert Repo.query!(
+               """
+               SELECT device_id FROM platform.device_identifiers
+               WHERE identifier_type = 'mac' AND identifier_value = ANY($1)
+               """,
+               [Enum.map([held_mac, contested_mac], &String.replace(&1, ":", ""))]
+             ).rows == [[holder_uid]]
     end
 
     test "legacy awx:host: is ignored on lookup and partition isolation blocks cross-partition matches",
@@ -1032,6 +1092,31 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
     }
 
     assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+  end
+
+  defp awx_batch_payload(metadata_list) do
+    devices =
+      metadata_list
+      |> Enum.with_index(1)
+      |> Enum.map(fn {metadata, index} ->
+        %{
+          "device_id" => metadata["integration_id"],
+          "hostname" => "batch-host-#{index}",
+          "type" => "host",
+          "metadata" => metadata
+        }
+      end)
+
+    %{
+      "status" => "OK",
+      "device_discovery" => [
+        %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "awx",
+          "devices" => devices
+        }
+      ]
+    }
   end
 
   defp assert_not_merged(awx_uid, holder_uid) do

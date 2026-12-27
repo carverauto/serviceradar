@@ -368,6 +368,63 @@ defmodule ServiceRadar.Inventory.IntegrationIdentity do
 
   def awx_v2_id?(_value), do: false
 
+  @doc """
+  The AWX memberships `metadata` records, keyed by `"<controller_id>:<inventory_id>:<host_id>"`:
+  the additive `metadata.awx_memberships` map plus the tuple the compatibility `metadata.awx`
+  block names, which wins its own key.
+  """
+  @spec awx_memberships(term()) :: %{String.t() => map()}
+  def awx_memberships(metadata) when is_map(metadata) do
+    stored =
+      case Map.get(metadata, "awx_memberships") do
+        memberships when is_map(memberships) -> memberships
+        _ -> %{}
+      end
+
+    case awx_membership_entry(Map.get(metadata, "awx")) do
+      {key, entry} -> Map.put(stored, key, entry)
+      nil -> stored
+    end
+  end
+
+  def awx_memberships(_metadata), do: %{}
+
+  defp awx_membership_entry(awx) when is_map(awx) do
+    awx = Map.new(awx, fn {key, value} -> {to_string(key), value} end)
+
+    with controller_id when is_binary(controller_id) <- Map.get(awx, "controller_id"),
+         controller_id = String.trim(controller_id),
+         true <- controller_id != "",
+         inventory_id when is_integer(inventory_id) <- positive_int(Map.get(awx, "inventory_id")),
+         host_id when is_integer(host_id) <- positive_int(Map.get(awx, "host_id")) do
+      entry =
+        awx
+        |> Map.drop(["variables"])
+        |> Map.merge(%{
+          "controller_id" => controller_id,
+          "inventory_id" => inventory_id,
+          "host_id" => host_id
+        })
+
+      {"#{controller_id}:#{inventory_id}:#{host_id}", entry}
+    else
+      _ -> nil
+    end
+  end
+
+  defp awx_membership_entry(_awx), do: nil
+
+  defp positive_int(value) when is_integer(value) and value > 0, do: value
+
+  defp positive_int(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} when parsed > 0 -> parsed
+      _ -> nil
+    end
+  end
+
+  defp positive_int(_value), do: nil
+
   ## Legacy bridging
 
   @doc """

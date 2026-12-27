@@ -1386,12 +1386,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       )
 
       conflict =
-        SourceIdentityDrift.build_active_ip_conflict(
-          claiming_record(record, ip),
-          holder_uid,
-          ip,
-          action: :release_holder
-        )
+        claimed_ip_conflict(record, holder_uid, ip, action: :release_holder)
 
       {record,
        {remap, prepend_conflict(conflicts, conflict), anchors,
@@ -1402,8 +1397,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           "device #{record.uid} (held by #{holder_uid})"
       )
 
-      conflict =
-        SourceIdentityDrift.build_active_ip_conflict(claiming_record(record, ip), holder_uid, ip)
+      conflict = claimed_ip_conflict(record, holder_uid, ip)
 
       {Map.put(record, :ip, nil),
        {remap, prepend_conflict(conflicts, conflict), anchors, stale_releases}}
@@ -1531,29 +1525,50 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
-  # Picks the claiming observation for `ip` independently of input order so a
-  # folded record attributes an active-IP conflict to the observation that
-  # supplied that address (source-authoritative observations ahead of AWX).
-  defp claiming_record(record, ip) when is_binary(ip) do
-    normalized_ip = String.trim(ip)
+  # Builds the active-IP conflict for `ip` attributed to the observation that supplied that
+  # address, chosen independently of input order (source-authoritative observations ahead of
+  # AWX), with that observation's source and identifier.
+  defp claimed_ip_conflict(record, holder_uid, ip, opts \\ []) do
+    case claim_for_ip(record, ip) do
+      nil ->
+        SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip, opts)
 
-    case record
-         |> Map.get(:address_claims, [])
-         |> Enum.filter(&(&1.ip == normalized_ip))
-         |> Enum.sort_by(&claim_sort_key/1) do
-      [claim | _] ->
-        %{
-          record
-          | mac: claim.mac,
-            metadata: claim.metadata
-        }
-
-      [] ->
-        record
+      claim ->
+        SourceIdentityDrift.build_active_ip_conflict(
+          %{record | mac: claim.mac, metadata: claim.metadata},
+          holder_uid,
+          ip,
+          opts ++
+            [
+              source_type: claim.source_type,
+              source_id: claim_sync_service_id(claim),
+              source_identifier_type: claim.source_identifier_type,
+              source_identifier_value: claim.source_identifier_value
+            ]
+        )
     end
   end
 
-  defp claiming_record(record, _ip), do: record
+  defp claim_for_ip(record, ip) when is_binary(ip) do
+    normalized_ip = String.trim(ip)
+
+    record
+    |> Map.get(:address_claims, [])
+    |> Enum.filter(&(&1.ip == normalized_ip))
+    |> Enum.min_by(&claim_sort_key/1, fn -> nil end)
+  end
+
+  defp claim_for_ip(_record, _ip), do: nil
+
+  defp claim_sync_service_id(claim) do
+    case Map.get(claim.metadata || %{}, "sync_service_id") do
+      value when is_binary(value) ->
+        if String.trim(value) == "", do: nil, else: String.trim(value)
+
+      _ ->
+        nil
+    end
+  end
 
   defp claim_sort_key(claim) do
     rank =
@@ -1564,8 +1579,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
         _ -> 2
       end
 
-    {rank, to_string(claim.source_identifier_type || ""),
-     to_string(claim.source_identifier_value || ""), claim.mac || ""}
+    {rank, claim.source_type, to_string(claim.source_identifier_type || ""),
+     to_string(claim.source_identifier_value || ""), claim.mac || "", claim.metadata || %{}}
   end
 
   defp build_awx_refused_conflicts(records) do
@@ -1914,12 +1929,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
       conflict =
         if MapSet.member?(strong_uids, record.uid),
-          do:
-            SourceIdentityDrift.build_active_ip_conflict(
-              claiming_record(record, ip),
-              conflicting_uid,
-              ip
-            )
+          do: claimed_ip_conflict(record, conflicting_uid, ip)
 
       {Map.put(record, :ip, nil), {remap, prepend_conflict(conflicts, conflict)}}
     else
@@ -2409,19 +2419,30 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                        AND lower(COALESCE(NULLIF(btrim(?), ''), 'unknown')) <> 'unknown'
                 END)
               ||
-              CASE
-                WHEN EXCLUDED.metadata -> 'awx_memberships' IS NOT NULL
-                     OR COALESCE(?, '{}'::jsonb) -> 'awx_memberships' IS NOT NULL
-                  THEN jsonb_build_object(
-                    'awx_memberships',
-                    (CASE WHEN jsonb_typeof(?->'awx_memberships') = 'object'
-                          THEN ?->'awx_memberships' ELSE '{}'::jsonb END)
-                    ||
-                    (CASE WHEN jsonb_typeof(EXCLUDED.metadata->'awx_memberships') = 'object'
-                          THEN EXCLUDED.metadata->'awx_memberships' ELSE '{}'::jsonb END)
-                  )
-                ELSE '{}'::jsonb
-              END
+              (SELECT CASE
+                 WHEN EXCLUDED.metadata -> 'awx_memberships' IS NOT NULL
+                      OR s.m -> 'awx_memberships' IS NOT NULL
+                   THEN jsonb_build_object(
+                     'awx_memberships',
+                     (CASE WHEN jsonb_typeof(s.m -> 'awx') = 'object'
+                                AND btrim(COALESCE(s.m -> 'awx' ->> 'controller_id', '')) <> ''
+                                AND COALESCE(s.m -> 'awx' ->> 'inventory_id', '') ~ '^[1-9][0-9]*$'
+                                AND COALESCE(s.m -> 'awx' ->> 'host_id', '') ~ '^[1-9][0-9]*$'
+                           THEN jsonb_build_object(
+                             concat_ws(':', btrim(s.m -> 'awx' ->> 'controller_id'),
+                                       s.m -> 'awx' ->> 'inventory_id', s.m -> 'awx' ->> 'host_id'),
+                             (s.m -> 'awx') - 'variables')
+                           ELSE '{}'::jsonb END)
+                     ||
+                     (CASE WHEN jsonb_typeof(s.m -> 'awx_memberships') = 'object'
+                           THEN s.m -> 'awx_memberships' ELSE '{}'::jsonb END)
+                     ||
+                     (CASE WHEN jsonb_typeof(EXCLUDED.metadata -> 'awx_memberships') = 'object'
+                           THEN EXCLUDED.metadata -> 'awx_memberships' ELSE '{}'::jsonb END)
+                   )
+                 ELSE '{}'::jsonb
+               END
+               FROM (SELECT COALESCE(?, '{}'::jsonb) AS m) AS s)
               """,
               # stored side: classification strip, vendor decision
               d.metadata,
@@ -2450,8 +2471,6 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
               d.discovery_sources,
               d.type,
               # awx_memberships additive union
-              d.metadata,
-              d.metadata,
               d.metadata
             ),
           attribute_provenance:
