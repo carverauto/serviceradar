@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
     // exiting took flow attribution down with it and left systemd restarting
     // netprobe forever. `config` keeps the requested list, because that is what
     // every pushed config is compared against.
-    let capture_plan = capture_plan::CapturePlan::for_host(&config.capture_interfaces);
+    let mut capture_plan = capture_plan::CapturePlan::for_host(&config.capture_interfaces);
     if let Some(reason) = capture_plan.degradation_reason() {
         log::warn!("netprobe degraded: {reason}");
     }
@@ -289,12 +289,15 @@ async fn main() -> Result<()> {
                     default_route_carriers,
                 )
                 .context("failed to start eBPF/AF_XDP visibility runtime")?;
-                _capture_handles = Some(drop_runtime_privileges(
+                let handles = drop_runtime_privileges(
                     &mut startup_ops,
                     opened_captures,
                     args.drop_user.as_deref(),
                     args.allow_root,
-                )?);
+                )?;
+                capture_plan.mark_missing(handles.unopened());
+                capture_plan.mark_missing(runtime.unresolved_interfaces());
+                _capture_handles = Some(handles);
                 log::info!(
                     "started eBPF/AF_XDP visibility runtime for {} capture interface(s)",
                     capture_config.capture_interfaces.len()

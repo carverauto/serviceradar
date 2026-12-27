@@ -150,6 +150,11 @@ impl<H> CaptureHandles<H> {
         self.handles.is_empty()
     }
 
+    /// Allowlisted interfaces whose descriptor failed to open at startup.
+    pub fn unopened(&self) -> &[String] {
+        &self.unopened
+    }
+
     /// The allowlist as it stood at pre-open time.
     ///
     /// Read by the capture service so a request is validated against what was

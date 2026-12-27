@@ -94,6 +94,17 @@ impl CapturePlan {
         }
     }
 
+    /// Moves interfaces that were present when the plan was made but could not
+    /// be captured at startup (they disappeared before opening or resolution)
+    /// from `present` to `missing`.
+    pub fn mark_missing(&mut self, names: &[String]) {
+        for name in names {
+            if let Some(index) = self.present.iter().position(|present| present == name) {
+                self.missing.push(self.present.remove(index));
+            }
+        }
+    }
+
     /// The operator-facing explanation, when any configured interface is absent.
     pub fn degradation_reason(&self) -> Option<String> {
         if self.missing.is_empty() {
@@ -171,6 +182,26 @@ mod tests {
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_interface_lost_after_planning_is_reported_missing() {
+        let host = names(&["eth-test0", "eth-test1"]);
+        let mut plan = CapturePlan::new(&names(&["eth-test0", "eth-test1"]), Some(&host));
+        assert_eq!(plan.degradation_reason(), None);
+
+        plan.mark_missing(&names(&["eth-test1"]));
+        plan.mark_missing(&names(&["eth-test1"]));
+
+        assert_eq!(plan.present, names(&["eth-test0"]));
+        assert_eq!(plan.missing, names(&["eth-test1"]));
+        assert_eq!(
+            plan.health_details()
+                .get(DETAIL_MISSING)
+                .map(String::as_str),
+            Some("eth-test1")
+        );
+        assert!(plan.degradation_reason().unwrap().contains("eth-test1"));
     }
 
     #[test]

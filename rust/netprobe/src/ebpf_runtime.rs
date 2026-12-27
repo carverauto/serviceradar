@@ -92,6 +92,7 @@ pub struct NetprobeEbpfRuntime {
     // close those channels and disconnect the agent. Hold them open (no producer).
     _fingerprint_keepalive: Option<broadcast::Sender<FingerprintEvent>>,
     _dpi_keepalive: Option<broadcast::Sender<DpiEvent>>,
+    unresolved_interfaces: Vec<String>,
     _ebpf: Ebpf,
 }
 
@@ -197,6 +198,7 @@ impl NetprobeEbpfRuntime {
                 _sampling_runtime: Some(capture.sampling_runtime),
                 _fingerprint_keepalive: None,
                 _dpi_keepalive: capture.dpi_keepalive,
+                unresolved_interfaces: capture.unresolved_interfaces,
                 _ebpf: ebpf,
             }),
             Err(err) if default_route_capture => {
@@ -235,12 +237,20 @@ impl NetprobeEbpfRuntime {
             _sampling_runtime: None,
             _fingerprint_keepalive: Some(fingerprint_events),
             _dpi_keepalive: Some(dpi_events),
+            unresolved_interfaces: Vec::new(),
             _ebpf: ebpf,
         }
+    }
+
+    /// Configured interfaces that could not be resolved at startup and were
+    /// left out of capture.
+    pub fn unresolved_interfaces(&self) -> &[String] {
+        &self.unresolved_interfaces
     }
 }
 
 struct CaptureRuntimes {
+    unresolved_interfaces: Vec<String>,
     classifier_runtime: Option<AfXdpClassifierRuntime>,
     p0f_runtime: P0fSignatureRuntime,
     census_runtime: DeviceCensusRuntime,
@@ -332,14 +342,16 @@ fn start_capture(
     };
     default_route_carriers.carriers.extend(binding.confirmed);
     tap_interfaces.extend(binding.promoted);
-    *default_route_capture |=
-        default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
-    let has_tap = !tap_interfaces.is_empty();
+    let has_carrier_tap = default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
+    *default_route_capture |= has_carrier_tap;
     let tap_names = interface_names(&tap_interfaces);
     let mirror_names = interface_names(&binding.mirrors);
-    if !unresolved_mirrors.is_empty()
-        && let Err(err) = isolate_mirror_setup(has_tap, &unresolved_mirrors, || mirror_resolution)
-    {
+    if let Err(err) = isolate_unresolved_mirrors(
+        &default_route_carriers,
+        &config.capture_interfaces,
+        &unresolved_mirrors,
+        mirror_resolution,
+    ) {
         unload_xdp_program(ebpf);
         return Err(err);
     }
@@ -347,7 +359,7 @@ fn start_capture(
     // In mixed mode, a mirror failure disables only the mirror path, leaving
     // default-route capture as it is.
     let (mut active_af_xdp_interfaces, mut af_xdp_consumers) =
-        match isolate_mirror_setup(has_tap, &mirror_names, || binding.bound) {
+        match isolate_mirror_setup(has_carrier_tap, &mirror_names, || binding.bound) {
             Ok(Some(Some((consumers, _)))) => (binding.mirrors, Some(consumers)),
             Ok(Some(None)) => (Vec::new(), None),
             Ok(None) => {
@@ -494,6 +506,7 @@ fn start_capture(
     };
 
     Ok(CaptureRuntimes {
+        unresolved_interfaces: unresolved_mirrors,
         classifier_runtime,
         p0f_runtime,
         census_runtime,
@@ -577,6 +590,25 @@ where
     Ok((interfaces, unresolved, mirror_resolution))
 }
 
+// Interfaces that failed resolution are dropped with a warning only while a
+// confirmed default-route carrier is captured; otherwise the failure is fatal.
+fn isolate_unresolved_mirrors(
+    carriers: &DefaultRouteCarriers,
+    configured: &[String],
+    unresolved: &[String],
+    resolution: Result<()>,
+) -> Result<()> {
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    isolate_mirror_setup(
+        carriers.confirms_any_carrier(configured),
+        unresolved,
+        || resolution,
+    )
+    .map(|_| ())
+}
+
 fn isolate_mirror_setup<T, F>(
     has_tap_interfaces: bool,
     mirror_names: &[String],
@@ -602,9 +634,8 @@ where
 // order: confirmed default-route carriers, interfaces kept on the TC tap only
 // because discovery was incomplete, and dedicated mirrors. A carrier attach
 // failure is fatal. A later group's failure detaches only that group's links
-// and is reported as inactive while an earlier tap group remains attached;
-// with no surviving tap it is fatal. Returns (conservative tap active, mirrors
-// active).
+// and is reported as inactive while a confirmed carrier remains attached;
+// without one it is fatal. Returns (conservative tap active, mirrors active).
 fn attach_capture_tc_programs<P: TcProgramSet>(
     programs: &mut P,
     carrier_names: &[String],
@@ -622,10 +653,8 @@ fn attach_capture_tc_programs<P: TcProgramSet>(
             attach_tc_programs(programs, conservative_names)
         })?
         .is_some();
-    let has_tap =
-        !carrier_names.is_empty() || (conservative_active && !conservative_names.is_empty());
     let mirror_active = mirror_names.is_empty()
-        || isolate_mirror_setup(has_tap, mirror_names, || {
+        || isolate_mirror_setup(!carrier_names.is_empty(), mirror_names, || {
             attach_tc_programs(programs, mirror_names)
         })?
         .is_some();
@@ -1356,41 +1385,38 @@ fn ipv4_default_route_ifindexes_netlink() -> (Vec<u32>, io::Result<()>) {
     }
 }
 
+// A dump that fails part-way still contributes the routes and nexthop objects
+// received before the failure; the failure marks discovery incomplete.
 fn dump_ipv4_default_route_ifindexes_once() -> (Vec<u32>, io::Result<()>) {
     let mut routes = DefaultRoutes::default();
-    if let Err(err) = netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
+    let route_status = netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
         collect_default_route(msg_type, payload, &mut routes)
-    }) {
-        return (routes.ifindexes, Err(err));
-    }
-    default_route_ifindexes(routes, || {
+    });
+    let (ifindexes, nexthop_status) = default_route_ifindexes(routes, || {
         let mut nexthops = HashMap::new();
-        netlink_dump(&build_nexthop_dump_request(2), |msg_type, payload| {
+        let status = netlink_dump(&build_nexthop_dump_request(2), |msg_type, payload| {
             collect_nexthop(msg_type, payload, &mut nexthops)
-        })?;
-        Ok(nexthops)
-    })
+        });
+        (nexthops, status)
+    });
+    (ifindexes, route_status.and(nexthop_status))
 }
 
-// Combines inline route interfaces with resolved nexthop objects. A failure to
-// dump or resolve a referenced nexthop marks discovery incomplete while the
-// inline interfaces are retained.
+// Combines inline route interfaces with every nexthop object that resolves. A
+// failed nexthop dump or an unresolvable reference marks discovery incomplete
+// while all interfaces found are retained.
 fn default_route_ifindexes<F>(routes: DefaultRoutes, dump_nexthops: F) -> (Vec<u32>, io::Result<()>)
 where
-    F: FnOnce() -> io::Result<HashMap<u32, NexthopObject>>,
+    F: FnOnce() -> (HashMap<u32, NexthopObject>, io::Result<()>),
 {
     let mut ifindexes = routes.ifindexes;
     if routes.nexthop_ids.is_empty() {
         return (ifindexes, Ok(()));
     }
-    match dump_nexthops() {
-        Ok(nexthops) => {
-            let (resolved, status) = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops);
-            ifindexes.extend(resolved);
-            (ifindexes, status)
-        }
-        Err(err) => (ifindexes, Err(err)),
-    }
+    let (nexthops, dump_status) = dump_nexthops();
+    let (resolved, status) = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops);
+    ifindexes.extend(resolved);
+    (ifindexes, dump_status.and(status))
 }
 
 fn netlink_dump<F: FnMut(u16, &[u8])>(request: &[u8], mut on_message: F) -> io::Result<()> {
@@ -2708,8 +2734,8 @@ mod mode_tests {
         DefaultRouteCarriers, DefaultRoutes, NexthopObject, TcProgramSet, allowlist_entry_config,
         attach_capture_tc_programs, bind_mirrors_rechecking_routes, build_allowlist_entries,
         collect_default_route, collect_nexthop, default_route_carriers, default_route_ifindexes,
-        isolate_mirror_setup, netlink_align, parse_netlink_dump, partition_capture_interfaces,
-        resolve_capture_interfaces, resolve_nexthop_ifindexes,
+        isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align, parse_netlink_dump,
+        partition_capture_interfaces, resolve_capture_interfaces, resolve_nexthop_ifindexes,
     };
 
     // eBPF ABI (rust/netprobe/ebpf/src/lib.rs): INTERFACE_FLAG_TC_TAP = 1 << 0.
@@ -3035,6 +3061,50 @@ mod mode_tests {
     }
 
     #[test]
+    fn dumps_failing_mid_stream_keep_what_was_received_before_the_failure() {
+        let ebusy = encode_nlmsg(
+            nix::libc::NLMSG_DONE as u16,
+            0,
+            &(-nix::libc::EBUSY).to_ne_bytes(),
+        );
+
+        let mut route_stream = encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_UNICAST,
+            &[encode_rtattr(UAPI_RTA_NH_ID, &10u32.to_ne_bytes())],
+        );
+        route_stream.extend_from_slice(&ebusy);
+        let mut routes = DefaultRoutes::default();
+        let route_status = parse_netlink_dump(&route_stream, |msg_type, payload| {
+            collect_default_route(msg_type, payload, &mut routes)
+        })
+        .map(|_| ());
+        assert_eq!(routes.nexthop_ids, vec![10]);
+
+        let mut nexthop_stream = encode_nexthop_msg(&[
+            encode_rtattr(UAPI_NHA_ID, &10u32.to_ne_bytes()),
+            encode_rtattr(UAPI_NHA_OIF, &7u32.to_ne_bytes()),
+        ]);
+        nexthop_stream.extend_from_slice(&ebusy);
+        let (resolved, nexthop_status) = default_route_ifindexes(routes, || {
+            let mut nexthops = HashMap::new();
+            let status = parse_netlink_dump(&nexthop_stream, |msg_type, payload| {
+                collect_nexthop(msg_type, payload, &mut nexthops)
+            })
+            .map(|_| ());
+            (nexthops, status)
+        });
+
+        assert_eq!(resolved, vec![7]);
+        assert_eq!(
+            route_status.and(nexthop_status).unwrap_err().raw_os_error(),
+            Some(nix::libc::EBUSY)
+        );
+    }
+
+    #[test]
     fn missing_nexthop_object_keeps_interfaces_of_resolved_objects_as_confirmed_carriers() {
         let routes = DefaultRoutes {
             ifindexes: Vec::new(),
@@ -3048,7 +3118,7 @@ mod mode_tests {
                 group: Vec::new(),
             },
         );
-        let (resolved, status) = default_route_ifindexes(routes, || Ok(nexthops));
+        let (resolved, status) = default_route_ifindexes(routes, || (nexthops, Ok(())));
         assert_eq!(resolved, vec![7]);
         let status = status.unwrap_err();
         assert_eq!(status.kind(), std::io::ErrorKind::NotFound);
@@ -3094,7 +3164,10 @@ mod mode_tests {
         let routes = || parse_route_dump(&stream).unwrap().0;
 
         let (retained, status) = default_route_ifindexes(routes(), || {
-            Err(std::io::Error::from_raw_os_error(nix::libc::EOPNOTSUPP))
+            (
+                HashMap::new(),
+                Err(std::io::Error::from_raw_os_error(nix::libc::EOPNOTSUPP)),
+            )
         });
         assert_eq!(retained, vec![5]);
         assert_eq!(
@@ -3102,7 +3175,7 @@ mod mode_tests {
             Some(nix::libc::EOPNOTSUPP)
         );
 
-        let (retained, status) = default_route_ifindexes(routes(), || Ok(HashMap::new()));
+        let (retained, status) = default_route_ifindexes(routes(), || (HashMap::new(), Ok(())));
         assert_eq!(retained, vec![5]);
         assert_eq!(status.unwrap_err().kind(), std::io::ErrorKind::NotFound);
 
@@ -3114,7 +3187,7 @@ mod mode_tests {
                 group: Vec::new(),
             },
         );
-        let (mut resolved, status) = default_route_ifindexes(routes(), || Ok(nexthops));
+        let (mut resolved, status) = default_route_ifindexes(routes(), || (nexthops, Ok(())));
         status.unwrap();
         resolved.sort_unstable();
         assert_eq!(resolved, vec![5, 7]);
@@ -3339,23 +3412,24 @@ mod mode_tests {
             }
         };
 
+        let carriers = known_carriers(&["eth0"]);
         let (interfaces, unresolved, mirror_resolution) =
-            resolve_capture_interfaces(&names, &known_carriers(&["eth0"]), resolve).unwrap();
+            resolve_capture_interfaces(&names, &carriers, resolve).unwrap();
         assert_eq!(interfaces, vec![iface("eth0", 2, 1)]);
         assert_eq!(unresolved, vec!["eth-mirror1".to_owned()]);
         let (taps, mirrors) = partition_capture_interfaces(&interfaces, |name| name == "eth0");
         assert_eq!(taps, vec![iface("eth0", 2, 1)]);
         assert!(mirrors.is_empty());
-        assert!(matches!(
-            isolate_mirror_setup(true, &unresolved, || mirror_resolution),
-            Ok(None)
-        ));
+        isolate_unresolved_mirrors(&carriers, &names, &unresolved, mirror_resolution).unwrap();
 
         let mirror_only = vec!["eth-mirror1".to_owned()];
+        let no_carriers = known_carriers(&[]);
         let (interfaces, unresolved, mirror_resolution) =
-            resolve_capture_interfaces(&mirror_only, &known_carriers(&[]), resolve).unwrap();
+            resolve_capture_interfaces(&mirror_only, &no_carriers, resolve).unwrap();
         assert!(interfaces.is_empty());
-        let err = isolate_mirror_setup(false, &unresolved, || mirror_resolution).unwrap_err();
+        let err =
+            isolate_unresolved_mirrors(&no_carriers, &mirror_only, &unresolved, mirror_resolution)
+                .unwrap_err();
         assert!(format!("{err:#}").contains("eth-mirror1 vanished"));
 
         let tap_failure =
@@ -3381,10 +3455,29 @@ mod mode_tests {
             partition_capture_interfaces(&interfaces, |name| carriers.contains(name));
         assert_eq!(taps, vec![iface("eth0", 2, 1)]);
         assert!(mirrors.is_empty());
-        assert!(matches!(
-            isolate_mirror_setup(!taps.is_empty(), &unresolved, || mirror_resolution),
-            Ok(None)
-        ));
+        isolate_unresolved_mirrors(&carriers, &names, &unresolved, mirror_resolution).unwrap();
+
+        let mirrors_only = vec!["eth-mirror1".to_owned(), "eth-mirror2".to_owned()];
+        let no_confirmed = incomplete_carriers();
+        let mirror2_vanished = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
+            match name {
+                "eth-mirror1" => Ok(vec![iface("eth-mirror1", 3, 1)]),
+                other => anyhow::bail!("{other} vanished"),
+            }
+        };
+        let (interfaces, unresolved, mirror_resolution) =
+            resolve_capture_interfaces(&mirrors_only, &no_confirmed, mirror2_vanished).unwrap();
+        let (taps, _) =
+            partition_capture_interfaces(&interfaces, |name| no_confirmed.contains(name));
+        assert_eq!(taps, vec![iface("eth-mirror1", 3, 1)]);
+        let err = isolate_unresolved_mirrors(
+            &no_confirmed,
+            &mirrors_only,
+            &unresolved,
+            mirror_resolution,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("eth-mirror2 vanished"));
 
         let carrier_vanished = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
             match name {
