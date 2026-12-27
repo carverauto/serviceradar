@@ -1,0 +1,11 @@
+[package]
+name = "serviceradar-ownership-index"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Compact pure-Rust endpoint ownership shard store and binary wire codec for streaming flow attribution"
+
+[lib]
+name = "serviceradar_ownership_index"
+path = "src/lib.rs"

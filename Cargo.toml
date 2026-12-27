@@ -38,6 +38,7 @@ members = [
     "rust/afpacket",
     "rust/netprobe",
     "rust/workload-identity",
+    "rust/ownership-index",
     "rust/powerdns",
     "rust/flow-collector",
     "rust/srql",

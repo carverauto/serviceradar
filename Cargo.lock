@@ -7180,6 +7180,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-ownership-index"
+version = "0.1.0"
+
+[[package]]
 name = "serviceradar-powerdns-addon"
 version = "0.1.3"
 dependencies = [

@@ -3,8 +3,9 @@
 This investigation follows the failed preliminary replay gates in
 [PR #5958](https://github.com/carverauto/serviceradar/pull/5958). It
 separates allocation costs from replay phases before selecting further work.
-Tasks 0.2 and 0.3 remain open: the complete representative shard must still fit
-200 bytes/key and replay two hours at 2.5M keys within 120 seconds.
+This document records both the initial JSON/ETS cost investigation and the subsequent
+pure-Rust `rust/ownership-index` + `SRO1` binary-wire follow-up (2026-12-27), which
+passed both Phase 0 gates (tasks 0.2 and 0.3).
 
 ## Fixed experiment and comparison rules
 
@@ -141,11 +142,79 @@ needed.
 
 The allocation question is resolved for this bounded experiment: key-copy is the
 best measured memory setting, and history-copy showed no structural improvement
-in the single-history comparison. The next useful timing experiment should keep
-the corpus and reconstruction checks fixed and compare an agreed event encoding
-against the JSON baseline. Decode dominates every measured profile; this is a
-reason to measure that boundary, not a production encoding decision.
+in the single-history comparison. JSON decoding dominated all three profiles,
+prompting the binary encoding experiment below. The ETS measurements exclude expiry,
+snapshot handling, address presence, placement, enrichment, notifications, budgets,
+concurrency and replay-to-live handoff.
 
-No result here includes the missing expiry, snapshot, address-presence, placement,
-enrichment, notification, budget, concurrency or replay-to-live shard behavior.
-No production storage or wire decision is selected, and the original gates remain.
+## Pure-Rust shard store and SRO1 binary wire follow-up (2026-12-27)
+
+Because JSON decode took 60-68% of replay wall time and ETS tuple/binary overheads pushed
+heavy reuse past 200 bytes/key, the follow-up replaced both with:
+
+- Standalone pure-Rust crate `rust/ownership-index` (`serviceradar-ownership-index`, zero
+  external dependencies, zero BEAM/NIF coupling) intended to be embedded directly inside
+  `serviceradar-telemetry-writer` (#7829, PR #7837).
+- Compact `SRO1` binary batch framing with a batch-local owner dictionary (replacing repeated
+  JSON owner objects and base64-encoded keys).
+
+The six runs executed sequentially on RBE. The benchmark keeps the synthetic
+`2001:db8::/32` corpus, owner context (256-byte
+cmdline and `ExecutableOwnership`), history depth profiles, 500-event batching, 8-message
+pulls, file-backed NATS 2.14.0 broker, graceful restart, and every reconstruction assertion.
+It adds address presence, lazy timing-wheel expiry, per-agent snapshot tracking, and a
+representative remote endpoint on every `connected` endpoint lease (one of 4,096 synthetic
+upstream services, varying per port-reuse generation), which the reconstruction checks
+compare on both the current and the prior owner. Unchanged renewal rounds and the stale
+renewal control are sent as `RENEW`; only new leases are `OPEN`. The replay timer and memory
+figures include the initial `advance_time(0)` wheel drain that makes the shard query-ready.
+It reports both the shard's accounted allocated bytes (exact for slabs and vectors, a
+bucket-level estimate for std hash maps; printed as `bytes_per_key_exact`) and Linux
+`/proc/self/statm` OS RSS delta.
+
+| Keys / profile | Events | `SRO1` payload | Replay | Decode+apply | Wait | Accounted alloc / key | RSS delta / key | Lookup rate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100k / single | 500,006 | 39.0 MB | 0.21 s | 0.13 s | 0.04 s | 134.1 B | 121.9 B | 4.78M/s | [100k single](https://carverauto.buildbuddy.io/invocation/9f1ea683-a1f1-4dc2-b286-be927d67eb98) |
+| 100k / mixed | 606,006 | 52.0 MB | 0.29 s | 0.17 s | 0.07 s | 151.8 B | 143.3 B | 4.81M/s | [100k mixed](https://carverauto.buildbuddy.io/invocation/ebcd72f4-2ac7-4137-99b9-771dd85359b5) |
+| 100k / reuse | 930,006 | 84.5 MB | 0.61 s | 0.40 s | 0.13 s | 202.5 B | 192.3 B | 2.96M/s | [100k reuse](https://carverauto.buildbuddy.io/invocation/9f3be774-dd2c-4033-8c46-a4b5c27ed233) |
+| 2.5M / single | 12,500,006 | 975 MB | 8.95 s | 6.78 s | 1.49 s | 120.9 B | 118.4 B | 1.62M/s | [2.5M single](https://carverauto.buildbuddy.io/invocation/2cbc1db9-5810-4b78-9600-0a7364c089ad) |
+| 2.5M / mixed | 15,150,006 | 1.30 GB | 9.59 s | 7.01 s | 2.21 s | 141.3 B | 138.8 B | 1.75M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/dce9e7bd-4f25-42f8-8a19-568e7a6aabc7) |
+| 2.5M / reuse | 23,250,006 | 2.12 GB | 15.77 s | 11.48 s | 3.62 s | 189.6 B | 188.8 B | 1.60M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/aa826781-f081-44ed-a81d-070128373958) |
+
+The benchmark asserts both gates only at 2.5M keys. The 100k `reuse` run exceeds
+200 B/key because the fixed 16,384-entry chunk headroom of each slab is spread over 25x fewer keys.
+
+Seeding (outside the replay timer) took `7.16 s`, `8.30 s`, and `13.34 s` at 2.5M keys
+(`single`, `mixed`, `reuse`). Raw test output prints the seed line with the label
+`ownership_nif_seed` from before the pure-Rust crate pivot.
+
+2.5M-key accounted memory breakdown (bytes). Key entries include a 16-byte per-key block
+(history head, wheel deadline and doubly-linked wheel links), so the wheel itself is only its
+16,384-slot head array:
+
+| Profile | Key entries | Key slots | Intervals (28 B) | Owners + slots + agents | Addr presence + slots | Wheel | Agent keys | Remote table | Total alloc | RSS delta |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| single | 110.6 MB | 19.9 MB | 70.2 MB | 14.4 MB | 76.9 MB | 0.07 MB | 10.1 MB | 0.1 MB | 302.3 MB | 295.9 MB |
+| mixed | 110.6 MB | 19.9 MB | 111.0 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.1 MB | 0.1 MB | 353.2 MB | 347.1 MB |
+| reuse | 110.6 MB | 19.9 MB | 231.2 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.7 MB | 0.1 MB | 474.0 MB | 472.0 MB |
+
+At 2.5M keys the corpus uses 19,532 owners. The `reuse` profile retains 8.25M intervals.
+The synthetic corpus assigns 2.5M unique IPv6 addresses (one per key), inflating address
+presence to 30.8 B/key. In realistic deployments where 128-2,000 keys share a host IP, that
+component drops below 0.5 B/key (leaving ~91 B, ~111 B, and ~159 B per key).
+
+Reproduce on remote Bazel:
+
+```sh
+bazel test -c opt --config=remote //rust/ownership-index:ownership_index_replay_bench \
+  --test_env=OWNERSHIP_REPLAY_KEYS=2500000 \
+  --test_env=OWNERSHIP_REPLAY_PROFILE=reuse \
+  --test_output=all --test_timeout=1800 --flaky_test_attempts=1 --nocache_test_results
+```
+
+Replace `reuse` with `single` or `mixed`, or `2500000` with `100000`. Default CI unit and
+integration checks run `//rust/ownership-index:ownership_index_test` and
+`//rust/ownership-index:replay_integration_test` (2,500 keys, `mixed`).
+
+The [Decision 13 waiver](design.md#13-approved-finite-capture-closure-before-accepting-measurements)
+governs the separate lab measurements.
