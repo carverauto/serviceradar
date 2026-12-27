@@ -39,7 +39,6 @@ const ONVIF_TYPE_ALLOWLIST: &[&str] = &[
     "NetworkVideoTransmitter",
     "NetworkVideoDisplay",
     "NetworkVideoStorage",
-    "Device",
 ];
 
 pub fn parse_rtsp_or_onvif(payload: &[u8]) -> Option<CameraObservation> {
@@ -177,7 +176,7 @@ mod tests {
 </d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#;
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.protocol, CameraProtocol::OnvifWsDiscovery);
-        assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter", "Device"]);
+        assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter"]);
         assert_eq!(obs.hardware, vec!["CAM-100"]);
         assert!(!format!("{obs:?}").contains("Lobby"));
         assert!(!format!("{obs:?}").contains("secret-site"));
@@ -248,6 +247,15 @@ mod tests {
         assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter"]);
         assert_eq!(obs.hardware, vec!["CAM-200"]);
         assert!(parse_rtsp_or_onvif(&hello[..hello.len() - 30]).is_none());
+    }
+
+    #[test]
+    fn generic_ws_discovery_device_is_not_onvif() {
+        let printer = br#"<s:Envelope><s:Body><d:ProbeMatches><d:ProbeMatch>
+<d:Types>wsdp:Device wprt:PrintDeviceType</d:Types>
+<d:Scopes>http://printer01.example.com/scope</d:Scopes>
+</d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#;
+        assert!(parse_rtsp_or_onvif(printer).is_none());
     }
 
     #[test]

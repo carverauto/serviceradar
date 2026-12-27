@@ -32,7 +32,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440";
+    "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -806,32 +806,23 @@ impl ClassifierEngine {
         let role = compatible.iter().find_map(|rule| rule.set.role.clone());
         let purdue_level = compatible.iter().find_map(|rule| rule.set.purdue_level);
 
-        // Model ambiguity rule: omit `model` whenever observed model hints and
-        // compatible rule outcomes name more than one distinct model.
+        // Model ambiguity rule: omit `model` whenever any retained evidence or
+        // matching rule names more than one distinct model; otherwise emit only
+        // a model reported by evidence compatible with the winning class.
         let compatible_hints: Vec<&FamilyHints> = compatible
             .iter()
             .filter_map(|rule| host.families.get(&rule.family).map(|state| &state.hints))
             .collect();
-        let mut models: BTreeMap<String, &str> = BTreeMap::new();
-        for candidate in compatible_hints
-            .iter()
-            .flat_map(|hints| hints.models.iter().map(String::as_str))
-            .chain(
-                compatible
-                    .iter()
-                    .filter_map(|rule| rule.set.model.as_deref()),
-            )
-        {
-            let trimmed = candidate.trim();
-            if !trimmed.is_empty() {
-                models
-                    .entry(trimmed.to_ascii_lowercase())
-                    .or_insert(trimmed);
-            }
-        }
-        let model = match models.len() {
-            1 => models.values().next().map(|model| (*model).to_owned()),
-            _ => None,
+        let all_models = distinct_models(
+            host.families.values().map(|state| &state.hints),
+            family_matches.iter().map(|(rule, _)| *rule),
+        );
+        let model = if all_models.len() > 1 {
+            None
+        } else {
+            let compatible_models =
+                distinct_models(compatible_hints.iter().copied(), compatible.iter().copied());
+            compatible_models.into_values().next()
         };
 
         let disagreement = has_disagreement(&family_matches, &asset_class, vendor_name.as_deref());
@@ -955,6 +946,25 @@ impl ClassificationCoalescer {
         *last = Some((digest, now));
         true
     }
+}
+
+fn distinct_models<'a>(
+    hints: impl Iterator<Item = &'a FamilyHints>,
+    rules: impl Iterator<Item = &'a ClassificationRule>,
+) -> BTreeMap<String, String> {
+    let mut models = BTreeMap::new();
+    for candidate in hints
+        .flat_map(|hints| hints.models.iter().map(String::as_str))
+        .chain(rules.filter_map(|rule| rule.set.model.as_deref()))
+    {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            models
+                .entry(trimmed.to_ascii_lowercase())
+                .or_insert_with(|| trimmed.to_owned());
+        }
+    }
+    models
 }
 
 fn has_disagreement(
@@ -1106,7 +1116,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440"
+            "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2"
         );
     }
 
@@ -1148,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn disagreement_caps_confidence_and_keeps_only_the_winners_model() {
+    fn disagreement_caps_confidence_and_omits_conflicting_models() {
         let mut engine = test_engine(CaptureFlags::default());
         let anchor = AnchorKey::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x22]);
 
@@ -1180,7 +1190,7 @@ mod tests {
 
         assert!(obs.disagreement);
         assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
-        assert_eq!(obs.model.as_deref(), Some("Model-B"));
+        assert_eq!(obs.model, None);
         assert_eq!(obs.evidence_sources.len(), 2);
         assert!(obs.evidence_sources.iter().any(|e| e.disagreement));
     }
@@ -1733,7 +1743,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "7e48eb154500d89ca6825d78c3a23793641453b081e10829e2be3f73a057c440"
+            "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);

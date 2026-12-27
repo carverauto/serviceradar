@@ -66,7 +66,7 @@ fn parse_ipp_binary(slice: &[u8]) -> Option<PrinterObservation> {
     }
     let major = slice[0];
     let minor = slice[1];
-    if !matches!((major, minor), (1, 0) | (1, 1) | (2, 0) | (2, 1)) {
+    if !matches!((major, minor), (1, 0) | (1, 1) | (2, 0) | (2, 1) | (2, 2)) {
         return None;
     }
     let op_or_status = u16::from_be_bytes([slice[2], slice[3]]);
@@ -115,6 +115,14 @@ mod tests {
         let ipp_bin = [0x02, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x01, 0x01];
         let obs = parse_ipp_or_jetdirect(&ipp_bin, false).expect("IPP binary parses");
         assert_eq!(obs.protocol, PrintProtocol::Ipp);
+
+        let ipp_2_2 = [0x02, 0x02, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x01, 0x01];
+        let obs = parse_ipp_or_jetdirect(&ipp_2_2, false).expect("IPP/2.2 binary parses");
+        assert_eq!(obs.protocol, PrintProtocol::Ipp);
+        let mut framed_2_2 = b"HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\n\r\n".to_vec();
+        framed_2_2.extend_from_slice(&ipp_2_2);
+        assert!(parse_ipp_or_jetdirect(&framed_2_2, false).is_some());
+        assert!(parse_ipp_or_jetdirect(&[0x02, 0x03, 0x00, 0x0b, 0, 0, 0, 1, 1], false).is_none());
 
         let pjl = b"\x1b%-12345X@PJL INFO ID\r\n\"ExampleLaser 4000\"\r\n\x0c";
         let obs = parse_ipp_or_jetdirect(pjl, false).expect("PJL parses");

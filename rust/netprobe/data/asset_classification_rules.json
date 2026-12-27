@@ -78,20 +78,6 @@
       }
     },
     {
-      "id": "dhcp-vclass-android-mobile",
-      "enabled": true,
-      "family": "dhcp",
-      "priority": 625,
-      "confidence": 76,
-      "match": {
-        "dhcp_vendor_class_contains": ["android-dhcp"]
-      },
-      "set": {
-        "asset_class": "mobile",
-        "os_family": "Android"
-      }
-    },
-    {
       "id": "onvif-nvt-camera",
       "enabled": true,
       "family": "rtsp_onvif",
