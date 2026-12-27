@@ -197,7 +197,9 @@ Template binding review has two phases:
    `review_ticket`. Optional fields are `input_schema`, `input_classifications`,
    and `approval_ttl_seconds`. Memberships must be approved, current, enabled,
    unique, and belong to that controller/inventory.
-2. Inspect the returned `review` and `review_digest`. Submit the same request to
+2. Inspect the returned `review` and `review_digest`. The review's
+   `selected_memberships` list the membership ID, AWX host ID and host name
+   read for each selected membership during preparation. Submit the same request to
    `POST /ansible-template-bindings`, adding `expected_review_digest`. The
    service repeats brokered AWX reads and requires the review digest to match
    before creating the approved version. It does not accept a caller-supplied
