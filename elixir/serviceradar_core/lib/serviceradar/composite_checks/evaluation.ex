@@ -309,9 +309,10 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
   The authoring preview calls this directly, which is what guarantees preview
   and production cannot disagree.
 
-  `:targets` evaluates `{key, uid}` pairs instead of `uids`, so one uid can be
-  evaluated more than once from one read of its device data. `:validation_coverage`
-  is then keyed by `key`, and each row carries its key as `:target`.
+  `uids` determines which live devices to load. Pass `:targets` as a list of
+  `{key, uid}` pairs to evaluate several addresses from one read of a device's
+  data. Only pairs whose UID was loaded produce rows. With this option,
+  `:validation_coverage` is keyed by `key`, and each row returns it as `:target`.
   """
   @spec evaluate_devices(struct(), [struct()], [struct()], [String.t()], keyword()) ::
           {:ok, [map()]}
