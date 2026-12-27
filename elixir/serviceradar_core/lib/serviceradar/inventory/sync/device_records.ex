@@ -119,7 +119,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # two batches.
       Map.update(acc, device_id, record, fn existing ->
         metadata =
-          merge_awx_memberships(record.metadata || %{}, existing.metadata, record.metadata)
+          merge_awx_metadata(record.metadata || %{}, existing.metadata, record.metadata)
 
         AttributeStrength.fold_ranked(existing, record, %{record | metadata: metadata})
       end)
@@ -145,7 +145,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # sitting under the second update's vendor.
       |> MacVendor.strip_provenance()
       |> Map.merge(incoming.metadata || %{})
-      |> merge_awx_memberships(existing.metadata, incoming.metadata)
+      |> merge_awx_metadata(existing.metadata, incoming.metadata)
 
     merged_tags = Map.merge(existing.tags || %{}, incoming.tags || %{})
     merged_os = Map.merge(existing.os || %{}, incoming.os || %{})
@@ -197,12 +197,18 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
     end
   end
 
-  defp merge_awx_memberships(merged, existing_meta, incoming_meta) do
+  defp merge_awx_metadata(merged, existing_meta, incoming_meta) do
     memberships =
       Map.merge(
         IntegrationIdentity.awx_memberships(existing_meta),
         IntegrationIdentity.awx_memberships(incoming_meta)
       )
+
+    merged =
+      case {Map.get(merged, "awx"), existing_meta} do
+        {nil, %{"awx" => awx}} when is_map(awx) -> Map.put(merged, "awx", awx)
+        _ -> merged
+      end
 
     if map_size(memberships) == 0,
       do: merged,

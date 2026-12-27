@@ -1130,7 +1130,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     merged_input = Map.merge(stringify_map(device), base)
 
     if awx_context?(base, merged_input, envelope) do
-      case HypervisorEnrichmentIngestor.extract_awx_proxmox_info(merged_input) do
+      merged_input
+      |> split_mac_fields()
+      |> HypervisorEnrichmentIngestor.extract_awx_proxmox_info()
+      |> case do
         nil -> base
         info -> apply_awx_proxmox_info(base, info)
       end
@@ -1217,7 +1220,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     merged_input = Map.merge(stringify_map(device), base)
 
     if awx_context?(base, merged_input, envelope) do
-      info = HypervisorEnrichmentIngestor.extract_awx_proxmox_info(merged_input)
+      info =
+        merged_input
+        |> split_mac_fields()
+        |> HypervisorEnrichmentIngestor.extract_awx_proxmox_info()
       ansible_host = extract_allowed_ansible_host(base, device)
 
       sanitized_meta =
@@ -1297,6 +1303,33 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         meta
     end
   end
+
+  defp split_mac_fields(input) do
+    input
+    |> split_mac_values()
+    |> update_map_value("awx", &split_mac_fields/1)
+    |> update_map_value("variables", fn vars ->
+      vars |> HypervisorEnrichmentIngestor.parse_awx_variables() |> split_mac_values()
+    end)
+  end
+
+  defp update_map_value(map, key, fun) do
+    case Map.get(map, key) do
+      nil -> map
+      value when is_map(value) or is_binary(value) -> Map.put(map, key, fun.(value))
+      _ -> map
+    end
+  end
+
+  defp split_mac_values(map) when is_map(map) do
+    Map.new(map, fn {key, value} ->
+      if to_string(key) in ["mac_addresses", "proxmox_hwaddr"],
+        do: {key, atomic_macs(value)},
+        else: {key, value}
+    end)
+  end
+
+  defp split_mac_values(other), do: other
 
   defp maybe_put_awx_memberships(metadata) do
     case IntegrationIdentity.awx_memberships(metadata) do

@@ -984,6 +984,106 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert device_metadata(integration_owner(scoped_id))["integration_type"] == "awx"
     end
 
+    test "a mixed MAC field naming the locally administered MAC first still admits the other",
+         %{actor: actor, suffix: suffix} do
+      controller = "ctrl-lafirst-#{suffix}"
+      scoped_id = "awx:v2:#{controller}:host:1"
+
+      payload =
+        awx_batch_payload([
+          %{
+            "integration_id" => scoped_id,
+            "awx" => %{
+              "controller_id" => controller,
+              "inventory_id" => 3,
+              "host_id" => 1,
+              "mac_addresses" => ["02:00:5E:00:53:15,00:00:5E:00:53:14"]
+            }
+          }
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      owner_uid = integration_owner(scoped_id)
+      meta = device_metadata(owner_uid)
+      assert meta["mac_addresses"] == ["00005E005314"]
+      assert meta["awx"]["mac_addresses"] == ["00:00:5E:00:53:14"]
+
+      assert Repo.query!(
+               """
+               SELECT device_id FROM platform.device_identifiers
+               WHERE identifier_type = 'mac' AND identifier_value = '00005E005314'
+               """,
+               []
+             ).rows == [[owner_uid]]
+    end
+
+    for order <- [:awx_first, :awx_last] do
+      test "a non-AWX observation of the device keeps its AWX block (#{order})",
+           %{actor: actor, suffix: suffix} do
+        ip = test_ip("198.51.100")
+        controller = "ctrl-fold-#{suffix}"
+        {owner_uid, _} = create_awx_record!(actor, suffix)
+        scoped_id = "awx:v2:#{controller}:host:1"
+        register_identifier!(actor, owner_uid, :integration_id, scoped_id, "awx")
+        sibling_id = "integration-fold-#{suffix}"
+        register_identifier!(actor, owner_uid, :integration_id, sibling_id, "integration-test")
+
+        awx_envelope = %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "awx",
+          "devices" => [
+            %{
+              "device_id" => scoped_id,
+              "hostname" => "host#{suffix}",
+              "ip" => ip,
+              "type" => "host",
+              "metadata" => %{
+                "integration_id" => scoped_id,
+                "awx" => %{
+                  "controller_id" => controller,
+                  "inventory_id" => 3,
+                  "host_id" => 1,
+                  "host_name" => "host#{suffix}",
+                  "ansible_host" => ip
+                }
+              }
+            }
+          ]
+        }
+
+        sibling_envelope = %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "integration-test",
+          "devices" => [
+            %{
+              "device_id" => sibling_id,
+              "hostname" => "host#{suffix}",
+              "type" => "host",
+              "metadata" => %{
+                "integration_type" => "test-integration",
+                "integration_id" => sibling_id
+              }
+            }
+          ]
+        }
+
+        envelopes =
+          if unquote(order) == :awx_first,
+            do: [awx_envelope, sibling_envelope],
+            else: [sibling_envelope, awx_envelope]
+
+        payload = %{"status" => "OK", "device_discovery" => envelopes}
+
+        assert :ok =
+                 DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+        meta = device_metadata(owner_uid)
+        assert meta["awx"]["ansible_host"] == ip
+        assert meta["awx_memberships"]["#{controller}:3:1"]["ansible_host"] == ip
+      end
+    end
+
     test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
          %{actor: actor, suffix: suffix} do
       shared_mac = mac(suffix, 24)
