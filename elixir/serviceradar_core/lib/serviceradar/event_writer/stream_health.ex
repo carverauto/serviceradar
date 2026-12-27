@@ -14,6 +14,7 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.LeafSources
   alias ServiceRadar.Infrastructure.HealthEvent
 
   require Logger
@@ -25,6 +26,17 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
             ) ::
               :ok
   @callback consumer_setup_recovered(stream :: String.t(), attempts :: pos_integer()) :: :ok
+  @callback leaf_source_lag(
+              stream :: String.t(),
+              source :: map(),
+              status :: leaf_status(),
+              previous_status :: leaf_status() | nil
+            ) :: :ok
+  @optional_callbacks leaf_source_lag: 4
+
+  @type leaf_status :: :healthy | :lagging | :stalled | :error
+
+  @leaf_degraded [:stalled, :error]
 
   @entity_prefix "event-writer:"
 
@@ -58,6 +70,87 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
 
     record(stream, :degraded, :healthy, :recovery, %{"failed_attempts" => attempts})
     :ok
+  end
+
+  @doc """
+  Reports JetStream leaf-source replication status for a hub stream sourcing
+  from an edge leaf domain.
+
+  Telemetry is emitted for every observation. A health event is recorded only
+  on a transition: entering `:stalled`/`:error` from any other (or no)
+  previous status records `:degraded`, and leaving them records `:healthy`.
+  The health entity is keyed by stream, edge JetStream domain and source name,
+  so the same stream sourced from different edge sites is tracked separately.
+  """
+  @spec leaf_source_lag(String.t(), map(), leaf_status(), leaf_status() | nil) :: :ok
+  def leaf_source_lag(stream, source, status, previous_status \\ nil)
+      when is_binary(stream) and is_map(source) and
+             status in [:healthy, :lagging, :stalled, :error] do
+    lag = Map.get(source, :lag, 0) || 0
+    active = Map.get(source, :active)
+    name = Map.get(source, :name)
+    error = Map.get(source, :error)
+    api = get_in(source, [:external, "api"])
+    domain = LeafSources.source_domain(source)
+
+    measurements = %{count: 1, lag: lag}
+
+    measurements =
+      if is_integer(active), do: Map.put(measurements, :active, active), else: measurements
+
+    :telemetry.execute(
+      [:serviceradar, :event_writer, :leaf_source, status],
+      measurements,
+      %{
+        stream: stream,
+        source_name: name,
+        source_domain: domain,
+        external_api: api,
+        status: status,
+        error: if(error, do: inspect(error))
+      }
+    )
+
+    metadata = %{
+      "source_name" => name,
+      "source_domain" => domain,
+      "external_api" => api,
+      "lag" => lag,
+      "active" => active,
+      "status" => Atom.to_string(status),
+      "error" => if(error, do: inspect(error))
+    }
+
+    case leaf_transition(previous_status, status) do
+      :degraded ->
+        stream
+        |> leaf_entity(domain, name)
+        |> record(:healthy, :degraded, :leaf_source_stalled, metadata)
+
+      :recovered ->
+        stream
+        |> leaf_entity(domain, name)
+        |> record(:degraded, :healthy, :recovery, metadata)
+
+      :none ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @doc "Health entity suffix for one leaf source of `stream`."
+  @spec leaf_entity(String.t(), String.t() | nil, String.t() | nil) :: String.t()
+  def leaf_entity(stream, domain, name), do: "#{stream}:source:#{domain || "local"}:#{name}"
+
+  @doc "Which health event, if any, a leaf-source status change records."
+  @spec leaf_transition(leaf_status() | nil, leaf_status()) :: :degraded | :recovered | :none
+  def leaf_transition(previous, current) do
+    cond do
+      current in @leaf_degraded and previous not in @leaf_degraded -> :degraded
+      current not in @leaf_degraded and previous in @leaf_degraded -> :recovered
+      true -> :none
+    end
   end
 
   @doc """

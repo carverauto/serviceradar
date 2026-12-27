@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
   alias ServiceRadar.Plugins.AddonStatus
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.RetiredNativeAddons
+  alias ServiceRadar.Webhooks.Edge
   alias ServiceRadarWebNG.AgentCapabilities
   alias ServiceRadarWebNG.DeclarativeChecks
   alias ServiceRadarWebNG.Plugins.AddonFleet
@@ -1687,9 +1688,11 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
   defp stale_drift(%AddonStatus{} = status),
     do: {:stale, "Last reported #{status.state} at #{status.reported_at}; no current report."}
 
-  defp unhealthy_addon_status?(%AddonStatus{state: state, degradation_reason: reason}) do
+  defp unhealthy_addon_status?(%AddonStatus{state: state, degradation_reason: reason} = status) do
     state = state |> to_string() |> String.downcase()
-    state in ["unhealthy", "degraded", "failed", "circuit_open"] or present_text(reason) != nil
+
+    state in ["unhealthy", "degraded", "failed", "circuit_open"] or
+      (present_text(reason) != nil and is_nil(Edge.backlog(status)))
   end
 
   defp addon_arch_unsupported?(%AddonPackage{artifacts: artifacts}, %AddonStatus{} = status, agent)

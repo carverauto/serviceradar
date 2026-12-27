@@ -106,6 +106,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLiveTest do
     assert html =~ rdp_recording.id
   end
 
+  test "a recording the user may not view reads as one that does not exist", %{conn: conn} do
+    user = AccountsFixtures.user_fixture(%{role: :viewer})
+    user = grant_permissions(user, ["devices.remote_access.rdp.open"])
+    owner = AccountsFixtures.user_fixture(%{role: :viewer})
+    hidden = recording_fixture(owner, protocol: :rdp, store_payloads?: false)
+    conn = log_in_user(conn, user)
+
+    for id <- [Ecto.UUID.generate(), hidden.id] do
+      {:ok, lv, _html} = live(conn, ~p"/settings/networks/recordings/#{id}")
+
+      assert has_element?(lv, "#flash-error", "Recording was not found")
+    end
+  end
+
   defp register_and_log_in_admin_user(%{conn: conn}) do
     user = AccountsFixtures.user_fixture(%{role: :admin})
     scope = Scope.for_user(user)

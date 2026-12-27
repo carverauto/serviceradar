@@ -12,6 +12,8 @@ regexes = [
   '''lookup_key":"(?:d33a54fc-5181-8ccd-bbd9-3ce04269ccd5|9a957b63-dcdb-811a-bb72-eeb900f947eb|ae70d05b-c202-85fb-b018-6020c2ad8e6b|65882bc3-9ac8-8cd5-a979-958b54c21406|d0e7d95d-adc0-8d06-b115-2dde6a813fb8|1b1ba2c6-0ec1-8d1e-8e74-76e41acba1a3)''',
   '''assertion_key":"(?:573ec3f9c352d782c5431d1e847c1d620a2da4dec9250bfbc79fa0cf1a794b73|90224ffd095e753bf425fb231f026ea5487dd643130e6aa5b062e8e12553c285)''',
   '''lookup_key == "65882bc3-9ac8-8cd5-a979-958b54c21406"''',
+  # Deterministic synthetic metric series_key hashes in telemetry-writer Gate W2 parity oracle.
+  '''series_key": "(?:9b7d7804fd07f3f05fca6e301613b6de|4b860613f4c33db86e84f4be10282187)''',
 ]
 # Both Cargo vendor trees.
 #

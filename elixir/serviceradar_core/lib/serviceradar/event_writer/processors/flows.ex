@@ -41,6 +41,7 @@ defmodule ServiceRadar.EventWriter.Processors.Flows do
   alias ServiceRadar.EventWriter.FlowAppClassifier
   alias ServiceRadar.EventWriter.FlowEnrichment
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.Observability.FlowPubSub
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
 
@@ -786,12 +787,20 @@ defmodule ServiceRadar.EventWriter.Processors.Flows do
         dst_ip: ip_bytes_to_string(flow.dst_addr),
         bytes: flow.bytes || 0,
         packets: flow.packets || 0,
+        idempotency_key: bgp_idempotency_key(metadata),
         metadata: %{
           sampler_address: ip_bytes_to_string(flow.sampler_address),
           subject: metadata[:subject],
           flow_source: flow_source_label(flow.type)
         }
       }
+    end
+  end
+
+  defp bgp_idempotency_key(metadata) do
+    case StableId.message_identity(metadata) do
+      nil -> nil
+      identity -> "bgp:#{identity}"
     end
   end
 

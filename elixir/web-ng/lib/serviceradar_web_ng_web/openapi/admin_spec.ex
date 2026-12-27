@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
 
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleRepositorySpec
+  alias ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec
   alias ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec
 
   @portal_doc_version "v1"
@@ -16,9 +17,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
     base_document()
     |> Map.update!("paths", &Map.merge(&1, AnsibleRepositorySpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, AnsibleAutomationSpec.paths()))
+    |> Map.update!("paths", &Map.merge(&1, IdentitySecuritySpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, NotificationsSpec.paths()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleRepositorySpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleAutomationSpec.schemas()))
+    |> update_in(["components", "schemas"], &Map.merge(&1, IdentitySecuritySpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, NotificationsSpec.schemas()))
     |> portal_metadata()
   end
@@ -83,6 +86,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             "type" => "apiKey",
             "in" => "cookie",
             "name" => "_serviceradar_web_ng_key"
+          },
+          "csrfToken" => %{
+            "type" => "apiKey",
+            "in" => "header",
+            "name" => "x-csrf-token"
           },
           "bearerAuth" => %{
             "type" => "http",
@@ -322,6 +330,38 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             body: "AnyObject",
             response: "AnyObject",
             etag: true
+          )
+      },
+      "/api/admin/webhook-endpoints" => %{
+        "get" => op("List inbound webhook endpoints", "Webhooks", response: "AnyArray"),
+        "post" =>
+          op("Create inbound GitHub webhook endpoint", "Webhooks",
+            body: "AnyObject",
+            response: "AnyObject",
+            status: "201",
+            description:
+              "Requires settings.webhooks.manage and settings.credentials.manage; agent placement also requires settings.plugins.manage."
+          )
+      },
+      "/api/admin/webhook-endpoints/{id}" => %{
+        "get" => op("Get inbound webhook endpoint", "Webhooks", params: [:id], response: "AnyObject"),
+        "patch" =>
+          op("Update inbound webhook endpoint", "Webhooks", params: [:id], body: "AnyObject", response: "AnyObject"),
+        "delete" => op("Delete inbound webhook endpoint", "Webhooks", params: [:id], response: nil, status: "204")
+      },
+      "/api/admin/webhook-endpoints/{id}/rotate" => %{
+        "post" =>
+          op("Rotate webhook signing credential", "Webhooks", params: [:id], body: "AnyObject", response: "AnyObject")
+      },
+      "/api/admin/webhook-endpoints/{id}/finish-rotation" => %{
+        "post" => op("Release the previous webhook signing credential", "Webhooks", params: [:id], response: "AnyObject")
+      },
+      "/api/admin/webhook-endpoints/{id}/deliveries" => %{
+        "get" =>
+          op("List sanitized webhook deliveries", "Webhooks",
+            params: [:id],
+            response: "AnyArray",
+            description: "Requires settings.webhooks.deliveries.view."
           )
       },
       "/api/admin/network-credential-rules" => %{

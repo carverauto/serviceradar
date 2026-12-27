@@ -32,6 +32,8 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadarSRQL.Redaction
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.GraphQuery
@@ -78,7 +80,7 @@ defmodule ServiceRadarWebNG.SRQL do
            ),
          {:ok, result, translation} <- raw_result(Map.put(translation, "_scope", scope), mode),
          {:ok, pagination} <- build_pagination(translation, result),
-         {:ok, payload} <- encode_result_arrow(result, warehouse_shape(query, mode)) do
+         {:ok, payload} <- encode_result_arrow(result, query, warehouse_shape(query, mode)) do
       {:ok,
        %{
          payload: payload,
@@ -107,10 +109,30 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
+  @doc false
+  # Internal server-side helper for rule preview evaluation. Fetches rows
+  # without read-time redaction, runs `matcher.(rows)` server-side, and redacts
+  # the matched rows before returning. Never reachable via `query/2`,
+  # `query_request/1`, HTTP, or MCP.
+  def preview_match(query, opts \\ %{}, matcher) when is_binary(query) and is_function(matcher, 1) do
+    limit = parse_limit(Map.get(opts, :limit))
+    cursor = normalize_optional_string(Map.get(opts, :cursor))
+    direction = normalize_direction(Map.get(opts, :direction))
+    scope = Map.get(opts, :scope)
+    deadline = statement_deadline(opts)
+
+    with {:ok, %{"results" => rows} = response} <-
+           execute_query(query, limit, cursor, direction, scope, deadline, false),
+         {:ok, %{"results" => matched}} <- matcher.(rows),
+         {:ok, redacted} <- Redaction.redact_rows(matched, query, default_redaction_policy()) do
+      {:ok, Map.put(response, "results", redacted)}
+    end
+  end
+
   defp statement_deadline(%{deadline: deadline}) when is_integer(deadline), do: deadline
   defp statement_deadline(_), do: nil
 
-  defp execute_query(query, limit, cursor, direction, scope, statement_deadline) do
+  defp execute_query(query, limit, cursor, direction, scope, statement_deadline, redact? \\ true) do
     entity = EntityAccess.extract_entity(query)
     start_time = System.monotonic_time()
     deadline = statement_deadline || System.monotonic_time(:millisecond) + srql_query_timeout_ms()
@@ -146,6 +168,7 @@ defmodule ServiceRadarWebNG.SRQL do
                 |> Map.put("_statement_deadline", statement_deadline)
                 |> Map.put("_query", query)
                 |> Map.put("_scope", scope)
+                |> Map.put("_redact", redact?)
                 |> execute_backend(mode)
               end
           end
@@ -491,7 +514,8 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
-    with {:ok, pagination} <- build_pagination(translation, result) do
+    with {:ok, pagination} <- build_pagination(translation, result),
+         {:ok, results} <- maybe_redact(results, translation) do
       {:ok,
        %{
          "results" => results,
@@ -503,6 +527,9 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
+  defp maybe_redact(results, %{"_redact" => false}), do: {:ok, results}
+  defp maybe_redact(results, translation), do: redact(results, translation)
+
   # A warehouse event row carries its documents as JSON text; CNPG hands back
   # maps. Rows are reshaped where they are built, so neither the JSON nor the
   # Arrow consumer can tell which backend answered.
@@ -513,12 +540,22 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp warehouse_shape(_query, _mode), do: & &1
 
-  defp encode_result_arrow(%Postgrex.Result{columns: columns, rows: rows}, shape) do
+  defp encode_result_arrow(%Postgrex.Result{columns: columns, rows: rows}, query, shape) do
     row_maps = columns |> build_arrow_rows(rows) |> shape.()
 
-    with {:ok, rows_json} <- Jason.encode(row_maps) do
+    with {:ok, row_maps} <- redact(row_maps, %{"_query" => query}),
+         {:ok, rows_json} <- Jason.encode(row_maps) do
       Native.encode_arrow_json(columns, rows_json)
     end
+  end
+
+  defp redact(rows, translation) do
+    policy = default_redaction_policy()
+    Redaction.redact_rows(rows, Map.get(translation, "_query"), policy)
+  end
+
+  defp default_redaction_policy do
+    Application.get_env(:serviceradar_web_ng, :srql_redaction_policy, &Settings.redaction_policy/0)
   end
 
   defp build_arrow_rows(columns, rows) do

@@ -72,11 +72,8 @@ this change removes:
   and never merges or claims. It MUST be archived before this change, so that this change's
   MODIFIED copy of the requirement is the one that lands in `specs/`; archived after, it would
   restore the corroboration wording.
-- `add-ansible-integration` (device-inventory, ADDED "Ansible-Managed Device Linkage Derived
-  from AWX Inventory"): scenario "AWX host matches a device by address and host name" merges on
-  label agreement. Its ansible-integration delta ("AWX Inventory as a Plugin-Emitted Discovery
-  Source", scenario "Plugin emits AWX hosts; DIRE merges with existing devices") merges an AWX
-  host into the device with the same name and `ansible_host`. Amend both to the review outcome.
+- `add-ansible-integration` now defers AWX host-label matches to the review rule in
+  "Hostname Agreement Is Not Identity" (task 0.2).
 - `add-device-delete-guardrails`: its MODIFIED "Restore Soft-Deleted Devices" restores a
   source-retired device when its id returns "with the archived MAC and hostname", and lacks the
   rule that a name match never restores. Amend it to this change's wording (archived MAC and

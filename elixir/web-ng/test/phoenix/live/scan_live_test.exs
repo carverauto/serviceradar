@@ -4,13 +4,15 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
   import Phoenix.LiveViewTest
   import ServiceRadarWebNG.ScanPolicyHelpers
 
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
   @moduletag :web_ng_shared_fixture_db
 
   setup %{conn: conn} do
     user = AshTestHelpers.admin_user_fixture()
-    %{conn: log_in_user(conn, user)}
+    %{conn: log_in_user(conn, user), scope: Scope.for_user(user)}
   end
 
   test "renders the ad-hoc scan console for an authorized user", %{conn: conn} do
@@ -71,6 +73,73 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
     refute html =~ "These targets are not in inventory"
     refute html =~ "missing device(s) to inventory"
     assert scan_command_targets(agent_id) == [["192.0.2.61"]]
+  end
+
+  test "a scan that cannot be dispatched ends its run as failed", %{conn: conn} do
+    agent_id = "agent-scan-undispatched-#{System.unique_integer([:positive])}"
+
+    # A connected agent that does not offer ad-hoc scans.
+    AshTestHelpers.register_control_session!(agent_id, "default")
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    assert run_scan(view, agent_id, "192.0.2.64") =~ "Failed to start scan: {:agent_capability_missing,"
+
+    assert [%{status: :failed, error: error}] = scan_runs(agent_id)
+    assert error == ~s({:agent_capability_missing, "#{agent_id}", "scan.run_adhoc"})
+  end
+
+  test "adding a missing address does not count a device that now has another address", %{conn: conn, scope: scope} do
+    restrict_scans_to_inventory!()
+
+    {:ok, device} = ManualDeviceCreator.create(scope, %{ip: "192.0.2.65"})
+    device |> Ash.Changeset.for_update(:update, %{ip: "192.0.2.66"}) |> Ash.update!(scope: scope)
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    agent_id = "agent-scan-readdressed-#{System.unique_integer([:positive])}"
+    assert run_scan(view, agent_id, "192.0.2.65\n198.51.100.65") =~ "2 target(s) are not in inventory."
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    assert html =~
+             "Added 1 device(s) to inventory (1 failed). " <>
+               "1 target(s) belong to an existing device with a different address."
+
+    missing = view |> element("span.font-mono") |> render()
+    assert missing =~ "192.0.2.65"
+    refute missing =~ "198.51.100.65"
+  end
+
+  test "adding every missing address clears the page error", %{conn: conn} do
+    restrict_scans_to_inventory!()
+    agent_id = "agent-scan-all-added-#{System.unique_integer([:positive])}"
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    run_scan(view, agent_id, "198.51.100.66")
+    assert has_element?(view, ".sr-ui-alert-error", "1 target(s) are not in inventory.")
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    refute has_element?(view, ".sr-ui-alert-error")
+    refute html =~ "These targets are not in inventory"
+  end
+
+  test "an address whose device cannot be created stays in the missing list" do
+    restrict_scans_to_inventory!()
+    agent_id = "agent-scan-add-failed-#{System.unique_integer([:positive])}"
+
+    # The page offers the button to a user who may import devices, but creating one needs devices.create.
+    user = scan_viewer_fixture(["devices.import"])
+    {:ok, view, _html} = build_conn() |> log_in_user(user) |> live(~p"/scans")
+
+    assert run_scan(view, agent_id, "198.51.100.67") =~ "1 target(s) are not in inventory."
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    assert html =~ "Added 0 device(s) to inventory (1 failed)."
+    assert view |> element("span.font-mono") |> render() =~ "198.51.100.67"
   end
 
   defp run_scan(view, agent_id, targets) do

@@ -116,7 +116,17 @@ in:devices hostname:%.lab          # ends with ".lab"
 in:devices hostname:%core%         # contains "core"
 ```
 
-A value with no `%` is matched for exact equality.
+Quoting a single value preserves spaces but still lets SRQL interpret `%` as
+a wildcard and a leading `<` or `>` as a comparison. On fields that support
+lists, use a one-item list to match those characters literally. For example,
+`in:devices vendor_name:("<unknown>")` matches the vendor name `<unknown>`.
+
+Device breakdown links, **Find similar** in **All Metadata**, and dashboard
+links for datastores without a device use this form when needed. Keep the
+parentheses when editing these searches. The visual builder leaves lists
+such as `("80% full")` and `("<unknown>")` in the text editor so it won't
+change their meaning. On the Devices page, **Include deleted** preserves
+these lists when you toggle it.
 
 ## Time scoping
 
@@ -422,10 +432,15 @@ grouped result names the column with its full path (`tags.gate`), which is also
 what `sort:` expects: `sort:tags.gate:asc`.
 
 Groupable device fields: `type`, `vendor_name`, `risk_level`, `availability`,
-`is_available`, `is_active`, `gateway_id`, `network` (IPv4 `/24` or IPv6 `/64`
-prefix derived from the device's IP, or `Unknown`), `availability_changed_at`
+`is_available`, `is_active`, `gateway_id`, `network`, `availability_changed_at`
 (5-minute UTC bucket; alias `availability_changed_at_5m`), `tags.<key>`,
 `metadata.<key>`.
+
+SRQL uses only the first comma-separated address in the device's `ip` field
+for network grouping, CIDR filters, and range filters. The `network` field
+groups IPv4 addresses by `/24` and IPv6 addresses by `/64`. If the first
+address is missing or invalid, the device appears under `Unknown` and does
+not match CIDR or range filters.
 
 Grouped queries return at most **100** rows and default to **20**, so set
 `limit:` explicitly when a dimension has more distinct values than that —
@@ -532,6 +547,7 @@ fields; using a field that the entity does not support returns an
 |----------------|---------|-------------|
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
+| `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
 | `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
 | `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
@@ -704,6 +720,56 @@ is deleted after a grace period, unless the query asks for it with
 `include_retired:true`, `include_deleted:true` or a `source_retired:` filter. A
 `deleted:` filter does not show marked records.
 
+### deleted_device_sightings
+
+Each row represents one deleted device and one observer, identified by
+`observer_kind` and `observer_ref`. A repeat updates the row and increments
+`seen_count`. The address, hostname and MAC each retain their most recent
+reported value by observation time. A delayed report can therefore update a
+hostname without moving `last_seen_at` forward. Restoring the device removes
+its rows. The query reads CNPG with StarRocks on or off.
+
+| Field | Aliases | Description |
+|-------|---------|-------------|
+| `device_uid` | | The deleted device |
+| `address` | | Address at which it was found |
+| `hostname` | | Hostname the observer last reported |
+| `mac` | | Reported MAC in uppercase hexadecimal. Filters accept other MAC notations. Agent check-ins omit locally administered MACs. |
+| `observer_kind` | | `sweep`, `mapper`, `sync`, `camera` or `agent` |
+| `observer_ref` | | Sweep group, discovery job, integration source, camera plugin assignment or agent ID. Discovery and camera reports can identify the reporting agent when the job or assignment is missing. |
+| `acknowledged` | | `true` after an operator chose to keep the device deleted or added a new device at its address. Returns to `false` when the reported hostname or MAC changes |
+| `acknowledged_by` | | The operator who acknowledged it |
+| `seen_count` | | How often the observer found the device |
+| `first_seen_at` / `acknowledged_at` | | RFC3339 timestamps; accept `>`, `>=`, `<` and `<=` |
+| `last_seen_at` | | Last time the observer found the device. Accepts the same RFC3339 comparisons. The `time:` range applies to this field. |
+| `id` | | Sighting UUID |
+
+Use a single value per filter for `acknowledged`, `seen_count` and the three
+timestamps. Ordered comparisons apply only to the count and timestamps.
+Text filters accept equality, negation, lists of exact values and single
+patterns with `%` wildcards.
+
+The result includes `acknowledged_hostname` and `acknowledged_mac` for comparison
+with the current report. These values reflect the last acknowledgement, even
+if `acknowledged` is now `false`. They cannot be used as filters.
+
+Each row also returns the deleted device's own `device_name`, `device_hostname`,
+`device_ip` and `device_mac`, with `deleted_at`, `deleted_by` and
+`deleted_reason`. Compare them with the reported values to tell the deleted
+device from another one that now uses its address. These fields cannot be
+filtered; use `in:devices deleted:true` for that.
+
+Sortable fields: `last_seen_at` (default, descending), `first_seen_at`,
+`acknowledged_at`, `seen_count`, `device_uid`, `observer_kind`, `observer_ref`,
+`address`, `hostname`, `acknowledged`. Acknowledged rows are included unless you
+filter them out.
+
+```srql
+in:deleted_device_sightings observer_kind:sweep acknowledged:false sort:last_seen_at:desc
+in:deleted_device_sightings address:192.0.2.10
+in:deleted_device_sightings last_seen_at:>=2026-01-02T00:00:00Z
+```
+
 ### events
 
 | Field | Aliases | Description |
@@ -729,6 +795,15 @@ is deleted after a grace period, unless the query asks for it with
 | `span_id` | | OpenTelemetry span ID |
 | `episode_uid` | | Anomaly episode UID (`metadata.service_radar.episode_uid`; exact equality and lists only; negation keeps events without the key) |
 | `source_event_id` | | Source event ID on fired alert events (`unmapped.source_event_id` or `metadata.serviceradar.diagnostics.source.source_event_id`; exact equality and lists only; negation keeps events without the key) |
+| `repository` | | GitHub repository in `owner/name` form |
+| `endpoint_id` | | Webhook endpoint UUID |
+| `outcome` | | Normalized result (`failure`, `success` or `neutral`) |
+| `environment` | | Deployment environment |
+| `workflow_id` | | GitHub workflow ID |
+| `head_branch` | | Branch of the workflow run |
+
+These six webhook filters match exact values or lists in
+`unmapped.log_attributes`. Negation keeps events that lack the field.
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
 

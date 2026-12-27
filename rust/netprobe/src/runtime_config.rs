@@ -231,40 +231,6 @@ impl RuntimeConfig {
     }
 
     #[allow(dead_code)]
-    fn decision_for(
-        &self,
-        event: &FingerprintEvent,
-        protocol: FingerprintProtocol,
-    ) -> EventDecision {
-        let state = self.inner.read().expect("runtime config lock poisoned");
-        if !state.enabled {
-            return EventDecision {
-                enabled: false,
-                profile_id: String::new(),
-                sample_interval_ms: 0,
-            };
-        }
-
-        let Some(binding) = state.bindings.get(&event.ip) else {
-            return EventDecision {
-                enabled: true,
-                profile_id: String::new(),
-                sample_interval_ms: state.default_sample_interval_ms,
-            };
-        };
-
-        EventDecision {
-            enabled: protocol_enabled(&binding.fingerprint, protocol),
-            profile_id: binding.profile_id.clone(),
-            sample_interval_ms: if binding.sample_interval_ms == 0 {
-                state.default_sample_interval_ms
-            } else {
-                binding.sample_interval_ms
-            },
-        }
-    }
-
-    #[allow(dead_code)]
     fn dpi_decision_for(&self, event: &DpiEvent) -> EventDecision {
         let state = self.inner.read().expect("runtime config lock poisoned");
         if !state.enabled {
@@ -301,6 +267,93 @@ impl RuntimeConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidencePolicy {
+    pub tls: bool,
+    pub http: bool,
+}
+
+impl EvidencePolicy {
+    pub const ALL: Self = Self {
+        tls: true,
+        http: true,
+    };
+}
+
+/// One consistent read of the fingerprint configuration for a device, used for
+/// evidence selection, admission, profile assignment and sampling alike.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FingerprintPolicy {
+    tcp: bool,
+    evidence: EvidencePolicy,
+    profile_id: String,
+    sample_interval_ms: u32,
+}
+
+impl FingerprintPolicy {
+    #[cfg(test)]
+    pub(crate) fn permissive() -> Self {
+        Self {
+            tcp: true,
+            evidence: EvidencePolicy::ALL,
+            profile_id: String::new(),
+            sample_interval_ms: 0,
+        }
+    }
+
+    pub fn evidence(&self) -> EvidencePolicy {
+        self.evidence
+    }
+
+    fn allows(&self, protocol: FingerprintProtocol) -> bool {
+        match protocol {
+            FingerprintProtocol::Tcp => self.tcp,
+            FingerprintProtocol::Tls => self.evidence.tls,
+            FingerprintProtocol::Http => self.evidence.http,
+        }
+    }
+}
+
+impl RuntimeConfig {
+    fn fingerprint_policy(&self, ip: &str) -> FingerprintPolicy {
+        let state = self.inner.read().expect("runtime config lock poisoned");
+        if !state.enabled {
+            return FingerprintPolicy {
+                tcp: false,
+                evidence: EvidencePolicy {
+                    tls: false,
+                    http: false,
+                },
+                profile_id: String::new(),
+                sample_interval_ms: 0,
+            };
+        }
+
+        let Some(binding) = state.bindings.get(ip) else {
+            return FingerprintPolicy {
+                tcp: true,
+                evidence: EvidencePolicy::ALL,
+                profile_id: String::new(),
+                sample_interval_ms: state.default_sample_interval_ms,
+            };
+        };
+
+        FingerprintPolicy {
+            tcp: binding.fingerprint.tcp,
+            evidence: EvidencePolicy {
+                tls: binding.fingerprint.tls,
+                http: binding.fingerprint.http,
+            },
+            profile_id: binding.profile_id.clone(),
+            sample_interval_ms: if binding.sample_interval_ms == 0 {
+                state.default_sample_interval_ms
+            } else {
+                binding.sample_interval_ms
+            },
+        }
+    }
+}
+
 impl FingerprintEventGate {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
@@ -309,25 +362,52 @@ impl FingerprintEventGate {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn filter(&mut self, mut event: FingerprintEvent) -> Option<FingerprintEvent> {
+    pub fn policy(&self, ip: &str) -> FingerprintPolicy {
+        self.config.fingerprint_policy(ip)
+    }
+
+    /// Admits `event` under `policy` without recording anything; call
+    /// `record_emitted` once the event has actually been delivered.
+    pub fn admit(
+        &self,
+        policy: &FingerprintPolicy,
+        mut event: FingerprintEvent,
+        sampled: bool,
+    ) -> Option<FingerprintEvent> {
         let protocol = protocol_for(&event)?;
-        let decision = self.config.decision_for(&event, protocol);
-        if !decision.enabled {
+        if !policy.allows(protocol) {
             return None;
         }
-
-        if !should_emit(
-            &mut self.last_emitted,
-            &event.ip,
-            protocol,
-            event.observed_at_unix_nano,
-            decision.sample_interval_ms,
-        ) {
+        if sampled
+            && !sample_due(
+                &self.last_emitted,
+                &event.ip,
+                protocol,
+                event.observed_at_unix_nano,
+                policy.sample_interval_ms,
+            )
+        {
             return None;
         }
+        event.profile_id = policy.profile_id.clone();
+        Some(event)
+    }
 
-        event.profile_id = decision.profile_id;
+    pub fn record_emitted(&mut self, policy: &FingerprintPolicy, event: &FingerprintEvent) {
+        if policy.sample_interval_ms == 0 {
+            return;
+        }
+        if let Some(protocol) = protocol_for(event) {
+            self.last_emitted
+                .insert((event.ip.clone(), protocol), event.observed_at_unix_nano);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn filter(&mut self, event: FingerprintEvent) -> Option<FingerprintEvent> {
+        let policy = self.policy(&event.ip);
+        let event = self.admit(&policy, event, true)?;
+        self.record_emitted(&policy, &event);
         Some(event)
     }
 }
@@ -413,15 +493,6 @@ fn protocol_for(event: &FingerprintEvent) -> Option<FingerprintProtocol> {
     }
 }
 
-#[allow(dead_code)]
-fn protocol_enabled(config: &FingerprintConfig, protocol: FingerprintProtocol) -> bool {
-    match protocol {
-        FingerprintProtocol::Tcp => config.tcp,
-        FingerprintProtocol::Tls => config.tls,
-        FingerprintProtocol::Http => config.http,
-    }
-}
-
 fn default_fingerprints_disabled() -> FingerprintConfig {
     FingerprintConfig::default()
 }
@@ -461,9 +532,8 @@ fn normalize_capture_interfaces(interfaces: &[String]) -> Vec<String> {
         .collect()
 }
 
-#[allow(dead_code)]
-fn should_emit(
-    last_emitted: &mut HashMap<(String, FingerprintProtocol), i64>,
+fn sample_due(
+    last_emitted: &HashMap<(String, FingerprintProtocol), i64>,
     ip: &str,
     protocol: FingerprintProtocol,
     observed_at_unix_nano: i64,
@@ -473,16 +543,12 @@ fn should_emit(
         return true;
     }
 
-    let key = (ip.to_string(), protocol);
     let minimum_interval_nanos = i64::from(sample_interval_ms) * 1_000_000;
-    if let Some(last_seen) = last_emitted.get(&key)
-        && observed_at_unix_nano.saturating_sub(*last_seen) < minimum_interval_nanos
-    {
-        return false;
-    }
-
-    last_emitted.insert(key, observed_at_unix_nano);
-    true
+    !last_emitted
+        .get(&(ip.to_string(), protocol))
+        .is_some_and(|last_seen| {
+            observed_at_unix_nano.saturating_sub(*last_seen) < minimum_interval_nanos
+        })
 }
 
 #[allow(dead_code)]
@@ -646,6 +712,49 @@ mod tests {
         let allowed = gate.filter(license_clean_event("192.0.2.10", "4:64:0:1460:29200"));
 
         assert_eq!(allowed.unwrap().profile_id, "profile-1");
+    }
+
+    #[test]
+    fn admission_uses_the_policy_snapshot_the_evidence_was_built_under() {
+        let binding = |profile_id: &str, tls: bool| DeviceBinding {
+            ip: "192.0.2.10".to_string(),
+            profile_id: profile_id.to_string(),
+            fingerprint: Some(FingerprintConfig {
+                tcp: true,
+                tls,
+                http: false,
+            }),
+            ..Default::default()
+        };
+        let runtime_config = RuntimeConfig::new(&Config::default());
+        runtime_config
+            .apply(VisibilityAgentConfig {
+                enabled: true,
+                device_bindings: vec![binding("profile-tls", true)],
+                ..Default::default()
+            })
+            .unwrap();
+        let gate = FingerprintEventGate::new(runtime_config.clone());
+        let snapshot = gate.policy("192.0.2.10");
+        assert!(snapshot.evidence().tls);
+
+        runtime_config
+            .apply(VisibilityAgentConfig {
+                enabled: true,
+                device_bindings: vec![binding("profile-no-tls", false)],
+                ..Default::default()
+            })
+            .unwrap();
+        let event = license_clean_event("192.0.2.10", "4:64:0:1460:29200");
+
+        let admitted = gate.admit(&snapshot, event.clone(), false).unwrap();
+        assert_eq!(admitted.profile_id, "profile-tls");
+        let current = gate.policy("192.0.2.10");
+        assert!(!current.evidence().tls);
+        assert_eq!(
+            gate.admit(&current, event, false).unwrap().profile_id,
+            "profile-no-tls"
+        );
     }
 
     #[test]

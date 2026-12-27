@@ -30,7 +30,7 @@ fn missing_subjects_skips_required_subjects_covered_by_existing_wildcards() {
 }
 
 #[test]
-fn reconcile_subjects_replaces_legacy_specific_subjects_with_required_wildcards() {
+fn reconcile_subjects_replaces_only_descendants_of_required_wildcards() {
     let existing_subjects = vec![
         "otel.traces".to_string(),
         "otel.metrics".to_string(),
@@ -46,6 +46,8 @@ fn reconcile_subjects_replaces_legacy_specific_subjects_with_required_wildcards(
     assert_eq!(
         reconcile_subjects(&existing_subjects, &required_subjects),
         vec![
+            "otel.traces".to_string(),
+            "otel.metrics".to_string(),
             "logs.otel".to_string(),
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
@@ -84,7 +86,7 @@ fn existing_events(
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
             "rum.beacons.>".to_string(),
-            "otel.logs".to_string(),
+            "logs.otel".to_string(),
         ],
         storage: StorageType::File,
         max_bytes,
@@ -97,6 +99,36 @@ fn existing_events(
 
 fn owner_of(config: &jetstream::stream::Config) -> Option<&str> {
     config.metadata.get(OWNER_METADATA_KEY).map(String::as_str)
+}
+
+#[test]
+fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
+    for signal in ["metrics", "traces"] {
+        let config = NATSConfig {
+            subject: "events.otlp".into(),
+            logs_subject: Some(format!("events.otlp.{signal}.logs")),
+            ..NATSConfig::default()
+        };
+        let created = create_stream_config(&config);
+        assert_eq!(created.subjects, ["events.otlp.traces.>", "events.otlp.metrics.>", "rum.beacons.>"]);
+        assert!(plan_reconcile(&created, 0, &config).missing_subjects.is_empty());
+    }
+    for (subject, logs_subject, expected) in [
+        ("events.otlp", Some("events.otlp.traces".to_owned()), "events.otlp.traces"),
+        ("otel", None, "logs.otel"),
+        ("events.otlp", None, "events.otlp.logs"),
+        ("events.otlp", Some("events.otlp.metrics".to_owned()), "events.otlp.metrics"),
+        ("events.otlp", Some("logs.custom".to_owned()), "logs.custom"),
+    ] {
+        let config = NATSConfig { subject: subject.into(), logs_subject, ..NATSConfig::default() };
+        let created = create_stream_config(&config);
+        assert!(created.subjects.iter().any(|s| s == expected));
+        let mut existing = created;
+        existing.subjects.retain(|s| s != expected);
+        let plan = plan_reconcile(&existing, 0, &config);
+        assert_eq!(plan.missing_subjects, vec![expected]);
+        assert!(plan.config.subjects.iter().any(|s| s == expected));
+    }
 }
 
 #[test]
@@ -190,7 +222,6 @@ fn subjects_other_writers_added_are_kept_while_claiming() {
     existing.subjects = vec![
         "events.ocsf.>".to_string(),
         "logs.>".to_string(),
-        "otel.logs".to_string(),
     ];
 
     let plan = plan_reconcile(&existing, 0, &events_config());
@@ -200,7 +231,6 @@ fn subjects_other_writers_added_are_kept_while_claiming() {
         vec![
             "events.ocsf.>".to_string(),
             "logs.>".to_string(),
-            "otel.logs".to_string(),
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
             "rum.beacons.>".to_string(),

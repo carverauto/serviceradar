@@ -27,7 +27,15 @@ defmodule ServiceRadar.EventWriter.StableId do
   """
   @spec message_identity(map()) :: String.t() | nil
   def message_identity(metadata) when is_map(metadata) do
-    msg_id_header(metadata[:headers]) || stream_position(metadata[:jetstream_ack])
+    identity =
+      msg_id_header(metadata[:headers]) || leaf_position(metadata[:headers]) ||
+        stream_position(metadata[:jetstream_ack])
+
+    if is_binary(identity) and byte_size(identity) > 256 do
+      "sha256:" <> Base.encode16(:crypto.hash(:sha256, identity), case: :lower)
+    else
+      identity
+    end
   end
 
   def message_identity(_metadata), do: nil
@@ -43,6 +51,24 @@ defmodule ServiceRadar.EventWriter.StableId do
   end
 
   defp msg_id_header(_headers), do: nil
+
+  defp leaf_position(headers) when is_map(headers) or is_list(headers) do
+    Enum.find_value(headers, fn {key, value} ->
+      with "nats-stream-source" <- String.downcase(to_string(key)),
+           true <- is_binary(value),
+           [source, seq | _] <- String.split(value),
+           {n, ""} when n >= 0 and n <= 18_446_744_073_709_551_615 <- Integer.parse(seq) do
+        case String.split(source, ":", parts: 2) do
+          [stream, domain] when domain != "" -> "seq:#{domain}:#{stream}:#{n}"
+          [stream | _] -> "seq:#{stream}:#{n}"
+        end
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  defp leaf_position(_), do: nil
 
   defp stream_position(%{stream: stream, stream_sequence: sequence})
        when is_binary(stream) and is_integer(sequence),

@@ -109,6 +109,59 @@ DISABLED_BY_DEFAULT = (
 )
 
 
+class TelemetryWriterPermissionsTest(unittest.TestCase):
+    def test_writer_can_publish_outputs_but_cannot_manage_streams_or_durables(self):
+        identity = chart_subject("serviceradar-telemetry-writer")
+        for enabled in (True, False):
+            data = render_static_users_configmap({"telemetryWriter.enabled": enabled})
+            identities = yaml.safe_load(data["chart-identities.yaml"])
+            self.assertEqual(identities.count(identity), int(enabled))
+            users = index_users_by_subject(yaml.safe_load(data["static-users.yaml"]))
+            core = users[chart_subject("serviceradar-core")]
+            for subject in (
+                "$KV.SERVICERADAR_WRITER_SNAPSHOTS.settings",
+                "$KV.SERVICERADAR_WRITER_LEASES.b001",
+                "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
+                "$O.SERVICERADAR_WRITER_PAYLOADS.M.example",
+                "$JS.API.STREAM.INFO.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+                "$JS.API.STREAM.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS",
+                "$JS.API.CONSUMER.MSG.NEXT.STATE_V1.example",
+                "$JS.API.STREAM.CREATE.TELEMETRY_WRITER_HEALTH",
+                "$JS.API.CONSUMER.DURABLE.CREATE.TELEMETRY_WRITER_HEALTH.writer-health",
+                "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+            ):
+                self.assertTrue(may_publish(core, subject), subject)
+            for subject in ("notify.v1.example", "serviceradar.telemetry_writer.heartbeat_delivery", "serviceradar.telemetry_writer.seasonal"):
+                self.assertTrue(may(core, "subscribe", subject), subject)
+            writer = users[identity]
+            for subject in ("_INBOX.example", "telemetry.writer.exposure.load"):
+                self.assertEqual(may(writer, "subscribe", subject), enabled, subject)
+            for subject in (
+                "$JS.API.STREAM.MSG.GET.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+                "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS.example",
+                "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+                "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+                "$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.example",
+                "$JS.API.CONSUMER.MSG.NEXT.events.example", "$KV.telemetry_block_leases.b001",
+                "metrics.event_writer.warehouse", "serviceradar.telemetry_writer.health.example", "serviceradar.telemetry_writer.seasonal",
+                "metrics.ingestion_lanes", "telemetry.edge-record-dlq.v1.example",
+                "addons.records.example.v1", "serviceradar.horizon.outages.example",
+                "serviceradar.horizon.bgp.example", "state.v1.example.b001",
+                "alerts.candidates.v1.b001.v0001", "notify.v1.example", "telemetry.dlq.v1.example",
+            ):
+                self.assertEqual(may_publish(writer, subject), enabled, subject)
+            for subject in (
+                "otel.traces.raw", "logs.otel", "otel.metrics.raw", "otel.metrics.derived",
+                "logs.normalized.example", "serviceradar.horizon.other.example",
+                "addons.records.example.v2", "$KV.other.example",
+                "$JS.API.CONSUMER.CREATE.events", "$JS.API.CONSUMER.UPDATE.events.example",
+                "$JS.API.CONSUMER.DURABLE.CREATE.events.example",
+                "$JS.API.CONSUMER.DELETE.events.example",
+                *(f"$JS.API.STREAM.{verb}.events" for verb in ("CREATE", "UPDATE", "DELETE", "PURGE")),
+            ):
+                self.assertFalse(may_publish(writer, subject), subject)
+
+
 class ChartIdentityInventoryTest(unittest.TestCase):
     def test_inventory_names_each_issued_nats_client_subject_once(self):
         subjects = yaml.safe_load(render_static_users_configmap()["chart-identities.yaml"])
@@ -160,6 +213,13 @@ class BmpSessionPermissionsTest(unittest.TestCase):
 
 
 class NormalizedLogSubjectTest(unittest.TestCase):
+    def test_custom_otlp_log_grant_is_exact(self):
+        subject = "logs.collector.only.example"
+        users = render_static_users({"logCollector.otlp.logsSubject": subject})
+        collector = next(u for u in users if u["user"].startswith(LOG_COLLECTOR + ","))
+        self.assertTrue(may_publish(collector, subject))
+        self.assertFalse(may_publish(collector, "logs.collector.only.other"))
+
     def test_only_the_log_collector_may_publish_normalized_logs(self):
         for rendering, values in RENDERINGS.items():
             with self.subTest(rendering=rendering):

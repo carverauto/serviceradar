@@ -362,7 +362,7 @@ required_workflow_fragments = [
     '''printf 'tag=%s\\ncommit=%s\\n' "${tag}" "${release_commit}" >> "${GITHUB_OUTPUT}"''',
     "id: release_assets",
     "release_id: ${{ steps.release_assets.outputs.release_id }}",
-    "needs: publish",
+    "needs: publish-images",
     "runs-on: ubuntu-24.04",
     "RELEASE_ID: ${{ needs.publish.outputs.release_id }}",
     "RELEASE_ID: ${{ steps.parallel_assets.outputs.release_id }}",
@@ -473,18 +473,21 @@ if dry_run_guard not in asset_verification_step:
 if "releases?per_page=100" not in asset_verification_step:
     raise SystemExit("release asset verification cannot discover a GitHub draft")
 
+publish_images_job = workflow[workflow.index("  publish-images:"):workflow.index("  publish:")]
 publish_job = workflow[workflow.index("  publish:"):finalizer_job]
 finalize_job = workflow[finalizer_job:]
-if "runs-on: serviceradar-signing" not in publish_job:
+if "runs-on: serviceradar-signing" not in publish_images_job or \
+   "runs-on: serviceradar-signing" not in publish_job:
     raise SystemExit("release publication must remain on the signing runner")
 if "runs-on: ubuntu-24.04" not in finalize_job or \
-   "needs: [publish, image-security-dispatch, solution-packs]" not in finalize_job:
+   "needs: [publish-images, publish, image-security-dispatch, solution-packs]" not in finalize_job:
     raise SystemExit("release finalization must run after publication on a generic runner")
 if "timeout-minutes: 95" not in finalize_job or "environment: release" not in finalize_job:
     raise SystemExit("release finalizer must have a bounded wait and release credentials")
 
 finalizer_guard = (
-    "if: ${{ !cancelled() && needs.publish.result == 'success' && "
+    "if: ${{ !cancelled() && needs.publish-images.result == 'success' && "
+    "needs.publish.result == 'success' && "
     "needs.image-security-dispatch.result == 'success' && "
     "needs.solution-packs.result == 'success' && "
     "needs.publish.outputs.dry_run != 'true' && "
@@ -497,10 +500,10 @@ solution_packs_job = workflow[
     workflow.index("  solution-packs:"):finalizer_job
 ]
 for fragment in (
-    "needs: publish",
+    "needs: publish-images",
     "uses: ./.github/workflows/solution-packs.yml",
-    "release_tag: ${{ needs.publish.outputs.tag }}",
-    "release_id: ${{ needs.publish.outputs.release_id }}",
+    "release_tag: ${{ needs.publish-images.outputs.tag }}",
+    "release_id: ${{ needs.publish-images.outputs.release_id }}",
     "secrets: inherit",
 ):
     if fragment not in solution_packs_job:

@@ -8,13 +8,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   """
 
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxLaunchContract
   alias ServiceRadar.Automation.Ansible.AwxTemplateBinding
   alias ServiceRadar.Automation.Ansible.Controller
   alias ServiceRadar.Automation.Ansible.ControllerProvenance
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RBAC
@@ -31,8 +31,9 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
     with :ok <- request_keys(request, @keys),
          {:ok, request} <- normalize_request(request),
-         {:ok, _user} <- current_reviewer(scope, deps),
+         {:ok, _user} <- current_reviewer(scope, deps, request["approval_ttl_seconds"]),
          {:ok, review} <- deps.fetch_review.(request),
+         :ok <- validate_lifetime(review),
          {:ok, digest} <- CanonicalJSON.digest(review) do
       {:ok, %{review: review, review_digest: digest}}
     end
@@ -45,7 +46,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          expected when is_binary(expected) <- request["expected_review_digest"],
          {:ok, %{review: review, review_digest: ^expected}} <-
            prepare(Map.delete(request, "expected_review_digest"), scope, opts),
-         {:ok, user} <- current_reviewer(scope, deps) do
+         {:ok, user} <- current_reviewer(scope, deps, review["approval_ttl_seconds"]) do
       deps.persist_review.(review, user)
     else
       {:ok, _changed_review} -> {:error, :binding_review_changed}
@@ -57,7 +58,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   def revoke(id, scope, opts \\ []) do
     deps = dependencies(opts)
 
-    with {:ok, user} <- current_reviewer(scope, deps) do
+    with {:ok, user} <- current_reviewer(scope, deps, 0) do
       deps.revoke_binding.(id, user)
     end
   end
@@ -122,7 +123,24 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     )
   end
 
-  defp current_reviewer(scope, deps) do
+  defp validate_lifetime(%{"approval_ttl_seconds" => ttl}) when ttl <= 86_400, do: :ok
+
+  defp validate_lifetime(%{"attributes" => attrs}) do
+    with %{
+           "template" => %{"playbook" => "upgrade-linux-packages.yml"},
+           "survey" => %{"spec" => fields}
+         } <- attrs["reviewed_launch_snapshot"],
+         true <- attrs["input_schema"] == %{} and attrs["input_classifications"] == %{},
+         true <- attrs["callback_actions"] == [],
+         true <- length(fields) == 2,
+         true <- Enum.all?(fields, &DispatchMarkerContract.reserved_name?(&1["variable"])) do
+      :ok
+    else
+      _ -> {:error, :invalid_approval_ttl}
+    end
+  end
+
+  defp current_reviewer(scope, deps, ttl) do
     actor = Map.get(scope, :user, scope)
 
     with %{id: id} when not is_nil(id) <- actor,
@@ -131,7 +149,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          {:ok, %{id: ^id, status: :active} = user} <- deps.load_user.(id),
          true <- Map.get(user, :role) not in [:system, "system"],
          {:ok, %{permissions: %MapSet{} = permissions}} <- deps.load_authority.(user),
-         true <- MapSet.member?(permissions, @permission) do
+         true <- MapSet.member?(permissions, @permission),
+         true <-
+           ttl <= 86_400 or
+             Enum.all?(
+               ~w(ansible.schedules.manage ansible.runs.launch),
+               &MapSet.member?(permissions, &1)
+             ) do
       {:ok, user}
     else
       _ -> {:error, :current_permission_denied}
@@ -140,13 +164,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
   defp fetch_review(request) do
     with {:ok, ttl} <- approval_ttl(request["approval_ttl_seconds"]),
+         {:ok, hosts} <- selected_hosts(request),
          {:ok, controller} when not is_nil(controller) <-
            Controller.get_by_id(request["controller_id"], actor: @actor),
          {:ok, boundary} <- ControllerSecuritySnapshot.capture(controller),
          {:ok, %{agent_id: agent_id, partition_id: partition}} <-
            AgentCommandBus.resolve_control_session_evidence(controller.agent_id),
          true <- agent_id == controller.agent_id,
-         {:ok, hosts} <- selected_hosts(request),
          {:ok, preflight_request} <- preflight_request(request, hosts),
          provenance_opts = [
            expected_controller_snapshot: boundary,
@@ -176,19 +200,23 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     end
   end
 
-  defp selected_hosts(%{"membership_ids" => ids} = request)
-       when is_list(ids) and length(ids) in 1..100 do
-    if Enum.uniq(ids) == ids do
-      ids
-      |> Enum.reduce_while({:ok, []}, fn id, {:ok, hosts} ->
-        with {:ok, membership} when not is_nil(membership) <-
-               AwxHostMembership.get_by_id(id, actor: @actor),
-             true <-
-               membership.current and membership.enabled and
-                 membership.link_disposition == :approved,
-             true <- membership.controller_id == request["controller_id"],
-             true <- to_string(membership.inventory_id) == to_string(request["inventory_id"]) do
-          host = %{
+  defp selected_hosts(request) do
+    ids = Enum.map(request["membership_ids"], &Ecto.UUID.cast!/1)
+
+    with true <- Enum.uniq(ids) == ids || {:error, :review_memberships_must_be_unique},
+         {:ok, memberships} <- LaunchTargets.load_memberships(ids),
+         true <-
+           Enum.all?(memberships, fn membership ->
+             membership.current and membership.enabled and
+               membership.link_disposition == :approved and
+               membership.controller_id == request["controller_id"] and
+               to_string(membership.inventory_id) == to_string(request["inventory_id"])
+           end) do
+      hosts =
+        memberships
+        |> Enum.sort_by(& &1.awx_host_id)
+        |> Enum.map(fn membership ->
+          %{
             "membership_id" => membership.id,
             "controller_id" => membership.controller_id,
             "inventory_id" => to_string(membership.inventory_id),
@@ -200,22 +228,15 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
             "membership_generation" => to_string(membership.source_generation),
             "source_fingerprint" => membership.source_fingerprint
           }
+        end)
 
-          {:cont, {:ok, [host | hosts]}}
-        else
-          _ -> {:halt, {:error, :review_membership_unavailable}}
-        end
-      end)
-      |> case do
-        {:ok, hosts} -> {:ok, Enum.sort_by(hosts, &String.to_integer(&1["awx_host_id"]))}
-        error -> error
-      end
+      {:ok, hosts}
     else
-      {:error, :review_memberships_must_be_unique}
+      false -> {:error, :review_membership_unavailable}
+      {:error, :membership_set_drift} -> {:error, :review_membership_unavailable}
+      error -> error
     end
   end
-
-  defp selected_hosts(_request), do: {:error, :review_memberships_required}
 
   defp preflight_request(request, hosts) do
     if is_list(request["credential_ids"]) do
@@ -391,7 +412,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
   defp request_keys(_, _), do: {:error, :invalid_binding_review_request}
   defp approval_ttl(nil), do: {:ok, 3_600}
-  defp approval_ttl(value) when is_integer(value) and value in 60..86_400, do: {:ok, value}
+  defp approval_ttl(value) when is_integer(value) and value in 60..2_592_000, do: {:ok, value}
   defp approval_ttl(_), do: {:error, :invalid_approval_ttl}
   defp positive_id(value) when is_integer(value) and value in 1..2_147_483_647, do: {:ok, value}
 

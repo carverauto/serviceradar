@@ -14,8 +14,8 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthorityAshSource do
   alias ServiceRadar.Automation.Ansible.AutomationExecutionTarget
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
-  alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxTemplateBinding
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.User
@@ -61,19 +61,7 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthorityAshSource do
   end
 
   @impl true
-  def load_memberships(ids) when is_list(ids) do
-    ids
-    |> Enum.reduce_while({:ok, []}, fn id, {:ok, memberships} ->
-      case required(AwxHostMembership.get_by_id(id, actor: @actor)) do
-        {:ok, membership} -> {:cont, {:ok, [membership | memberships]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, memberships} -> {:ok, Enum.reverse(memberships)}
-      {:error, _} = error -> error
-    end
-  end
+  defdelegate load_memberships(ids), to: LaunchTargets
 
   @impl true
   def load_current_binding(controller_id, job_template_id) do

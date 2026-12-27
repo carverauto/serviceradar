@@ -46,6 +46,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
   end
 
   test "an agent whose control session ends is no longer connected or chosen for its domain", ctx do
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
     connect_agent(ctx)
     session = start_control_session!(ctx)
 
@@ -57,21 +58,51 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
 
     assert_eventually(fn -> agent_status(ctx.agent_id) == :disconnected end)
     assert AgentRegistry.find_available_agent_for_domain(ctx.domain) == nil
+    assert_receive {:agent_disconnected_in_partition, agent_id, partition_id}, 1_000
+    assert agent_id == ctx.agent_id
+    assert partition_id == ctx.partition_id
   end
 
   test "an agent stays connected while another of its control sessions is live", ctx do
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
+    agent_id = ctx.agent_id
     connect_agent(ctx)
     first = start_control_session!(ctx)
+    assert_receive {:agent_connected_in_partition, ^agent_id, "partition-a"}, 1_000
     # One live session per principal, so the second is the same agent in another partition.
     second = start_control_session!(%{ctx | partition_id: "partition-b"})
+    assert_receive {:agent_connected_in_partition, ^agent_id, "partition-b"}, 1_000
 
     kill_and_await(first)
     # Serialize behind the proxy's handling of the first session's exit.
     :ok = AgentRegistryProxy.sweep_stale_agents()
     assert agent_status(ctx.agent_id) == :connected
+    assert_receive {:agent_disconnected_in_partition, ^agent_id, "partition-a"}, 1_000
+    assert agent_partition(ctx.agent_id) == "partition-b"
+    refute_received {:agent_disconnected, ^agent_id}
 
     kill_and_await(second)
     assert_eventually(fn -> agent_status(ctx.agent_id) == :disconnected end)
+    assert_receive {:agent_disconnected, ^agent_id}, 1_000
+    assert_receive {:agent_disconnected_in_partition, ^agent_id, "partition-b"}, 1_000
+    refute_received {:agent_disconnected_in_partition, ^agent_id, "partition-a"}
+  end
+
+  test "an agent that reconnects in another partition is reported in that partition", ctx do
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
+    agent_id = ctx.agent_id
+    connect_agent(ctx)
+    first = start_control_session!(ctx)
+    assert_receive {:agent_registered, %{agent_id: ^agent_id, partition_id: "partition-a", status: :connected}}, 1_000
+
+    kill_and_await(first)
+    assert_receive {:agent_disconnected_in_partition, ^agent_id, "partition-a"}, 1_000
+
+    _second = start_control_session!(%{ctx | partition_id: "partition-b"})
+    assert_receive {:agent_registered, %{agent_id: ^agent_id, partition_id: "partition-b", status: :connected}}, 1_000
+    assert_receive {:agent_connected_in_partition, ^agent_id, "partition-b"}, 1_000
+    assert agent_partition(ctx.agent_id) == "partition-b"
+    refute_received {:agent_registered, %{agent_id: ^agent_id, partition_id: "partition-a", status: :connected}}
   end
 
   test "a push from an agent with no session does not make it routable", ctx do
@@ -261,6 +292,13 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
 
     assert :ok = ControlStreamSession.register(session, ctx.agent_id, ctx.partition_id, capabilities, identity)
     session
+  end
+
+  defp agent_partition(agent_id) do
+    case AgentRegistry.lookup(agent_id) do
+      [{_pid, metadata}] -> metadata[:partition_id]
+      [] -> nil
+    end
   end
 
   defp agent_status(agent_id) do

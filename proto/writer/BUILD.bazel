@@ -1,0 +1,16 @@
+# gazelle:ignore
+
+load("@rules_proto//proto:defs.bzl", "proto_library")
+
+proto_library(
+    name = "telemetry_writer_proto",
+    srcs = ["telemetry_writer.proto"],
+    strip_import_prefix = "/proto",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "telemetry_writer_proto_src",
+    srcs = ["telemetry_writer.proto"],
+    visibility = ["//visibility:public"],
+)

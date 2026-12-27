@@ -31,6 +31,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ConsumerSetup
   alias ServiceRadar.EventWriter.EdgeRecordStreamCutover
+  alias ServiceRadar.EventWriter.LeafSources
   alias ServiceRadar.EventWriter.StreamOwnership
   alias ServiceRadar.NATS.JetstreamConsumer
 
@@ -43,11 +44,13 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
     :stream_health,
     :ownership,
     :owned_streams,
+    :leaf_site_loader,
     connected: false,
     connect_failures: 0,
     failed: %{},
     degraded: %{},
-    edge_cutovers: %{}
+    edge_cutovers: %{},
+    leaf_source_lag_state: %{}
   ]
 
   @edge_cutover_poll_ms 1_000
@@ -92,24 +95,34 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
       # First-seen-unclaimed times live here, so a restart starts the grace
       # period again: that delays a claim and never makes one early.
       ownership: StreamOwnership.new(grace_period_ms: config.ownership_grace_period_ms),
-      owned_streams: StreamOwnership.watched_streams(config.streams)
+      owned_streams: StreamOwnership.watched_streams(config.streams),
+      leaf_site_loader:
+        Keyword.get(opts, :leaf_site_loader, &LeafSources.load_active_edge_sites/0)
     }
 
     send(self(), :connect)
     schedule_ownership_reconcile(state)
     schedule_edge_retention_reconcile(state)
+    schedule_leaf_source_reconcile(state)
     {:ok, state}
   end
 
   @impl true
   def handle_call(:status, _from, state) do
     failed = Map.keys(state.failed)
+    registry = ServiceRadar.TelemetryWriter.HealthRegistry
+
+    writer =
+      if Process.whereis(registry) do
+        registry.summary()
+      end
 
     {:reply,
      %{
        running: true,
        connected: state.connected,
        ready: state.connected and failed == [],
+       telemetry_writer: writer,
        failed_streams: failed
      }, state}
   end
@@ -220,6 +233,14 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
     {:noreply, state}
   end
 
+  # Reconciles hub telemetry stream `sources` against active enrolled edge sites
+  # and reports per-source replication lag/stall health via StreamHealth.
+  def handle_info(:leaf_source_reconcile, state) do
+    state = reconcile_leaf_sources(state)
+    schedule_leaf_source_reconcile(state)
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
@@ -254,6 +275,31 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   end
 
   def reconcile_edge_retention(state), do: state
+
+  @doc """
+  Reconciles hub telemetry stream `sources` against active enrolled edge sites
+  and reports source lag health (`ServiceRadar.EventWriter.LeafSources`).
+  """
+  @spec reconcile_leaf_sources(map()) :: map()
+  def reconcile_leaf_sources(%{connected: true, conn: conn} = state) when is_pid(conn) do
+    loader = state.leaf_site_loader || (&LeafSources.load_active_edge_sites/0)
+
+    lag_state =
+      LeafSources.reconcile(
+        request_fun(conn),
+        loader,
+        state.stream_health,
+        state.leaf_source_lag_state || %{}
+      )
+
+    %{state | leaf_source_lag_state: lag_state}
+  end
+
+  def reconcile_leaf_sources(state), do: state
+
+  @doc false
+  @spec build_leaf_sources(String.t(), [map()]) :: [map()]
+  defdelegate build_leaf_sources(stream_name, edge_sites), to: LeafSources
 
   defp edge_source_streams(config) do
     Enum.filter(config.streams, fn stream ->
@@ -437,7 +483,9 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   # durable's server-side ceiling is that times the pipelines bound to it.
   def ensure_opts(%Config{} = config, stream) do
     flow? = Config.flows_stream_consumer?(stream)
-    ack_wait_ns = config.ack_wait_ns || Config.default_ack_wait_ns()
+
+    ack_wait_ns =
+      Map.get(stream, :consumer_ack_wait_ns) || config.ack_wait_ns || Config.default_ack_wait_ns()
 
     per_worker_max_ack_pending =
       Map.get(stream, :consumer_max_ack_pending) || config.max_ack_pending ||
@@ -449,7 +497,8 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
       filter_subject: stream.subject,
       description: "EventWriter consumer for #{stream.name}",
       ack_policy: :explicit,
-      ack_wait: Map.get(stream, :consumer_ack_wait_ns, ack_wait_ns),
+      ack_wait: ack_wait_ns,
+      backoff: ServiceRadar.TelemetryWriter.StateStreamSpec.source_backoff(ack_wait_ns),
       deliver_policy: Map.get(stream, :consumer_deliver_policy),
       deliver_policy_if_absent: Map.get(stream, :consumer_deliver_policy_if_absent),
       max_ack_pending: per_worker_max_ack_pending * Config.consumers_per_durable(config, stream),
@@ -666,5 +715,12 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
     end
 
     state
+  end
+
+  defp schedule_leaf_source_reconcile(%{config: config}) do
+    interval =
+      config.ownership_reconcile_interval_ms || Config.default_ownership_reconcile_interval_ms()
+
+    Process.send_after(self(), :leaf_source_reconcile, interval)
   end
 end

@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   def handle_event("revoke", %{"id" => id}, socket) do
     # The page can stay open for days, so use the user's rights as they are now.
     with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, []),
-         :ok <- MobileDevices.revoke(scope, id) do
+         :ok <- MobileDevices.revoke(scope, id, "/settings/mobile-devices") do
       {:noreply,
        socket |> put_flash(:info, "The device was signed out.") |> load(socket.assigns.view, socket.assigns.page)}
     else

@@ -1,0 +1,32 @@
+[package]
+name = "snmp-mib-compiler"
+version = "0.1.0"
+description = "Compiles MIB modules into the SNMP name catalog, in its own process with its own limits."
+edition = "2024"
+license = "Apache-2.0"
+autotests = false
+
+[lib]
+name = "snmp_mib_compiler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "snmp-mib-compile"
+path = "src/main.rs"
+
+[[test]]
+name = "lib_tests"
+path = "tests/lib_tests.rs"
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+mib-rs = { workspace = true }
+nix = { workspace = true, features = ["process", "resource", "signal"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+snmp-mib = { path = "../snmp-mib" }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

@@ -25,7 +25,8 @@ is installed alongside the service it administers.
 
 Examples in this page use `srctl` as the command name. The separate
 [JavaScript CLI](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md)
-(`serviceradar-cli`, and `srcloud` on edge hosts) covers dashboard, plugin, and hosted-tenant edge onboarding. The `capture` subcommand is not included; it
+(`serviceradar-cli`, and `srcloud` on edge hosts) covers dashboards, plugins,
+hosted-tenant edge onboarding and [Ansible maintenance](#ansible). The `capture` subcommand is not included; it
 depends on the remote packet-capture session, RBAC, and audit support.
 
 Run with no subcommand and no arguments to launch an interactive TUI; run with
@@ -36,6 +37,18 @@ The standalone `serviceradar-config-updater` image runs
 from the shared certificate directory into the auth and admin directories,
 including when the directories are on separate volumes. It validates the
 restored admin credentials before replacing `core.json` atomically.
+
+## `ansible`
+
+`srctl ansible` forwards its arguments to the first `serviceradar-cli` on
+`PATH`. Put the JavaScript CLI's bin directory ahead of the packaged
+compatibility symlink. If the first match points back to `srctl`, the
+command exits with installation instructions.
+Check the path with `command -v serviceradar-cli` and inspect any symlink
+before running the command.
+
+See the [Ansible CLI walkthrough](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md#review-and-run-ansible-maintenance)
+for authentication, target previews, launches and weekly group delegations.
 
 ## Default mode: bcrypt password hashing
 

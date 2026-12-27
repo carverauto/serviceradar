@@ -3,7 +3,53 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   alias ServiceRadar.NATS.MqttClientPermissions
 
-  def for_component(%{component_type: "nats-leaf"}), do: %{publish: [">"], subscribe: [">"]}
+  @raw_telemetry_subjects [
+    "logs.>",
+    "otel.>",
+    "flows.raw.>",
+    "traps.snmp.>",
+    "arancini.>",
+    "events.>",
+    "metrics.>"
+  ]
+
+  @doc "Raw telemetry subjects blocked from core-NATS leaf forwarding (One-Path rule)."
+  @spec raw_telemetry_subjects() :: [String.t()]
+  def raw_telemetry_subjects, do: @raw_telemetry_subjects
+
+  @doc """
+  Subject grants for one managed component, or nil when it gets none.
+
+  A `nats-leaf` without an edge site has no JetStream domain to scope its API
+  grant to, so it gets no grant at all rather than a wildcard over every edge
+  domain.
+  """
+  def for_component(%{component_type: "nats-leaf"} = component) do
+    case edge_site_id(component) do
+      nil ->
+        nil
+
+      id ->
+        js_api = "$JS.#{jetstream_domain(id)}.API.>"
+
+        allow = [
+          js_api,
+          "$JS.S.>",
+          "$JSC.R.>",
+          "$JS.FC.>",
+          "$JS.ACK.>",
+          "_INBOX.>",
+          "serviceradar.control.>"
+        ]
+
+        %{
+          publish: allow,
+          subscribe: allow,
+          publish_deny: @raw_telemetry_subjects,
+          subscribe_deny: @raw_telemetry_subjects
+        }
+    end
+  end
 
   def for_component(%{component_type: "mqtt-camera"} = component) do
     metadata = Map.get(component, :metadata) || %{}
@@ -32,14 +78,22 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
       %{subjects: subjects, stream: stream} ->
         apis =
-          if Map.get(component, :edge_site_id),
-            do: ["$JS.API", "$JS.#{jetstream_domain(component.edge_site_id)}.API"],
-            else: ["$JS.API"]
+          case edge_site_id(component) do
+            nil -> ["$JS.API"]
+            id -> ["$JS.#{jetstream_domain(id)}.API"]
+          end
 
         requests =
           for api <- apis,
               action <- ["INFO", "CREATE", "UPDATE"],
               do: "#{api}.STREAM.#{action}.#{stream}"
+
+        requests =
+          if stream == "flows" do
+            Enum.map(apis, &"#{&1}.STREAM.INFO.events") ++ requests
+          else
+            requests
+          end
 
         %{publish: subjects ++ requests ++ ["$JS.ACK.>", "_INBOX.>"], subscribe: ["_INBOX.>"]}
     end
@@ -48,6 +102,19 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   @doc "Stable JetStream domain for one edge site's independent persistence store."
   def jetstream_domain(edge_site_id) when is_binary(edge_site_id),
     do: "edge_" <> String.replace(edge_site_id, "-", "")
+
+  defp edge_site_id(component) do
+    case Map.get(component, :edge_site_id) do
+      id when is_binary(id) ->
+        case String.trim(id) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
+    end
+  end
 
   def transport("log-collector"),
     do: %{

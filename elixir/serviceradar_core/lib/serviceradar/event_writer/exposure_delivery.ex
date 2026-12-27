@@ -98,15 +98,41 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
     limits = Keyword.put(Destination.stream_load_limits(), :max_in_flight, 1)
 
     Destination.persist_warehouse(dataset, rows,
-      stream_load: limits,
+      stream_load: request_limits(limits),
       persist: fn table, chunk, opts ->
         with :ok <- locked.(),
-             result = StreamLoad.persist(table, chunk, opts),
+             result = persist_chunk(table, chunk, opts),
              :ok <- locked.() do
           result
         end
       end
     )
+  end
+
+  defp request_limits(limits) do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
+      Keyword.update!(limits, :max_bytes, &min(&1, 900_000))
+    else
+      limits
+    end
+  end
+
+  defp persist_chunk(table, chunk, opts) do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
+      payload = Jason.encode!(%{table: table, rows: chunk, label: opts[:label]})
+
+      with {:ok, conn} <- Connection.get(),
+           {:ok, %{body: "ok"}} <-
+             Gnat.request(conn, "telemetry.writer.exposure.load", payload,
+               receive_timeout: 60_000
+             ) do
+        {:ok, %{loaded: length(chunk), label: opts[:label]}}
+      else
+        _ -> {:error, :exposure_load_unconfirmed}
+      end
+    else
+      StreamLoad.persist(table, chunk, opts)
+    end
   end
 
   @doc "Delete delayed recovery publications only after their journal ownership has ended."
@@ -141,7 +167,7 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
   @doc "Snapshot labels name both the generation and the actual physical chunk bytes."
   def persist_snapshot(dataset, rows, locked, identity, limits) do
     Destination.persist_warehouse(dataset, rows,
-      stream_load: limits,
+      stream_load: request_limits(limits),
       persist: fn table, chunk, opts ->
         digest =
           ExposureSnapshotEnvelope.digest(
@@ -150,7 +176,7 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
 
         with :ok <- locked.(),
              result =
-               StreamLoad.persist(
+               persist_chunk(
                  table,
                  chunk,
                  Keyword.put(opts, :label, "exposure-snapshot-" <> digest)

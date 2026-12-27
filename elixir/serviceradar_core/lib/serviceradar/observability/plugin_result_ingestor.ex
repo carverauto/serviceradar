@@ -82,7 +82,9 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
   def ingest_durable(payload, status, opts \\ [])
 
   def ingest_durable(payload, status, opts) when is_map(payload) do
-    payload = StreamAddressReduction.reduce(payload)
+    payload =
+      payload |> StreamAddressReduction.reduce() |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+
     status = StreamAddressReduction.reduce(status)
     actor = SystemActor.system(:plugin_result_ingestor)
     created_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
@@ -152,7 +154,9 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
     e ->
       maybe_discard_artifacts(
         Keyword.get(opts, :defer_artifact_cleanup, true),
-        StreamAddressReduction.reduce(payload),
+        payload
+        |> StreamAddressReduction.reduce()
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload(),
         StreamAddressReduction.reduce(status)
       )
 
@@ -166,7 +170,9 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
 
   @spec ingest(map() | list(), map()) :: :ok | {:error, term()}
   def ingest(payload, status) when is_map(payload) do
-    payload = StreamAddressReduction.reduce(payload)
+    payload =
+      payload |> StreamAddressReduction.reduce() |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+
     status = StreamAddressReduction.reduce(status)
     handler_context = %{defer_cleanup?: false}
     actor = SystemActor.system(:plugin_result_ingestor)
@@ -229,10 +235,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
     end
   rescue
     e ->
-      PluginIngestor.discard_artifacts(
-        StreamAddressReduction.reduce(payload),
-        StreamAddressReduction.reduce(status)
-      )
+      payload
+      |> StreamAddressReduction.reduce()
+      |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      |> PluginIngestor.discard_artifacts(StreamAddressReduction.reduce(status))
 
       error_text = handler_error_text(e)
       Logger.error("Plugin result ingest failed: #{error_text}")

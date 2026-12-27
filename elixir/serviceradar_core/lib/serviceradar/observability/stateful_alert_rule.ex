@@ -64,11 +64,18 @@ defmodule ServiceRadar.Observability.StatefulAlertRule do
     create_validations: [ServiceRadar.Observability.Validations.WindowBucket],
     update_validations: [ServiceRadar.Observability.Validations.WindowBucket],
     create_changes: [
+      ServiceRadar.TelemetryWriter.QueueRuleSnapshot,
       ServiceRadar.Observability.Changes.ScheduleAlertCleanup,
       ServiceRadar.Observability.Changes.StampEventSource
     ],
-    update_changes: [ServiceRadar.Observability.Changes.StampEventSource],
-    destroy_changes: [ServiceRadar.Observability.Changes.StampEventSource],
+    update_changes: [
+      ServiceRadar.TelemetryWriter.QueueRuleSnapshot,
+      ServiceRadar.Observability.Changes.StampEventSource
+    ],
+    destroy_changes: [
+      ServiceRadar.TelemetryWriter.QueueRuleSnapshot,
+      ServiceRadar.Observability.Changes.StampEventSource
+    ],
     extensions: [AshJsonApi.Resource, AshEvents.Events],
     extra_code_interface: [quote(do: define(:get_by_id, action: :by_id, args: [:id]))],
     extra_actions: [

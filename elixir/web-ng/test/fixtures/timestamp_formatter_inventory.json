@@ -952,6 +952,14 @@
     "reason": null
   },
   {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/user_session_auth.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "686c2408241e2b2ae7336e00999ae54a63f19ad2718a84558e12b6daf2ddc65f",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
     "path": "lib/serviceradar_web_ng_web/controllers/api/validation_run_controller.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,

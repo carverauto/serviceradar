@@ -44,7 +44,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
       projection =
         Map.take(
           resolution,
-          ~w(playbook_id playbook_name membership_ids device_uids controller_id inventory_id job_template_id run_mode_supported check_mode_supported binding_version approval_expires_at)a
+          ~w(playbook_id playbook_name target_review membership_ids device_uids controller_id inventory_id job_template_id run_mode_supported check_mode_supported binding_version approval_expires_at)a
         )
 
       {:ok, Map.put(projection, :variables, variables)}
@@ -52,7 +52,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
   end
 
   def launch(scope, params) do
-    with :ok <- exact_keys(params, ["device_uids", "playbook_id", "inputs", "mode"]),
+    with :ok <- exact_keys(params, ["device_uids", "playbook_id", "inputs", "mode", "target_review"]),
          {:ok, mode} <- launch_mode(Map.get(params, "mode", "run")),
          {:ok, persisted} <-
            SecureLaunchService.launch(
@@ -60,6 +60,7 @@ defmodule ServiceRadarWebNG.AnsibleAutomation do
              params["device_uids"],
              params["playbook_id"],
              Map.get(params, "inputs", %{}),
+             target_review: params["target_review"],
              mode: mode,
              request_source: :serviceradar_api
            ) do

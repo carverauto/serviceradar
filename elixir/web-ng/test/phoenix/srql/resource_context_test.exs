@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.ResourceContext
 
   @moduletag :db_free
@@ -30,9 +31,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
     Map.merge(translation, %{
       "_scope" => %Scope{permissions: MapSet.new(grants)},
-      "_deadline" => System.monotonic_time(:millisecond) + 3000
+      "_deadline" => :infinity
     })
   end
+
+  # Without a time limit of its own, so that a busy machine cannot turn a result into a deadline.
+  defp execute(request, source, query, budget_ms \\ :infinity),
+    do: ResourceContext.execute(request, source, query, &FleetQuery.assignments/2, budget_ms)
 
   defp source(rows) do
     fn translation ->
@@ -77,7 +82,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
     translation = plan("events")
     scope = translation["_scope"]
-    assert {:ok, page} = ResourceContext.execute(translation, source(rows), query)
+    assert {:ok, page} = execute(translation, source(rows), query)
 
     assert %{
              "pagination" => %{"next_cursor" => "next"},
@@ -120,7 +125,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
       query = reader(%{"in:devices" => {[device], nil}})
 
       assert {:ok, %{"results" => [%{"resource_context" => %{"subject" => subject}}]}} =
-               ResourceContext.execute(plan("events"), source(rows), query)
+               execute(plan("events"), source(rows), query)
 
       assert subject["uid"] == @uid
       assert subject["available"] == expected
@@ -132,11 +137,11 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
   test "rechecks both permissions before reading and propagates source errors" do
     for revoked <- ~w(devices.view observability.events.view) do
       request = Map.put(plan("events", @permissions -- [revoked]), "_query", "in:events context:resource")
-      assert {:error, :forbidden} = ResourceContext.execute(request, fn _ -> flunk() end, reader(%{}))
+      assert {:error, :forbidden} = execute(request, fn _ -> flunk() end, reader(%{}))
     end
 
     assert {:error, :source_failed} =
-             ResourceContext.execute(plan("logs"), fn _ -> {:error, :source_failed} end, reader(%{}))
+             execute(plan("logs"), fn _ -> {:error, :source_failed} end, reader(%{}))
 
     refute_received {:read, _, _}
   end
@@ -153,7 +158,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
                 %{"resource_context" => %{"reason" => "conflicting_references"}},
                 %{"resource_context" => %{"reason" => "unsupported_reference"}}
               ]
-            }} = ResourceContext.execute(plan("events"), source(rows), reader(%{}))
+            }} = execute(plan("events"), source(rows), reader(%{}))
 
     refute_received {:read, _, _}
   end
@@ -163,12 +168,12 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     query = reader(%{"in:events" => {[%{"id" => @id, "device_uid" => @uid}], nil}, "in:devices" => {[@device], nil}})
 
     assert {:ok, %{"results" => [%{"resource_context" => %{"resolution" => "unresolved"}}]}} =
-             ResourceContext.execute(plan("alerts", @permissions -- ["observability.events.view"]), rows, query)
+             execute(plan("alerts", @permissions -- ["observability.events.view"]), rows, query)
 
     refute_received {:read, _, _}
 
     assert {:ok, %{"results" => [%{"resource_context" => %{"subject" => %{"uid" => @uid}}}]}} =
-             ResourceContext.execute(plan("alerts"), rows, query)
+             execute(plan("alerts"), rows, query)
 
     assert_received {:read, statement, _}
     assert [_, lower, upper] = Regex.run(~r/\Ain:events id:\(#{@id}\) time:\[(\S+),(\S+)\] limit:200\z/, statement)
@@ -190,7 +195,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
           {{[@device], nil}, nil}
         ] do
       assert {:ok, %{"results" => results}} =
-               ResourceContext.execute(plan("logs"), rows, reader(%{"in:devices" => response}))
+               execute(plan("logs"), rows, reader(%{"in:devices" => response}))
 
       assert length(results) == 20
       assert Enum.all?(results, &(&1["resource_context"]["reason"] == reason))
@@ -217,7 +222,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
     for {entity, rows} <- standalone do
       query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[], nil}})
-      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), query)
+      assert {:ok, %{"results" => results}} = execute(plan(entity), source(rows), query)
       assert Enum.map(results, & &1["resource_context"]["subject"]["uid"]) == [@uid, @uid, @uid]
       assert_received {:read, "in:devices uid:(" <> _ = statement, _}
       refute statement =~ @other
@@ -236,7 +241,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     }
 
     for {entity, rows} <- conflicts do
-      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), reader(%{}))
+      assert {:ok, %{"results" => results}} = execute(plan(entity), source(rows), reader(%{}))
 
       assert Enum.map(results, & &1["resource_context"]["reason"]) ==
                List.duplicate("conflicting_references", length(rows))
@@ -251,7 +256,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
       %{"resource_attributes" => %{"service_radar" => Jason.encode!(%{"device" => %{"uid" => @uid}})}}
     ]
 
-    assert {:ok, %{"results" => results}} = ResourceContext.execute(plan("logs"), source(rows), reader(%{}))
+    assert {:ok, %{"results" => results}} = execute(plan("logs"), source(rows), reader(%{}))
     assert Enum.map(results, & &1["resource_context"]["reason"]) == ["missing_reference", "missing_reference"]
     refute_received {:read, _, _}
   end
@@ -270,7 +275,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     }
 
     for {entity, rows} <- guests do
-      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), reader(%{}))
+      assert {:ok, %{"results" => results}} = execute(plan(entity), source(rows), reader(%{}))
 
       assert Enum.map(results, & &1["resource_context"]["reason"]) ==
                List.duplicate("unsupported_reference", length(rows))
@@ -283,7 +288,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     query = reader(%{"in:events" => {[linked], nil}})
 
     assert {:ok, %{"results" => [%{"resource_context" => context}]}} =
-             ResourceContext.execute(plan("alerts"), source([%{"event_id" => @id}]), query)
+             execute(plan("alerts"), source([%{"event_id" => @id}]), query)
 
     assert context["reason"] == "unsupported_reference"
     refute Map.has_key?(context, "subject")
@@ -303,14 +308,14 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
   test "unknown projection versions never reach the backend" do
     request = put_in(plan("logs"), ["read_model", "version"], 2)
-    assert {:error, :unsupported_read_model} = ResourceContext.execute(request, fn _ -> flunk() end, reader(%{}))
+    assert {:error, :unsupported_read_model} = execute(request, fn _ -> flunk() end, reader(%{}))
   end
 
   test "both families share the original deadline" do
     request = Map.put(plan("events"), "_deadline", System.monotonic_time(:millisecond) - 1)
 
     assert {:ok, %{"results" => [%{"resource_context" => ctx}]}} =
-             ResourceContext.execute(request, source([%{"id" => @id, "device_uid" => @uid}]), reader(%{}))
+             execute(request, source([%{"id" => @id, "device_uid" => @uid}]), reader(%{}))
 
     assert ctx["reason"] == "deadline"
     assert ctx["source_links"]["alerts"]["reasons"] == ["deadline"]
@@ -318,14 +323,19 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
   end
 
   test "supplemental reads carry the page deadline and an expired one never reaches the database" do
-    deadline = System.monotonic_time(:millisecond) + 1500
-    request = Map.put(plan("events"), "_deadline", deadline)
     query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[], nil}})
+    source = source([%{"id" => @id, "device_uid" => @uid}])
+    earlier = System.monotonic_time(:millisecond) + to_timeout(hour: 1)
 
-    assert {:ok, _} = ResourceContext.execute(request, source([%{"id" => @id, "device_uid" => @uid}]), query)
-    assert_received {:read, "in:devices " <> _, %{deadline: ^deadline}}
-    assert_received {:read, "in:alerts " <> _, %{deadline: alerts_deadline}}
-    assert alerts_deadline <= deadline
+    # The page ends with its query, or with its own budget when that is sooner.
+    assert {:ok, _} = execute(Map.put(plan("events"), "_deadline", earlier), source, query, to_timeout(hour: 2))
+    assert_received {:read, "in:devices " <> _, %{deadline: ^earlier}}
+    assert_received {:read, "in:alerts " <> _, %{deadline: ^earlier}}
+
+    assert {:ok, _} = execute(plan("events"), source, query, to_timeout(hour: 1))
+    assert_received {:read, "in:devices " <> _, %{deadline: budget}}
+    assert_received {:read, "in:alerts " <> _, %{deadline: ^budget}}
+    assert budget in earlier..(System.monotonic_time(:millisecond) + to_timeout(hour: 1))
 
     scope = %Scope{permissions: MapSet.new(@permissions)}
     expired = System.monotonic_time(:millisecond) - 1
@@ -343,7 +353,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
       %{"device_uid" => @uid, "event_id" => @id, "metadata" => Jason.encode!(%{"incident_group_values" => guest})}
     ]
 
-    assert {:ok, %{"results" => results}} = ResourceContext.execute(plan("alerts"), source(rows), reader(%{}))
+    assert {:ok, %{"results" => results}} = execute(plan("alerts"), source(rows), reader(%{}))
     assert Enum.map(results, & &1["resource_context"]["reason"]) == List.duplicate("unsupported_reference", 3)
     refute Enum.any?(results, &Map.has_key?(&1["resource_context"], "subject"))
     refute_received {:read, _, _}
@@ -359,7 +369,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
         Map.merge(plan, %{
           "_scope" => %Scope{permissions: MapSet.new(@permissions)},
-          "_deadline" => System.monotonic_time(:millisecond) + 2000
+          "_deadline" => :infinity
         })
       end
 
@@ -386,14 +396,14 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
           {:ok, %{"results" => [%{}, %{}], "schema" => %{"columns" => []}, "pagination" => pagination}}
         end
 
-        assert {:ok, %{"pagination" => ^pagination}} = ResourceContext.execute(plan, read, reader(%{}))
+        assert {:ok, %{"pagination" => ^pagination}} = execute(plan, read, reader(%{}))
       end
 
       for permission <- ~w(devices.view observability.logs.view) do
         revoked = put_in(second, ["_scope"], %Scope{permissions: MapSet.delete(MapSet.new(@permissions), permission)})
 
         assert {:error, :forbidden} =
-                 ResourceContext.execute(revoked, fn _ -> flunk("read source after revocation") end, reader(%{}))
+                 execute(revoked, fn _ -> flunk("read source after revocation") end, reader(%{}))
       end
 
       refute_received {:read, _, _}

@@ -22,6 +22,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
 
   import ExUnit.CaptureLog
 
+  alias ServiceRadar.Edge.AddonRecordsStream
   alias ServiceRadar.EventWriter.ConsumerReconciler
   alias ServiceRadar.EventWriter.ConsumerSetup
   alias ServiceRadar.EventWriter.Processors.Flows
@@ -274,9 +275,12 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   end
 
   # The production topology after the cutover: `attributed_flow` owns the
-  # attributed route. Every other stream is created by the reconciler itself.
+  # attributed route. Core provisions ADDON_RECORDS before reconciliation.
   defp seed_broker(config) do
     {:ok, admin, _monitor} = ConsumerSetup.open(config.nats)
+
+    request = fn topic, body -> {:ok, js(admin, topic, body)} end
+    assert :ok = AddonRecordsStream.ensure(api_request: request)
 
     created =
       js(admin, "$JS.API.STREAM.CREATE.attributed_flow", %{

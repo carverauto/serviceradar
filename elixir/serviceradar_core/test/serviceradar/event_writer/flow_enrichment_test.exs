@@ -9,9 +9,11 @@ defmodule ServiceRadar.EventWriter.FlowEnrichmentTest do
 
     on_exit(fn ->
       restore_env(:prefix_tag_enrichment_enabled, previous_flag)
+      FlowEnrichment.clear_oui_cache()
       Store.clear()
     end)
 
+    FlowEnrichment.clear_oui_cache()
     Store.clear()
     :ok
   end
@@ -487,6 +489,111 @@ defmodule ServiceRadar.EventWriter.FlowEnrichmentTest do
                "2001:db8::1/128",
                "198.51.100.8/32"
              ]
+    end
+  end
+
+  describe "oui_vendor_for_mac/1" do
+    test "serves repeated lookups from memory without reloading and refreshes on snapshot change" do
+      state =
+        start_supervised!(
+          {Agent,
+           fn ->
+             %{
+               snapshot_id: "snap-1",
+               entries: [{0x00005E, "Example Corp"}],
+               meta_calls: 0,
+               entry_calls: 0
+             }
+           end}
+        )
+
+      fetch_active = fn ->
+        id =
+          Agent.get_and_update(state, fn s ->
+            {s.snapshot_id, %{s | meta_calls: s.meta_calls + 1}}
+          end)
+
+        {:ok, id}
+      end
+
+      fetch_entries = fn _snapshot_id ->
+        entries =
+          Agent.get_and_update(state, fn s ->
+            {s.entries, %{s | entry_calls: s.entry_calls + 1}}
+          end)
+
+        {:ok, entries}
+      end
+
+      assert {:ok, :loaded} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fetch_active,
+                 fetch_entries: fetch_entries
+               )
+
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == "Example Corp"
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005302") == "Example Corp"
+      assert FlowEnrichment.oui_vendor_for_mac("01005E90103B") == nil
+
+      # Repeated lookups hit the in-memory table without querying again.
+      assert %{meta_calls: 1, entry_calls: 1} = Agent.get(state, & &1)
+
+      # Unchanged snapshot ID does not reload entries.
+      assert {:ok, :unchanged} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fetch_active,
+                 fetch_entries: fetch_entries
+               )
+
+      assert %{meta_calls: 2, entry_calls: 1} = Agent.get(state, & &1)
+
+      # Snapshot change swaps in the new vendor mapping.
+      Agent.update(state, fn s ->
+        %{s | snapshot_id: "snap-2", entries: [{0x00005E, "Example Corp Revised"}]}
+      end)
+
+      assert {:ok, :loaded} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fetch_active,
+                 fetch_entries: fetch_entries
+               )
+
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == "Example Corp Revised"
+      assert %{meta_calls: 3, entry_calls: 2} = Agent.get(state, & &1)
+    end
+
+    test "retains last-known-good table on refresh error and returns nil when empty" do
+      assert {:ok, :loaded} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fn -> {:ok, "snap-1"} end,
+                 fetch_entries: fn _id -> {:ok, [{0x00005E, "Example Corp"}]} end
+               )
+
+      assert {:error, :db_unavailable} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fn -> {:error, :db_unavailable} end,
+                 fetch_entries: fn _id -> flunk("should not load entries on meta failure") end
+               )
+
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == "Example Corp"
+
+      assert {:ok, :empty} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fn -> {:ok, nil} end,
+                 fetch_entries: fn _id -> flunk("should not load entries when empty") end
+               )
+
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == nil
+    end
+
+    test "returns nil gracefully when refresh raises" do
+      assert {:error, %RuntimeError{}} =
+               FlowEnrichment.refresh_oui_cache(
+                 fetch_active_snapshot_id: fn -> raise "no database" end
+               )
+
+      assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == nil
+      assert FlowEnrichment.oui_vendor_for_mac(nil) == nil
     end
   end
 

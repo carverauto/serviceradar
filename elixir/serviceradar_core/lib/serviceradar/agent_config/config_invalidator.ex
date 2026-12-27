@@ -20,6 +20,8 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   use GenServer
 
+  alias ServiceRadar.AgentConfig.ConfigCache
+
   require Logger
 
   @telemetry_event [:serviceradar, :agent_config, :config_invalidation, :stop]
@@ -59,6 +61,10 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   @impl true
   def init(opts) do
+    if Process.whereis(ServiceRadar.PubSub) do
+      Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
+    end
+
     {:ok,
      %{
        slots: %{},
@@ -83,7 +89,8 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
            )
          ),
        push: Keyword.get(opts, :push, &ServiceRadar.Edge.AgentCommandBus.push_config_for_type/2),
-       cache: Keyword.get(opts, :cache, &ServiceRadar.AgentConfig.ConfigCache.invalidate/1),
+       cache: Keyword.get(opts, :cache, &ConfigCache.invalidate/1),
+       partition_cache: Keyword.get(opts, :partition_cache, &ConfigCache.invalidate/3),
        schedule: Keyword.get(opts, :schedule, &default_schedule/2),
        task_supervisor:
          Keyword.get(
@@ -108,6 +115,18 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     {:noreply, finish_running(state, config_type, :ok, memory)}
   end
 
+  def handle_info({:agent_registered, %{partition_id: partition}}, state)
+      when is_binary(partition) and partition != "" do
+    {:noreply, note_invalidate(state, :snmp, [], MapSet.new([{:partition, partition}]))}
+  end
+
+  def handle_info({event, _agent_id, partition}, state)
+      when event in [:agent_connected_in_partition, :agent_disconnected_in_partition] and
+             is_binary(partition) and
+             partition != "" do
+    {:noreply, note_invalidate(state, :snmp, [], MapSet.new([{:partition, partition}]))}
+  end
+
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     case slot_by_monitor(state, ref) do
       {config_type, _slot} ->
@@ -117,6 +136,8 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
         {:noreply, state}
     end
   end
+
+  def handle_info(_registration_or_unrelated, state), do: {:noreply, state}
 
   defp note_invalidate(state, config_type, callers, scope) do
     case Map.get(state.slots, config_type) do
@@ -157,6 +178,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     heap_words = state.max_heap_words
     push = state.push
     cache = state.cache
+    partition_cache = state.partition_cache
     callers = slot.callers || []
 
     # The worker waits until it is monitored. A worker that died before
@@ -179,8 +201,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
         Process.put(:"$callers", callers)
       end
 
-      cache.(config_type)
-      push.(config_type, slot.scope)
+      run_invalidation(config_type, slot.scope, {cache, partition_cache}, push)
 
       memory =
         case Process.info(self(), :memory) do
@@ -299,6 +320,37 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   defp normalize_scope(%MapSet{} = scope), do: scope
   defp normalize_scope(_scope), do: :all_online
+
+  defp run_invalidation(config_type, :all_online, {cache, _partition_cache}, push) do
+    cache.(config_type)
+    push.(config_type, :all_online)
+  end
+
+  defp run_invalidation(config_type, %MapSet{} = scope, {cache, partition_cache}, push) do
+    {partitions, others} = Enum.split_with(scope, &match?({:partition, _}, &1))
+    partitions = partitions |> Enum.map(&elem(&1, 1)) |> Enum.sort()
+
+    cond do
+      partitions == [] ->
+        cache.(config_type)
+        push.(config_type, scope)
+
+      others == [] ->
+        Enum.each(partitions, fn partition ->
+          partition_cache.(config_type, partition, :all_online)
+          push.(config_type, {:partition, partition, :all_online})
+        end)
+
+      true ->
+        cache.(config_type)
+
+        Enum.each(partitions, fn partition ->
+          push.(config_type, {:partition, partition, :all_online})
+        end)
+
+        push.(config_type, MapSet.new(others))
+    end
+  end
 
   defp merge_scope(:all_online, _scope), do: :all_online
   defp merge_scope(_scope, :all_online), do: :all_online

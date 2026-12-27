@@ -236,6 +236,24 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleetTest do
              ) == {:action_required, "runtime_reported_unhealthy"}
     end
 
+    test "a healthy webhook receiver's backlog report is not a runtime failure", context do
+      classify = fn package, status ->
+        AddonFleet.classify(context.base, package, context.assignment, status, context.agent, nil, context.now)
+      end
+
+      webhook = %{context.package | addon_id: "webhook"}
+      queued = %{context.status | addon_id: "webhook", degradation_reason: "queued records: 3"}
+
+      assert classify.(webhook, queued) == classify.(webhook, %{queued | degradation_reason: nil})
+      assert classify.(webhook, queued) != {:action_required, "runtime_reported_unhealthy"}
+
+      assert classify.(webhook, %{queued | degradation_reason: "listener or signing lease unavailable"}) ==
+               {:action_required, "runtime_reported_unhealthy"}
+
+      assert classify.(context.package, %{queued | addon_id: "netprobe"}) ==
+               {:action_required, "runtime_reported_unhealthy"}
+    end
+
     test "classifies offline or stale desired state as unavailable, not a current failure", context do
       agent = %{context.agent | status: :disconnected, last_seen_time: DateTime.shift(context.now, minute: -10)}
       status = %{context.status | state: "unhealthy", reported_at: DateTime.shift(context.now, minute: -10)}
