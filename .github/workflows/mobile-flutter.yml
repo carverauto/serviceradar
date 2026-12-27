@@ -101,7 +101,28 @@ jobs:
             -storepass "$SERVICERADAR_ANDROID_KEYSTORE_PASSWORD" \
             -keypass "$SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD"
           flutter build apk --release
+          expected_digest="$(keytool -exportcert -rfc -noprompt \
+            -keystore "$SERVICERADAR_ANDROID_KEYSTORE_PATH" \
+            -alias "$SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS" \
+            -storepass "$SERVICERADAR_ANDROID_KEYSTORE_PASSWORD" \
+            | openssl x509 -noout -fingerprint -sha256 \
+            | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           rm -rf "$keystore_dir"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          signer_digest() {
+            "$apksigner" verify --print-certs "$1" \
+              | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+          }
+          release_digest="$(signer_digest build/app/outputs/flutter-apk/app-release.apk)"
+          debug_digest="$(signer_digest build/app/outputs/flutter-apk/app-debug.apk)"
+          if [ -z "$expected_digest" ] || [ "$release_digest" != "$expected_digest" ]; then
+            echo "Release APK signer ${release_digest:-<none>} does not match the CI keystore ${expected_digest:-<none>}" >&2
+            exit 1
+          fi
+          if [ -z "$debug_digest" ] || [ "$release_digest" = "$debug_digest" ]; then
+            echo "Release APK is signed with the debug certificate" >&2
+            exit 1
+          fi
 
       - name: Verify public-repo store config hygiene
         run: |
