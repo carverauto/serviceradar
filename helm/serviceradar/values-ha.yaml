@@ -1,9 +1,9 @@
 # High-availability overlay for production-like ServiceRadar installs.
 #
 # Usage (no repository checkout needed; this overlay ships inside the chart):
-#   helm pull oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+#   helm pull oci://ghcr.io/carverauto/charts/serviceradar \
 #     --version <chart-version> --untar --untardir serviceradar-<chart-version>
-#   helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+#   helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
 #     --version <chart-version> \
 #     -n <namespace> --create-namespace \
 #     -f serviceradar-<chart-version>/serviceradar/values-ha.yaml \

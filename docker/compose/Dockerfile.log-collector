@@ -62,7 +62,7 @@ RUN mkdir -p /runtime-dirs/etc/serviceradar/certs \
 
 # Runtime stage: the same shell-free distroless cc-debian13 base as the Bazel image
 # (MODULE.bazel distroless_cc_debian13).
-FROM registry.carverauto.dev/mirror/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 
 COPY --from=builder --chown=10001:10001 /runtime-dirs/ /
 COPY --from=builder /usr/src/target/release/serviceradar-log-collector /usr/local/bin/serviceradar-log-collector

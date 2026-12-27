@@ -19,15 +19,15 @@ docker compose logs config-updater | grep \"Password:\"
 ### Kubernetes (Helm)
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
 ```
 
 `<chart-version>` is the release version without the leading `v` (release `vX.Y.Z` is chart `X.Y.Z`). `my-values.yaml` holds only the keys you override and can start empty (`touch my-values.yaml`). The chart and its images pull anonymously, so no repository checkout or registry login is needed.
 
-### Verify Harbor Images
+### Verify Published Images
 
-ServiceRadar signs published Harbor images with Cosign. The public key is available in [docs/cosign.pub](docs/cosign.pub).
+ServiceRadar signs the images it publishes to `ghcr.io/carverauto` with Cosign. The public key is available in [docs/cosign.pub](docs/cosign.pub).
 
 Verification commands, including the keyless path, are in
 [Verifying published images](docs/sigstore/README.md#verifying-published-images).

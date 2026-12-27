@@ -17,7 +17,7 @@ This directory contains Docker configurations for ServiceRadar components.
    docker compose up -d
    ```
    This automatically:
-   - Pulls pre-built images from `registry.carverauto.dev`
+   - Pulls pre-built images from `ghcr.io/carverauto`
    - Generates mTLS certificates
    - Starts the core services stack
    - Sets up networking and volumes
@@ -63,10 +63,10 @@ This directory contains Docker configurations for ServiceRadar components.
 
 ServiceRadar provides pre-built multi-architecture (amd64/arm64) container images:
 
-- **Core Service (Elixir)**: `registry.carverauto.dev/serviceradar/serviceradar-core-elx:latest`
-- **Certificate Generator**: `registry.carverauto.dev/serviceradar/serviceradar-cert-generator:latest`
+- **Core Service (Elixir)**: `ghcr.io/carverauto/serviceradar-core-elx:latest`
+- **Certificate Generator**: `ghcr.io/carverauto/serviceradar-cert-generator:latest`
 
-Images are published to Harbor from the GitHub Actions release workflow.
+The GitHub Actions release workflow publishes these images, and they pull anonymously from `ghcr.io/carverauto`.
 
 ### Image Versioning
 
