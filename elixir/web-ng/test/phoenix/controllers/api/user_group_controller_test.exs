@@ -87,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
         "user_id" => member.id,
         "role" => "manager"
       })
-      |> json_response(201)
+      |> json_response(200)
 
     assert added["group_id"] == group_id
     assert added["user_id"] == member.id
@@ -104,13 +104,15 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
     assert homepage["homepage_choice"] == "dashboards_index"
     assert homepage["homepage_priority"] == 10
 
-    assert conn
-           |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"choice" => "invalid:target"})
-           |> json_response(422)
+    assert %{"details" => [%{"field" => "choice"}]} =
+             conn
+             |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"choice" => "invalid:target"})
+             |> json_response(422)
 
-    assert conn
-           |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"homepage" => %{"kind" => "overview"}})
-           |> json_response(422)
+    assert %{"details" => [%{"field" => "choice"}]} =
+             conn
+             |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"homepage" => %{"kind" => "overview"}})
+             |> json_response(422)
 
     removed =
       conn

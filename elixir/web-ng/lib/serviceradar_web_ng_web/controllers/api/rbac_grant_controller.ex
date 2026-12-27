@@ -141,9 +141,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
              target_id,
              group_id
            ) do
-      conn
-      |> put_status(:created)
-      |> json(grant_result_to_json(source, group_id, result))
+      json(conn, grant_result_to_json(source, group_id, result))
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_rbac} permission")

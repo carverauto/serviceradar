@@ -61,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
         {:error, message} when is_binary(message) ->
           conn
           |> put_status(:unprocessable_entity)
-          |> json(%{error: "validation_error", details: [%{field: "homepage", message: message}]})
+          |> json(%{error: "validation_error", details: [%{field: "homepage_choice", message: message}]})
 
         {:error, error} ->
           {:error, error}

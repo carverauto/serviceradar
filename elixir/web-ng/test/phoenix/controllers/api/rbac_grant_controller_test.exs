@@ -79,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
         "source" => "authored",
         "target_id" => ctx.dashboard.id
       })
-      |> json_response(201)
+      |> json_response(200)
 
     assert granted["target_id"] == ctx.dashboard.id
     assert granted["access"] == "view"

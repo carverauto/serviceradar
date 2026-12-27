@@ -59,12 +59,13 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
            |> json_response(422)
 
     # Atomic validation: invalid homepage fails 422 without persisting timezone
-    assert conn
-           |> patch(~p"/api/v1/user/preferences", %{
-             "timezone" => "America/Los_Angeles",
-             "homepage_choice" => "invalid_choice"
-           })
-           |> json_response(422)
+    assert %{"details" => [%{"field" => "homepage_choice"}]} =
+             conn
+             |> patch(~p"/api/v1/user/preferences", %{
+               "timezone" => "America/Los_Angeles",
+               "homepage_choice" => "invalid_choice"
+             })
+             |> json_response(422)
 
     persisted = conn |> get(~p"/api/v1/user/preferences") |> json_response(200)
     assert persisted["timezone"] == "America/Chicago"

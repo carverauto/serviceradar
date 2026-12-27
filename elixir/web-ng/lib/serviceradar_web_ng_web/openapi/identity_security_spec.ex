@@ -160,7 +160,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             security: user_bound_security(),
             parameters: [id_param()],
             body: "UserGroupMemberAdd",
-            status: "201",
             response: "UserGroupMembership",
             description: "Requires identity.user_groups.manage and an active user-bound credential."
           )
@@ -222,7 +221,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             security: user_bound_security(),
             parameters: [id_param()],
             body: "DashboardGrantRequest",
-            status: "201",
             response: "DashboardGrantResult",
             description:
               "Grants the group view access. Requires settings.rbac.manage plus analytics.dashboards.share or dashboards.packages.share."

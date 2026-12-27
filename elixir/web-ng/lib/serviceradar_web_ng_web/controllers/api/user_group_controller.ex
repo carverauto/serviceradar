@@ -149,9 +149,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
              user_id,
              maybe_put_role(%{}, role)
            ) do
-      conn
-      |> put_status(:created)
-      |> json(membership_to_json(membership))
+      json(conn, membership_to_json(membership))
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_manage} permission")
@@ -238,7 +236,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
         unprocessable(conn, "priority", "must be an integer between 0 and 10000")
 
       {:error, message} when is_binary(message) ->
-        unprocessable(conn, "homepage", message)
+        unprocessable(conn, "choice", message)
 
       {:error, error} ->
         {:error, error}
