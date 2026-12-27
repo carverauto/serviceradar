@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.AlertActions do
   @moduledoc """
-  Operator-facing alert acknowledgement, snooze, and resolve.
+  Operator-facing alert acknowledgement, snooze, unsnooze, and resolution.
 
   This module is the ONLY place the web layer is allowed to move an alert
   through its lifecycle. It does not reimplement any of the engine: it calls
@@ -35,14 +35,13 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   ## No atoms from user input
 
-  Durations and action names arrive as strings from the browser. They are
-  mapped through the explicit whitelists below. Nothing here calls
+  Duration labels and action names are matched against explicit allowlists.
+  Custom minutes are parsed separately by `snooze_seconds/1`. Nothing here calls
   `String.to_atom/1` or `String.to_existing_atom/1`.
 
   ## Where an action came from
 
-  The audit row says `:ui` unless the caller passes `source: :api`, as the mobile
-  apps' endpoints do.
+  Audit rows default to `:ui`. Mobile and operator API callers pass `source: :api`.
   """
 
   use Boundary,
@@ -64,8 +63,7 @@ defmodule ServiceRadarWebNG.AlertActions do
   @deliveries_permission "notifications.deliveries.view"
   @channels_permission "notifications.channels.view"
 
-  # Bounds the fan-out of one bulk submission. The list surface renders a
-  # bounded page, so a larger selection can only come from a crafted payload.
+  # Bound per-alert reads and transactions independently of UI pagination.
   @bulk_limit 50
 
   # Bounded delivery history rendered inline on the alert page. The full log is
@@ -110,9 +108,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   Maps submitted duration parameters onto a bounded integer number of seconds.
 
   Accepts one of the enumerated `snooze_options/0` values, or the literal
-  `"custom"` paired with `"custom_minutes"` bounded to
-  #{@min_custom_snooze_minutes}..#{@max_custom_snooze_minutes} minutes. Any
-  other input is `:error`; no atom is created from it.
+  `"custom"` paired with `"custom_minutes"` as an integer or decimal string.
+  Both forms must be in the range #{@min_custom_snooze_minutes}..#{@max_custom_snooze_minutes}
+  minutes. Invalid durations return `:error`.
   """
   @spec snooze_seconds(map()) :: {:ok, pos_integer()} | :error
   def snooze_seconds(params) when is_map(params) do
@@ -130,6 +128,11 @@ defmodule ServiceRadarWebNG.AlertActions do
       %{seconds: seconds} -> {:ok, seconds}
       nil -> :error
     end
+  end
+
+  defp custom_snooze_seconds(minutes)
+       when is_integer(minutes) and minutes >= @min_custom_snooze_minutes and minutes <= @max_custom_snooze_minutes do
+    {:ok, minutes * 60}
   end
 
   defp custom_snooze_seconds(raw) when is_binary(raw) do
@@ -302,21 +305,21 @@ defmodule ServiceRadarWebNG.AlertActions do
   end
 
   @doc """
-  Applies `:acknowledge` or `:snooze` to a bounded selection of alerts.
+  Applies `:acknowledge`, `:snooze`, or `:unsnooze` to a bounded selection of alerts.
 
-  Every id is re-authorized and re-loaded server-side; `visible_ids` is the set
-  the server itself rendered for the caller's active filter, so a client-supplied
-  id outside it is refused without disclosing whether it exists.
+  The caller's authority is refreshed once per batch. Each alert is loaded
+  under the caller's read policy. The list UI can also supply `visible_ids`
+  to restrict the selection to its rendered results.
 
-  Returns `%{succeeded: [id], failed: [{id, reason}]}`. A partial failure is
-  never reported as success.
+  Returns `{:ok, %{succeeded: [id], failed: [{id, reason}]}}` even when
+  individual actions fail. Check `failed` for per-alert errors.
   """
-  @spec bulk(map(), :acknowledge | :snooze, [String.t()], keyword()) ::
+  @spec bulk(map(), :acknowledge | :snooze | :unsnooze, [String.t()], keyword()) ::
           {:ok, %{succeeded: [String.t()], failed: [{String.t(), String.t()}]}}
           | {:error, term()}
   def bulk(scope, action, ids, opts \\ [])
 
-  def bulk(scope, action, ids, opts) when action in [:acknowledge, :snooze] and is_list(ids) do
+  def bulk(scope, action, ids, opts) when action in [:acknowledge, :snooze, :unsnooze] and is_list(ids) do
     ids = ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
     cond do

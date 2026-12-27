@@ -5,12 +5,13 @@ title: API Reference
 # API Reference
 
 ServiceRadar exposes a JSON HTTP API served by the ServiceRadar web
-application. This page explains how to authenticate and how to run queries
-against the API. Browse the [API catalog](/api/). For session management,
+application. This page explains how to authenticate, run queries and
+invoke operator actions against the API. Browse the [API catalog](/api/)
+or see [Operator actions](#operator-actions). For session management,
 account settings, CLI policy, lockouts, user groups, grants and password
 resets, use the OpenAPI document served by your ServiceRadar instance at
-`/api/docs/v1/admin/openapi.json`. It includes both admin and self-service
-operations.
+`/api/docs/v1/admin/openapi.json`. It includes admin, self-service and
+operator-action operations.
 
 ## Authentication
 
@@ -366,6 +367,28 @@ fetch `/api/v2/open_api` from your authenticated deployment. For the committed
 schema's generation, path conventions, and drift checks,
 see the [OpenAPI dump task](https://github.com/carverauto/serviceradar/blob/staging/elixir/web-ng/lib/mix/tasks/serviceradar/openapi/dump.ex).
 
+## Operator actions
+
+Use the OpenAPI documents on your deployment to look up paths, request
+fields and responses.
+
+- `GET /api/docs/v1/admin/openapi.json` covers endpoint inventory cache and
+  cohort queries, fresh scans, northbound device actions, single and bulk MTR
+  traces, bulk alert actions, Netperf configuration and runs, background job
+  triggers, and edge dead-letter inspection, replay and purge.
+- `GET /api/v2/open_api` includes the mobile routes under the `mobile` tag.
+  The `mobile` scope allows single and bulk MTR traces and bulk alert
+  acknowledgement, snooze and unsnooze. Resolve alerts individually.
+
+Use a credential tied to an active user. The server checks the user's
+current permissions as well as the token's scope. For non-mobile actions,
+a read-only API token cannot submit a POST, even to query an agent's cache.
+When a request body is required, send a JSON object with
+`Content-Type: application/json`.
+
+A `202 Accepted` response means the work may still be pending. For bulk alert
+actions, check both `succeeded` and `failed` before retrying any alerts.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted
@@ -463,8 +486,7 @@ missing devices before retrying.
 
 ## Other endpoints
 
-The published [API specification](/api/) documents the remaining stable
-endpoints, including:
+Other endpoints include:
 
 - `GET /api/devices` and `GET /api/devices/{uid}` — browse the device
   inventory.
@@ -484,8 +506,8 @@ endpoints, including:
   snapshot emitted by an approved inventory plugin. The `source` and `instance`
   query parameters are required.
 - `GET /health` — unauthenticated readiness probe.
-- `GET /api/admin/*` — administrative endpoints (user management, RBAC role
-  profiles, and more) that require admin privileges.
+- `/api/admin/*` - administrative operations with permissions specific to
+  each action.
 
 ## Learn more
 
@@ -493,4 +515,4 @@ endpoints, including:
   SRQL queries.
 - [SRQL Language Reference](./srql-language-reference.md) — the complete SRQL
   syntax reference.
-- [Full API specification](/api/) — the rendered OpenAPI document.
+- [Published API specification](/api/) - the rendered OpenAPI document.
