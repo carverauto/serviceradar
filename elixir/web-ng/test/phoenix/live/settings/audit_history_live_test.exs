@@ -63,10 +63,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     assert static_html =~ "Loading version history."
     refute static_html =~ "No version history for the current filters."
     refute static_html =~ lockout.id
+    refute static_html =~ "Audit events (24h)"
 
     {:ok, _live, html} = live(conn, @path)
 
     assert html =~ lockout.id
+    assert html =~ "Audit events (24h)"
     refute html =~ "Loading version history."
   end
 

@@ -42,10 +42,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditEventsLiveTest do
     assert static_html =~ "Loading security events."
     refute static_html =~ "No security events yet."
     refute static_html =~ event.id
+    refute static_html =~ "Audit events (24h)"
 
     {:ok, _view, html} = live(conn, "/settings/audit/events")
 
     assert html =~ event.id
+    assert html =~ "Audit events (24h)"
     refute html =~ "Loading security events."
   end
 
