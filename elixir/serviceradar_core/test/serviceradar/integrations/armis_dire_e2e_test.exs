@@ -120,11 +120,13 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     source: source
   } do
     pages = fixture_pages!(fixture)
-    expected_devices = pages |> Enum.filter(&(&1["run"] == 0)) |> page_update_count()
+    expected_devices = Req.get!(endpoint <> "/debug/armis/ready").body["data"]["device_count"]
     latest_run = pages |> Enum.map(& &1["run"]) |> Enum.max()
 
-    assert expected_devices > 0
-    assert Enum.sum(Enum.map(pages, & &1["count"])) >= expected_devices
+    assert is_integer(expected_devices) and expected_devices > 0
+    assert latest_run == 1
+    assert pages |> Enum.filter(&(&1["run"] == 0)) |> page_update_count() == expected_devices
+    assert pages |> Enum.filter(&(&1["run"] == 1)) |> page_update_count() == expected_devices
 
     pages = Enum.map(pages, &rebind_page(&1, source.id))
     initial_pages = Enum.filter(pages, &(&1["run"] == 0))
@@ -162,10 +164,28 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
     latest_pages = Enum.filter(pages, &(&1["run"] == latest_run))
 
-    if latest_run != 0 do
-      ingest_sync_pages!(latest_pages)
-      assert typed_device_map!() == initial_typed_devices
+    [latest_collection_id] =
+      latest_pages
+      |> Enum.flat_map(& &1["updates"])
+      |> Enum.map(& &1["sync_meta"]["sync_run_id"])
+      |> Enum.uniq()
+
+    # The fixture producer runs two queries that each return the faker's whole population, so
+    # every ID arrives twice and the driver must emit it once.
+    for run_pages <- Enum.chunk_by(pages, & &1["run"]) do
+      run_ids = Enum.flat_map(run_pages, fn page -> Enum.map(page["updates"], &armis_id/1) end)
+      assert Enum.sort(run_ids) == expected_devices |> expected_id_set() |> Enum.sort()
+
+      population = List.last(List.last(run_pages)["updates"])["sync_meta"]["population"]
+      assert population["raw_rows"] == 2 * expected_devices
+      assert population["valid_occurrences"] == 2 * expected_devices
+      assert population["distinct_source_ids"] == expected_devices
+      assert population["duplicate_occurrences"] == expected_devices
+      assert population["conflicting_duplicate_ids"] == 0
     end
+
+    ingest_sync_pages!(latest_pages)
+    assert typed_device_map!() == initial_typed_devices
 
     assert scalar!(
              "SELECT COUNT(*) FROM platform.device_identifiers WHERE identifier_type = 'armis_device_id'"
@@ -219,9 +239,14 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     assert capture["data"]["updated"] == expected_devices
     assert capture["data"]["missing"] == 0
 
-    captured_ids = MapSet.new(capture["data"]["results"], & &1["device_id"])
+    captured_device_ids =
+      capture["data"]["results"]
+      |> Enum.map(& &1["device_id"])
+      |> Enum.sort()
 
-    assert captured_ids == expected_id_set(expected_devices)
+    expected_sorted_ids = expected_devices |> expected_id_set() |> Enum.sort()
+    assert length(captured_device_ids) == expected_devices
+    assert captured_device_ids == expected_sorted_ids
 
     assert {:ok, finished_source} = IntegrationSource.get_by_id(source.id, actor: actor)
     assert finished_source.northbound_status == :success
@@ -235,6 +260,26 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     assert run.updated_count == expected_devices
     assert run.skipped_count == 0
     assert run.error_count == 0
+    assert run.collection_id == latest_collection_id
+    assert run.raw_rows == 2 * expected_devices
+    assert run.valid_occurrences == 2 * expected_devices
+    assert run.duplicate_occurrences == expected_devices
+    assert run.distinct_source_ids == expected_devices
+    assert run.reconciliation_status == :reconciled
+    assert run.distinct_source_ids == run.eligible_count + run.withheld_count
+    assert run.eligible_count == run.accepted_count + run.failed_count + run.unattempted_count
+
+    ledger_rows = run_target_rows!(run.id)
+    assert length(ledger_rows) == run.distinct_source_ids
+    assert Enum.all?(ledger_rows, &(&1.collection_id == latest_collection_id))
+
+    {accepted_rows, other_rows} =
+      Enum.split_with(ledger_rows, &(&1.eligibility == "eligible" and &1.outcome == "accepted"))
+
+    assert other_rows == []
+    assert length(accepted_rows) == run.accepted_count
+    assert Enum.all?(accepted_rows, &is_nil(&1.reason))
+    assert accepted_rows |> Enum.map(& &1.source_object_id) |> Enum.sort() == captured_device_ids
 
     identity_conflicts = Map.get(run.metadata, "identity_conflicts", %{})
     categories = Map.get(identity_conflicts, "categories", %{})
@@ -275,13 +320,14 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
   } do
     source_b = create_source!(actor, endpoint, source.agent_id)
 
-    ingest_collection!(actor, source.id, [
-      {"192.0.2.101", "91001"},
-      {"192.0.2.102", "91002"},
-      {"192.0.2.103", "91004"},
-      {"192.0.2.104", "91005"},
-      {"192.0.2.105", "91006"}
-    ])
+    collection_id =
+      ingest_collection!(actor, source.id, [
+        {"192.0.2.101", "91001"},
+        {"192.0.2.102", "91002"},
+        {"192.0.2.103", "91004"},
+        {"192.0.2.104", "91005"},
+        {"192.0.2.105", "91006"}
+      ])
 
     ingest_collection!(actor, source_b.id, [{"192.0.2.201", "91001"}])
 
@@ -438,7 +484,7 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
     test_pid = self()
 
-    assert {:ok, %{result: result}} =
+    assert {:ok, %{run: run, result: result}} =
              ArmisNorthboundRunner.run_for_source(source,
                actor: actor,
                execute_batches: fn _source, candidates, _opts ->
@@ -466,6 +512,36 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     assert result.withheld_reason_counts == %{"multiple_typed_ids_per_device" => 1}
     assert result.error_count == 0
     assert result.device_count == result.updated_count + result.skipped_count
+    assert repaired_population.snapshot.collection_id == collection_id
+    assert run.collection_id == collection_id
+    assert run.distinct_source_ids == run.eligible_count + run.withheld_count
+    assert run.eligible_count == run.accepted_count + run.failed_count + run.unattempted_count
+
+    ledger_rows = run_target_rows!(run.id)
+    assert length(ledger_rows) == run.distinct_source_ids
+    assert Enum.all?(ledger_rows, &(&1.collection_id == collection_id))
+
+    expected_accepted_ids = Enum.sort(sent_ids)
+    expected_withheld = withheld_reasons(repaired_population)
+
+    accepted_rows =
+      Enum.filter(ledger_rows, &(&1.eligibility == "eligible" and &1.outcome == "accepted"))
+
+    withheld_rows =
+      Enum.filter(ledger_rows, &(&1.eligibility == "withheld" and &1.outcome == "withheld"))
+
+    assert length(accepted_rows) + length(withheld_rows) == length(ledger_rows)
+    assert Enum.all?(accepted_rows, &is_nil(&1.reason))
+
+    assert accepted_rows |> Enum.map(& &1.source_object_id) |> Enum.sort() ==
+             expected_accepted_ids
+
+    assert Map.new(withheld_rows, &{&1.source_object_id, &1.reason}) == expected_withheld
+
+    assert MapSet.disjoint?(
+             MapSet.new(expected_accepted_ids),
+             MapSet.new(Map.keys(expected_withheld))
+           )
 
     write_debug_artifact!("identity-conflict-matrix.json", %{
       "source_id" => source.id,
@@ -477,6 +553,76 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
       "error_count" => result.error_count,
       "withheld_reason_counts" => result.withheld_reason_counts
     })
+  end
+
+  test "blocks a transitive three-device Armis component and preserves all three eligible IDs", %{
+    actor: actor,
+    source: source
+  } do
+    ingest_collection!(actor, source.id, [
+      {"192.0.2.211", "92001"},
+      {"192.0.2.212", "92002"},
+      {"192.0.2.213", "92003"}
+    ])
+
+    device_uids = typed_device_map!()
+    d1 = Map.fetch!(device_uids, "92001")
+    d2 = Map.fetch!(device_uids, "92002")
+    d3 = Map.fetch!(device_uids, "92003")
+    component_uids = Enum.sort([d1, d2, d3])
+
+    assert length(Enum.uniq(component_uids)) == 3
+
+    # Connect D1--D2 and D2--D3 with two universal/local MAC sibling pairs (no direct D1--D3
+    # edge) while keeping the unique identifier index intact.
+    register_identifier!(actor, d1, :mac, "00005E005311", %{})
+    register_identifier!(actor, d2, :mac, "02005E005311", %{})
+    register_identifier!(actor, d2, :mac, "00005E005312", %{})
+    register_identifier!(actor, d3, :mac, "02005E005312", %{})
+
+    reconciler = SystemActor.system(:identity_reconciliation)
+    assert {:ok, stats} = IdentityReconciler.reconcile_duplicates(actor: reconciler)
+    assert stats.merges == 0
+    assert stats.errors == 0
+    assert stats.blocked_components >= 1
+
+    assert scalar!(
+             """
+             SELECT COUNT(*)
+             FROM platform.merge_audit
+             WHERE from_device_id = ANY($1) OR to_device_id = ANY($1)
+             """,
+             [component_uids]
+           ) == 0
+
+    assert typed_device_map!() == %{"92001" => d1, "92002" => d2, "92003" => d3}
+
+    block_rows =
+      Repo.query!(
+        """
+        SELECT decision_kind, reason, device_uids, evidence
+        FROM platform.identity_decisions
+        WHERE decision_kind = 'component_block'
+          AND reason = 'ambiguous_transitive_component'
+          AND device_uids = $1
+        """,
+        [component_uids]
+      ).rows
+
+    assert [["component_block", "ambiguous_transitive_component", ^component_uids, evidence]] =
+             block_rows
+
+    assert evidence["component_size"] == 3
+
+    assert {:ok, population} = ArmisNorthboundPopulation.load(source)
+    assert population.withheld == []
+    assert eligible_ids(population) == MapSet.new(["92001", "92002", "92003"])
+
+    assert Map.new(population.eligible, &{&1.source_object_id, &1.canonical_device_uid}) == %{
+             "92001" => d1,
+             "92002" => d2,
+             "92003" => d3
+           }
   end
 
   # Design D11 and task 14.11, end to end. The faker re-keys nothing, so the test re-keys a
@@ -754,6 +900,18 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     )
     |> Ash.create!(actor: actor)
     |> Ash.load!([:credentials_encrypted, :credentials], actor: actor)
+    |> keep_legacy_semantics!()
+  end
+
+  # This suite exercises legacy sweep/sync `is_available` writers rather than
+  # Availability.Resolution's merged `availability_state` column.
+  defp keep_legacy_semantics!(source) do
+    Repo.query!(
+      "UPDATE platform.integration_sources SET northbound_availability_semantics = 'legacy' WHERE id = $1",
+      [Ecto.UUID.dump!(source.id)]
+    )
+
+    %{source | northbound_availability_semantics: :legacy}
   end
 
   defp create_connected_agent!(actor) do
@@ -766,7 +924,7 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
   # One sync run of the source that reports each `{ip, armis_id}` in `devices`. The updates are
   # ingested one at a time, and then the run's collection activates with exact accounting, as
-  # SyncIngestorQueue activates a run after its final chunk.
+  # SyncIngestorQueue activates a run after its final chunk. Returns the run's collection id.
   defp ingest_collection!(_actor, source_id, devices) do
     sync_meta = collection_meta(source_id, length(devices))
 
@@ -795,6 +953,7 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
         else: updates
 
     :ok = SyncIngestorQueue.ingest_sync_results(Jason.encode!(updates))
+    sync_meta["sync_run_id"]
   end
 
   # The sync_meta of a one-chunk sync run of the source reporting `count` distinct ids, with
@@ -980,9 +1139,29 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
   defp expected_id_set(count), do: MapSet.new(1..count, &to_string/1)
 
-  defp scalar!(sql) do
-    %{rows: [[value]]} = Repo.query!(sql)
+  defp scalar!(sql, params \\ []) do
+    %{rows: [[value]]} = Repo.query!(sql, params)
     value
+  end
+
+  defp run_target_rows!(run_id) do
+    """
+    SELECT collection_id, source_object_id, eligibility, outcome, reason
+    FROM platform.integration_update_run_targets
+    WHERE integration_update_run_id = ($1::text)::uuid
+    ORDER BY source_object_id
+    """
+    |> Repo.query!([to_string(run_id)])
+    |> Map.fetch!(:rows)
+    |> Enum.map(fn [collection_id, source_object_id, eligibility, outcome, reason] ->
+      %{
+        collection_id: collection_id,
+        source_object_id: source_object_id,
+        eligibility: eligibility,
+        outcome: outcome,
+        reason: reason
+      }
+    end)
   end
 
   # The identifiers each open source_authoritative_override row of the source refused, as
