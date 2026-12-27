@@ -3,8 +3,9 @@
 The library sources come from the published `mib-rs-0.10.0.crate` with SHA-256
 `704b8ac3b57fd40ce21a0acf5491097f406ad37a682ccdc5c14394cf8119a798`, built from
 source commit `0a76ed40fa564e1475129b207b75b1079d190e07`. The crate is licensed
-MIT or Apache-2.0; both licence files are here. The command line tool, the tests
-and the examples are left out. The root Cargo patch selects this copy for Cargo
+MIT or Apache-2.0; both licence files are here. The command line tool, integration tests
+and examples are left out. The source retains inline unit tests, which no
+Bazel target builds. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
 Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`,
@@ -36,14 +37,14 @@ The date that is read once has no test, because it changes only the time a compi
 | Only the definition of a repeated type that counts says what its parent is. | `src/mib/resolver/types.rs` |
 | A bit whose number is negative or too large is reported and dropped instead of becoming bit 0, also in a named list behind a type of bits. | `src/lower/mod.rs`, `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
 | An old module name, such as `RFC-1213`, stands for the new one also in a chain of imports, in front of a name and in conformance clauses. An import looks for a symbol there only when the module with the written name does not have it. A symbol that is imported from several modules comes from the first import in the text that leads to it. | `src/mib/resolver/context.rs`, `src/mib/resolver/imports.rs`, `src/mib/resolver/oid_steps.rs`, `src/mib/resolver/navigation.rs` |
-| A symbol that is imported from several modules comes from the first one that has it. A chain of imports looks at each module once, and a module that does not lead to a symbol is not searched for it again. | `src/mib/resolver/imports.rs` |
+| A chain of imports looks at each module once, and a module that does not lead to a symbol is not searched for it again. | `src/mib/resolver/imports.rs` |
 | The reason for an OID that does not resolve says whether the name is unknown, has no OID, is not below the step before it or leads back to the definition. | `src/mib/resolver/oids.rs`, `src/mib/resolver/context.rs` |
 | The row or table that an object names in its OID is its parent only when it has the OID of the parent, so a label or a longer OID does not make an object a column. | `src/mib/resolver/semantics.rs` |
-| An object in an INDEX or AUGMENTS clause that the module defines or imports is not looked up in other modules, also when it has no object with that name or the import fails. An identifier with the name and the OID of an object stands for that object, a label or a trap does not. | `src/mib/resolver/semantics.rs` |
+| In INDEX, AUGMENTS, OBJECTS and VARIABLES, a local OID definition takes precedence over an import. A local or imported identifier stands for an object in another module only when both name and OID match. A local label or trap cannot select an object or hide an import. A failed import or unresolved local definition blocks fallback. | `src/mib/resolver/semantics.rs` |
 | The reason for a failed import names the module that was read when that is not the one that the text names. | `src/mib/resolver/context.rs` |
 | An AUGMENTS clause that names an unknown row is reported as that, not as a missing OID, because the row that has the clause can have one. | `src/mib/resolver/context.rs` |
 | The LAST-UPDATED date of a module is read once instead of for every label. | `src/mib/resolver/context.rs`, `src/mib/resolver/registration.rs` |
-| An object of a notification that the module neither defines nor imports is taken from another module only when all objects with that name, in all modules, have one node. A node that has the name in another way, as a label, a trap or an identifier, does not count, also in the module itself, and an object without a node is reported as unresolved. | `src/mib/resolver/semantics.rs` |
+| When a notification or trap names an object without a local OID definition or import, all objects of that name must resolve to the same node for the reference to succeed. Unresolved references are reported. | `src/mib/resolver/semantics.rs` |
 | A generic SMIv1 trap (enterprise `snmp` or `snmpTraps`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. Other numbers are specific to the enterprise. | `src/mib/resolver/oids.rs` |
 | A stray mark (`.` `,` `;` `:`) in front of an expected token, name, type, clause or the imports, after the name of a definition, or inside an OID, is reported and skipped. A `;` or `:` between two names of a list stands for the comma. | `src/parser/mod.rs` |
 | A word that starts with a digit, such as `100mbps`, is one name, not a number and a name. | `src/lexer/mod.rs`, `src/parser/mod.rs` |
@@ -57,6 +58,7 @@ The date that is read once has no test, because it changes only the time a compi
 | An apostrophe in front of text opens no hex or binary literal: a literal of several lines has only hex digits. | `src/lexer/mod.rs` |
 | A string without its closing quote, or after a quote too many, ends at the next line that starts like a clause, an OID, a definition or the header of a module. It does so only when the token after the next quote cannot follow a string, because a description can quote MIB text. A quoted word in a MACRO body ends there too. | `src/lexer/mod.rs` |
 | An SMIv1 trap keeps its OID when a clause between its enterprise and its number cannot be read. The enterprise can stand in braces. An enterprise of several parts is reported and gives no OID. | `src/parser/mod.rs` |
+| Module-qualified names such as `Module.name` are supported in OIDs. OBJECTS, VARIABLES and ENTERPRISE require unqualified names and report a parse error for this syntax. | `src/parser/mod.rs` |
 | A list in front of another clause is not the OID of a definition that cannot be read, and an OID with more steps after its closing brace on the same line cannot be read. The OID of a later definition does not take its place. | `src/parser/mod.rs` |
 | A default value that cannot be read, or has no closing brace, does not cost the object its kind. | `src/parser/mod.rs` |
 | A compliance can name a module with a lowercase name. | `src/parser/mod.rs` |

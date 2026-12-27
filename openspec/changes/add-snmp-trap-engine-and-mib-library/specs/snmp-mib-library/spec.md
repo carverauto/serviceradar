@@ -70,7 +70,7 @@ An authorised operator SHALL be able to upload single MIB files and archives in 
 - **AND** other uploads and shipped modules are unchanged
 
 #### Scenario: Hostile input
-- **WHEN** an upload exceeds a compiler resource limit on file size, module count, repeated names or OIDs, memory, CPU time, stack or output size
+- **WHEN** an upload exceeds a compiler resource limit on file size, module count, name length, repeated names or OIDs, memory, CPU time, stack or output size
 - **THEN** it is refused with the limit that was exceeded, and core stays available
 
 ### Requirement: Catalog distribution
