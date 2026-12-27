@@ -153,7 +153,7 @@ func planAxisListeners(raw []byte, offset int) (cameraEventsDocument, error) {
 			return
 		}
 		document.Devices = append(document.Devices, cameraEventsDeviceAnswer{
-			ID:                 cfg.Host,
+			ID:                 axisHTTPBaseHost(cfg),
 			URL:                axisEventsURL(cfg),
 			InsecureSkipVerify: cfg.InsecureSkipVerify,
 			Locator:            string(locator),
@@ -172,7 +172,7 @@ func eachAxisTarget(raw []byte, baseCfg Config, batch axisTargetBatch, visit fun
 	seen := 0
 	if layout.isEnvelope {
 		pageSize, _ := effectiveFleetBatchSettings(baseCfg)
-		pager := newHostTargetPager(layout, pageSize)
+		pager := newHostTargetPager(layout, pageSize, baseCfg)
 		for {
 			page, ok, err := pager.Next()
 			if errors.Is(err, errHostABIUnsupported) {

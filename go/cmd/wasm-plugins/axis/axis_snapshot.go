@@ -133,7 +133,7 @@ func checkAxisCameraIdentity(ctx context.Context, client cameraHTTPGetter, cfg C
 	if len(info) == 0 {
 		return classifyProbeEndpointsFailure(endpoints)
 	}
-	if !deviceInfoMatchesVendorCameraID(info, cameraID, normalizeHexIdentifier(cameraID)) {
+	if !deviceInfoMatchesVendorCameraID(info, cameraID, hardwareNeedle(cameraID)) {
 		return &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
 	}
 	return nil

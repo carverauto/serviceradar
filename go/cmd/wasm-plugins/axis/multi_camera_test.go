@@ -768,44 +768,47 @@ func TestAxisMultiCameraSourceResolutionRuleBindings(t *testing.T) {
 	}
 }
 
-func TestAxisKeysSerialLessCamerasByEffectiveHTTPEndpoint(t *testing.T) {
+func TestAxisFleetKeepsTargetsSharingAHostApartByHTTPPort(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.45": {model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+		},
+	}
+	env := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-8443", "ip": "192.0.2.45", "credential_rule_id": "rule-8443"},
+		{"uid": "sr:cam-9443", "ip": "192.0.2.45", "credential_rule_id": "rule-9443"},
+	}, true)
+	env["template"].(map[string]any)["rule_bindings"] = map[string]any{
+		"rule-8443": map[string]any{"http_port": 8443},
+		"rule-9443": map[string]any{"http_port": 9443},
+	}
+	rawCfg, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  rawCfg,
+		HTTPHandler: fleet.handle,
+	}, func() error {
+		run_check()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	var result struct {
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details ResultDetails
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
 	got := map[string]bool{}
-	for _, port := range []int{8443, 9443} {
-		fleet := &fleetMockHandler{
-			cameras: map[string]fleetMockCamera{
-				"192.0.2.45": {model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
-			},
-		}
-		rawCfg, err := json.Marshal(map[string]any{
-			"host": "192.0.2.45", "http_port": port, "scheme": "https",
-			"username": "invented-user", "password": "invented-pass", "insecure_skip_verify": true,
-		})
-		if err != nil {
-			t.Fatalf("marshal config: %v", err)
-		}
-		capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
-			ConfigJSON:  rawCfg,
-			HTTPHandler: fleet.handle,
-		}, func() error {
-			run_check()
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("RunLocalHost: %v", err)
-		}
-		var result struct {
-			Details string `json:"details"`
-		}
-		if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
-			t.Fatalf("decode result: %v", err)
-		}
-		var details ResultDetails
-		if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
-			t.Fatalf("decode details: %v", err)
-		}
-		for _, descriptor := range details.CameraDescriptors {
-			got[descriptor.CameraID] = true
-		}
+	for _, descriptor := range details.CameraDescriptors {
+		got[descriptor.CameraID] = true
 	}
 	if len(got) != 2 || !got["192.0.2.45:8443"] || !got["192.0.2.45:9443"] {
 		t.Fatalf("camera ids = %v, want one per HTTP endpoint 192.0.2.45:8443 and 192.0.2.45:9443", got)

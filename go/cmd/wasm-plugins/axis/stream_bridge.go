@@ -116,7 +116,7 @@ func findStreamTarget(raw []byte, baseCfg Config, batch axisTargetBatch, relayHo
 		return axisTarget{}, errStreamTargetNotFound
 	}
 	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
-	pager := newHostTargetPager(layout, pageSize)
+	pager := newHostTargetPager(layout, pageSize, baseCfg)
 	for {
 		page, ok, err := pager.Next()
 		if err != nil {

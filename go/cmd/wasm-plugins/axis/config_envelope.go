@@ -82,9 +82,10 @@ func (item pluginInputItem) toTarget() axisTarget {
 // axisTargetBatch is the ordered, deduplicated set of camera targets an
 // assignment carries. Targets are indexed by hardware identity (serial, and MAC
 // and serial normalized without separators; AXIS serial numbers are the
-// camera's MAC without separators) and, separately, by address: host, the
-// effective HTTP endpoint the camera id falls back to, hostname and device UID
-// (case-insensitive). Hardware identity always wins over an address.
+// camera's MAC without separators) and, separately, by address: the effective
+// HTTP endpoint (host plus any configured http_port), its IP endpoint form,
+// hostname and device UID (case-insensitive). Hardware identity always wins
+// over an address, and an address several targets share names none of them.
 type axisTargetBatch struct {
 	Targets []axisTarget
 	byID    map[string]int
@@ -93,6 +94,8 @@ type axisTargetBatch struct {
 	fleet bool
 }
 
+const ambiguousAxisAddress = -1
+
 func newAxisTargetBatch(targets []axisTarget, baseCfg Config) axisTargetBatch {
 	batch := axisTargetBatch{Targets: targets, byID: make(map[string]int, len(targets)*7)}
 	for i, t := range targets {
@@ -100,15 +103,31 @@ func newAxisTargetBatch(targets []axisTarget, baseCfg Config) axisTargetBatch {
 		for _, candidate := range []string{t.MAC, t.Serial} {
 			batch.index("hex:"+normalizeHexIdentifier(candidate), candidate, i)
 		}
-		endpoint := ""
-		if targetCfg, err := resolveTargetConfig(baseCfg, t); err == nil {
-			endpoint = axisEndpointID(axisHTTPBaseHost(targetCfg))
+		base := axisTargetEndpoint(baseCfg, t)
+		addresses := map[string]struct{}{}
+		for _, candidate := range []string{base, axisEndpointID(base), t.Hostname, t.UID} {
+			if key := strings.ToLower(strings.TrimSpace(candidate)); key != "" {
+				addresses[key] = struct{}{}
+			}
 		}
-		for _, candidate := range []string{t.Host, endpoint, t.Hostname, t.UID} {
-			batch.index("addr:"+strings.ToLower(strings.TrimSpace(candidate)), candidate, i)
+		for key := range addresses {
+			if j, exists := batch.byID["addr:"+key]; exists && j != i {
+				batch.byID["addr:"+key] = ambiguousAxisAddress
+				continue
+			}
+			batch.byID["addr:"+key] = i
 		}
 	}
 	return batch
+}
+
+// axisTargetEndpoint is the HTTP endpoint the plugin contacts a target at, once
+// its credential rule binding is applied; it also distinguishes targets.
+func axisTargetEndpoint(baseCfg Config, t axisTarget) string {
+	if targetCfg, err := resolveTargetConfig(baseCfg, t); err == nil {
+		return axisHTTPBaseHost(targetCfg)
+	}
+	return strings.TrimSpace(t.Host)
 }
 
 func (b axisTargetBatch) index(key, candidate string, i int) {
@@ -120,11 +139,11 @@ func (b axisTargetBatch) index(key, candidate string, i int) {
 	}
 }
 
-// lookup returns the target identified by vendorCameraID: by exact serial, then
-// by normalized MAC/serial, and only then by address.
-func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
+// lookupHardware returns the target whose serial, or normalized MAC or serial,
+// is vendorCameraID. An IP endpoint is never a hardware identity.
+func (b axisTargetBatch) lookupHardware(vendorCameraID string) (axisTarget, bool) {
 	needle := strings.TrimSpace(vendorCameraID)
-	if needle == "" {
+	if needle == "" || axisEndpointID(needle) != "" {
 		return axisTarget{}, false
 	}
 	if i, ok := b.byID["serial:"+strings.ToLower(needle)]; ok {
@@ -135,10 +154,44 @@ func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
 			return b.Targets[i], true
 		}
 	}
-	if i, ok := b.byID["addr:"+strings.ToLower(needle)]; ok {
-		return b.Targets[i], true
-	}
 	return axisTarget{}, false
+}
+
+// lookupAddress returns the target at address and how many targets it names:
+// zero, one, or ambiguousAxisAddress when several targets share it.
+func (b axisTargetBatch) lookupAddress(address string) (axisTarget, int) {
+	needle := strings.ToLower(strings.TrimSpace(address))
+	if needle == "" {
+		return axisTarget{}, 0
+	}
+	i, ok := b.byID["addr:"+needle]
+	switch {
+	case !ok:
+		return axisTarget{}, 0
+	case i == ambiguousAxisAddress:
+		return axisTarget{}, ambiguousAxisAddress
+	default:
+		return b.Targets[i], 1
+	}
+}
+
+// lookup returns the target identified by vendorCameraID: by hardware
+// identity, and only then by an address exactly one target has.
+func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
+	if target, ok := b.lookupHardware(vendorCameraID); ok {
+		return target, true
+	}
+	target, matches := b.lookupAddress(vendorCameraID)
+	return target, matches == 1
+}
+
+// hardwareNeedle is vendorCameraID normalized for comparison with a camera's
+// reported serial or MAC; an IP endpoint has none.
+func hardwareNeedle(vendorCameraID string) string {
+	if axisEndpointID(vendorCameraID) != "" {
+		return ""
+	}
+	return normalizeHexIdentifier(vendorCameraID)
 }
 
 // lookupHost returns the target whose address is host.
@@ -338,13 +391,13 @@ func applyPluginInputs(raw []byte, cfg *Config) ([]axisTarget, error) {
 			return nil, err
 		}
 	}
-	return targetsFromEnvelopeItems(env.Inputs), nil
+	return targetsFromEnvelopeItems(env.Inputs, *cfg), nil
 }
 
 // targetsFromEnvelopeItems returns all deduplicated device targets across
 // envelope input groups, preserving order and preferring the `devices` entity
 // when named.
-func targetsFromEnvelopeItems(inputs []pluginInputGroup) []axisTarget {
+func targetsFromEnvelopeItems(inputs []pluginInputGroup, baseCfg Config) []axisTarget {
 	seen := make(map[string]struct{})
 	var targets []axisTarget
 	for _, group := range inputs {
@@ -357,7 +410,7 @@ func targetsFromEnvelopeItems(inputs []pluginInputGroup) []axisTarget {
 			if target.Host == "" {
 				continue
 			}
-			key := strings.ToLower(target.Host)
+			key := strings.ToLower(axisTargetEndpoint(baseCfg, target))
 			if _, exists := seen[key]; exists {
 				continue
 			}

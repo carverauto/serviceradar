@@ -214,10 +214,13 @@ func openAxisPTZCamera(
 		if err := json.Unmarshal([]byte(request.Locator), &locator); err != nil {
 			return nil, locator, cameraPTZFailureInvalidResponse
 		}
-		target = locator.Host
 	}
 
-	_, cfg, failure := selectAxisTarget(ctx, raw, target)
+	selectTarget := selectAxisTarget
+	if request.Locator != "" {
+		target, selectTarget = locator.Host, selectAxisTargetAt
+	}
+	_, cfg, failure := selectTarget(ctx, raw, target)
 	if failure != nil {
 		return nil, locator, axisPTZFailureClass(failure)
 	}
@@ -240,7 +243,7 @@ func openAxisPTZCamera(
 		return nil, locator, axisPTZFailureClass(failure)
 	}
 	ptz, failureClass := readAxisPTZ(ctx, client)
-	return client, axisPTZLocator{Host: cfg.Host, PTZ: ptz}, failureClass
+	return client, axisPTZLocator{Host: axisHTTPBaseHost(cfg), PTZ: ptz}, failureClass
 }
 
 func readAxisPTZ(ctx context.Context, client cameraHTTPGetter) (CameraPTZ, string) {

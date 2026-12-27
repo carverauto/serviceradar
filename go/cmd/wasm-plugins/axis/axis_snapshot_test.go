@@ -79,6 +79,21 @@ func TestAxisSnapshot(t *testing.T) {
 		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "SerialNumber=00408C123456\nMACAddress=00:40:8C:12:34:56\n"},
 		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
 	}
+	macHostPages := []map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.31", "mac": "00:40:8C:12:34:56"},
+	}
+	// An IPv6 camera id whose hex digits spell another camera's MAC.
+	ipv6Fleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-v6", "ip": "[2001:db8:abcd::1]"},
+		{"uid": "sr:cam-mac", "ip": "192.0.2.32", "mac": "20:01:DB:8A:BC:D1"},
+	}, false)
+	ipv6Standalone := axisConfig(true)
+	ipv6Standalone["host"] = "192.0.2.33"
+	spelledMACCamera := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "MACAddress=20:01:DB:8A:BC:D1\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
 	separateHTTPPort := axisConfig(true)
 	separateHTTPPort["host"] = "192.0.2.45"
 	separateHTTPPort["http_port"] = 9443
@@ -256,6 +271,30 @@ func TestAxisSnapshot(t *testing.T) {
 			routes:       cameraB,
 			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
 			wantHost:     "192.0.2.31",
+		},
+		{
+			name:         "a paged fleet asks the camera with a MAC on a later page, not one whose name spells it",
+			pages:        macHostPages,
+			cameraID:     "00408C123456",
+			routes:       cameraB,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.31",
+		},
+		{
+			name:         "an IPv6 camera id selects its address, not a MAC its digits spell",
+			config:       ipv6Fleet,
+			cameraID:     "2001:db8:abcd::1",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "2001:db8:abcd::1",
+		},
+		{
+			name:         "a camera whose MAC an IPv6 camera id spells does not answer for it",
+			config:       ipv6Standalone,
+			cameraID:     "2001:db8:abcd::1",
+			routes:       spelledMACCamera,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
 		},
 		{
 			name:         "a camera on a separate HTTP port is asked directly by its endpoint",

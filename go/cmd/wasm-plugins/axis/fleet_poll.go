@@ -1258,7 +1258,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 	}
 
 	// Attempt paginated target discovery via env.get_target_page.
-	pager := newHostTargetPager(layout, pageSize)
+	pager := newHostTargetPager(layout, pageSize, baseCfg)
 	firstPage, usedTargetPages, err := pager.firstPage()
 	if err != nil {
 		if errors.Is(err, errHostABIUnsupported) {
@@ -1358,9 +1358,11 @@ type hostTargetPager struct {
 	inputCounts []int
 	// skipped counts the items read that were not new targets.
 	skipped int
+	// baseCfg resolves each target's HTTP endpoint, which deduplicates targets.
+	baseCfg Config
 }
 
-func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager {
+func newHostTargetPager(layout parsedInputLayout, pageSize int, baseCfg Config) *hostTargetPager {
 	names := []string{""}
 	counts := []int{0}
 	if !layout.allInputsDevice && len(layout.deviceInputNames) > 0 {
@@ -1372,6 +1374,7 @@ func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager
 		inputCounts: counts,
 		pageSize:    clampTargetPageSize(pageSize),
 		seen:        make(map[string]struct{}),
+		baseCfg:     baseCfg,
 	}
 }
 
@@ -1391,7 +1394,7 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			if target.Host == "" {
 				continue
 			}
-			key := strings.ToLower(target.Host)
+			key := strings.ToLower(axisTargetEndpoint(p.baseCfg, target))
 			if _, dup := p.seen[key]; dup {
 				continue
 			}
