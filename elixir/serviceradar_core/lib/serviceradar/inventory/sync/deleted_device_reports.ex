@@ -1,9 +1,7 @@
 defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
   @moduledoc false
-  # Sync updates withheld because their device stays deleted, recorded as sightings when an
-  # operator deleted that device. A plugin's report is named by the assignment the agent ran it
-  # for, whatever the plugin says about itself. Any other is named by its integration source; an
-  # update without one falls back to the source instance it carries, then to its source name.
+  # A plugin can declare "mapper" as its source. The agent's assignment stamp takes
+  # precedence so separate assignments cannot collapse into one mapper sighting.
   #
   # The mapper's device reports come through the same ingest and carry the polling agent as
   # their `sync_service_id`. They are discovery sightings, under the reference that the mapper's

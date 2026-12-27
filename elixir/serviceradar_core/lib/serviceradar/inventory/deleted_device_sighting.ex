@@ -2,10 +2,9 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSighting do
   @moduledoc """
   What still finds a device that an operator deleted (change `keep-operator-deletions`, D3).
 
-  One row per deleted device, observer kind and observer reference. The reference is the sweep
-  group, discovery job, integration source, camera plugin assignment or agent id. Rows are
-  written only by `ServiceRadar.Inventory.DeletedDeviceSightings` and are current state, not
-  history: a repeat updates the row and raises `seen_count`.
+  Only `ServiceRadar.Inventory.DeletedDeviceSightings` writes these rows. Each row holds the
+  current state for one deleted device, observer kind and observer reference. A repeat sighting
+  updates the row and raises `seen_count`.
 
   `:acknowledge` is used by "Keep deleted" (D5) and "Add as new device" (D4). `acknowledged` is
   computed by the database and is true while the reported hostname and MAC are the acknowledged
