@@ -294,11 +294,15 @@ The system SHALL expose `ServiceRadar.Security.AuditHistory.list_recent/1` (and 
 
 ### Requirement: Version detail diff view
 
-The system SHALL render a per-version detail surface that displays the `changes` map and the `version_action_inputs` map each as a pretty-printed JSON block. A serialized value larger than 8 KB SHALL render as a `(N bytes, truncated)` placeholder instead of inline JSON; oversized payloads MUST NOT block the page render.
+The system SHALL display `changes` and, when present, `version_action_inputs` as separate pretty-printed JSON blocks in the version detail view. A serialized value larger than 8 KB SHALL render as a `(N bytes, truncated)` placeholder instead of inline JSON; oversized payloads MUST NOT block the page render.
 
 #### Scenario: Update version shows changes and action inputs
-- **WHEN** the operator opens a version row
+- **WHEN** the operator opens a version row with stored action inputs
 - **THEN** the detail shows the `changes` map and the `version_action_inputs` map as pretty-printed JSON blocks
+
+#### Scenario: Version omits action inputs
+- **WHEN** the operator opens a version row without a `version_action_inputs` field
+- **THEN** the detail shows the changes and leaves Action inputs blank
 
 #### Scenario: Large jsonb value is truncated
 - **WHEN** a serialized value exceeds 8 KB

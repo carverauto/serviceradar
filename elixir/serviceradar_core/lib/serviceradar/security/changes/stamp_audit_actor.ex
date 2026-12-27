@@ -11,16 +11,13 @@ defmodule ServiceRadar.Security.Changes.StampAuditActor do
   (`is_struct(actor) && actor.__struct__ == belongs_to_actor.destination`).
   Real ServiceRadar actors are plain maps (built by `set_ash_actor` in the
   JSON:API router pipeline and by the `Ash.Scope.ToOpts` implementation for
-  the LiveView path), so `belongs_to_actor` never matches and the version's
-  Actor column always renders "-".
+  the LiveView path), so `belongs_to_actor` alone would miss those actors.
 
-  This change reads `context.actor` directly instead, which works for both a
-  struct and a plain map, and writes it onto the version resource three ways:
-  the `:actor`/`:actor_id`/`:request_id` attributes declared alongside this
-  change in each resource's `paper_trail` mixin, and merged into
-  `version_action_inputs` under `"actor"`/`"actor_id"`/`"request_id"` so the
-  row's recorded inputs show it. `ServiceRadar.Security.AuditHistory` reads the
-  actor of these rows from the attributes.
+  This change reads `context.actor` directly for both structs and plain maps.
+  It stamps the version's `:actor`, `:actor_id` and `:request_id` attributes
+  and merges the same metadata into `version_action_inputs` when present.
+  See `ServiceRadar.Security.AuditHistory.recorded_actor/1` for how History
+  distinguishes the actor from action arguments.
 
   Copied from (and kept consistent with)
   `ServiceRadar.Inventory.VisibilityProfile.Changes.StampAuditContext` and
