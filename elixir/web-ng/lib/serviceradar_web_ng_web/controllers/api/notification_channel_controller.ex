@@ -481,7 +481,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
         secrets =
           inline_secrets
           |> Map.merge(explicit_secrets)
-          |> expand_secret_field_keys(secret_fields)
+          |> Map.take(secret_fields)
 
         {:ok, clean_config, secrets}
       end
@@ -494,15 +494,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     else
       config
     end
-  end
-
-  defp expand_secret_field_keys(secrets, secret_fields) do
-    for field <- secret_fields,
-        value = Map.get(secrets, field),
-        is_binary(value) and value != "",
-        key <- Enum.uniq([field, SecretRefs.runtime_field_name(field)]),
-        into: %{},
-        do: {key, value}
   end
 
   defp split_test_secrets(raw_config, secret_fields) do

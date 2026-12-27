@@ -126,8 +126,13 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/enable$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/disable$}}
     ],
-    # Notification operator workflows from the CLI, MCP bridges and Terraform.
-    # Every route still requires the caller's own notifications RBAC permission.
+    # The notifications admin API (/api/admin/notifications/**) is reachable by a
+    # browser session or user API key (read for GET, write or admin to mutate) and
+    # by a CLI token granted this scope, which an administrator must first add to
+    # AuthorizationSettings.cli_allowed_scopes. The mobile and mcp grants are
+    # deliberately not admitted: mobile is confined to /api/mobile/** and mcp
+    # tools reach notifications through the shared services behind /mcp. Every
+    # route still requires the caller's own notifications RBAC permission.
     "notifications.manage" => [
       {"GET", ~r{\A/api/admin/notifications/channels\z}},
       {"POST", ~r{\A/api/admin/notifications/channels\z}},

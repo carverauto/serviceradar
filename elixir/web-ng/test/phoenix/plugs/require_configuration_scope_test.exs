@@ -150,7 +150,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
     end
   end
 
-  test "notification consent admits only the notifications admin API" do
+  test "notification consent admits only the notifications admin API, and mobile and mcp grants do not reach it" do
     id = Ecto.UUID.generate()
     grant = %{oauth_token_scope: "notifications.manage"}
 

@@ -52,6 +52,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   alias ServiceRadar.Notifications.Transports.GenericWebhook
   alias ServiceRadar.Notifications.Transports.Registry
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
 
   # Persist-time `validate_config/1` requires secretRef fields to be stored
   # references. A test send that just received plaintext in `secrets` has no
@@ -61,7 +62,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   @redaction_policy "northbound-action-redaction-v1"
 
-  @dispatch_placeholder_id "00000000-0000-4000-8000-000000000000"
+  @runtime_url_token "runtime"
 
   @subject "ServiceRadar test notification"
   @body "This is a test notification from ServiceRadar. If you can read it, this channel configuration can deliver a page."
@@ -88,6 +89,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   """
   @spec run(term(), map(), map(), keyword()) :: {:ok, outcome()} | {:error, outcome()}
   def run(provider, config, secrets, opts \\ []) do
+    secrets = runtime_secrets(provider, secrets)
+
     with {:ok, module} <- transport_module(provider),
          :ok <- validate_urls(provider, config, secrets, opts),
          :ok <- validate_config(module, provider, config, secrets),
@@ -101,6 +104,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
       {:error, %{status: :error} = outcome} -> {:error, outcome}
     end
   end
+
+  defp runtime_secrets(provider, secrets) do
+    for field <- SecretRefs.secret_ref_fields(secret_schema(provider)),
+        value = Map.get(secrets, field),
+        is_binary(value) and value != "",
+        key <- Enum.uniq([field, SecretRefs.runtime_field_name(field)]),
+        into: %{},
+        do: {key, value}
+  end
+
+  defp secret_schema(%{provider_type: :declarative, definition: %{"config_schema" => schema}}) when is_map(schema),
+    do: schema
+
+  defp secret_schema(provider), do: Contracts.config_schema(provider)
 
   # --- transport resolution --------------------------------------------------
 
@@ -274,37 +291,32 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     |> Map.put("execution_route", route && to_string(route))
   end
 
-  defp declarative_destination(%{provider_type: :declarative, definition: raw} = provider, config, secrets)
-       when is_map(raw) do
-    context = %{
-      "alert" => sample_alert(),
-      "links" => test_links(),
-      "provider" => %{"key" => Map.get(provider, :provider_key)},
-      "channel" => %{"id" => @dispatch_placeholder_id, "execution_route" => "control_plane"},
-      "delivery" => %{
-        "id" => @dispatch_placeholder_id,
-        "max_attempts" => 1,
-        "dedupe_key" => @dispatch_placeholder_id,
-        "payload_format" => "plain",
-        "external_correlation_id" => @dispatch_placeholder_id
-      },
-      "config" => stringify_keys(config),
-      "secrets" => stringify_keys(secrets)
-    }
-
+  defp declarative_destination(%{provider_type: :declarative, definition: raw}, config, secrets) when is_map(raw) do
     with {:ok, definition} <- Definition.parse(raw),
-         {:error, errors} <- Declarative.render_request(definition, context) do
-      case Enum.filter(errors, &(&1.field == "request.url")) do
-        [] -> {:ok, []}
-        url_errors -> {:error, config_errors(url_errors)}
-      end
+         {:ok, url, unresolved} when is_binary(url) <-
+           Renderer.render_string(
+             url_template(definition.request.url),
+             %{"config" => stringify_keys(config), "secrets" => stringify_keys(secrets)},
+             :plain,
+             field: :request_url,
+             extra_paths: Definition.config_paths(definition) ++ Definition.secret_paths(definition)
+           ),
+         true <- Enum.all?(unresolved, & &1.default_applied?) do
+      if String.trim(url) == "" or String.match?(url, ~r/[\s\x00-\x1f\x7f]/),
+        do: {:error, "request.url: rendered with whitespace or a control character in it, which is not a URL"},
+        else: {:ok, [{"request.url", url}]}
     else
-      {:ok, %{url: url}} -> {:ok, [{"request.url", url}]}
       _other -> {:ok, []}
     end
   end
 
   defp declarative_destination(_provider, _config, _secrets), do: {:ok, []}
+
+  defp url_template(template) do
+    Regex.replace(~r/\{\{(.*?)\}\}/s, template, fn whole, expression ->
+      if String.trim(expression) =~ ~r/\A(config|secrets)\./, do: whole, else: @runtime_url_token
+    end)
+  end
 
   defp url_values(map, provider) when is_map(map) do
     url_keys = url_keys(provider)

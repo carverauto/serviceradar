@@ -404,15 +404,38 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
     assert message =~ "whitespace"
 
-    runtime_url =
-      put_in(
-        endpoint_provider,
-        [:definition, "request", "url"],
-        "https://hooks.example.com/{{ provider.key }}/{{ delivery.id }}"
-      )
+    assert {:error, "request.url: " <> _} =
+             TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "on call"}, %{})
 
-    assert :ok = TestSend.validate_saved_destination(runtime_url, %{"endpoint" => "oncall"}, token)
-    assert :ok = TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "on call"}, %{})
+    for template <- [
+          "https://hooks.example.com/{{ provider.key }}/{{ delivery.id }}",
+          "https://hooks.example.com/{{ alert.status }}/{{ snapshot.id }}/{{ config.endpoint }}"
+        ] do
+      runtime_url = put_in(endpoint_provider, [:definition, "request", "url"], template)
+
+      assert :ok = TestSend.validate_saved_destination(runtime_url, %{"endpoint" => "oncall"}, token)
+      assert :ok = TestSend.validate_saved_destination(runtime_url, %{"endpoint" => "oncall"}, %{})
+    end
+  end
+
+  test "an unsaved test send accepts a secret under its declared field name only" do
+    provider =
+      declarative_provider()
+      |> put_in([:definition, "config_schema", "required"], ["target_url"])
+      |> update_in([:definition, "config_schema", "properties"], fn properties ->
+        properties
+        |> Map.delete("api_token")
+        |> Map.put("api_token_secret_ref", %{"type" => "string", "secretRef" => true, "credentialKind" => "api_token"})
+      end)
+
+    config = %{"target_url" => "https://127.0.0.1/notify"}
+    opts = [url_policy: [allow_http?: false]]
+
+    assert {:error, %{headline: "Outbound URL refused"}} =
+             TestSend.run(provider, config, %{"api_token_secret_ref" => "synthetic-token"}, opts)
+
+    assert {:error, %{headline: "Configuration is not valid"}} =
+             TestSend.run(provider, config, %{"api_token" => "synthetic-token"}, opts)
   end
 
   test "saved channel configurations must satisfy their transport's rules" do
