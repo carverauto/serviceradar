@@ -2465,6 +2465,78 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "targets sharing an endpoint that no one agent can poll go to the agents that can",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-splitend-a-#{unique}"
+      agent_b = "agent-splitend-b-#{unique}"
+      vendor_a = "Example Split Vendor A #{unique}"
+      vendor_b = "Example Split Vendor B #{unique}"
+      management_alias = "10.77.1.3"
+      management_hostname = "splitend-#{unique}.example.com"
+      tag_val = "dedup-splitend-#{unique}"
+
+      secret_a = create_snmp_secret("Split A #{unique}", "split-a-community", actor)
+      secret_b = create_snmp_secret("Split B #{unique}", "split-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitend-#{unique}",
+          hostname: management_hostname,
+          vendor_name: vendor_a
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: management.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: management_alias,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitend-child-#{unique}",
+          hostname: "splitend-child-#{unique}.example.com",
+          ip: "198.51.100.197",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b,
+          tags: %{"splitend_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(actor, "Split A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Endpoint Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.splitend_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitEnd#{unique}", management_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => ^management_hostname, "community" => "split-a-community"}] =
+               config_a["targets"]
+
+      assert [%{"id" => child_id, "community" => "split-b-community"}] = config_b["targets"]
+      assert child_id == child.uid
+    end
+
+    @tag :integration
     test "a query device an explicit target replaces never cancels the explicit device's affinity",
          %{actor: actor, unique: unique, template: template} do
       agent_a = "agent-replaced-a-#{unique}"

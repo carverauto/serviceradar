@@ -608,6 +608,33 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
     end
 
     @tag :integration
+    test "an internal secret that stores no payload is not usable for ownership" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+
+      create = fn name, attrs ->
+        NetworkCredentialSecret
+        |> Ash.Changeset.for_create(
+          :create,
+          Map.merge(%{name: name, provider: "snmp", credential_kind: :opaque}, attrs),
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
+      stored = create.("Stored payload #{unique}", %{secret_payload: "stored-community"})
+      empty = create.("Empty payload #{unique}", %{})
+
+      assert {:ok, usability} =
+               CredentialResolver.secret_usability(
+                 [%{credential_secret_id: stored.id}, %{credential_secret_id: empty.id}],
+                 actor
+               )
+
+      assert usability == %{to_string(stored.id) => :usable, to_string(empty.id) => :unusable}
+    end
+
+    @tag :integration
     test "a failed default profile read is an error, not a missing credential" do
       actor = SystemActor.system(:test)
 
@@ -736,6 +763,11 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
                username: "poller",
                security_level: :unknown_level
              })
+    end
+
+    test "a missing record references no secret" do
+      assert {:ok, %{}} = CredentialResolver.secret_usability([nil], SystemActor.system(:test))
+      assert CredentialResolver.record_credential_state(nil, %{}) == :absent
     end
 
     test "marks unusable or unclassified reusable credentials as :partial so fallback stops without claiming ownership" do

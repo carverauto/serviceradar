@@ -956,6 +956,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     do: {:ok, []}
 
   defp compile_owned_page_targets(owned, hosts, profile, compiled_oids, actor, opts) do
+    with {:ok, [profile]} <- CredentialResolver.load_credential_bytes([profile], actor) do
+      resolve_page_targets(owned, hosts, profile, compiled_oids, actor, opts)
+    end
+  end
+
+  defp resolve_page_targets(owned, hosts, profile, compiled_oids, actor, opts) do
     credentials =
       owned
       |> Enum.map(& &1.uid)
@@ -1291,11 +1297,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     query =
       SNMPTarget
       |> Ash.Query.filter(snmp_profile_id == ^profile.id)
+      |> CredentialResolver.select_credential_presence()
       |> Ash.Query.load(:oid_configs)
 
     case Page.unwrap(Ash.read(query, actor: actor)) do
       {:ok, targets} ->
-        {:ok, targets}
+        {:ok, Enum.map(targets, &CredentialResolver.credential_presence/1)}
 
       {:error, reason} ->
         Logger.error("SNMPCompiler: failed to load profile targets - #{inspect(reason)}")
@@ -1311,7 +1318,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              ownership,
              actor
            ),
-         {:ok, identities} <- target_identities(owned_targets, ownership, opts, actor) do
+         {:ok, identities} <- target_identities(owned_targets, ownership, opts, actor),
+         {:ok, owned_targets} <- CredentialResolver.load_credential_bytes(owned_targets, actor),
+         {:ok, profile} <- profile_credential_bytes(owned_targets, profile, actor) do
       compiled =
         owned_targets
         |> Enum.sort_by(&target_sort_key/1)
@@ -1329,6 +1338,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok, compiled_targets} -> {:ok, sort_targets(Enum.reverse(compiled_targets))}
         error -> error
       end
+    end
+  end
+
+  defp profile_credential_bytes([], profile, _actor), do: {:ok, profile}
+
+  defp profile_credential_bytes(_owned_targets, profile, actor) do
+    with {:ok, [profile]} <- CredentialResolver.load_credential_bytes([profile], actor) do
+      {:ok, profile}
     end
   end
 
@@ -1391,7 +1408,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # target polled on one host lands on one agent. The host carries an agent
   # affinity when every identity compiled on it that has one agrees, and when
   # agent-scoped credential rules are the only credential for one of them, only
-  # the agents holding one can own it.
+  # the agents holding one can own it. When no agent can compile every target
+  # on the host, each target goes to an agent that can compile it.
   defp filter_owned_by_endpoint(_items, _endpoints_fun, :none, _actor), do: {:ok, []}
   defp filter_owned_by_endpoint(items, _endpoints_fun, :all, _actor), do: {:ok, items}
   defp filter_owned_by_endpoint([], _endpoints_fun, _ownership, _actor), do: {:ok, []}
@@ -1402,7 +1420,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
            load_endpoint_owners(Enum.map(keyed, &elem(&1, 1)), ownership, actor) do
       owned =
         for {item, host} <- keyed,
-            endpoint_owner(endpoint_key(item, host), Map.get(endpoints, host), ownership.pool) ==
+            endpoint_owner(item, host, Map.get(endpoints, host), ownership.pool) ==
               ownership.agent_id,
             do: item
 
@@ -1410,12 +1428,27 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp endpoint_owner(key, nil, pool), do: target_owner_agent(key, nil, pool)
+  defp endpoint_owner(item, host, nil, pool),
+    do: target_owner_agent(endpoint_key(item, host), nil, pool)
 
-  defp endpoint_owner(key, %{affinity: affinity, rule_agents: rule_agents}, pool) do
-    eligible = Enum.filter(pool, &(&1 in rule_agents))
-    target_owner_agent(key, affinity, if(eligible == [], do: pool, else: eligible))
+  defp endpoint_owner(item, host, decision, pool) do
+    {affinity, agents} =
+      Map.get(decision.split, item_key(item), {decision.affinity, decision.rule_agents})
+
+    eligible = Enum.filter(pool, &(&1 in agents))
+
+    target_owner_agent(
+      endpoint_key(item, host),
+      affinity,
+      if(eligible == [], do: pool, else: eligible)
+    )
   end
+
+  defp item_key(%SNMPTarget{id: id}), do: {:target, id}
+  defp item_key(%{uid: uid}), do: {:device, uid}
+
+  defp entry_key(%{target: %SNMPTarget{id: id}}), do: {:target, id}
+  defp entry_key(%{identity: uid}), do: {:device, uid}
 
   defp endpoint_key(_item, host) when is_binary(host), do: "host:" <> host
   defp endpoint_key(%SNMPTarget{id: id}, nil), do: "id:" <> to_string(id)
@@ -1761,7 +1794,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # The targets that survive on a host are those resolving a credential on
   # some agent, less the query devices an explicit target on that same host
   # replaces (`merge_targets/2`). Their affinity and the agents that can compile
-  # all of them, else any of them, decide the owner.
+  # all of them decide the owner; when no agent can, each target's own affinity
+  # and agents decide its owner.
   defp endpoint_decision(host, entries, eligible) do
     replaced? =
       Enum.any?(entries, fn %{target: target} = entry ->
@@ -1782,17 +1816,30 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         _none_or_ambiguous -> nil
       end
 
-    %{affinity: affinity, rule_agents: common_agents(agent_sets)}
+    case common_agents(agent_sets) do
+      [] when agent_sets != [] ->
+        %{
+          affinity: affinity,
+          rule_agents: agent_sets |> List.flatten() |> Enum.uniq(),
+          split:
+            for(
+              entry <- surviving,
+              agents = eligible.(entry),
+              is_list(agents),
+              into: %{},
+              do: {entry_key(entry), {entry.agent_id, agents}}
+            )
+        }
+
+      common ->
+        %{affinity: affinity, rule_agents: common, split: %{}}
+    end
   end
 
   defp common_agents([]), do: []
 
-  defp common_agents([first | rest] = agent_sets) do
-    case Enum.reduce(rest, first, fn agents, common -> Enum.filter(common, &(&1 in agents)) end) do
-      [] -> agent_sets |> List.flatten() |> Enum.uniq()
-      common -> common
-    end
-  end
+  defp common_agents([first | rest]),
+    do: Enum.reduce(rest, first, fn agents, common -> Enum.filter(common, &(&1 in agents)) end)
 
   defp query_selected_uids(_profile, [], _actor), do: {:ok, MapSet.new()}
 
@@ -2398,11 +2445,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   #   - agent_id in agent_ids   => default applies to this agent
   #   - otherwise               => nil (caller falls through to disabled_config)
   defp get_default_profile(agent_id, actor) do
-    query = Ash.Query.for_read(SNMPProfile, :get_default, %{})
+    query =
+      SNMPProfile
+      |> Ash.Query.for_read(:get_default, %{})
+      |> CredentialResolver.select_credential_presence()
 
     case Ash.read_one(query, actor: actor) do
       {:ok, profile} ->
-        {:ok, if(profile_applies_to_agent?(profile, agent_id), do: profile)}
+        {:ok,
+         if(profile_applies_to_agent?(profile, agent_id),
+           do: CredentialResolver.credential_presence(profile)
+         )}
 
       {:error, reason} ->
         {:error, reason}
