@@ -370,7 +370,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _startLive() async {
     final probe = widget.isMeteredNetwork();
     final isMetered = probe is bool ? probe : await probe;
-    if (!mounted || _isRecordingMode) return;
+    if (!mounted || _isRecordingMode || _pausedByLifecycle) return;
     final autoHighProfileId = (!isMetered && _selectedStreamProfileId == null)
         ? widget.camera.preferredHighProfileId
         : null;
