@@ -395,6 +395,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     end
   end
 
+  defp commit_bulk_audits([], _sink), do: :ok
   defp commit_bulk_audits(rows, nil), do: SecretBroker.write_audits(rows)
   defp commit_bulk_audits(rows, sink), do: Enum.each(rows, sink)
 

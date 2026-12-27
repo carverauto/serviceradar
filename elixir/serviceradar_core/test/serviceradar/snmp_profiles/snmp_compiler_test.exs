@@ -1980,9 +1980,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         actor,
         "v6alias-#{unique}",
         template,
-        "2001:DB8::2",
+        "FD00::AB",
         %{ip: "203.0.113.78"},
-        "2001:DB8::2"
+        "FD00::AB"
       )
     end
 
