@@ -424,6 +424,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   bool get _dartHlsControlsLocked =>
       _isActiveRecordingFailed ||
+      _pendingDartHlsPosition != null ||
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
 

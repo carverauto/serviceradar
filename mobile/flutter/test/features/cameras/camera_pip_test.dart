@@ -1672,9 +1672,17 @@ void main() {
         await tester.pump();
         expect(pipButton, findsNothing);
 
+        final playsBefore = player.playCount;
+        await tester.tap(find.byIcon(Icons.forward_10_rounded));
+        await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+        await tester.pump();
+        expect(player.playCount, playsBefore);
+        expect(player.isPlaying, isFalse);
+
         seekGate.complete();
         await tester.pump();
         await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
         expect(player.isPlaying, isTrue);
         await tester.tap(pipButton);
         await tester.pump();
