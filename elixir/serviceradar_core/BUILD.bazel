@@ -1014,7 +1014,7 @@ INTEGRATION_SELECTION_SOURCE_SETS = integration_selection_source_sets(ALL_TEST_S
 # media runtime and synthetic tools off unrelated lanes and production core deps.
 RECORDING_WORKER_TEST_SRC = "test/integration/camera_recording_worker_integration_test.exs"
 
-# Files integration tests open at runtime. Both the eight ordinary lanes and the focused
+# Files integration tests open at runtime. Both the ordinary lanes and the focused
 # large-ingestion gate use the same application/configuration fixtures, but release-gate test
 # sources remain source-separated and arrive only through the dedicated target's srcs.
 # Shared runtime inputs for unit tests and guarded integration lanes.
