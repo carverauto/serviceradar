@@ -366,6 +366,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     proxy = "fatal: Invalid proxy URL"
     refused = "Unsupported proxy syntax in 'svc:Se': ret"
     named = "#{repository}: Unsupported proxy syntax in '<proxy>'"
+    # libcurl can cut its own diagnostic inside the value before Git adds the prefix.
+    cut_proxy = String.pad_trailing(refused, 255)
     parsed = "fatal: credential url cannot be parsed:"
 
     # A line a few bytes under the limit was printed whole.
@@ -385,6 +387,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
       {to_limit.("#{proxy} 'https://svc:Se': ret", "k"), "#{proxy} '<proxy>'", []},
       {"#{proxy} 'https://svc:Se': ret': #{port}", "#{proxy} '<proxy>': #{port}", []},
       {to_limit.("#{access}: #{refused}", "k"), named, []},
+      {"#{access}: #{cut_proxy}", named, []},
       {"#{access}: #{refused}': #{port}", "#{named}: #{port}", []},
       {to_limit.("#{parsed} https://svc:Se': x@y/ret", "k"), "#{parsed} <credentials>", []},
       {"#{parsed} https://svc:Se': x@y/ret", "#{parsed} <credentials>", []}

@@ -24,6 +24,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # prefix included, before the newline (git 2.52.1). A line of that length can have lost
   # its end.
   @cut_line_bytes 4095
+  @curl_error_bytes 255
   @ls_files_record ~r/\A([0-7]{6}) [0-9a-f]{40}(?:[0-9a-f]{24})? [0-3]\t(.+)\z/s
   @ls_remote_record ~r/\A[0-9a-f]{40}(?:[0-9a-f]{24})?\t(\S+)\z/
 
@@ -228,12 +229,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   defp redact(lines, clone) do
     names = repository_name(clone.url) ++ cache_name(clone.dir)
 
-    Enum.map_join(lines, "\n", fn {line, printed_bytes} ->
-      cut = printed_bytes >= @cut_line_bytes
+    Enum.map_join(lines, "\n", fn {line, raw} ->
+      cut = byte_size(raw) >= @cut_line_bytes
 
       names
       |> Enum.reduce(line, fn {path, name}, line -> String.replace(line, path, name) end)
-      |> hide_proxy(cut)
+      |> hide_proxy(cut or cut_proxy?(raw))
       |> hide_userinfo(cut)
     end)
   end
@@ -299,14 +300,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # The reason is every fatal: and error: line in git's order, or else its last line.
   # Trace and progress lines surround them, and an interrupted transfer prints its cause
-  # first, with an unprefixed line before the errors that follow from it. Each line keeps
-  # the number of bytes git printed for it.
+  # first, with an unprefixed line before the errors that follow from it. Keep the original
+  # bytes to check both Git's line limit and libcurl's error buffer before trimming.
   defp diagnostic(output) do
     lines =
       output
       |> String.split(["\r\n", "\n", "\r"])
-      |> Enum.map(&{&1 |> String.replace_invalid() |> String.trim(), byte_size(&1)})
-      |> Enum.reject(&match?({"", _printed_bytes}, &1))
+      |> Enum.map(&{&1 |> String.replace_invalid() |> String.trim(), &1})
+      |> Enum.reject(&match?({"", _raw}, &1))
 
     case Enum.filter(lines, &failure_line?/1) do
       [] -> Enum.take(lines, -1)
@@ -314,8 +315,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     end
   end
 
-  defp failure_line?({line, _printed_bytes}),
+  defp failure_line?({line, _raw}),
     do: String.starts_with?(line, "fatal: ") or String.starts_with?(line, "error: ")
+
+  # libcurl can fill its 256-byte error buffer (including the terminating NUL) before
+  # Git adds the repository prefix. An embedded quote can then look like the last one.
+  defp cut_proxy?(raw) do
+    case :binary.match(raw, "Unsupported proxy syntax in '") do
+      {offset, _} -> byte_size(raw) - offset >= @curl_error_bytes
+      :nomatch -> false
+    end
+  end
 
   # An accepted address carries no credentials, but git can print one it was redirected
   # or rewritten to, and a proxy value it refuses. A refused value need not hold an @, so
