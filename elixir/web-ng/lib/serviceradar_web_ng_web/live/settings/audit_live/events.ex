@@ -12,8 +12,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
 
   import Ash.Expr
 
-  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -148,8 +148,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
 
   defp permissions_and_actor(socket) do
     case socket.assigns[:current_scope] do
-      %{user: %{} = user} ->
-        perms = RBAC.permissions_for_user(user)
+      %{user: %{} = user} = scope ->
+        perms = RBAC.permissions_for_scope(scope)
         {perms, build_actor(user, perms)}
 
       _ ->

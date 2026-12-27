@@ -10,9 +10,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
 
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Lockouts
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   on_mount {ServiceRadarWebNGWeb.UserAuth, :require_authenticated}
@@ -64,8 +64,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Lockouts do
 
   defp permissions_actor_user(socket) do
     case socket.assigns[:current_scope] do
-      %{user: %{} = user} ->
-        perms = RBAC.permissions_for_user(user)
+      %{user: %{} = user} = scope ->
+        perms = RBAC.permissions_for_scope(scope)
         {perms, build_actor(user, perms), user}
 
       _ ->

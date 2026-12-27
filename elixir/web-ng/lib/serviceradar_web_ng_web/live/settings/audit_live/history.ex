@@ -19,9 +19,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.AuditHistory
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -94,8 +94,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
   defp permissions_and_actor(socket) do
     case socket.assigns[:current_scope] do
-      %{user: %{} = user} ->
-        perms = RBAC.permissions_for_user(user)
+      %{user: %{} = user} = scope ->
+        perms = RBAC.permissions_for_scope(scope)
         {perms, build_actor(user, perms)}
 
       _ ->
