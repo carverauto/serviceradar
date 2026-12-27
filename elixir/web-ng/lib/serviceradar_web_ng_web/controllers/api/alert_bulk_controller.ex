@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadarWebNG.AlertActions
+  alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
   alias ServiceRadarWebNGWeb.Api.UserScope
 
@@ -69,9 +70,8 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   end
 
   defp reject_unknown_keys(params, allowed) do
-    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
-      [] -> :ok
-      unknown -> {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
+    with {:error, {:unknown_fields, unknown}} <- RequestFields.reject_unknown_keys(params, allowed) do
+      {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
     end
   end
 
@@ -83,7 +83,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
       raw when is_list(raw) ->
         raw
         |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
-          case cast_uuid(id) do
+          case RequestFields.cast_uuid(id) do
             {:ok, uuid} ->
               {:cont, {:ok, [uuid | acc]}}
 
@@ -101,12 +101,6 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
         {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must be a non-empty array of alert UUIDs"}}
     end
   end
-
-  defp cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
-    Ecto.UUID.cast(value)
-  end
-
-  defp cast_uuid(_value), do: :error
 
   defp extract_note(%{"note" => note}) when is_binary(note), do: {:ok, note}
 

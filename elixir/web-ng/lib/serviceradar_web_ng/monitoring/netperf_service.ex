@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   alias ServiceRadar.Monitoring.NetperfProfile
   alias ServiceRadar.Monitoring.NetperfResponder
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.RequestFields
 
   @manage_permission "settings.networks.manage"
 
@@ -480,14 +481,12 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
-  defp validate_uuid(id) when is_binary(id) and byte_size(id) == 36 do
-    case Ecto.UUID.cast(id) do
+  defp validate_uuid(id) do
+    case RequestFields.cast_uuid(id) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, :not_found}
     end
   end
-
-  defp validate_uuid(_), do: {:error, :not_found}
 
   defp unwrap_list({:ok, %Ash.Page.Keyset{results: results}}), do: {:ok, results}
   defp unwrap_list({:ok, results}) when is_list(results), do: {:ok, results}

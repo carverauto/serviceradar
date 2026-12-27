@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias ServiceRadar.Automation.Northbound.InvocationService, as: NorthboundInvocationService
   alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
+  alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
   alias ServiceRadarWebNGWeb.Api.UserScope
 
@@ -156,9 +157,8 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp reject_unknown_keys(body) do
-    case body |> Map.keys() |> Enum.reject(&(&1 in @launch_keys)) |> Enum.sort() do
-      [] -> :ok
-      unknown -> {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
+    with {:error, {:unknown_fields, unknown}} <- RequestFields.reject_unknown_keys(body, @launch_keys) do
+      {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
     end
   end
 
@@ -219,14 +219,12 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp descriptor_uuid(value) when is_binary(value) and byte_size(value) == 36 do
-    case Ecto.UUID.cast(value) do
+  defp descriptor_uuid(value) do
+    case RequestFields.cast_uuid(value) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
     end
   end
-
-  defp descriptor_uuid(_value), do: {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
 
   defp parse_input(action, raw_input) do
     case NorthboundActionForm.validate_api_input(action, raw_input) do

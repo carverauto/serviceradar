@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadarWebNG.Monitoring.NetperfService
+  alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
   alias ServiceRadarWebNGWeb.Api.UserScope
 
@@ -311,9 +312,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
                    interval_seconds)
 
   defp reject_unknown_keys(params, allowed) do
-    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
-      [] -> :ok
-      unknown -> {:error, :invalid_request, "Unknown request fields: #{Enum.join(unknown, ", ")}"}
+    with {:error, {:unknown_fields, unknown}} <- RequestFields.reject_unknown_keys(params, allowed) do
+      {:error, :invalid_request, "Unknown request fields: #{Enum.join(unknown, ", ")}"}
     end
   end
 
@@ -594,7 +594,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         {:error, :invalid_request, "profile_id is required"}
 
       {:ok, value} ->
-        case cast_uuid(value) do
+        case RequestFields.cast_uuid(value) do
           {:ok, uuid} -> {:ok, uuid}
           :error -> {:error, :invalid_request, "profile_id must be a valid 36-character UUID"}
         end
@@ -609,7 +609,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       {:ok, ids} when is_list(ids) ->
         ids
         |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
-          case cast_uuid(id) do
+          case RequestFields.cast_uuid(id) do
             {:ok, uuid} ->
               {:cont, {:ok, [uuid | acc]}}
 
@@ -626,12 +626,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         {:error, :invalid_request, "responder_ids must be an array of valid 36-character UUID strings"}
     end
   end
-
-  defp cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
-    Ecto.UUID.cast(value)
-  end
-
-  defp cast_uuid(_value), do: :error
 
   defp put_if_present(map, _key, nil), do: map
   defp put_if_present(map, key, value), do: Map.put(map, key, value)

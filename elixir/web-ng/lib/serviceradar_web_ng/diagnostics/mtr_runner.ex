@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Observability.MtrAutomationDispatcher
   alias ServiceRadarWebNG.Diagnostics.MtrOptions
+  alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNG.SRQL.EntityAccess
 
   @run_permission "scans.execute"
@@ -172,12 +173,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
 
   defp reject_unknown_keys(_params, _allowed, false), do: :ok
 
-  defp reject_unknown_keys(params, allowed, true) do
-    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
-      [] -> :ok
-      unknown -> {:error, {:unknown_fields, unknown}}
-    end
-  end
+  defp reject_unknown_keys(params, allowed, true), do: RequestFields.reject_unknown_keys(params, allowed)
 
   defp validate_agent(agent_id) when is_binary(agent_id) do
     case String.trim(agent_id) do

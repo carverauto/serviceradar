@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.EndpointInventoryScan
+  alias ServiceRadarWebNG.RequestFields
 
   @ask_permission "endpoint_inventory.query"
   @scan_permission "endpoint_inventory.force_fresh_scan"
@@ -34,7 +35,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, refreshed_scope, actor} <- authorize(scope, @ask_permission),
-         :ok <- reject_unknown_keys(params, @device_query_keys),
+         :ok <- RequestFields.reject_unknown_keys(params, @device_query_keys),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, mode} <- parse_mode(Map.get(params, "mode", :absent)),
@@ -63,7 +64,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, _refreshed_scope, actor} <- authorize(scope, @ask_permission),
-         :ok <- reject_unknown_keys(params, @cohort_query_keys),
+         :ok <- RequestFields.reject_unknown_keys(params, @cohort_query_keys),
          {:ok, query} <- package_query(params, "count", source),
          {:ok, agent_ids} <- asked_agents(params),
          {:ok, partition_id} <- parse_partition_id(Map.get(params, "partition_id", :absent)),
@@ -92,7 +93,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, refreshed_scope, actor} <- authorize(scope, @scan_permission),
-         :ok <- reject_unknown_keys(params, @scan_keys),
+         :ok <- RequestFields.reject_unknown_keys(params, @scan_keys),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          payload = %{sources: [], query: nil, metadata: command_metadata(source)},
@@ -130,13 +131,6 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
         |> Map.new()
 
       {:ok, %{mode: mode, predicate: predicate, limit: limit, metadata: command_metadata(source)}}
-    end
-  end
-
-  defp reject_unknown_keys(params, allowed) do
-    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) do
-      [] -> :ok
-      unknown -> {:error, {:unknown_fields, Enum.sort(unknown)}}
     end
   end
 

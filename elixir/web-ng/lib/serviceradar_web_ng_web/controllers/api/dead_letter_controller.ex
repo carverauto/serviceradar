@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadarWebNG.Edge.DeadLetters
+  alias ServiceRadarWebNG.RequestFields
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
   alias ServiceRadarWebNGWeb.Api.UserScope
 
@@ -80,9 +81,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   end
 
   defp reject_unknown_keys(params) do
-    case params |> Map.keys() |> Enum.reject(&(&1 in @selector_keys)) do
-      [] -> :ok
-      unknown -> {:error, {:invalid_request, "Unknown selector fields: #{unknown |> Enum.sort() |> Enum.join(", ")}"}}
+    with {:error, {:unknown_fields, unknown}} <- RequestFields.reject_unknown_keys(params, @selector_keys) do
+      {:error, {:invalid_request, "Unknown selector fields: #{Enum.join(unknown, ", ")}"}}
     end
   end
 
