@@ -393,3 +393,165 @@ func decodeAxisInventoryDetails(t *testing.T, capture sdk.LocalHostCapture) Resu
 	}
 	return details
 }
+
+func TestAxisCameraIDNeverDerivesFromHostname(t *testing.T) {
+	if got := axisCameraID(map[string]string{"ProdType": "Network Camera"}, "cam01.example.com"); got != "" {
+		t.Fatalf("hostname must not derive camera id, got %q", got)
+	}
+	if got := buildCameraDescriptors(ResultDetails{
+		CameraHost:     "cam01.example.com",
+		CameraEndpoint: "cam01.example.com",
+		DeviceInfo:     map[string]string{"ProdType": "Network Camera"},
+	}); len(got) != 0 {
+		t.Fatalf("hostname-only camera must not emit descriptor, got %+v", got)
+	}
+
+	first := buildCameraDescriptors(ResultDetails{
+		CameraHost:     "cam01.example.com",
+		CameraEndpoint: "cam01.example.com",
+		DeviceInfo:     map[string]string{"MACAddress": "00:00:5e:00:53:01"},
+	})
+	second := buildCameraDescriptors(ResultDetails{
+		CameraHost:     "cam01.example.com",
+		CameraEndpoint: "cam01.example.com",
+		DeviceInfo:     map[string]string{"MACAddress": "00:00:5e:00:53:02"},
+	})
+	if len(first) != 1 || len(second) != 1 || first[0].CameraID == second[0].CameraID {
+		t.Fatalf("same-hostname cameras must stay distinct by MAC: %+v vs %+v", first, second)
+	}
+}
+
+func TestAxisCameraIDRejectsReservedAndMalformedMACs(t *testing.T) {
+	cases := map[string]struct {
+		mac  string
+		want string
+	}{
+		"universal mac":     {"00:40:8c:12:34:56", "00408C123456"},
+		"all zeros":         {"00:00:00:00:00:00", "192.0.2.21"},
+		"broadcast":         {"ff:ff:ff:ff:ff:ff", "192.0.2.21"},
+		"too short":         {"00:40:8c:12:34", "192.0.2.21"},
+		"non-hex":           {"00:40:8c:12:34:zz", "192.0.2.21"},
+		"arbitrary string":  {"not-a-mac", "192.0.2.21"},
+		"eui-64 is not mac": {"00:40:8c:ff:fe:12:34:56", "192.0.2.21"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			info := map[string]string{"MACAddress": tc.mac}
+			if got := axisCameraID(info, "192.0.2.21"); got != tc.want {
+				t.Fatalf("axisCameraID(%q) = %q, want %q", tc.mac, got, tc.want)
+			}
+			descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.21", CameraEndpoint: "192.0.2.21", DeviceInfo: info})
+			if len(descriptors) != 1 || descriptors[0].DeviceUID != tc.want || descriptors[0].CameraID != tc.want {
+				t.Fatalf("descriptor ids for %q = %+v, want %q", tc.mac, descriptors, tc.want)
+			}
+		})
+	}
+
+	if got := axisCameraID(map[string]string{"MACAddress": "00:00:00:00:00:00"}, "cam01.example.com"); got != "" {
+		t.Fatalf("placeholder MAC on a hostname-only camera must not mint an id, got %q", got)
+	}
+}
+
+func TestAxisListenerIdentifyRejectsReservedTargetMAC(t *testing.T) {
+	var reserved axisListenerState
+	reserved.identify(nil, Config{CameraPluginConfig: sdk.CameraPluginConfig{Host: "192.0.2.22"}}, axisTarget{MAC: "00:00:00:00:00:00"}, "")
+	if reserved.CameraID != "192.0.2.22" {
+		t.Fatalf("reserved target MAC must fall back to the IP, got %q", reserved.CameraID)
+	}
+
+	var valid axisListenerState
+	valid.identify(nil, Config{CameraPluginConfig: sdk.CameraPluginConfig{Host: "192.0.2.22"}}, axisTarget{MAC: "00-40-8c-12-34-57"}, "")
+	if valid.CameraID != "00408C123457" {
+		t.Fatalf("valid target MAC must be the camera id, got %q", valid.CameraID)
+	}
+}
+
+func TestAxisMQTTCameraIDFollowsInventoryIdentity(t *testing.T) {
+	withMAC := &fleetCameraState{
+		deviceInfo: map[string]string{"MACAddress": "00:40:8c:12:34:58"},
+		target:     axisTarget{Host: "cam01.example.com", Serial: "TARGET-SERIAL"},
+	}
+	if got := withMAC.cameraIDForMQTT(); got != "00408C123458" {
+		t.Fatalf("fleet MQTT camera id = %q, want the normalized MAC", got)
+	}
+
+	hostnameOnly := &fleetCameraState{
+		deviceInfo: map[string]string{"ProdType": "Network Camera"},
+		target:     axisTarget{Host: "cam01.example.com"},
+	}
+	if got := hostnameOnly.cameraIDForMQTT(); got != "" {
+		t.Fatalf("hostname must not become an MQTT camera id, got %q", got)
+	}
+
+	cfg := Config{MQTTBrokerHost: "broker.example.com"}
+	if !needsMQTTClientConfigure(mqttClientStatusData{}, cfg, "00408C123458") {
+		t.Fatal("an unconfigured camera with an identity must be configured")
+	}
+	if !needsMQTTEventConfigure(mqttEventPublicationConfig{}, cfg, "00408C123458") {
+		t.Fatal("an unconfigured camera with an identity must get an event publication")
+	}
+	if got := effectiveMQTTClientID("00408C123458"); got != "axis-00408C123458" {
+		t.Fatalf("client id = %q", got)
+	}
+}
+
+func TestAxisCameraIDSkipsPlaceholderMACForValidAlternateField(t *testing.T) {
+	info := map[string]string{
+		"MACAddress":                   "00:00:00:00:00:00",
+		"root.Network.eth0.MACAddress": "00:40:8C:12:34:59",
+	}
+	if got := axisCameraID(info, "192.0.2.23"); got != "00408C123459" {
+		t.Fatalf("camera id = %q, want the valid alternate MAC", got)
+	}
+	enrichment := buildEnrichment(ResultDetails{DeviceInfo: info})
+	identity, _ := enrichment["identity"].(map[string]string)
+	if identity["mac"] != "00408C123459" {
+		t.Fatalf("enrichment identity mac = %q, want the valid alternate MAC", identity["mac"])
+	}
+}
+
+func TestAxisCameraIDUsesIPEndpointWithItsPort(t *testing.T) {
+	cases := map[string]string{
+		"192.0.2.45:8443":        "192.0.2.45:8443",
+		"192.0.2.45:9443":        "192.0.2.45:9443",
+		"[2001:db8::45]:8443":    "[2001:db8::45]:8443",
+		"2001:db8::46":           "2001:db8::46",
+		"[2001:db8::47]":         "2001:db8::47",
+		"192.0.2.48":             "192.0.2.48",
+		"cam01.example.com:8443": "",
+	}
+	for host, want := range cases {
+		if got := axisCameraID(map[string]string{"ProdType": "Network Camera"}, host); got != want {
+			t.Fatalf("axisCameraID(%q) = %q, want %q", host, got, want)
+		}
+	}
+	descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.45:8443", CameraEndpoint: "192.0.2.45:8443", DeviceInfo: map[string]string{"ProdType": "Network Camera"}})
+	if len(descriptors) != 1 || descriptors[0].CameraID != "192.0.2.45:8443" {
+		t.Fatalf("descriptors = %+v, want one keyed by 192.0.2.45:8443", descriptors)
+	}
+}
+
+func TestAxisCameraDescriptorCarriesItsHardwareIdentity(t *testing.T) {
+	descriptors := buildCameraDescriptors(ResultDetails{
+		CameraHost:     "00408C123456",
+		CameraEndpoint: "00408C123456",
+		DeviceInfo:     map[string]string{"MACAddress": "00:40:8c:12:34:56"},
+	})
+	if len(descriptors) != 1 || descriptors[0].CameraID != "00408C123456" {
+		t.Fatalf("descriptors = %+v, want one keyed by the MAC", descriptors)
+	}
+	if got := descriptors[0].Metadata["mac_address"]; got != "00408C123456" {
+		t.Fatalf("mac_address metadata = %v, want the reported MAC", got)
+	}
+	if _, ok := descriptors[0].Metadata["serial"]; ok {
+		t.Fatal("a camera that reported no serial carries serial metadata")
+	}
+
+	withSerial := buildCameraDescriptors(ResultDetails{
+		CameraEndpoint: "192.0.2.40",
+		DeviceInfo:     map[string]string{"SerialNumber": "INVENTED0040"},
+	})
+	if len(withSerial) != 1 || withSerial[0].Metadata["serial"] != "INVENTED0040" {
+		t.Fatalf("descriptors = %+v, want serial metadata INVENTED0040", withSerial)
+	}
+}

@@ -153,7 +153,7 @@ func planAxisListeners(raw []byte, offset int) (cameraEventsDocument, error) {
 			return
 		}
 		document.Devices = append(document.Devices, cameraEventsDeviceAnswer{
-			ID:                 cfg.Host,
+			ID:                 axisHTTPBaseHost(cfg),
 			URL:                axisEventsURL(cfg),
 			InsecureSkipVerify: cfg.InsecureSkipVerify,
 			Locator:            string(locator),
@@ -172,7 +172,7 @@ func eachAxisTarget(raw []byte, baseCfg Config, batch axisTargetBatch, visit fun
 	seen := 0
 	if layout.isEnvelope {
 		pageSize, _ := effectiveFleetBatchSettings(baseCfg)
-		pager := newHostTargetPager(layout, pageSize)
+		pager := newHostTargetPager(layout, pageSize, baseCfg)
 		for {
 			page, ok, err := pager.Next()
 			if errors.Is(err, errHostABIUnsupported) {
@@ -249,7 +249,7 @@ func connectAxisListener(ctx context.Context, raw []byte, input cameraEventsDevi
 			return cameraEventsDeviceAnswer{FailureClass: cameraEventsFailureAuthentication}
 		}
 		if len(deviceInfo) > 0 || state.CameraID == "" || state.Realm != realm {
-			state.identify(deviceInfo, cfg.Host, target, realm)
+			state.identify(deviceInfo, cfg, target, realm)
 		}
 	}
 
@@ -325,16 +325,16 @@ func (s *axisListenerState) encode() string {
 	return string(encoded)
 }
 
-func (s *axisListenerState) identify(deviceInfo map[string]string, host string, target axisTarget, realm string) {
+func (s *axisListenerState) identify(deviceInfo map[string]string, cfg Config, target axisTarget, realm string) {
 	previous, previousRealm := s.CameraID, s.Realm
-	s.Host, s.Realm = host, realm
+	s.Host, s.Realm = axisHTTPBaseHost(cfg), realm
 	s.Identified = firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial") != ""
 	s.ProductType = firstNonEmpty(deviceInfo, "ProdType")
-	hint := host
 	if len(deviceInfo) == 0 {
-		hint = firstNonBlank(target.Serial, normalizeHexIdentifier(target.MAC), host)
+		s.CameraID = firstNonBlank(target.Serial, axisIdentityMAC(target.MAC), axisEndpointID(s.Host))
+	} else {
+		s.CameraID = axisCameraID(deviceInfo, s.Host)
 	}
-	s.CameraID = axisCameraID(deviceInfo, hint)
 	if previous != s.CameraID || (previousRealm != "" && realm != "" && previousRealm != realm) {
 		s.Seen = map[string]string{}
 	}

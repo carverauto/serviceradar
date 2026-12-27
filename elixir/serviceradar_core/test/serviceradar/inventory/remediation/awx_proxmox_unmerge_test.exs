@@ -515,13 +515,14 @@ defmodule ServiceRadar.Inventory.Remediation.AwxProxmoxUnmergeTest do
     assert guest_ref == w.guest_ref
 
     # The next Proxmox report of guest G: its device is the record that holds its identity now.
-    # The AWX record whose own claim is another VMID is not merged into it; guest G's own AWX
-    # host, restored by the repair, is.
+    # Neither the AWX record whose own claim is another VMID nor guest G's restored AWX record
+    # (which holds no universally administered MAC identifier row after the repair) is merged
+    # back into it on VMID, node, or address hints alone.
     ingest_proxmox_guest!(ctx.actor, w.cluster, w.vmid, [w.guest_mac], w.scope)
 
     refute merged?(w.awx_record)
     assert merged_into(w.awx_record) == nil
-    assert merged_into(w.guest_awx) == w.guest_record
+    assert merged_into(w.guest_awx) == nil
 
     assert {:ok, %{reports: %{"awx-proxmox-verify" => verify}}} =
              DireRemediation.run(
@@ -536,7 +537,15 @@ defmodule ServiceRadar.Inventory.Remediation.AwxProxmoxUnmergeTest do
        ctx do
     w = restored_survivor_world!(ctx)
     ingest_proxmox_guest!(ctx.actor, w.cluster, w.vmid, [w.guest_mac], w.scope)
-    assert merged_into(w.guest_awx) == w.guest_record
+    assert merged_into(w.guest_awx) == nil
+
+    # Place guest G's restored AWX host identifier on guest G's record so that the
+    # late merge joins w.awx_record to another AWX host's record without relying on
+    # the removed VMID/node/address enrichment heuristic.
+    Repo.query!(
+      "UPDATE platform.device_identifiers SET device_id = $2 WHERE device_id = $1",
+      [w.guest_awx, w.guest_record]
+    )
 
     # As an older core did after the repair: the AWX record's own row had gone to its machine's
     # record, and enrichment merged it into guest G's record on what was still projected onto it.

@@ -47,8 +47,9 @@ do not export them on `axis-camera` 0.1.x.
 
 For rule-based assignments, the agent supplies credentials and inline or
 paginated targets in a `serviceradar.plugin_inputs.v1` envelope. The plugin
-prefers the IP address and keeps the first item for each distinct host,
-ignoring case. One target returns a single-camera result.
+prefers the IP address and keeps the first target for each distinct HTTP
+endpoint after applying credential bindings, ignoring case. Cameras sharing
+a host can use different HTTP ports. One target returns a single-camera result.
 
 For multiple targets, each capability has its own fallback:
 
@@ -71,11 +72,17 @@ a positive template value takes precedence. Otherwise the plugin uses the
 smallest positive value across bindings. See the
 [configuration schema](config.schema.json) for limits and defaults.
 
+The camera ID is the first available value in this order: serial number,
+normalized MAC (12 uppercase hex digits, excluding all zeros and broadcast),
+then the IP address with any port present in the effective HTTP endpoint.
+A DNS name can locate a camera but cannot identify it. Without an ID, the
+plugin omits the descriptor and skips MQTT client provisioning.
+
 Only cameras reporting `OK` or `WARNING` contribute camera descriptors. Each
 descriptor carries its own `availability_status` (`available` for `OK`,
 `degraded` for `WARNING`; a disconnected live-event listener turns the check to
 `WARNING` while keeping the camera `available`). Health metrics and events carry
-`camera_host` so you can identify the camera. The fleet is `OK` when every
+the effective HTTP endpoint in `camera_host`. The fleet is `OK` when every
 camera is OK, `CRITICAL` when none report OK or WARNING, and `WARNING`
 otherwise. The summary counts only OK cameras as successful.
 
@@ -122,17 +129,18 @@ status. See
 
 ## Stream Source Resolution
 
-For consolidated assignments, the `stream_camera` relay matches the source
-URL host to a target address, including on paginated inputs. The identifier
-aliases below apply only to camera lookup by vendor ID.
+For consolidated assignments, the `stream_camera` relay selects credentials
+only when the source URL's RTSP host and port match exactly one target
+across all pages. Give cameras sharing a host distinct `rtsp_port` values.
 
 When a camera stream opens, the agent runs `run_check` with the host-owned
 config key `_serviceradar_camera_source_resolution_request`
-(`serviceradar.camera_source_resolution_request.v1`). For a fleet, the plugin
-matches `vendor_camera_id` against the supplied serial, MAC address, host,
-hostname or device UID. If no identifier matches, it probes only cameras
-whose input lacks a MAC address. Including `mac` in device rows lets the
-plugin match an AXIS serial derived from the MAC without an identity probe.
+(`serviceradar.camera_source_resolution_request.v1`). For a fleet, an IP
+endpoint in `vendor_camera_id` must match exactly one HTTP endpoint.
+For other IDs the plugin checks assigned serials and MACs across the fleet.
+If none match, it probes only targets without a usable assigned MAC.
+Supplying `mac` lets the plugin match an AXIS serial derived from the MAC
+without a probe.
 
 The plugin reads the selected camera's stream profiles, rebuilds the address for
 the requested `vendor_profile_id` (an empty id selects the first profile), puts

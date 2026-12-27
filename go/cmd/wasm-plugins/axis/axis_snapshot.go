@@ -126,14 +126,14 @@ func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte
 // address is the one requested, so a camera replaced or repointed since
 // inventory ran does not answer for the old one.
 func checkAxisCameraIdentity(ctx context.Context, client cameraHTTPGetter, cfg Config, cameraID string) *axisSourceFailure {
-	if strings.EqualFold(cameraID, strings.TrimSpace(cfg.Host)) {
+	if endpoint := axisEndpointID(axisHTTPBaseHost(cfg)); endpoint != "" && strings.EqualFold(cameraID, endpoint) {
 		return nil
 	}
 	info, endpoints := collectBasicDeviceInfo(ctx, client)
 	if len(info) == 0 {
 		return classifyProbeEndpointsFailure(endpoints)
 	}
-	if !deviceInfoMatchesVendorCameraID(info, cameraID, normalizeHexIdentifier(cameraID)) {
+	if !deviceInfoMatchesVendorCameraID(info, cameraID, hardwareNeedle(cameraID)) {
 		return &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
 	}
 	return nil

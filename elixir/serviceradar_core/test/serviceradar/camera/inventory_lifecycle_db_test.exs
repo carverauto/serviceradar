@@ -549,6 +549,46 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     assert [] = hostname_review_decisions(existing_cam.uid)
   end
 
+  test "a bare IPv6 camera id is not read as the MAC its hex digits spell", ctx do
+    suffix = unique()
+    ipv6_id = "2001:db8:abcd::1"
+    spelled_mac = "20:01:DB:8A:BC:D1"
+
+    existing =
+      create_device_with!(%{
+        uid: "sr:spelled-mac-#{suffix}",
+        mac: spelled_mac,
+        type: "camera",
+        type_id: 7
+      })
+
+    :ok =
+      IdentityReconciler.register_identifiers(
+        existing.uid,
+        IdentityReconciler.extract_strong_identifiers(%{mac: spelled_mac}),
+        actor: system_actor()
+      )
+
+    payload = %{
+      "metadata" => %{"plugin" => "axis-camera"},
+      "camera_host" => ipv6_id,
+      "device_info" => %{"ProdType" => "Network Camera"},
+      "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.45/axis-media/media.amp"}]
+    }
+
+    opts = [actor: system_actor(), observed_at: @t0]
+    assert :ok = InventoryIngestor.ingest(payload, ctx.status, opts)
+
+    source =
+      Source
+      |> Ash.Query.filter(vendor == "axis" and vendor_camera_id == ^ipv6_id)
+      |> Ash.read_one!(actor: system_actor())
+
+    assert %Source{device_uid: device_uid} = source
+    assert is_binary(device_uid) and device_uid != ""
+    refute device_uid == existing.uid
+  end
+
   defp camera!(ctx) do
     uid = "sr:camera-lifecycle-#{unique()}"
     create_device!(uid)

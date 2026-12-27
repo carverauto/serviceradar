@@ -29,55 +29,6 @@ func TestAWXIntegrationIDIsControllerScoped(t *testing.T) {
 	}
 }
 
-func TestAWXLegacyIDsBridgeTheHostnameKey(t *testing.T) {
-	// buildDiscoveredHost substitutes ansible_host when the AWX name is blank,
-	// so both spellings have to be offered or the existing row will not bridge.
-	got := awxLegacyIDs("db01.example.org", "db01", "awx:v2:farm01:host:7")
-	want := []string{"awx:host:db01.example.org", "awx:host:db01"}
-
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("legacy ids = %#v, want %#v", got, want)
-	}
-
-	// Identical names collapse to one entry.
-	if got := awxLegacyIDs("db01", "db01", "awx:v2:farm01:host:7"); len(got) != 1 {
-		t.Fatalf("duplicate names must dedupe, got %#v", got)
-	}
-
-	// A legacy key equal to the canonical one is never emitted.
-	if got := awxLegacyIDs("x", "x", "awx:host:x"); len(got) != 0 {
-		t.Fatalf("canonical id must not be listed as legacy, got %#v", got)
-	}
-}
-
-func TestAWXHostIsReportable(t *testing.T) {
-	cases := map[string]struct {
-		variables string
-		want      bool
-	}{
-		"ip ansible_host":                                {`{"ansible_host":"192.0.2.44"}`, true},
-		"yaml ip ansible_host":                           {"ansible_host: 192.0.2.44\n", true},
-		"proxmox nic mac":                                {`{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, true},
-		"dns ansible_host only":                          {`{"ansible_host":"db01.example.org"}`, false},
-		"dns ansible_host with ip ansible_ssh_host":      {`{"ansible_host":"db01.example.org","ansible_ssh_host":"10.0.0.5"}`, true},
-		"yaml dns ansible_host with ip ansible_ssh_host": {"ansible_host: db01.example.org\nansible_ssh_host: 10.0.0.5\n", true},
-		"empty variables":                                {"", false},
-		"blank ansible_host":                             {`{"ansible_host":""}`, false},
-		"yaml without host":                              {"ansible_connection: local\nansible_user: root\n", false},
-		"loopback only":                                  {`{"proxmox_lxc_interfaces":[{"name":"lo","hwaddr":"00:00:00:00:00:00"}]}`, false},
-		"empty json object":                              {`{}`, false},
-		"ip and mac both present":                        {`{"ansible_host":"192.0.2.44","proxmox_net0":"virtio=BC:24:11:53:84:67"}`, true},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got := awxHostIsReportable(awxHostRow{Variables: tc.variables}); got != tc.want {
-				t.Fatalf("awxHostIsReportable(%q) = %v, want %v", tc.variables, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestAWXHostMACsFromProxmoxConfigString(t *testing.T) {
 	vars := `{"ansible_host":"192.168.2.44",
 	          "proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0,tag=10",
@@ -144,9 +95,8 @@ func TestBuildDiscoveredHostEmitsIdentityChannels(t *testing.T) {
 		t.Fatalf("integration_id = %#v", got)
 	}
 
-	legacy, ok := device.Metadata["legacy_integration_ids"].([]string)
-	if !ok || len(legacy) != 1 || legacy[0] != "awx:host:ns01" {
-		t.Fatalf("legacy_integration_ids = %#v", device.Metadata["legacy_integration_ids"])
+	if legacy, present := device.Metadata["legacy_integration_ids"]; present {
+		t.Fatalf("must not emit legacy_integration_ids, got %#v", legacy)
 	}
 
 	macs, ok := device.Metadata["mac_addresses"].([]string)
@@ -274,9 +224,6 @@ func TestAWXProxmoxRefSkipsCommentedDocumentMarker(t *testing.T) {
 		if vmid != 207 || node != "pve-01" {
 			t.Fatalf("awxProxmoxRef(%q) = (%d, %q), want (207, \"pve-01\")", vars, vmid, node)
 		}
-		if !awxHostIsReportable(awxHostRow{Variables: vars}) {
-			t.Fatalf("host with %q must stay reportable", marker)
-		}
 	}
 }
 
@@ -292,9 +239,6 @@ func TestAWXYAMLScalarsDropWhitespaceComments(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := extractAnsibleHostFromVariables(vars); got != "192.0.2.21" {
 				t.Fatalf("extractAnsibleHostFromVariables(%q) = %q, want 192.0.2.21", vars, got)
-			}
-			if !awxHostIsReportable(awxHostRow{Variables: vars}) {
-				t.Fatalf("host with %q must stay reportable", vars)
 			}
 		})
 	}

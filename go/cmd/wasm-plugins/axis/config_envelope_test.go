@@ -474,3 +474,54 @@ func TestDecodeStreamConfigMatchesRelayHostOnlyAgainstTargetAddresses(t *testing
 		})
 	}
 }
+
+func TestDecodeStreamConfigMatchesRelayByRTSPPortOnASharedHost(t *testing.T) {
+	items := []map[string]any{
+		{"uid": "sr:cam-a", "ip": "192.0.2.45", "credential_rule_id": "rule-a"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.45", "credential_rule_id": "rule-b"},
+		{"uid": "sr:cam-c", "ip": "192.0.2.45", "credential_rule_id": "rule-c"},
+	}
+	envelope := func(delivery, relayURL string) []byte {
+		input := map[string]any{"name": "targets", "entity": "devices", "items": items}
+		if delivery != "" {
+			input["delivery"], input["item_count"], input["items"] = delivery, len(items), []any{}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"schema": "serviceradar.plugin_inputs.v1",
+			"template": map[string]any{
+				"batch_size": 1,
+				"rule_bindings": map[string]any{
+					"rule-a": map[string]any{"username": "user-a", "password": "synth-pass-a", "http_port": 8443, "rtsp_port": 8554},
+					"rule-b": map[string]any{"username": "user-b", "password": "synth-pass-b", "http_port": 9443, "rtsp_port": 9554},
+					"rule-c": map[string]any{"username": "user-c", "password": "synth-pass-c", "http_port": 7443, "rtsp_port": 8554},
+				},
+			},
+			"inputs": []any{input},
+			"relay":  map[string]any{"source_url": relayURL},
+		})
+		if err != nil {
+			t.Fatalf("marshal stream envelope: %v", err)
+		}
+		return raw
+	}
+
+	for _, delivery := range []string{"", "paginated"} {
+		t.Run("delivery="+delivery, func(t *testing.T) {
+			if delivery != "" {
+				installNativeHostABI(t, &nativeHostABIHooks{getTargetPage: paginatedTargetPageHandler(items)})
+			}
+			stream, err := decodeStreamConfig(envelope(delivery, "rtsp://192.0.2.45:9554/axis-media/media.amp"))
+			if err != nil {
+				t.Fatalf("decodeStreamConfig error: %v", err)
+			}
+			if stream.Username != "user-b" || stream.Password != "synth-pass-b" {
+				t.Fatalf("relay on port 9554 got user %q, want the rule-b camera's credentials", stream.Username)
+			}
+
+			stream, err = decodeStreamConfig(envelope(delivery, "rtsp://192.0.2.45:8554/axis-media/media.amp"))
+			if !errors.Is(err, errStreamTargetNotFound) || stream.Username != "" || stream.Password != "" {
+				t.Fatalf("relay on port 8554, which two cameras share, = user %q, err %v; want no camera", stream.Username, err)
+			}
+		})
+	}
+}

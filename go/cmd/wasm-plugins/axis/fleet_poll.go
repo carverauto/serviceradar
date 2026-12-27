@@ -382,14 +382,7 @@ func (c *fleetCameraState) toEndpointResult(path string, res batchHTTPResult) En
 }
 
 func (c *fleetCameraState) cameraIDForMQTT() string {
-	id := firstNonEmpty(c.deviceInfo, "S.Nbr", "SerialNumber", "Serial")
-	if id != "" {
-		return id
-	}
-	if strings.TrimSpace(c.target.Serial) != "" {
-		return strings.TrimSpace(c.target.Serial)
-	}
-	return strings.TrimSpace(c.target.Host)
+	return axisCameraID(c.deviceInfo, c.details.CameraEndpoint)
 }
 
 func (b *batchHTTPExecutor) pollPage(
@@ -409,8 +402,9 @@ func (b *batchHTTPExecutor) pollPage(
 				cfg:       b.baseCfg,
 				eventMode: defaultEventMode,
 				details: ResultDetails{
-					CameraHost: target.Host,
-					Endpoints:  make([]EndpointResult, 0),
+					CameraHost:     target.Host,
+					CameraEndpoint: target.Host,
+					Endpoints:      make([]EndpointResult, 0),
 					Metadata: map[string]interface{}{
 						"plugin": "axis-camera",
 					},
@@ -431,6 +425,7 @@ func (b *batchHTTPExecutor) pollPage(
 			client:    client,
 			details: ResultDetails{
 				CameraHost:      target.Host,
+				CameraEndpoint:  axisHTTPBaseHost(camCfg),
 				Endpoints:       make([]EndpointResult, 0, 6),
 				StreamAuthMode:  camAuthMode,
 				CredentialRefID: camCredRefID,
@@ -1029,6 +1024,10 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 
 		if cam.cfg.ManageCameraMQTTConfig {
 			camID := cam.cameraIDForMQTT()
+			if sanitizeMQTTSegment(camID) == "" {
+				cam.mqttStatus.Warning = axisMQTTMissingIdentityWarning
+				continue
+			}
 			if needsMQTTClientConfigure(parsed, cam.cfg, camID) {
 				body, buildErr := buildMQTTConfigureClientBody(cam.cfg, camID)
 				if buildErr != nil {
@@ -1140,7 +1139,8 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 	var evtGetSpecs []batchCallSpec
 	for i, cam := range cameras {
 		if cam.cfg.ManageCameraMQTTConfig && strings.TrimSpace(cam.cfg.MQTTBrokerHost) != "" &&
-			cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" {
+			cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" &&
+			sanitizeMQTTSegment(cam.cameraIDForMQTT()) != "" {
 			evtGetSpecs = append(evtGetSpecs, batchCallSpec{
 				camIdx: i,
 				req: sdk.HTTPRequest{
@@ -1259,7 +1259,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 	}
 
 	// Attempt paginated target discovery via env.get_target_page.
-	pager := newHostTargetPager(layout, pageSize)
+	pager := newHostTargetPager(layout, pageSize, baseCfg)
 	firstPage, usedTargetPages, err := pager.firstPage()
 	if err != nil {
 		if errors.Is(err, errHostABIUnsupported) {
@@ -1359,9 +1359,11 @@ type hostTargetPager struct {
 	inputCounts []int
 	// skipped counts the items read that were not new targets.
 	skipped int
+	// baseCfg resolves each target's HTTP endpoint, which deduplicates targets.
+	baseCfg Config
 }
 
-func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager {
+func newHostTargetPager(layout parsedInputLayout, pageSize int, baseCfg Config) *hostTargetPager {
 	names := []string{""}
 	counts := []int{0}
 	if !layout.allInputsDevice && len(layout.deviceInputNames) > 0 {
@@ -1373,6 +1375,7 @@ func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager
 		inputCounts: counts,
 		pageSize:    clampTargetPageSize(pageSize),
 		seen:        make(map[string]struct{}),
+		baseCfg:     baseCfg,
 	}
 }
 
@@ -1392,7 +1395,7 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			if target.Host == "" {
 				continue
 			}
-			key := strings.ToLower(target.Host)
+			key := strings.ToLower(axisTargetEndpoint(p.baseCfg, target))
 			if _, dup := p.seen[key]; dup {
 				continue
 			}
@@ -1752,8 +1755,8 @@ func runMultiCameraSweep(
 				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted, cam.cfg)
 			}
 
-			_ = emitAxisEvents(cam.events, cam.target.Host, axisCameraID(cam.details.DeviceInfo, cam.target.Host))
-			emitAxisMetricTelemetry(cam.target.Host, healthMetrics)
+			_ = emitAxisEvents(cam.events, cam.details.CameraEndpoint, axisCameraID(cam.details.DeviceInfo, cam.details.CameraEndpoint))
+			emitAxisMetricTelemetry(cam.details.CameraEndpoint, healthMetrics)
 		}
 
 		// Stream descriptors per page via env.emit_inventory_batch when supported;
@@ -1950,8 +1953,8 @@ func runMultiCameraCheckLegacy(
 			}
 		}
 
-		_ = emitAxisEvents(camEvents, target.Host, axisCameraID(camDetails.DeviceInfo, target.Host))
-		emitAxisMetricTelemetry(target.Host, camMetrics)
+		_ = emitAxisEvents(camEvents, camDetails.CameraEndpoint, axisCameraID(camDetails.DeviceInfo, camDetails.CameraEndpoint))
+		emitAxisMetricTelemetry(camDetails.CameraEndpoint, camMetrics)
 	}
 	flushPending()
 

@@ -53,6 +53,64 @@ func TestAxisSnapshot(t *testing.T) {
 		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
 	}
 
+	standaloneWithPort := axisConfig(true)
+	standaloneWithPort["host"] = "192.0.2.45:8443"
+	// Two cameras with neither serial nor MAC behind different ports of one
+	// address, which inventory reports by their IP endpoints.
+	portFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
+		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+		{"uid": "sr:cam-46", "ip": "192.0.2.45:9443"},
+	}, false)
+	portPages := []map[string]any{
+		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
+		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+		{"uid": "sr:cam-46", "ip": "192.0.2.45:9443"},
+	}
+	stillOnly := map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}}
+	// A camera whose DNS name spells another camera's MAC.
+	hostnamedLikeMAC := axisConfig(true)
+	hostnamedLikeMAC["host"] = "00408C123456"
+	macHostFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.31", "mac": "00:40:8C:12:34:56"},
+	}, false)
+	cameraB := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "SerialNumber=00408C123456\nMACAddress=00:40:8C:12:34:56\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
+	macHostPages := []map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.31", "mac": "00:40:8C:12:34:56"},
+	}
+	// An IPv6 camera id whose hex digits spell another camera's MAC.
+	ipv6Fleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-v6", "ip": "[2001:db8:abcd::1]"},
+		{"uid": "sr:cam-mac", "ip": "192.0.2.32", "mac": "20:01:DB:8A:BC:D1"},
+	}, false)
+	ipv6Standalone := axisConfig(true)
+	ipv6Standalone["host"] = "192.0.2.33"
+	spelledMACCamera := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "MACAddress=20:01:DB:8A:BC:D1\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
+	// A camera assigned a placeholder MAC, which reports its real one.
+	placeholderMACFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-z", "ip": "192.0.2.35", "mac": "00:00:00:00:00:00"},
+		{"uid": "sr:cam-y", "ip": "192.0.2.36", "mac": "02:00:5E:10:00:36"},
+	}, false)
+	placeholderMACPages := []map[string]any{
+		{"uid": "sr:cam-y", "ip": "192.0.2.36", "mac": "02:00:5E:10:00:36"},
+		{"uid": "sr:cam-z", "ip": "192.0.2.35", "mac": "00:00:00:00:00:00"},
+	}
+	realMACCamera := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "MACAddress=00:40:8C:12:34:56\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
+	separateHTTPPort := axisConfig(true)
+	separateHTTPPort["host"] = "192.0.2.45"
+	separateHTTPPort["http_port"] = 9443
+
 	cases := []struct {
 		name         string
 		config       map[string]any
@@ -175,6 +233,101 @@ func TestAxisSnapshot(t *testing.T) {
 			wantClass:    sdk.CameraSourceFailureNotFound,
 			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
 			wantHost:     "192.0.2.22",
+		},
+		{
+			name:         "a camera configured with a port is asked directly by its IP endpoint",
+			config:       standaloneWithPort,
+			cameraID:     "192.0.2.45:8443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:8443",
+		},
+		{
+			name:         "a fleet camera behind a second port of one address is found by its endpoint",
+			config:       portFleet,
+			cameraID:     "192.0.2.45:9443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:9443",
+		},
+		{
+			name:         "a paged fleet camera behind one port of a shared address is found by its endpoint",
+			pages:        portPages,
+			cameraID:     "192.0.2.45:8443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:8443",
+		},
+		{
+			name:      "a bare address shared by two fleet endpoints selects neither camera directly",
+			config:    portFleet,
+			cameraID:  "192.0.2.45",
+			routes:    stillOnly,
+			wantClass: sdk.CameraSourceFailureNotFound,
+		},
+		{
+			name:         "a camera whose name spells a MAC is identified before it is asked",
+			config:       hostnamedLikeMAC,
+			cameraID:     "00408C123456",
+			routes:       replacement,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
+		},
+		{
+			name:         "a fleet asks the camera with a MAC, not one whose name spells it",
+			config:       macHostFleet,
+			cameraID:     "00408C123456",
+			routes:       cameraB,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.31",
+		},
+		{
+			name:         "a paged fleet asks the camera with a MAC on a later page, not one whose name spells it",
+			pages:        macHostPages,
+			cameraID:     "00408C123456",
+			routes:       cameraB,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.31",
+		},
+		{
+			name:         "an IPv6 camera id selects its address, not a MAC its digits spell",
+			config:       ipv6Fleet,
+			cameraID:     "2001:db8:abcd::1",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "2001:db8:abcd::1",
+		},
+		{
+			name:         "a camera whose MAC an IPv6 camera id spells does not answer for it",
+			config:       ipv6Standalone,
+			cameraID:     "2001:db8:abcd::1",
+			routes:       spelledMACCamera,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
+		},
+		{
+			name:         "a camera on a separate HTTP port is asked directly by its endpoint",
+			config:       separateHTTPPort,
+			cameraID:     "192.0.2.45:9443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:9443",
+		},
+		{
+			name:         "a fleet camera assigned a placeholder MAC is found by the MAC it reports",
+			config:       placeholderMACFleet,
+			cameraID:     "00408C123456",
+			routes:       realMACCamera,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.35",
+		},
+		{
+			name:         "a paged fleet camera assigned a placeholder MAC is found by the MAC it reports",
+			pages:        placeholderMACPages,
+			cameraID:     "00408C123456",
+			routes:       realMACCamera,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.35",
 		},
 		{
 			name:      "a one-camera fleet does not answer for a camera it no longer holds",

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"strings"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
@@ -71,12 +72,50 @@ func axisEventNotification(event sdk.OCSFEvent) map[string]interface{} {
 	return notification
 }
 
-// axisCameraID is the id inventory reports a camera under.
+func axisDeviceMAC(deviceInfo map[string]string) string {
+	for _, key := range []string{"MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"} {
+		if mac := axisIdentityMAC(deviceInfo[key]); mac != "" {
+			return mac
+		}
+	}
+	return ""
+}
+
+// axisIdentityMAC normalizes a MAC to 12 uppercase hex digits, returning "" for
+// anything that is not a MAC or is the all-zeros or broadcast address.
+func axisIdentityMAC(raw string) string {
+	mac := normalizeHexIdentifier(raw)
+	if len(mac) != 12 || mac == "000000000000" || mac == "FFFFFFFFFFFF" {
+		return ""
+	}
+	if _, err := hex.DecodeString(mac); err != nil {
+		return ""
+	}
+	return mac
+}
+
+func axisEndpointID(host string) string {
+	ip := stripHostPort(host)
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil && port != "" {
+		return net.JoinHostPort(ip, port)
+	}
+	return ip
+}
+
+// axisCameraID is the stable id inventory reports a camera under: serial, then
+// normalized MAC, then the IP endpoint (with its port, when configured with one).
+// Hostnames never derive a camera id.
 func axisCameraID(deviceInfo map[string]string, host string) string {
 	if id := firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial"); id != "" {
 		return id
 	}
-	return strings.TrimSpace(host)
+	if mac := axisDeviceMAC(deviceInfo); mac != "" {
+		return mac
+	}
+	return axisEndpointID(host)
 }
 
 // identifyAxisEvent names the camera the way inventory does, so that core finds

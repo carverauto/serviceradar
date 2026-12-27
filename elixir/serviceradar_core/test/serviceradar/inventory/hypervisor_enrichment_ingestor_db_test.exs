@@ -1717,7 +1717,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
                source_scope: source_scope
              )
 
-    # Guest device now owns the IP, MAC, and AWX integration_id; swept and AWX duplicates are merged
+    # Guest device owns the IP and MAC (swept merged via MAC), while AWX stays separate on address alone
     assert [[^guest_uid, ^guest_ip, ^normalized_mac, nil]] =
              Repo.query!(
                """
@@ -1736,13 +1736,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
 
     assert swept_deleted_at
 
-    assert [[awx_deleted_at]] =
+    assert [[nil]] =
              Repo.query!(
                "SELECT deleted_at FROM platform.ocsf_devices WHERE uid = $1",
                [awx_uid]
              ).rows
-
-    assert awx_deleted_at
 
     assert [[^guest_uid]] =
              Repo.query!(
@@ -1891,6 +1889,136 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
                "SELECT to_device_id FROM platform.merge_audit WHERE from_device_id = $1",
                [awx_uid]
              ).rows
+  end
+
+  # A locally administered MAC is assigned by software and repeats across machines, and a group
+  # (multicast) address names no single NIC, so an AWX host that shares only such a MAC (and an
+  # address) with a guest must not be adopted by it.
+  for {kind, shared_mac} <- [
+        {"locally administered", "02:00:00:00:01:05"},
+        {"multicast group", "01:00:5E:00:00:01"}
+      ] do
+    @shared_mac shared_mac
+    test "a Proxmox guest does not adopt an AWX host that shares only a #{kind} MAC",
+         %{actor: actor} do
+      suffix = System.unique_integer([:positive])
+      node_name = "pve01"
+      vmid = 100 + rem(suffix, 900_000)
+      guest_ip = "198.51.100.#{rem(suffix, 240) + 10}"
+      mac = @shared_mac
+      awx_uid = "sr:" <> Ecto.UUID.generate()
+      awx_integration_id = "awx:v2:ctrl-#{suffix}:host:#{suffix}"
+
+      source_scope = %{
+        integration_id: Ecto.UUID.generate(),
+        controller_id: Ecto.UUID.generate(),
+        partition_id: "default"
+      }
+
+      {:ok, guest_identity} =
+        IntegrationIdentity.proxmox_v3_fields(
+          source_scope.integration_id,
+          source_scope.controller_id,
+          "cluster01",
+          "qemu",
+          vmid
+        )
+
+      {:ok, _} =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: awx_uid,
+            ip: guest_ip,
+            type: "Server",
+            type_id: 1,
+            name: "host#{suffix}",
+            hostname: "host#{suffix}",
+            discovery_sources: ["awx"],
+            metadata: %{
+              "integration_id" => awx_integration_id,
+              "awx" => %{
+                "ansible_host" => guest_ip,
+                "mac_addresses" => [mac]
+              }
+            }
+          },
+          actor: actor
+        )
+        |> Ash.create()
+
+      {:ok, _} =
+        DeviceIdentifier
+        |> Ash.Changeset.for_create(
+          :register,
+          %{
+            device_id: awx_uid,
+            identifier_type: :integration_id,
+            identifier_value: awx_integration_id,
+            partition: "default",
+            source: "awx"
+          },
+          actor: actor
+        )
+        |> Ash.create()
+
+      payload = %{
+        "observed_at" => DateTime.to_iso8601(DateTime.utc_now()),
+        "details" => %{
+          "schema" => "serviceradar.proxmox_enrichment.v1",
+          "targets" => [
+            %{
+              "cluster" => [%{"type" => "cluster", "name" => "cluster01"}],
+              "nodes" => [%{"node" => node_name, "status" => "online"}],
+              "guests" => [
+                %{
+                  "node" => node_name,
+                  "type" => "qemu",
+                  "vmid" => vmid,
+                  "name" => "vm#{vmid}",
+                  "status" => "running",
+                  "interfaces" => [
+                    %{
+                      "name" => "eth0",
+                      "mac_address" => mac,
+                      "ip_addresses" => ["#{guest_ip}/24"],
+                      "source" => "config+agent"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+
+      assert :ok =
+               ProxmoxEnrichmentIngestor.ingest(payload, %{},
+                 actor: actor,
+                 source_scope: source_scope
+               )
+
+      assert [[guest_uid]] =
+               Repo.query!(
+                 "SELECT device_uid FROM platform.virtualization_guests WHERE provider_ref = $1",
+                 [guest_identity.provider_ref]
+               ).rows
+
+      refute guest_uid == awx_uid
+
+      assert [[nil]] =
+               Repo.query!(
+                 "SELECT deleted_at FROM platform.ocsf_devices WHERE uid = $1",
+                 [awx_uid]
+               ).rows
+
+      assert [] =
+               Repo.query!(
+                 "SELECT to_device_id FROM platform.merge_audit WHERE from_device_id = $1",
+                 [awx_uid]
+               ).rows
+    end
   end
 
   test "ArchiveDisplacedBridgeIdentityAliases archives only non-config host-internal replaced_primary_address aliases and is idempotent",

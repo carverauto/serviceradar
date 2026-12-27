@@ -896,3 +896,67 @@ func TestAxisEventModeDescriptorMetadataAcrossModes(t *testing.T) {
 		t.Fatalf("pull_websocket with collect_events=false: event_mode = %v, want %q", wsOffDescriptors[0].Metadata["event_mode"], axisEventModeDisabled)
 	}
 }
+
+func TestAxisMQTTSingleWithoutIdentityOnlyReadsClientStatus(t *testing.T) {
+	cam := &mockMQTTCamera{model: "P3999-TEST", clientState: "inactive"}
+
+	_, details := runSingleMQTTCheck(t, cam, managedMQTTConfig("cam01.example.com"))
+
+	if got := strings.Join(cam.methodsCalled, ","); got != "client:getClientStatus" {
+		t.Fatalf("methods = %q, want only the read-only status check", got)
+	}
+	if cam.clientState != "inactive" {
+		t.Fatalf("clientState = %q, a camera without identity must not be activated", cam.clientState)
+	}
+	if warning, _ := details.Metadata["mqtt_warning"].(string); warning != axisMQTTMissingIdentityWarning {
+		t.Fatalf("mqtt_warning = %q", warning)
+	}
+}
+
+func TestAxisMQTTFleetWithoutIdentityOnlyReadsClientStatus(t *testing.T) {
+	noIdentity := &mockMQTTCamera{model: "Q1999-TEST", clientState: "inactive"}
+	identified := &mockMQTTCamera{serial: "02005E100071", mac: "02:00:5E:10:00:71", model: "Q1999-TEST", clientState: "inactive"}
+	cams := map[string]*mockMQTTCamera{"cam01.example.com": noIdentity, "192.0.2.71": identified}
+	router := func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		parsed, _ := url.Parse(req.URL)
+		return cams[parsed.Hostname()].handle(ctx, req)
+	}
+	installNativeHostABI(t, &nativeHostABIHooks{
+		getTargetPage: paginatedTargetPageHandler([]map[string]any{
+			{"uid": "sr:cam-70", "ip": "cam01.example.com"},
+			{"uid": "sr:cam-71", "ip": "192.0.2.71"},
+		}),
+		httpRequestBatch:   batchHTTPHandlerFromSingle(router, nil),
+		emitInventoryBatch: func([]byte) int32 { return hostErrCodeOK },
+	})
+	rawCfg, _ := json.Marshal(map[string]any{
+		"schema": sdk.PluginInputsSchemaV1,
+		"template": map[string]any{
+			"scheme":                    "https",
+			"event_mode":                "mqtt_push",
+			"manage_camera_mqtt_config": true,
+			"mqtt_broker_host":          "nats-leaf.site-alpha.test",
+			"mqtt_site_id":              "site-alpha",
+		},
+		"inputs": []map[string]any{
+			{"name": "targets", "entity": "devices", "delivery": "paginated", "item_count": 2, "items": []any{}},
+		},
+	})
+	if _, err := sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: rawCfg}, func() error {
+		run_check()
+		return nil
+	}); err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+
+	if got := strings.Join(noIdentity.methodsCalled, ","); got != "client:getClientStatus" {
+		t.Fatalf("camera without identity methods = %q, want only the read-only status check", got)
+	}
+	if noIdentity.clientState != "inactive" {
+		t.Fatalf("camera without identity was activated")
+	}
+	if identified.clientState != "active" || identified.eventCustomTopicPrefix != "mqtt/events/axis/site-alpha/02005E100071" {
+		t.Fatalf("identified camera not reconciled: state=%q prefix=%q methods=%v",
+			identified.clientState, identified.eventCustomTopicPrefix, identified.methodsCalled)
+	}
+}

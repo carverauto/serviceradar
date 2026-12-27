@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"runtime"
 	"strings"
@@ -82,31 +83,44 @@ func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID stri
 // uses the assignment's identifiers, so it does not prove which camera now
 // answers at the address; a caller that needs that proof checks the camera.
 func selectAxisTarget(ctx context.Context, raw []byte, vendorCameraID string) (context.Context, Config, *axisSourceFailure) {
+	return selectAxisTargetBy(ctx, raw, vendorCameraID, false)
+}
+
+// selectAxisTargetAt returns the context and config to contact the target at a
+// remembered HTTP endpoint, matching addresses only.
+func selectAxisTargetAt(ctx context.Context, raw []byte, endpoint string) (context.Context, Config, *axisSourceFailure) {
+	return selectAxisTargetBy(ctx, raw, endpoint, true)
+}
+
+func selectAxisTargetBy(ctx context.Context, raw []byte, needle string, addressOnly bool) (context.Context, Config, *axisSourceFailure) {
+	addressOnly = addressOnly || axisEndpointID(needle) != ""
 	cfg, batch, err := decodeTargets(raw)
 	if err != nil {
 		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
 	}
 	if len(batch.Targets) == 0 {
 		if layout := inspectPluginInputsLayout(raw); layout.isEnvelope {
-			return locatePagedAxisTarget(ctx, cfg, layout, vendorCameraID)
+			return locatePagedAxisTarget(ctx, cfg, layout, needle, addressOnly)
 		}
 		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 	if !batch.fleet {
 		return ctx, cfg, nil
 	}
-	return locateAxisFleetTarget(ctx, cfg, batch, vendorCameraID)
+	return locateAxisFleetTarget(ctx, cfg, batch, needle, addressOnly)
 }
 
 // locatePagedAxisTarget scans get_target_page pages without loading an entire
-// fleet manifest into Wasm memory at once, matching the vendor camera id by
-// direct identifier lookup on each page first and only probing MAC-less
-// candidates if no direct match is found.
+// fleet manifest into Wasm memory at once. An address is matched across every
+// page and used only when exactly one target has it. Any other id is matched
+// by the hardware identity the assignment carries, and otherwise by probing
+// the MAC-less candidates; an address never stands in for hardware identity.
 func locatePagedAxisTarget(
 	ctx context.Context,
 	baseCfg Config,
 	layout parsedInputLayout,
 	vendorCameraID string,
+	addressOnly bool,
 ) (context.Context, Config, *axisSourceFailure) {
 	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
 	vendorCameraID = strings.TrimSpace(vendorCameraID)
@@ -115,9 +129,11 @@ func locatePagedAxisTarget(
 	}
 
 	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
-	pager := newHostTargetPager(layout, pageSize)
+	pager := newHostTargetPager(layout, pageSize, baseCfg)
 	var maclessCandidates []axisTarget
 	var sawAnyTarget bool
+	var addressMatch axisTarget
+	addressMatches := 0
 
 	for {
 		page, ok, err := pager.Next()
@@ -131,16 +147,21 @@ func locatePagedAxisTarget(
 			continue
 		}
 		sawAnyTarget = true
-		if target, found := newAxisTargetBatch(page.Targets).lookup(vendorCameraID); found {
-			targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
-			if resolveErr != nil {
-				return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+		batch := newAxisTargetBatch(page.Targets, baseCfg)
+		if addressOnly {
+			if target, matches := batch.lookupAddress(vendorCameraID); matches == 1 && addressMatches == 0 {
+				addressMatch, addressMatches = target, 1
+			} else if matches != 0 {
+				addressMatches = 2
 			}
-			return ctx, targetCfg, nil
-		}
-		for _, target := range page.Targets {
-			if target.MAC == "" {
-				maclessCandidates = append(maclessCandidates, target)
+		} else {
+			if target, found := batch.lookupHardware(vendorCameraID); found {
+				return resolveLocatedAxisTarget(ctx, baseCfg, target)
+			}
+			for _, target := range page.Targets {
+				if target.MAC == "" {
+					maclessCandidates = append(maclessCandidates, target)
+				}
 			}
 		}
 		runtime.GC()
@@ -149,33 +170,48 @@ func locatePagedAxisTarget(
 	if !sawAnyTarget {
 		return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
-	if len(maclessCandidates) == 0 {
+	if addressOnly && addressMatches == 1 {
+		return resolveLocatedAxisTarget(ctx, baseCfg, addressMatch)
+	}
+	if addressOnly || len(maclessCandidates) == 0 {
 		return ctx, baseCfg, notFound
 	}
-	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates), vendorCameraID)
+	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates, baseCfg), vendorCameraID, false)
+}
+
+func resolveLocatedAxisTarget(ctx context.Context, baseCfg Config, target axisTarget) (context.Context, Config, *axisSourceFailure) {
+	targetCfg, err := resolveTargetConfig(baseCfg, target)
+	if err != nil {
+		return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+	}
+	return ctx, targetCfg, nil
 }
 
 // locateAxisFleetTarget finds the camera a vendor camera id names inside a
-// fleet assignment by direct identifier lookup, and returns the context
-// and config to contact it with. Only targets the assignment carries no MAC for
-// are probed for their device identity, within the fleet run budget.
+// fleet assignment, and returns the context and config to contact it with. An
+// address is matched only when exactly one target has it. Any other id is
+// matched by the hardware identity the assignment carries, and otherwise only
+// targets it carries no MAC for are probed, within the fleet run budget.
 func locateAxisFleetTarget(
 	ctx context.Context,
 	baseCfg Config,
 	batch axisTargetBatch,
 	vendorCameraID string,
+	addressOnly bool,
 ) (context.Context, Config, *axisSourceFailure) {
 	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
 	vendorCameraID = strings.TrimSpace(vendorCameraID)
 	if vendorCameraID == "" {
 		return ctx, baseCfg, notFound
 	}
-	if target, ok := batch.lookup(vendorCameraID); ok {
-		targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
-		if resolveErr != nil {
-			return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+	if addressOnly {
+		if target, matches := batch.lookupAddress(vendorCameraID); matches == 1 {
+			return resolveLocatedAxisTarget(ctx, baseCfg, target)
 		}
-		return ctx, targetCfg, nil
+		return ctx, baseCfg, notFound
+	}
+	if target, ok := batch.lookupHardware(vendorCameraID); ok {
+		return resolveLocatedAxisTarget(ctx, baseCfg, target)
 	}
 
 	candidates := make([]axisTarget, 0, len(batch.Targets))
@@ -187,7 +223,7 @@ func locateAxisFleetTarget(
 
 	var anyContacted bool
 	var firstFailure *axisSourceFailure
-	normNeedle := normalizeHexIdentifier(vendorCameraID)
+	normNeedle := hardwareNeedle(vendorCameraID)
 	budget := newAxisFleetBudget()
 
 	for i, target := range candidates {
@@ -293,7 +329,16 @@ func resolveAxisSourceFromCamera(
 }
 
 func buildResolvedAxisRTSPURL(cfg Config, profile axisref.StreamProfile) (string, *axisSourceFailure) {
-	sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(axisRTSPHost(cfg), profile.Parameters), cfg.Username, cfg.Password)
+	host := axisRTSPHost(cfg)
+	// TinyGo's URL parser rejects bracketed IPv6 authorities. For a validated
+	// IP literal, encode the userinfo before assembling the stream URL.
+	if strings.HasPrefix(host, "[") && net.ParseIP(stripHostPort(host)) != nil {
+		if strings.TrimSpace(cfg.Username) != "" || strings.TrimSpace(cfg.Password) != "" {
+			host = url.UserPassword(cfg.Username, cfg.Password).String() + "@" + host
+		}
+		return buildRTSPURL(host, profile.Parameters), nil
+	}
+	sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(host, profile.Parameters), cfg.Username, cfg.Password)
 	if !ok {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera stream profile does not form a valid RTSP address"}
 	}

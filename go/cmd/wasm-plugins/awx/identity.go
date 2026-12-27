@@ -42,30 +42,6 @@ func awxIntegrationID(controllerID string, hostID int) string {
 	return fmt.Sprintf("awx:v2:%s:host:%s", controllerID, strconv.Itoa(hostID))
 }
 
-// awxLegacyIDs emits both historical hostname spellings for older cores.
-// Current core discards these keys before identity resolution.
-func awxLegacyIDs(emittedHostname, awxHostName, integrationID string) []string {
-	var out []string
-
-	seen := make(map[string]bool)
-	for _, name := range []string{emittedHostname, awxHostName} {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-
-		legacy := "awx:host:" + name
-		if legacy == integrationID || seen[legacy] {
-			continue
-		}
-
-		seen[legacy] = true
-		out = append(out, legacy)
-	}
-
-	return out
-}
-
 // awxHostMACs extracts NIC MACs that AWX already holds in a host's variables.
 //
 // No extra API call is possible here even if we wanted one: the agent pins
@@ -208,32 +184,6 @@ func awxProxmoxRef(variables string) (int, string, string) {
 	vmtype = strings.TrimSpace(vmtype)
 
 	return vmid, node, vmtype
-}
-
-// awxHostIsReportable reports whether inventory_sync emits an AWX host. It skips
-// a hostname-only entry: one whose variables declare no IP
-// ansible_host/ansible_ssh_host, no configured NIC MAC and no Proxmox guest
-// reference.
-//
-// Reporting keeps memberships current even when the host has no MAC that
-// can link it to another device. Omitting it from a complete aggregate
-// could expire its membership and retire its AWX record.
-//
-// Hostname agreement is never identity (#4734), so a DNS-name ansible_host
-// does not make a host reportable.
-func awxHostIsReportable(host awxHostRow) bool {
-	for _, candidate := range extractAnsibleHostsFromVariables(host.Variables) {
-		if isProbablyIP(candidate) {
-			return true
-		}
-	}
-
-	if len(awxHostMACs(host.Variables)) > 0 {
-		return true
-	}
-
-	vmid, node, _ := awxProxmoxRef(host.Variables)
-	return vmid > 0 && node != ""
 }
 
 // macFromNICValue reads a MAC out of one NIC entry, which inventories write
