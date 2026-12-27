@@ -27,7 +27,6 @@ use crate::event_queue::EventSender;
 use crate::executable_ownership::{
     ExecutableOwnershipRecord, ExecutableOwnershipResolver, ResolverCounters,
 };
-#[cfg(target_os = "linux")]
 use crate::proto::netprobe::{
     ExecutableOwnership, FlowAttributionEvent, ProcessSnapshot, ProcessSnapshotEntry,
 };
@@ -3340,7 +3339,6 @@ mod tests {
         touch_closed_cached_attribution,
     };
     use crate::af_xdp_classifier::FlowKey;
-    #[cfg(target_os = "linux")]
 
     #[test]
     fn comm_stops_at_nul() {

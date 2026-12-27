@@ -571,21 +571,46 @@ func TestClientDoesNotRecordHandledUnsolicitedFrames(t *testing.T) {
 	client := NewClient(clientConn, 4, WithEventDropRecorder(recorder))
 	defer func() { _ = client.Close() }()
 
-	if err := writeFrame(serverConn, &netprobepb.NetprobeFrame{
-		Payload: &netprobepb.NetprobeFrame_FlowAttributionEvent{
-			FlowAttributionEvent: &netprobepb.FlowAttributionEvent{LocalIp: "192.0.2.10", Pid: 123},
-		},
-	}); err != nil {
-		t.Fatalf("write flow attribution frame: %v", err)
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		if err := writeFrame(serverConn, &netprobepb.NetprobeFrame{
+			Payload: &netprobepb.NetprobeFrame_FlowAttributionEvent{
+				FlowAttributionEvent: &netprobepb.FlowAttributionEvent{LocalIp: "192.0.2.10", Pid: 123},
+			},
+		}); err != nil {
+			t.Errorf("write flow attribution frame: %v", err)
+			return
+		}
+		handleTestFrame(t, serverConn, func(frame *netprobepb.NetprobeFrame) *netprobepb.NetprobeFrame {
+			return &netprobepb.NetprobeFrame{
+				Sequence: frame.GetSequence(),
+				Payload: &netprobepb.NetprobeFrame_PingAck{
+					PingAck: &netprobepb.PingAck{SentAtUnixNano: frame.GetPing().GetSentAtUnixNano()},
+				},
+			}
+		})
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if err := client.Ping(ctx); err != nil {
+		t.Fatalf("Ping() after handled frame error = %v", err)
 	}
 
 	select {
 	case <-client.FlowAttributionEvents():
-	case <-time.After(2 * time.Second):
+	default:
 		t.Fatal("expected the flow attribution event to be delivered")
 	}
-
 	if got := client.DroppedUnknownFrames(); got != 0 {
 		t.Fatalf("DroppedUnknownFrames() = %d after a handled frame, want 0", got)
 	}
+	if got := recorder.count(); got != 0 {
+		t.Fatalf("recorded event drops = %d after a handled frame, want 0", got)
+	}
+
+	_ = client.Close()
+	<-serverDone
 }
