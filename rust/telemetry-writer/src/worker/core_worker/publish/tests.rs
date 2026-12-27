@@ -220,7 +220,7 @@ fn large_fanout_resumes_in_order_across_store_commit() {
             outputs.deferred_candidates.push(candidate);
         }
     }
-    queue.source = Some((42, true));
+    queue.stage_outputs(42, true, &mut outputs);
     let now = Instant::now();
     let mut report = ReapReport::default();
     for vp in 8..15 {
@@ -258,7 +258,7 @@ fn missing_stream_completes_only_optional_status_delivery() {
             headers: vec![],
             horizon_expires_us: expiry,
         });
-        queue.source = Some((idx, false));
+        queue.stage_outputs(idx, false, &mut outputs);
         queue.fill(&mut outputs, now);
         let item = queue.pop_due(Instant::now()).unwrap();
         queue.record_attempt(item, PublishAttempt::NoStream, now, &mut report);

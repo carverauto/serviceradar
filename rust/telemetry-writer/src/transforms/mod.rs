@@ -188,28 +188,26 @@ impl TransformOutputs {
         input
     }
 
-    pub(crate) fn recycle_inputs(&mut self, count: usize) {
+    pub(crate) fn recycle_input(&mut self, input: StateInput) {
         use serviceradar_telemetry_proto::state_input::Payload;
-        for input in self.state_inputs.drain(..count) {
-            match &input.payload {
-                Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
-                Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
-                Some(Payload::ServiceCatalogObservation(_)) => self.catalog_pool.push(input),
-                Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
-                Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
-                Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
-                Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
-                _ => {}
-            }
+        match &input.payload {
+            Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
+            Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
+            Some(Payload::ServiceCatalogObservation(_)) => self.catalog_pool.push(input),
+            Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
+            Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
+            Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
+            Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
+            _ => {}
         }
     }
 
     pub fn clear(&mut self) {
-        let used = self.candidates.len() + self.deferred_candidates.len();
-        self.candidate_pool.truncate(self.candidate_pool.capacity().saturating_sub(used));
         self.candidate_pool.append(&mut self.candidates);
         self.candidate_pool.append(&mut self.deferred_candidates);
-        self.recycle_inputs(self.state_inputs.len());
+        while let Some(input) = self.state_inputs.pop() {
+            self.recycle_input(input);
+        }
         self.republishes.clear();
         self.unstored_records = 0;
         self.event_count = 0;

@@ -37,6 +37,7 @@ use tracing::{debug, warn};
 pub use self::queue::{PendingPublish, PendingPublishQueue};
 use self::queue::PubKind;
 use super::{CoreWorker, Io};
+use crate::transforms::TransformOutputs;
 use crate::worker::nats::prost_encode_bytes;
 
 pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
@@ -92,14 +93,13 @@ impl CoreWorker {
         out.state_inputs.retain(|input| StateFamily::try_from(input.family).is_ok());
         if table_loads == 0 && !out.deferred_candidates.is_empty() {
             warn!(msg_idx, "dropping deferred reference-only candidates without table loads");
-            out.deferred_candidates.clear();
+            out.candidate_pool.append(&mut out.deferred_candidates);
         }
         let states = out.state_inputs.len() as u32;
         self.tracker.add_candidate_acks(msg_idx,
             (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32);
         self.tracker.add_state_acks(msg_idx, states);
-        self.pending_pubs.seen.stage(msg_idx, states, &mut out.pending_seen_keys);
-        self.pending_pubs.source = Some((msg_idx, table_loads > 0));
+        self.pending_pubs.stage_outputs(msg_idx, table_loads > 0, out);
     }
 
     pub(super) fn notify(
@@ -155,17 +155,23 @@ impl CoreWorker {
 }
 
 impl PendingPublishQueue {
-    fn fill(&mut self, outputs: &mut crate::transforms::TransformOutputs, now: Instant) {
+    pub fn stage_outputs(&mut self, msg_idx: u32, waiting_store: bool, out: &mut TransformOutputs) {
+        assert!(self.source.is_none());
+        self.seen.stage(msg_idx, out.state_inputs.len() as u32, &mut out.pending_seen_keys);
+        out.candidates.reverse();
+        out.republishes.reverse();
+        out.state_inputs.reverse();
+        out.deferred_candidates.reverse();
+        self.source = Some((msg_idx, waiting_store));
+    }
+
+    pub fn fill(&mut self, outputs: &mut TransformOutputs, now: Instant) {
         let Some((msg_idx, waiting_store)) = self.source else { return };
-        let n = self.headroom().min(outputs.candidates.len());
-        for candidate in outputs.candidates.drain(..n) {
+        while self.headroom() > 0 && let Some(candidate) = outputs.candidates.pop() {
             self.enqueue_candidate(msg_idx, &candidate, false, now);
-            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
-                outputs.candidate_pool.push(candidate);
-            }
+            outputs.candidate_pool.push(candidate);
         }
-        let n = self.headroom().min(outputs.republishes.len());
-        for republish in outputs.republishes.drain(..n) {
+        while self.headroom() > 0 && let Some(republish) = outputs.republishes.pop() {
             let mut headers = HeaderMap::new();
             for (k, v) in &republish.headers {
                 headers.insert(k.as_str(), v.as_str());
@@ -185,19 +191,13 @@ impl PendingPublishQueue {
             });
         }
 
-        let n = self.headroom().min(outputs.state_inputs.len());
-        for input in &outputs.state_inputs[..n] {
-            self.enqueue_state(msg_idx, input, waiting_store, now);
+        while self.headroom() > 0 && let Some(input) = outputs.state_inputs.pop() {
+            self.enqueue_state(msg_idx, &input, waiting_store, now);
+            outputs.recycle_input(input);
         }
-        outputs.recycle_inputs(n);
-        let n = self.headroom().min(outputs.deferred_candidates.len());
-        for candidate in &outputs.deferred_candidates[..n] {
-            self.enqueue_candidate(msg_idx, candidate, waiting_store, now);
-        }
-        for candidate in outputs.deferred_candidates.drain(..n) {
-            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
-                outputs.candidate_pool.push(candidate);
-            }
+        while self.headroom() > 0 && let Some(candidate) = outputs.deferred_candidates.pop() {
+            self.enqueue_candidate(msg_idx, &candidate, waiting_store, now);
+            outputs.candidate_pool.push(candidate);
         }
         if outputs.is_empty() {
             self.source = None;

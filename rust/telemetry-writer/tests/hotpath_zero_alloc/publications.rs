@@ -97,3 +97,71 @@ fn inline_candidates_and_ordered_state_reuse_slots_after_ack() {
     cycle();
     sealed(cycle);
 }
+
+
+#[test]
+fn matching_metric_batch_reuses_buffers_through_queue_handoff() {
+    use super::{MessageView, ScratchArena, SinkFormat, TransformContext, TransformOutcome,
+        TransformOutputs, SYNTHETIC_TS_MICROS, build_metric_batch_payload, build_synthetic_snapshots,
+        dispatch_dataset, prealloc_sinks, DatasetId};
+
+    let payload = build_metric_batch_payload(300, 0);
+    let msg = MessageView {
+        subject: "metrics.sysmon",
+        payload: &payload,
+        nats_msg_id: Some("00000000-0000-4000-8000-000000000003"),
+        stream: "METRICS",
+        stream_seq: 3,
+        ingest_identity: "agent-example-01",
+        ingest_agent_id: "agent-example-01",
+        ingest_partition: "default",
+        log_schema: None,
+        content_type: None,
+        otlp_signal: None,
+        leaf_source: None,
+        late_admission_grant: None,
+        edge_transport_provenance: None,
+        reply_to: None, ruleset_id: None,
+        received_at_us: SYNTHETIC_TS_MICROS,
+    };
+    let ctx = TransformContext {
+        snapshots: &build_synthetic_snapshots(),
+        starrocks_enabled: true,
+        msg_idx: 1,
+    };
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let mut outputs = TransformOutputs::with_capacity(256);
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
+    let mut cycle = || {
+        let result = dispatch_dataset(DatasetId::Metrics, &msg, &ctx, &mut arena,
+            &mut sinks, &mut outputs).unwrap();
+        assert_eq!(result, TransformOutcome::Stored);
+        assert_eq!(outputs.candidates.len(), 300);
+        let now = Instant::now();
+        queue.stage_outputs(1, true, &mut outputs);
+        queue.fill(&mut outputs, now);
+        assert!(outputs.is_empty());
+        let mut matches = 0;
+        while let Some(item) = queue.pop_due(now) {
+            if item.subject.starts_with("alerts.candidates.") {
+                matches += 1;
+            }
+            queue.complete(item);
+        }
+        assert_eq!(matches, 300);
+        assert!(queue.is_empty());
+        for sink in &mut sinks {
+            sink.clear_reuse();
+        }
+        arena.reset_scratch();
+    };
+    for _ in 0..4 {
+        cycle();
+    }
+    sealed(|| {
+        for _ in 0..4 {
+            cycle();
+        }
+    });
+}

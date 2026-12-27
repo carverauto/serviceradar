@@ -93,7 +93,15 @@ impl PendingLoad {
         Some(range)
     }
 
-    pub(super) fn new(batch: TableBuffer, now: Instant) -> Self {
+    pub(super) fn new(mut batch: TableBuffer, now: Instant) -> Self {
+        if batch.format == crate::arena::SinkFormat::CnpgBinaryCopy {
+            let mut first = [usize::MAX; DatasetId::Default as usize + 1];
+            for c in &batch.contributions {
+                let start = &mut first[c.dataset as usize];
+                *start = (*start).min(c.start);
+            }
+            batch.contributions.sort_unstable_by_key(|c| (first[c.dataset as usize], c.start));
+        }
         let plan = BisectionPlan::new(batch.contributions.len());
         Self {
             batch,

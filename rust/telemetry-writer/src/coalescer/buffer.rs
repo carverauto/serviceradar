@@ -162,9 +162,12 @@ impl TableBuffer {
             return self.data.slice(start..end);
         }
         let framing = PG_BINARY_COPY_HEADER.len() + PG_BINARY_COPY_TRAILER.len();
-        let mut out = Vec::with_capacity((end - start) + framing);
+        let size: usize = slice.iter().map(|c| c.end - c.start).sum();
+        let mut out = Vec::with_capacity(size + framing);
         out.extend_from_slice(&PG_BINARY_COPY_HEADER);
-        out.extend_from_slice(&self.data[start..end]);
+        for c in slice {
+            out.extend_from_slice(&self.data[c.start..c.end]);
+        }
         out.extend_from_slice(&PG_BINARY_COPY_TRAILER);
         Bytes::from(out)
     }
