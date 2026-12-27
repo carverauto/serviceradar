@@ -374,6 +374,31 @@ pathlib.Path({str(registry)!r}).write_text(json.dumps(state))
         )
         self.assertEqual(len(list((self.root / "receipts").glob("*.json"))), 1)
 
+    def test_push_images_default_flags_materialize_toplevel_runfiles(self):
+        execroot = self.root / "execroot"
+        pusher = execroot / "bazel-out/rbe_platform-opt/bin/docker/images/push_example_image_push.sh"
+        pusher.parent.mkdir(parents=True, exist_ok=True)
+        pusher.write_text(f"#!{sys.executable}\n")
+        pusher.chmod(0o755)
+        bazel_log = self.root / "bazel-default-flags.jsonl"
+        self.fake(
+            "bazel",
+            f"open({str(bazel_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1] == 'build':\n"
+            "  bep = next(a.split('=', 1)[1] for a in sys.argv[2:] if a.startswith('--build_event_json_file='))\n"
+            "  pathlib.Path(bep).write_text('\\n'.join([\n"
+            "    json.dumps({'id':{'namedSet':{'id':'0'}},'namedSetOfFiles':{'files':[{'name':'docker/images/push_example_image_push.sh','pathPrefix':['bazel-out','rbe_platform-opt','bin']}]}}),\n"
+            "    json.dumps({'id':{'targetCompleted':{'label':'//docker/images:example_image_push'}},'completed':{'outputGroup':[{'name':'default','fileSets':[{'id':'0'}]}]}}),\n"
+            "  ]) + '\\n')\n"
+            f"elif sys.argv[1] == 'info': print({str(execroot)!r})\n",
+        )
+        self.env.pop("BAZEL_BUILD_FLAGS", None)
+        result = self.call("push-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bazel_calls = [json.loads(line) for line in bazel_log.read_text().splitlines()]
+        self.assertEqual(len(bazel_calls), 2)
+        self.assertIn("--remote_download_outputs=toplevel", bazel_calls[0])
+
     def test_unknown_image_selection_refuses_publication(self):
         result = self.call("push-images", "--only", "not-in-inventory")
         self.assertNotEqual(result.returncode, 0)

@@ -421,7 +421,12 @@ def main():
                         if not args.only or repo in args.only]
             if args.only and {repo for repo, _ in selected} != set(args.only):
                 raise ValueError("unknown image selection")
-            flags = shlex.split(os.environ.get("BAZEL_BUILD_FLAGS", "-c opt --config=remote --stamp"))
+            flags = shlex.split(
+                os.environ.get(
+                    "BAZEL_BUILD_FLAGS",
+                    "-c opt --config=remote --remote_download_outputs=toplevel --stamp",
+                )
+            )
             suffix = "_push_commit_only" if args.only else "_push"
             targets = [f"//docker/images:{entry['image']}{suffix}" for _, entry in selected]
             build_env = role_environment(directory, "build")
