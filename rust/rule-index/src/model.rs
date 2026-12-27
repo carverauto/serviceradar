@@ -133,14 +133,6 @@ impl RuleSetSnapshot {
 pub enum IndexError {
     #[error("rule snapshot declared digest {declared} but computed {computed}")]
     DigestMismatch { declared: String, computed: String },
-    #[error("invalid regex in rule {rule_id} field {field} ({pattern}): {source}")]
-    InvalidRegex {
-        rule_id: String,
-        field: String,
-        pattern: String,
-        #[source]
-        source: regex::Error,
-    },
 }
 
 /// Zero-copy view over a log, event, or metric record with pre-extracted hot fields.

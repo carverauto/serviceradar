@@ -41,10 +41,7 @@ pub(crate) fn promotion_match_clause_matches_with(
         .unwrap_or(empty);
     let subject = extract_ingest_subject(attrs);
 
-    let body_ok = match compiled {
-        Some(c) => c.matches_body(obj.get("body"), match_clause),
-        None => match_body_value(obj.get("body"), match_clause),
-    };
+    let body_ok = match_body_value(obj.get("body"), match_clause, compiled);
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("service_name"), match_clause)

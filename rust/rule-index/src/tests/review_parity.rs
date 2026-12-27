@@ -185,3 +185,51 @@ fn adjacent_integer_attributes_stay_distinct_in_routing_and_preview() {
         }
     }
 }
+
+#[test]
+fn duplicate_group_fields_suppress_only_the_invalid_rule() {
+    let keys = ["service_name", "service_name"];
+    let log = json!({"service_name":"api"});
+    let view = RecordView::from_log(&log);
+    let index = log_index(vec![
+        log_rule("duplicate", json!({"service_name":"api"}), &keys),
+        log_rule("single", json!({"service_name":"api"}), &["service_name"]),
+    ]);
+    assert!(build_group(&keys.map(String::from), &log).is_none());
+    assert_eq!(indexed_log_ids(&index, &log), ["single"]);
+    let mut groups = Vec::new();
+    assert!(index.visit_matches(crate::Signal::Log, &view, &mut Vec::new(),
+        |id, _, _, fields, _, _| {
+            groups.push((id.to_owned(), fields.count()));
+        }));
+    assert_eq!(groups, [("single".to_owned(), 1)]);
+}
+
+#[test]
+fn body_contains_uses_lowercase_substrings_in_routing_and_preview() {
+    for (body, needle, expected) in [
+        ("reading Kelvin", "kelvin", true),
+        ("KELVIN", "Kelvin", true),
+        ("ſ", "S", false),
+        ("S", "ſ", false),
+        ("İ", "\u{307}", true),
+    ] {
+        let clause = json!({"body_contains":needle});
+        let promo = promo_rule("temperature", 1, clause.clone(), json!({}));
+        let index = CompiledRuleIndex::compile(RuleSetSnapshot {
+            log_rules: vec![log_rule("log", clause.clone(), &[])],
+            event_rules: vec![event_rule("event", "event", clause, &[])],
+            promotion_rules: vec![promo.clone()],
+            ..Default::default()
+        }).unwrap();
+        let log = json!({"body":body});
+        let event = json!({"message":body});
+        let view = RecordView::from_log(&log);
+        let result = index.match_log(&view);
+        assert_eq!(!result.candidates.is_empty(), expected);
+        assert_eq!(!result.promotions.is_empty(), expected);
+        assert_eq!(index.borrowed_promotion(&view, &mut Vec::new()).is_some(), expected);
+        assert_eq!(rule_matches_promotion(&log, &promo), expected);
+        assert_eq!(!index.match_event(&RecordView::from_event(&event)).is_empty(), expected);
+    }
+}

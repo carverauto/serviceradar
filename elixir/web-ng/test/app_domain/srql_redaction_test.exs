@@ -137,3 +137,89 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
     end
   end
 end
+
+defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias Ecto.Adapters.SQL
+  alias ServiceRadar.Identity.OAuthClient.Credentials
+  alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.Settings
+
+  @moduletag :web_ng_shared_fixture_db
+
+  test "JSON and MCP mask the same log only at read time" do
+    for key <- [:mcp_enabled, :srql_redaction_policy] do
+      previous = Application.fetch_env(:serviceradar_web_ng, key)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:serviceradar_web_ng, key, value)
+          :error -> Application.delete_env(:serviceradar_web_ng, key)
+        end
+      end)
+    end
+
+    Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
+    token = mcp_token(admin_user_fixture())
+    id = "019bc186-de7b-7000-8000-000000000042"
+    raw = "login failed password=example-pass-01"
+    binary_id = Ecto.UUID.dump!(id)
+
+    SQL.query!(
+      Repo,
+      "INSERT INTO logs (timestamp, id, severity_text, body, service_name) VALUES ($1, $2, 'INFO', $3, 'example')",
+      [DateTime.utc_now(), binary_id, raw]
+    )
+
+    args = %{"query" => ~s(in:logs id:"#{id}" limit:1)}
+
+    for {enabled, expected} <- [{false, raw}, {true, "login failed password=[REDACTED]"}] do
+      policy = Settings.redaction_policy(%{Settings.defaults() | read_time_redaction_enabled: enabled})
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy)
+
+      api = json_conn(token) |> post("/api/query", args) |> json_response(200)
+      assert %{"results" => [%{"id" => ^id, "body" => ^expected}]} = api
+
+      rpc = %{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => "execute_srql", "arguments" => %{"input" => args}}
+      }
+
+      response = json_conn(token) |> post("/mcp", rpc) |> json_response(200)
+
+      refute response["result"]["isError"]
+      text = hd(response["result"]["content"])["text"]
+      assert %{"results" => [%{"id" => ^id, "body" => ^expected}]} = Jason.decode!(text)
+      assert [[^raw]] = SQL.query!(Repo, "SELECT body FROM logs WHERE id = $1", [binary_id]).rows
+    end
+  end
+
+  defp json_conn(token) do
+    build_conn()
+    |> put_req_header("accept", "application/json")
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("authorization", "Bearer #{token}")
+  end
+
+  defp mcp_token(owner) do
+    {:ok, client, secret} =
+      Credentials.create_client(owner.id,
+        name: "Redaction test #{System.unique_integer([:positive])}",
+        scopes: ["read", "mcp"],
+        actor: owner
+      )
+
+    conn =
+      post(build_conn(), "/oauth/token", %{
+        "grant_type" => "client_credentials",
+        "client_id" => client.id,
+        "client_secret" => secret
+      })
+
+    json_response(conn, 200)["access_token"]
+  end
+end

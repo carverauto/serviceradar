@@ -3,102 +3,33 @@
 use crate::Node;
 use std::collections::BTreeSet;
 
-use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 
 use super::MATCH_KEYS;
 
-/// Pre-compiled regex predicates extracted from a rule's `match` or `recovery` clause.
-#[derive(Debug, Default)]
-pub(crate) struct CompiledPredicates {
-    pub(crate) body_contains: Option<CompiledContains>,
-}
-
-/// Fast ASCII case-insensitive substring check with Unicode regex fallback.
 #[derive(Debug)]
-pub(crate) enum CompiledContains {
-    AsciiLower(String),
-    UnicodeRegex(Regex),
-}
-
-impl CompiledContains {
-    pub(crate) fn compile(needle: &str) -> Result<Self, regex::Error> {
-        if needle.is_ascii() {
-            Ok(Self::AsciiLower(needle.to_ascii_lowercase()))
-        } else {
-            let re = RegexBuilder::new(&regex::escape(needle))
-                .case_insensitive(true)
-                .build()?;
-            Ok(Self::UnicodeRegex(re))
-        }
-    }
-
-    pub(crate) fn is_match(&self, haystack: &str) -> bool {
-        match self {
-            Self::AsciiLower(needle_lower) => {
-                contains_ascii_case_insensitive(haystack, needle_lower)
-            }
-            Self::UnicodeRegex(re) => re.is_match(haystack),
-        }
-    }
-}
-
-fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
-    let n = needle_lower.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    let h = haystack.as_bytes();
-    if n.len() > h.len() {
-        return false;
-    }
-    h.windows(n.len())
-        .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+pub(crate) struct CompiledPredicates {
+    body_contains: Option<String>,
 }
 
 impl CompiledPredicates {
-    pub(crate) fn compile(
-        rule_id: &str,
-        match_clause: &Map<String, Value>,
-    ) -> Result<Self, crate::model::IndexError> {
-        let mut out = Self::default();
-
-        if let Some(needle) = match_clause.get("body_contains").and_then(Value::as_str) {
-            out.body_contains = Some(CompiledContains::compile(needle).map_err(|source| {
-                crate::model::IndexError::InvalidRegex {
-                    rule_id: rule_id.to_owned(),
-                    field: "body_contains".to_owned(),
-                    pattern: needle.to_owned(),
-                    source,
-                }
-            })?);
-        }
-
-        Ok(out)
+    pub(crate) fn compile(clause: &Map<String, Value>) -> Self {
+        let body_contains = clause.get("body_contains").and_then(Value::as_str)
+            .map(|text| text.chars().flat_map(char::to_lowercase).collect());
+        Self { body_contains }
     }
+}
 
-    pub(crate) fn matches_body(
-        &self,
-        body: Option<Node<'_>>,
-        match_clause: &Map<String, Value>,
-    ) -> bool {
-        if let Some(expected) = match_clause.get("body_contains")
-            && !expected.is_null()
-        {
-            if !expected.is_string() {
-                return false;
-            }
-            let text = body.and_then(Node::as_str).unwrap_or("");
-            if let Some(compiled) = &self.body_contains {
-                if !compiled.is_match(text) {
-                    return false;
-                }
-            } else {
-                return false;
-            }
+fn contains_lowercase(text: &str, needle: impl Iterator<Item = char> + Clone) -> bool {
+    let mut chars = text.chars().flat_map(char::to_lowercase);
+    loop {
+        let mut suffix = chars.clone();
+        if needle.clone().all(|c| suffix.next() == Some(c)) {
+            return true;
         }
-
-        true
+        if chars.next().is_none() {
+            return false;
+        }
     }
 }
 
@@ -176,18 +107,25 @@ pub(crate) fn match_severity_values(
     matches_min && matches_max && matches_text
 }
 
-pub(crate) fn match_body_value(body: Option<Node<'_>>, match_clause: &Map<String, Value>) -> bool {
-    match match_clause.get("body_contains") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(needle)) => {
-            let text = body.and_then(Node::as_str).unwrap_or("");
-            if needle.is_ascii() {
-                contains_ascii_case_insensitive(text, &needle.to_ascii_lowercase())
-            } else {
-                text.to_lowercase().contains(&needle.to_lowercase())
-            }
-        }
-        Some(_) => false,
+pub(crate) fn match_body_value(
+    body: Option<Node<'_>>,
+    clause: &Map<String, Value>,
+    compiled: Option<&CompiledPredicates>,
+) -> bool {
+    let needle = match clause.get("body_contains") {
+        None | Some(Value::Null) => return true,
+        Some(Value::String(s)) if s.is_empty() => return true,
+        Some(Value::String(s)) => s,
+        Some(_) => return false,
+    };
+    let text = body.and_then(Node::as_str).unwrap_or("");
+    if needle.is_ascii() && text.is_ascii() {
+        return text.as_bytes().windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
+    }
+    match compiled.and_then(|p| p.body_contains.as_deref()) {
+        Some(lower) => contains_lowercase(text, lower.chars()),
+        None => contains_lowercase(text, needle.chars().flat_map(char::to_lowercase)),
     }
 }
 

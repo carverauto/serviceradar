@@ -165,7 +165,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let long_id = "example".repeat(48);
     let logs_payload = build_otlp_logs_payload(
         "SÝSLOG.example.com",
-        "accepted connection from 192.0.2.10 \"example\"\npath\\name",
+        "accepted connection Kelvin from 192.0.2.10 \"example\"\npath\\name",
         "192.0.2.10",
     );
     let trap_raw = build_otlp_logs_payload(

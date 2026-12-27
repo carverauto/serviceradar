@@ -80,11 +80,11 @@ impl CompiledRuleIndex {
             });
         }
 
-        let (event_rules, event_buckets, ev_ca) = compile_stateful_rules(snapshot.event_rules)?;
-        let (metric_rules, metric_buckets, m_ca) = compile_stateful_rules(snapshot.metric_rules)?;
-        let (log_rules, log_buckets, l_ca) = compile_stateful_rules(snapshot.log_rules)?;
+        let (event_rules, event_buckets, ev_ca) = compile_stateful_rules(snapshot.event_rules);
+        let (metric_rules, metric_buckets, m_ca) = compile_stateful_rules(snapshot.metric_rules);
+        let (log_rules, log_buckets, l_ca) = compile_stateful_rules(snapshot.log_rules);
         let (promotion_rules, promotion_buckets, p_ca) =
-            compile_promotion_rules(snapshot.promotion_rules)?;
+            compile_promotion_rules(snapshot.promotion_rules);
 
         Ok(Self {
             version: snapshot.version,
@@ -265,11 +265,12 @@ impl CompiledRuleIndex {
 
 fn compile_stateful_rules(
     rules: Vec<StatefulRule>,
-) -> Result<(Vec<CompiledStatefulRule>, LookupBuckets, usize), IndexError> {
+) -> (Vec<CompiledStatefulRule>, LookupBuckets, usize) {
     let mut active: Vec<(usize, StatefulRule)> = rules
         .into_iter()
         .enumerate()
-        .filter(|(_, r)| r.enabled)
+        .filter(|(_, r)| r.enabled && r.group_by.iter().enumerate()
+            .all(|(idx, key)| !r.group_by[..idx].contains(key)))
         .collect();
     active.sort_by_key(|(orig, r)| (r.priority, *orig));
 
@@ -278,12 +279,9 @@ fn compile_stateful_rules(
     let mut catch_all_count = 0;
 
     for (idx, (_, rule)) in active.into_iter().enumerate() {
-        let predicates = CompiledPredicates::compile(&rule.rule_id, &rule.match_clause)?;
-        let recovery_predicates = match rule.match_clause.get("recovery").and_then(Value::as_object)
-        {
-            Some(recovery) => Some(CompiledPredicates::compile(&rule.rule_id, recovery)?),
-            None => None,
-        };
+        let predicates = CompiledPredicates::compile(&rule.match_clause);
+        let recovery_predicates = rule.match_clause.get("recovery")
+            .and_then(Value::as_object).map(CompiledPredicates::compile);
         let anomaly_open = anomaly_open_rule(&rule);
         let read_fields: Arc<[String]> =
             collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert)
@@ -317,12 +315,12 @@ fn compile_stateful_rules(
     }
 
     buckets.finalize();
-    Ok((compiled, buckets, catch_all_count))
+    (compiled, buckets, catch_all_count)
 }
 
 fn compile_promotion_rules(
     rules: Vec<PromotionRule>,
-) -> Result<(Vec<CompiledPromotionRule>, LookupBuckets, usize), IndexError> {
+) -> (Vec<CompiledPromotionRule>, LookupBuckets, usize) {
     let mut active: Vec<(usize, PromotionRule)> = rules
         .into_iter()
         .enumerate()
@@ -335,7 +333,7 @@ fn compile_promotion_rules(
     let mut catch_all_count = 0;
 
     for (idx, (_, rule)) in active.into_iter().enumerate() {
-        let predicates = CompiledPredicates::compile(&rule.rule_id, &rule.match_clause)?;
+        let predicates = CompiledPredicates::compile(&rule.match_clause);
         let read_fields: Arc<[String]> =
             collect_read_fields(&rule.match_clause, &[], &rule.event, &Map::new()).into();
         if buckets.index_clause(&rule.match_clause, None, idx) {
@@ -349,7 +347,7 @@ fn compile_promotion_rules(
     }
 
     buckets.finalize();
-    Ok((compiled, buckets, catch_all_count))
+    (compiled, buckets, catch_all_count)
 }
 
 fn promotion(rule: &PromotionRule, read_fields: &Arc<[String]>, severity_id: i64) -> PromotionMatch {

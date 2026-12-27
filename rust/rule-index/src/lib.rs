@@ -2,7 +2,7 @@
 //!
 //! Compiles an immutable, versioned [`RuleSetSnapshot`] into per-signal lookup
 //! indexes (subject prefix trie, equality buckets for hot
-//! fields, severity floor index, catch-all bucket, and pre-compiled regexes),
+//! fields, severity floor index, catch-all bucket, and lowercase body literals),
 //! then matches incoming records in `O(trie depth + candidate rules)` with
 //! predicate semantics matching `StatefulAlertEngine.RuleMatcher` and
 //! `LogPromotion`.

@@ -292,7 +292,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
                   "condition":{"threshold":0,"comparison":"GT"}},"group_by":["metric_name","device_id"]}
     ],"promotion_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000014",
-         "match":{"subject_prefix":"logs.normalized.","severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"accepted connection"},
+         "match":{"subject_prefix":"logs.normalized.","severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"kelvin"},
          "event":{"alert":true,"metadata":{"category":"example"}}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();

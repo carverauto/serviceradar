@@ -144,10 +144,7 @@ pub(crate) fn log_matches_with(
         .unwrap_or(empty);
     let subject = extract_ingest_subject(attrs);
 
-    let body_ok = match compiled {
-        Some(c) => c.matches_body(obj.get("body"), match_clause),
-        None => match_body_value(obj.get("body"), match_clause),
-    };
+    let body_ok = match_body_value(obj.get("body"), match_clause, compiled);
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("service_name"), match_clause)
@@ -180,10 +177,7 @@ pub(crate) fn event_matches_with(
     let (attrs, resource_attrs) = event_match_sources(obj, empty);
     let subject = obj.get("log_name").and_then(Node::as_str);
 
-    let body_ok = match compiled {
-        Some(c) => c.matches_body(obj.get("message"), match_clause),
-        None => match_body_value(obj.get("message"), match_clause),
-    };
+    let body_ok = match_body_value(obj.get("message"), match_clause, compiled);
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("log_provider"), match_clause)
@@ -292,7 +286,9 @@ pub fn build_group<'a>(keys: &[String], record: impl Into<Node<'a>>) -> Option<(
     for key in keys {
         let value = group_value(record, key)?.to_string();
         parts.push(format!("{key}={value}"));
-        values.insert(key.clone(), value);
+        if values.insert(key.clone(), value).is_some() {
+            return None;
+        }
     }
     Some((parts.join("|"), values))
 }
