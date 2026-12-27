@@ -18,6 +18,10 @@ const int _eventClipPreRollUs = 2000000;
 /// Temporal matching tolerance around playback offset for overlay detections.
 const int _overlayToleranceUs = 1500000;
 
+/// Returns `true` when [marker] represents a Smart object detection event.
+bool isSmartCameraMarker(CameraEventMarker marker) =>
+    marker.category.isSmart || marker.smartType == 'smart';
+
 /// Immutable state for [CameraRecordingsController].
 class CameraRecordingsState {
   const CameraRecordingsState({
@@ -37,10 +41,13 @@ class CameraRecordingsState {
     this.isLoadingClips = false,
     this.clipsError,
     this.clipsSupported = true,
-    this.clipsMode = CameraDetectionMode.all,
+    this.clipsMode = CameraDetectionMode.smart,
     this.clipsModeUserSet = false,
     this.clipsCategory = CameraDetectionCategory.all,
     this.minConfidence = 50,
+    this.mutedSources = const {},
+    this.mutedLabels = const {},
+    this.minSeverity = 0,
     this.selectedClipId,
     this.overlayDetections = const [],
     this.showOverlays = true,
@@ -75,7 +82,17 @@ class CameraRecordingsState {
   final bool clipsModeUserSet;
   final CameraDetectionCategory clipsCategory;
   final int minConfidence;
+  final Set<String> mutedSources;
+  final Set<String> mutedLabels;
+  final int minSeverity;
   final String? selectedClipId;
+
+  /// Number of active source/label mute rules plus severity threshold.
+  int get activeVisibilityFilterCount =>
+      mutedSources.length + mutedLabels.length + (minSeverity > 0 ? 1 : 0);
+
+  /// True when any source mute, label mute, or minimum severity filter is active.
+  bool get hasActiveVisibilityFilters => activeVisibilityFilterCount > 0;
 
   final List<CameraOverlayDetection> overlayDetections;
   final bool showOverlays;
@@ -117,6 +134,9 @@ class CameraRecordingsState {
     bool? clipsModeUserSet,
     CameraDetectionCategory? clipsCategory,
     int? minConfidence,
+    Set<String>? mutedSources,
+    Set<String>? mutedLabels,
+    int? minSeverity,
     String? selectedClipId,
     bool clearSelectedClipId = false,
     List<CameraOverlayDetection>? overlayDetections,
@@ -160,6 +180,9 @@ class CameraRecordingsState {
       clipsModeUserSet: clipsModeUserSet ?? this.clipsModeUserSet,
       clipsCategory: clipsCategory ?? this.clipsCategory,
       minConfidence: minConfidence ?? this.minConfidence,
+      mutedSources: mutedSources ?? this.mutedSources,
+      mutedLabels: mutedLabels ?? this.mutedLabels,
+      minSeverity: minSeverity ?? this.minSeverity,
       selectedClipId: clearSelectedClipId
           ? null
           : (selectedClipId ?? this.selectedClipId),
@@ -220,6 +243,44 @@ class CameraRecordingsController extends ChangeNotifier {
     return playable;
   }
 
+  /// Markers overlapping the active playback window, excluding raw recording
+  /// blocks. In [CameraDetectionMode.smart], keeps only Smart object detection
+  /// markers. Otherwise orders Basic first and Smart last so Smart paints on top.
+  List<CameraEventMarker> get activeWindowMarkers {
+    final active = _state.activeWindow;
+    final markers = _state.clipsPage?.markers ?? const <CameraEventMarker>[];
+    if (active == null || markers.isEmpty) return const [];
+
+    final onlySmart = _state.clipsMode == CameraDetectionMode.smart;
+    final basic = <CameraEventMarker>[];
+    final smart = <CameraEventMarker>[];
+    for (final marker in markers) {
+      if (marker.category == CameraDetectionCategory.recording) continue;
+      final mStart = marker.startUs <= marker.endUs
+          ? marker.startUs
+          : marker.peakTsUs;
+      final mEnd = marker.endUs >= marker.startUs
+          ? marker.endUs
+          : marker.peakTsUs;
+      final overlaps = mEnd >= active.fromUs && mStart <= active.toUs;
+      if (!overlaps) continue;
+      if (isSmartCameraMarker(marker)) {
+        smart.add(marker);
+      } else if (!onlySmart) {
+        basic.add(marker);
+      }
+    }
+    return List.unmodifiable(<CameraEventMarker>[...basic, ...smart]);
+  }
+
+  /// Smart object detection clips (`person`, `vehicle`, `animal`, `package`,
+  /// `customDetection`) from the currently loaded clips page.
+  List<CameraEventClip> get smartClips {
+    final clips = _state.clipsPage?.clips ?? const <CameraEventClip>[];
+    if (clips.isEmpty) return const [];
+    return clips.where((c) => c.category.isSmart).toList(growable: false);
+  }
+
   /// Loads coverage and event clips for the local calendar day `[00:00, 24:00)`.
   ///
   /// Coverage and clips run in parallel with independent generation guards so
@@ -254,7 +315,7 @@ class CameraRecordingsController extends ChangeNotifier {
         clearClipsPage: !sameDay,
         isLoadingClips: true,
         clearClipsError: true,
-        clipsMode: sameDay ? _state.clipsMode : CameraDetectionMode.all,
+        clipsMode: sameDay ? _state.clipsMode : CameraDetectionMode.smart,
         clipsModeUserSet: sameDay ? _state.clipsModeUserSet : false,
         clipsCategory: sameDay
             ? _state.clipsCategory
@@ -334,14 +395,13 @@ class CameraRecordingsController extends ChangeNotifier {
     required String? streamProfileId,
     int page = 1,
   }) async {
-    final userSet = _state.clipsModeUserSet;
-    final requestedMode = userSet
+    final requestedMode = _state.clipsModeUserSet
         ? _state.clipsMode
         : CameraDetectionMode.smart;
     final category = _state.clipsCategory;
 
     try {
-      var result = await api.fetchTimelineClips(
+      final result = await api.fetchTimelineClips(
         cameraSourceId,
         fromUs: fromUs,
         toUs: toUs,
@@ -349,38 +409,17 @@ class CameraRecordingsController extends ChangeNotifier {
         mode: requestedMode,
         category: category,
         minConfidence: _state.minConfidence,
+        mutedSources: _state.mutedSources.toList(growable: false),
+        mutedLabels: _state.mutedLabels.toList(growable: false),
+        minSeverity: _state.minSeverity > 0 ? _state.minSeverity : null,
         page: page,
       );
       if (!_isClipsCurrent(clipsGen)) return;
 
-      var effectiveMode = requestedMode;
-      if (!userSet) {
-        final smartCount = result.counts['smart'] ?? 0;
-        final allCount = result.counts['all'] ?? 0;
-        if (result.totalCount == 0 && allCount > 0) {
-          result = await api.fetchTimelineClips(
-            cameraSourceId,
-            fromUs: fromUs,
-            toUs: toUs,
-            streamProfileId: streamProfileId,
-            mode: CameraDetectionMode.all,
-            category: category,
-            minConfidence: _state.minConfidence,
-            page: 1,
-          );
-          if (!_isClipsCurrent(clipsGen)) return;
-          effectiveMode = CameraDetectionMode.all;
-        } else if (smartCount > 0) {
-          effectiveMode = CameraDetectionMode.smart;
-        } else {
-          effectiveMode = CameraDetectionMode.all;
-        }
-      }
-
       _setState(
         _state.copyWith(
           clipsPage: result,
-          clipsMode: effectiveMode,
+          clipsMode: requestedMode,
           clipsSupported: true,
           isLoadingClips: false,
           clearClipsError: true,
@@ -455,6 +494,69 @@ class CameraRecordingsController extends ChangeNotifier {
     _setState(
       _state.copyWith(
         minConfidence: clamped,
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> toggleMutedSource(String sourceKind) {
+    if (_disposed) return Future.value();
+    final normalized = sourceKind.trim().toLowerCase();
+    if (normalized.isEmpty) return Future.value();
+    final next = Set<String>.of(_state.mutedSources);
+    if (!next.remove(normalized)) {
+      next.add(normalized);
+    }
+    _setState(
+      _state.copyWith(
+        mutedSources: Set<String>.unmodifiable(next),
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> toggleMutedLabel(String labelKey) {
+    if (_disposed) return Future.value();
+    final normalized = labelKey.trim();
+    if (normalized.isEmpty) return Future.value();
+    final next = Set<String>.of(_state.mutedLabels);
+    if (!next.remove(normalized)) {
+      next.add(normalized);
+    }
+    _setState(
+      _state.copyWith(
+        mutedLabels: Set<String>.unmodifiable(next),
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> setMinSeverity(int severity) {
+    if (_disposed) return Future.value();
+    final clamped = severity < 0 ? 0 : severity;
+    _setState(
+      _state.copyWith(
+        minSeverity: clamped,
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> resetVisibilityFilters() {
+    if (_disposed) return Future.value();
+    _setState(
+      _state.copyWith(
+        mutedSources: const <String>{},
+        mutedLabels: const <String>{},
+        minSeverity: 0,
         isLoadingClips: true,
         clearClipsError: true,
       ),

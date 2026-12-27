@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/shift_theme.dart';
 import 'camera_controls.dart';
 import 'camera_models.dart';
+import 'camera_playback_scrubber.dart';
 import 'camera_ptz_controller.dart';
 
 /// Full-bleed immersive camera viewer pushed via [Navigator] so the active
@@ -32,6 +33,11 @@ class CameraFullscreenPage extends StatefulWidget {
     required this.onBackToLive,
     this.showOverlays,
     this.onToggleOverlays,
+    this.activeWindow,
+    this.playbackPosition,
+    this.playbackDuration,
+    this.activeWindowMarkers,
+    this.onSeek,
     this.initialPtzVisible = false,
   });
 
@@ -54,6 +60,11 @@ class CameraFullscreenPage extends StatefulWidget {
   final VoidCallback onBackToLive;
   final bool Function()? showOverlays;
   final VoidCallback? onToggleOverlays;
+  final CameraPlaybackWindow? Function()? activeWindow;
+  final Duration Function()? playbackPosition;
+  final Duration? Function()? playbackDuration;
+  final List<CameraEventMarker> Function()? activeWindowMarkers;
+  final ValueChanged<Duration>? onSeek;
   final bool initialPtzVisible;
 
   @override
@@ -338,6 +349,22 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                           ],
                         ),
                       ),
+                      if (widget.activeWindow?.call() != null &&
+                          widget.onSeek != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                          child: CameraPlaybackScrubber(
+                            window: widget.activeWindow!.call()!,
+                            position:
+                                widget.playbackPosition?.call() ??
+                                Duration.zero,
+                            duration: widget.playbackDuration?.call(),
+                            markers:
+                                widget.activeWindowMarkers?.call() ?? const [],
+                            onSeek: widget.onSeek!,
+                            onDarkOverlay: true,
+                          ),
+                        ),
                       CameraRecordedTransportBar(
                         isPlaying: widget.isPlayingRecording(),
                         onPrevious: widget.onPreviousBlock,
