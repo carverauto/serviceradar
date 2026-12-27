@@ -2,10 +2,10 @@
 -- PostgreSQL database dump
 --
 
-\restrict 0okjQbrcf67Z4czTr3UwGKFPca5hpX9CeXwiYTPd6hKkajxe9n0C3Wwh8aVOUYY
+\restrict qQH7pyoxPj2WSy63zwRIYWT3nmMSnWc2oTw7ye37h3Qd7NjObaauXJ2zsleo6le
 
 -- Dumped from database version 18.4 (Debian 18.4-1.pgdg12+1)
--- Dumped by pg_dump version 18.4 (Homebrew)
+-- Dumped by pg_dump version 18.4 (Debian 18.4-1.pgdg12+1)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -48,27 +48,6 @@ CREATE SCHEMA IF NOT EXISTS ag_catalog;
 
 
 --
--- Name: platform_graph; Type: SCHEMA; Schema: -; Owner: -
---
-
-CREATE SCHEMA IF NOT EXISTS platform_graph;
-
-
---
--- Name: serviceradar; Type: SCHEMA; Schema: -; Owner: -
---
-
-CREATE SCHEMA serviceradar;
-
-
---
--- Name: serviceradar_topology; Type: SCHEMA; Schema: -; Owner: -
---
-
-CREATE SCHEMA serviceradar_topology;
-
-
---
 -- Name: age; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -94,20 +73,6 @@ CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA platform;
 --
 
 COMMENT ON EXTENSION citext IS 'data type for case-insensitive character strings';
-
-
---
--- Name: pg_stat_statements; Type: EXTENSION; Schema: -; Owner: -
---
-
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA platform;
-
-
---
--- Name: EXTENSION pg_stat_statements; Type: COMMENT; Schema: -; Owner: -
---
-
-COMMENT ON EXTENSION pg_stat_statements IS 'track planning and execution statistics of all SQL statements executed';
 
 
 --
@@ -393,6 +358,544 @@ CREATE FUNCTION platform.build_timeseries_series_key(p_metric_type text, p_metri
 $$;
 
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: camera_recording_catalog; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_catalog (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    recording_block_id uuid,
+    camera_source_id uuid,
+    stream_profile_id uuid,
+    policy_id uuid,
+    storage_id uuid NOT NULL,
+    block_key text NOT NULL,
+    clock_epoch text,
+    run_id text,
+    media_start_ns bigint,
+    media_end_ns bigint,
+    first_unit_pts bigint,
+    first_unit_received_at timestamp without time zone,
+    timeline_start_us bigint,
+    timeline_end_us bigint,
+    time_basis text,
+    time_uncertainty_us bigint,
+    anchor_id text,
+    reanchored boolean DEFAULT false NOT NULL,
+    contiguous_with_previous boolean DEFAULT false NOT NULL,
+    fragment_count bigint,
+    media_bytes bigint,
+    init_sha256 text,
+    descriptor_sha256 text,
+    local_state text NOT NULL,
+    local_state_at timestamp without time zone NOT NULL,
+    quarantine_reason text,
+    quarantine_receipt jsonb,
+    quarantined_bytes bigint,
+    archive_state text NOT NULL,
+    archive_state_at timestamp without time zone NOT NULL,
+    archive_deleted_reason text,
+    archive_binding_id uuid,
+    quarantine_binding_id uuid,
+    nvr_archive_receipt_id uuid,
+    archive_attempts bigint DEFAULT 0 NOT NULL,
+    archive_last_error_class text,
+    sealed_at timestamp without time zone,
+    archived_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    quarantine_evidence jsonb,
+    operator_disposition_state text,
+    operator_decision jsonb,
+    thumbnail_jpeg bytea,
+    CONSTRAINT camera_recording_catalog_sealed_or_quarantined CHECK ((((local_state <> 'present'::text) OR ((recording_block_id IS NOT NULL) AND (quarantine_reason IS NULL))) AND ((recording_block_id IS NOT NULL) OR (quarantine_reason IS NOT NULL)) AND ((recording_block_id IS NULL) OR ((camera_source_id IS NOT NULL) AND (stream_profile_id IS NOT NULL) AND (media_start_ns IS NOT NULL) AND (media_start_ns >= 0) AND (media_end_ns IS NOT NULL) AND (media_end_ns > media_start_ns) AND (timeline_start_us IS NOT NULL) AND (timeline_end_us IS NOT NULL) AND (timeline_end_us >= timeline_start_us) AND (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text])) AND (fragment_count IS NOT NULL) AND (fragment_count >= 1) AND (media_bytes IS NOT NULL) AND (media_bytes >= 1) AND (init_sha256 ~ '^[0-9a-f]{64}$'::text) AND (descriptor_sha256 ~ '^[0-9a-f]{64}$'::text) AND (sealed_at IS NOT NULL))) AND ((local_state <> 'quarantined'::text) OR (quarantine_reason IS NOT NULL)) AND (((quarantine_reason IS NULL) AND (quarantine_receipt IS NULL) AND (quarantined_bytes IS NULL) AND (quarantine_evidence IS NULL) AND (operator_disposition_state IS NULL) AND (operator_decision IS NULL)) OR ((quarantine_reason = ANY (ARRAY['unrecoverable_journal'::text, 'unattributable'::text, 'binding_without_history'::text, 'binding_compromised'::text])) AND (quarantine_receipt IS NOT NULL) AND (quarantined_bytes IS NOT NULL) AND (quarantined_bytes >= 0) AND ((operator_disposition_state IS NULL) OR (operator_disposition_state = ANY (ARRAY['awaiting_operator'::text, 'export_requested'::text, 'delete_requested'::text, 'disposed'::text]))))))),
+    CONSTRAINT camera_recording_catalog_states_and_digests CHECK (((block_key ~ '^[0-9a-f]{64}$'::text) AND (local_state = ANY (ARRAY['present'::text, 'quarantined'::text, 'reclaiming'::text, 'reclaimed'::text, 'missing'::text])) AND (archive_state = ANY (ARRAY['not_required'::text, 'awaiting_binding'::text, 'pending'::text, 'failed_retryable'::text, 'failed_terminal'::text, 'verified'::text, 'deleting'::text, 'deleted'::text, 'missing'::text])) AND (archive_attempts >= 0) AND ((archive_last_error_class IS NULL) OR (((octet_length(archive_last_error_class) >= 1) AND (octet_length(archive_last_error_class) <= 64)) AND (archive_last_error_class ~ '^[a-z0-9_:-]+$'::text))) AND (((archive_state = 'deleted'::text) AND (archive_deleted_reason = ANY (ARRAY['object_retention'::text, 'object_capacity'::text, 'operator'::text]))) OR ((archive_state <> 'deleted'::text) AND (archive_deleted_reason IS NULL))))),
+    CONSTRAINT camera_recording_catalog_thumbnail_jpeg_size CHECK (((thumbnail_jpeg IS NULL) OR (octet_length(thumbnail_jpeg) <= 65536))),
+    CONSTRAINT camera_recording_catalog_time_basis_valid CHECK ((((time_basis IS NULL) OR (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text]))) AND ((time_basis <> 'received'::text) OR (time_uncertainty_us IS NULL)) AND ((time_uncertainty_us IS NULL) OR (time_uncertainty_us >= 0)) AND (((timeline_start_us IS NULL) AND (timeline_end_us IS NULL)) OR ((timeline_start_us IS NOT NULL) AND (timeline_end_us IS NOT NULL) AND (timeline_end_us >= timeline_start_us)))))
+);
+
+
+--
+-- Name: camera_archive_copy(platform.camera_recording_catalog); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_archive_copy(entry platform.camera_recording_catalog) RETURNS TABLE(archive_binding_id uuid, bytes bigint, objects bigint, stored boolean, uploaded_at timestamp without time zone, removed_at timestamp without time zone)
+    LANGUAGE sql STABLE ROWS 1 PARALLEL SAFE
+    AS $$
+  SELECT CASE WHEN entry.local_state = 'quarantined' THEN entry.quarantine_binding_id
+              ELSE entry.archive_binding_id END,
+         COALESCE(
+           receipt.archive_bytes,
+           CASE WHEN entry.local_state = 'quarantined' THEN entry.quarantined_bytes END,
+           entry.media_bytes,
+           0
+         ),
+         COALESCE(
+           receipt.archive_objects,
+           CASE WHEN entry.local_state = 'quarantined' THEN 1 ELSE 3 END
+         )::bigint,
+         entry.archive_state IN ('verified', 'deleting'),
+         CASE WHEN entry.archive_state IN ('verified', 'deleting', 'deleted')
+              THEN entry.archived_at END,
+         CASE WHEN entry.archive_state = 'deleted' THEN entry.archive_state_at END
+  FROM (SELECT 1) AS one
+  LEFT JOIN platform.camera_nvr_archive_receipts AS receipt
+    ON receipt.id = entry.nvr_archive_receipt_id
+$$;
+
+
+--
+-- Name: camera_archive_moves(platform.camera_recording_catalog); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_archive_moves(entry platform.camera_recording_catalog) RETURNS TABLE(archive_binding_id uuid, hour timestamp without time zone, uploaded_bytes bigint, uploaded_objects bigint, uploaded_copies bigint, removed_bytes bigint, removed_objects bigint, removed_copies bigint, removed_for_space_bytes bigint, removed_by_operator_bytes bigint)
+    LANGUAGE sql STABLE ROWS 2 PARALLEL SAFE
+    AS $$
+  SELECT copy.archive_binding_id,
+         date_trunc('hour', move.at),
+         move.uploaded * copy.bytes,
+         move.uploaded * copy.objects,
+         move.uploaded,
+         (1 - move.uploaded) * copy.bytes,
+         (1 - move.uploaded) * copy.objects,
+         1 - move.uploaded,
+         CASE WHEN entry.archive_deleted_reason = 'object_capacity'
+              THEN (1 - move.uploaded) * copy.bytes ELSE 0 END,
+         CASE WHEN entry.archive_deleted_reason = 'operator'
+              THEN (1 - move.uploaded) * copy.bytes ELSE 0 END
+  FROM platform.camera_archive_copy(entry) AS copy
+  CROSS JOIN LATERAL (
+    VALUES (copy.uploaded_at, 1::bigint), (copy.removed_at, 0::bigint)
+  ) AS move (at, uploaded)
+  WHERE move.at IS NOT NULL
+$$;
+
+
+--
+-- Name: camera_archive_objects_bytes(jsonb[]); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_archive_objects_bytes(objects jsonb[]) RETURNS bigint
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint FROM unnest(objects) AS object
+$$;
+
+
+--
+-- Name: camera_caption_tsvector(text, text[]); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_caption_tsvector(caption_text text, action_tags text[]) RETURNS tsvector
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT to_tsvector(
+    'english',
+    coalesce(caption_text, '') || ' ' || coalesce(array_to_string(action_tags, ' '), '')
+  );
+$$;
+
+
+--
+-- Name: camera_ptz_audits_enforce_append_only(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_ptz_audits_enforce_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND
+     OLD.inserted_at < (now() AT TIME ZONE 'utc') - interval '90 days' THEN
+    RETURN OLD;
+  END IF;
+
+  RAISE EXCEPTION 'camera_ptz_audits is append-only and cannot be modified, or deleted within 90 days'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'camera_ptz_audits_append_only';
+END;
+$$;
+
+
+--
+-- Name: camera_recording_access_audits_enforce_append_only(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_access_audits_enforce_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'camera_recording_access_audits is append-only and cannot be modified or deleted'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'camera_recording_access_audits_append_only';
+END;
+$$;
+
+
+--
+-- Name: camera_recording_catalog_keep_archive_totals(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_catalog_keep_archive_totals() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  INSERT INTO platform.camera_archive_totals AS total
+    (archive_binding_id, camera_source_id, stream_profile_id, cataloged, bytes, objects, copies)
+  SELECT archive_binding_id, camera, stream, true,
+         sum(sign * bytes), sum(sign * objects), sum(sign)
+  FROM (
+    SELECT -1 AS sign, OLD.camera_source_id AS camera, OLD.stream_profile_id AS stream, copy.*
+    FROM platform.camera_archive_copy(OLD) AS copy
+    UNION ALL
+    SELECT 1, NEW.camera_source_id, NEW.stream_profile_id, copy.*
+    FROM platform.camera_archive_copy(NEW) AS copy
+  ) AS change
+  WHERE stored AND archive_binding_id IS NOT NULL
+  GROUP BY archive_binding_id, camera, stream
+  HAVING sum(sign) <> 0 OR sum(sign * bytes) <> 0 OR sum(sign * objects) <> 0
+  ON CONFLICT (archive_binding_id, camera_source_id, stream_profile_id, cataloged)
+  DO UPDATE SET bytes = total.bytes + EXCLUDED.bytes,
+                objects = total.objects + EXCLUDED.objects,
+                copies = total.copies + EXCLUDED.copies;
+
+  INSERT INTO platform.camera_archive_hours AS kept
+    (hour, archive_binding_id, camera_source_id, stream_profile_id,
+     uploaded_bytes, uploaded_objects, uploaded_copies,
+     removed_bytes, removed_objects, removed_copies,
+     removed_for_space_bytes, removed_by_operator_bytes)
+  SELECT hour, archive_binding_id, camera, stream,
+         sum(sign * uploaded_bytes), sum(sign * uploaded_objects), sum(sign * uploaded_copies),
+         sum(sign * removed_bytes), sum(sign * removed_objects), sum(sign * removed_copies),
+         sum(sign * removed_for_space_bytes), sum(sign * removed_by_operator_bytes)
+  FROM (
+    SELECT -1 AS sign, OLD.camera_source_id AS camera, OLD.stream_profile_id AS stream, move.*
+    FROM platform.camera_archive_moves(OLD) AS move
+    UNION ALL
+    SELECT 1, NEW.camera_source_id, NEW.stream_profile_id, move.*
+    FROM platform.camera_archive_moves(NEW) AS move
+  ) AS change
+  WHERE archive_binding_id IS NOT NULL
+  GROUP BY hour, archive_binding_id, camera, stream
+  HAVING sum(sign * (uploaded_copies + removed_copies)) <> 0
+      OR sum(sign * uploaded_bytes) <> 0 OR sum(sign * uploaded_objects) <> 0
+      OR sum(sign * removed_bytes) <> 0 OR sum(sign * removed_objects) <> 0
+  ON CONFLICT (hour, archive_binding_id, camera_source_id, stream_profile_id)
+  DO UPDATE SET
+    uploaded_bytes = kept.uploaded_bytes + EXCLUDED.uploaded_bytes,
+    uploaded_objects = kept.uploaded_objects + EXCLUDED.uploaded_objects,
+    uploaded_copies = kept.uploaded_copies + EXCLUDED.uploaded_copies,
+    removed_bytes = kept.removed_bytes + EXCLUDED.removed_bytes,
+    removed_objects = kept.removed_objects + EXCLUDED.removed_objects,
+    removed_copies = kept.removed_copies + EXCLUDED.removed_copies,
+    removed_for_space_bytes = kept.removed_for_space_bytes + EXCLUDED.removed_for_space_bytes,
+    removed_by_operator_bytes =
+      kept.removed_by_operator_bytes + EXCLUDED.removed_by_operator_bytes;
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: camera_recording_catalog_prevent_terminal_revival(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_catalog_prevent_terminal_revival() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.local_state = 'reclaimed' AND NEW.local_state IS DISTINCT FROM 'reclaimed' THEN
+    RAISE EXCEPTION 'camera_recording_catalog local_state cannot transition out of terminal state reclaimed'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'camera_recording_catalog_local_state_terminal';
+  END IF;
+
+  IF OLD.archive_state = 'deleted' AND NEW.archive_state IS DISTINCT FROM 'deleted' THEN
+    RAISE EXCEPTION 'camera_recording_catalog archive_state cannot transition out of terminal state deleted'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'camera_recording_catalog_archive_state_terminal';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: camera_recording_catalog_purge_thumbnail(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_catalog_purge_thumbnail() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.local_state = 'quarantined' OR
+     (NEW.local_state = 'reclaimed' AND NEW.archive_state IN ('deleted', 'not_required')) THEN
+    NEW.thumbnail_jpeg := NULL;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: camera_recording_catalog_purge_visual_clip_captions(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_catalog_purge_visual_clip_captions() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.local_state = 'quarantined' OR
+     (NEW.local_state = 'reclaimed' AND NEW.archive_state IN ('deleted', 'not_required')) THEN
+    DELETE FROM platform.camera_visual_clip_captions
+    WHERE catalog_entry_id = NEW.id;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: camera_recording_catalog_purge_visual_index(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_catalog_purge_visual_index() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.local_state = 'quarantined' OR
+     (NEW.local_state = 'reclaimed' AND NEW.archive_state IN ('deleted', 'not_required')) THEN
+    DELETE FROM platform.camera_visual_frames
+    WHERE catalog_entry_id = NEW.id;
+
+    DELETE FROM platform.camera_visual_embeddings
+    WHERE catalog_entry_id = NEW.id;
+
+    UPDATE platform.camera_visual_index_jobs
+    SET state = 'cancelled',
+        updated_at = (now() AT TIME ZONE 'utc')
+    WHERE catalog_entry_id = NEW.id
+      AND state IN ('pending', 'dispatched');
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: camera_recording_dispositions_enforce_append_only(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_dispositions_enforce_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'camera_recording_dispositions is append-only and cannot be modified or deleted'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'camera_recording_dispositions_append_only';
+END;
+$$;
+
+
+--
+-- Name: camera_recording_event_payload(platform.camera_recording_catalog, text); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_event_payload(entry platform.camera_recording_catalog, kind text) RETURNS jsonb
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog'
+    AS $$
+DECLARE
+  event jsonb;
+  receipt_digest text;
+  verified_time timestamp;
+BEGIN
+  IF kind NOT IN ('block.cataloged', 'block.archive_verified') THEN
+    RAISE EXCEPTION 'unknown recording event kind %', kind;
+  END IF;
+
+  IF entry.recording_block_id IS NULL OR entry.quarantine_reason IS NOT NULL OR
+     entry.sealed_at IS NULL OR NOT EXISTS (
+       SELECT 1 FROM platform.camera_recording_event_settings WHERE enabled
+     ) THEN
+    RETURN NULL;
+  END IF;
+
+  IF kind = 'block.archive_verified' AND entry.archive_state IS DISTINCT FROM 'verified' AND
+     entry.nvr_archive_receipt_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  -- Freeze only the public recording fields. Never serialize a row, descriptor or receipt.
+  SELECT jsonb_build_object(
+    'schema_version', 1, 'catalog_entry_id', entry.id, 'block_id', entry.recording_block_id,
+    'camera_source_id', entry.camera_source_id, 'stream_profile_id', entry.stream_profile_id,
+    'camera_name', left(coalesce(c.display_name, ''), 80), 'stream_name', left(coalesce(s.profile_name, ''), 80),
+    'recorder_id', b.recorder_claim_id, 'policy_mode', p.mode,
+    'run_id', CASE WHEN octet_length(entry.run_id) <= 128 THEN entry.run_id END,
+    'run_id_oversized', coalesce(octet_length(entry.run_id) > 128, false),
+    'clock_epoch', CASE WHEN octet_length(entry.clock_epoch) <= 128 THEN entry.clock_epoch END,
+    'clock_epoch_oversized', coalesce(octet_length(entry.clock_epoch) > 128, false),
+    'codec', CASE WHEN b.descriptor #>> '{format,codec}' LIKE 'avc1.%' THEN 'h264' ELSE 'other' END,
+    'timeline_start_us', entry.timeline_start_us, 'timeline_end_us', entry.timeline_end_us,
+    'time_basis', entry.time_basis, 'time_uncertainty_us', entry.time_uncertainty_us,
+    'contiguous_with_previous', entry.contiguous_with_previous,
+    'fragment_count', entry.fragment_count, 'media_bytes', entry.media_bytes,
+    'init_sha256', entry.init_sha256, 'descriptor_sha256', entry.descriptor_sha256,
+    'occurred_at', to_char(entry.sealed_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+  ) INTO STRICT event
+  FROM platform.camera_recording_blocks b
+  LEFT JOIN platform.camera_sources c ON c.id = entry.camera_source_id
+  LEFT JOIN platform.camera_stream_profiles s ON s.id = entry.stream_profile_id
+  LEFT JOIN platform.camera_recording_policies p ON p.id = entry.policy_id
+  WHERE b.id = entry.recording_block_id;
+
+  -- Reserve room for the archive fields even when JSON escaping expands a label.
+  IF octet_length(event::text) > 3700 THEN
+    event := event || jsonb_build_object('camera_name', '', 'stream_name', '');
+  END IF;
+
+  IF kind = 'block.cataloged' THEN
+    RETURN event || jsonb_build_object('event_type', 'block.cataloged');
+  END IF;
+
+  SELECT r.receipt_sha256, r.verified_at INTO receipt_digest, verified_time
+  FROM platform.camera_nvr_archive_receipts r
+  WHERE r.id = entry.nvr_archive_receipt_id AND r.storage_id = entry.storage_id
+    AND r.block_key = entry.block_key AND r.archive_binding_id = entry.archive_binding_id
+    AND (r.recording_block_id IS NULL OR r.recording_block_id = entry.recording_block_id);
+
+  IF entry.archive_state <> 'verified' THEN
+    IF verified_time IS NULL THEN
+      RETURN NULL;
+    END IF;
+
+    RETURN event || jsonb_build_object(
+      'event_type', 'block.archive_verified', 'receipt_sha256', receipt_digest, 'sealed_at', to_char(entry.sealed_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'occurred_at', to_char(verified_time, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'verified_at', to_char(verified_time, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    );
+  END IF;
+
+  RETURN event || jsonb_build_object(
+    'event_type', 'block.archive_verified', 'receipt_sha256', receipt_digest, 'sealed_at', to_char(entry.sealed_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+    'occurred_at', to_char(coalesce(entry.archive_state_at, entry.archived_at, verified_time),
+                            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+    'verified_at', to_char(coalesce(verified_time, entry.archived_at, entry.archive_state_at),
+                            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+  );
+END;
+$$;
+
+
+--
+-- Name: camera_recording_gaps_enforce_append_only(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_recording_gaps_enforce_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.end_us IS NOT NULL THEN
+    RAISE EXCEPTION 'camera_recording_gaps row is already closed and cannot be updated'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'camera_recording_gaps_already_closed';
+  END IF;
+
+  IF NEW.end_us IS NULL OR
+     NEW.camera_source_id IS DISTINCT FROM OLD.camera_source_id OR
+     NEW.stream_profile_id IS DISTINCT FROM OLD.stream_profile_id OR
+     NEW.policy_id IS DISTINCT FROM OLD.policy_id OR
+     NEW.storage_id IS DISTINCT FROM OLD.storage_id OR
+     NEW.run_id IS DISTINCT FROM OLD.run_id OR
+     NEW.clock_epoch IS DISTINCT FROM OLD.clock_epoch OR
+     NEW.start_us IS DISTINCT FROM OLD.start_us OR
+     NEW.media_gap_ns IS DISTINCT FROM OLD.media_gap_ns OR
+     NEW.time_basis IS DISTINCT FROM OLD.time_basis OR
+     NEW.time_uncertainty_us IS DISTINCT FROM OLD.time_uncertainty_us OR
+     NEW.reason IS DISTINCT FROM OLD.reason OR
+     NEW.detail_class IS DISTINCT FROM OLD.detail_class OR
+     NEW.inserted_at IS DISTINCT FROM OLD.inserted_at THEN
+    RAISE EXCEPTION 'camera_recording_gaps allows only closing end_us from NULL'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'camera_recording_gaps_immutable_fields';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: camera_source_lifecycle_events_enforce_append_only(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_source_lifecycle_events_enforce_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'camera_source_lifecycle_events is append-only and cannot be modified or deleted'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'camera_source_lifecycle_events_append_only';
+END;
+$$;
+
+
+--
+-- Name: camera_sources_retire_for_device(text, text); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.camera_sources_retire_for_device(p_device_uid text, p_actor text) RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  retired_count integer;
+BEGIN
+  WITH previous AS (
+    SELECT id, missing_since, retired_at
+    FROM platform.camera_sources
+    WHERE device_uid = p_device_uid
+      AND (retired_at IS NULL OR retired_reason = 'vendor_removed')
+    FOR UPDATE
+  ),
+  retired AS (
+    UPDATE platform.camera_sources AS cs
+    SET retired_at = (now() AT TIME ZONE 'utc'),
+        retired_reason = 'device_deleted',
+        retired_by = p_actor,
+        missing_since = NULL,
+        updated_at = (now() AT TIME ZONE 'utc')
+    FROM previous
+    WHERE cs.id = previous.id
+    RETURNING cs.id,
+              CASE
+                WHEN previous.retired_at IS NOT NULL THEN 'retired'
+                WHEN previous.missing_since IS NULL THEN 'active'
+                ELSE 'missing'
+              END AS from_state
+  ),
+  logged AS (
+    INSERT INTO platform.camera_source_lifecycle_events
+      (camera_source_id, from_state, to_state, reason, actor)
+    SELECT id, from_state, 'retired', 'device_deleted', p_actor
+    FROM retired
+    RETURNING 1
+  )
+  SELECT count(*) INTO retired_count FROM logged;
+
+  RETURN retired_count;
+END;
+$$;
+
+
 --
 -- Name: cancel_alert_inputs_before_rule_replay(); Type: FUNCTION; Schema: platform; Owner: -
 --
@@ -411,6 +914,172 @@ $$;
 
 
 --
+-- Name: capture_audit_change_event(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.capture_audit_change_event() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog'
+    AS $$
+DECLARE
+  src_id text := TG_ARGV[0];
+  src_sys text := TG_ARGV[1];
+  res_type text := TG_ARGV[2];
+  subject_suffix text;
+  actor text;
+  chg_src text;
+  before_doc jsonb;
+  after_doc jsonb;
+  rec_id text;
+  event jsonb;
+  raw_text text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM platform.audit_event_settings WHERE enabled) THEN
+    RETURN coalesce(NEW, OLD);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM platform.audit_event_sources WHERE source_id = src_id AND enabled
+  ) THEN
+    RETURN coalesce(NEW, OLD);
+  END IF;
+
+  actor := nullif(btrim(coalesce(current_setting('serviceradar.actor_id', true), '')), '');
+  chg_src := coalesce(
+    nullif(btrim(coalesce(current_setting('serviceradar.change_source', true), '')), ''),
+    'unknown'
+  );
+
+  IF TG_OP = 'INSERT' THEN
+    before_doc := NULL;
+    after_doc := platform.redact_audit_jsonb(to_jsonb(NEW));
+    rec_id := coalesce(after_doc ->> 'id', '');
+  ELSIF TG_OP = 'UPDATE' THEN
+    before_doc := platform.redact_audit_jsonb(to_jsonb(OLD));
+    after_doc := platform.redact_audit_jsonb(to_jsonb(NEW));
+    rec_id := coalesce(after_doc ->> 'id', before_doc ->> 'id', '');
+  ELSE
+    before_doc := platform.redact_audit_jsonb(to_jsonb(OLD));
+    after_doc := NULL;
+    rec_id := coalesce(before_doc ->> 'id', '');
+  END IF;
+
+  subject_suffix := src_id;
+  event := jsonb_build_object(
+    'schema_version', 1,
+    'source_id', src_id,
+    'source_system', src_sys,
+    'source_table', TG_TABLE_NAME,
+    'resource', src_id,
+    'resource_type', res_type,
+    'action', lower(TG_OP),
+    'record_id', rec_id,
+    'actor_id', actor,
+    'change_source', chg_src,
+    'before', before_doc,
+    'after', after_doc,
+    'occurred_at', to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+  );
+
+  raw_text := event::text;
+  IF octet_length(raw_text) > 30000 THEN
+    event := jsonb_build_object(
+      'schema_version', 1,
+      'source_id', src_id,
+      'source_system', src_sys,
+      'source_table', TG_TABLE_NAME,
+      'resource', src_id,
+      'resource_type', res_type,
+      'action', lower(TG_OP),
+      'record_id', rec_id,
+      'actor_id', actor,
+      'change_source', chg_src,
+      'before', NULL,
+      'after', NULL,
+      'truncated', true,
+      'changes_sha256', encode(sha256(convert_to(raw_text, 'UTF8')), 'hex'),
+      'occurred_at', to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    );
+  END IF;
+
+  INSERT INTO platform.audit_event_outbox(subject, payload)
+  VALUES ('audit.changes.v1.' || subject_suffix, event);
+
+  RETURN coalesce(NEW, OLD);
+END;
+$$;
+
+
+--
+-- Name: capture_audit_scope_snapshot(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.capture_audit_scope_snapshot() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog'
+    AS $$
+DECLARE
+  enabled_sources jsonb;
+  rec_enabled boolean := false;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM platform.audit_event_settings WHERE enabled) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT coalesce(jsonb_agg(source_id ORDER BY source_id), '[]'::jsonb)
+  INTO enabled_sources
+  FROM platform.audit_event_sources
+  WHERE enabled;
+
+  SELECT coalesce((SELECT enabled FROM platform.camera_recording_event_settings WHERE id), false)
+  INTO rec_enabled;
+
+  IF rec_enabled THEN
+    enabled_sources := jsonb_build_array('camera.recording.blocks.v1') || enabled_sources;
+  END IF;
+
+  INSERT INTO platform.audit_event_outbox(subject, payload)
+  VALUES (
+    'audit.scope.v1',
+    jsonb_build_object(
+      'schema_version', 1,
+      'sources', enabled_sources,
+      'generated_at', to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    )
+  );
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: capture_camera_recording_event(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.capture_camera_recording_event() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.recording_block_id IS NULL THEN
+    INSERT INTO platform.camera_recording_event_outbox(payload)
+    SELECT payload FROM platform.camera_recording_event_payload(NEW, 'block.cataloged') AS payload
+    WHERE payload IS NOT NULL;
+  END IF;
+
+  IF NEW.archive_state = 'verified' AND
+     (TG_OP = 'INSERT' OR OLD.archive_state IS DISTINCT FROM 'verified') THEN
+    INSERT INTO platform.camera_recording_event_outbox(payload)
+    SELECT payload FROM platform.camera_recording_event_payload(NEW, 'block.archive_verified') AS payload
+    WHERE payload IS NOT NULL;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: clear_restored_identity_purge(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -421,6 +1090,89 @@ BEGIN
   NEW.identity_purged_at := NULL;
   RETURN NEW;
 END;
+$$;
+
+
+--
+-- Name: dashboard_folders_granted_to(uuid, boolean); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.dashboard_folders_granted_to(p_actor uuid, p_edit_only boolean) RETURNS SETOF uuid
+    LANGUAGE sql STABLE
+    AS $$
+  WITH RECURSIVE granted(id) AS (
+    SELECT g.folder_id
+    FROM platform.dashboard_folder_access_grants g
+    JOIN platform.dashboard_folders f ON f.id = g.folder_id
+    WHERE f.visibility <> 'private'
+      AND (NOT p_edit_only OR g.access = 'edit')
+      AND (
+        (g.subject_type = 'user' AND g.subject_user_id = p_actor)
+        OR (
+          g.subject_type = 'group'
+          AND EXISTS (
+            SELECT 1
+            FROM platform.user_group_memberships m
+            WHERE m.group_id = g.subject_group_id AND m.user_id = p_actor
+          )
+        )
+      )
+    UNION
+    SELECT child.id
+    FROM platform.dashboard_folders child
+    JOIN granted ON child.parent_id = granted.id
+    WHERE child.visibility <> 'private'
+  )
+  SELECT id FROM granted
+$$;
+
+
+--
+-- Name: dashboard_folders_guard_cycle(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.dashboard_folders_guard_cycle() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.parent_id IS NULL OR NEW.parent_id IS NOT DISTINCT FROM OLD.parent_id THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('platform.dashboard_folders.parent_id'));
+
+  IF EXISTS (
+    WITH RECURSIVE up(id, parent_id) AS (
+      SELECT f.id, f.parent_id FROM platform.dashboard_folders f WHERE f.id = NEW.parent_id
+      UNION
+      SELECT p.id, p.parent_id
+      FROM platform.dashboard_folders p
+      JOIN up ON p.id = up.parent_id
+    )
+    SELECT 1 FROM up WHERE up.id = NEW.id
+  ) THEN
+    RAISE EXCEPTION 'dashboard folder % cannot be moved under its own descendant', NEW.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'dashboard_folders_no_cycle';
+  END IF;
+
+  RETURN NEW;
+END
+$$;
+
+
+--
+-- Name: dashboard_folders_visible_to(uuid); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.dashboard_folders_visible_to(p_actor uuid) RETURNS SETOF uuid
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT f.id
+  FROM platform.dashboard_folders f
+  WHERE f.owner_id = p_actor
+     OR f.visibility = 'public'
+  UNION
+  SELECT platform.dashboard_folders_granted_to(p_actor, false)
 $$;
 
 
@@ -475,52 +1227,181 @@ $$;
 
 
 --
--- Name: endpoint_vulnerability_advisory_changed(); Type: FUNCTION; Schema: platform; Owner: -
+-- Name: edge_authority_history_guard(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
-CREATE FUNCTION platform.endpoint_vulnerability_advisory_changed() RETURNS trigger
+CREATE FUNCTION platform.edge_authority_history_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.assignment_id IS DISTINCT FROM OLD.assignment_id
+     OR NEW.assignment_kind IS DISTINCT FROM OLD.assignment_kind
+     OR NEW.agent_id IS DISTINCT FROM OLD.agent_id
+     OR NEW.network_scope_id IS DISTINCT FROM OLD.network_scope_id
+     OR NEW.run_shard IS DISTINCT FROM OLD.run_shard
+     OR NEW.authority_epoch IS DISTINCT FROM OLD.authority_epoch
+     OR NEW.active_from IS DISTINCT FROM OLD.active_from
+     OR (OLD.active_until IS NOT NULL AND (
+           NEW.active_until IS DISTINCT FROM OLD.active_until
+           OR NEW.ended_reason IS DISTINCT FROM OLD.ended_reason)) THEN
+    RAISE EXCEPTION 'edge authority history interval % is immutable', OLD.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: edge_authority_history_record(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.edge_authority_history_record() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  ignored text[] := ARRAY['inserted_at', 'updated_at', 'generation', 'ordinal', 'snapshot_ref'];
+  kind text := CASE TG_TABLE_NAME WHEN 'edge_output_grants' THEN 'output_grant' ELSE 'sweep' END;
+  at timestamptz;
+  reason text;
+  open_id bigint;
+  open_from timestamptz;
+  last_until timestamptz;
 BEGIN
-  IF TG_TABLE_NAME = 'vulnerability_advisories' THEN
-    IF TG_OP = 'INSERT' THEN
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT id FROM new_rows), ARRAY(SELECT cve_id FROM new_rows));
-    ELSIF TG_OP = 'DELETE' THEN
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT id FROM old_rows), ARRAY(SELECT cve_id FROM old_rows));
-    ELSE
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT n.id FROM old_rows o JOIN new_rows n ON n.id = o.id
-              WHERE (to_jsonb(o) - ignored) IS DISTINCT FROM (to_jsonb(n) - ignored)
-              ORDER BY n.id),
-        ARRAY(SELECT n.cve_id FROM old_rows o JOIN new_rows n ON n.id = o.id
-              WHERE (to_jsonb(o) - ignored) IS DISTINCT FROM (to_jsonb(n) - ignored)
-              ORDER BY n.id));
+  IF TG_OP = 'DELETE' THEN
+    SELECT id, active_from INTO open_id, open_from
+      FROM platform.edge_authority_history
+     WHERE assignment_id = OLD.id AND active_until IS NULL
+       FOR UPDATE;
+
+    IF FOUND THEN
+      at := now();
+      IF at <= open_from THEN
+        at := GREATEST(clock_timestamp(), open_from + interval '1 microsecond');
+      END IF;
+
+      UPDATE platform.edge_authority_history
+         SET active_until = at, ended_reason = 'deleted'
+       WHERE id = open_id;
+    END IF;
+
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.authority_epoch IS NOT DISTINCT FROM OLD.authority_epoch
+       AND NEW.state IS NOT DISTINCT FROM OLD.state
+       AND NEW.agent_id IS NOT DISTINCT FROM OLD.agent_id
+       AND NEW.network_scope_id IS NOT DISTINCT FROM OLD.network_scope_id
+       AND NEW.run_shard IS NOT DISTINCT FROM OLD.run_shard THEN
+      RETURN NEW;
+    END IF;
+
+    reason := CASE
+      WHEN NEW.authority_epoch IS NOT DISTINCT FROM OLD.authority_epoch
+           AND NEW.state IS NOT DISTINCT FROM OLD.state THEN 'binding_changed'
+      WHEN NEW.epoch_reason::text IN ('identity_superseded', 'certificate_revoked', 'compromised')
+        THEN NEW.epoch_reason::text
+      WHEN NEW.epoch_reason::text = 'revoked' AND kind = 'output_grant' THEN 'revoked_cause_unknown'
+      WHEN NEW.epoch_reason::text = 'revoked' THEN 'revoked'
+      ELSE 'epoch_changed'
+    END;
+    at := CASE
+      WHEN NEW.authority_epoch IS DISTINCT FROM OLD.authority_epoch
+        THEN COALESCE(NEW.epoch_changed_at, now())
+      ELSE now()
+    END;
+
+    SELECT id, active_from INTO open_id, open_from
+      FROM platform.edge_authority_history
+     WHERE assignment_id = NEW.id AND active_until IS NULL
+       FOR UPDATE;
+
+    IF FOUND THEN
+      IF at <= open_from THEN
+        at := GREATEST(clock_timestamp(), open_from + interval '1 microsecond');
+      END IF;
+
+      UPDATE platform.edge_authority_history
+         SET active_until = at, ended_reason = reason
+       WHERE id = open_id;
     END IF;
   ELSE
-    -- advisory_coordinates and advisory_package_assertions: the parent
-    -- advisory's CVE is resolved when the change is processed.
-    IF TG_OP = 'INSERT' THEN
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT DISTINCT advisory_ref FROM new_rows), NULL::text[]);
-    ELSIF TG_OP = 'DELETE' THEN
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT DISTINCT advisory_ref FROM old_rows), NULL::text[]);
-    ELSE
-      PERFORM platform.endpoint_vulnerability_record_advisory_changes(
-        ARRAY(SELECT DISTINCT changed.advisory_ref
-              FROM old_rows o
-              JOIN new_rows n ON n.id = o.id
-              CROSS JOIN LATERAL (VALUES (o.advisory_ref), (n.advisory_ref))
-                AS changed(advisory_ref)
-              WHERE (to_jsonb(o) - ignored) IS DISTINCT FROM (to_jsonb(n) - ignored)),
-        NULL::text[]);
-    END IF;
+    at := COALESCE(NEW.epoch_changed_at, NEW.inserted_at, now());
   END IF;
-  RETURN NULL;
+
+  IF NEW.state::text = 'active' THEN
+    -- A successor never starts before an earlier interval of the same assignment ended
+    -- (reactivating a revoked row in the transaction that revoked it reads the same
+    -- now()), so intervals stay half-open and no produced_at matches two epochs.
+    SELECT max(active_until) INTO last_until
+      FROM platform.edge_authority_history
+     WHERE assignment_id = NEW.id;
+
+    IF last_until IS NOT NULL AND last_until > at THEN
+      at := last_until;
+    END IF;
+
+    INSERT INTO platform.edge_authority_history
+      (assignment_id, assignment_kind, agent_id, network_scope_id, run_shard,
+       authority_epoch, active_from)
+    VALUES
+      (NEW.id, kind, NEW.agent_id, NEW.network_scope_id, NEW.run_shard,
+       NEW.authority_epoch, at);
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: edge_contract_registry_epochs_guard(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.edge_contract_registry_epochs_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.epoch IS DISTINCT FROM OLD.epoch
+     OR NEW.snapshot_sha256 IS DISTINCT FROM OLD.snapshot_sha256
+     OR NEW.document IS DISTINCT FROM OLD.document
+     OR NEW.signature IS DISTINCT FROM OLD.signature
+     OR NEW.signing_key_id IS DISTINCT FROM OLD.signing_key_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'edge contract registry epoch % content is immutable', OLD.epoch
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF NEW.state IS DISTINCT FROM OLD.state AND NOT (
+       (OLD.state = 'candidate' AND NEW.state IN ('active', 'retired'))
+       OR (OLD.state = 'active' AND NEW.state = 'draining')
+       OR (OLD.state = 'draining' AND NEW.state = 'retired')
+     ) THEN
+    RAISE EXCEPTION 'edge contract registry epoch % cannot move from % to %',
+      OLD.epoch, OLD.state, NEW.state
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: edge_ledger_coverage_monotonic(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.edge_ledger_coverage_monotonic() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW.complete_since < OLD.complete_since THEN
+    RAISE EXCEPTION 'edge_ledger_coverage.complete_since never moves backward (% -> %)',
+      OLD.complete_since, NEW.complete_since
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
 END;
 $$;
 
@@ -545,6 +1426,56 @@ $$;
 
 
 --
+-- Name: endpoint_vulnerability_finding_queue_inserted(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.endpoint_vulnerability_finding_queue_inserted() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  INSERT INTO platform.endpoint_vulnerability_finding_sync_queue (assessment_id)
+  SELECT id FROM inserted
+  ON CONFLICT (assessment_id) DO UPDATE SET token = gen_random_uuid();
+  RETURN NULL;
+END
+$$;
+
+
+--
+-- Name: endpoint_vulnerability_finding_queue_updated(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.endpoint_vulnerability_finding_queue_updated() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  INSERT INTO platform.endpoint_vulnerability_finding_sync_queue (assessment_id)
+  SELECT after.id
+  FROM updated_after AS after
+  JOIN updated_before AS before ON before.id = after.id
+  WHERE (before.status, before.assessment, before.disposition, before.severity, before.cvss_score, before.cvss_vector, before.kev, before.exploit_available, before.fixed_version) IS DISTINCT FROM (after.status, after.assessment, after.disposition, after.severity, after.cvss_score, after.cvss_vector, after.kev, after.exploit_available, after.fixed_version)
+  ON CONFLICT (assessment_id) DO UPDATE SET token = gen_random_uuid();
+  RETURN NULL;
+END
+$$;
+
+
+--
+-- Name: endpoint_vulnerability_host_changed(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.endpoint_vulnerability_host_changed() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  PERFORM platform.endpoint_vulnerability_enqueue_devices(
+    ARRAY[NEW.device_uid], 'host_changed');
+  RETURN NULL;
+END;
+$$;
+
+
+--
 -- Name: endpoint_vulnerability_inventory_changed(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -563,36 +1494,22 @@ BEGIN
   ELSE
     PERFORM platform.endpoint_vulnerability_enqueue_devices(
       ARRAY(
+        WITH before AS (
+          SELECT o.device_uid, to_jsonb(o) - 'updated_at' AS content
+          FROM old_rows o WHERE o.current
+        ), after AS (
+          SELECT n.device_uid, to_jsonb(n) - 'updated_at' AS content
+          FROM new_rows n WHERE n.current
+        )
         SELECT DISTINCT changed.device_uid
-        FROM old_rows o
-        JOIN new_rows n ON n.id = o.id
-        CROSS JOIN LATERAL (VALUES (o.device_uid), (n.device_uid)) AS changed(device_uid)
-        WHERE (o.current OR n.current)
-          AND (to_jsonb(o) - 'updated_at') IS DISTINCT FROM (to_jsonb(n) - 'updated_at')
+        FROM (
+          (TABLE before EXCEPT TABLE after) UNION ALL (TABLE after EXCEPT TABLE before)
+        ) AS changed
       ),
       'inventory_changed');
   END IF;
   RETURN NULL;
 END;
-$$;
-
-
---
--- Name: endpoint_vulnerability_record_advisory_changes(uuid[], text[]); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.endpoint_vulnerability_record_advisory_changes(p_advisory_refs uuid[], p_cve_ids text[]) RETURNS void
-    LANGUAGE sql
-    AS $$
-  INSERT INTO platform.endpoint_vulnerability_advisory_changes (advisory_ref, cve_id)
-  SELECT DISTINCT ON (change.advisory_ref) change.advisory_ref, change.cve_id
-  FROM unnest(p_advisory_refs, p_cve_ids) AS change(advisory_ref, cve_id)
-  WHERE change.advisory_ref IS NOT NULL
-  ORDER BY change.advisory_ref, change.cve_id NULLS LAST
-  ON CONFLICT (advisory_ref) DO UPDATE
-    SET ticket = nextval('platform.endpoint_vulnerability_match_ticket_seq'),
-        cve_id = COALESCE(EXCLUDED.cve_id, platform.endpoint_vulnerability_advisory_changes.cve_id),
-        changed_at = EXCLUDED.changed_at
 $$;
 
 
@@ -1351,10 +2268,6 @@ END;
 $$;
 
 
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
-
 --
 -- Name: endpoint_vulnerability_assessments; Type: TABLE; Schema: platform; Owner: -
 --
@@ -1395,8 +2308,6 @@ CREATE TABLE platform.endpoint_vulnerability_assessments (
     cvss_vector text,
     kev boolean DEFAULT false NOT NULL,
     exploit_available boolean DEFAULT false NOT NULL,
-    supporting_match_ids uuid[] DEFAULT ARRAY[]::uuid[] CONSTRAINT endpoint_vulnerability_assessment_supporting_match_ids_not_null NOT NULL,
-    supporting_assertion_ids uuid[] DEFAULT ARRAY[]::uuid[] CONSTRAINT endpoint_vulnerability_assess_supporting_assertion_ids_not_null NOT NULL,
     evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
     transition_reason text,
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
@@ -1691,35 +2602,6 @@ $_$;
 
 
 --
--- Name: insert_vulnerability_feed_secret_bindings(uuid, text); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.insert_vulnerability_feed_secret_bindings(feed_id uuid, feed_credential_ref text) RETURNS void
-    LANGUAGE plpgsql
-    AS $_$
-DECLARE bare_ref text;
-BEGIN
-  bare_ref := nullif(platform.trim_elixir_runtime_whitespace(feed_credential_ref), '');
-  IF bare_ref LIKE 'credentialref:network-credential-secret:%' AND
-     bare_ref ~ '^credentialref:network-credential-secret:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' THEN
-    PERFORM platform.insert_network_credential_secret_bindings(
-      'vulnerability_feed_definition', feed_id, to_jsonb(lower(bare_ref)), '$.credential_ref');
-  ELSE
-    PERFORM platform.insert_network_credential_secret_bindings(
-      'vulnerability_feed_definition', feed_id, to_jsonb(bare_ref), '$.credential_ref');
-  END IF;
-  IF bare_ref ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-    INSERT INTO platform.network_credential_secret_bindings
-      (id, secret_id, owner_kind, owner_id, field_path, inserted_at)
-    VALUES (uuid_generate_v7(), bare_ref::uuid, 'vulnerability_feed_definition', feed_id::text,
-            '$.credential_ref', now() AT TIME ZONE 'utc')
-    ON CONFLICT (owner_kind, owner_id, field_path) DO UPDATE SET secret_id = EXCLUDED.secret_id;
-  END IF;
-END;
-$_$;
-
-
---
 -- Name: lock_armis_identifier_ownership(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -1948,6 +2830,36 @@ CREATE FUNCTION platform.protect_fleet_identity() RETURNS trigger
     AS $$
 BEGIN
   RAISE check_violation USING MESSAGE = 'Persistent fleet identities cannot be deleted';
+END;
+$$;
+
+
+--
+-- Name: redact_audit_jsonb(jsonb); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.redact_audit_jsonb(input jsonb) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE
+    SET search_path TO 'pg_catalog'
+    AS $$
+DECLARE
+  k text;
+  v jsonb;
+  out jsonb := '{}'::jsonb;
+BEGIN
+  IF input IS NULL OR jsonb_typeof(input) <> 'object' THEN
+    RETURN input;
+  END IF;
+  FOR k, v IN SELECT * FROM jsonb_each(input) LOOP
+    IF lower(k) ~ '(password|secret|token|credential|private_key|access_key|api_key|authorization|headers)' THEN
+      out := out || jsonb_build_object(k, to_jsonb('[redacted]'::text));
+    ELSIF jsonb_typeof(v) = 'object' THEN
+      out := out || jsonb_build_object(k, platform.redact_audit_jsonb(v));
+    ELSE
+      out := out || jsonb_build_object(k, v);
+    END IF;
+  END LOOP;
+  RETURN out;
 END;
 $$;
 
@@ -2271,26 +3183,6 @@ $$;
 
 
 --
--- Name: set_advisory_package_assertion_history_hash(); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.set_advisory_package_assertion_history_hash() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  NEW.content_sha256 := encode(
-    digest(
-      convert_to((NEW.snapshot - 'inserted_at' - 'updated_at')::text, 'UTF8'),
-      'sha256'
-    ),
-    'hex'
-  );
-  RETURN NEW;
-END;
-$$;
-
-
---
 -- Name: sr_address_rank(text); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -2356,6 +3248,68 @@ $$;
 --
 
 COMMENT ON FUNCTION platform.sr_address_rank(addr text) IS 'Fitness of an address as a device primary IP: 50 global, 40 private, 30 ULA, 20 link-local, 0 never. Mirrors ServiceRadar.Inventory.Identity.Address.rank/1; kept in step by a parity test.';
+
+
+--
+-- Name: sr_address_strength(text); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.sr_address_strength(addr text) RETURNS smallint
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$
+  WITH ranked AS (
+    SELECT platform.sr_address_rank(addr) AS r,
+           split_part(split_part(btrim(addr), '%', 1), '/', 1) AS t
+  ),
+  fam AS (
+    -- The family of the address after the IPv4-mapped unwrap
+    -- (::ffff:a.b.c.d is IPv4), matching sr_address_rank's own unwrap.
+    SELECT r,
+           CASE
+             WHEN r = 0 THEN 0
+             WHEN family(t::inet) = 4 THEN 4
+             WHEN t::inet <<= '::ffff:0:0/96'::inet THEN 4
+             ELSE 6
+           END AS f
+    FROM ranked
+  )
+  SELECT CASE
+    WHEN r = 0 THEN 0::smallint
+    WHEN r = 20 THEN (100 + r)::smallint
+    WHEN f = 4 THEN (300 + r)::smallint
+    ELSE (200 + r)::smallint
+  END
+  FROM fam
+$$;
+
+
+--
+-- Name: FUNCTION sr_address_strength(addr text); Type: COMMENT; Schema: platform; Owner: -
+--
+
+COMMENT ON FUNCTION platform.sr_address_strength(addr text) IS 'Strength of an address as a device primary IP: usable IPv4 (300+rank) > routable IPv6 (200+rank) > link-local (120) > never (0). Mirrors ServiceRadar.Inventory.Identity.Address.strength/1; kept in step by a parity test.';
+
+
+--
+-- Name: sr_attribute_write_accepted(jsonb, jsonb, text, boolean); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.sr_attribute_write_accepted(stored jsonb, incoming jsonb, attr text, stored_populated boolean) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT CASE
+    WHEN jsonb_typeof(incoming -> attr) IS DISTINCT FROM 'object' THEN false
+    WHEN jsonb_typeof(stored -> attr) IS DISTINCT FROM 'object' THEN
+      NOT COALESCE(stored_populated, false)
+      OR COALESCE((incoming -> attr ->> 'strength')::int, 0) > 1
+    WHEN COALESCE((incoming -> attr ->> 'strength')::int, 0)
+         > COALESCE((stored -> attr ->> 'strength')::int, 0) THEN true
+    WHEN COALESCE((incoming -> attr ->> 'strength')::int, 0)
+         = COALESCE((stored -> attr ->> 'strength')::int, 0)
+      THEN (incoming -> attr ->> 'source') IS NOT DISTINCT FROM (stored -> attr ->> 'source')
+    ELSE false
+  END
+$$;
 
 
 --
@@ -2522,25 +3476,6 @@ $_$;
 
 
 --
--- Name: sync_vulnerability_feed_secret_bindings(); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.sync_vulnerability_feed_secret_bindings() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  DELETE FROM platform.network_credential_secret_bindings
-  WHERE owner_kind = 'vulnerability_feed_definition'
-    AND owner_id = (CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END)::text;
-  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-  PERFORM platform.insert_vulnerability_feed_secret_bindings(
-    NEW.id, NEW.credential_ref);
-  RETURN NEW;
-END;
-$$;
-
-
---
 -- Name: timeseries_series_component(text, text); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -2597,6 +3532,8 @@ BEGIN
     WHERE uid = OLD.canonical_device_uid AND identity_purged_at IS NULL
   ) THEN
     NEW.link_disposition := 'quarantined';
+    NEW.quarantine_reason := 'canonical_device_deleted';
+    NEW.quarantined_at := now() AT TIME ZONE 'utc';
     NEW.link_evidence := NEW.link_evidence || jsonb_build_object(
       'canonical_device_deleted', jsonb_build_object(
         'device_uid', OLD.canonical_device_uid,
@@ -3210,6 +4147,24 @@ $$;
 
 
 --
+-- Name: trg_ocsf_devices_retire_camera_sources(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.trg_ocsf_devices_retire_camera_sources() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  PERFORM platform.camera_sources_retire_for_device(
+    NEW.uid,
+    coalesce(nullif(btrim(NEW.deleted_by), ''), 'system')
+  );
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
 -- Name: trg_ocsf_devices_revival_audit(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -3276,20 +4231,6 @@ BEGIN
 
   RETURN NULL;
 END;
-$$;
-
-
---
--- Name: trim_elixir_runtime_whitespace(text); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.trim_elixir_runtime_whitespace(value text) RETURNS text
-    LANGUAGE sql IMMUTABLE STRICT
-    AS $$
-  SELECT btrim(
-    value,
-    U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000'
-  )
 $$;
 
 
@@ -3428,212 +4369,20 @@ $$;
 
 
 --
--- Name: age_device_neighborhood(text, boolean, boolean); Type: FUNCTION; Schema: public; Owner: -
+-- Name: vulnerability_fleet_changed(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
-CREATE FUNCTION public.age_device_neighborhood(p_device_id text, p_collector_owned_only boolean DEFAULT false, p_include_topology boolean DEFAULT true) RETURNS jsonb
+CREATE FUNCTION platform.vulnerability_fleet_changed() RETURNS trigger
     LANGUAGE plpgsql
-    AS $_$
-DECLARE
-    cypher_sql text;
-    cypher_result ag_catalog.agtype;
-    graph_name text := 'platform_graph';
-    include_topology text := CASE WHEN coalesce(p_include_topology, true) THEN 'true' ELSE 'false' END;
-    collector_only text := CASE WHEN coalesce(p_collector_owned_only, false) THEN 'true' ELSE 'false' END;
+    AS $$
 BEGIN
-    PERFORM set_config('search_path', 'ag_catalog,pg_catalog,"$user",public', false);
-
-    cypher_sql := format($cypher$
-        WITH %s::boolean AS include_topology, %s::boolean AS collector_only
-            MATCH (c:Collector {id: %L})
-            OPTIONAL MATCH (c)-[:REPORTED_BY]->(parentCol:Collector)
-            OPTIONAL MATCH (devAlias:Device {id: %L})-[:REPORTED_BY]->(parentFromAlias:Collector)
-            OPTIONAL MATCH (childCol:Collector)-[:REPORTED_BY]->(c)
-            OPTIONAL MATCH (childDev:Device)-[:REPORTED_BY]->(c)
-                WHERE childDev.id STARTS WITH 'serviceradar:'
-        WITH c, include_topology,
-             collect(DISTINCT parentCol) + collect(DISTINCT parentFromAlias) AS parent_collectors,
-             collect(DISTINCT childCol) AS child_collectors,
-             collect(DISTINCT childDev.id) AS child_dev_ids
-        WITH c, include_topology, parent_collectors, child_collectors,
-             CASE WHEN size(child_dev_ids) = 0 THEN [NULL] ELSE child_dev_ids END AS child_dev_ids_safe
-        UNWIND child_dev_ids_safe AS child_dev_id
-            OPTIONAL MATCH (aliasCol:Collector {id: child_dev_id})
-            WITH c, include_topology,
-                 parent_collectors,
-                 child_collectors,
-                 collect(DISTINCT aliasCol) AS alias_child_collectors
-            WITH c, include_topology,
-                 [col IN parent_collectors WHERE col IS NOT NULL] AS parent_collectors,
-                 [col IN (child_collectors + alias_child_collectors) WHERE col IS NOT NULL] AS child_collectors,
-                 [c] + [col IN (child_collectors + alias_child_collectors) WHERE col IS NOT NULL | col] AS host_collectors
-            UNWIND host_collectors AS host_col
-        OPTIONAL MATCH (host_col)-[:HOSTS_SERVICE]->(svc:Service)
-        OPTIONAL MATCH (svc)-[:TARGETS]->(t:Device)
-        OPTIONAL MATCH (svc)-[:PROVIDES_CAPABILITY]->(svcCap:Capability)
-        OPTIONAL MATCH (reported:Device)-[:REPORTED_BY]->(host_col)
-        WITH c, include_topology, parent_collectors, child_collectors,
-             collect(DISTINCT CASE WHEN svc IS NOT NULL THEN {service: properties(svc), collector_id: host_col.id, collector_owned: true} ELSE NULL END) AS services_output_raw,
-             collect(DISTINCT t) AS service_targets,
-             collect(DISTINCT svcCap) AS service_caps,
-             collect(DISTINCT reported) AS reported_devices
-        WITH c, include_topology, parent_collectors, child_collectors, services_output_raw, service_targets, service_caps, reported_devices,
-             CASE WHEN size(service_targets + reported_devices) = 0 THEN [NULL] ELSE service_targets + reported_devices END AS combined_targets
-        UNWIND combined_targets AS tgt
-        WITH c, include_topology, parent_collectors, child_collectors, services_output_raw, service_caps,
-             collect(DISTINCT tgt) AS all_targets
-        RETURN {
-            device: properties(c),
-            collectors: [col IN (parent_collectors + child_collectors) WHERE col IS NOT NULL | properties(col)],
-            services: [s IN services_output_raw WHERE s IS NOT NULL | s],
-            targets: [tgt IN all_targets WHERE tgt IS NOT NULL | properties(tgt)],
-            interfaces: [],
-            peer_interfaces: [],
-            device_capabilities: [],
-            service_capabilities: [cap IN service_caps WHERE cap IS NOT NULL | properties(cap)]
-        } AS result
-    $cypher$, include_topology, collector_only, p_device_id, p_device_id);
-
-    EXECUTE format(
-        'SELECT result FROM ag_catalog.cypher(%L, %L) AS (result ag_catalog.agtype)',
-        graph_name,
-        cypher_sql
-    )
-    INTO cypher_result;
-
-    IF cypher_result IS NULL OR cypher_result::text = 'null' THEN
-        cypher_sql := format($cypher$
-            WITH %s::boolean AS include_topology, %s::boolean AS collector_only
-            MATCH (d:Device {id: %L})
-            OPTIONAL MATCH (d)-[:REPORTED_BY]->(col:Collector)
-            OPTIONAL MATCH (col)-[:HOSTS_SERVICE]->(svc:Service)
-            OPTIONAL MATCH (svc)-[:TARGETS]->(t:Device)
-            OPTIONAL MATCH (svc)-[:PROVIDES_CAPABILITY]->(svcCap:Capability)
-            OPTIONAL MATCH (d)-[:PROVIDES_CAPABILITY]->(dcap:Capability)
-            OPTIONAL MATCH (d)-[:HAS_INTERFACE]->(iface:Interface)
-            OPTIONAL MATCH (iface)-[:CONNECTS_TO]->(peer:Interface)
-            OPTIONAL MATCH (peer_owner:Device)-[:HAS_INTERFACE]->(peer)
-            WITH d, include_topology, collector_only,
-                 collect(DISTINCT col) AS collectors,
-                 collect(DISTINCT CASE WHEN svc IS NOT NULL AND t IS NOT NULL AND t.id = d.id AND col IS NOT NULL THEN {
-                     service: properties(svc),
-                     collector_id: col.id,
-                     collector_owned: col IS NOT NULL
-                 } ELSE NULL END) AS services_output_raw,
-                 collect(DISTINCT CASE WHEN svc IS NOT NULL AND t IS NOT NULL AND t.id = d.id AND col IS NOT NULL THEN col ELSE NULL END) AS host_collectors_raw,
-                 collect(DISTINCT CASE WHEN t IS NOT NULL AND t.id <> d.id THEN properties(t) ELSE NULL END) AS target_props_raw,
-                 collect(DISTINCT iface) AS interfaces,
-                 collect(DISTINCT CASE WHEN peer IS NOT NULL THEN {
-                     id: peer.id,
-                     name: peer.name,
-                     ifindex: peer.ifindex,
-                     descr: peer.descr,
-                     alias: peer.alias,
-                     mac: peer.mac,
-                     ip_addresses: peer.ip_addresses,
-                     device_id: coalesce(peer.device_id, peer_owner.id),
-                     owner_device_id: peer_owner.id,
-                     owner_device: properties(peer_owner),
-                     properties: properties(peer)
-                 } ELSE NULL END) AS peer_interfaces_raw,
-                 collect(DISTINCT dcap) AS device_caps,
-                 collect(DISTINCT svcCap) AS service_caps
-            WITH d, include_topology, collector_only, collectors, target_props_raw, interfaces, peer_interfaces_raw, device_caps, service_caps,
-                 [c IN host_collectors_raw WHERE c IS NOT NULL] AS host_collectors,
-                 [s IN services_output_raw WHERE s IS NOT NULL] AS services_output
-            WITH d, include_topology, collector_only, collectors, services_output, target_props_raw, interfaces, peer_interfaces_raw, device_caps, service_caps, host_collectors,
-                 CASE WHEN size(host_collectors) > 0 THEN host_collectors ELSE collectors END AS collector_list,
-                 (size(host_collectors) > 0 OR size([c IN collectors WHERE c IS NOT NULL]) > 0) AS has_collector,
-                 [tgt IN target_props_raw WHERE tgt IS NOT NULL | tgt] AS target_props
-            WITH d, include_topology, collector_only, services_output, target_props, interfaces, peer_interfaces_raw, device_caps, service_caps, has_collector,
-                 CASE WHEN size(collector_list) = 0 THEN [NULL] ELSE collector_list END AS collector_list_safe
-            UNWIND collector_list_safe AS base_col
-            OPTIONAL MATCH (parentCol:Collector)<-[:REPORTED_BY]-(base_col)
-            WITH d, include_topology, collector_only, services_output, target_props, interfaces, peer_interfaces_raw, device_caps, service_caps, has_collector,
-                 collect(DISTINCT base_col) AS collector_list_dedup,
-                 collect(DISTINCT parentCol) AS parent_collectors
-            WITH d, include_topology, collector_only, services_output, target_props, interfaces, peer_interfaces_raw, device_caps, service_caps,
-                 collector_list_dedup + parent_collectors AS combined_collectors,
-                 (has_collector OR size([p IN parent_collectors WHERE p IS NOT NULL]) > 0) AS has_any_collector
-            WHERE NOT collector_only OR has_any_collector
-            RETURN {
-                device: properties(d),
-                collectors: [c IN combined_collectors WHERE c IS NOT NULL | properties(c)],
-                services: services_output,
-                targets: target_props,
-                interfaces: CASE WHEN include_topology THEN [i IN interfaces WHERE i IS NOT NULL | properties(i)] ELSE [] END,
-                peer_interfaces: CASE WHEN include_topology THEN [p IN peer_interfaces_raw WHERE p IS NOT NULL | p] ELSE [] END,
-                device_capabilities: [cap IN device_caps WHERE cap IS NOT NULL | properties(cap)],
-                service_capabilities: [cap IN service_caps WHERE cap IS NOT NULL | properties(cap)]
-            } AS result
-        $cypher$, include_topology, collector_only, p_device_id, p_device_id);
-
-        EXECUTE format(
-            'SELECT result FROM ag_catalog.cypher(%L, %L) AS (result ag_catalog.agtype)',
-            graph_name,
-            cypher_sql
-        )
-        INTO cypher_result;
-    END IF;
-
-    IF cypher_result IS NULL OR cypher_result::text = 'null' THEN
-        cypher_sql := format($cypher$
-            WITH %s::boolean AS include_topology, %s::boolean AS collector_only
-            MATCH (svc:Service {id: %L})
-            OPTIONAL MATCH (col:Collector)-[:HOSTS_SERVICE]->(svc)
-            OPTIONAL MATCH (svc)-[:TARGETS]->(t:Device)
-            OPTIONAL MATCH (svc)-[:PROVIDES_CAPABILITY]->(svcCap:Capability)
-            WITH svc, include_topology, collector_only,
-                 collect(DISTINCT col) AS collectors,
-                 collect(DISTINCT t) AS targets,
-                 collect(DISTINCT svcCap) AS service_caps
-            WITH svc, include_topology, collector_only,
-                 CASE WHEN size(collectors) = 0 THEN [NULL] ELSE collectors END AS collectors_list,
-                 CASE WHEN size(targets) = 0 THEN [NULL] ELSE targets END AS targets_list,
-                 service_caps
-            UNWIND collectors_list AS base_col
-            OPTIONAL MATCH (parentCol:Collector)<-[:REPORTED_BY]-(base_col)
-            UNWIND targets_list AS tgt
-            WITH svc, include_topology, collector_only, service_caps,
-                 collect(DISTINCT base_col) AS collectors,
-                 collect(DISTINCT parentCol) AS parent_collectors,
-                 collect(DISTINCT tgt) AS targets_flat
-            WITH svc, include_topology, collector_only,
-                 collectors + parent_collectors AS combined_collectors,
-                 targets_flat,
-                 service_caps,
-                 size([c IN (collectors + parent_collectors) WHERE c IS NOT NULL]) > 0 AS has_collector
-            WHERE NOT collector_only OR has_collector
-            RETURN {
-                device: properties(svc),
-                collectors: [c IN combined_collectors WHERE c IS NOT NULL | properties(c)],
-                services: [{
-                    service: properties(svc),
-                    collector_id: CASE WHEN size([c IN combined_collectors WHERE c IS NOT NULL]) > 0 THEN (combined_collectors[0].id) ELSE NULL END,
-                    collector_owned: size([c IN combined_collectors WHERE c IS NOT NULL]) > 0
-                }],
-                targets: [tgt IN targets_flat WHERE tgt IS NOT NULL | properties(tgt)],
-                interfaces: [],
-                peer_interfaces: [],
-                device_capabilities: [],
-                service_capabilities: [cap IN service_caps WHERE cap IS NOT NULL | properties(cap)]
-            } AS result
-        $cypher$, include_topology, collector_only, p_device_id);
-
-        EXECUTE format(
-            'SELECT result FROM ag_catalog.cypher(%L, %L) AS (result ag_catalog.agtype)',
-            graph_name,
-            cypher_sql
-        )
-        INTO cypher_result;
-    END IF;
-
-    RETURN (cypher_result::text)::jsonb;
-EXCEPTION
-    WHEN undefined_function THEN
-        RETURN NULL;
-END;
-$_$;
+  IF EXISTS (SELECT 1 FROM changed) THEN
+    UPDATE platform.vulnerability_fleet_generation
+    SET generation = generation + 1, changed_at = timezone('utc', clock_timestamp());
+  END IF;
+  RETURN NULL;
+END
+$$;
 
 
 --
@@ -4941,7 +5690,11 @@ CREATE TABLE platform.addon_statuses (
     arch text,
     reported_at timestamp without time zone NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    desired_version text,
+    apply_error text,
+    apply_disposition text,
+    apply_observed_at timestamp without time zone
 );
 
 
@@ -5297,187 +6050,6 @@ CREATE TABLE platform.admin_secret_markers (
 
 
 --
--- Name: advisory_coordinates; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_coordinates (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    advisory_ref uuid NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    coordinate_type text NOT NULL,
-    value text NOT NULL,
-    cpe_part text,
-    cpe_vendor text,
-    cpe_product text,
-    cpe_version text,
-    version_start text,
-    version_start_inclusive boolean,
-    version_end text,
-    version_end_inclusive boolean,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
-);
-
-
---
--- Name: advisory_feed_generation_seq; Type: SEQUENCE; Schema: platform; Owner: -
---
-
-CREATE SEQUENCE platform.advisory_feed_generation_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: advisory_feed_source_presence; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_feed_source_presence (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    generation bigint NOT NULL,
-    source_object_id text NOT NULL,
-    content_modified_at timestamp without time zone,
-    observed_at timestamp without time zone NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL
-);
-
-
---
--- Name: advisory_package_assertion_history; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_package_assertion_history (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    assertion_key text NOT NULL,
-    advisory_ref uuid NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    generation bigint NOT NULL,
-    cve_id text NOT NULL,
-    authority text NOT NULL,
-    source_kind text NOT NULL,
-    source_timestamp timestamp without time zone,
-    disposition text NOT NULL,
-    statement_fingerprint text,
-    snapshot jsonb NOT NULL,
-    content_sha256 text NOT NULL,
-    recorded_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
-);
-
-
---
--- Name: TABLE advisory_package_assertion_history; Type: COMMENT; Schema: platform; Owner: -
---
-
-COMMENT ON TABLE platform.advisory_package_assertion_history IS 'Append-only normalized assertion provenance; never an authoritative matcher input';
-
-
---
--- Name: advisory_package_assertions; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_package_assertions (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    assertion_key text NOT NULL,
-    advisory_ref uuid NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    generation bigint NOT NULL,
-    cve_id text NOT NULL,
-    authority text NOT NULL,
-    source_kind text NOT NULL,
-    source_timestamp timestamp without time zone,
-    package_type text,
-    namespace text,
-    release text,
-    product_scope text,
-    source_package text,
-    binary_package text,
-    architecture text,
-    version_scheme text,
-    disposition text NOT NULL,
-    introduced_version text,
-    fixed_version text,
-    affected_versions text[] DEFAULT ARRAY[]::text[] NOT NULL,
-    package_purl text,
-    justification text,
-    status_text text,
-    action_text text,
-    validation jsonb DEFAULT '{}'::jsonb NOT NULL,
-    raw jsonb DEFAULT '{}'::jsonb NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    assertion_shape text DEFAULT 'scalar'::text NOT NULL,
-    product_set_ref uuid,
-    statement_fingerprint text,
-    release_channel text,
-    CONSTRAINT advisory_package_assertions_assertion_shape_check CHECK (((assertion_shape = ANY (ARRAY['scalar'::text, 'product_set'::text])) AND (((assertion_shape = 'product_set'::text) AND (product_set_ref IS NOT NULL)) OR ((assertion_shape = 'scalar'::text) AND (product_set_ref IS NULL))))),
-    CONSTRAINT advisory_package_assertions_ubuntu_vex_product_set_check CHECK (((provider <> 'ubuntu'::text) OR (source_kind <> 'ubuntu_openvex'::text) OR (product_set_ref IS NOT NULL)))
-);
-
-
---
--- Name: advisory_product_sets; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_product_sets (
-    id uuid NOT NULL,
-    content_sha256 text NOT NULL,
-    normalization_version bigint NOT NULL,
-    product_ids uuid[] DEFAULT ARRAY[]::uuid[] NOT NULL,
-    product_count bigint NOT NULL,
-    canonical_size_bytes bigint NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    CONSTRAINT advisory_product_sets_bounds_check CHECK (((normalization_version > 0) AND (product_count > 0) AND (product_count <= 65536) AND (product_count = cardinality(product_ids)) AND (canonical_size_bytes > 0) AND (canonical_size_bytes <= 16777216) AND (array_position(product_ids, NULL::uuid) IS NULL))),
-    CONSTRAINT advisory_product_sets_content_sha256_check CHECK ((content_sha256 ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT advisory_product_sets_metadata_size_check CHECK (((jsonb_typeof(metadata) = 'object'::text) AND (pg_column_size(metadata) <= 8192)))
-);
-
-
---
--- Name: advisory_products; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.advisory_products (
-    id uuid NOT NULL,
-    content_sha256 text NOT NULL,
-    lookup_key uuid NOT NULL,
-    normalization_version bigint NOT NULL,
-    package_type text NOT NULL,
-    namespace text NOT NULL,
-    package_name text NOT NULL,
-    package_version text NOT NULL,
-    release text,
-    release_channel text,
-    architecture text,
-    source_package text,
-    source_version text,
-    canonical_purl text NOT NULL,
-    product_scope text NOT NULL,
-    parent_product_id uuid,
-    qualifiers jsonb DEFAULT '{}'::jsonb NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    CONSTRAINT advisory_products_content_sha256_check CHECK ((content_sha256 ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT advisory_products_metadata_size_check CHECK (((jsonb_typeof(metadata) = 'object'::text) AND (pg_column_size(metadata) <= 8192))),
-    CONSTRAINT advisory_products_normalization_version_check CHECK ((normalization_version > 0)),
-    CONSTRAINT advisory_products_qualifiers_size_check CHECK (((jsonb_typeof(qualifiers) = 'object'::text) AND (pg_column_size(qualifiers) <= 8192)))
-);
-
-
---
 -- Name: agent_commands; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -5799,6 +6371,39 @@ CREATE TABLE platform.anomaly_finding_lineage (
 
 
 --
+-- Name: anomaly_transitions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.anomaly_transitions (
+    id bigint NOT NULL,
+    episode_uid text NOT NULL,
+    device_uid text NOT NULL,
+    detector text NOT NULL,
+    metric_name text,
+    if_index bigint,
+    observed_at timestamp(6) without time zone NOT NULL,
+    transition text NOT NULL,
+    reason text,
+    evidence jsonb NOT NULL,
+    producer_uid text NOT NULL
+);
+
+
+--
+-- Name: anomaly_transitions_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+ALTER TABLE platform.anomaly_transitions ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME platform.anomaly_transitions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: ansible_automation_execution_delegations; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -6023,10 +6628,15 @@ CREATE TABLE platform.ansible_awx_host_memberships (
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    quarantine_reason text,
+    quarantined_at timestamp without time zone,
     CONSTRAINT ansible_awx_host_memberships_approved_link CHECK (((link_disposition <> 'approved'::text) OR (canonical_device_uid IS NOT NULL))),
     CONSTRAINT ansible_awx_host_memberships_currentness CHECK (((current AND (expired_at IS NULL)) OR ((NOT current) AND (expired_at IS NOT NULL)))),
     CONSTRAINT ansible_awx_host_memberships_link_disposition CHECK ((link_disposition = ANY (ARRAY['unlinked'::text, 'proposed'::text, 'approved'::text, 'quarantined'::text]))),
-    CONSTRAINT ansible_awx_host_memberships_positive_ids CHECK (((inventory_id > 0) AND (awx_host_id > 0) AND (source_generation > 0)))
+    CONSTRAINT ansible_awx_host_memberships_positive_ids CHECK (((inventory_id > 0) AND (awx_host_id > 0) AND (source_generation > 0))),
+    CONSTRAINT ansible_awx_host_memberships_quarantine_reason_valid CHECK (((quarantine_reason IS NULL) OR (quarantine_reason = ANY (ARRAY['ambiguous_device_match'::text, 'approved_device_changed'::text, 'approved_link_lost_match'::text, 'approved_membership_not_current'::text, 'canonical_device_deleted'::text, 'predates_reason_recording'::text])))),
+    CONSTRAINT ansible_awx_host_memberships_quarantine_recorded CHECK (((link_disposition = 'quarantined'::text) = (quarantine_reason IS NOT NULL))),
+    CONSTRAINT ansible_awx_host_memberships_quarantined_at_recorded CHECK (((quarantined_at IS NOT NULL) = ((quarantine_reason IS NOT NULL) AND (quarantine_reason <> 'predates_reason_recording'::text))))
 );
 
 
@@ -6045,6 +6655,32 @@ CREATE TABLE platform.ansible_awx_inventory_observations (
     updated_at timestamp without time zone NOT NULL,
     CONSTRAINT awx_observation_fingerprint_format CHECK (((source_fingerprint ~ '^sha256:[0-9a-f]{64}$'::text) AND (observation_digest ~ '^[0-9a-f]{64}$'::text))),
     CONSTRAINT awx_observation_generation_positive CHECK ((source_generation > 0))
+);
+
+
+--
+-- Name: ansible_awx_membership_quarantine_releases; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.ansible_awx_membership_quarantine_releases (
+    id uuid NOT NULL,
+    membership_id uuid CONSTRAINT ansible_awx_membership_quarantine_releas_membership_id_not_null NOT NULL,
+    controller_id uuid CONSTRAINT ansible_awx_membership_quarantine_releas_controller_id_not_null NOT NULL,
+    inventory_id integer CONSTRAINT ansible_awx_membership_quarantine_release_inventory_id_not_null NOT NULL,
+    awx_host_id integer NOT NULL,
+    released_by_principal_id text CONSTRAINT ansible_awx_membership_quaran_released_by_principal_id_not_null NOT NULL,
+    released_at timestamp without time zone NOT NULL,
+    prior_quarantine_reason text CONSTRAINT ansible_awx_membership_quarant_prior_quarantine_reason_not_null NOT NULL,
+    prior_quarantined_at timestamp without time zone,
+    prior_link_evidence jsonb CONSTRAINT ansible_awx_membership_quarantine__prior_link_evidence_not_null NOT NULL,
+    source_generation bigint CONSTRAINT ansible_awx_membership_quarantine_re_source_generation_not_null NOT NULL,
+    source_fingerprint text CONSTRAINT ansible_awx_membership_quarantine_r_source_fingerprint_not_null NOT NULL,
+    released_link_disposition text CONSTRAINT ansible_awx_membership_quara_released_link_disposition_not_null NOT NULL,
+    released_canonical_device_uid text,
+    released_link_evidence jsonb CONSTRAINT ansible_awx_membership_quaranti_released_link_evidence_not_null NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT ansible_awx_membership_quarantine_releases_prior_reason_valid CHECK ((prior_quarantine_reason = ANY (ARRAY['ambiguous_device_match'::text, 'approved_device_changed'::text, 'approved_link_lost_match'::text, 'approved_membership_not_current'::text, 'canonical_device_deleted'::text, 'predates_reason_recording'::text]))),
+    CONSTRAINT ansible_awx_membership_quarantine_releases_result_valid CHECK ((((released_link_disposition = 'proposed'::text) AND (released_canonical_device_uid IS NOT NULL)) OR ((released_link_disposition = 'unlinked'::text) AND (released_canonical_device_uid IS NULL))))
 );
 
 
@@ -6530,6 +7166,63 @@ CREATE TABLE platform.ash_schema_migrations (
 
 
 --
+-- Name: audit_event_outbox; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.audit_event_outbox (
+    id bigint NOT NULL,
+    subject text NOT NULL,
+    payload jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT timezone('UTC'::text, now()) NOT NULL,
+    CONSTRAINT audit_event_subject_prefix CHECK ((subject ~~ 'audit.%'::text)),
+    CONSTRAINT audit_event_wire_limit CHECK ((octet_length((payload)::text) <= 32768))
+);
+
+
+--
+-- Name: audit_event_outbox_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+CREATE SEQUENCE platform.audit_event_outbox_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: audit_event_outbox_id_seq; Type: SEQUENCE OWNED BY; Schema: platform; Owner: -
+--
+
+ALTER SEQUENCE platform.audit_event_outbox_id_seq OWNED BY platform.audit_event_outbox.id;
+
+
+--
+-- Name: audit_event_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.audit_event_settings (
+    id boolean DEFAULT true NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT audit_event_settings_id_check CHECK (id)
+);
+
+
+--
+-- Name: audit_event_sources; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.audit_event_sources (
+    source_id text NOT NULL,
+    source_table text NOT NULL,
+    trigger_name text NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    updated_at timestamp without time zone DEFAULT timezone('UTC'::text, now()) NOT NULL
+);
+
+
+--
 -- Name: auth_lockout_versions; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -6579,11 +7272,6 @@ CREATE TABLE platform.auth_settings (
     encrypted_oidc_client_secret_encrypted bytea,
     oidc_discovery_url character varying(255),
     oidc_scopes character varying(255) DEFAULT 'openid email profile'::character varying,
-    saml_idp_metadata_url character varying(255),
-    saml_idp_metadata_xml text,
-    saml_sp_entity_id character varying(255),
-    encrypted_saml_private_key_encrypted bytea,
-    saml_pinned_cert_fingerprints character varying(255)[] DEFAULT ARRAY[]::character varying[],
     jwt_public_key_pem text,
     jwt_jwks_url character varying(255),
     jwt_issuer character varying(255),
@@ -6595,7 +7283,10 @@ CREATE TABLE platform.auth_settings (
     inserted_at timestamp without time zone DEFAULT now() NOT NULL,
     updated_at timestamp without time zone DEFAULT now() NOT NULL,
     sso_auto_provision boolean DEFAULT false NOT NULL,
-    oidc_pkce_mode character varying(255) DEFAULT 'auto'::character varying NOT NULL
+    oidc_pkce_mode character varying(255) DEFAULT 'auto'::character varying NOT NULL,
+    mobile_idle_days integer DEFAULT 30 NOT NULL,
+    mobile_absolute_days integer DEFAULT 90 NOT NULL,
+    mobile_unverified_sso_hours integer DEFAULT 24 NOT NULL
 );
 
 
@@ -6671,6 +7362,13 @@ CREATE TABLE platform.authored_dashboards (
     source_path text,
     content_hash text,
     signature jsonb DEFAULT '{}'::jsonb NOT NULL,
+    pack_id text,
+    pack_version text,
+    managed boolean DEFAULT false NOT NULL,
+    template_fingerprint text,
+    parameter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL,
+    folder_id uuid,
+    folder_template boolean DEFAULT false NOT NULL,
     CONSTRAINT authored_dashboards_dashboard_ref_range CHECK (((dashboard_ref >= 1000000) AND (dashboard_ref <= 9999999))),
     CONSTRAINT authored_dashboards_source_type_check CHECK (((source_type IS NULL) OR (source_type = ANY (ARRAY['upload'::text, 'github'::text, 'first_party'::text]))))
 );
@@ -7093,6 +7791,24 @@ CREATE TABLE platform.availability_source_profiles (
 
 
 --
+-- Name: background_job_health; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.background_job_health (
+    name text NOT NULL,
+    schedule text,
+    interval_seconds integer,
+    last_completed_at timestamp without time zone,
+    overdue_at timestamp without time zone,
+    overdue_alert text,
+    interruptions integer DEFAULT 0 NOT NULL,
+    last_interrupted_at timestamp without time zone,
+    last_interruption text,
+    interrupted_alert text
+);
+
+
+--
 -- Name: bgp_routing_info; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -7109,6 +7825,52 @@ CREATE TABLE platform.bgp_routing_info (
     flow_count integer DEFAULT 0,
     metadata jsonb,
     created_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text)
+);
+
+
+--
+-- Name: bmp_peer_sessions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.bmp_peer_sessions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    router_ip text NOT NULL,
+    peer_type integer DEFAULT 0 NOT NULL,
+    peer_distinguisher text DEFAULT ''::text NOT NULL,
+    peer_ip text NOT NULL,
+    peer_asn bigint NOT NULL,
+    peer_bgp_id text,
+    local_asn bigint,
+    state text NOT NULL,
+    confidence text NOT NULL,
+    last_transition_at timestamp without time zone NOT NULL,
+    last_reason_code integer,
+    last_reason text,
+    connection_id text NOT NULL,
+    last_stream_seq bigint,
+    unknown_or_down_since timestamp without time zone,
+    device_uid text,
+    interface_uid text,
+    interface_join_status text DEFAULT 'unmatched'::text NOT NULL,
+    interface_join_candidates text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: bmp_router_connections; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.bmp_router_connections (
+    router_ip text NOT NULL,
+    connection_id text NOT NULL,
+    state text NOT NULL,
+    connected_at timestamp without time zone NOT NULL,
+    last_seen_at timestamp without time zone NOT NULL,
+    disconnected_at timestamp without time zone,
+    last_stream_seq bigint,
+    updated_at timestamp without time zone NOT NULL
 );
 
 
@@ -7389,7 +8151,27 @@ CREATE TABLE platform.camera_archive_bindings (
     capability_state text DEFAULT 'unqualified'::text NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     CONSTRAINT camera_archive_binding_generation_positive CHECK ((generation > 0)),
-    CONSTRAINT camera_archive_binding_v1 CHECK (((schema_version = 1) AND (purpose = 'recording'::text) AND (provider = 's3_compatible'::text) AND (namespace = 'recordings/v1'::text) AND (archive_format_version = 1) AND (required_encryption = 'sse_s3_aes256'::text) AND (capability_state = 'unqualified'::text) AND (length(destination_sha256) = 64)))
+    CONSTRAINT camera_archive_binding_schema CHECK (((((schema_version = 1) AND (namespace = 'recordings/v1'::text)) OR ((schema_version = 2) AND ((octet_length(namespace) >= 1) AND (octet_length(namespace) <= 128)) AND (namespace ~ '^[a-z0-9_-]+(/[a-z0-9_-]+)*$'::text))) AND (purpose = 'recording'::text) AND (provider = 's3_compatible'::text) AND (archive_format_version = 1) AND (required_encryption = 'sse_s3_aes256'::text) AND (capability_state = 'unqualified'::text) AND (length(destination_sha256) = 64)))
+);
+
+
+--
+-- Name: camera_archive_hours; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_archive_hours (
+    archive_binding_id uuid NOT NULL,
+    camera_source_id uuid,
+    stream_profile_id uuid,
+    hour timestamp without time zone NOT NULL,
+    uploaded_bytes bigint NOT NULL,
+    uploaded_objects bigint NOT NULL,
+    uploaded_copies bigint NOT NULL,
+    removed_bytes bigint NOT NULL,
+    removed_objects bigint NOT NULL,
+    removed_copies bigint NOT NULL,
+    removed_for_space_bytes bigint NOT NULL,
+    removed_by_operator_bytes bigint NOT NULL
 );
 
 
@@ -7488,6 +8270,21 @@ CREATE TABLE platform.camera_archive_qualification_receipts (
     received_at timestamp without time zone NOT NULL,
     CONSTRAINT camera_qualification_receipt_bounds CHECK (((revision > 0) AND (receipt_sha256 ~ '^[0-9a-f]{64}$'::text))),
     CONSTRAINT camera_qualification_receipt_state CHECK ((((state = 'withdrawn'::text) AND (report IS NULL) AND (report_sha256 IS NULL)) OR ((state = 'submitted'::text) AND (report IS NOT NULL) AND (report_sha256 IS NOT NULL) AND (report_sha256 ~ '^[0-9a-f]{64}$'::text) AND (jsonb_typeof(report) = 'object'::text) AND (octet_length((report)::text) <= 16384))))
+);
+
+
+--
+-- Name: camera_archive_totals; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_archive_totals (
+    archive_binding_id uuid NOT NULL,
+    camera_source_id uuid,
+    stream_profile_id uuid,
+    cataloged boolean NOT NULL,
+    bytes bigint NOT NULL,
+    objects bigint NOT NULL,
+    copies bigint NOT NULL
 );
 
 
@@ -7627,6 +8424,212 @@ CREATE TABLE platform.camera_ingest_owners (
 
 
 --
+-- Name: camera_local_publication_intents; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_publication_intents (
+    id uuid NOT NULL,
+    recording_block_id uuid NOT NULL,
+    storage_id uuid NOT NULL,
+    block_key text NOT NULL,
+    descriptor_sha256 text NOT NULL,
+    intent_sha256 text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_local_intent_hashes CHECK (((block_key ~ '^[0-9a-f]{64}$'::text) AND (descriptor_sha256 ~ '^[0-9a-f]{64}$'::text) AND (intent_sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: camera_local_storage_bindings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_bindings (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    schema_version bigint NOT NULL,
+    storage_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    provider_resource_ref text NOT NULL,
+    profile_sha256 text NOT NULL,
+    binding_sha256 text NOT NULL,
+    provisioned_by text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_local_storage_binding_bounds CHECK (((schema_version = 1) AND (generation > 0))),
+    CONSTRAINT camera_local_storage_binding_digests CHECK (((binding_sha256 ~ '^[0-9a-f]{64}$'::text) AND (profile_sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: camera_local_storage_bootstrap_installations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_bootstrap_installations (
+    id uuid NOT NULL,
+    storage_id uuid CONSTRAINT camera_local_storage_bootstrap_installation_storage_id_not_null NOT NULL,
+    record text NOT NULL,
+    record_sha256 text CONSTRAINT camera_local_storage_bootstrap_installat_record_sha256_not_null NOT NULL,
+    confirmed_by text CONSTRAINT camera_local_storage_bootstrap_installati_confirmed_by_not_null NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_local_storage_bootstrap_installatio_inserted_at_not_null NOT NULL,
+    CONSTRAINT camera_local_storage_installation_bounds CHECK ((((octet_length(record) >= 1) AND (octet_length(record) <= 512)) AND (record_sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: camera_local_storage_bootstrap_preparations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_bootstrap_preparations (
+    id uuid NOT NULL,
+    storage_id uuid NOT NULL,
+    local_storage_binding_id uuid CONSTRAINT camera_local_storage_bootstra_local_storage_binding_id_not_null NOT NULL,
+    record text NOT NULL,
+    record_sha256 text CONSTRAINT camera_local_storage_bootstrap_preparati_record_sha256_not_null NOT NULL,
+    prepared_by text CONSTRAINT camera_local_storage_bootstrap_preparation_prepared_by_not_null NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_local_storage_bootstrap_preparation_inserted_at_not_null NOT NULL,
+    CONSTRAINT camera_local_storage_bootstrap_bounds CHECK ((((octet_length(record) >= 1) AND (octet_length(record) <= 512)) AND (record_sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: camera_local_storage_history_geneses; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_history_geneses (
+    id uuid NOT NULL,
+    storage_id uuid NOT NULL,
+    record text NOT NULL,
+    record_sha256 text NOT NULL,
+    established_by text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_local_storage_genesis_bounds CHECK ((((octet_length(record) >= 1) AND (octet_length(record) <= 1024)) AND (record_sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: camera_local_storage_qualification_reports; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_qualification_reports (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    local_storage_binding_id uuid CONSTRAINT camera_local_storage_qualific_local_storage_binding_id_not_null NOT NULL,
+    revision bigint NOT NULL,
+    report jsonb NOT NULL,
+    report_sha256 text CONSTRAINT camera_local_storage_qualification_repor_report_sha256_not_null NOT NULL,
+    issued_by text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_local_storage_report_bounds CHECK (((report_sha256 ~ '^[0-9a-f]{64}$'::text) AND (jsonb_typeof(report) = 'object'::text) AND (octet_length((report)::text) <= 8192))),
+    CONSTRAINT camera_local_storage_report_revision CHECK ((revision > 0))
+);
+
+
+--
+-- Name: camera_local_storage_qualifications; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_local_storage_qualifications (
+    storage_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    state text NOT NULL,
+    qualification_report_id uuid,
+    health jsonb,
+    policy jsonb,
+    reason text,
+    decision_sha256 text NOT NULL,
+    decided_by text NOT NULL,
+    decided_at timestamp without time zone NOT NULL,
+    CONSTRAINT camera_local_storage_qualification_bounds CHECK (((decision_sha256 ~ '^[0-9a-f]{64}$'::text) AND ((health IS NULL) OR ((jsonb_typeof(health) = 'object'::text) AND (octet_length((health)::text) <= 2048))) AND ((policy IS NULL) OR ((jsonb_typeof(policy) = 'object'::text) AND (octet_length((policy)::text) <= 2048))))),
+    CONSTRAINT camera_local_storage_qualification_revision CHECK ((revision > 0)),
+    CONSTRAINT camera_local_storage_qualification_state CHECK ((((state = 'active'::text) AND (qualification_report_id IS NOT NULL) AND (health IS NOT NULL) AND (policy IS NOT NULL) AND (reason IS NULL)) OR ((state = 'withdrawn'::text) AND (qualification_report_id IS NULL) AND (health IS NULL) AND (policy IS NULL) AND (reason IS NOT NULL))))
+);
+
+
+--
+-- Name: camera_nvr_archive_receipts; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_nvr_archive_receipts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    storage_id uuid NOT NULL,
+    block_key text NOT NULL,
+    archive_binding_id uuid NOT NULL,
+    destination_sha256 text NOT NULL,
+    recording_block_id uuid,
+    receipt_bytes bytea NOT NULL,
+    receipt_sha256 text NOT NULL,
+    objects jsonb[] NOT NULL,
+    verified_at timestamp without time zone NOT NULL,
+    recorded_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    archive_bytes bigint GENERATED ALWAYS AS (platform.camera_archive_objects_bytes(objects)) STORED NOT NULL,
+    archive_objects integer GENERATED ALWAYS AS (cardinality(objects)) STORED NOT NULL,
+    CONSTRAINT camera_nvr_archive_receipts_bounds CHECK ((((octet_length(receipt_bytes) >= 1) AND (octet_length(receipt_bytes) <= 8192)) AND (block_key ~ '^[0-9a-f]{64}$'::text) AND (destination_sha256 ~ '^[0-9a-f]{64}$'::text) AND (receipt_sha256 ~ '^[0-9a-f]{64}$'::text) AND (cardinality(objects) >= 1)))
+);
+
+
+--
+-- Name: camera_nvr_storage_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_nvr_storage_settings (
+    storage_id uuid NOT NULL,
+    budget_mode text DEFAULT 'install_default'::text NOT NULL,
+    budget_bytes bigint,
+    reserve_mode text DEFAULT 'install_default'::text NOT NULL,
+    reserve_bytes bigint,
+    revision bigint DEFAULT 1 NOT NULL,
+    applied_revision bigint,
+    sync_state text DEFAULT 'pending'::text NOT NULL,
+    last_refusal_class text,
+    applied_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_nvr_storage_settings_budget_pair CHECK ((((budget_mode = 'custom'::text) AND (budget_bytes IS NOT NULL) AND (budget_bytes > 0) AND (budget_bytes <= '1125899906842624'::bigint)) OR ((budget_mode = 'install_default'::text) AND (budget_bytes IS NULL)))),
+    CONSTRAINT camera_nvr_storage_settings_reserve_pair CHECK ((((reserve_mode = 'custom'::text) AND (reserve_bytes IS NOT NULL) AND (reserve_bytes >= 67108864) AND (reserve_bytes <= '1125899906842624'::bigint)) OR ((reserve_mode = 'install_default'::text) AND (reserve_bytes IS NULL)))),
+    CONSTRAINT camera_nvr_storage_settings_revision_and_sync CHECK (((revision >= 1) AND ((applied_revision IS NULL) OR ((applied_revision >= 1) AND (applied_revision <= revision))) AND (sync_state = ANY (ARRAY['pending'::text, 'applied'::text, 'refused'::text])) AND (((sync_state = 'refused'::text) AND (last_refusal_class IS NOT NULL) AND ((octet_length(last_refusal_class) >= 1) AND (octet_length(last_refusal_class) <= 64)) AND (last_refusal_class ~ '^[a-z0-9_.:-]+$'::text)) OR ((sync_state <> 'refused'::text) AND (last_refusal_class IS NULL))) AND ((sync_state <> 'applied'::text) OR ((applied_revision IS NOT NULL) AND (applied_at IS NOT NULL)))))
+);
+
+
+--
+-- Name: camera_nvr_storage_settings_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_nvr_storage_settings_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text CONSTRAINT camera_nvr_storage_settings_versio_version_action_type_not_null NOT NULL,
+    version_action_name text CONSTRAINT camera_nvr_storage_settings_versio_version_action_name_not_null NOT NULL,
+    version_action_inputs jsonb CONSTRAINT camera_nvr_storage_settings_vers_version_action_inputs_not_null NOT NULL,
+    version_source_id uuid NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_nvr_storage_settings_versio_version_inserted_at_not_null NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_nvr_storage_settings_version_version_updated_at_not_null NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
+);
+
+
+--
+-- Name: camera_ptz_audits; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_ptz_audits (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    session_id uuid,
+    event_kind text NOT NULL,
+    actor_id text NOT NULL,
+    started_at timestamp without time zone,
+    ended_at timestamp without time zone,
+    pan integer,
+    tilt integer,
+    zoom integer,
+    preset_id text,
+    preset_name text,
+    reason text,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_ptz_audits_valid CHECK (((event_kind = ANY (ARRAY['control_taken'::text, 'movement'::text, 'preset'::text, 'control_released'::text, 'refused'::text])) AND (btrim(actor_id) <> ''::text) AND ((event_kind = 'refused'::text) OR (session_id IS NOT NULL)) AND ((event_kind <> 'preset'::text) OR (preset_id IS NOT NULL)) AND ((event_kind <> ALL (ARRAY['movement'::text, 'control_released'::text, 'refused'::text])) OR (reason IS NOT NULL)) AND ((event_kind <> 'movement'::text) OR ((started_at IS NOT NULL) AND (ended_at IS NOT NULL) AND (ended_at >= started_at) AND (pan IS NOT NULL) AND (tilt IS NOT NULL) AND (zoom IS NOT NULL))) AND ((COALESCE(pan, 0) >= '-100'::integer) AND (COALESCE(pan, 0) <= 100)) AND ((COALESCE(tilt, 0) >= '-100'::integer) AND (COALESCE(tilt, 0) <= 100)) AND ((COALESCE(zoom, 0) >= '-100'::integer) AND (COALESCE(zoom, 0) <= 100))))
+);
+
+
+--
 -- Name: camera_recorder_claims; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -7648,6 +8651,98 @@ CREATE TABLE platform.camera_recorder_claims (
     CONSTRAINT camera_recorder_active_claim_present CHECK (((state = 'released'::text) OR ((claim_token IS NOT NULL) AND (ingest_epoch > 0) AND (recorder_epoch > 0) AND (relay_session_id IS NOT NULL) AND (media_ingest_id IS NOT NULL) AND (storage_id IS NOT NULL) AND (lease_expires_at IS NOT NULL)))),
     CONSTRAINT camera_recorder_epoch_nonnegative CHECK ((recorder_epoch >= 0)),
     CONSTRAINT camera_recorder_sequence_nonnegative CHECK ((next_block_sequence >= 0))
+);
+
+
+--
+-- Name: camera_recording_access_audits; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_access_audits (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    event_kind text NOT NULL,
+    actor_id text NOT NULL,
+    camera_source_id uuid,
+    stream_profile_id uuid,
+    recording_hold_id uuid,
+    window_start_us bigint NOT NULL,
+    window_end_us bigint NOT NULL,
+    source_mode text,
+    time_basis text,
+    segment_count bigint,
+    details jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_access_audits_valid CHECK (((window_end_us > window_start_us) AND (event_kind = ANY (ARRAY['playlist_window'::text, 'hold_placed'::text, 'hold_released'::text, 'semantic_search'::text, 'evidence_exported'::text])) AND ((event_kind = 'semantic_search'::text) OR (camera_source_id IS NOT NULL)) AND (btrim(actor_id) <> ''::text) AND (octet_length(actor_id) <= 255) AND ((source_mode IS NULL) OR (source_mode = ANY (ARRAY['auto'::text, 'local'::text, 'archive'::text]))) AND ((time_basis IS NULL) OR (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text]))) AND ((segment_count IS NULL) OR (segment_count >= 0))))
+);
+
+
+--
+-- Name: camera_recording_archive_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_archive_settings (
+    id text DEFAULT 'deployment'::text NOT NULL,
+    active_archive_binding_id uuid,
+    writer_credential_secret_id uuid,
+    reader_credential_secret_id uuid,
+    archive_enabled boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    retention_credential_secret_id uuid,
+    local_high_water_percent bigint DEFAULT 90 CONSTRAINT camera_recording_archive_sett_local_high_water_percent_not_null NOT NULL,
+    local_low_water_percent bigint DEFAULT 80 CONSTRAINT camera_recording_archive_setti_local_low_water_percent_not_null NOT NULL,
+    max_local_age_mode text DEFAULT 'limited'::text NOT NULL,
+    max_local_age_seconds bigint DEFAULT 86400,
+    local_window_alert_mode text DEFAULT 'enabled'::text CONSTRAINT camera_recording_archive_setti_local_window_alert_mode_not_null NOT NULL,
+    local_window_alert_seconds bigint DEFAULT 3600,
+    local_only_full_policy text,
+    local_only_full_policy_confirmed_by_id text,
+    local_only_full_policy_confirmed_at timestamp without time zone,
+    local_only_target_mode text DEFAULT 'target'::text CONSTRAINT camera_recording_archive_settin_local_only_target_mode_not_null NOT NULL,
+    local_only_retention_target_seconds bigint DEFAULT 604800,
+    local_only_max_age_mode text DEFAULT 'unlimited'::text CONSTRAINT camera_recording_archive_setti_local_only_max_age_mode_not_null NOT NULL,
+    local_only_max_age_seconds bigint,
+    archive_retention_mode text DEFAULT 'limited'::text CONSTRAINT camera_recording_archive_settin_archive_retention_mode_not_null NOT NULL,
+    archive_retention_days bigint DEFAULT 30,
+    object_budget_mode text DEFAULT 'unlimited'::text NOT NULL,
+    object_budget_bytes bigint,
+    object_high_water_percent bigint DEFAULT 90 CONSTRAINT camera_recording_archive_set_object_high_water_percent_not_null NOT NULL,
+    object_low_water_percent bigint DEFAULT 80 CONSTRAINT camera_recording_archive_sett_object_low_water_percent_not_null NOT NULL,
+    object_capacity_policy text,
+    object_capacity_policy_confirmed_by_id text,
+    object_capacity_policy_confirmed_at timestamp without time zone,
+    object_price_per_gib_month numeric,
+    CONSTRAINT camera_archive_settings_archive_retention CHECK ((((archive_retention_mode = 'limited'::text) AND (archive_retention_days IS NOT NULL) AND ((archive_retention_days >= 1) AND (archive_retention_days <= 3650))) OR ((archive_retention_mode = 'unlimited'::text) AND (archive_retention_days IS NULL)))),
+    CONSTRAINT camera_archive_settings_local_only_full_policy CHECK ((((local_only_full_policy IS NULL) AND (local_only_full_policy_confirmed_by_id IS NULL) AND (local_only_full_policy_confirmed_at IS NULL)) OR ((local_only_full_policy IS NOT NULL) AND (local_only_full_policy = ANY (ARRAY['overwrite_oldest'::text, 'stop_when_full'::text])) AND (local_only_full_policy_confirmed_by_id IS NOT NULL) AND (btrim(local_only_full_policy_confirmed_by_id) <> ''::text) AND (local_only_full_policy_confirmed_at IS NOT NULL)))),
+    CONSTRAINT camera_archive_settings_local_only_max_age CHECK ((((local_only_max_age_mode = 'limited'::text) AND (local_only_max_age_seconds IS NOT NULL) AND ((local_only_max_age_seconds >= 3600) AND (local_only_max_age_seconds <= 315360000))) OR ((local_only_max_age_mode = 'unlimited'::text) AND (local_only_max_age_seconds IS NULL)))),
+    CONSTRAINT camera_archive_settings_local_only_target CHECK ((((local_only_target_mode = 'target'::text) AND (local_only_retention_target_seconds IS NOT NULL) AND ((local_only_retention_target_seconds >= 3600) AND (local_only_retention_target_seconds <= 315360000))) OR ((local_only_target_mode = 'none'::text) AND (local_only_retention_target_seconds IS NULL)))),
+    CONSTRAINT camera_archive_settings_local_watermarks CHECK ((((local_high_water_percent >= 50) AND (local_high_water_percent <= 95)) AND (local_low_water_percent >= 40) AND (local_low_water_percent <= (local_high_water_percent - 5)))),
+    CONSTRAINT camera_archive_settings_local_window_alert CHECK ((((local_window_alert_mode = 'enabled'::text) AND (local_window_alert_seconds IS NOT NULL) AND ((local_window_alert_seconds >= 60) AND (local_window_alert_seconds <= 31536000))) OR ((local_window_alert_mode = 'disabled'::text) AND (local_window_alert_seconds IS NULL)))),
+    CONSTRAINT camera_archive_settings_max_local_age CHECK ((((max_local_age_mode = 'limited'::text) AND (max_local_age_seconds IS NOT NULL) AND ((max_local_age_seconds >= 3600) AND (max_local_age_seconds <= 315360000))) OR ((max_local_age_mode = 'unlimited'::text) AND (max_local_age_seconds IS NULL)))),
+    CONSTRAINT camera_archive_settings_object_budget CHECK ((((object_budget_mode = 'limited'::text) AND (object_budget_bytes IS NOT NULL) AND (object_budget_bytes >= 1073741824)) OR ((object_budget_mode = 'unlimited'::text) AND (object_budget_bytes IS NULL)))),
+    CONSTRAINT camera_archive_settings_object_capacity_policy CHECK (((((object_capacity_policy IS NULL) AND (object_capacity_policy_confirmed_by_id IS NULL) AND (object_capacity_policy_confirmed_at IS NULL)) OR ((object_capacity_policy IS NOT NULL) AND (object_capacity_policy = ANY (ARRAY['reap_oldest'::text, 'stop_archiving'::text])) AND (object_capacity_policy_confirmed_by_id IS NOT NULL) AND (btrim(object_capacity_policy_confirmed_by_id) <> ''::text) AND (object_capacity_policy_confirmed_at IS NOT NULL))) AND ((object_budget_mode = 'unlimited'::text) OR (object_capacity_policy IS NOT NULL)))),
+    CONSTRAINT camera_archive_settings_object_price CHECK (((object_price_per_gib_month >= (0)::numeric) AND (object_price_per_gib_month <= (1000)::numeric))),
+    CONSTRAINT camera_archive_settings_object_watermarks CHECK ((((object_high_water_percent >= 50) AND (object_high_water_percent <= 95)) AND (object_low_water_percent >= 40) AND (object_low_water_percent <= (object_high_water_percent - 5)))),
+    CONSTRAINT camera_recording_archive_settings_singleton CHECK ((id = 'deployment'::text))
+);
+
+
+--
+-- Name: camera_recording_archive_settings_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_archive_settings_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text CONSTRAINT camera_recording_archive_settings__version_action_type_not_null NOT NULL,
+    version_action_name text CONSTRAINT camera_recording_archive_settings__version_action_name_not_null NOT NULL,
+    version_action_inputs jsonb CONSTRAINT camera_recording_archive_setting_version_action_inputs_not_null NOT NULL,
+    version_source_id text CONSTRAINT camera_recording_archive_settings_ve_version_source_id_not_null NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_recording_archive_settings__version_inserted_at_not_null NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT camera_recording_archive_settings_v_version_updated_at_not_null NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
 );
 
 
@@ -7681,9 +8776,13 @@ CREATE TABLE platform.camera_recording_blocks (
     archive_manifest_dispatch_id uuid,
     archive_manifest_verification_sha256 text,
     archive_published_at timestamp without time zone,
+    reconciliation_state text DEFAULT 'unresolved'::text NOT NULL,
+    reconciled_at timestamp without time zone,
+    reconciliation_detail jsonb,
     CONSTRAINT camera_block_counters_valid CHECK (((ingest_epoch > 0) AND (recorder_epoch > 0) AND (block_sequence >= 0) AND (upload_epoch >= 0))),
     CONSTRAINT camera_block_descriptor_present CHECK ((((state = 'open_local'::text) AND (descriptor IS NULL) AND (descriptor_sha256 IS NULL)) OR ((state = ANY (ARRAY['sealed'::text, 'uploading'::text])) AND (descriptor IS NOT NULL) AND (descriptor_sha256 IS NOT NULL) AND (length(descriptor_sha256) = 64)))),
     CONSTRAINT camera_block_publication_identity CHECK ((((archive_manifest_dispatch_id IS NULL) AND (archive_manifest_verification_sha256 IS NULL) AND (archive_published_at IS NULL)) OR ((archive_manifest_dispatch_id IS NOT NULL) AND (archive_manifest_verification_sha256 IS NOT NULL) AND (archive_manifest_verification_sha256 ~ '^[0-9a-f]{64}$'::text) AND (archive_published_at IS NOT NULL) AND (archive_binding_id IS NOT NULL) AND (state = ANY (ARRAY['sealed'::text, 'uploading'::text]))))),
+    CONSTRAINT camera_block_reconciliation_state_valid CHECK (((reconciliation_state = ANY (ARRAY['unresolved'::text, 'adopted'::text, 'block_absent'::text, 'unrecoverable_journal'::text])) AND (((reconciliation_state = 'unresolved'::text) AND (reconciled_at IS NULL) AND (reconciliation_detail IS NULL)) OR ((reconciliation_state = 'adopted'::text) AND (reconciled_at IS NOT NULL) AND (state = ANY (ARRAY['sealed'::text, 'uploading'::text]))) OR ((reconciliation_state = ANY (ARRAY['block_absent'::text, 'unrecoverable_journal'::text])) AND (reconciled_at IS NOT NULL) AND (state = 'open_local'::text))))),
     CONSTRAINT camera_block_upload_lease_present CHECK (((state <> 'uploading'::text) OR ((upload_token IS NOT NULL) AND (upload_epoch > 0) AND (upload_expires_at IS NOT NULL))))
 );
 
@@ -7702,6 +8801,261 @@ CREATE TABLE platform.camera_recording_control (
     received_at timestamp without time zone,
     CONSTRAINT camera_recording_control_singleton CHECK ((id = 'deployment'::text)),
     CONSTRAINT camera_recording_control_state CHECK ((((NOT stopped) AND (deployment_ref IS NULL) AND (generation IS NULL) AND (revision IS NULL) AND (desired_digest IS NULL) AND (received_at IS NULL)) OR (stopped AND (deployment_ref IS NOT NULL) AND (generation IS NOT NULL) AND (generation > 0) AND (revision IS NOT NULL) AND (revision > 0) AND (desired_digest IS NOT NULL) AND (desired_digest ~ '^[0-9a-f]{64}$'::text) AND (received_at IS NOT NULL))))
+);
+
+
+--
+-- Name: camera_recording_dispositions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_dispositions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    operation_id uuid NOT NULL,
+    catalog_entry_id uuid,
+    storage_id uuid NOT NULL,
+    block_key text NOT NULL,
+    copy text NOT NULL,
+    reason text NOT NULL,
+    settings_revision text,
+    effective_settings jsonb DEFAULT '{}'::jsonb NOT NULL,
+    hold_check_result jsonb DEFAULT '{}'::jsonb NOT NULL,
+    local_copy_remained boolean,
+    step text NOT NULL,
+    error_class text,
+    actor_id text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_dispositions_valid CHECK (((block_key ~ '^[0-9a-f]{64}$'::text) AND (copy = ANY (ARRAY['local'::text, 'archive'::text])) AND (reason = ANY (ARRAY['budget'::text, 'max_local_age'::text, 'local_only_overwrite'::text, 'local_only_max_age'::text, 'object_retention'::text, 'object_capacity'::text, 'operator_quarantine'::text, 'archive_loss_accepted'::text])) AND ((reason = 'operator_quarantine'::text) OR (catalog_entry_id IS NOT NULL)) AND ((settings_revision IS NULL) OR ((btrim(settings_revision) <> ''::text) AND (octet_length(settings_revision) <= 128))) AND ((copy = 'archive'::text) OR (local_copy_remained IS NULL)) AND (step = ANY (ARRAY['requested'::text, 'executed'::text, 'verified_absent'::text, 'failed'::text])) AND (((step = 'failed'::text) AND (error_class IS NOT NULL) AND ((octet_length(error_class) >= 1) AND (octet_length(error_class) <= 64)) AND (error_class ~ '^[a-z0-9_.:-]+$'::text)) OR ((step <> 'failed'::text) AND (error_class IS NULL))) AND (btrim(actor_id) <> ''::text) AND (octet_length(actor_id) <= 128)))
+);
+
+
+--
+-- Name: camera_recording_event_outbox; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_event_outbox (
+    id bigint NOT NULL,
+    payload jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT timezone('UTC'::text, now()) NOT NULL,
+    CONSTRAINT recording_event_wire_limit CHECK ((octet_length((payload)::text) <= 4096))
+);
+
+
+--
+-- Name: camera_recording_event_outbox_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+CREATE SEQUENCE platform.camera_recording_event_outbox_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: camera_recording_event_outbox_id_seq; Type: SEQUENCE OWNED BY; Schema: platform; Owner: -
+--
+
+ALTER SEQUENCE platform.camera_recording_event_outbox_id_seq OWNED BY platform.camera_recording_event_outbox.id;
+
+
+--
+-- Name: camera_recording_event_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_event_settings (
+    id boolean DEFAULT true NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT camera_recording_event_settings_id_check CHECK (id)
+);
+
+
+--
+-- Name: camera_recording_gaps; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_gaps (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid,
+    policy_id uuid,
+    storage_id uuid,
+    run_id text,
+    clock_epoch text,
+    start_us bigint NOT NULL,
+    end_us bigint,
+    media_gap_ns bigint,
+    time_basis text DEFAULT 'received'::text NOT NULL,
+    time_uncertainty_us bigint,
+    reason text NOT NULL,
+    detail_class text,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_gaps_interval_valid CHECK ((((end_us IS NULL) OR (end_us >= start_us)) AND ((media_gap_ns IS NULL) OR (media_gap_ns >= 0)) AND (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text])) AND ((time_basis <> 'received'::text) OR (time_uncertainty_us IS NULL)) AND ((time_uncertainty_us IS NULL) OR (time_uncertainty_us >= 0)) AND (reason = ANY (ARRAY['handover_overflow'::text, 'keyframe_wait'::text, 'source_unavailable'::text, 'epoch_change'::text, 'nvr_refused'::text, 'block_absent'::text, 'run_stopped'::text, 'incomplete_tail'::text, 'quarantined'::text, 'archive_capacity_exhausted'::text])) AND ((detail_class IS NULL) OR (((octet_length(detail_class) >= 1) AND (octet_length(detail_class) <= 64)) AND (detail_class ~ '^[a-z0-9_:-]+$'::text)))))
+);
+
+
+--
+-- Name: camera_recording_holds; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_holds (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid,
+    start_us bigint NOT NULL,
+    end_us bigint NOT NULL,
+    kind text NOT NULL,
+    reason text NOT NULL,
+    created_by_id text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    accepted_at timestamp without time zone,
+    released_by_id text,
+    released_at timestamp without time zone,
+    release_reason text,
+    unavailable_blocks jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_holds_bounds_and_kind CHECK (((end_us > start_us) AND (kind = ANY (ARRAY['investigation'::text, 'export'::text])) AND (btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024) AND (btrim(created_by_id) <> ''::text) AND (octet_length(created_by_id) <= 128))),
+    CONSTRAINT camera_recording_holds_state_lifecycle CHECK ((((state = 'pending'::text) AND (accepted_at IS NULL) AND (released_by_id IS NULL) AND (released_at IS NULL) AND (release_reason IS NULL)) OR ((state = 'accepted'::text) AND (accepted_at IS NOT NULL) AND (released_by_id IS NULL) AND (released_at IS NULL) AND (release_reason IS NULL)) OR ((state = 'released'::text) AND (accepted_at IS NOT NULL) AND (released_by_id IS NOT NULL) AND (btrim(released_by_id) <> ''::text) AND (octet_length(released_by_id) <= 128) AND (released_at IS NOT NULL) AND (released_at >= accepted_at) AND ((release_reason IS NULL) OR ((btrim(release_reason) <> ''::text) AND (octet_length(release_reason) <= 1024))))))
+);
+
+
+--
+-- Name: camera_recording_holds_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_holds_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text NOT NULL,
+    version_action_name text NOT NULL,
+    version_action_inputs jsonb NOT NULL,
+    version_source_id uuid NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
+);
+
+
+--
+-- Name: camera_recording_operations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_operations (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    kind text NOT NULL,
+    actor_id text NOT NULL,
+    camera_source_id uuid,
+    stream_profile_id uuid,
+    recording_block_id uuid,
+    block_key text,
+    storage_id uuid,
+    member_name text,
+    archive_binding_id uuid,
+    state text DEFAULT 'running'::text NOT NULL,
+    error_class text,
+    result_summary jsonb DEFAULT '{}'::jsonb NOT NULL,
+    started_at timestamp without time zone NOT NULL,
+    deadline_at timestamp without time zone NOT NULL,
+    finished_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_operations_lifecycle CHECK (((deadline_at >= started_at) AND (((state = 'running'::text) AND (finished_at IS NULL) AND (error_class IS NULL)) OR ((state = 'succeeded'::text) AND (finished_at IS NOT NULL) AND (error_class IS NULL)) OR ((state = ANY (ARRAY['failed'::text, 'outcome_unknown'::text])) AND (finished_at IS NOT NULL)))))
+);
+
+
+--
+-- Name: camera_recording_policies; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_policies (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid NOT NULL,
+    mode text DEFAULT 'off'::text NOT NULL,
+    nvr_member text,
+    storage text DEFAULT 'local_only'::text NOT NULL,
+    archive_retention_override_mode text DEFAULT 'inherit'::text CONSTRAINT camera_recording_policies_archive_retention_override_m_not_null NOT NULL,
+    archive_retention_days_override bigint,
+    policy_revision bigint DEFAULT 1 NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    visual_index_mode text DEFAULT 'off'::text NOT NULL,
+    visual_index_min_interval_ms bigint DEFAULT 2000 NOT NULL,
+    visual_index_max_frames_per_block bigint DEFAULT 64 CONSTRAINT camera_recording_policies_visual_index_max_frames_per__not_null NOT NULL,
+    CONSTRAINT camera_recording_policies_archive_override CHECK ((((archive_retention_override_mode = 'limited'::text) AND (archive_retention_days_override IS NOT NULL) AND ((archive_retention_days_override >= 1) AND (archive_retention_days_override <= 3650))) OR ((archive_retention_override_mode = ANY (ARRAY['inherit'::text, 'unlimited'::text])) AND (archive_retention_days_override IS NULL)))),
+    CONSTRAINT camera_recording_policies_mode_member CHECK (((mode = ANY (ARRAY['off'::text, 'continuous'::text])) AND (storage = ANY (ARRAY['local_and_archive'::text, 'local_only'::text])) AND (policy_revision >= 1) AND (((mode = 'off'::text) AND ((nvr_member IS NULL) OR (nvr_member ~ '^[a-z0-9][a-z0-9-]{0,62}$'::text))) OR ((mode = 'continuous'::text) AND (nvr_member IS NOT NULL) AND (nvr_member ~ '^[a-z0-9][a-z0-9-]{0,62}$'::text))))),
+    CONSTRAINT camera_recording_policies_visual_index CHECK (((visual_index_mode = ANY (ARRAY['off'::text, 'keyframes'::text])) AND ((visual_index_min_interval_ms >= 500) AND (visual_index_min_interval_ms <= 60000)) AND ((visual_index_max_frames_per_block >= 1) AND (visual_index_max_frames_per_block <= 512))))
+);
+
+
+--
+-- Name: camera_recording_policies_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_policies_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text NOT NULL,
+    version_action_name text NOT NULL,
+    version_action_inputs jsonb CONSTRAINT camera_recording_policies_versio_version_action_inputs_not_null NOT NULL,
+    version_source_id uuid NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
+);
+
+
+--
+-- Name: camera_recording_rules; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_rules (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    name text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    priority bigint NOT NULL,
+    target_query text NOT NULL,
+    action text NOT NULL,
+    stream text,
+    stream_name text,
+    storage text,
+    visual_index boolean,
+    retention_mode text,
+    retention_days bigint,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_recording_rules_fields_check CHECK (
+CASE action
+    WHEN 'do_not_record'::text THEN (num_nonnulls(stream, stream_name, storage, visual_index, retention_mode, retention_days) = 0)
+    WHEN 'record'::text THEN ((num_nulls(stream, storage, visual_index, retention_mode) = 0) AND (stream = ANY (ARRAY['highest'::text, 'lowest'::text, 'named'::text])) AND ((stream = 'named'::text) = (stream_name IS NOT NULL)) AND (storage = ANY (ARRAY['installation'::text, 'local_and_archive'::text, 'local_only'::text])) AND (retention_mode = ANY (ARRAY['installation'::text, 'limited'::text, 'unlimited'::text])) AND ((retention_mode = 'limited'::text) = (retention_days IS NOT NULL)) AND COALESCE(((retention_days >= 1) AND (retention_days <= 3650)), true))
+    ELSE false
+END),
+    CONSTRAINT camera_recording_rules_priority_check CHECK ((priority >= 0))
+);
+
+
+--
+-- Name: camera_recording_rules_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_recording_rules_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text NOT NULL,
+    version_action_name text NOT NULL,
+    version_action_inputs jsonb NOT NULL,
+    version_source_id uuid NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
 );
 
 
@@ -7730,7 +9084,40 @@ CREATE TABLE platform.camera_relay_sessions (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     viewer_count integer DEFAULT 0 NOT NULL,
-    source_incarnation_id uuid
+    source_incarnation_id uuid,
+    close_command_id uuid
+);
+
+
+--
+-- Name: camera_snapshots; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_snapshots (
+    camera_source_id uuid NOT NULL,
+    image bytea,
+    captured_at timestamp without time zone,
+    request_id uuid NOT NULL,
+    requested_at timestamp without time zone NOT NULL,
+    next_request_at timestamp without time zone NOT NULL,
+    failure_class text,
+    CONSTRAINT camera_snapshots_image_valid CHECK ((((image IS NULL) = (captured_at IS NULL)) AND ((image IS NULL) OR (octet_length(image) <= 262144))))
+);
+
+
+--
+-- Name: camera_source_lifecycle_events; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_source_lifecycle_events (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    from_state text NOT NULL,
+    to_state text NOT NULL,
+    reason text,
+    actor text NOT NULL,
+    occurred_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_source_lifecycle_events_valid CHECK (((from_state = ANY (ARRAY['active'::text, 'missing'::text, 'retired'::text])) AND (to_state = ANY (ARRAY['active'::text, 'missing'::text, 'retired'::text])) AND (btrim(actor) <> ''::text)))
 );
 
 
@@ -7755,7 +9142,18 @@ CREATE TABLE platform.camera_sources (
     last_activity_at timestamp without time zone,
     last_event_at timestamp without time zone,
     last_event_type text,
-    last_event_message text
+    last_event_message text,
+    discovery_assignment_id uuid,
+    missing_since timestamp without time zone,
+    retired_at timestamp without time zone,
+    retired_reason text,
+    retired_by text,
+    still_reported_at timestamp without time zone,
+    ptz_capabilities jsonb,
+    sensor_kind text,
+    CONSTRAINT camera_sources_lifecycle_valid CHECK (((retired_reason IS NULL) OR (retired_reason = ANY (ARRAY['device_deleted'::text, 'vendor_removed'::text, 'operator_removed'::text])))),
+    CONSTRAINT camera_sources_retired_fields_paired CHECK (((retired_at IS NULL) = (retired_reason IS NULL))),
+    CONSTRAINT camera_sources_retired_not_missing CHECK (((retired_at IS NULL) OR (missing_since IS NULL)))
 );
 
 
@@ -7776,7 +9174,119 @@ CREATE TABLE platform.camera_stream_profiles (
     last_seen_at timestamp without time zone,
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    source_origin text
+);
+
+
+--
+-- Name: camera_visual_clip_captions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_visual_clip_captions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    visual_frame_id uuid,
+    start_us bigint NOT NULL,
+    end_us bigint NOT NULL,
+    time_basis text DEFAULT 'received'::text NOT NULL,
+    caption_text text NOT NULL,
+    action_tags text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    caption_embedding platform.vector,
+    embedding_dim bigint,
+    vlm_model_id text NOT NULL,
+    prompt_version text DEFAULT 'v1'::text NOT NULL,
+    embedder_model_id text,
+    embedder_model_version text,
+    generated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    caption_tsv tsvector GENERATED ALWAYS AS (platform.camera_caption_tsvector(caption_text, action_tags)) STORED,
+    CONSTRAINT camera_visual_clip_captions_valid CHECK (((end_us >= start_us) AND (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text])) AND (btrim(caption_text) <> ''::text) AND (octet_length(caption_text) <= 4096) AND (btrim(vlm_model_id) <> ''::text) AND (btrim(prompt_version) <> ''::text) AND ((caption_embedding IS NULL) OR ((embedding_dim = ANY (ARRAY[(512)::bigint, (768)::bigint, (1152)::bigint])) AND (platform.vector_dims(caption_embedding) = embedding_dim)))))
+);
+
+
+--
+-- Name: camera_visual_embeddings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_visual_embeddings (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    visual_frame_id uuid NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid NOT NULL,
+    timeline_ts_us bigint NOT NULL,
+    region_kind text NOT NULL,
+    region_index bigint DEFAULT 0 NOT NULL,
+    object_class text,
+    confidence double precision,
+    bbox jsonb,
+    dominant_colors text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    model_id text NOT NULL,
+    model_version text NOT NULL,
+    embedding_dim bigint NOT NULL,
+    embedding platform.vector NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_visual_embeddings_valid CHECK (((region_kind = ANY (ARRAY['scene'::text, 'crop'::text])) AND (region_index >= 0) AND ((confidence IS NULL) OR ((confidence >= (0.0)::double precision) AND (confidence <= (1.0)::double precision))) AND ((region_kind <> 'scene'::text) OR (bbox IS NULL)) AND (embedding_dim = ANY (ARRAY[(512)::bigint, (768)::bigint])) AND (platform.vector_dims(embedding) = embedding_dim) AND (btrim(model_id) <> ''::text) AND (btrim(model_version) <> ''::text)))
+);
+
+
+--
+-- Name: camera_visual_frames; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_visual_frames (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid NOT NULL,
+    fragment_sequence bigint NOT NULL,
+    media_pts_ns bigint NOT NULL,
+    timeline_ts_us bigint NOT NULL,
+    time_basis text NOT NULL,
+    scene_suppressed boolean DEFAULT false NOT NULL,
+    detector_model_id text NOT NULL,
+    detector_model_version text NOT NULL,
+    detections jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    thumbnail_jpeg bytea,
+    CONSTRAINT camera_visual_frames_thumbnail_jpeg_size CHECK (((thumbnail_jpeg IS NULL) OR (octet_length(thumbnail_jpeg) <= 65536))),
+    CONSTRAINT camera_visual_frames_valid CHECK (((fragment_sequence >= 0) AND (media_pts_ns >= 0) AND (time_basis = ANY (ARRAY['received'::text, 'camera_reported'::text])) AND (btrim(detector_model_id) <> ''::text) AND (btrim(detector_model_version) <> ''::text)))
+);
+
+
+--
+-- Name: camera_visual_index_jobs; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.camera_visual_index_jobs (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    camera_source_id uuid NOT NULL,
+    stream_profile_id uuid NOT NULL,
+    job_kind text DEFAULT 'live'::text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    attempt_count bigint DEFAULT 0 NOT NULL,
+    max_attempts bigint DEFAULT 5 NOT NULL,
+    detector_model_id text DEFAULT 'rtdetr-r18'::text NOT NULL,
+    detector_model_version text DEFAULT '2026.1'::text NOT NULL,
+    embedder_model_id text DEFAULT 'siglip-b16-384'::text NOT NULL,
+    embedder_model_version text DEFAULT '2026.1'::text NOT NULL,
+    embedding_dim bigint DEFAULT 768 NOT NULL,
+    sampled_fragments jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    descriptor_sha256 text NOT NULL,
+    last_error_class text,
+    dispatched_at timestamp without time zone,
+    completed_at timestamp without time zone,
+    deadline_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT camera_visual_index_jobs_valid CHECK (((job_kind = ANY (ARRAY['live'::text, 'backfill'::text])) AND (state = ANY (ARRAY['pending'::text, 'dispatched'::text, 'completed'::text, 'cancelled'::text, 'failed_terminal'::text])) AND (attempt_count >= 0) AND (max_attempts >= 1) AND (embedding_dim = ANY (ARRAY[(512)::bigint, (768)::bigint])) AND (btrim(detector_model_id) <> ''::text) AND (btrim(detector_model_version) <> ''::text) AND (btrim(embedder_model_id) <> ''::text) AND (btrim(embedder_model_version) <> ''::text) AND (descriptor_sha256 ~ '^[0-9a-f]{64}$'::text) AND ((last_error_class IS NULL) OR (((octet_length(last_error_class) >= 1) AND (octet_length(last_error_class) <= 64)) AND (last_error_class ~ '^[a-z0-9_:-]+$'::text)))))
 );
 
 
@@ -7840,6 +9350,37 @@ CREATE TABLE platform.capacity_forecasts (
     CONSTRAINT capacity_forecasts_horizon_seconds_check CHECK ((horizon_seconds > 0)),
     CONSTRAINT capacity_forecasts_sample_count_check CHECK ((sample_count >= 0)),
     CONSTRAINT capacity_forecasts_status_check CHECK ((status = ANY (ARRAY['projected'::text, 'skipped'::text])))
+);
+
+
+--
+-- Name: catalog_repositories; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.catalog_repositories (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    name text NOT NULL,
+    mode text DEFAULT 'release_catalog'::text NOT NULL,
+    provider_type text DEFAULT 'github'::text NOT NULL,
+    repo_url text NOT NULL,
+    branch text DEFAULT 'main'::text NOT NULL,
+    base_path text DEFAULT 'packs'::text NOT NULL,
+    push_strategy text DEFAULT 'pull_request'::text NOT NULL,
+    index_asset_name text DEFAULT 'serviceradar-pack-index.json'::text NOT NULL,
+    signing_key_id text,
+    signing_public_key text,
+    credential_secret_id uuid,
+    builtin boolean DEFAULT false NOT NULL,
+    is_default boolean DEFAULT false NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    auto_reconcile boolean DEFAULT false NOT NULL,
+    last_sync_at timestamp without time zone,
+    last_sync_error text,
+    last_sync_summary jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    created_by_id uuid,
+    CONSTRAINT catalog_repositories_valid_contract CHECK (((mode = ANY (ARRAY['release_catalog'::text, 'gitops_tree'::text])) AND (provider_type = ANY (ARRAY['github'::text, 'gitlab'::text, 'gitea'::text, 'portal'::text])) AND (push_strategy = ANY (ARRAY['pull_request'::text, 'direct_commit'::text])) AND (btrim(name) <> ''::text) AND (btrim(repo_url) <> ''::text) AND (repo_url ~ '^https://'::text) AND (btrim(branch) <> ''::text) AND (btrim(base_path) <> ''::text) AND (btrim(index_asset_name) <> ''::text) AND ((mode <> 'release_catalog'::text) OR ((signing_key_id IS NOT NULL) AND (btrim(signing_key_id) <> ''::text) AND (signing_public_key IS NOT NULL) AND (btrim(signing_public_key) <> ''::text))) AND ((mode <> 'gitops_tree'::text) OR ((provider_type = ANY (ARRAY['github'::text, 'gitlab'::text, 'gitea'::text])) AND (credential_secret_id IS NOT NULL)))))
 );
 
 
@@ -7913,61 +9454,6 @@ CREATE TABLE platform.cli_sessions (
 
 
 --
--- Name: cold_chunk_exports; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.cold_chunk_exports (
-    id bigint NOT NULL,
-    table_name text NOT NULL,
-    chunk_name text NOT NULL,
-    range_start timestamp with time zone NOT NULL,
-    range_end timestamp with time zone NOT NULL,
-    object_keys text[] DEFAULT '{}'::text[] NOT NULL,
-    row_count bigint,
-    bytes bigint,
-    content_checksum text,
-    status text DEFAULT 'pending'::text NOT NULL,
-    attempts integer DEFAULT 0 NOT NULL,
-    last_error text,
-    exported_at timestamp with time zone,
-    verified_at timestamp with time zone,
-    pruned_at timestamp with time zone,
-    inserted_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT cold_chunk_exports_range_valid CHECK ((range_end > range_start)),
-    CONSTRAINT cold_chunk_exports_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'exported'::text, 'verified'::text, 'quarantined'::text, 'pruned'::text])))
-);
-
-
---
--- Name: cold_chunk_exports_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
---
-
-ALTER TABLE platform.cold_chunk_exports ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME platform.cold_chunk_exports_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
-
---
--- Name: cold_tier_boundaries; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.cold_tier_boundaries (
-    table_name text NOT NULL,
-    frontier timestamp with time zone,
-    query_boundary timestamp with time zone,
-    boundary_acked_at timestamp with time zone,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT cold_tier_boundaries_order CHECK (((query_boundary IS NULL) OR (frontier IS NULL) OR (query_boundary <= frontier)))
-);
-
-
---
 -- Name: collector_packages; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -8011,7 +9497,8 @@ CREATE TABLE platform.component_certificates (
     not_before timestamp without time zone NOT NULL,
     not_after timestamp without time zone NOT NULL,
     issued_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    component_id text NOT NULL
+    component_id text NOT NULL,
+    subject text
 );
 
 
@@ -8156,7 +9643,10 @@ CREATE TABLE platform.credential_broker_grants (
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     request_body_policy jsonb DEFAULT '{}'::jsonb NOT NULL,
-    allowed_schemes text[] DEFAULT ARRAY[]::text[] NOT NULL
+    allowed_schemes text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    cache_mode text DEFAULT 'no_cache'::text NOT NULL,
+    cache_ttl_seconds integer,
+    CONSTRAINT credential_broker_grants_cache_ttl_bounds CHECK ((((cache_mode = 'no_cache'::text) AND (cache_ttl_seconds IS NULL)) OR ((cache_mode = 'memory_ttl'::text) AND ((cache_ttl_seconds >= 1) AND (cache_ttl_seconds <= 300)))))
 );
 
 
@@ -8260,6 +9750,79 @@ CREATE TABLE platform.dashboard_access_grants (
 
 
 --
+-- Name: dashboard_folder_access_grant_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.dashboard_folder_access_grant_versions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    version_action_type text CONSTRAINT dashboard_folder_access_grant_vers_version_action_type_not_null NOT NULL,
+    version_action_name text CONSTRAINT dashboard_folder_access_grant_vers_version_action_name_not_null NOT NULL,
+    version_action_inputs jsonb DEFAULT '{}'::jsonb CONSTRAINT dashboard_folder_access_grant_ve_version_action_inputs_not_null NOT NULL,
+    version_source_id uuid CONSTRAINT dashboard_folder_access_grant_versio_version_source_id_not_null NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT dashboard_folder_access_grant_vers_version_inserted_at_not_null NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT dashboard_folder_access_grant_versi_version_updated_at_not_null NOT NULL
+);
+
+
+--
+-- Name: dashboard_folder_access_grants; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.dashboard_folder_access_grants (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    folder_id uuid NOT NULL,
+    subject_type text NOT NULL,
+    subject_user_id uuid,
+    subject_group_id uuid,
+    access text DEFAULT 'view'::text NOT NULL,
+    granted_by_id uuid,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT dashboard_folder_access_grants_access_check CHECK ((access = ANY (ARRAY['view'::text, 'edit'::text]))),
+    CONSTRAINT dashboard_folder_access_grants_subject_check CHECK ((((subject_type = 'user'::text) AND (subject_user_id IS NOT NULL) AND (subject_group_id IS NULL)) OR ((subject_type = 'group'::text) AND (subject_group_id IS NOT NULL) AND (subject_user_id IS NULL))))
+);
+
+
+--
+-- Name: dashboard_folder_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.dashboard_folder_versions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    version_action_type text NOT NULL,
+    version_action_name text NOT NULL,
+    version_action_inputs jsonb DEFAULT '{}'::jsonb NOT NULL,
+    version_source_id uuid NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: dashboard_folders; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.dashboard_folders (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    parent_id uuid,
+    name text NOT NULL,
+    slug text NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    variables jsonb DEFAULT '{}'::jsonb NOT NULL,
+    visibility text DEFAULT 'shared'::text NOT NULL,
+    owner_id uuid,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT dashboard_folders_not_own_parent_check CHECK (((parent_id IS NULL) OR (parent_id <> id))),
+    CONSTRAINT dashboard_folders_variables_object_check CHECK ((jsonb_typeof(variables) = 'object'::text)),
+    CONSTRAINT dashboard_folders_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'shared'::text, 'public'::text])))
+);
+
+
+--
 -- Name: dashboard_instance_access_grant_versions; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -8326,7 +9889,8 @@ CREATE TABLE platform.dashboard_instances (
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     visibility text DEFAULT 'public'::text NOT NULL,
-    owner_id uuid
+    owner_id uuid,
+    folder_id uuid
 );
 
 
@@ -8449,6 +10013,98 @@ CREATE TABLE platform.dashboard_user_preferences (
 
 
 --
+-- Name: declarative_check_credential_bindings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.declarative_check_credential_bindings (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    check_id uuid NOT NULL,
+    slot text NOT NULL,
+    credential_secret_id uuid,
+    credential_rule_id uuid,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT declarative_check_credential_bindings_target_xor CHECK (((btrim(slot) <> ''::text) AND (((credential_secret_id IS NOT NULL) AND (credential_rule_id IS NULL)) OR ((credential_secret_id IS NULL) AND (credential_rule_id IS NOT NULL)))))
+);
+
+
+--
+-- Name: declarative_check_edge_observations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.declarative_check_edge_observations (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    check_id uuid NOT NULL,
+    node_id text NOT NULL,
+    target_key text NOT NULL,
+    device_uid text,
+    agent_id text NOT NULL,
+    status text NOT NULL,
+    value text,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    duration_ms bigint,
+    observed_at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT declarative_check_edge_observations_valid CHECK (((btrim(node_id) <> ''::text) AND (btrim(target_key) <> ''::text) AND (btrim(agent_id) <> ''::text) AND (status = ANY (ARRAY['healthy'::text, 'degraded'::text, 'down'::text, 'unknown'::text])) AND (octet_length((payload)::text) <= 16384)))
+);
+
+
+--
+-- Name: declarative_check_instances; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.declarative_check_instances (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    check_id uuid NOT NULL,
+    target_key text NOT NULL,
+    target_kind text DEFAULT 'singleton'::text NOT NULL,
+    device_uid text,
+    service_target_id text,
+    verdict text NOT NULL,
+    status text NOT NULL,
+    summary text,
+    node_snapshots jsonb DEFAULT '{}'::jsonb NOT NULL,
+    evaluated_at timestamp without time zone NOT NULL,
+    changed_at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT declarative_check_instances_snapshot_bounded CHECK (((btrim(target_key) <> ''::text) AND (target_kind = ANY (ARRAY['singleton'::text, 'device'::text, 'service_target'::text])) AND (status = ANY (ARRAY['healthy'::text, 'degraded'::text, 'down'::text, 'unknown'::text])) AND (octet_length((node_snapshots)::text) <= 16384)))
+);
+
+
+--
+-- Name: declarative_checks; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.declarative_checks (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    schema_version bigint DEFAULT 1 NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text,
+    state text DEFAULT 'draft'::text NOT NULL,
+    schedule jsonb DEFAULT '{}'::jsonb NOT NULL,
+    target_binding jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inputs jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    credential_slots jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    nodes jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    edges jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    alert_policy jsonb DEFAULT '{}'::jsonb NOT NULL,
+    ui_layout jsonb,
+    pack_id text,
+    pack_version text,
+    managed boolean DEFAULT false NOT NULL,
+    template_fingerprint text NOT NULL,
+    parameter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL,
+    last_evaluated_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT declarative_checks_valid_contract CHECK (((schema_version = 1) AND (slug ~ '^[a-z0-9][a-z0-9._-]{0,126}$'::text) AND (btrim(name) <> ''::text) AND (state = ANY (ARRAY['draft'::text, 'enabled'::text, 'disabled'::text])) AND (template_fingerprint ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
 -- Name: device_agent_availability; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -8510,7 +10166,8 @@ CREATE TABLE platform.device_authorizations (
     last_polled_at timestamp without time zone,
     approved_at timestamp without time zone,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    consumed_at timestamp without time zone
 );
 
 
@@ -8553,6 +10210,26 @@ CREATE TABLE platform.device_availability_legacy (
 
 
 --
+-- Name: device_availability_transitions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.device_availability_transitions (
+    device_uid text NOT NULL,
+    changed_at timestamp with time zone NOT NULL,
+    to_state text NOT NULL,
+    from_state text NOT NULL,
+    from_since timestamp with time zone,
+    authority_class text,
+    source_kind text,
+    reporter_agent_id text,
+    rule text,
+    conflict boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT device_availability_transitions_states CHECK (((from_state = ANY (ARRAY['available'::text, 'unavailable'::text, 'unknown'::text])) AND (to_state = ANY (ARRAY['available'::text, 'unavailable'::text, 'unknown'::text]))))
+);
+
+
+--
 -- Name: device_cleanup_settings; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -8575,7 +10252,8 @@ CREATE TABLE platform.device_cleanup_settings (
     source_retirement_max_fraction double precision DEFAULT 0.5 NOT NULL,
     source_retirement_guard_override boolean DEFAULT false CONSTRAINT device_cleanup_settings_source_retirement_guard_overri_not_null NOT NULL,
     source_retired_grace_days integer DEFAULT 7 NOT NULL,
-    max_successions_per_run integer DEFAULT 200 NOT NULL
+    max_successions_per_run integer DEFAULT 200 NOT NULL,
+    camera_missing_grace_hours integer DEFAULT 24 NOT NULL
 );
 
 
@@ -8630,6 +10308,34 @@ CREATE TABLE platform.device_fleet_ordinals (
 
 
 --
+-- Name: device_group_grants; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.device_group_grants (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_group_id uuid NOT NULL,
+    device_group_id uuid NOT NULL,
+    permissions text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT device_group_grants_scopable_permissions CHECK (((cardinality(permissions) > 0) AND (permissions <@ ARRAY['devices.update'::text, 'devices.cameras.view'::text, 'devices.cameras.recordings.view'::text, 'devices.cameras.ptz.control'::text])))
+);
+
+
+--
+-- Name: device_group_memberships; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.device_group_memberships (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    device_uid text NOT NULL,
+    device_group_id uuid NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
 -- Name: device_groups; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -8640,7 +10346,6 @@ CREATE TABLE platform.device_groups (
     type text DEFAULT 'custom'::text,
     parent_id uuid,
     metadata jsonb DEFAULT '{}'::jsonb,
-    device_count bigint DEFAULT 0,
     created_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
 );
@@ -8765,7 +10470,10 @@ CREATE TABLE platform.discovered_interfaces (
     classification_meta jsonb DEFAULT '{}'::jsonb NOT NULL,
     classification_source text DEFAULT 'rules'::text NOT NULL,
     available_metrics jsonb[],
-    partition text DEFAULT 'default'::text
+    partition text DEFAULT 'default'::text,
+    oper_status_changed_at timestamp without time zone,
+    prev_if_oper_status integer,
+    last_up_at timestamp without time zone
 );
 
 
@@ -8843,7 +10551,6 @@ CREATE TABLE platform.ocsf_devices (
     tags jsonb DEFAULT '{}'::jsonb,
     is_available boolean DEFAULT true,
     metadata jsonb DEFAULT '{}'::jsonb,
-    group_id uuid,
     deleted_at timestamp without time zone,
     deleted_by text,
     deleted_reason text,
@@ -8861,7 +10568,11 @@ CREATE TABLE platform.ocsf_devices (
     availability_decided_by jsonb,
     availability_changed_at timestamp without time zone,
     availability_conflict boolean DEFAULT false NOT NULL,
-    availability_agents jsonb
+    availability_agents jsonb,
+    availability_last_resolved_at timestamp without time zone,
+    attribute_provenance jsonb DEFAULT '{}'::jsonb NOT NULL,
+    ip_source text,
+    ip_seen_at timestamp without time zone
 );
 
 
@@ -9535,6 +11246,84 @@ CREATE VIEW platform.disk_metrics_hourly AS
 
 
 --
+-- Name: distro_security_packages; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.distro_security_packages (
+    feed_key text NOT NULL,
+    namespace text NOT NULL,
+    release text NOT NULL,
+    package_name text NOT NULL,
+    entries jsonb NOT NULL,
+    entry_count integer NOT NULL,
+    content_hash bytea NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: doc_bundles; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.doc_bundles (
+    source text NOT NULL,
+    version text,
+    commit text,
+    sha256 text,
+    chunk_count integer DEFAULT 0 NOT NULL,
+    loaded_at timestamp with time zone,
+    last_error text,
+    last_error_at timestamp with time zone,
+    CONSTRAINT doc_bundles_chunk_count_check CHECK ((chunk_count >= 0))
+);
+
+
+--
+-- Name: doc_chunks; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.doc_chunks (
+    id bigint NOT NULL,
+    source text NOT NULL,
+    chunk_key text NOT NULL,
+    url text NOT NULL,
+    title text NOT NULL,
+    heading_path text[] DEFAULT '{}'::text[] NOT NULL,
+    body text NOT NULL,
+    content_hash text NOT NULL,
+    node_id text NOT NULL,
+    parent_id text DEFAULT ''::text NOT NULL,
+    "position" integer NOT NULL,
+    sidebar_placements jsonb DEFAULT '[]'::jsonb NOT NULL,
+    summary text,
+    embedding platform.vector(1024),
+    embedding_model text,
+    title_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english'::regconfig, title)) STORED,
+    body_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english'::regconfig, body)) STORED,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: doc_chunks_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+CREATE SEQUENCE platform.doc_chunks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: doc_chunks_id_seq; Type: SEQUENCE OWNED BY; Schema: platform; Owner: -
+--
+
+ALTER SEQUENCE platform.doc_chunks_id_seq OWNED BY platform.doc_chunks.id;
+
+
+--
 -- Name: dusk_profiles; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -9554,6 +11343,77 @@ CREATE TABLE platform.dusk_profiles (
 
 
 --
+-- Name: edge_authority_history; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_authority_history (
+    id bigint NOT NULL,
+    assignment_id uuid NOT NULL,
+    assignment_kind text NOT NULL,
+    agent_id text NOT NULL,
+    network_scope_id uuid NOT NULL,
+    run_shard bigint NOT NULL,
+    authority_epoch bigint NOT NULL,
+    active_from timestamp with time zone NOT NULL,
+    active_until timestamp with time zone,
+    ended_reason text,
+    CONSTRAINT edge_authority_history_assignment_kind_check CHECK ((assignment_kind = ANY (ARRAY['sweep'::text, 'output_grant'::text]))),
+    CONSTRAINT edge_authority_history_check CHECK (((active_until IS NULL) = (ended_reason IS NULL))),
+    CONSTRAINT edge_authority_history_check1 CHECK (((active_until IS NULL) OR (active_until >= active_from))),
+    CONSTRAINT edge_authority_history_ended_reason_check CHECK ((ended_reason = ANY (ARRAY['epoch_changed'::text, 'binding_changed'::text, 'revoked'::text, 'identity_superseded'::text, 'certificate_revoked'::text, 'revoked_cause_unknown'::text, 'compromised'::text, 'deleted'::text])))
+);
+
+
+--
+-- Name: edge_authority_history_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+CREATE SEQUENCE platform.edge_authority_history_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: edge_authority_history_id_seq; Type: SEQUENCE OWNED BY; Schema: platform; Owner: -
+--
+
+ALTER SEQUENCE platform.edge_authority_history_id_seq OWNED BY platform.edge_authority_history.id;
+
+
+--
+-- Name: edge_contract_registry_epochs; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_contract_registry_epochs (
+    epoch bigint NOT NULL,
+    snapshot_sha256 bytea NOT NULL,
+    document jsonb NOT NULL,
+    signature bytea NOT NULL,
+    signing_key_id bytea NOT NULL,
+    state text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    activated_at timestamp with time zone,
+    draining_since timestamp with time zone,
+    drain_until timestamp with time zone,
+    retired_at timestamp with time zone,
+    last_matched_at timestamp with time zone NOT NULL,
+    CONSTRAINT edge_contract_registry_epochs_active_chk CHECK (((state <> 'active'::text) OR (activated_at IS NOT NULL))),
+    CONSTRAINT edge_contract_registry_epochs_candidate_chk CHECK (((state <> 'candidate'::text) OR (activated_at IS NULL))),
+    CONSTRAINT edge_contract_registry_epochs_document_chk CHECK ((jsonb_typeof(document) = 'object'::text)),
+    CONSTRAINT edge_contract_registry_epochs_draining_chk CHECK (((state <> 'draining'::text) OR ((activated_at IS NOT NULL) AND (draining_since IS NOT NULL) AND (drain_until IS NOT NULL)))),
+    CONSTRAINT edge_contract_registry_epochs_floor_chk CHECK ((epoch >= 1000000)),
+    CONSTRAINT edge_contract_registry_epochs_key_id_chk CHECK ((octet_length(signing_key_id) = 16)),
+    CONSTRAINT edge_contract_registry_epochs_retired_chk CHECK (((state = 'retired'::text) = (retired_at IS NOT NULL))),
+    CONSTRAINT edge_contract_registry_epochs_signature_chk CHECK ((octet_length(signature) = 64)),
+    CONSTRAINT edge_contract_registry_epochs_snapshot_chk CHECK ((octet_length(snapshot_sha256) = 32)),
+    CONSTRAINT edge_contract_registry_epochs_state_chk CHECK ((state = ANY (ARRAY['candidate'::text, 'active'::text, 'draining'::text, 'retired'::text])))
+);
+
+
+--
 -- Name: edge_delivery_slots; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -9569,6 +11429,31 @@ CREATE TABLE platform.edge_delivery_slots (
     CONSTRAINT edge_delivery_slots_record_digest_length CHECK ((octet_length(record_sha256) = 32)),
     CONSTRAINT edge_delivery_slots_semantic_digest_length CHECK ((octet_length(semantic_envelope_sha256) = 32)),
     CONSTRAINT edge_delivery_slots_sequence_positive CHECK ((sequence >= 1))
+);
+
+
+--
+-- Name: edge_issuer_key; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_issuer_key (
+    id text DEFAULT 'default'::text NOT NULL,
+    public_key text NOT NULL,
+    encrypted_seed bytea NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT edge_issuer_key_singleton CHECK ((id = 'default'::text))
+);
+
+
+--
+-- Name: edge_ledger_coverage; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_ledger_coverage (
+    id smallint DEFAULT 1 NOT NULL,
+    complete_since timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT edge_ledger_coverage_id_check CHECK ((id = 1))
 );
 
 
@@ -9635,6 +11520,249 @@ CREATE TABLE platform.edge_onboarding_packages (
 
 
 --
+-- Name: edge_output_grants; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_output_grants (
+    id uuid NOT NULL,
+    agent_id text NOT NULL,
+    contract_id text NOT NULL,
+    network_scope_id uuid NOT NULL,
+    run_shard bigint DEFAULT 0 NOT NULL,
+    authority_epoch bigint DEFAULT 1 NOT NULL,
+    state text DEFAULT 'active'::text NOT NULL,
+    epoch_reason text DEFAULT 'created'::text NOT NULL,
+    epoch_changed_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    inserted_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT edge_output_grants_epoch_chk CHECK ((authority_epoch >= 1)),
+    CONSTRAINT edge_output_grants_revoked_chk CHECK (((state = 'revoked'::text) = (revoked_at IS NOT NULL))),
+    CONSTRAINT edge_output_grants_shard_chk CHECK (((run_shard >= 0) AND (run_shard <= '4294967295'::bigint))),
+    CONSTRAINT edge_output_grants_state_chk CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: edge_pipeline_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_pipeline_settings (
+    id uuid DEFAULT gen_random_uuid() CONSTRAINT sweep_lease_settings_id_not_null NOT NULL,
+    scope text CONSTRAINT sweep_lease_settings_scope_not_null NOT NULL,
+    scope_key text DEFAULT ''::text CONSTRAINT sweep_lease_settings_scope_key_not_null NOT NULL,
+    horizon_seconds integer,
+    max_horizon_seconds integer,
+    inserted_at timestamp with time zone DEFAULT now() CONSTRAINT sweep_lease_settings_inserted_at_not_null NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() CONSTRAINT sweep_lease_settings_updated_at_not_null NOT NULL,
+    spool_max_bytes bigint,
+    snmp_max_targets integer,
+    late_admission_max_age_seconds integer,
+    CONSTRAINT edge_pipeline_settings_global_key_chk CHECK (((scope = 'global'::text) = (scope_key = ''::text))),
+    CONSTRAINT edge_pipeline_settings_horizon_chk CHECK (((horizon_seconds IS NULL) OR (horizon_seconds > 0))),
+    CONSTRAINT edge_pipeline_settings_late_admission_max_age_chk CHECK (((late_admission_max_age_seconds IS NULL) OR ((scope = 'global'::text) AND (late_admission_max_age_seconds > 0)))),
+    CONSTRAINT edge_pipeline_settings_max_chk CHECK (((max_horizon_seconds IS NULL) OR ((scope = 'global'::text) AND (max_horizon_seconds > 0)))),
+    CONSTRAINT edge_pipeline_settings_scope_chk CHECK ((scope = ANY (ARRAY['global'::text, 'partition'::text, 'agent'::text]))),
+    CONSTRAINT edge_pipeline_settings_snmp_max_targets_chk CHECK (((snmp_max_targets IS NULL) OR (snmp_max_targets >= 1))),
+    CONSTRAINT edge_pipeline_settings_spool_max_bytes_chk CHECK (((spool_max_bytes IS NULL) OR (spool_max_bytes >= 16777216)))
+);
+
+
+--
+-- Name: edge_recovery_assignment_candidates; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_assignment_candidates (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    key_id uuid NOT NULL,
+    issuance_id uuid NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_assignment_issuances; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_assignment_issuances (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    mapping_key jsonb NOT NULL,
+    mapping_value jsonb NOT NULL,
+    evidence text NOT NULL,
+    evidence_sha256 bytea NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_assignment_keys; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_assignment_keys (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    mapping_key jsonb NOT NULL,
+    generation bigint DEFAULT 0 NOT NULL,
+    selection_generation bigint,
+    resolver_epoch bigint DEFAULT 0 NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    selected_issuance_id uuid
+);
+
+
+--
+-- Name: edge_recovery_assignment_resolutions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_assignment_resolutions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    resolver_epoch bigint NOT NULL,
+    candidate_generation bigint CONSTRAINT edge_recovery_assignment_resoluti_candidate_generation_not_null NOT NULL,
+    outcome text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    issuance_id uuid NOT NULL,
+    key_id uuid NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_generation_fences; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_generation_fences (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    prior_spool_id uuid NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_generations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_generations (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    prior_spool_id uuid NOT NULL,
+    route_profile bigint NOT NULL,
+    traffic_class bigint NOT NULL,
+    source_high_water numeric NOT NULL,
+    reclaim_watermark numeric NOT NULL,
+    applied_through numeric NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_loss_spans; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_loss_spans (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    recovery_id uuid NOT NULL,
+    page_index bigint NOT NULL,
+    span_index bigint NOT NULL,
+    prior_spool_id uuid NOT NULL,
+    span bytea NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    outcome text,
+    mapping_value jsonb,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_loss_transitions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_loss_transitions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    outcome text NOT NULL,
+    mapping_value jsonb,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    span_id uuid NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_range_losses; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_range_losses (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    mapping_key jsonb NOT NULL,
+    mapping_value jsonb NOT NULL,
+    coverage text DEFAULT 'partial'::text NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    span_id uuid NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_received_pages; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_received_pages (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    recovery_id uuid NOT NULL,
+    page_index bigint NOT NULL,
+    page_sha256 bytea NOT NULL,
+    payload bytea NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_registrations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_registrations (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    recovery_id uuid NOT NULL,
+    registration bytea NOT NULL,
+    interval_registered boolean DEFAULT false NOT NULL,
+    prior_spool_id uuid NOT NULL,
+    from_sequence numeric NOT NULL,
+    through_sequence numeric NOT NULL,
+    effects_state text DEFAULT 'pending'::text NOT NULL,
+    blocked_reason text,
+    completion_status bytea,
+    tombstone_received boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: edge_recovery_retry_intents; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.edge_recovery_retry_intents (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    network_scope_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    recovery_id uuid NOT NULL,
+    intent_key jsonb NOT NULL,
+    mapping_value jsonb,
+    scheduler text NOT NULL,
+    disposition text DEFAULT 'pending'::text NOT NULL,
+    reconciled_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
 -- Name: edge_sites; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -9673,15 +11801,14 @@ CREATE TABLE platform.edge_sweep_batch_slots (
 -- Name: edge_sweep_projected_rows; Type: TABLE; Schema: platform; Owner: -
 --
 
-CREATE TABLE platform.edge_sweep_projected_rows (
+CREATE UNLOGGED TABLE platform.edge_sweep_projected_rows (
     network_scope_id uuid NOT NULL,
     row_key bytea NOT NULL,
     event_id uuid NOT NULL,
     kind text NOT NULL,
     batch_index integer NOT NULL,
     element_index integer NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    CONSTRAINT edge_sweep_projected_rows_row_key_length CHECK ((octet_length(row_key) = 32))
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL
 );
 
 
@@ -9869,6 +11996,17 @@ CREATE TABLE platform.endpoint_inventory_packages (
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     purl_canonical text NOT NULL,
     endpoint_package_ref uuid NOT NULL,
+    origin_evidence_version integer,
+    origin_deb_maintainer text,
+    origin_deb_origin text,
+    origin_apt_source text,
+    origin_apt_origin text,
+    origin_apt_label text,
+    origin_rpm_vendor text,
+    origin_rpm_packager text,
+    origin_signing_key_id text,
+    origin_signing_key_fingerprint text,
+    origin_apk_repository_tag text,
     CONSTRAINT endpoint_inventory_packages_device_uid_sr_check CHECK (((device_uid IS NULL) OR (device_uid ~~ 'sr:%'::text)))
 );
 
@@ -9941,6 +12079,7 @@ CREATE TABLE platform.endpoint_inventory_scans (
     unchanged_scan_count integer DEFAULT 0 NOT NULL,
     last_changed_scan_at timestamp without time zone,
     reconcile_floor_due boolean DEFAULT false NOT NULL,
+    package_set_ref uuid,
     CONSTRAINT endpoint_inventory_scans_device_uid_sr_check CHECK (((device_uid IS NULL) OR (device_uid ~~ 'sr:%'::text)))
 );
 
@@ -9955,6 +12094,18 @@ CREATE TABLE platform.endpoint_inventory_settings (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     CONSTRAINT endpoint_inventory_settings_retention_days_check CHECK (((retention_days >= 1) AND (retention_days <= 365)))
+);
+
+
+--
+-- Name: endpoint_package_sets; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.endpoint_package_sets (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    hash bytea NOT NULL,
+    ordinals integer[] NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
 );
 
 
@@ -9976,7 +12127,59 @@ CREATE TABLE platform.endpoint_packages (
     source_scope text DEFAULT 'host'::text NOT NULL,
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    ordinal integer NOT NULL,
+    purl text,
+    supplier text,
+    license text,
+    source text,
+    evidence jsonb,
+    component_metadata jsonb,
+    origin_evidence_version integer,
+    origin_deb_maintainer text,
+    origin_deb_origin text,
+    origin_apt_source text,
+    origin_apt_origin text,
+    origin_apt_label text,
+    origin_rpm_vendor text,
+    origin_rpm_packager text,
+    origin_signing_key_id text,
+    origin_signing_key_fingerprint text,
+    origin_apk_repository_tag text
+);
+
+
+--
+-- Name: endpoint_packages_ordinal_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+ALTER TABLE platform.endpoint_packages ALTER COLUMN ordinal ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME platform.endpoint_packages_ordinal_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: endpoint_vulnerability_device_evaluations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.endpoint_vulnerability_device_evaluations (
+    device_uid text NOT NULL,
+    evaluated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: endpoint_vulnerability_finding_sync_queue; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.endpoint_vulnerability_finding_sync_queue (
+    assessment_id uuid CONSTRAINT endpoint_vulnerability_finding_sync_queu_assessment_id_not_null NOT NULL,
+    token uuid DEFAULT gen_random_uuid() NOT NULL
 );
 
 
@@ -9990,28 +12193,6 @@ CREATE SEQUENCE platform.endpoint_vulnerability_match_ticket_seq
     NO MINVALUE
     NO MAXVALUE
     CACHE 1;
-
-
---
--- Name: endpoint_vulnerability_advisory_changes; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.endpoint_vulnerability_advisory_changes (
-    advisory_ref uuid NOT NULL,
-    cve_id text,
-    ticket bigint DEFAULT nextval('platform.endpoint_vulnerability_match_ticket_seq'::regclass) NOT NULL,
-    changed_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
-);
-
-
---
--- Name: endpoint_vulnerability_device_evaluations; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.endpoint_vulnerability_device_evaluations (
-    device_uid text NOT NULL,
-    evaluated_at timestamp without time zone NOT NULL
-);
 
 
 --
@@ -10041,42 +12222,6 @@ CREATE TABLE platform.endpoint_vulnerability_match_state (
 
 
 --
--- Name: endpoint_vulnerability_matches; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.endpoint_vulnerability_matches (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    device_uid text NOT NULL,
-    agent_id text,
-    scan_ref uuid,
-    inventory_package_ref uuid,
-    endpoint_package_ref uuid NOT NULL,
-    advisory_ref uuid NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    advisory_id text NOT NULL,
-    cve_id text,
-    coordinate_type text NOT NULL,
-    coordinate_value text NOT NULL,
-    version_evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
-    confidence text DEFAULT 'medium'::text NOT NULL,
-    status text DEFAULT 'active'::text NOT NULL,
-    severity text,
-    cvss_score double precision,
-    fixed_version text,
-    kev boolean DEFAULT false NOT NULL,
-    exploit_available boolean DEFAULT false NOT NULL,
-    evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
-    first_seen_at timestamp without time zone NOT NULL,
-    last_seen_at timestamp without time zone NOT NULL,
-    resolved_at timestamp without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
-);
-
-
---
 -- Name: endpoint_vulnerability_package_keys; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -10096,6 +12241,12 @@ CREATE TABLE platform.event_ledger (
     semantic_envelope_sha256 bytea NOT NULL,
     record_sha256 bytea NOT NULL,
     inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    admission text DEFAULT 'live'::text NOT NULL,
+    late_produced_at timestamp with time zone,
+    late_publication text,
+    late_reason text,
+    late_grant_issuer_key_id bytea,
+    late_gateway_id text,
     CONSTRAINT event_ledger_record_digest_length CHECK ((octet_length(record_sha256) = 32)),
     CONSTRAINT event_ledger_semantic_digest_length CHECK ((octet_length(semantic_envelope_sha256) = 32))
 );
@@ -10115,7 +12266,12 @@ CREATE TABLE platform.event_rules (
     match jsonb DEFAULT '{}'::jsonb,
     event jsonb DEFAULT '{}'::jsonb,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    pack_id text,
+    pack_version text,
+    managed boolean DEFAULT false NOT NULL,
+    template_fingerprint text,
+    parameter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -10397,6 +12553,53 @@ ALTER SEQUENCE platform.exposure_snapshot_generations_id_seq OWNED BY platform.e
 
 
 --
+-- Name: exposure_snapshot_scopes; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.exposure_snapshot_scopes (
+    id bigint NOT NULL,
+    scope_ord bigint,
+    status text DEFAULT 'pending'::text NOT NULL,
+    generation_id bigint,
+    attempts integer DEFAULT 0 NOT NULL,
+    not_before timestamp with time zone DEFAULT now() NOT NULL,
+    error text,
+    claimed_by bigint,
+    lease_expires_at timestamp with time zone,
+    inserted_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT exposure_snapshot_scopes_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'publishing'::text, 'preparing'::text, 'failed'::text, 'dead'::text, 'complete'::text])))
+);
+
+
+--
+-- Name: exposure_snapshot_scopes_id_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+ALTER TABLE platform.exposure_snapshot_scopes ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME platform.exposure_snapshot_scopes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: exposure_snapshot_waits; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.exposure_snapshot_waits (
+    device_ord bigint NOT NULL,
+    comparison_started_at timestamp without time zone NOT NULL,
+    version jsonb NOT NULL,
+    due_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT exposure_snapshot_waits_device_ord_check CHECK ((device_ord > 0))
+);
+
+
+--
 -- Name: exposure_transition_outbox; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -10562,6 +12765,27 @@ ALTER SEQUENCE platform.health_events_event_sequence_seq OWNED BY platform.healt
 
 
 --
+-- Name: horizon_integrations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.horizon_integrations (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    api_base_url character varying(255) DEFAULT 'https://api.horizon.serviceradar.cloud'::character varying NOT NULL,
+    encrypted_api_key bytea,
+    encrypted_watchlist_api_key bytea,
+    api_key_secret_id uuid,
+    watchlist_api_key_secret_id uuid,
+    feed_mode character varying(255) DEFAULT 'accountability_only'::character varying NOT NULL,
+    last_tested_at timestamp without time zone,
+    last_test_status character varying(255),
+    last_test_message character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
 -- Name: identity_decisions; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -10655,6 +12879,54 @@ CREATE TABLE platform.identity_reconciliation_runs (
     successions_skipped integer DEFAULT 0 NOT NULL,
     successions_deferred integer DEFAULT 0 NOT NULL,
     max_successions_configured integer
+);
+
+
+--
+-- Name: installed_solution_pack_credential_bindings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.installed_solution_pack_credential_bindings (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    installed_pack_id uuid CONSTRAINT installed_solution_pack_credential_b_installed_pack_id_not_null NOT NULL,
+    slot text NOT NULL,
+    credential_secret_id uuid,
+    credential_rule_id uuid,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) CONSTRAINT installed_solution_pack_credential_binding_inserted_at_not_null NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT installed_solution_pack_credential_bindings_target_xor CHECK (((btrim(slot) <> ''::text) AND (((credential_secret_id IS NOT NULL) AND (credential_rule_id IS NULL)) OR ((credential_secret_id IS NULL) AND (credential_rule_id IS NOT NULL)))))
+);
+
+
+--
+-- Name: installed_solution_packs; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.installed_solution_packs (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    pack_id text NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    pack_version text NOT NULL,
+    description text,
+    categories text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    icon text,
+    source_type text DEFAULT 'builtin'::text NOT NULL,
+    catalog_repository_id uuid,
+    source_commit_sha text,
+    source_release_tag text,
+    source_branch text,
+    source_pr_url text,
+    content_hash text,
+    config_values jsonb DEFAULT '{}'::jsonb NOT NULL,
+    resource_manifest jsonb DEFAULT '{}'::jsonb NOT NULL,
+    manifest_snapshot jsonb DEFAULT '{}'::jsonb NOT NULL,
+    installed_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    upgraded_at timestamp without time zone,
+    last_synced_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT installed_solution_packs_valid_contract CHECK (((btrim(pack_id) <> ''::text) AND (btrim(slug) <> ''::text) AND (btrim(name) <> ''::text) AND (btrim(pack_version) <> ''::text) AND (source_type = ANY (ARRAY['builtin'::text, 'release_catalog'::text, 'gitops_tree'::text, 'upload'::text]))))
 );
 
 
@@ -10853,7 +13125,12 @@ CREATE TABLE platform.interface_settings (
     threshold_severity text DEFAULT 'warning'::text,
     metrics_selected text[] DEFAULT ARRAY[]::text[] NOT NULL,
     metric_thresholds jsonb DEFAULT '{}'::jsonb,
-    metric_groups jsonb DEFAULT '[]'::jsonb NOT NULL
+    metric_groups jsonb DEFAULT '[]'::jsonb NOT NULL,
+    internet_egress boolean DEFAULT false NOT NULL,
+    egress_upstream_asn integer,
+    egress_vantage_id text,
+    egress_port_speed_mbps integer,
+    sysmon_metrics_selected text[]
 );
 
 
@@ -11038,6 +13315,39 @@ CREATE TABLE platform.k8s_public_endpoint_snapshots (
 
 
 --
+-- Name: lifecycle_pending_admissions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.lifecycle_pending_admissions (
+    occurrence_id uuid NOT NULL,
+    seq bigint NOT NULL,
+    class_uid integer,
+    series_key text,
+    event_time timestamp with time zone NOT NULL,
+    event_id uuid NOT NULL,
+    occurrence jsonb NOT NULL,
+    inserted_at timestamp with time zone DEFAULT now() NOT NULL,
+    lane text DEFAULT 'lifecycle'::text NOT NULL,
+    CONSTRAINT lifecycle_pending_admissions_lane_check CHECK ((lane = ANY (ARRAY['lifecycle'::text, 'event'::text, 'metric'::text]))),
+    CONSTRAINT lifecycle_pending_admissions_series_check CHECK (((lane = 'lifecycle'::text) = ((class_uid IS NOT NULL) AND (series_key IS NOT NULL))))
+);
+
+
+--
+-- Name: lifecycle_pending_admissions_seq_seq; Type: SEQUENCE; Schema: platform; Owner: -
+--
+
+ALTER TABLE platform.lifecycle_pending_admissions ALTER COLUMN seq ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME platform.lifecycle_pending_admissions_seq_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: log_promotion_rule_templates; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -11177,7 +13487,10 @@ CREATE TABLE platform.mapbox_settings (
     style_light text DEFAULT 'mapbox://styles/mapbox/light-v11'::text NOT NULL,
     style_dark text DEFAULT 'mapbox://styles/mapbox/dark-v11'::text NOT NULL,
     inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    tile_url_light text,
+    tile_url_dark text,
+    tile_attribution text
 );
 
 
@@ -11217,7 +13530,9 @@ CREATE TABLE platform.mapper_jobs (
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     last_run_status text,
     last_run_interface_count bigint,
-    last_run_error text
+    last_run_error text,
+    snmp_credential_secret_id uuid,
+    snmp_credential_backfill_pending boolean DEFAULT false NOT NULL
 );
 
 
@@ -11317,7 +13632,11 @@ CREATE TABLE platform.mcp_oauth_grants (
     encrypted_idp_refresh_token bytea,
     revoked_at timestamp without time zone,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    installation_id uuid,
+    device_name text,
+    last_used_at timestamp without time zone,
+    idp_check_until timestamp without time zone
 );
 
 
@@ -11829,6 +14148,92 @@ CREATE TABLE platform.netflow_settings (
 
 
 --
+-- Name: netperf_policies; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.netperf_policies (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    description text,
+    enabled boolean DEFAULT true NOT NULL,
+    mode text DEFAULT 'hub_and_spoke'::text NOT NULL,
+    profile_id uuid NOT NULL,
+    spoke_selector jsonb DEFAULT '{}'::jsonb NOT NULL,
+    authority_epoch bigint DEFAULT 1 NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT netperf_policies_authority_epoch_check CHECK ((authority_epoch >= 1)),
+    CONSTRAINT netperf_policies_mode_check CHECK ((mode = ANY (ARRAY['hub_and_spoke'::text, 'hub_mesh'::text])))
+);
+
+
+--
+-- Name: netperf_policy_responders; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.netperf_policy_responders (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    policy_id uuid NOT NULL,
+    responder_id uuid NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: netperf_profiles; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.netperf_profiles (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    description text,
+    protocol text DEFAULT 'tcp'::text NOT NULL,
+    direction text DEFAULT 'upload'::text NOT NULL,
+    bandwidth_bps bigint DEFAULT 50000000 NOT NULL,
+    duration_sec bigint DEFAULT 5 NOT NULL,
+    omit_sec bigint DEFAULT 1 NOT NULL,
+    parallel bigint DEFAULT 1 NOT NULL,
+    packet_length bigint DEFAULT 1200 NOT NULL,
+    interval_seconds bigint DEFAULT 900 NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT netperf_profiles_bandwidth_bps_check CHECK (((bandwidth_bps >= 100000) AND (bandwidth_bps <= '10000000000'::bigint))),
+    CONSTRAINT netperf_profiles_direction_check CHECK ((direction = ANY (ARRAY['upload'::text, 'download'::text, 'bidirectional'::text]))),
+    CONSTRAINT netperf_profiles_duration_sec_check CHECK (((duration_sec >= 1) AND (duration_sec <= 30))),
+    CONSTRAINT netperf_profiles_interval_seconds_check CHECK (((interval_seconds >= 60) AND (interval_seconds <= 86400))),
+    CONSTRAINT netperf_profiles_omit_sec_check CHECK (((omit_sec >= 0) AND (omit_sec <= 5) AND (omit_sec < duration_sec))),
+    CONSTRAINT netperf_profiles_packet_length_check CHECK (((packet_length >= 64) AND (packet_length <= 65507))),
+    CONSTRAINT netperf_profiles_parallel_check CHECK (((parallel >= 1) AND (parallel <= 8))),
+    CONSTRAINT netperf_profiles_protocol_check CHECK ((protocol = ANY (ARRAY['tcp'::text, 'udp'::text])))
+);
+
+
+--
+-- Name: netperf_responders; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.netperf_responders (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    agent_uid text NOT NULL,
+    name text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    advertise_address text,
+    listen_port bigint DEFAULT 5199 NOT NULL,
+    udp_enabled boolean DEFAULT true NOT NULL,
+    max_concurrent_sessions bigint DEFAULT 4 NOT NULL,
+    max_total_bandwidth_bps bigint DEFAULT 1000000000 NOT NULL,
+    authority_epoch bigint DEFAULT 1 NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT netperf_responders_authority_epoch_check CHECK ((authority_epoch >= 1)),
+    CONSTRAINT netperf_responders_listen_port_check CHECK (((listen_port >= 1) AND (listen_port <= 65535))),
+    CONSTRAINT netperf_responders_max_concurrent_sessions_check CHECK (((max_concurrent_sessions >= 1) AND (max_concurrent_sessions <= 64))),
+    CONSTRAINT netperf_responders_max_total_bandwidth_bps_check CHECK (((max_total_bandwidth_bps >= 100000) AND (max_total_bandwidth_bps <= '100000000000'::bigint)))
+);
+
+
+--
 -- Name: network_changes; Type: TABLE; Schema: platform; Owner: -
 --
 
@@ -12021,7 +14426,10 @@ CREATE TABLE platform.network_credential_secrets (
     last_rotation_failure_message text,
     last_resolved_at timestamp without time zone,
     last_resolution_status text,
-    last_resolution_message text
+    last_resolution_message text,
+    managed_by text DEFAULT 'operator'::text NOT NULL,
+    credential_generation bigint,
+    CONSTRAINT network_credential_secrets_managed_by_valid CHECK (((managed_by = ANY (ARRAY['operator'::text, 'control_plane'::text])) AND ((credential_generation IS NULL) OR (credential_generation > 0))))
 );
 
 
@@ -12790,7 +15198,22 @@ CREATE TABLE platform.oauth_clients (
     use_count integer DEFAULT 0 NOT NULL,
     expires_at timestamp without time zone,
     inserted_at timestamp(0) without time zone NOT NULL,
-    updated_at timestamp(0) without time zone NOT NULL
+    updated_at timestamp(0) without time zone NOT NULL,
+    web_property_id uuid,
+    secret_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT oauth_clients_secret_version_positive CHECK ((secret_version >= 1)),
+    CONSTRAINT oauth_clients_web_property_scope_check CHECK ((((web_property_id IS NOT NULL) AND (scopes = ARRAY['rum.session_summary'::character varying])) OR ((web_property_id IS NULL) AND (scopes = ARRAY['docs.search'::character varying])) OR ((web_property_id IS NULL) AND (NOT (('rum.session_summary'::character varying)::text = ANY ((scopes)::text[]))) AND (NOT (('docs.search'::character varying)::text = ANY ((scopes)::text[]))))))
+);
+
+
+--
+-- Name: oauth_idp_token_claims; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.oauth_idp_token_claims (
+    token_digest text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
 );
 
 
@@ -12859,6 +15282,17 @@ CREATE UNLOGGED TABLE platform.oban_peers (
     node text NOT NULL,
     started_at timestamp without time zone NOT NULL,
     expires_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: oban_server_heartbeats; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.oban_server_heartbeats (
+    node text NOT NULL,
+    started_at timestamp without time zone NOT NULL,
+    last_seen timestamp without time zone NOT NULL
 );
 
 
@@ -14012,20 +16446,59 @@ CREATE TABLE platform.role_profiles (
 
 
 --
--- Name: runtime_topology_links; Type: TABLE; Schema: platform; Owner: -
+-- Name: rum_beacons; Type: TABLE; Schema: platform; Owner: -
 --
 
-CREATE TABLE platform.runtime_topology_links (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    topology_plane text NOT NULL,
-    local_device_id text NOT NULL,
-    neighbor_device_id text NOT NULL,
-    relation_type text,
-    evidence_class text,
-    observed_at timestamp without time zone,
-    "row" jsonb NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+CREATE TABLE platform.rum_beacons (
+    web_property_id text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    beacon_id text NOT NULL,
+    canonical_origin text,
+    environment text,
+    url text,
+    host text,
+    path text,
+    metric_path text,
+    referrer text,
+    page_group text,
+    initiator text,
+    trace_id text,
+    span_id text,
+    session_id text,
+    user_agent text,
+    device_type text,
+    browser text,
+    os text,
+    lcp_ms double precision,
+    inp_ms double precision,
+    cls double precision,
+    fcp_ms double precision,
+    ttfb_ms double precision,
+    page_load_ms double precision,
+    dns_ms double precision,
+    connect_ms double precision,
+    tls_ms double precision,
+    dom_ready_ms double precision,
+    rage_clicks integer DEFAULT 0 NOT NULL,
+    js_errors integer DEFAULT 0 NOT NULL,
+    http_status integer DEFAULT 0 NOT NULL,
+    has_error boolean DEFAULT false NOT NULL,
+    cdn_provider text,
+    cdn_cache_status text,
+    cdn_edge_rtt_ms double precision,
+    cdn_origin_rtt_ms double precision,
+    cdn_pop text,
+    server_timing_raw text,
+    client_ip text,
+    client_ip_anonymized boolean DEFAULT true NOT NULL,
+    country text,
+    region text,
+    city text,
+    asn integer,
+    as_org text,
+    prefix_tag text,
+    attributes jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -14041,33 +16514,6 @@ CREATE TABLE platform.runtime_topology_projection_meta (
     updated_at timestamp without time zone NOT NULL,
     input_hash text,
     input_hashed_at timestamp(6) without time zone
-);
-
-
---
--- Name: saml_consumed_assertions; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.saml_consumed_assertions (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    issuer text NOT NULL,
-    assertion_id text NOT NULL,
-    not_on_or_after timestamp without time zone NOT NULL,
-    inserted_at timestamp without time zone DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
-
---
--- Name: saml_pending_requests; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.saml_pending_requests (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    relay_state_hash text NOT NULL,
-    request_id text NOT NULL,
-    return_to text,
-    expires_at timestamp without time zone NOT NULL,
-    issued_at timestamp without time zone DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
 
@@ -14190,7 +16636,8 @@ CREATE TABLE platform.service_checks (
     metadata jsonb DEFAULT '{}'::jsonb,
     schedule_id uuid,
     created_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    web_property_id uuid
 );
 
 
@@ -14250,6 +16697,34 @@ UNION ALL
    FROM platform.service_status
   WHERE (service_status."timestamp" >= COALESCE(_timescaledb_functions.to_timestamp(_timescaledb_functions.cagg_watermark(76)), '-infinity'::timestamp with time zone))
   GROUP BY (platform.time_bucket('00:05:00'::interval, service_status."timestamp")), service_status.gateway_id, service_status.agent_id, service_status.service_name, service_status.service_type;
+
+
+--
+-- Name: settings_backup_destinations; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.settings_backup_destinations (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    key text DEFAULT 'default'::text NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    provider text DEFAULT 'linode_object_storage'::text NOT NULL,
+    endpoint text NOT NULL,
+    bucket text NOT NULL,
+    region text NOT NULL,
+    prefix text DEFAULT ''::text NOT NULL,
+    schedule_cron text DEFAULT '0 */6 * * *'::text NOT NULL,
+    next_run_at timestamp without time zone,
+    encrypted_access_key_id bytea,
+    encrypted_secret_access_key bytea,
+    last_exported_at timestamp without time zone,
+    last_export_status text,
+    last_export_error text,
+    last_export_object_key text,
+    last_export_etag text,
+    last_export_sha256 text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
 
 
 --
@@ -14549,7 +17024,10 @@ CREATE TABLE platform.stateful_alert_rules (
     managed boolean DEFAULT false NOT NULL,
     template_version integer,
     template_fingerprint text,
-    plugin_package_id uuid
+    plugin_package_id uuid,
+    pack_id text,
+    pack_version text,
+    parameter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -14560,6 +17038,76 @@ CREATE TABLE platform.stateful_alert_rules (
 CREATE TABLE platform.stateful_evaluation_ledger (
     event_id uuid NOT NULL,
     evaluated_at timestamp without time zone DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+
+
+--
+-- Name: storage_entitlement_versions; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.storage_entitlement_versions (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    version_action_type text NOT NULL,
+    version_action_name text NOT NULL,
+    version_action_inputs jsonb NOT NULL,
+    version_source_id text NOT NULL,
+    changes jsonb,
+    version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    actor jsonb,
+    actor_id text,
+    request_id text
+);
+
+
+--
+-- Name: storage_entitlements; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.storage_entitlements (
+    id text DEFAULT 'deployment'::text NOT NULL,
+    schema_version bigint DEFAULT 1 NOT NULL,
+    deployment_ref text NOT NULL,
+    generation bigint NOT NULL,
+    revision bigint NOT NULL,
+    document_sha256 text NOT NULL,
+    issued_at timestamp without time zone NOT NULL,
+    applied_at timestamp without time zone NOT NULL,
+    recordings_present boolean DEFAULT false NOT NULL,
+    recordings_enabled boolean DEFAULT false NOT NULL,
+    recordings_allocation_bytes bigint DEFAULT 0 NOT NULL,
+    recordings_overage_mode text DEFAULT 'off'::text NOT NULL,
+    recordings_overage_cap_bytes bigint,
+    recordings_capacity_policy text DEFAULT 'reap_oldest'::text NOT NULL,
+    recordings_retention_max_days bigint,
+    recordings_retention_default_days bigint,
+    recordings_max_cameras bigint,
+    recordings_pending jsonb,
+    warehouse_present boolean DEFAULT false NOT NULL,
+    warehouse_enabled boolean DEFAULT false NOT NULL,
+    warehouse_consumer jsonb,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    recordings_visual_indexing_enabled boolean,
+    recordings_max_visual_index_cameras bigint,
+    CONSTRAINT storage_entitlements_singleton CHECK ((id = 'deployment'::text)),
+    CONSTRAINT storage_entitlements_valid CHECK (((schema_version = 1) AND (btrim(deployment_ref) <> ''::text) AND (octet_length(deployment_ref) <= 128) AND (generation > 0) AND (revision > 0) AND (document_sha256 ~ '^[0-9a-f]{64}$'::text) AND (recordings_allocation_bytes >= 0) AND (recordings_overage_mode = ANY (ARRAY['off'::text, 'metered'::text])) AND (((recordings_overage_mode = 'off'::text) AND (recordings_overage_cap_bytes IS NULL)) OR ((recordings_overage_mode = 'metered'::text) AND (recordings_overage_cap_bytes IS NOT NULL) AND (recordings_overage_cap_bytes > 0) AND (recordings_overage_cap_bytes >= recordings_allocation_bytes))) AND (recordings_capacity_policy = ANY (ARRAY['reap_oldest'::text, 'stop_archiving'::text])) AND ((recordings_retention_max_days IS NULL) OR (recordings_retention_max_days >= 1)) AND ((recordings_retention_default_days IS NULL) OR (recordings_retention_default_days >= 1)) AND ((recordings_max_cameras IS NULL) OR (recordings_max_cameras >= 0)) AND ((recordings_max_visual_index_cameras IS NULL) OR (recordings_max_visual_index_cameras >= 0))))
+);
+
+
+--
+-- Name: storage_usage_daily_reports; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.storage_usage_daily_reports (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    usage_date date NOT NULL,
+    report_revision bigint DEFAULT 1 NOT NULL,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    computed_at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT storage_usage_daily_reports_revision_positive CHECK ((report_revision >= 1))
 );
 
 
@@ -14871,9 +17419,12 @@ CREATE TABLE platform.sweep_execution_slots (
     inserted_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     delivered_at timestamp with time zone,
+    refusal_reason text,
+    refusal_unavailable_capabilities text[],
+    refusal_detail text,
     CONSTRAINT sweep_execution_slots_epoch_chk CHECK ((authority_epoch >= 1)),
     CONSTRAINT sweep_execution_slots_plan_chk CHECK (((octet_length(plan_sha256) = 32) AND (octet_length(check_set_sha256) = 32))),
-    CONSTRAINT sweep_execution_slots_state_chk CHECK ((state = ANY (ARRAY['scheduled'::text, 'dropped'::text, 'missed_offline'::text, 'missed_exhausted'::text]))),
+    CONSTRAINT sweep_execution_slots_state_chk CHECK ((state = ANY (ARRAY['scheduled'::text, 'dropped'::text, 'missed_offline'::text, 'missed_exhausted'::text, 'refused'::text]))),
     CONSTRAINT sweep_execution_slots_window_chk CHECK ((collection_expires > slot_start))
 );
 
@@ -14919,6 +17470,11 @@ CREATE TABLE platform.sweep_group_executions (
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     banner_grab_summary jsonb DEFAULT '{}'::jsonb NOT NULL,
+    received_chunk_indexes integer[] DEFAULT ARRAY[]::integer[] NOT NULL,
+    expected_chunk_count integer,
+    expected_chunk_indexes integer[],
+    close_cancelled boolean DEFAULT false NOT NULL,
+    close_terminal_seen boolean DEFAULT false NOT NULL,
     CONSTRAINT sweep_group_executions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'completed'::text, 'failed'::text, 'cancelled'::text])))
 );
 
@@ -14939,6 +17495,20 @@ CREATE TABLE platform.sweep_group_versions (
     request_id text,
     version_inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     version_updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+);
+
+
+--
+-- Name: sweep_host_gauge_pending; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.sweep_host_gauge_pending (
+    event_id uuid NOT NULL,
+    agent_id text NOT NULL,
+    gateway_id text,
+    partition text,
+    batch bytea NOT NULL,
+    inserted_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -14988,27 +17558,8 @@ CREATE TABLE platform.sweep_lease_deliveries (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     ack_pending_since timestamp without time zone,
     revoked_at timestamp without time zone,
+    authority_fingerprint character varying(255),
     CONSTRAINT sweep_lease_deliveries_digest_chk CHECK ((delivered_payload_sha256 ~ '^[0-9a-f]{64}$'::text))
-);
-
-
---
--- Name: sweep_lease_settings; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.sweep_lease_settings (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    scope text NOT NULL,
-    scope_key text DEFAULT ''::text NOT NULL,
-    leasing_enabled boolean,
-    horizon_seconds integer,
-    max_horizon_seconds integer,
-    inserted_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT sweep_lease_settings_global_key_chk CHECK (((scope = 'global'::text) = (scope_key = ''::text))),
-    CONSTRAINT sweep_lease_settings_horizon_chk CHECK (((horizon_seconds IS NULL) OR (horizon_seconds > 0))),
-    CONSTRAINT sweep_lease_settings_max_chk CHECK (((max_horizon_seconds IS NULL) OR ((scope = 'global'::text) AND (max_horizon_seconds > 0)))),
-    CONSTRAINT sweep_lease_settings_scope_chk CHECK ((scope = ANY (ARRAY['global'::text, 'partition'::text, 'agent'::text])))
 );
 
 
@@ -15047,7 +17598,8 @@ CREATE TABLE platform.sync_ingest_runs (
     total_chunks integer DEFAULT 0 NOT NULL,
     incomplete boolean DEFAULT false NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+    updated_at timestamp without time zone NOT NULL,
+    final_meta jsonb
 );
 
 
@@ -15428,7 +17980,8 @@ CREATE TABLE platform.trivy_reports (
     report_payload jsonb DEFAULT '{}'::jsonb NOT NULL,
     raw_payload jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_promoted_digest text
 );
 
 
@@ -15820,112 +18373,182 @@ CREATE TABLE platform.visibility_profiles (
 
 
 --
--- Name: vulnerability_advisories; Type: TABLE; Schema: platform; Owner: -
+-- Name: vulnerability_data_files; Type: TABLE; Schema: platform; Owner: -
 --
 
-CREATE TABLE platform.vulnerability_advisories (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    snapshot_ref uuid,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    source_object_id text NOT NULL,
-    advisory_id text NOT NULL,
-    cve_id text,
+CREATE TABLE platform.vulnerability_data_files (
+    content_sha256 bytea NOT NULL,
+    file_key text NOT NULL,
+    content_bytes bigint NOT NULL,
+    compressed bytea NOT NULL,
+    stored_at timestamp without time zone NOT NULL,
+    last_listed_at timestamp without time zone
+);
+
+
+--
+-- Name: vulnerability_data_index; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_data_index (
+    id smallint DEFAULT 1 NOT NULL,
+    payload bytea NOT NULL,
+    payload_sha256 bytea NOT NULL,
+    key_id text NOT NULL,
+    sequence bigint NOT NULL,
+    generated_at timestamp without time zone NOT NULL,
+    signed_at timestamp without time zone NOT NULL,
+    valid_until timestamp without time zone NOT NULL,
+    subscription_ends_at timestamp without time zone,
+    origin text NOT NULL,
+    applied_at timestamp without time zone NOT NULL,
+    CONSTRAINT vulnerability_data_index_id_check CHECK ((id = 1)),
+    CONSTRAINT vulnerability_data_index_origin_check CHECK ((origin = ANY (ARRAY['download'::text, 'import'::text])))
+);
+
+
+--
+-- Name: vulnerability_data_sections; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_data_sections (
+    name text NOT NULL,
+    file_key text NOT NULL,
+    section_sha256 bytea NOT NULL,
+    header jsonb,
+    generated_at timestamp without time zone,
+    loaded_at timestamp without time zone,
+    last_used_at timestamp without time zone,
+    origin text,
+    CONSTRAINT vulnerability_data_sections_origin_check CHECK ((origin = ANY (ARRAY['download'::text, 'import'::text])))
+);
+
+
+--
+-- Name: vulnerability_data_vulnerabilities; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_data_vulnerabilities (
+    id text NOT NULL,
+    severity text NOT NULL,
+    score double precision,
+    cvss_source smallint,
+    configurations_source smallint,
     title text,
+    last_changed_on date,
+    exploited boolean DEFAULT false NOT NULL,
+    exploited_name text,
+    exploited_added_on date,
+    ransomware boolean DEFAULT false NOT NULL,
+    public_exploit boolean DEFAULT false NOT NULL,
+    exploited_sources jsonb DEFAULT '[]'::jsonb NOT NULL,
+    epss double precision,
     description text,
-    severity text,
-    cvss_score double precision,
-    cvss_vector text,
-    published_at timestamp without time zone,
-    modified_at timestamp without time zone,
-    kev boolean DEFAULT false NOT NULL,
-    exploit_available boolean DEFAULT false NOT NULL,
-    affected_coordinates jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
-    "references" text[] DEFAULT ARRAY[]::text[] NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    "references" text[],
+    CONSTRAINT vulnerability_data_vulnerabilities_severity_check CHECK ((severity = ANY (ARRAY['critical'::text, 'high'::text, 'medium'::text, 'low'::text, 'unknown'::text])))
+);
+
+
+--
+-- Name: vulnerability_fleet_generation; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_fleet_generation (
+    id smallint DEFAULT 1 NOT NULL,
+    generation bigint DEFAULT 0 NOT NULL,
+    changed_at timestamp without time zone DEFAULT timezone('utc'::text, now()) NOT NULL,
+    CONSTRAINT vulnerability_fleet_generation_id_check CHECK ((id = 1))
+);
+
+
+--
+-- Name: vulnerability_package_checks; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_package_checks (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    package_set_ref uuid NOT NULL,
+    platform_hash bytea NOT NULL,
+    platform jsonb NOT NULL,
+    data_version text,
+    checked_at timestamp without time zone,
+    result_hash bytea,
+    result_ref uuid,
+    coverage jsonb DEFAULT '[]'::jsonb NOT NULL,
+    not_judged jsonb DEFAULT '{}'::jsonb NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp without time zone,
+    last_error text,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    raw jsonb DEFAULT '{}'::jsonb NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    current boolean DEFAULT true NOT NULL,
-    content_hash text,
-    nvd_configurations jsonb,
-    ordinal bigint
+    evaluator_version integer,
+    routing_hash bytea,
+    sections jsonb DEFAULT '{}'::jsonb NOT NULL,
+    vulns_hash bytea,
+    exploited_hash bytea
 );
 
 
 --
--- Name: vulnerability_advisories_ordinal_seq; Type: SEQUENCE; Schema: platform; Owner: -
+-- Name: vulnerability_package_results; Type: TABLE; Schema: platform; Owner: -
 --
 
-CREATE SEQUENCE platform.vulnerability_advisories_ordinal_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: vulnerability_advisories_ordinal_seq; Type: SEQUENCE OWNED BY; Schema: platform; Owner: -
---
-
-ALTER SEQUENCE platform.vulnerability_advisories_ordinal_seq OWNED BY platform.vulnerability_advisories.ordinal;
-
-
---
--- Name: vulnerability_feed_definitions; Type: TABLE; Schema: platform; Owner: -
---
-
-CREATE TABLE platform.vulnerability_feed_definitions (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    display_name text NOT NULL,
-    feed_type text NOT NULL,
-    enabled boolean DEFAULT false NOT NULL,
+CREATE TABLE platform.vulnerability_package_results (
+    check_ref uuid NOT NULL,
+    package_ordinal integer NOT NULL,
+    vulnerability_id text NOT NULL,
+    advisory_ids text[] DEFAULT '{}'::text[] NOT NULL,
+    status text NOT NULL,
+    severity text NOT NULL,
+    score double precision,
+    actively_exploited boolean DEFAULT false NOT NULL,
+    fixed_version text,
+    title text,
     url text,
-    schema_url text,
-    refresh_interval_seconds integer DEFAULT 86400 CONSTRAINT vulnerability_feed_definition_refresh_interval_seconds_not_null NOT NULL,
-    retention_days integer DEFAULT 30 NOT NULL,
-    credential_ref text,
-    options jsonb DEFAULT '{}'::jsonb NOT NULL,
-    last_status text DEFAULT 'never'::text NOT NULL,
-    last_message text,
-    last_error text,
-    last_attempt_at timestamp without time zone,
-    last_success_at timestamp without time zone,
-    last_failure_at timestamp without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    source text,
+    origin_unknown boolean DEFAULT false NOT NULL,
+    exploited_sources jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT vulnerability_package_results_severity_check CHECK ((severity = ANY (ARRAY['critical'::text, 'high'::text, 'medium'::text, 'low'::text, 'unknown'::text]))),
+    CONSTRAINT vulnerability_package_results_status_check CHECK ((status = ANY (ARRAY['affected'::text, 'affected_no_fix'::text, 'possible'::text])))
 );
 
 
 --
--- Name: vulnerability_feed_snapshots; Type: TABLE; Schema: platform; Owner: -
+-- Name: vulnerability_scan_checks; Type: TABLE; Schema: platform; Owner: -
 --
 
-CREATE TABLE platform.vulnerability_feed_snapshots (
+CREATE TABLE platform.vulnerability_scan_checks (
+    scan_ref uuid NOT NULL,
+    device_uid text NOT NULL,
+    check_ref uuid NOT NULL,
+    applied_result_ref uuid,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    withheld_at timestamp without time zone
+);
+
+
+--
+-- Name: vulnerability_service_settings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.vulnerability_service_settings (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
-    feed_definition_ref uuid,
-    provider text NOT NULL,
-    feed_key text NOT NULL,
-    source_url text,
-    object_key text NOT NULL,
-    content_type text DEFAULT 'application/json'::text NOT NULL,
-    format text DEFAULT 'json'::text NOT NULL,
-    sha256 text NOT NULL,
-    size_bytes bigint DEFAULT 0 NOT NULL,
-    storage_backend text DEFAULT 'datasvc_object_store'::text NOT NULL,
-    accepted boolean DEFAULT false NOT NULL,
-    status text DEFAULT 'downloaded'::text NOT NULL,
-    error text,
-    validation jsonb DEFAULT '{}'::jsonb NOT NULL,
-    fetched_at timestamp without time zone NOT NULL,
-    accepted_at timestamp without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    api_key_secret_id uuid,
+    last_contact_at timestamp without time zone,
+    unreachable_since timestamp without time zone,
+    last_error text,
+    data_version text,
+    subscription_ends_at timestamp without time zone,
+    inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    installation_id text DEFAULT rtrim(translate(encode(platform.gen_random_bytes(16), 'base64'::text), '+/'::text, '-_'::text), '='::text) NOT NULL,
+    payment_required_since timestamp without time zone,
+    last_sync_at timestamp without time zone,
+    last_sync_origin text,
+    last_sync_error text,
+    last_sync_error_at timestamp without time zone,
+    enabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT vulnerability_service_settings_last_sync_origin_check CHECK ((last_sync_origin = ANY (ARRAY['download'::text, 'import'::text])))
 );
 
 
@@ -15947,6 +18570,60 @@ CREATE TABLE platform.warehouse_retention_settings (
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
     CONSTRAINT warehouse_retention_settings_days_floor CHECK (((days >= 1) AND (days <= 3650))),
     CONSTRAINT warehouse_retention_settings_status CHECK ((last_applied_status = ANY (ARRAY['applied'::text, 'pending'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: web_properties; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.web_properties (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    name text NOT NULL,
+    canonical_origin text NOT NULL,
+    allowed_origins text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    allowed_query_keys text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    trace_propagate_origins text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    environment text DEFAULT 'production'::text NOT NULL,
+    tags jsonb DEFAULT '{}'::jsonb NOT NULL,
+    prefix_tags jsonb[] DEFAULT ARRAY[]::jsonb[] NOT NULL,
+    rum_enabled boolean DEFAULT true NOT NULL,
+    rum_site_key text NOT NULL,
+    rum_sample_rate double precision DEFAULT 1.0 NOT NULL,
+    anonymize_client_ip boolean DEFAULT true NOT NULL,
+    edge_provider text,
+    observed_vips text[] DEFAULT ARRAY[]::text[] NOT NULL,
+    observed_asns integer[] DEFAULT ARRAY[]::integer[] NOT NULL,
+    tls_not_after timestamp without time zone,
+    tls_issuer text,
+    last_posture_checked_at timestamp without time zone,
+    created_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT web_properties_valid CHECK (((btrim(name) <> ''::text) AND (canonical_origin ~ '^https?://'::text) AND (environment = ANY (ARRAY['production'::text, 'staging'::text, 'development'::text, 'internal'::text])) AND (rum_site_key ~ '^sr_rum_[A-Za-z0-9_-]{16,}$'::text) AND (rum_sample_rate >= (0.0)::double precision) AND (rum_sample_rate <= (1.0)::double precision)))
+);
+
+
+--
+-- Name: web_property_bindings; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.web_property_bindings (
+    id uuid DEFAULT platform.uuid_generate_v7() NOT NULL,
+    web_property_id uuid NOT NULL,
+    binding_kind text NOT NULL,
+    source text DEFAULT 'manual'::text NOT NULL,
+    cluster_id text,
+    namespace text,
+    resource_kind text,
+    resource_name text,
+    endpoint_key text,
+    device_uid text,
+    otel_service_name text,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    last_observed_at timestamp without time zone,
+    created_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    CONSTRAINT web_property_bindings_valid CHECK (((binding_kind = ANY (ARRAY['k8s_public_endpoint'::text, 'origin_device'::text, 'otel_service'::text])) AND (source = ANY (ARRAY['manual'::text, 'k8s_discovery'::text, 'auto_vip_match'::text, 'trace_correlation'::text])) AND (((binding_kind = 'k8s_public_endpoint'::text) AND (COALESCE(btrim(cluster_id), ''::text) <> ''::text) AND (namespace IS NOT NULL) AND (COALESCE(btrim(resource_kind), ''::text) <> ''::text) AND (COALESCE(btrim(resource_name), ''::text) <> ''::text) AND (device_uid IS NULL) AND (otel_service_name IS NULL)) OR ((binding_kind = 'origin_device'::text) AND (COALESCE(btrim(device_uid), ''::text) <> ''::text) AND (otel_service_name IS NULL)) OR ((binding_kind = 'otel_service'::text) AND (COALESCE(btrim(otel_service_name), ''::text) <> ''::text) AND (device_uid IS NULL)))))
 );
 
 
@@ -16247,230 +18924,20 @@ CREATE TABLE platform.zen_rules (
     kv_revision bigint,
     agent_id text DEFAULT 'default-agent'::text NOT NULL,
     inserted_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
-    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL
+    updated_at timestamp without time zone DEFAULT (now() AT TIME ZONE 'utc'::text) NOT NULL,
+    pack_id text,
+    pack_version text,
+    managed boolean DEFAULT false NOT NULL,
+    template_fingerprint text,
+    parameter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
 --
--- Name: _ag_label_edge; Type: TABLE; Schema: platform_graph; Owner: -
+-- Name: audit_event_outbox id; Type: DEFAULT; Schema: platform; Owner: -
 --
 
-CREATE TABLE platform_graph._ag_label_edge (
-    id ag_catalog.graphid NOT NULL,
-    start_id ag_catalog.graphid NOT NULL,
-    end_id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE; Schema: platform_graph; Owner: -
---
-
-CREATE SEQUENCE platform_graph._ag_label_edge_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE OWNED BY; Schema: platform_graph; Owner: -
---
-
-ALTER SEQUENCE platform_graph._ag_label_edge_id_seq OWNED BY platform_graph._ag_label_edge.id;
-
-
---
--- Name: _ag_label_vertex; Type: TABLE; Schema: platform_graph; Owner: -
---
-
-CREATE TABLE platform_graph._ag_label_vertex (
-    id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE; Schema: platform_graph; Owner: -
---
-
-CREATE SEQUENCE platform_graph._ag_label_vertex_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE OWNED BY; Schema: platform_graph; Owner: -
---
-
-ALTER SEQUENCE platform_graph._ag_label_vertex_id_seq OWNED BY platform_graph._ag_label_vertex.id;
-
-
---
--- Name: _label_id_seq; Type: SEQUENCE; Schema: platform_graph; Owner: -
---
-
-CREATE SEQUENCE platform_graph._label_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 65535
-    CACHE 1
-    CYCLE;
-
-
---
--- Name: _ag_label_edge; Type: TABLE; Schema: serviceradar; Owner: -
---
-
-CREATE TABLE serviceradar._ag_label_edge (
-    id ag_catalog.graphid NOT NULL,
-    start_id ag_catalog.graphid NOT NULL,
-    end_id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE; Schema: serviceradar; Owner: -
---
-
-CREATE SEQUENCE serviceradar._ag_label_edge_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE OWNED BY; Schema: serviceradar; Owner: -
---
-
-ALTER SEQUENCE serviceradar._ag_label_edge_id_seq OWNED BY serviceradar._ag_label_edge.id;
-
-
---
--- Name: _ag_label_vertex; Type: TABLE; Schema: serviceradar; Owner: -
---
-
-CREATE TABLE serviceradar._ag_label_vertex (
-    id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE; Schema: serviceradar; Owner: -
---
-
-CREATE SEQUENCE serviceradar._ag_label_vertex_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE OWNED BY; Schema: serviceradar; Owner: -
---
-
-ALTER SEQUENCE serviceradar._ag_label_vertex_id_seq OWNED BY serviceradar._ag_label_vertex.id;
-
-
---
--- Name: _label_id_seq; Type: SEQUENCE; Schema: serviceradar; Owner: -
---
-
-CREATE SEQUENCE serviceradar._label_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 65535
-    CACHE 1
-    CYCLE;
-
-
---
--- Name: _ag_label_edge; Type: TABLE; Schema: serviceradar_topology; Owner: -
---
-
-CREATE TABLE serviceradar_topology._ag_label_edge (
-    id ag_catalog.graphid NOT NULL,
-    start_id ag_catalog.graphid NOT NULL,
-    end_id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE; Schema: serviceradar_topology; Owner: -
---
-
-CREATE SEQUENCE serviceradar_topology._ag_label_edge_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_edge_id_seq; Type: SEQUENCE OWNED BY; Schema: serviceradar_topology; Owner: -
---
-
-ALTER SEQUENCE serviceradar_topology._ag_label_edge_id_seq OWNED BY serviceradar_topology._ag_label_edge.id;
-
-
---
--- Name: _ag_label_vertex; Type: TABLE; Schema: serviceradar_topology; Owner: -
---
-
-CREATE TABLE serviceradar_topology._ag_label_vertex (
-    id ag_catalog.graphid NOT NULL,
-    properties ag_catalog.agtype DEFAULT ag_catalog.agtype_build_map() NOT NULL
-);
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE; Schema: serviceradar_topology; Owner: -
---
-
-CREATE SEQUENCE serviceradar_topology._ag_label_vertex_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 281474976710655
-    CACHE 1;
-
-
---
--- Name: _ag_label_vertex_id_seq; Type: SEQUENCE OWNED BY; Schema: serviceradar_topology; Owner: -
---
-
-ALTER SEQUENCE serviceradar_topology._ag_label_vertex_id_seq OWNED BY serviceradar_topology._ag_label_vertex.id;
-
-
---
--- Name: _label_id_seq; Type: SEQUENCE; Schema: serviceradar_topology; Owner: -
---
-
-CREATE SEQUENCE serviceradar_topology._label_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    MAXVALUE 65535
-    CACHE 1
-    CYCLE;
+ALTER TABLE ONLY platform.audit_event_outbox ALTER COLUMN id SET DEFAULT nextval('platform.audit_event_outbox_id_seq'::regclass);
 
 
 --
@@ -16488,6 +18955,13 @@ ALTER TABLE ONLY platform.bmp_settings ALTER COLUMN id SET DEFAULT nextval('plat
 
 
 --
+-- Name: camera_recording_event_outbox id; Type: DEFAULT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_event_outbox ALTER COLUMN id SET DEFAULT nextval('platform.camera_recording_event_outbox_id_seq'::regclass);
+
+
+--
 -- Name: device_identifiers id; Type: DEFAULT; Schema: platform; Owner: -
 --
 
@@ -16499,6 +18973,20 @@ ALTER TABLE ONLY platform.device_identifiers ALTER COLUMN id SET DEFAULT nextval
 --
 
 ALTER TABLE ONLY platform.device_revival_audit ALTER COLUMN event_id SET DEFAULT nextval('platform.device_revival_audit_event_id_seq'::regclass);
+
+
+--
+-- Name: doc_chunks id; Type: DEFAULT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.doc_chunks ALTER COLUMN id SET DEFAULT nextval('platform.doc_chunks_id_seq'::regclass);
+
+
+--
+-- Name: edge_authority_history id; Type: DEFAULT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_authority_history ALTER COLUMN id SET DEFAULT nextval('platform.edge_authority_history_id_seq'::regclass);
 
 
 --
@@ -16534,55 +19022,6 @@ ALTER TABLE ONLY platform.ng_job_schedules ALTER COLUMN id SET DEFAULT nextval('
 --
 
 ALTER TABLE ONLY platform.oban_jobs ALTER COLUMN id SET DEFAULT nextval('platform.oban_jobs_id_seq'::regclass);
-
-
---
--- Name: vulnerability_advisories ordinal; Type: DEFAULT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.vulnerability_advisories ALTER COLUMN ordinal SET DEFAULT nextval('platform.vulnerability_advisories_ordinal_seq'::regclass);
-
-
---
--- Name: _ag_label_edge id; Type: DEFAULT; Schema: platform_graph; Owner: -
---
-
-ALTER TABLE ONLY platform_graph._ag_label_edge ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('platform_graph'::name, '_ag_label_edge'::name))::integer, nextval('platform_graph._ag_label_edge_id_seq'::regclass));
-
-
---
--- Name: _ag_label_vertex id; Type: DEFAULT; Schema: platform_graph; Owner: -
---
-
-ALTER TABLE ONLY platform_graph._ag_label_vertex ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('platform_graph'::name, '_ag_label_vertex'::name))::integer, nextval('platform_graph._ag_label_vertex_id_seq'::regclass));
-
-
---
--- Name: _ag_label_edge id; Type: DEFAULT; Schema: serviceradar; Owner: -
---
-
-ALTER TABLE ONLY serviceradar._ag_label_edge ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('serviceradar'::name, '_ag_label_edge'::name))::integer, nextval('serviceradar._ag_label_edge_id_seq'::regclass));
-
-
---
--- Name: _ag_label_vertex id; Type: DEFAULT; Schema: serviceradar; Owner: -
---
-
-ALTER TABLE ONLY serviceradar._ag_label_vertex ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('serviceradar'::name, '_ag_label_vertex'::name))::integer, nextval('serviceradar._ag_label_vertex_id_seq'::regclass));
-
-
---
--- Name: _ag_label_edge id; Type: DEFAULT; Schema: serviceradar_topology; Owner: -
---
-
-ALTER TABLE ONLY serviceradar_topology._ag_label_edge ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('serviceradar_topology'::name, '_ag_label_edge'::name))::integer, nextval('serviceradar_topology._ag_label_edge_id_seq'::regclass));
-
-
---
--- Name: _ag_label_vertex id; Type: DEFAULT; Schema: serviceradar_topology; Owner: -
---
-
-ALTER TABLE ONLY serviceradar_topology._ag_label_vertex ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id('serviceradar_topology'::name, '_ag_label_vertex'::name))::integer, nextval('serviceradar_topology._ag_label_vertex_id_seq'::regclass));
 
 
 --
@@ -16671,54 +19110,6 @@ ALTER TABLE ONLY platform.adhoc_scan_runs
 
 ALTER TABLE ONLY platform.admin_secret_markers
     ADD CONSTRAINT admin_secret_markers_pkey PRIMARY KEY (admin_email);
-
-
---
--- Name: advisory_coordinates advisory_coordinates_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_coordinates
-    ADD CONSTRAINT advisory_coordinates_pkey PRIMARY KEY (id);
-
-
---
--- Name: advisory_feed_source_presence advisory_feed_source_presence_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_feed_source_presence
-    ADD CONSTRAINT advisory_feed_source_presence_pkey PRIMARY KEY (id);
-
-
---
--- Name: advisory_package_assertion_history advisory_package_assertion_history_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_package_assertion_history
-    ADD CONSTRAINT advisory_package_assertion_history_pkey PRIMARY KEY (id);
-
-
---
--- Name: advisory_package_assertions advisory_package_assertions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_package_assertions
-    ADD CONSTRAINT advisory_package_assertions_pkey PRIMARY KEY (id);
-
-
---
--- Name: advisory_product_sets advisory_product_sets_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_product_sets
-    ADD CONSTRAINT advisory_product_sets_pkey PRIMARY KEY (id);
-
-
---
--- Name: advisory_products advisory_products_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_products
-    ADD CONSTRAINT advisory_products_pkey PRIMARY KEY (id);
 
 
 --
@@ -16834,6 +19225,22 @@ ALTER TABLE ONLY platform.anomaly_finding_lineage
 
 
 --
+-- Name: anomaly_transitions anomaly_transitions_episode_uid_observed_at_producer_uid_tr_key; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.anomaly_transitions
+    ADD CONSTRAINT anomaly_transitions_episode_uid_observed_at_producer_uid_tr_key UNIQUE (episode_uid, observed_at, producer_uid, transition);
+
+
+--
+-- Name: anomaly_transitions anomaly_transitions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.anomaly_transitions
+    ADD CONSTRAINT anomaly_transitions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: ansible_automation_execution_delegations ansible_automation_execution_delegations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -16903,6 +19310,14 @@ ALTER TABLE ONLY platform.ansible_awx_host_memberships
 
 ALTER TABLE ONLY platform.ansible_awx_inventory_observations
     ADD CONSTRAINT ansible_awx_inventory_observations_pkey PRIMARY KEY (controller_id);
+
+
+--
+-- Name: ansible_awx_membership_quarantine_releases ansible_awx_membership_quarantine_releases_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.ansible_awx_membership_quarantine_releases
+    ADD CONSTRAINT ansible_awx_membership_quarantine_releases_pkey PRIMARY KEY (id);
 
 
 --
@@ -17082,6 +19497,30 @@ ALTER TABLE ONLY platform.ash_schema_migrations
 
 
 --
+-- Name: audit_event_outbox audit_event_outbox_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.audit_event_outbox
+    ADD CONSTRAINT audit_event_outbox_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: audit_event_settings audit_event_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.audit_event_settings
+    ADD CONSTRAINT audit_event_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: audit_event_sources audit_event_sources_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.audit_event_sources
+    ADD CONSTRAINT audit_event_sources_pkey PRIMARY KEY (source_id);
+
+
+--
 -- Name: auth_lockout_versions auth_lockout_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17215,6 +19654,30 @@ ALTER TABLE ONLY platform.availability_settings
 
 ALTER TABLE ONLY platform.availability_source_profiles
     ADD CONSTRAINT availability_source_profiles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: background_job_health background_job_health_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.background_job_health
+    ADD CONSTRAINT background_job_health_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: bmp_peer_sessions bmp_peer_sessions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.bmp_peer_sessions
+    ADD CONSTRAINT bmp_peer_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bmp_router_connections bmp_router_connections_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.bmp_router_connections
+    ADD CONSTRAINT bmp_router_connections_pkey PRIMARY KEY (router_ip);
 
 
 --
@@ -17370,11 +19833,123 @@ ALTER TABLE ONLY platform.camera_ingest_owners
 
 
 --
+-- Name: camera_local_publication_intents camera_local_publication_intents_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_publication_intents
+    ADD CONSTRAINT camera_local_publication_intents_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_bindings camera_local_storage_bindings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_bindings
+    ADD CONSTRAINT camera_local_storage_bindings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_bootstrap_installations camera_local_storage_bootstrap_installations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_bootstrap_installations
+    ADD CONSTRAINT camera_local_storage_bootstrap_installations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_bootstrap_preparations camera_local_storage_bootstrap_preparations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_bootstrap_preparations
+    ADD CONSTRAINT camera_local_storage_bootstrap_preparations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_history_geneses camera_local_storage_history_geneses_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_history_geneses
+    ADD CONSTRAINT camera_local_storage_history_geneses_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_qualification_reports camera_local_storage_qualification_reports_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_qualification_reports
+    ADD CONSTRAINT camera_local_storage_qualification_reports_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_local_storage_qualifications camera_local_storage_qualifications_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_qualifications
+    ADD CONSTRAINT camera_local_storage_qualifications_pkey PRIMARY KEY (storage_id);
+
+
+--
+-- Name: camera_nvr_archive_receipts camera_nvr_archive_receipts_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_nvr_archive_receipts
+    ADD CONSTRAINT camera_nvr_archive_receipts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_nvr_storage_settings camera_nvr_storage_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_nvr_storage_settings
+    ADD CONSTRAINT camera_nvr_storage_settings_pkey PRIMARY KEY (storage_id);
+
+
+--
+-- Name: camera_nvr_storage_settings_versions camera_nvr_storage_settings_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_nvr_storage_settings_versions
+    ADD CONSTRAINT camera_nvr_storage_settings_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_ptz_audits camera_ptz_audits_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_ptz_audits
+    ADD CONSTRAINT camera_ptz_audits_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: camera_recorder_claims camera_recorder_claims_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.camera_recorder_claims
     ADD CONSTRAINT camera_recorder_claims_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_access_audits camera_recording_access_audits_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_access_audits
+    ADD CONSTRAINT camera_recording_access_audits_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_archive_settings camera_recording_archive_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings
+    ADD CONSTRAINT camera_recording_archive_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_archive_settings_versions camera_recording_archive_settings_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings_versions
+    ADD CONSTRAINT camera_recording_archive_settings_versions_pkey PRIMARY KEY (id);
 
 
 --
@@ -17386,6 +19961,14 @@ ALTER TABLE ONLY platform.camera_recording_blocks
 
 
 --
+-- Name: camera_recording_catalog camera_recording_catalog_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_catalog
+    ADD CONSTRAINT camera_recording_catalog_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: camera_recording_control camera_recording_control_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17394,11 +19977,115 @@ ALTER TABLE ONLY platform.camera_recording_control
 
 
 --
+-- Name: camera_recording_dispositions camera_recording_dispositions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_dispositions
+    ADD CONSTRAINT camera_recording_dispositions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_event_outbox camera_recording_event_outbox_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_event_outbox
+    ADD CONSTRAINT camera_recording_event_outbox_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_event_settings camera_recording_event_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_event_settings
+    ADD CONSTRAINT camera_recording_event_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_gaps camera_recording_gaps_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_gaps
+    ADD CONSTRAINT camera_recording_gaps_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_holds camera_recording_holds_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_holds
+    ADD CONSTRAINT camera_recording_holds_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_holds_versions camera_recording_holds_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_holds_versions
+    ADD CONSTRAINT camera_recording_holds_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_operations camera_recording_operations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_operations
+    ADD CONSTRAINT camera_recording_operations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_policies camera_recording_policies_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_policies
+    ADD CONSTRAINT camera_recording_policies_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_policies_versions camera_recording_policies_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_policies_versions
+    ADD CONSTRAINT camera_recording_policies_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_rules camera_recording_rules_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_rules
+    ADD CONSTRAINT camera_recording_rules_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_recording_rules_versions camera_recording_rules_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_rules_versions
+    ADD CONSTRAINT camera_recording_rules_versions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: camera_relay_sessions camera_relay_sessions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.camera_relay_sessions
     ADD CONSTRAINT camera_relay_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_snapshots camera_snapshots_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_snapshots
+    ADD CONSTRAINT camera_snapshots_pkey PRIMARY KEY (camera_source_id);
+
+
+--
+-- Name: camera_source_lifecycle_events camera_source_lifecycle_events_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_source_lifecycle_events
+    ADD CONSTRAINT camera_source_lifecycle_events_pkey PRIMARY KEY (id);
 
 
 --
@@ -17418,6 +20105,38 @@ ALTER TABLE ONLY platform.camera_stream_profiles
 
 
 --
+-- Name: camera_visual_clip_captions camera_visual_clip_captions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_clip_captions
+    ADD CONSTRAINT camera_visual_clip_captions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_visual_embeddings camera_visual_embeddings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_embeddings
+    ADD CONSTRAINT camera_visual_embeddings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_visual_frames camera_visual_frames_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_frames
+    ADD CONSTRAINT camera_visual_frames_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: camera_visual_index_jobs camera_visual_index_jobs_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_index_jobs
+    ADD CONSTRAINT camera_visual_index_jobs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: capacity_forecast_configs capacity_forecast_configs_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17431,6 +20150,14 @@ ALTER TABLE ONLY platform.capacity_forecast_configs
 
 ALTER TABLE ONLY platform.capacity_forecasts
     ADD CONSTRAINT capacity_forecasts_pkey PRIMARY KEY (forecasted_at, resource_key, metric_name, horizon_seconds);
+
+
+--
+-- Name: catalog_repositories catalog_repositories_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.catalog_repositories
+    ADD CONSTRAINT catalog_repositories_pkey PRIMARY KEY (id);
 
 
 --
@@ -17455,30 +20182,6 @@ ALTER TABLE ONLY platform.cli_authorization_codes
 
 ALTER TABLE ONLY platform.cli_sessions
     ADD CONSTRAINT cli_sessions_pkey PRIMARY KEY (jti);
-
-
---
--- Name: cold_chunk_exports cold_chunk_exports_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.cold_chunk_exports
-    ADD CONSTRAINT cold_chunk_exports_pkey PRIMARY KEY (id);
-
-
---
--- Name: cold_chunk_exports cold_chunk_exports_table_chunk_unique; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.cold_chunk_exports
-    ADD CONSTRAINT cold_chunk_exports_table_chunk_unique UNIQUE (table_name, chunk_name);
-
-
---
--- Name: cold_tier_boundaries cold_tier_boundaries_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.cold_tier_boundaries
-    ADD CONSTRAINT cold_tier_boundaries_pkey PRIMARY KEY (table_name);
 
 
 --
@@ -17594,6 +20297,38 @@ ALTER TABLE ONLY platform.dashboard_access_grants
 
 
 --
+-- Name: dashboard_folder_access_grant_versions dashboard_folder_access_grant_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grant_versions
+    ADD CONSTRAINT dashboard_folder_access_grant_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: dashboard_folder_access_grants dashboard_folder_access_grants_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grants
+    ADD CONSTRAINT dashboard_folder_access_grants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: dashboard_folder_versions dashboard_folder_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_versions
+    ADD CONSTRAINT dashboard_folder_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: dashboard_folders dashboard_folders_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folders
+    ADD CONSTRAINT dashboard_folders_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: dashboard_instance_access_grant_versions dashboard_instance_access_grant_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17666,6 +20401,38 @@ ALTER TABLE ONLY platform.dashboard_user_preferences
 
 
 --
+-- Name: declarative_check_credential_bindings declarative_check_credential_bindings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_credential_bindings
+    ADD CONSTRAINT declarative_check_credential_bindings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: declarative_check_edge_observations declarative_check_edge_observations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_edge_observations
+    ADD CONSTRAINT declarative_check_edge_observations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: declarative_check_instances declarative_check_instances_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_instances
+    ADD CONSTRAINT declarative_check_instances_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: declarative_checks declarative_checks_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_checks
+    ADD CONSTRAINT declarative_checks_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: device_agent_availability device_agent_availability_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17727,6 +20494,22 @@ ALTER TABLE ONLY platform.device_composite_check_results
 
 ALTER TABLE ONLY platform.device_fleet_ordinals
     ADD CONSTRAINT device_fleet_ordinals_pkey PRIMARY KEY (uid);
+
+
+--
+-- Name: device_group_grants device_group_grants_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_grants
+    ADD CONSTRAINT device_group_grants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: device_group_memberships device_group_memberships_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_memberships
+    ADD CONSTRAINT device_group_memberships_pkey PRIMARY KEY (id);
 
 
 --
@@ -17890,6 +20673,38 @@ ALTER TABLE ONLY platform.disk_metrics
 
 
 --
+-- Name: distro_security_packages distro_security_packages_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.distro_security_packages
+    ADD CONSTRAINT distro_security_packages_pkey PRIMARY KEY (feed_key, namespace, release, package_name);
+
+
+--
+-- Name: doc_bundles doc_bundles_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.doc_bundles
+    ADD CONSTRAINT doc_bundles_pkey PRIMARY KEY (source);
+
+
+--
+-- Name: doc_chunks doc_chunks_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.doc_chunks
+    ADD CONSTRAINT doc_chunks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: doc_chunks doc_chunks_source_chunk_key; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.doc_chunks
+    ADD CONSTRAINT doc_chunks_source_chunk_key UNIQUE (source, chunk_key);
+
+
+--
 -- Name: dusk_profiles dusk_profiles_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17898,11 +20713,43 @@ ALTER TABLE ONLY platform.dusk_profiles
 
 
 --
+-- Name: edge_authority_history edge_authority_history_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_authority_history
+    ADD CONSTRAINT edge_authority_history_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_contract_registry_epochs edge_contract_registry_epochs_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_contract_registry_epochs
+    ADD CONSTRAINT edge_contract_registry_epochs_pkey PRIMARY KEY (epoch);
+
+
+--
 -- Name: edge_delivery_slots edge_delivery_slots_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.edge_delivery_slots
     ADD CONSTRAINT edge_delivery_slots_pkey PRIMARY KEY (network_scope_id, authenticated_agent_id, spool_id, sequence);
+
+
+--
+-- Name: edge_issuer_key edge_issuer_key_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_issuer_key
+    ADD CONSTRAINT edge_issuer_key_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_ledger_coverage edge_ledger_coverage_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_ledger_coverage
+    ADD CONSTRAINT edge_ledger_coverage_pkey PRIMARY KEY (id);
 
 
 --
@@ -17922,6 +20769,118 @@ ALTER TABLE ONLY platform.edge_onboarding_packages
 
 
 --
+-- Name: edge_output_grants edge_output_grants_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_output_grants
+    ADD CONSTRAINT edge_output_grants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_pipeline_settings edge_pipeline_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_pipeline_settings
+    ADD CONSTRAINT edge_pipeline_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_assignment_candidates edge_recovery_assignment_candidates_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_candidates
+    ADD CONSTRAINT edge_recovery_assignment_candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_assignment_issuances edge_recovery_assignment_issuances_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_issuances
+    ADD CONSTRAINT edge_recovery_assignment_issuances_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_assignment_keys edge_recovery_assignment_keys_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_keys
+    ADD CONSTRAINT edge_recovery_assignment_keys_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_assignment_resolutions edge_recovery_assignment_resolutions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_resolutions
+    ADD CONSTRAINT edge_recovery_assignment_resolutions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_generation_fences edge_recovery_generation_fences_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_generation_fences
+    ADD CONSTRAINT edge_recovery_generation_fences_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_generations edge_recovery_generations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_generations
+    ADD CONSTRAINT edge_recovery_generations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_loss_spans edge_recovery_loss_spans_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_loss_spans
+    ADD CONSTRAINT edge_recovery_loss_spans_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_loss_transitions edge_recovery_loss_transitions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_loss_transitions
+    ADD CONSTRAINT edge_recovery_loss_transitions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_range_losses edge_recovery_range_losses_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_range_losses
+    ADD CONSTRAINT edge_recovery_range_losses_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_received_pages edge_recovery_received_pages_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_received_pages
+    ADD CONSTRAINT edge_recovery_received_pages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_registrations edge_recovery_registrations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_registrations
+    ADD CONSTRAINT edge_recovery_registrations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: edge_recovery_retry_intents edge_recovery_retry_intents_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_retry_intents
+    ADD CONSTRAINT edge_recovery_retry_intents_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: edge_sites edge_sites_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -17935,14 +20894,6 @@ ALTER TABLE ONLY platform.edge_sites
 
 ALTER TABLE ONLY platform.edge_sweep_batch_slots
     ADD CONSTRAINT edge_sweep_batch_slots_pkey PRIMARY KEY (network_scope_id, execution_id, execution_shard, assignment_epoch, batch_sequence);
-
-
---
--- Name: edge_sweep_projected_rows edge_sweep_projected_rows_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.edge_sweep_projected_rows
-    ADD CONSTRAINT edge_sweep_projected_rows_pkey PRIMARY KEY (network_scope_id, row_key);
 
 
 --
@@ -18034,19 +20985,19 @@ ALTER TABLE ONLY platform.endpoint_inventory_settings
 
 
 --
+-- Name: endpoint_package_sets endpoint_package_sets_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.endpoint_package_sets
+    ADD CONSTRAINT endpoint_package_sets_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: endpoint_packages endpoint_packages_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.endpoint_packages
     ADD CONSTRAINT endpoint_packages_pkey PRIMARY KEY (id);
-
-
---
--- Name: endpoint_vulnerability_advisory_changes endpoint_vulnerability_advisory_changes_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.endpoint_vulnerability_advisory_changes
-    ADD CONSTRAINT endpoint_vulnerability_advisory_changes_pkey PRIMARY KEY (advisory_ref);
 
 
 --
@@ -18066,6 +21017,14 @@ ALTER TABLE ONLY platform.endpoint_vulnerability_device_evaluations
 
 
 --
+-- Name: endpoint_vulnerability_finding_sync_queue endpoint_vulnerability_finding_sync_queue_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.endpoint_vulnerability_finding_sync_queue
+    ADD CONSTRAINT endpoint_vulnerability_finding_sync_queue_pkey PRIMARY KEY (assessment_id);
+
+
+--
 -- Name: endpoint_vulnerability_match_queue endpoint_vulnerability_match_queue_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -18082,19 +21041,19 @@ ALTER TABLE ONLY platform.endpoint_vulnerability_match_state
 
 
 --
--- Name: endpoint_vulnerability_matches endpoint_vulnerability_matches_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.endpoint_vulnerability_matches
-    ADD CONSTRAINT endpoint_vulnerability_matches_pkey PRIMARY KEY (id);
-
-
---
 -- Name: endpoint_vulnerability_package_keys endpoint_vulnerability_package_keys_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.endpoint_vulnerability_package_keys
     ADD CONSTRAINT endpoint_vulnerability_package_keys_pkey PRIMARY KEY (lookup_key, endpoint_package_ref);
+
+
+--
+-- Name: event_ledger event_ledger_late_admission_audit_chk; Type: CHECK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE platform.event_ledger
+    ADD CONSTRAINT event_ledger_late_admission_audit_chk CHECK ((((admission = 'live'::text) AND (late_produced_at IS NULL) AND (late_publication IS NULL) AND (late_reason IS NULL) AND (late_grant_issuer_key_id IS NULL) AND (late_gateway_id IS NULL)) OR ((admission = 'late'::text) AND (late_produced_at IS NOT NULL) AND (octet_length(late_grant_issuer_key_id) = 16) AND (((late_publication = 'primary'::text) AND (late_reason = 'admitted'::text)) OR ((late_publication = 'audit'::text) AND (late_reason = ANY (ARRAY['fenced_at_production'::text, 'history_unknown'::text, 'compromise_ended'::text, 'beyond_late_window'::text, 'ledger_pruned'::text, 'contract_retired'::text]))))))) NOT VALID;
 
 
 --
@@ -18226,6 +21185,22 @@ ALTER TABLE ONLY platform.exposure_snapshot_generations
 
 
 --
+-- Name: exposure_snapshot_scopes exposure_snapshot_scopes_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.exposure_snapshot_scopes
+    ADD CONSTRAINT exposure_snapshot_scopes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: exposure_snapshot_waits exposure_snapshot_waits_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.exposure_snapshot_waits
+    ADD CONSTRAINT exposure_snapshot_waits_pkey PRIMARY KEY (device_ord);
+
+
+--
 -- Name: exposure_transition_outbox exposure_transition_outbox_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -18274,6 +21249,14 @@ ALTER TABLE ONLY platform.health_events
 
 
 --
+-- Name: horizon_integrations horizon_integrations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.horizon_integrations
+    ADD CONSTRAINT horizon_integrations_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: identity_decisions identity_decisions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -18303,6 +21286,22 @@ ALTER TABLE ONLY platform.identity_distinct_assertions
 
 ALTER TABLE ONLY platform.identity_reconciliation_runs
     ADD CONSTRAINT identity_reconciliation_runs_pkey PRIMARY KEY (run_id);
+
+
+--
+-- Name: installed_solution_pack_credential_bindings installed_solution_pack_credential_bindings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_pack_credential_bindings
+    ADD CONSTRAINT installed_solution_pack_credential_bindings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: installed_solution_packs installed_solution_packs_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_packs
+    ADD CONSTRAINT installed_solution_packs_pkey PRIMARY KEY (id);
 
 
 --
@@ -18423,6 +21422,14 @@ ALTER TABLE ONLY platform.k8s_nodes_current
 
 ALTER TABLE ONLY platform.k8s_public_endpoint_snapshots
     ADD CONSTRAINT k8s_public_endpoint_snapshots_pkey PRIMARY KEY (cluster_id);
+
+
+--
+-- Name: lifecycle_pending_admissions lifecycle_pending_admissions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.lifecycle_pending_admissions
+    ADD CONSTRAINT lifecycle_pending_admissions_pkey PRIMARY KEY (occurrence_id);
 
 
 --
@@ -18719,6 +21726,38 @@ ALTER TABLE ONLY platform.netflow_provider_dataset_snapshots
 
 ALTER TABLE ONLY platform.netflow_settings
     ADD CONSTRAINT netflow_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: netperf_policies netperf_policies_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_policies
+    ADD CONSTRAINT netperf_policies_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: netperf_policy_responders netperf_policy_responders_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_policy_responders
+    ADD CONSTRAINT netperf_policy_responders_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: netperf_profiles netperf_profiles_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_profiles
+    ADD CONSTRAINT netperf_profiles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: netperf_responders netperf_responders_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_responders
+    ADD CONSTRAINT netperf_responders_pkey PRIMARY KEY (id);
 
 
 --
@@ -19082,6 +22121,14 @@ ALTER TABLE ONLY platform.oauth_clients
 
 
 --
+-- Name: oauth_idp_token_claims oauth_idp_token_claims_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.oauth_idp_token_claims
+    ADD CONSTRAINT oauth_idp_token_claims_pkey PRIMARY KEY (token_digest);
+
+
+--
 -- Name: oban_jobs oban_jobs_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -19095,6 +22142,14 @@ ALTER TABLE ONLY platform.oban_jobs
 
 ALTER TABLE ONLY platform.oban_peers
     ADD CONSTRAINT oban_peers_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: oban_server_heartbeats oban_server_heartbeats_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.oban_server_heartbeats
+    ADD CONSTRAINT oban_server_heartbeats_pkey PRIMARY KEY (node);
 
 
 --
@@ -19482,35 +22537,11 @@ ALTER TABLE ONLY platform.role_profiles
 
 
 --
--- Name: runtime_topology_links runtime_topology_links_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.runtime_topology_links
-    ADD CONSTRAINT runtime_topology_links_pkey PRIMARY KEY (id);
-
-
---
 -- Name: runtime_topology_projection_meta runtime_topology_projection_meta_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.runtime_topology_projection_meta
     ADD CONSTRAINT runtime_topology_projection_meta_pkey PRIMARY KEY (projection_name);
-
-
---
--- Name: saml_consumed_assertions saml_consumed_assertions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.saml_consumed_assertions
-    ADD CONSTRAINT saml_consumed_assertions_pkey PRIMARY KEY (id);
-
-
---
--- Name: saml_pending_requests saml_pending_requests_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.saml_pending_requests
-    ADD CONSTRAINT saml_pending_requests_pkey PRIMARY KEY (id);
 
 
 --
@@ -19575,6 +22606,14 @@ ALTER TABLE ONLY platform.service_state
 
 ALTER TABLE ONLY platform.service_status
     ADD CONSTRAINT service_status_pkey PRIMARY KEY ("timestamp", gateway_id, service_name);
+
+
+--
+-- Name: settings_backup_destinations settings_backup_destinations_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.settings_backup_destinations
+    ADD CONSTRAINT settings_backup_destinations_pkey PRIMARY KEY (id);
 
 
 --
@@ -19679,6 +22718,30 @@ ALTER TABLE ONLY platform.stateful_alert_rules
 
 ALTER TABLE ONLY platform.stateful_evaluation_ledger
     ADD CONSTRAINT stateful_evaluation_ledger_pkey PRIMARY KEY (event_id);
+
+
+--
+-- Name: storage_entitlement_versions storage_entitlement_versions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.storage_entitlement_versions
+    ADD CONSTRAINT storage_entitlement_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: storage_entitlements storage_entitlements_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.storage_entitlements
+    ADD CONSTRAINT storage_entitlements_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: storage_usage_daily_reports storage_usage_daily_reports_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.storage_usage_daily_reports
+    ADD CONSTRAINT storage_usage_daily_reports_pkey PRIMARY KEY (id);
 
 
 --
@@ -19810,6 +22873,14 @@ ALTER TABLE ONLY platform.sweep_groups
 
 
 --
+-- Name: sweep_host_gauge_pending sweep_host_gauge_pending_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.sweep_host_gauge_pending
+    ADD CONSTRAINT sweep_host_gauge_pending_pkey PRIMARY KEY (event_id);
+
+
+--
 -- Name: sweep_host_results sweep_host_results_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -19823,14 +22894,6 @@ ALTER TABLE ONLY platform.sweep_host_results
 
 ALTER TABLE ONLY platform.sweep_lease_deliveries
     ADD CONSTRAINT sweep_lease_deliveries_pkey PRIMARY KEY (producer_assignment_id);
-
-
---
--- Name: sweep_lease_settings sweep_lease_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.sweep_lease_settings
-    ADD CONSTRAINT sweep_lease_settings_pkey PRIMARY KEY (id);
 
 
 --
@@ -20090,27 +23153,75 @@ ALTER TABLE ONLY platform.visibility_profiles
 
 
 --
--- Name: vulnerability_advisories vulnerability_advisories_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+-- Name: vulnerability_data_files vulnerability_data_files_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.vulnerability_advisories
-    ADD CONSTRAINT vulnerability_advisories_pkey PRIMARY KEY (id);
-
-
---
--- Name: vulnerability_feed_definitions vulnerability_feed_definitions_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.vulnerability_feed_definitions
-    ADD CONSTRAINT vulnerability_feed_definitions_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY platform.vulnerability_data_files
+    ADD CONSTRAINT vulnerability_data_files_pkey PRIMARY KEY (content_sha256);
 
 
 --
--- Name: vulnerability_feed_snapshots vulnerability_feed_snapshots_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+-- Name: vulnerability_data_index vulnerability_data_index_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.vulnerability_feed_snapshots
-    ADD CONSTRAINT vulnerability_feed_snapshots_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY platform.vulnerability_data_index
+    ADD CONSTRAINT vulnerability_data_index_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: vulnerability_data_sections vulnerability_data_sections_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_data_sections
+    ADD CONSTRAINT vulnerability_data_sections_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: vulnerability_data_vulnerabilities vulnerability_data_vulnerabilities_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_data_vulnerabilities
+    ADD CONSTRAINT vulnerability_data_vulnerabilities_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: vulnerability_fleet_generation vulnerability_fleet_generation_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_fleet_generation
+    ADD CONSTRAINT vulnerability_fleet_generation_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: vulnerability_package_checks vulnerability_package_checks_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_package_checks
+    ADD CONSTRAINT vulnerability_package_checks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: vulnerability_package_results vulnerability_package_results_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_package_results
+    ADD CONSTRAINT vulnerability_package_results_pkey PRIMARY KEY (check_ref, package_ordinal, vulnerability_id);
+
+
+--
+-- Name: vulnerability_scan_checks vulnerability_scan_checks_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_scan_checks
+    ADD CONSTRAINT vulnerability_scan_checks_pkey PRIMARY KEY (scan_ref);
+
+
+--
+-- Name: vulnerability_service_settings vulnerability_service_settings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_service_settings
+    ADD CONSTRAINT vulnerability_service_settings_pkey PRIMARY KEY (id);
 
 
 --
@@ -20119,6 +23230,22 @@ ALTER TABLE ONLY platform.vulnerability_feed_snapshots
 
 ALTER TABLE ONLY platform.warehouse_retention_settings
     ADD CONSTRAINT warehouse_retention_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: web_properties web_properties_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.web_properties
+    ADD CONSTRAINT web_properties_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: web_property_bindings web_property_bindings_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.web_property_bindings
+    ADD CONSTRAINT web_property_bindings_pkey PRIMARY KEY (id);
 
 
 --
@@ -20223,54 +23350,6 @@ ALTER TABLE ONLY platform.zen_rule_templates
 
 ALTER TABLE ONLY platform.zen_rules
     ADD CONSTRAINT zen_rules_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_edge _ag_label_edge_pkey; Type: CONSTRAINT; Schema: platform_graph; Owner: -
---
-
-ALTER TABLE ONLY platform_graph._ag_label_edge
-    ADD CONSTRAINT _ag_label_edge_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_vertex _ag_label_vertex_pkey; Type: CONSTRAINT; Schema: platform_graph; Owner: -
---
-
-ALTER TABLE ONLY platform_graph._ag_label_vertex
-    ADD CONSTRAINT _ag_label_vertex_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_edge _ag_label_edge_pkey; Type: CONSTRAINT; Schema: serviceradar; Owner: -
---
-
-ALTER TABLE ONLY serviceradar._ag_label_edge
-    ADD CONSTRAINT _ag_label_edge_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_vertex _ag_label_vertex_pkey; Type: CONSTRAINT; Schema: serviceradar; Owner: -
---
-
-ALTER TABLE ONLY serviceradar._ag_label_vertex
-    ADD CONSTRAINT _ag_label_vertex_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_edge _ag_label_edge_pkey; Type: CONSTRAINT; Schema: serviceradar_topology; Owner: -
---
-
-ALTER TABLE ONLY serviceradar_topology._ag_label_edge
-    ADD CONSTRAINT _ag_label_edge_pkey PRIMARY KEY (id);
-
-
---
--- Name: _ag_label_vertex _ag_label_vertex_pkey; Type: CONSTRAINT; Schema: serviceradar_topology; Owner: -
---
-
-ALTER TABLE ONLY serviceradar_topology._ag_label_vertex
-    ADD CONSTRAINT _ag_label_vertex_pkey PRIMARY KEY (id);
 
 
 --
@@ -20967,146 +24046,6 @@ CREATE INDEX adhoc_scan_runs_status_index ON platform.adhoc_scan_runs USING btre
 
 
 --
--- Name: advisory_coordinates_generation_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_coordinates_generation_idx ON platform.advisory_coordinates USING btree (provider, feed_key, generation);
-
-
---
--- Name: advisory_coordinates_identity_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_coordinates_identity_uidx ON platform.advisory_coordinates USING btree (advisory_ref, coordinate_type, value, version_start, version_end) NULLS NOT DISTINCT;
-
-
---
--- Name: advisory_coordinates_type_value_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_coordinates_type_value_idx ON platform.advisory_coordinates USING btree (coordinate_type, value);
-
-
---
--- Name: advisory_coordinates_value_trgm_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_coordinates_value_trgm_idx ON platform.advisory_coordinates USING gin (value platform.gin_trgm_ops);
-
-
---
--- Name: advisory_coordinates_vendor_product_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_coordinates_vendor_product_idx ON platform.advisory_coordinates USING btree (cpe_vendor, cpe_product) WHERE (cpe_vendor IS NOT NULL);
-
-
---
--- Name: advisory_feed_source_presence_unique_source_presence_index; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_feed_source_presence_unique_source_presence_index ON platform.advisory_feed_source_presence USING btree (provider, feed_key, generation, source_object_id);
-
-
---
--- Name: advisory_package_assertion_history_cve_source_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertion_history_cve_source_idx ON platform.advisory_package_assertion_history USING btree (cve_id, source_kind);
-
-
---
--- Name: advisory_package_assertion_history_feed_generation_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertion_history_feed_generation_idx ON platform.advisory_package_assertion_history USING btree (provider, feed_key, generation);
-
-
---
--- Name: advisory_package_assertion_history_identity_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_package_assertion_history_identity_uidx ON platform.advisory_package_assertion_history USING btree (assertion_key, generation, content_sha256);
-
-
---
--- Name: advisory_package_assertions_cve_binary_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertions_cve_binary_idx ON platform.advisory_package_assertions USING btree (cve_id, namespace, release, binary_package);
-
-
---
--- Name: advisory_package_assertions_cve_source_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertions_cve_source_idx ON platform.advisory_package_assertions USING btree (cve_id, namespace, release, source_package);
-
-
---
--- Name: advisory_package_assertions_generation_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertions_generation_idx ON platform.advisory_package_assertions USING btree (provider, feed_key, generation);
-
-
---
--- Name: advisory_package_assertions_product_set_ref_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertions_product_set_ref_idx ON platform.advisory_package_assertions USING btree (product_set_ref);
-
-
---
--- Name: advisory_package_assertions_scalar_osv_seed_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_package_assertions_scalar_osv_seed_idx ON platform.advisory_package_assertions USING btree (provider, feed_key, package_type, namespace, release, source_package) INCLUDE (id, cve_id, advisory_ref) WHERE ((source_kind = 'ubuntu_osv'::text) AND (assertion_shape = 'scalar'::text) AND (product_set_ref IS NULL) AND (product_scope = 'source_to_binary'::text) AND (version_scheme = 'deb'::text));
-
-
---
--- Name: advisory_package_assertions_unique_assertion_key_index; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_package_assertions_unique_assertion_key_index ON platform.advisory_package_assertions USING btree (assertion_key);
-
-
---
--- Name: advisory_product_sets_content_sha256_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_product_sets_content_sha256_uidx ON platform.advisory_product_sets USING btree (content_sha256);
-
-
---
--- Name: advisory_product_sets_product_ids_gin_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_product_sets_product_ids_gin_idx ON platform.advisory_product_sets USING gin (product_ids);
-
-
---
--- Name: advisory_products_content_sha256_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX advisory_products_content_sha256_uidx ON platform.advisory_products USING btree (content_sha256);
-
-
---
--- Name: advisory_products_lookup_key_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_products_lookup_key_idx ON platform.advisory_products USING btree (lookup_key);
-
-
---
--- Name: advisory_products_package_lookup_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX advisory_products_package_lookup_idx ON platform.advisory_products USING btree (package_type, namespace, package_name, package_version, release, architecture);
-
-
---
 -- Name: agent_config_instances_type_agent_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -21282,6 +24221,20 @@ CREATE UNIQUE INDEX anomaly_finding_lineage_pair_uidx ON platform.anomaly_findin
 
 
 --
+-- Name: anomaly_transitions_device_uid_observed_at_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX anomaly_transitions_device_uid_observed_at_index ON platform.anomaly_transitions USING btree (device_uid, observed_at);
+
+
+--
+-- Name: anomaly_transitions_observed_at_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX anomaly_transitions_observed_at_index ON platform.anomaly_transitions USING btree (observed_at);
+
+
+--
 -- Name: ansible_automation_execution_delegations_schedule_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -21412,6 +24365,20 @@ CREATE INDEX ansible_awx_host_memberships_inventory_current_idx ON platform.ansi
 --
 
 CREATE UNIQUE INDEX ansible_awx_host_memberships_source_identity_uidx ON platform.ansible_awx_host_memberships USING btree (controller_id, inventory_id, awx_host_id);
+
+
+--
+-- Name: ansible_awx_membership_quarantine_releases_controller_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ansible_awx_membership_quarantine_releases_controller_idx ON platform.ansible_awx_membership_quarantine_releases USING btree (controller_id, released_at);
+
+
+--
+-- Name: ansible_awx_membership_quarantine_releases_membership_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ansible_awx_membership_quarantine_releases_membership_idx ON platform.ansible_awx_membership_quarantine_releases USING btree (membership_id, released_at);
 
 
 --
@@ -21681,10 +24648,24 @@ CREATE UNIQUE INDEX authored_dashboards_dashboard_ref_idx ON platform.authored_d
 
 
 --
+-- Name: authored_dashboards_folder_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX authored_dashboards_folder_idx ON platform.authored_dashboards USING btree (folder_id);
+
+
+--
 -- Name: authored_dashboards_owner_status_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX authored_dashboards_owner_status_idx ON platform.authored_dashboards USING btree (owner_id, status);
+
+
+--
+-- Name: authored_dashboards_pack_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX authored_dashboards_pack_id_idx ON platform.authored_dashboards USING btree (pack_id) WHERE (pack_id IS NOT NULL);
 
 
 --
@@ -21947,6 +24928,48 @@ CREATE INDEX bgp_routing_info_timestamp_idx ON platform.bgp_routing_info USING b
 
 
 --
+-- Name: bmp_peer_sessions_egress_edge_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX bmp_peer_sessions_egress_edge_idx ON platform.bmp_peer_sessions USING btree (device_uid, interface_uid, peer_asn);
+
+
+--
+-- Name: bmp_peer_sessions_identity_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX bmp_peer_sessions_identity_uidx ON platform.bmp_peer_sessions USING btree (router_ip, peer_type, peer_distinguisher, peer_ip, peer_asn);
+
+
+--
+-- Name: bmp_peer_sessions_router_ip_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX bmp_peer_sessions_router_ip_idx ON platform.bmp_peer_sessions USING btree (router_ip);
+
+
+--
+-- Name: bmp_peer_sessions_unknown_or_down_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX bmp_peer_sessions_unknown_or_down_idx ON platform.bmp_peer_sessions USING btree (unknown_or_down_since) WHERE (unknown_or_down_since IS NOT NULL);
+
+
+--
+-- Name: bmp_peer_sessions_unmatched_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX bmp_peer_sessions_unmatched_idx ON platform.bmp_peer_sessions USING btree (interface_join_status) WHERE (interface_join_status <> 'matched'::text);
+
+
+--
+-- Name: bmp_router_connections_state_last_seen_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX bmp_router_connections_state_last_seen_idx ON platform.bmp_router_connections USING btree (state, last_seen_at);
+
+
+--
 -- Name: bmp_routing_events_time_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22080,6 +25103,20 @@ CREATE UNIQUE INDEX camera_archive_bindings_provisioned_generation_index ON plat
 
 
 --
+-- Name: camera_archive_hours_stream_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_archive_hours_stream_index ON platform.camera_archive_hours USING btree (hour, archive_binding_id, camera_source_id, stream_profile_id) NULLS NOT DISTINCT;
+
+
+--
+-- Name: camera_archive_totals_stream_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_archive_totals_stream_index ON platform.camera_archive_totals USING btree (archive_binding_id, camera_source_id, stream_profile_id, cataloged) NULLS NOT DISTINCT;
+
+
+--
 -- Name: camera_archive_upload_dispatches_init_request_nonce_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22143,10 +25180,108 @@ CREATE UNIQUE INDEX camera_ingest_owners_source_profile_index ON platform.camera
 
 
 --
+-- Name: camera_local_publication_intents_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_publication_intents_block_index ON platform.camera_local_publication_intents USING btree (recording_block_id);
+
+
+--
+-- Name: camera_local_storage_bindings_storage_generation_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_storage_bindings_storage_generation_index ON platform.camera_local_storage_bindings USING btree (storage_id, generation);
+
+
+--
+-- Name: camera_local_storage_bootstrap_storage_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_storage_bootstrap_storage_index ON platform.camera_local_storage_bootstrap_preparations USING btree (storage_id);
+
+
+--
+-- Name: camera_local_storage_genesis_storage_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_storage_genesis_storage_index ON platform.camera_local_storage_history_geneses USING btree (storage_id);
+
+
+--
+-- Name: camera_local_storage_installation_storage_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_storage_installation_storage_index ON platform.camera_local_storage_bootstrap_installations USING btree (storage_id);
+
+
+--
+-- Name: camera_local_storage_report_binding_revision_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_local_storage_report_binding_revision_index ON platform.camera_local_storage_qualification_reports USING btree (local_storage_binding_id, revision);
+
+
+--
+-- Name: camera_nvr_archive_receipts_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_nvr_archive_receipts_block_index ON platform.camera_nvr_archive_receipts USING btree (recording_block_id) WHERE (recording_block_id IS NOT NULL);
+
+
+--
+-- Name: camera_nvr_archive_receipts_copy_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_nvr_archive_receipts_copy_index ON platform.camera_nvr_archive_receipts USING btree (storage_id, block_key, archive_binding_id);
+
+
+--
+-- Name: camera_nvr_archive_receipts_lookup_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_nvr_archive_receipts_lookup_index ON platform.camera_nvr_archive_receipts USING btree (block_key, storage_id);
+
+
+--
+-- Name: camera_nvr_storage_settings_sync_state_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_nvr_storage_settings_sync_state_index ON platform.camera_nvr_storage_settings USING btree (sync_state, updated_at) WHERE (sync_state = ANY (ARRAY['pending'::text, 'refused'::text]));
+
+
+--
+-- Name: camera_ptz_audits_camera_source_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_ptz_audits_camera_source_index ON platform.camera_ptz_audits USING btree (camera_source_id, inserted_at);
+
+
+--
+-- Name: camera_ptz_audits_inserted_at_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_ptz_audits_inserted_at_index ON platform.camera_ptz_audits USING btree (inserted_at);
+
+
+--
 -- Name: camera_recorder_claims_owner_index; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE UNIQUE INDEX camera_recorder_claims_owner_index ON platform.camera_recorder_claims USING btree (ingest_owner_id);
+
+
+--
+-- Name: camera_recording_access_audits_actor_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_access_audits_actor_index ON platform.camera_recording_access_audits USING btree (actor_id, inserted_at);
+
+
+--
+-- Name: camera_recording_access_audits_camera_source_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_access_audits_camera_source_index ON platform.camera_recording_access_audits USING btree (camera_source_id, inserted_at);
 
 
 --
@@ -22164,10 +25299,255 @@ CREATE UNIQUE INDEX camera_recording_blocks_capture_index ON platform.camera_rec
 
 
 --
+-- Name: camera_recording_blocks_not_adopted_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_blocks_not_adopted_index ON platform.camera_recording_blocks USING btree (storage_id, reconciliation_state) WHERE (reconciliation_state <> 'adopted'::text);
+
+
+--
+-- Name: camera_recording_blocks_operator_page_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_blocks_operator_page_index ON platform.camera_recording_blocks USING btree (camera_source_id, inserted_at, id);
+
+
+--
 -- Name: camera_recording_blocks_publication_index; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX camera_recording_blocks_publication_index ON platform.camera_recording_blocks USING btree (camera_source_id, archive_published_at, id) WHERE (archive_published_at IS NOT NULL);
+
+
+--
+-- Name: camera_recording_blocks_unresolved_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_blocks_unresolved_index ON platform.camera_recording_blocks USING btree (storage_id, inserted_at, id) WHERE (reconciliation_state = 'unresolved'::text);
+
+
+--
+-- Name: camera_recording_catalog_archive_backlog_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_archive_backlog_index ON platform.camera_recording_catalog USING btree (archive_state, sealed_at) WHERE (archive_state = ANY (ARRAY['awaiting_binding'::text, 'pending'::text, 'failed_retryable'::text]));
+
+
+--
+-- Name: camera_recording_catalog_archive_binding_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_archive_binding_index ON platform.camera_recording_catalog USING btree (archive_binding_id) WHERE (archive_binding_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_catalog_archive_replay_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_archive_replay_index ON platform.camera_recording_catalog USING btree (archived_at) WHERE ((archive_state = 'verified'::text) OR (nvr_archive_receipt_id IS NOT NULL));
+
+
+--
+-- Name: camera_recording_catalog_archive_verified_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_archive_verified_index ON platform.camera_recording_catalog USING btree (archived_at) WHERE (archive_state = 'verified'::text);
+
+
+--
+-- Name: camera_recording_catalog_attention_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_attention_index ON platform.camera_recording_catalog USING btree (archive_state, archive_state_at) WHERE (archive_state = ANY (ARRAY['deleting'::text, 'missing'::text, 'failed_terminal'::text]));
+
+
+--
+-- Name: camera_recording_catalog_local_exception_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_local_exception_index ON platform.camera_recording_catalog USING btree (local_state, local_state_at) WHERE (local_state = ANY (ARRAY['quarantined'::text, 'reclaiming'::text]));
+
+
+--
+-- Name: camera_recording_catalog_local_present_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_local_present_index ON platform.camera_recording_catalog USING btree (storage_id, sealed_at) WHERE (local_state = 'present'::text);
+
+
+--
+-- Name: camera_recording_catalog_long_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_long_block_index ON platform.camera_recording_catalog USING btree (camera_source_id) WHERE ((timeline_end_us - timeline_start_us) > 600000000);
+
+
+--
+-- Name: camera_recording_catalog_oldest_footage_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_oldest_footage_index ON platform.camera_recording_catalog USING btree (archive_binding_id, timeline_start_us, id) WHERE ((archive_state = 'verified'::text) AND (local_state <> 'quarantined'::text));
+
+
+--
+-- Name: camera_recording_catalog_quarantine_binding_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_quarantine_binding_index ON platform.camera_recording_catalog USING btree (quarantine_binding_id) WHERE (quarantine_binding_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_catalog_receipt_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_receipt_index ON platform.camera_recording_catalog USING btree (nvr_archive_receipt_id) WHERE (nvr_archive_receipt_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_catalog_recording_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_recording_catalog_recording_block_index ON platform.camera_recording_catalog USING btree (recording_block_id) WHERE (recording_block_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_catalog_refused_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_refused_index ON platform.camera_recording_catalog USING btree (archive_state) WHERE (archive_last_error_class = 'blocked_by_provider'::text);
+
+
+--
+-- Name: camera_recording_catalog_sealed_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_sealed_index ON platform.camera_recording_catalog USING btree (sealed_at) WHERE (local_state <> 'quarantined'::text);
+
+
+--
+-- Name: camera_recording_catalog_storage_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_recording_catalog_storage_block_index ON platform.camera_recording_catalog USING btree (storage_id, block_key);
+
+
+--
+-- Name: camera_recording_catalog_stream_age_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_stream_age_index ON platform.camera_recording_catalog USING btree (camera_source_id, stream_profile_id, archived_at) WHERE ((archive_state = 'verified'::text) AND (local_state <> 'quarantined'::text));
+
+
+--
+-- Name: camera_recording_catalog_timeline_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_catalog_timeline_index ON platform.camera_recording_catalog USING btree (camera_source_id, stream_profile_id, timeline_start_us);
+
+
+--
+-- Name: camera_recording_dispositions_block_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_dispositions_block_index ON platform.camera_recording_dispositions USING btree (storage_id, block_key, inserted_at);
+
+
+--
+-- Name: camera_recording_dispositions_entry_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_dispositions_entry_index ON platform.camera_recording_dispositions USING btree (catalog_entry_id, inserted_at) WHERE (catalog_entry_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_dispositions_operation_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_dispositions_operation_index ON platform.camera_recording_dispositions USING btree (operation_id, inserted_at);
+
+
+--
+-- Name: camera_recording_dispositions_reason_step_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_dispositions_reason_step_index ON platform.camera_recording_dispositions USING btree (reason, step, inserted_at);
+
+
+--
+-- Name: camera_recording_gaps_open_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_gaps_open_index ON platform.camera_recording_gaps USING btree (camera_source_id, start_us) WHERE (end_us IS NULL);
+
+
+--
+-- Name: camera_recording_gaps_timeline_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_gaps_timeline_index ON platform.camera_recording_gaps USING btree (camera_source_id, stream_profile_id, start_us);
+
+
+--
+-- Name: camera_recording_holds_active_range_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_holds_active_range_index ON platform.camera_recording_holds USING btree (camera_source_id, start_us, end_us) WHERE (state = 'accepted'::text);
+
+
+--
+-- Name: camera_recording_holds_profile_range_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_holds_profile_range_index ON platform.camera_recording_holds USING btree (camera_source_id, stream_profile_id, start_us, end_us) WHERE ((state = 'accepted'::text) AND (stream_profile_id IS NOT NULL));
+
+
+--
+-- Name: camera_recording_holds_state_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_holds_state_index ON platform.camera_recording_holds USING btree (state, inserted_at);
+
+
+--
+-- Name: camera_recording_operations_camera_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_operations_camera_idx ON platform.camera_recording_operations USING btree (camera_source_id, started_at, id) WHERE (camera_source_id IS NOT NULL);
+
+
+--
+-- Name: camera_recording_operations_recent_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_operations_recent_idx ON platform.camera_recording_operations USING btree (started_at, id);
+
+
+--
+-- Name: camera_recording_policies_active_member_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_recording_policies_active_member_index ON platform.camera_recording_policies USING btree (mode, nvr_member) WHERE (mode = 'continuous'::text);
+
+
+--
+-- Name: camera_recording_policies_camera_profile_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_recording_policies_camera_profile_index ON platform.camera_recording_policies USING btree (camera_source_id, stream_profile_id);
+
+
+--
+-- Name: camera_recording_rules_name_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_recording_rules_name_index ON platform.camera_recording_rules USING btree (name);
+
+
+--
+-- Name: camera_recording_rules_priority_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_recording_rules_priority_index ON platform.camera_recording_rules USING btree (priority);
 
 
 --
@@ -22206,6 +25586,13 @@ CREATE INDEX camera_relay_sessions_stream_profile_id_index ON platform.camera_re
 
 
 --
+-- Name: camera_source_lifecycle_events_source_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_source_lifecycle_events_source_index ON platform.camera_source_lifecycle_events USING btree (camera_source_id, occurred_at);
+
+
+--
 -- Name: camera_sources_assigned_agent_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22217,6 +25604,20 @@ CREATE INDEX camera_sources_assigned_agent_idx ON platform.camera_sources USING 
 --
 
 CREATE INDEX camera_sources_device_uid_idx ON platform.camera_sources USING btree (device_uid);
+
+
+--
+-- Name: camera_sources_discovery_assignment_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_sources_discovery_assignment_id_index ON platform.camera_sources USING btree (discovery_assignment_id) WHERE (discovery_assignment_id IS NOT NULL);
+
+
+--
+-- Name: camera_sources_retired_at_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_sources_retired_at_idx ON platform.camera_sources USING btree (retired_at) WHERE (retired_at IS NOT NULL);
 
 
 --
@@ -22248,10 +25649,164 @@ CREATE UNIQUE INDEX camera_stream_profiles_source_profile_uidx ON platform.camer
 
 
 --
+-- Name: camera_visual_clip_captions_camera_span_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_camera_span_index ON platform.camera_visual_clip_captions USING btree (camera_source_id, start_us, end_us);
+
+
+--
+-- Name: camera_visual_clip_captions_catalog_entry_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_catalog_entry_index ON platform.camera_visual_clip_captions USING btree (catalog_entry_id);
+
+
+--
+-- Name: camera_visual_clip_captions_entry_span_model_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_visual_clip_captions_entry_span_model_index ON platform.camera_visual_clip_captions USING btree (catalog_entry_id, start_us, end_us, vlm_model_id, prompt_version);
+
+
+--
+-- Name: camera_visual_clip_captions_hnsw_512_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_hnsw_512_idx ON platform.camera_visual_clip_captions USING hnsw (((caption_embedding)::platform.vector(512)) platform.vector_cosine_ops) WITH (m='16', ef_construction='64') WHERE ((caption_embedding IS NOT NULL) AND (embedding_dim = 512));
+
+
+--
+-- Name: camera_visual_clip_captions_hnsw_768_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_hnsw_768_idx ON platform.camera_visual_clip_captions USING hnsw (((caption_embedding)::platform.vector(768)) platform.vector_cosine_ops) WITH (m='16', ef_construction='64') WHERE ((caption_embedding IS NOT NULL) AND (embedding_dim = 768));
+
+
+--
+-- Name: camera_visual_clip_captions_tags_gin_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_tags_gin_idx ON platform.camera_visual_clip_captions USING gin (action_tags);
+
+
+--
+-- Name: camera_visual_clip_captions_tsv_gin_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_clip_captions_tsv_gin_idx ON platform.camera_visual_clip_captions USING gin (caption_tsv);
+
+
+--
+-- Name: camera_visual_embeddings_camera_model_timeline_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_embeddings_camera_model_timeline_index ON platform.camera_visual_embeddings USING btree (camera_source_id, model_id, model_version, timeline_ts_us);
+
+
+--
+-- Name: camera_visual_embeddings_catalog_entry_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_embeddings_catalog_entry_index ON platform.camera_visual_embeddings USING btree (catalog_entry_id);
+
+
+--
+-- Name: camera_visual_embeddings_frame_model_region_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_visual_embeddings_frame_model_region_index ON platform.camera_visual_embeddings USING btree (visual_frame_id, model_id, model_version, region_kind, region_index);
+
+
+--
+-- Name: camera_visual_embeddings_hnsw_512_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_embeddings_hnsw_512_idx ON platform.camera_visual_embeddings USING hnsw (((embedding)::platform.vector(512)) platform.vector_cosine_ops) WITH (m='16', ef_construction='64') WHERE (embedding_dim = 512);
+
+
+--
+-- Name: camera_visual_embeddings_hnsw_768_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_embeddings_hnsw_768_idx ON platform.camera_visual_embeddings USING hnsw (((embedding)::platform.vector(768)) platform.vector_cosine_ops) WITH (m='16', ef_construction='64') WHERE (embedding_dim = 768);
+
+
+--
+-- Name: camera_visual_embeddings_model_version_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_embeddings_model_version_index ON platform.camera_visual_embeddings USING btree (model_id, model_version);
+
+
+--
+-- Name: camera_visual_frames_camera_timeline_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_frames_camera_timeline_index ON platform.camera_visual_frames USING btree (camera_source_id, timeline_ts_us, catalog_entry_id);
+
+
+--
+-- Name: camera_visual_frames_entry_fragment_detector_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_visual_frames_entry_fragment_detector_index ON platform.camera_visual_frames USING btree (catalog_entry_id, fragment_sequence, detector_model_id, detector_model_version);
+
+
+--
+-- Name: camera_visual_index_jobs_active_queue_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_index_jobs_active_queue_index ON platform.camera_visual_index_jobs USING btree (state, job_kind, inserted_at) WHERE (state = ANY (ARRAY['pending'::text, 'dispatched'::text]));
+
+
+--
+-- Name: camera_visual_index_jobs_camera_state_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX camera_visual_index_jobs_camera_state_index ON platform.camera_visual_index_jobs USING btree (camera_source_id, state);
+
+
+--
+-- Name: camera_visual_index_jobs_catalog_embedder_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX camera_visual_index_jobs_catalog_embedder_index ON platform.camera_visual_index_jobs USING btree (catalog_entry_id, embedder_model_id, embedder_model_version);
+
+
+--
 -- Name: capacity_forecasts_forecasted_at_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX capacity_forecasts_forecasted_at_idx ON platform.capacity_forecasts USING btree (forecasted_at DESC);
+
+
+--
+-- Name: catalog_repositories_credential_secret_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX catalog_repositories_credential_secret_id_idx ON platform.catalog_repositories USING btree (credential_secret_id) WHERE (credential_secret_id IS NOT NULL);
+
+
+--
+-- Name: catalog_repositories_enabled_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX catalog_repositories_enabled_idx ON platform.catalog_repositories USING btree (enabled);
+
+
+--
+-- Name: catalog_repositories_single_default_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX catalog_repositories_single_default_uidx ON platform.catalog_repositories USING btree (is_default) WHERE is_default;
+
+
+--
+-- Name: catalog_repositories_source_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX catalog_repositories_source_uidx ON platform.catalog_repositories USING btree (mode, repo_url, branch, base_path);
 
 
 --
@@ -22283,20 +25838,6 @@ CREATE INDEX cli_sessions_user_status_idx ON platform.cli_sessions USING btree (
 
 
 --
--- Name: cold_chunk_exports_table_range_end_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX cold_chunk_exports_table_range_end_idx ON platform.cold_chunk_exports USING btree (table_name, range_end);
-
-
---
--- Name: cold_chunk_exports_table_status_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX cold_chunk_exports_table_status_idx ON platform.cold_chunk_exports USING btree (table_name, status);
-
-
---
 -- Name: collector_packages_unique_user_name_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22308,6 +25849,13 @@ CREATE UNIQUE INDEX collector_packages_unique_user_name_index ON platform.collec
 --
 
 CREATE INDEX component_certificates_component_id_generation_not_after_index ON platform.component_certificates USING btree (component_id, generation, not_after);
+
+
+--
+-- Name: component_certificates_subject_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX component_certificates_subject_index ON platform.component_certificates USING hash (subject);
 
 
 --
@@ -22500,6 +26048,69 @@ CREATE UNIQUE INDEX dashboard_access_grants_unique_user_idx ON platform.dashboar
 
 
 --
+-- Name: dashboard_folder_access_grant_versions_source_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_folder_access_grant_versions_source_idx ON platform.dashboard_folder_access_grant_versions USING btree (version_source_id);
+
+
+--
+-- Name: dashboard_folder_access_grants_group_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_folder_access_grants_group_idx ON platform.dashboard_folder_access_grants USING btree (subject_group_id);
+
+
+--
+-- Name: dashboard_folder_access_grants_unique_group_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX dashboard_folder_access_grants_unique_group_idx ON platform.dashboard_folder_access_grants USING btree (folder_id, subject_group_id) WHERE ((subject_type = 'group'::text) AND (subject_group_id IS NOT NULL));
+
+
+--
+-- Name: dashboard_folder_access_grants_unique_user_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX dashboard_folder_access_grants_unique_user_idx ON platform.dashboard_folder_access_grants USING btree (folder_id, subject_user_id) WHERE ((subject_type = 'user'::text) AND (subject_user_id IS NOT NULL));
+
+
+--
+-- Name: dashboard_folder_access_grants_user_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_folder_access_grants_user_idx ON platform.dashboard_folder_access_grants USING btree (subject_user_id);
+
+
+--
+-- Name: dashboard_folder_versions_source_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_folder_versions_source_idx ON platform.dashboard_folder_versions USING btree (version_source_id);
+
+
+--
+-- Name: dashboard_folders_parent_position_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_folders_parent_position_idx ON platform.dashboard_folders USING btree (parent_id, "position", name);
+
+
+--
+-- Name: dashboard_folders_parent_slug_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX dashboard_folders_parent_slug_idx ON platform.dashboard_folders USING btree (parent_id, slug) WHERE (parent_id IS NOT NULL);
+
+
+--
+-- Name: dashboard_folders_root_slug_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX dashboard_folders_root_slug_idx ON platform.dashboard_folders USING btree (slug) WHERE (parent_id IS NULL);
+
+
+--
 -- Name: dashboard_instance_access_grant_versions_source_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22539,6 +26150,13 @@ CREATE INDEX dashboard_instance_versions_source_idx ON platform.dashboard_instan
 --
 
 CREATE INDEX dashboard_instances_default_placement_idx ON platform.dashboard_instances USING btree (placement, is_default) WHERE (is_default = true);
+
+
+--
+-- Name: dashboard_instances_folder_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX dashboard_instances_folder_idx ON platform.dashboard_instances USING btree (folder_id);
 
 
 --
@@ -22647,6 +26265,97 @@ CREATE INDEX dashboard_user_preferences_user_favorite_idx ON platform.dashboard_
 
 
 --
+-- Name: declarative_check_credential_bindings_check_slot_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX declarative_check_credential_bindings_check_slot_uidx ON platform.declarative_check_credential_bindings USING btree (check_id, slot);
+
+
+--
+-- Name: declarative_check_credential_bindings_rule_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_credential_bindings_rule_idx ON platform.declarative_check_credential_bindings USING btree (credential_rule_id) WHERE (credential_rule_id IS NOT NULL);
+
+
+--
+-- Name: declarative_check_credential_bindings_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_credential_bindings_secret_idx ON platform.declarative_check_credential_bindings USING btree (credential_secret_id) WHERE (credential_secret_id IS NOT NULL);
+
+
+--
+-- Name: declarative_check_edge_observations_device_uid_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_edge_observations_device_uid_idx ON platform.declarative_check_edge_observations USING btree (device_uid) WHERE (device_uid IS NOT NULL);
+
+
+--
+-- Name: declarative_check_edge_observations_target_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_edge_observations_target_idx ON platform.declarative_check_edge_observations USING btree (check_id, target_key);
+
+
+--
+-- Name: declarative_check_edge_observations_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX declarative_check_edge_observations_uidx ON platform.declarative_check_edge_observations USING btree (check_id, node_id, target_key, agent_id);
+
+
+--
+-- Name: declarative_check_instances_check_eval_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_instances_check_eval_idx ON platform.declarative_check_instances USING btree (check_id, evaluated_at);
+
+
+--
+-- Name: declarative_check_instances_check_status_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_instances_check_status_idx ON platform.declarative_check_instances USING btree (check_id, status);
+
+
+--
+-- Name: declarative_check_instances_check_target_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX declarative_check_instances_check_target_uidx ON platform.declarative_check_instances USING btree (check_id, target_key);
+
+
+--
+-- Name: declarative_check_instances_device_uid_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_check_instances_device_uid_idx ON platform.declarative_check_instances USING btree (device_uid) WHERE (device_uid IS NOT NULL);
+
+
+--
+-- Name: declarative_checks_pack_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_checks_pack_id_idx ON platform.declarative_checks USING btree (pack_id) WHERE (pack_id IS NOT NULL);
+
+
+--
+-- Name: declarative_checks_slug_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX declarative_checks_slug_uidx ON platform.declarative_checks USING btree (slug);
+
+
+--
+-- Name: declarative_checks_state_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX declarative_checks_state_idx ON platform.declarative_checks USING btree (state);
+
+
+--
 -- Name: device_agent_availability_agent_id_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22738,6 +26447,13 @@ CREATE INDEX device_availability_evidence_expires_at_idx ON platform.device_avai
 
 
 --
+-- Name: device_availability_transitions_identity_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX device_availability_transitions_identity_idx ON platform.device_availability_transitions USING btree (device_uid, changed_at, to_state);
+
+
+--
 -- Name: device_composite_check_results_check_eval_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -22784,6 +26500,34 @@ CREATE UNIQUE INDEX device_fleet_ordinals_ordinal_uidx ON platform.device_fleet_
 --
 
 CREATE INDEX device_fleet_ordinals_tombstoned_idx ON platform.device_fleet_ordinals USING btree (tombstoned);
+
+
+--
+-- Name: device_group_grants_device_group_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX device_group_grants_device_group_id_index ON platform.device_group_grants USING btree (device_group_id);
+
+
+--
+-- Name: device_group_grants_unique_pair_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX device_group_grants_unique_pair_index ON platform.device_group_grants USING btree (user_group_id, device_group_id);
+
+
+--
+-- Name: device_group_memberships_device_group_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX device_group_memberships_device_group_id_index ON platform.device_group_memberships USING btree (device_group_id);
+
+
+--
+-- Name: device_group_memberships_unique_device_group_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX device_group_memberships_unique_device_group_index ON platform.device_group_memberships USING btree (device_uid, device_group_id);
 
 
 --
@@ -23039,10 +26783,52 @@ CREATE INDEX discovered_interfaces_metadata_gin_idx ON platform.discovered_inter
 
 
 --
+-- Name: discovered_interfaces_oper_status_changed_at_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX discovered_interfaces_oper_status_changed_at_idx ON platform.discovered_interfaces USING btree (if_oper_status, oper_status_changed_at);
+
+
+--
 -- Name: disk_metrics_timestamp_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX disk_metrics_timestamp_idx ON platform.disk_metrics USING btree ("timestamp" DESC);
+
+
+--
+-- Name: doc_chunks_body_tsv; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX doc_chunks_body_tsv ON platform.doc_chunks USING gin (body_tsv);
+
+
+--
+-- Name: doc_chunks_embedding_hnsw; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX doc_chunks_embedding_hnsw ON platform.doc_chunks USING hnsw (embedding platform.vector_cosine_ops);
+
+
+--
+-- Name: doc_chunks_node_id; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX doc_chunks_node_id ON platform.doc_chunks USING btree (node_id);
+
+
+--
+-- Name: doc_chunks_source_parent; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX doc_chunks_source_parent ON platform.doc_chunks USING btree (source, parent_id);
+
+
+--
+-- Name: doc_chunks_title_tsv; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX doc_chunks_title_tsv ON platform.doc_chunks USING gin (title_tsv);
 
 
 --
@@ -23074,10 +26860,66 @@ CREATE INDEX dusk_profiles_priority_index ON platform.dusk_profiles USING btree 
 
 
 --
+-- Name: edge_authority_history_ended_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_authority_history_ended_idx ON platform.edge_authority_history USING btree (active_until) WHERE (active_until IS NOT NULL);
+
+
+--
+-- Name: edge_authority_history_epoch_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_authority_history_epoch_idx ON platform.edge_authority_history USING btree (assignment_id, authority_epoch);
+
+
+--
+-- Name: edge_authority_history_one_open_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_authority_history_one_open_uidx ON platform.edge_authority_history USING btree (assignment_id) WHERE (active_until IS NULL);
+
+
+--
+-- Name: edge_authority_history_terminal_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_authority_history_terminal_idx ON platform.edge_authority_history USING btree (agent_id) WHERE (ended_reason = ANY (ARRAY['certificate_revoked'::text, 'revoked_cause_unknown'::text]));
+
+
+--
+-- Name: edge_contract_registry_epochs_one_active_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_contract_registry_epochs_one_active_uidx ON platform.edge_contract_registry_epochs USING btree (state) WHERE (state = 'active'::text);
+
+
+--
+-- Name: edge_contract_registry_epochs_one_candidate_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_contract_registry_epochs_one_candidate_uidx ON platform.edge_contract_registry_epochs USING btree (state) WHERE (state = 'candidate'::text);
+
+
+--
+-- Name: edge_contract_registry_epochs_snapshot_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_contract_registry_epochs_snapshot_uidx ON platform.edge_contract_registry_epochs USING btree (snapshot_sha256) WHERE (NOT ((state = 'retired'::text) AND (activated_at IS NULL)));
+
+
+--
 -- Name: edge_delivery_slots_event_id_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX edge_delivery_slots_event_id_idx ON platform.edge_delivery_slots USING btree (event_id);
+
+
+--
+-- Name: edge_delivery_slots_inserted_at_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_delivery_slots_inserted_at_idx ON platform.edge_delivery_slots USING btree (inserted_at);
 
 
 --
@@ -23092,6 +26934,125 @@ CREATE INDEX edge_onboarding_packages_nats_credential_id_idx ON platform.edge_on
 --
 
 CREATE INDEX edge_onboarding_packages_partition_id_idx ON platform.edge_onboarding_packages USING btree (partition_id);
+
+
+--
+-- Name: edge_output_grants_agent_contract_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_output_grants_agent_contract_uidx ON platform.edge_output_grants USING btree (agent_id, contract_id);
+
+
+--
+-- Name: edge_pipeline_settings_scope_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_pipeline_settings_scope_uidx ON platform.edge_pipeline_settings USING btree (scope, scope_key);
+
+
+--
+-- Name: edge_recovery_assignment_candidates_membership_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_assignment_candidates_membership_index ON platform.edge_recovery_assignment_candidates USING btree (key_id, issuance_id);
+
+
+--
+-- Name: edge_recovery_assignment_issuances_original_value_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_assignment_issuances_original_value_index ON platform.edge_recovery_assignment_issuances USING btree (mapping_key, mapping_value);
+
+
+--
+-- Name: edge_recovery_assignment_keys_full_key_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_assignment_keys_full_key_index ON platform.edge_recovery_assignment_keys USING btree (mapping_key);
+
+
+--
+-- Name: edge_recovery_assignment_resolutions_attempt_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_assignment_resolutions_attempt_index ON platform.edge_recovery_assignment_resolutions USING btree (key_id, resolver_epoch, candidate_generation, issuance_id, outcome);
+
+
+--
+-- Name: edge_recovery_assignment_resolutions_key_id_candidate_generatio; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_recovery_assignment_resolutions_key_id_candidate_generatio ON platform.edge_recovery_assignment_resolutions USING btree (key_id, candidate_generation);
+
+
+--
+-- Name: edge_recovery_generation_fences_generation_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_generation_fences_generation_index ON platform.edge_recovery_generation_fences USING btree (network_scope_id, agent_id, prior_spool_id);
+
+
+--
+-- Name: edge_recovery_generations_generation_identity_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_generations_generation_identity_index ON platform.edge_recovery_generations USING btree (network_scope_id, agent_id, prior_spool_id);
+
+
+--
+-- Name: edge_recovery_loss_spans_span_identity_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_loss_spans_span_identity_index ON platform.edge_recovery_loss_spans USING btree (network_scope_id, agent_id, recovery_id, page_index, span_index);
+
+
+--
+-- Name: edge_recovery_loss_transitions_first_outcome_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_loss_transitions_first_outcome_index ON platform.edge_recovery_loss_transitions USING btree (span_id, outcome);
+
+
+--
+-- Name: edge_recovery_range_losses_produced_range_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_range_losses_produced_range_index ON platform.edge_recovery_range_losses USING btree (span_id);
+
+
+--
+-- Name: edge_recovery_received_pages_page_identity_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_received_pages_page_identity_index ON platform.edge_recovery_received_pages USING btree (network_scope_id, agent_id, recovery_id, page_index);
+
+
+--
+-- Name: edge_recovery_registration_interval_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_recovery_registration_interval_index ON platform.edge_recovery_registrations USING btree (network_scope_id, agent_id, prior_spool_id, interval_registered, from_sequence);
+
+
+--
+-- Name: edge_recovery_registrations_recovery_identity_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_registrations_recovery_identity_index ON platform.edge_recovery_registrations USING btree (network_scope_id, agent_id, recovery_id);
+
+
+--
+-- Name: edge_recovery_retry_intents_pending_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX edge_recovery_retry_intents_pending_index ON platform.edge_recovery_retry_intents USING btree (scheduler, disposition, inserted_at);
+
+
+--
+-- Name: edge_recovery_retry_intents_semantic_work_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX edge_recovery_retry_intents_semantic_work_index ON platform.edge_recovery_retry_intents USING btree (network_scope_id, agent_id, recovery_id, intent_key);
 
 
 --
@@ -23116,10 +27077,10 @@ CREATE INDEX edge_sweep_batch_slots_execution_id_idx ON platform.edge_sweep_batc
 
 
 --
--- Name: edge_sweep_projected_rows_event_id_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: edge_sweep_batch_slots_inserted_at_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX edge_sweep_projected_rows_event_id_idx ON platform.edge_sweep_projected_rows USING btree (event_id);
+CREATE INDEX edge_sweep_batch_slots_inserted_at_idx ON platform.edge_sweep_batch_slots USING btree (inserted_at);
 
 
 --
@@ -23424,10 +27385,38 @@ CREATE INDEX endpoint_inventory_scans_device_current_idx ON platform.endpoint_in
 
 
 --
+-- Name: endpoint_inventory_scans_package_set_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX endpoint_inventory_scans_package_set_idx ON platform.endpoint_inventory_scans USING btree (package_set_ref) WHERE (package_set_ref IS NOT NULL);
+
+
+--
 -- Name: endpoint_inventory_scans_retention_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE INDEX endpoint_inventory_scans_retention_idx ON platform.endpoint_inventory_scans USING btree (ingested_at) WHERE (current = false);
+
+
+--
+-- Name: endpoint_inventory_scans_without_package_set_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX endpoint_inventory_scans_without_package_set_idx ON platform.endpoint_inventory_scans USING btree (id) WHERE (current AND (package_set_ref IS NULL));
+
+
+--
+-- Name: endpoint_package_sets_hash_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX endpoint_package_sets_hash_uidx ON platform.endpoint_package_sets USING btree (hash);
+
+
+--
+-- Name: endpoint_package_sets_ordinals_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX endpoint_package_sets_ordinals_idx ON platform.endpoint_package_sets USING gin (ordinals);
 
 
 --
@@ -23452,6 +27441,13 @@ CREATE INDEX endpoint_packages_manager_name_version_idx ON platform.endpoint_pac
 
 
 --
+-- Name: endpoint_packages_ordinal_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX endpoint_packages_ordinal_uidx ON platform.endpoint_packages USING btree (ordinal);
+
+
+--
 -- Name: endpoint_packages_purl_canonical_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -23463,13 +27459,6 @@ CREATE INDEX endpoint_packages_purl_canonical_idx ON platform.endpoint_packages 
 --
 
 CREATE INDEX endpoint_vuln_assessments_cve_device_idx ON platform.endpoint_vulnerability_assessments USING btree (cve_id, device_uid);
-
-
---
--- Name: endpoint_vuln_assessments_finding_sync_pending_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vuln_assessments_finding_sync_pending_idx ON platform.endpoint_vulnerability_assessments USING btree (id) WHERE ((metadata ->> 'finding_sync_pending'::text) = 'true'::text);
 
 
 --
@@ -23508,13 +27497,6 @@ CREATE INDEX endpoint_vuln_device_evaluations_evaluated_at_idx ON platform.endpo
 
 
 --
--- Name: endpoint_vulnerability_advisory_changes_ticket_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_advisory_changes_ticket_idx ON platform.endpoint_vulnerability_advisory_changes USING btree (ticket);
-
-
---
 -- Name: endpoint_vulnerability_assessments_actionable_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -23550,59 +27532,17 @@ CREATE INDEX endpoint_vulnerability_match_queue_ticket_idx ON platform.endpoint_
 
 
 --
--- Name: endpoint_vulnerability_matches_cve_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: event_ledger_inserted_at_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX endpoint_vulnerability_matches_cve_idx ON platform.endpoint_vulnerability_matches USING btree (cve_id) WHERE (cve_id IS NOT NULL);
-
-
---
--- Name: endpoint_vulnerability_matches_device_active_priority_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_matches_device_active_priority_idx ON platform.endpoint_vulnerability_matches USING btree (device_uid, kev DESC, exploit_available DESC, cvss_score DESC NULLS LAST, last_seen_at DESC) WHERE (status = 'active'::text);
+CREATE INDEX event_ledger_inserted_at_idx ON platform.event_ledger USING btree (inserted_at);
 
 
 --
--- Name: endpoint_vulnerability_matches_device_status_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: event_rules_pack_id_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX endpoint_vulnerability_matches_device_status_idx ON platform.endpoint_vulnerability_matches USING btree (device_uid, status, severity);
-
-
---
--- Name: endpoint_vulnerability_matches_identity_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX endpoint_vulnerability_matches_identity_uidx ON platform.endpoint_vulnerability_matches USING btree (device_uid, endpoint_package_ref, advisory_ref, coordinate_type, coordinate_value);
-
-
---
--- Name: endpoint_vulnerability_matches_inventory_package_ref_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_matches_inventory_package_ref_idx ON platform.endpoint_vulnerability_matches USING btree (inventory_package_ref) WHERE (inventory_package_ref IS NOT NULL);
-
-
---
--- Name: endpoint_vulnerability_matches_last_seen_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_matches_last_seen_idx ON platform.endpoint_vulnerability_matches USING btree (last_seen_at DESC);
-
-
---
--- Name: endpoint_vulnerability_matches_priority_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_matches_priority_idx ON platform.endpoint_vulnerability_matches USING btree (kev, exploit_available, status);
-
-
---
--- Name: endpoint_vulnerability_matches_scan_ref_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX endpoint_vulnerability_matches_scan_ref_idx ON platform.endpoint_vulnerability_matches USING btree (scan_ref) WHERE (scan_ref IS NOT NULL);
+CREATE INDEX event_rules_pack_id_idx ON platform.event_rules USING btree (pack_id) WHERE (pack_id IS NOT NULL);
 
 
 --
@@ -23634,10 +27574,38 @@ CREATE INDEX exposure_reconciliation_checks_status_device_ord_index ON platform.
 
 
 --
+-- Name: exposure_snapshot_generation_scope; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX exposure_snapshot_generation_scope ON platform.exposure_snapshot_generations USING btree ((((control ->> 'scope'::text))::bigint), id);
+
+
+--
 -- Name: exposure_snapshot_one_active; Type: INDEX; Schema: platform; Owner: -
 --
 
 CREATE UNIQUE INDEX exposure_snapshot_one_active ON platform.exposure_snapshot_generations USING btree ((true)) WHERE (status <> ALL (ARRAY['complete'::text, 'aborted'::text]));
+
+
+--
+-- Name: exposure_snapshot_scopes_claim_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX exposure_snapshot_scopes_claim_idx ON platform.exposure_snapshot_scopes USING btree (status, not_before, id);
+
+
+--
+-- Name: exposure_snapshot_scopes_scope_ord_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX exposure_snapshot_scopes_scope_ord_uidx ON platform.exposure_snapshot_scopes USING btree (scope_ord) NULLS NOT DISTINCT;
+
+
+--
+-- Name: exposure_snapshot_wait_due; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX exposure_snapshot_wait_due ON platform.exposure_snapshot_waits USING btree (due_at, device_ord);
 
 
 --
@@ -23715,6 +27683,27 @@ CREATE INDEX health_events_state_sequence_idx ON platform.health_events USING bt
 --
 
 CREATE UNIQUE INDEX health_events_unique_event_index ON platform.health_events USING btree (id);
+
+
+--
+-- Name: horizon_integrations_api_key_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX horizon_integrations_api_key_secret_idx ON platform.horizon_integrations USING btree (api_key_secret_id);
+
+
+--
+-- Name: horizon_integrations_singleton; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX horizon_integrations_singleton ON platform.horizon_integrations USING btree ((1));
+
+
+--
+-- Name: horizon_integrations_watchlist_api_key_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX horizon_integrations_watchlist_api_key_secret_idx ON platform.horizon_integrations USING btree (watchlist_api_key_secret_id);
 
 
 --
@@ -24705,6 +28694,48 @@ CREATE INDEX idx_workload_identity_current_pod_uid ON platform.workload_identity
 
 
 --
+-- Name: installed_solution_pack_credential_bindings_pack_slot_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX installed_solution_pack_credential_bindings_pack_slot_uidx ON platform.installed_solution_pack_credential_bindings USING btree (installed_pack_id, slot);
+
+
+--
+-- Name: installed_solution_pack_credential_bindings_rule_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX installed_solution_pack_credential_bindings_rule_idx ON platform.installed_solution_pack_credential_bindings USING btree (credential_rule_id) WHERE (credential_rule_id IS NOT NULL);
+
+
+--
+-- Name: installed_solution_pack_credential_bindings_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX installed_solution_pack_credential_bindings_secret_idx ON platform.installed_solution_pack_credential_bindings USING btree (credential_secret_id) WHERE (credential_secret_id IS NOT NULL);
+
+
+--
+-- Name: installed_solution_packs_pack_id_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX installed_solution_packs_pack_id_uidx ON platform.installed_solution_packs USING btree (pack_id);
+
+
+--
+-- Name: installed_solution_packs_repository_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX installed_solution_packs_repository_idx ON platform.installed_solution_packs USING btree (catalog_repository_id) WHERE (catalog_repository_id IS NOT NULL);
+
+
+--
+-- Name: installed_solution_packs_slug_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX installed_solution_packs_slug_uidx ON platform.installed_solution_packs USING btree (slug);
+
+
+--
 -- Name: integration_sources_credential_secret_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -24852,6 +28883,13 @@ CREATE UNIQUE INDEX interface_classification_rules_unique_name_index ON platform
 
 
 --
+-- Name: interface_settings_internet_egress_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX interface_settings_internet_egress_idx ON platform.interface_settings USING btree (device_id) WHERE (internet_egress = true);
+
+
+--
 -- Name: interface_settings_unique_interface_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -24940,6 +28978,27 @@ CREATE INDEX ip_threat_intel_cache_matched_index ON platform.ip_threat_intel_cac
 --
 
 CREATE INDEX k8s_inventory_cluster_bindings_agent_id_index ON platform.k8s_inventory_cluster_bindings USING btree (agent_id);
+
+
+--
+-- Name: lifecycle_pending_admissions_event_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX lifecycle_pending_admissions_event_id_idx ON platform.lifecycle_pending_admissions USING btree (event_id);
+
+
+--
+-- Name: lifecycle_pending_admissions_lane_seq_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX lifecycle_pending_admissions_lane_seq_idx ON platform.lifecycle_pending_admissions USING btree (lane, seq);
+
+
+--
+-- Name: lifecycle_pending_admissions_series_seq_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX lifecycle_pending_admissions_series_seq_idx ON platform.lifecycle_pending_admissions USING btree (class_uid, series_key, seq);
 
 
 --
@@ -25034,6 +29093,13 @@ CREATE INDEX mapper_jobs_partition_idx ON platform.mapper_jobs USING btree (part
 
 
 --
+-- Name: mapper_jobs_snmp_credential_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX mapper_jobs_snmp_credential_secret_idx ON platform.mapper_jobs USING btree (snmp_credential_secret_id) WHERE (snmp_credential_secret_id IS NOT NULL);
+
+
+--
 -- Name: mapper_jobs_unique_name_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -25104,6 +29170,13 @@ CREATE UNIQUE INDEX mapper_unifi_controllers_unique_base_url_per_job_index ON pl
 
 
 --
+-- Name: mcp_oauth_codes_completed_requests_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX mcp_oauth_codes_completed_requests_idx ON platform.mcp_oauth_codes USING btree (user_id, client_id, code_challenge) WHERE (consumed_at IS NOT NULL);
+
+
+--
 -- Name: mcp_oauth_codes_unique_code_hash_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -25111,10 +29184,17 @@ CREATE UNIQUE INDEX mcp_oauth_codes_unique_code_hash_idx ON platform.mcp_oauth_c
 
 
 --
+-- Name: mcp_oauth_grants_active_installation_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX mcp_oauth_grants_active_installation_idx ON platform.mcp_oauth_grants USING btree (user_id, client_id, installation_id) WHERE ((revoked_at IS NULL) AND (installation_id IS NOT NULL));
+
+
+--
 -- Name: mcp_oauth_grants_active_user_client_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE UNIQUE INDEX mcp_oauth_grants_active_user_client_idx ON platform.mcp_oauth_grants USING btree (user_id, client_id) WHERE (revoked_at IS NULL);
+CREATE UNIQUE INDEX mcp_oauth_grants_active_user_client_idx ON platform.mcp_oauth_grants USING btree (user_id, client_id) WHERE ((revoked_at IS NULL) AND (installation_id IS NULL));
 
 
 --
@@ -25129,6 +29209,13 @@ CREATE INDEX mcp_oauth_grants_idp_sid_idx ON platform.mcp_oauth_grants USING btr
 --
 
 CREATE INDEX mcp_oauth_refresh_tokens_family_idx ON platform.mcp_oauth_refresh_tokens USING btree (family_id);
+
+
+--
+-- Name: mcp_oauth_refresh_tokens_grant_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX mcp_oauth_refresh_tokens_grant_idx ON platform.mcp_oauth_refresh_tokens USING btree (grant_id);
 
 
 --
@@ -25391,6 +29478,34 @@ CREATE UNIQUE INDEX netflow_settings_singleton ON platform.netflow_settings USIN
 
 
 --
+-- Name: netperf_policies_unique_name_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX netperf_policies_unique_name_index ON platform.netperf_policies USING btree (name);
+
+
+--
+-- Name: netperf_policy_responders_uidx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX netperf_policy_responders_uidx ON platform.netperf_policy_responders USING btree (policy_id, responder_id);
+
+
+--
+-- Name: netperf_profiles_unique_name_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX netperf_profiles_unique_name_index ON platform.netperf_profiles USING btree (name);
+
+
+--
+-- Name: netperf_responders_unique_agent_uid_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX netperf_responders_unique_agent_uid_index ON platform.netperf_responders USING btree (agent_uid);
+
+
+--
 -- Name: network_changes_source_external_uidx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -25493,6 +29608,13 @@ CREATE UNIQUE INDEX network_credential_secret_bindings_unique_owner_reference_in
 --
 
 CREATE INDEX network_credential_secret_versions_source_idx ON platform.network_credential_secret_versions USING btree (version_source_id);
+
+
+--
+-- Name: network_credential_secrets_managed_by_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX network_credential_secrets_managed_by_idx ON platform.network_credential_secrets USING btree (managed_by, provider);
 
 
 --
@@ -26014,6 +30136,20 @@ CREATE INDEX oauth_clients_user_id_index ON platform.oauth_clients USING btree (
 
 
 --
+-- Name: oauth_clients_web_property_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX oauth_clients_web_property_id_index ON platform.oauth_clients USING btree (web_property_id) WHERE (web_property_id IS NOT NULL);
+
+
+--
+-- Name: oauth_idp_token_claims_expires_at_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX oauth_idp_token_claims_expires_at_index ON platform.oauth_idp_token_claims USING btree (expires_at);
+
+
+--
 -- Name: oban_jobs_args_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -26070,6 +30206,13 @@ CREATE INDEX ocsf_agents_unsuperseded_device_uid_index ON platform.ocsf_agents U
 
 
 --
+-- Name: ocsf_devices_availability_live_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ocsf_devices_availability_live_idx ON platform.ocsf_devices USING btree (availability_state, availability_changed_at, last_seen_time) WHERE ((deleted_at IS NULL) AND (COALESCE(is_active, true) = true));
+
+
+--
 -- Name: ocsf_devices_availability_source_agent_id_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -26112,6 +30255,20 @@ CREATE INDEX ocsf_devices_display_mac_tokens_gin_idx ON platform.ocsf_devices US
 
 
 --
+-- Name: ocsf_devices_hostname_trgm_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ocsf_devices_hostname_trgm_idx ON platform.ocsf_devices USING gin (hostname platform.gin_trgm_ops);
+
+
+--
+-- Name: ocsf_devices_ip_trgm_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ocsf_devices_ip_trgm_idx ON platform.ocsf_devices USING gin (ip platform.gin_trgm_ops);
+
+
+--
 -- Name: ocsf_devices_is_active_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -26137,6 +30294,13 @@ CREATE INDEX ocsf_devices_location_gist_idx ON platform.ocsf_devices USING gist 
 --
 
 CREATE INDEX ocsf_devices_managed_active_live_idx ON platform.ocsf_devices USING btree (uid) WHERE ((deleted_at IS NULL) AND is_managed AND is_active);
+
+
+--
+-- Name: ocsf_devices_name_trgm_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX ocsf_devices_name_trgm_idx ON platform.ocsf_devices USING gin (name platform.gin_trgm_ops);
 
 
 --
@@ -26924,52 +31088,38 @@ CREATE UNIQUE INDEX role_profiles_unique_system_name_index ON platform.role_prof
 
 
 --
--- Name: runtime_topology_links_local_device_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: rum_beacons_identity_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX runtime_topology_links_local_device_idx ON platform.runtime_topology_links USING btree (local_device_id);
-
-
---
--- Name: runtime_topology_links_neighbor_device_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX runtime_topology_links_neighbor_device_idx ON platform.runtime_topology_links USING btree (neighbor_device_id);
+CREATE UNIQUE INDEX rum_beacons_identity_idx ON platform.rum_beacons USING btree (web_property_id, beacon_id, observed_at);
 
 
 --
--- Name: runtime_topology_links_plane_observed_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: rum_beacons_observed_at_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX runtime_topology_links_plane_observed_idx ON platform.runtime_topology_links USING btree (topology_plane, observed_at);
-
-
---
--- Name: saml_consumed_assertions_not_on_or_after_index; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX saml_consumed_assertions_not_on_or_after_index ON platform.saml_consumed_assertions USING btree (not_on_or_after);
+CREATE INDEX rum_beacons_observed_at_idx ON platform.rum_beacons USING btree (observed_at DESC);
 
 
 --
--- Name: saml_consumed_assertions_unique_assertion_index; Type: INDEX; Schema: platform; Owner: -
+-- Name: rum_beacons_prefix_tag_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE UNIQUE INDEX saml_consumed_assertions_unique_assertion_index ON platform.saml_consumed_assertions USING btree (issuer, assertion_id);
-
-
---
--- Name: saml_pending_requests_expires_at_index; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX saml_pending_requests_expires_at_index ON platform.saml_pending_requests USING btree (expires_at);
+CREATE INDEX rum_beacons_prefix_tag_idx ON platform.rum_beacons USING btree (prefix_tag) WHERE (prefix_tag IS NOT NULL);
 
 
 --
--- Name: saml_pending_requests_unique_relay_state_index; Type: INDEX; Schema: platform; Owner: -
+-- Name: rum_beacons_property_time_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE UNIQUE INDEX saml_pending_requests_unique_relay_state_index ON platform.saml_pending_requests USING btree (relay_state_hash);
+CREATE INDEX rum_beacons_property_time_idx ON platform.rum_beacons USING btree (web_property_id, observed_at DESC);
+
+
+--
+-- Name: rum_beacons_trace_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX rum_beacons_trace_id_idx ON platform.rum_beacons USING btree (trace_id) WHERE (trace_id IS NOT NULL);
 
 
 --
@@ -27036,6 +31186,13 @@ CREATE INDEX service_checks_device_uid_fk_idx ON platform.service_checks USING b
 
 
 --
+-- Name: service_checks_web_property_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX service_checks_web_property_id_index ON platform.service_checks USING btree (web_property_id) WHERE (web_property_id IS NOT NULL);
+
+
+--
 -- Name: service_state_active_plugin_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -27054,6 +31211,13 @@ CREATE UNIQUE INDEX service_state_unique_service_identity_index ON platform.serv
 --
 
 CREATE INDEX service_status_timestamp_idx ON platform.service_status USING btree ("timestamp" DESC);
+
+
+--
+-- Name: settings_backup_destinations_key_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX settings_backup_destinations_key_index ON platform.settings_backup_destinations USING btree (key);
 
 
 --
@@ -27225,6 +31389,13 @@ CREATE UNIQUE INDEX stateful_alert_rule_templates_unique_name_index ON platform.
 
 
 --
+-- Name: stateful_alert_rules_pack_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX stateful_alert_rules_pack_id_idx ON platform.stateful_alert_rules USING btree (pack_id) WHERE (pack_id IS NOT NULL);
+
+
+--
 -- Name: stateful_alert_rules_plugin_package_id_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -27243,6 +31414,13 @@ CREATE UNIQUE INDEX stateful_alert_rules_unique_name_index ON platform.stateful_
 --
 
 CREATE INDEX stateful_evaluation_ledger_evaluated_at_index ON platform.stateful_evaluation_ledger USING btree (evaluated_at);
+
+
+--
+-- Name: storage_usage_daily_reports_usage_date_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX storage_usage_daily_reports_usage_date_index ON platform.storage_usage_daily_reports USING btree (usage_date);
 
 
 --
@@ -27589,6 +31767,13 @@ CREATE UNIQUE INDEX sweep_groups_unique_name_index ON platform.sweep_groups USIN
 
 
 --
+-- Name: sweep_host_gauge_pending_inserted_at_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX sweep_host_gauge_pending_inserted_at_idx ON platform.sweep_host_gauge_pending USING btree (inserted_at);
+
+
+--
 -- Name: sweep_host_results_execution_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -27635,13 +31820,6 @@ CREATE INDEX sweep_host_results_status_idx ON platform.sweep_host_results USING 
 --
 
 CREATE UNIQUE INDEX sweep_lease_deliveries_group_agent_uidx ON platform.sweep_lease_deliveries USING btree (sweep_group_id, agent_id);
-
-
---
--- Name: sweep_lease_settings_scope_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX sweep_lease_settings_scope_uidx ON platform.sweep_lease_settings USING btree (scope, scope_key);
 
 
 --
@@ -28184,52 +32362,59 @@ CREATE UNIQUE INDEX visibility_profiles_unique_partition_name_index ON platform.
 
 
 --
--- Name: vulnerability_advisories_cve_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: vulnerability_data_vulnerabilities_exploited_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX vulnerability_advisories_cve_idx ON platform.vulnerability_advisories USING btree (cve_id) WHERE (cve_id IS NOT NULL);
-
-
---
--- Name: vulnerability_advisories_generation_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX vulnerability_advisories_generation_idx ON platform.vulnerability_advisories USING btree (provider, feed_key, generation, current);
+CREATE INDEX vulnerability_data_vulnerabilities_exploited_idx ON platform.vulnerability_data_vulnerabilities USING btree (id) WHERE exploited;
 
 
 --
--- Name: vulnerability_advisories_source_object_uidx; Type: INDEX; Schema: platform; Owner: -
+-- Name: vulnerability_package_checks_set_platform_uidx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE UNIQUE INDEX vulnerability_advisories_source_object_uidx ON platform.vulnerability_advisories USING btree (provider, feed_key, source_object_id);
-
-
---
--- Name: vulnerability_feed_definitions_enabled_status_idx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE INDEX vulnerability_feed_definitions_enabled_status_idx ON platform.vulnerability_feed_definitions USING btree (enabled, last_status);
+CREATE UNIQUE INDEX vulnerability_package_checks_set_platform_uidx ON platform.vulnerability_package_checks USING btree (package_set_ref, platform_hash);
 
 
 --
--- Name: vulnerability_feed_definitions_provider_key_uidx; Type: INDEX; Schema: platform; Owner: -
+-- Name: vulnerability_package_results_vulnerability_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE UNIQUE INDEX vulnerability_feed_definitions_provider_key_uidx ON platform.vulnerability_feed_definitions USING btree (provider, feed_key);
-
-
---
--- Name: vulnerability_feed_snapshots_object_key_uidx; Type: INDEX; Schema: platform; Owner: -
---
-
-CREATE UNIQUE INDEX vulnerability_feed_snapshots_object_key_uidx ON platform.vulnerability_feed_snapshots USING btree (object_key);
+CREATE INDEX vulnerability_package_results_vulnerability_idx ON platform.vulnerability_package_results USING btree (vulnerability_id);
 
 
 --
--- Name: vulnerability_feed_snapshots_provider_accepted_idx; Type: INDEX; Schema: platform; Owner: -
+-- Name: vulnerability_scan_checks_check_ref_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
-CREATE INDEX vulnerability_feed_snapshots_provider_accepted_idx ON platform.vulnerability_feed_snapshots USING btree (provider, feed_key, accepted, fetched_at);
+CREATE INDEX vulnerability_scan_checks_check_ref_idx ON platform.vulnerability_scan_checks USING btree (check_ref);
+
+
+--
+-- Name: vulnerability_scan_checks_device_uid_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX vulnerability_scan_checks_device_uid_idx ON platform.vulnerability_scan_checks USING btree (device_uid);
+
+
+--
+-- Name: vulnerability_scan_checks_withheld_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX vulnerability_scan_checks_withheld_idx ON platform.vulnerability_scan_checks USING btree (check_ref) WHERE (withheld_at IS NOT NULL);
+
+
+--
+-- Name: vulnerability_service_settings_api_key_secret_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX vulnerability_service_settings_api_key_secret_idx ON platform.vulnerability_service_settings USING btree (api_key_secret_id);
+
+
+--
+-- Name: vulnerability_service_settings_singleton; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX vulnerability_service_settings_singleton ON platform.vulnerability_service_settings USING btree ((1));
 
 
 --
@@ -28237,6 +32422,62 @@ CREATE INDEX vulnerability_feed_snapshots_provider_accepted_idx ON platform.vuln
 --
 
 CREATE UNIQUE INDEX warehouse_retention_settings_unique_dataset_index ON platform.warehouse_retention_settings USING btree (dataset);
+
+
+--
+-- Name: web_properties_canonical_origin_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX web_properties_canonical_origin_index ON platform.web_properties USING btree (canonical_origin);
+
+
+--
+-- Name: web_properties_rum_site_key_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX web_properties_rum_site_key_index ON platform.web_properties USING btree (rum_site_key);
+
+
+--
+-- Name: web_property_bindings_device_uid_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX web_property_bindings_device_uid_index ON platform.web_property_bindings USING btree (device_uid) WHERE (device_uid IS NOT NULL);
+
+
+--
+-- Name: web_property_bindings_endpoint_key_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX web_property_bindings_endpoint_key_index ON platform.web_property_bindings USING btree (endpoint_key) WHERE (endpoint_key IS NOT NULL);
+
+
+--
+-- Name: web_property_bindings_k8s_unique_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX web_property_bindings_k8s_unique_index ON platform.web_property_bindings USING btree (web_property_id, cluster_id, namespace, resource_kind, resource_name) WHERE (binding_kind = 'k8s_public_endpoint'::text);
+
+
+--
+-- Name: web_property_bindings_origin_device_unique_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX web_property_bindings_origin_device_unique_index ON platform.web_property_bindings USING btree (web_property_id, device_uid) WHERE ((binding_kind = 'origin_device'::text) AND (device_uid IS NOT NULL));
+
+
+--
+-- Name: web_property_bindings_otel_service_unique_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE UNIQUE INDEX web_property_bindings_otel_service_unique_index ON platform.web_property_bindings USING btree (web_property_id, otel_service_name) WHERE ((binding_kind = 'otel_service'::text) AND (otel_service_name IS NOT NULL));
+
+
+--
+-- Name: web_property_bindings_web_property_id_index; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX web_property_bindings_web_property_id_index ON platform.web_property_bindings USING btree (web_property_id);
 
 
 --
@@ -28429,6 +32670,13 @@ CREATE UNIQUE INDEX zen_rule_templates_unique_name_index ON platform.zen_rule_te
 
 
 --
+-- Name: zen_rules_pack_id_idx; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX zen_rules_pack_id_idx ON platform.zen_rules USING btree (pack_id) WHERE (pack_id IS NOT NULL);
+
+
+--
 -- Name: zen_rules_unique_name_index; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -28436,52 +32684,52 @@ CREATE UNIQUE INDEX zen_rules_unique_name_index ON platform.zen_rules USING btre
 
 
 --
--- Name: _ag_label_edge_end_id_idx; Type: INDEX; Schema: platform_graph; Owner: -
+-- Name: camera_recording_catalog_block_length; Type: STATISTICS; Schema: platform; Owner: -
 --
 
-CREATE INDEX _ag_label_edge_end_id_idx ON platform_graph._ag_label_edge USING btree (end_id);
-
-
---
--- Name: _ag_label_edge_start_id_idx; Type: INDEX; Schema: platform_graph; Owner: -
---
-
-CREATE INDEX _ag_label_edge_start_id_idx ON platform_graph._ag_label_edge USING btree (start_id);
+CREATE STATISTICS platform.camera_recording_catalog_block_length ON (timeline_end_us - timeline_start_us) FROM platform.camera_recording_catalog;
 
 
 --
--- Name: _ag_label_edge_end_id_idx; Type: INDEX; Schema: serviceradar; Owner: -
+-- Name: camera_ptz_audits camera_ptz_audits_append_only_trigger; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE INDEX _ag_label_edge_end_id_idx ON serviceradar._ag_label_edge USING btree (end_id);
-
-
---
--- Name: _ag_label_edge_start_id_idx; Type: INDEX; Schema: serviceradar; Owner: -
---
-
-CREATE INDEX _ag_label_edge_start_id_idx ON serviceradar._ag_label_edge USING btree (start_id);
+CREATE TRIGGER camera_ptz_audits_append_only_trigger BEFORE DELETE OR UPDATE ON platform.camera_ptz_audits FOR EACH ROW EXECUTE FUNCTION platform.camera_ptz_audits_enforce_append_only();
 
 
 --
--- Name: _ag_label_edge_end_id_idx; Type: INDEX; Schema: serviceradar_topology; Owner: -
+-- Name: camera_recording_access_audits camera_recording_access_audits_append_only_trigger; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE INDEX _ag_label_edge_end_id_idx ON serviceradar_topology._ag_label_edge USING btree (end_id);
-
-
---
--- Name: _ag_label_edge_start_id_idx; Type: INDEX; Schema: serviceradar_topology; Owner: -
---
-
-CREATE INDEX _ag_label_edge_start_id_idx ON serviceradar_topology._ag_label_edge USING btree (start_id);
+CREATE TRIGGER camera_recording_access_audits_append_only_trigger BEFORE DELETE OR UPDATE ON platform.camera_recording_access_audits FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_access_audits_enforce_append_only();
 
 
 --
--- Name: advisory_package_assertion_history advisory_package_assertion_history_hash; Type: TRIGGER; Schema: platform; Owner: -
+-- Name: camera_recording_catalog camera_recording_catalog_archive_totals_delete; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE TRIGGER advisory_package_assertion_history_hash BEFORE INSERT ON platform.advisory_package_assertion_history FOR EACH ROW EXECUTE FUNCTION platform.set_advisory_package_assertion_history_hash();
+CREATE TRIGGER camera_recording_catalog_archive_totals_delete AFTER DELETE ON platform.camera_recording_catalog FOR EACH ROW WHEN ((old.archive_state = ANY (ARRAY['verified'::text, 'deleting'::text, 'deleted'::text]))) EXECUTE FUNCTION platform.camera_recording_catalog_keep_archive_totals();
+
+
+--
+-- Name: camera_recording_catalog camera_recording_catalog_archive_totals_insert; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER camera_recording_catalog_archive_totals_insert AFTER INSERT ON platform.camera_recording_catalog FOR EACH ROW WHEN ((new.archive_state = ANY (ARRAY['verified'::text, 'deleting'::text, 'deleted'::text]))) EXECUTE FUNCTION platform.camera_recording_catalog_keep_archive_totals();
+
+
+--
+-- Name: camera_recording_catalog camera_recording_catalog_archive_totals_update; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER camera_recording_catalog_archive_totals_update AFTER UPDATE ON platform.camera_recording_catalog FOR EACH ROW WHEN ((((old.archive_state = ANY (ARRAY['verified'::text, 'deleting'::text, 'deleted'::text])) OR (new.archive_state = ANY (ARRAY['verified'::text, 'deleting'::text, 'deleted'::text]))) AND ((((((((((((old.archive_state IS DISTINCT FROM new.archive_state) OR (old.archive_state_at IS DISTINCT FROM new.archive_state_at)) OR (old.archive_deleted_reason IS DISTINCT FROM new.archive_deleted_reason)) OR (old.archived_at IS DISTINCT FROM new.archived_at)) OR ((old.local_state = 'quarantined'::text) IS DISTINCT FROM (new.local_state = 'quarantined'::text))) OR (old.archive_binding_id IS DISTINCT FROM new.archive_binding_id)) OR (old.quarantine_binding_id IS DISTINCT FROM new.quarantine_binding_id)) OR (old.nvr_archive_receipt_id IS DISTINCT FROM new.nvr_archive_receipt_id)) OR (old.media_bytes IS DISTINCT FROM new.media_bytes)) OR (old.quarantined_bytes IS DISTINCT FROM new.quarantined_bytes)) OR (old.camera_source_id IS DISTINCT FROM new.camera_source_id)) OR (old.stream_profile_id IS DISTINCT FROM new.stream_profile_id)))) EXECUTE FUNCTION platform.camera_recording_catalog_keep_archive_totals();
+
+
+--
+-- Name: camera_source_lifecycle_events camera_source_lifecycle_events_append_only_trigger; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER camera_source_lifecycle_events_append_only_trigger BEFORE DELETE OR UPDATE ON platform.camera_source_lifecycle_events FOR EACH ROW EXECUTE FUNCTION platform.camera_source_lifecycle_events_enforce_append_only();
 
 
 --
@@ -28489,6 +32737,83 @@ CREATE TRIGGER advisory_package_assertion_history_hash BEFORE INSERT ON platform
 --
 
 CREATE TRIGGER cancel_alert_inputs_before_rule_replay BEFORE TRUNCATE ON platform.stateful_alert_rules FOR EACH STATEMENT EXECUTE FUNCTION platform.cancel_alert_inputs_before_rule_replay();
+
+
+--
+-- Name: api_events capture_audit_ash_events_api_events; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_ash_events_api_events AFTER INSERT OR DELETE OR UPDATE ON platform.api_events FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('ash_events:api_events', 'ash_events', 'api_event');
+
+
+--
+-- Name: camera_recording_access_audits capture_audit_recording_access; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_access AFTER INSERT OR DELETE OR UPDATE ON platform.camera_recording_access_audits FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.access', 'recording', 'recording_access_audit');
+
+
+--
+-- Name: camera_recording_archive_settings capture_audit_recording_archive_settings; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_archive_settings AFTER INSERT OR DELETE OR UPDATE ON platform.camera_recording_archive_settings FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.archive_settings', 'recording', 'recording_archive_settings');
+
+
+--
+-- Name: camera_sources capture_audit_recording_camera_availability; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_camera_availability AFTER INSERT OR DELETE OR UPDATE ON platform.camera_sources FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.camera_availability', 'recording', 'camera_source');
+
+
+--
+-- Name: camera_recording_dispositions capture_audit_recording_dispositions; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_dispositions AFTER INSERT OR DELETE OR UPDATE ON platform.camera_recording_dispositions FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.dispositions', 'recording', 'recording_disposition');
+
+
+--
+-- Name: camera_recording_holds capture_audit_recording_holds; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_holds AFTER INSERT OR DELETE OR UPDATE ON platform.camera_recording_holds FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.holds', 'recording', 'recording_hold');
+
+
+--
+-- Name: camera_recording_policies capture_audit_recording_policies; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_policies AFTER INSERT OR DELETE OR UPDATE ON platform.camera_recording_policies FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.policies', 'recording', 'recording_policy');
+
+
+--
+-- Name: camera_nvr_storage_settings capture_audit_recording_storage_settings; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_recording_storage_settings AFTER INSERT OR DELETE OR UPDATE ON platform.camera_nvr_storage_settings FOR EACH ROW EXECUTE FUNCTION platform.capture_audit_change_event('recording.storage_settings', 'recording', 'recording_storage_settings');
+
+
+--
+-- Name: audit_event_sources capture_audit_scope_snapshot; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_audit_scope_snapshot AFTER INSERT OR DELETE OR UPDATE ON platform.audit_event_sources FOR EACH STATEMENT EXECUTE FUNCTION platform.capture_audit_scope_snapshot();
+
+
+--
+-- Name: camera_recording_catalog capture_camera_recording_event; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_camera_recording_event AFTER INSERT OR UPDATE OF recording_block_id, archive_state ON platform.camera_recording_catalog FOR EACH ROW EXECUTE FUNCTION platform.capture_camera_recording_event();
+
+
+--
+-- Name: dashboard_folders dashboard_folders_guard_cycle; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER dashboard_folders_guard_cycle BEFORE UPDATE OF parent_id ON platform.dashboard_folders FOR EACH ROW EXECUTE FUNCTION platform.dashboard_folders_guard_cycle();
 
 
 --
@@ -28503,6 +32828,34 @@ CREATE TRIGGER device_identifiers_armis_ownership_lock BEFORE INSERT OR DELETE O
 --
 
 CREATE TRIGGER device_location_sync BEFORE INSERT OR UPDATE OF metadata ON platform.ocsf_devices FOR EACH ROW EXECUTE FUNCTION platform.sync_device_location();
+
+
+--
+-- Name: edge_authority_history edge_authority_history_guard_trg; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER edge_authority_history_guard_trg BEFORE UPDATE ON platform.edge_authority_history FOR EACH ROW EXECUTE FUNCTION platform.edge_authority_history_guard();
+
+
+--
+-- Name: edge_contract_registry_epochs edge_contract_registry_epochs_guard_trg; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER edge_contract_registry_epochs_guard_trg BEFORE UPDATE ON platform.edge_contract_registry_epochs FOR EACH ROW EXECUTE FUNCTION platform.edge_contract_registry_epochs_guard();
+
+
+--
+-- Name: edge_ledger_coverage edge_ledger_coverage_monotonic_trg; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER edge_ledger_coverage_monotonic_trg BEFORE UPDATE ON platform.edge_ledger_coverage FOR EACH ROW EXECUTE FUNCTION platform.edge_ledger_coverage_monotonic();
+
+
+--
+-- Name: edge_output_grants edge_output_grants_authority_history_trg; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER edge_output_grants_authority_history_trg AFTER INSERT OR DELETE OR UPDATE ON platform.edge_output_grants FOR EACH ROW EXECUTE FUNCTION platform.edge_authority_history_record();
 
 
 --
@@ -28576,6 +32929,13 @@ CREATE TRIGGER sweep_groups_agent_ids_compat_trigger BEFORE INSERT OR UPDATE OF 
 
 
 --
+-- Name: sweep_producer_assignments sweep_producer_assignments_authority_history_trg; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER sweep_producer_assignments_authority_history_trg AFTER INSERT OR DELETE OR UPDATE ON platform.sweep_producer_assignments FOR EACH ROW EXECUTE FUNCTION platform.edge_authority_history_record();
+
+
+--
 -- Name: notification_channels sync_network_credential_secret_bindings; Type: TRIGGER; Schema: platform; Owner: -
 --
 
@@ -28604,17 +32964,52 @@ CREATE TRIGGER sync_network_credential_secret_bindings AFTER INSERT OR DELETE OR
 
 
 --
--- Name: vulnerability_feed_definitions sync_network_credential_secret_bindings; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER sync_network_credential_secret_bindings AFTER INSERT OR DELETE OR UPDATE ON platform.vulnerability_feed_definitions FOR EACH ROW EXECUTE FUNCTION platform.sync_vulnerability_feed_secret_bindings();
-
-
---
 -- Name: ansible_awx_host_memberships trg_ansible_awx_membership_device_deleted; Type: TRIGGER; Schema: platform; Owner: -
 --
 
 CREATE TRIGGER trg_ansible_awx_membership_device_deleted BEFORE UPDATE OF canonical_device_uid ON platform.ansible_awx_host_memberships FOR EACH ROW WHEN (((old.link_disposition = 'approved'::text) AND (new.link_disposition = 'approved'::text) AND (old.canonical_device_uid IS NOT NULL) AND (new.canonical_device_uid IS NULL))) EXECUTE FUNCTION platform.trg_ansible_awx_membership_device_deleted();
+
+
+--
+-- Name: camera_recording_catalog trg_camera_recording_catalog_prevent_terminal_revival; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_catalog_prevent_terminal_revival BEFORE UPDATE ON platform.camera_recording_catalog FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_catalog_prevent_terminal_revival();
+
+
+--
+-- Name: camera_recording_catalog trg_camera_recording_catalog_purge_thumbnail; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_catalog_purge_thumbnail BEFORE UPDATE ON platform.camera_recording_catalog FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_catalog_purge_thumbnail();
+
+
+--
+-- Name: camera_recording_catalog trg_camera_recording_catalog_purge_visual_clip_captions; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_catalog_purge_visual_clip_captions AFTER UPDATE ON platform.camera_recording_catalog FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_catalog_purge_visual_clip_captions();
+
+
+--
+-- Name: camera_recording_catalog trg_camera_recording_catalog_purge_visual_index; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_catalog_purge_visual_index AFTER UPDATE ON platform.camera_recording_catalog FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_catalog_purge_visual_index();
+
+
+--
+-- Name: camera_recording_dispositions trg_camera_recording_dispositions_append_only; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_dispositions_append_only BEFORE DELETE OR UPDATE ON platform.camera_recording_dispositions FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_dispositions_enforce_append_only();
+
+
+--
+-- Name: camera_recording_gaps trg_camera_recording_gaps_enforce_append_only; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_camera_recording_gaps_enforce_append_only BEFORE UPDATE ON platform.camera_recording_gaps FOR EACH ROW EXECUTE FUNCTION platform.camera_recording_gaps_enforce_append_only();
 
 
 --
@@ -28688,45 +33083,31 @@ CREATE TRIGGER trg_device_vantage_expectations_invalidate_update AFTER UPDATE ON
 
 
 --
--- Name: advisory_coordinates trg_endpoint_vulnerability_advisory_coordinates_delete; Type: TRIGGER; Schema: platform; Owner: -
+-- Name: endpoint_vulnerability_assessments trg_endpoint_vulnerability_finding_queue_insert; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_coordinates_delete AFTER DELETE ON platform.advisory_coordinates REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
-
-
---
--- Name: advisory_coordinates trg_endpoint_vulnerability_advisory_coordinates_insert; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_coordinates_insert AFTER INSERT ON platform.advisory_coordinates REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
+CREATE TRIGGER trg_endpoint_vulnerability_finding_queue_insert AFTER INSERT ON platform.endpoint_vulnerability_assessments REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_finding_queue_inserted();
 
 
 --
--- Name: advisory_coordinates trg_endpoint_vulnerability_advisory_coordinates_update; Type: TRIGGER; Schema: platform; Owner: -
+-- Name: endpoint_vulnerability_assessments trg_endpoint_vulnerability_finding_queue_update; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_coordinates_update AFTER UPDATE ON platform.advisory_coordinates REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
-
-
---
--- Name: advisory_package_assertions trg_endpoint_vulnerability_advisory_package_assertions_delete; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_package_assertions_delete AFTER DELETE ON platform.advisory_package_assertions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
+CREATE TRIGGER trg_endpoint_vulnerability_finding_queue_update AFTER UPDATE ON platform.endpoint_vulnerability_assessments REFERENCING OLD TABLE AS updated_before NEW TABLE AS updated_after FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_finding_queue_updated();
 
 
 --
--- Name: advisory_package_assertions trg_endpoint_vulnerability_advisory_package_assertions_insert; Type: TRIGGER; Schema: platform; Owner: -
+-- Name: endpoint_inventory_scans trg_endpoint_vulnerability_host_insert; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_package_assertions_insert AFTER INSERT ON platform.advisory_package_assertions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
+CREATE TRIGGER trg_endpoint_vulnerability_host_insert AFTER INSERT ON platform.endpoint_inventory_scans FOR EACH ROW WHEN ((new.current AND (new.package_set_ref IS NOT NULL))) EXECUTE FUNCTION platform.endpoint_vulnerability_host_changed();
 
 
 --
--- Name: advisory_package_assertions trg_endpoint_vulnerability_advisory_package_assertions_update; Type: TRIGGER; Schema: platform; Owner: -
+-- Name: endpoint_inventory_scans trg_endpoint_vulnerability_host_update; Type: TRIGGER; Schema: platform; Owner: -
 --
 
-CREATE TRIGGER trg_endpoint_vulnerability_advisory_package_assertions_update AFTER UPDATE ON platform.advisory_package_assertions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
+CREATE TRIGGER trg_endpoint_vulnerability_host_update AFTER UPDATE ON platform.endpoint_inventory_scans FOR EACH ROW WHEN ((new.current AND (new.package_set_ref IS NOT NULL) AND ((NOT old.current) OR (old.package_set_ref IS DISTINCT FROM new.package_set_ref) OR (old.device_uid IS DISTINCT FROM new.device_uid) OR (old.coverage_state IS DISTINCT FROM new.coverage_state) OR ((old.metadata -> 'os'::text) IS DISTINCT FROM (new.metadata -> 'os'::text)) OR ((old.metadata -> 'running_kernel'::text) IS DISTINCT FROM (new.metadata -> 'running_kernel'::text))))) EXECUTE FUNCTION platform.endpoint_vulnerability_host_changed();
 
 
 --
@@ -28755,27 +33136,6 @@ CREATE TRIGGER trg_endpoint_vulnerability_inventory_update AFTER UPDATE ON platf
 --
 
 CREATE TRIGGER trg_endpoint_vulnerability_scan_advanced AFTER UPDATE ON platform.endpoint_inventory_scans FOR EACH ROW WHEN ((new.current AND (new.device_uid IS NOT NULL) AND (new.coverage_state = 'complete'::text) AND ((old.last_scan_at IS DISTINCT FROM new.last_scan_at) OR (old.coverage_state IS DISTINCT FROM new.coverage_state) OR (NOT old.current)))) EXECUTE FUNCTION platform.endpoint_vulnerability_scan_advanced();
-
-
---
--- Name: vulnerability_advisories trg_endpoint_vulnerability_vulnerability_advisories_delete; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER trg_endpoint_vulnerability_vulnerability_advisories_delete AFTER DELETE ON platform.vulnerability_advisories REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
-
-
---
--- Name: vulnerability_advisories trg_endpoint_vulnerability_vulnerability_advisories_insert; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER trg_endpoint_vulnerability_vulnerability_advisories_insert AFTER INSERT ON platform.vulnerability_advisories REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
-
-
---
--- Name: vulnerability_advisories trg_endpoint_vulnerability_vulnerability_advisories_update; Type: TRIGGER; Schema: platform; Owner: -
---
-
-CREATE TRIGGER trg_endpoint_vulnerability_vulnerability_advisories_update AFTER UPDATE ON platform.vulnerability_advisories REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION platform.endpoint_vulnerability_advisory_changed();
 
 
 --
@@ -28891,6 +33251,13 @@ CREATE TRIGGER trg_ocsf_devices_inventory_rollup_update AFTER UPDATE ON platform
 
 
 --
+-- Name: ocsf_devices trg_ocsf_devices_retire_camera_sources; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_ocsf_devices_retire_camera_sources AFTER UPDATE OF deleted_at ON platform.ocsf_devices FOR EACH ROW WHEN (((old.deleted_at IS NULL) AND (new.deleted_at IS NOT NULL) AND (new.deleted_reason IS DISTINCT FROM 'merged'::text))) EXECUTE FUNCTION platform.trg_ocsf_devices_retire_camera_sources();
+
+
+--
 -- Name: ocsf_devices trg_ocsf_devices_revival_audit; Type: TRIGGER; Schema: platform; Owner: -
 --
 
@@ -28930,6 +33297,48 @@ CREATE TRIGGER trg_sweep_groups_availability_delete_invalidate AFTER DELETE ON p
 --
 
 CREATE TRIGGER trg_sweep_groups_availability_interval_invalidate AFTER UPDATE OF "interval" ON platform.sweep_groups FOR EACH ROW WHEN ((old."interval" IS DISTINCT FROM new."interval")) EXECUTE FUNCTION platform.trg_sweep_groups_availability_invalidate();
+
+
+--
+-- Name: vulnerability_package_checks trg_vulnerability_package_checks_fleet_delete; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_package_checks_fleet_delete AFTER DELETE ON platform.vulnerability_package_checks REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
+
+
+--
+-- Name: vulnerability_package_checks trg_vulnerability_package_checks_fleet_insert; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_package_checks_fleet_insert AFTER INSERT ON platform.vulnerability_package_checks REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
+
+
+--
+-- Name: vulnerability_package_checks trg_vulnerability_package_checks_fleet_update; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_package_checks_fleet_update AFTER UPDATE ON platform.vulnerability_package_checks REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
+
+
+--
+-- Name: vulnerability_scan_checks trg_vulnerability_scan_checks_fleet_delete; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_scan_checks_fleet_delete AFTER DELETE ON platform.vulnerability_scan_checks REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
+
+
+--
+-- Name: vulnerability_scan_checks trg_vulnerability_scan_checks_fleet_insert; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_scan_checks_fleet_insert AFTER INSERT ON platform.vulnerability_scan_checks REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
+
+
+--
+-- Name: vulnerability_scan_checks trg_vulnerability_scan_checks_fleet_update; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER trg_vulnerability_scan_checks_fleet_update AFTER UPDATE ON platform.vulnerability_scan_checks REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION platform.vulnerability_fleet_changed();
 
 
 --
@@ -29104,38 +33513,6 @@ ALTER TABLE ONLY platform.addon_rollouts
 
 
 --
--- Name: advisory_coordinates advisory_coordinates_advisory_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_coordinates
-    ADD CONSTRAINT advisory_coordinates_advisory_ref_fkey FOREIGN KEY (advisory_ref) REFERENCES platform.vulnerability_advisories(id) ON DELETE CASCADE;
-
-
---
--- Name: advisory_package_assertions advisory_package_assertions_advisory_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_package_assertions
-    ADD CONSTRAINT advisory_package_assertions_advisory_ref_fkey FOREIGN KEY (advisory_ref) REFERENCES platform.vulnerability_advisories(id) ON DELETE CASCADE;
-
-
---
--- Name: advisory_package_assertions advisory_package_assertions_product_set_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_package_assertions
-    ADD CONSTRAINT advisory_package_assertions_product_set_ref_fkey FOREIGN KEY (product_set_ref) REFERENCES platform.advisory_product_sets(id) ON DELETE RESTRICT;
-
-
---
--- Name: advisory_products advisory_products_parent_product_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.advisory_products
-    ADD CONSTRAINT advisory_products_parent_product_id_fkey FOREIGN KEY (parent_product_id) REFERENCES platform.advisory_products(id) ON DELETE RESTRICT;
-
-
---
 -- Name: agent_config_instances agent_config_instances_template_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -29205,6 +33582,14 @@ ALTER TABLE ONLY platform.alerts
 
 ALTER TABLE ONLY platform.alerts
     ADD CONSTRAINT alerts_service_check_id_fkey FOREIGN KEY (service_check_id) REFERENCES platform.service_checks(id);
+
+
+--
+-- Name: anomaly_transitions anomaly_transitions_episode_uid_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.anomaly_transitions
+    ADD CONSTRAINT anomaly_transitions_episode_uid_fkey FOREIGN KEY (episode_uid) REFERENCES platform.anomaly_episodes(episode_uid) ON DELETE CASCADE;
 
 
 --
@@ -29536,6 +33921,14 @@ ALTER TABLE ONLY platform.authored_dashboard_panels
 
 
 --
+-- Name: authored_dashboards authored_dashboards_folder_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.authored_dashboards
+    ADD CONSTRAINT authored_dashboards_folder_id_fkey FOREIGN KEY (folder_id) REFERENCES platform.dashboard_folders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: authored_dashboards authored_dashboards_owner_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -29712,6 +34105,14 @@ ALTER TABLE ONLY platform.bumblebee_catalog_snapshots
 
 
 --
+-- Name: camera_archive_hours camera_archive_hours_archive_binding_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_archive_hours
+    ADD CONSTRAINT camera_archive_hours_archive_binding_id_fkey FOREIGN KEY (archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE CASCADE;
+
+
+--
 -- Name: camera_archive_init_authorities camera_archive_init_authorities_archive_binding_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -29741,6 +34142,46 @@ ALTER TABLE ONLY platform.camera_archive_media_authorities
 
 ALTER TABLE ONLY platform.camera_archive_qualification_receipts
     ADD CONSTRAINT camera_archive_qualification_receipts_archive_binding_id_fkey FOREIGN KEY (archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_archive_settings camera_archive_settings_active_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings
+    ADD CONSTRAINT camera_archive_settings_active_binding_fkey FOREIGN KEY (active_archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_archive_settings camera_archive_settings_reader_secret_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings
+    ADD CONSTRAINT camera_archive_settings_reader_secret_fkey FOREIGN KEY (reader_credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_archive_settings camera_archive_settings_retention_secret_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings
+    ADD CONSTRAINT camera_archive_settings_retention_secret_fkey FOREIGN KEY (retention_credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_archive_settings camera_archive_settings_writer_secret_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_archive_settings
+    ADD CONSTRAINT camera_archive_settings_writer_secret_fkey FOREIGN KEY (writer_credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_archive_totals camera_archive_totals_archive_binding_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_archive_totals
+    ADD CONSTRAINT camera_archive_totals_archive_binding_id_fkey FOREIGN KEY (archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE CASCADE;
 
 
 --
@@ -29824,6 +34265,78 @@ ALTER TABLE ONLY platform.camera_archive_upload_intents
 
 
 --
+-- Name: camera_local_publication_intents camera_local_publication_intents_recording_block_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_publication_intents
+    ADD CONSTRAINT camera_local_publication_intents_recording_block_id_fkey FOREIGN KEY (recording_block_id) REFERENCES platform.camera_recording_blocks(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_local_storage_bootstrap_preparations camera_local_storage_bootstrap_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_bootstrap_preparations
+    ADD CONSTRAINT camera_local_storage_bootstrap_binding_fkey FOREIGN KEY (local_storage_binding_id) REFERENCES platform.camera_local_storage_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_local_storage_history_geneses camera_local_storage_genesis_installation_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_history_geneses
+    ADD CONSTRAINT camera_local_storage_genesis_installation_fkey FOREIGN KEY (id) REFERENCES platform.camera_local_storage_bootstrap_installations(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_local_storage_bootstrap_installations camera_local_storage_installation_preparation_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_bootstrap_installations
+    ADD CONSTRAINT camera_local_storage_installation_preparation_fkey FOREIGN KEY (id) REFERENCES platform.camera_local_storage_bootstrap_preparations(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_local_storage_qualifications camera_local_storage_qualification_report_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_qualifications
+    ADD CONSTRAINT camera_local_storage_qualification_report_fkey FOREIGN KEY (qualification_report_id) REFERENCES platform.camera_local_storage_qualification_reports(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_local_storage_qualification_reports camera_local_storage_report_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_local_storage_qualification_reports
+    ADD CONSTRAINT camera_local_storage_report_binding_fkey FOREIGN KEY (local_storage_binding_id) REFERENCES platform.camera_local_storage_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_nvr_archive_receipts camera_nvr_archive_receipts_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_nvr_archive_receipts
+    ADD CONSTRAINT camera_nvr_archive_receipts_binding_fkey FOREIGN KEY (archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_nvr_archive_receipts camera_nvr_archive_receipts_block_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_nvr_archive_receipts
+    ADD CONSTRAINT camera_nvr_archive_receipts_block_fkey FOREIGN KEY (recording_block_id) REFERENCES platform.camera_recording_blocks(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_ptz_audits camera_ptz_audits_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_ptz_audits
+    ADD CONSTRAINT camera_ptz_audits_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: camera_recorder_claims camera_recorder_claims_consumer_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -29845,6 +34358,14 @@ ALTER TABLE ONLY platform.camera_recorder_claims
 
 ALTER TABLE ONLY platform.camera_recorder_claims
     ADD CONSTRAINT camera_recorder_claims_relay_session_id_fkey FOREIGN KEY (relay_session_id) REFERENCES platform.camera_relay_sessions(id);
+
+
+--
+-- Name: camera_recording_access_audits camera_recording_access_audits_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_access_audits
+    ADD CONSTRAINT camera_recording_access_audits_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
 
 
 --
@@ -29896,6 +34417,78 @@ ALTER TABLE ONLY platform.camera_recording_blocks
 
 
 --
+-- Name: camera_recording_catalog camera_recording_catalog_archive_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_catalog
+    ADD CONSTRAINT camera_recording_catalog_archive_binding_fkey FOREIGN KEY (archive_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_catalog camera_recording_catalog_block_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_catalog
+    ADD CONSTRAINT camera_recording_catalog_block_fkey FOREIGN KEY (recording_block_id) REFERENCES platform.camera_recording_blocks(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_catalog camera_recording_catalog_quarantine_binding_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_catalog
+    ADD CONSTRAINT camera_recording_catalog_quarantine_binding_fkey FOREIGN KEY (quarantine_binding_id) REFERENCES platform.camera_archive_bindings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_catalog camera_recording_catalog_receipt_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_catalog
+    ADD CONSTRAINT camera_recording_catalog_receipt_fkey FOREIGN KEY (nvr_archive_receipt_id) REFERENCES platform.camera_nvr_archive_receipts(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_dispositions camera_recording_dispositions_catalog_entry_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_dispositions
+    ADD CONSTRAINT camera_recording_dispositions_catalog_entry_fkey FOREIGN KEY (catalog_entry_id) REFERENCES platform.camera_recording_catalog(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_holds camera_recording_holds_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_holds
+    ADD CONSTRAINT camera_recording_holds_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_holds camera_recording_holds_stream_profile_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_holds
+    ADD CONSTRAINT camera_recording_holds_stream_profile_fkey FOREIGN KEY (stream_profile_id) REFERENCES platform.camera_stream_profiles(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_policies camera_recording_policies_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_policies
+    ADD CONSTRAINT camera_recording_policies_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_recording_policies camera_recording_policies_stream_profile_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_recording_policies
+    ADD CONSTRAINT camera_recording_policies_stream_profile_fkey FOREIGN KEY (stream_profile_id) REFERENCES platform.camera_stream_profiles(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: camera_relay_sessions camera_relay_sessions_camera_source_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -29912,11 +34505,131 @@ ALTER TABLE ONLY platform.camera_relay_sessions
 
 
 --
+-- Name: camera_snapshots camera_snapshots_camera_source_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_snapshots
+    ADD CONSTRAINT camera_snapshots_camera_source_id_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_source_lifecycle_events camera_source_lifecycle_events_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_source_lifecycle_events
+    ADD CONSTRAINT camera_source_lifecycle_events_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: camera_sources camera_sources_discovery_assignment_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_sources
+    ADD CONSTRAINT camera_sources_discovery_assignment_id_fkey FOREIGN KEY (discovery_assignment_id) REFERENCES platform.plugin_assignments(id) ON DELETE SET NULL;
+
+
+--
 -- Name: camera_stream_profiles camera_stream_profiles_camera_source_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
 ALTER TABLE ONLY platform.camera_stream_profiles
     ADD CONSTRAINT camera_stream_profiles_camera_source_id_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_clip_captions camera_visual_clip_captions_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_clip_captions
+    ADD CONSTRAINT camera_visual_clip_captions_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_clip_captions camera_visual_clip_captions_catalog_entry_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_clip_captions
+    ADD CONSTRAINT camera_visual_clip_captions_catalog_entry_fkey FOREIGN KEY (catalog_entry_id) REFERENCES platform.camera_recording_catalog(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_clip_captions camera_visual_clip_captions_visual_frame_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_clip_captions
+    ADD CONSTRAINT camera_visual_clip_captions_visual_frame_fkey FOREIGN KEY (visual_frame_id) REFERENCES platform.camera_visual_frames(id) ON DELETE SET NULL;
+
+
+--
+-- Name: camera_visual_embeddings camera_visual_embeddings_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_embeddings
+    ADD CONSTRAINT camera_visual_embeddings_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_embeddings camera_visual_embeddings_catalog_entry_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_embeddings
+    ADD CONSTRAINT camera_visual_embeddings_catalog_entry_fkey FOREIGN KEY (catalog_entry_id) REFERENCES platform.camera_recording_catalog(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_embeddings camera_visual_embeddings_visual_frame_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_embeddings
+    ADD CONSTRAINT camera_visual_embeddings_visual_frame_fkey FOREIGN KEY (visual_frame_id) REFERENCES platform.camera_visual_frames(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_frames camera_visual_frames_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_frames
+    ADD CONSTRAINT camera_visual_frames_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_frames camera_visual_frames_catalog_entry_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_frames
+    ADD CONSTRAINT camera_visual_frames_catalog_entry_fkey FOREIGN KEY (catalog_entry_id) REFERENCES platform.camera_recording_catalog(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_index_jobs camera_visual_index_jobs_camera_source_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_index_jobs
+    ADD CONSTRAINT camera_visual_index_jobs_camera_source_fkey FOREIGN KEY (camera_source_id) REFERENCES platform.camera_sources(id) ON DELETE CASCADE;
+
+
+--
+-- Name: camera_visual_index_jobs camera_visual_index_jobs_catalog_entry_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.camera_visual_index_jobs
+    ADD CONSTRAINT camera_visual_index_jobs_catalog_entry_fkey FOREIGN KEY (catalog_entry_id) REFERENCES platform.camera_recording_catalog(id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_repositories catalog_repositories_created_by_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.catalog_repositories
+    ADD CONSTRAINT catalog_repositories_created_by_id_fkey FOREIGN KEY (created_by_id) REFERENCES platform.ng_users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: catalog_repositories catalog_repositories_credential_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.catalog_repositories
+    ADD CONSTRAINT catalog_repositories_credential_secret_id_fkey FOREIGN KEY (credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
 
 
 --
@@ -30072,6 +34785,54 @@ ALTER TABLE ONLY platform.dashboard_access_grants
 
 
 --
+-- Name: dashboard_folder_access_grants dashboard_folder_access_grants_folder_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grants
+    ADD CONSTRAINT dashboard_folder_access_grants_folder_id_fkey FOREIGN KEY (folder_id) REFERENCES platform.dashboard_folders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: dashboard_folder_access_grants dashboard_folder_access_grants_granted_by_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grants
+    ADD CONSTRAINT dashboard_folder_access_grants_granted_by_id_fkey FOREIGN KEY (granted_by_id) REFERENCES platform.ng_users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: dashboard_folder_access_grants dashboard_folder_access_grants_subject_group_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grants
+    ADD CONSTRAINT dashboard_folder_access_grants_subject_group_id_fkey FOREIGN KEY (subject_group_id) REFERENCES platform.user_groups(id) ON DELETE CASCADE;
+
+
+--
+-- Name: dashboard_folder_access_grants dashboard_folder_access_grants_subject_user_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folder_access_grants
+    ADD CONSTRAINT dashboard_folder_access_grants_subject_user_id_fkey FOREIGN KEY (subject_user_id) REFERENCES platform.ng_users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: dashboard_folders dashboard_folders_owner_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folders
+    ADD CONSTRAINT dashboard_folders_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES platform.ng_users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: dashboard_folders dashboard_folders_parent_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_folders
+    ADD CONSTRAINT dashboard_folders_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES platform.dashboard_folders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: dashboard_instance_access_grants dashboard_instance_access_grants_dashboard_instance_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -30112,6 +34873,14 @@ ALTER TABLE ONLY platform.dashboard_instances
 
 
 --
+-- Name: dashboard_instances dashboard_instances_folder_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.dashboard_instances
+    ADD CONSTRAINT dashboard_instances_folder_id_fkey FOREIGN KEY (folder_id) REFERENCES platform.dashboard_folders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: dashboard_instances dashboard_instances_owner_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -30149,6 +34918,46 @@ ALTER TABLE ONLY platform.dashboard_report_schedules
 
 ALTER TABLE ONLY platform.dashboard_user_preferences
     ADD CONSTRAINT dashboard_user_preferences_user_id_fkey FOREIGN KEY (user_id) REFERENCES platform.ng_users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: declarative_check_credential_bindings declarative_check_credential_bindings_check_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_credential_bindings
+    ADD CONSTRAINT declarative_check_credential_bindings_check_id_fkey FOREIGN KEY (check_id) REFERENCES platform.declarative_checks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: declarative_check_credential_bindings declarative_check_credential_bindings_credential_rule_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_credential_bindings
+    ADD CONSTRAINT declarative_check_credential_bindings_credential_rule_id_fkey FOREIGN KEY (credential_rule_id) REFERENCES platform.network_credential_rules(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: declarative_check_credential_bindings declarative_check_credential_bindings_credential_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_credential_bindings
+    ADD CONSTRAINT declarative_check_credential_bindings_credential_secret_id_fkey FOREIGN KEY (credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: declarative_check_edge_observations declarative_check_edge_observations_check_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_edge_observations
+    ADD CONSTRAINT declarative_check_edge_observations_check_id_fkey FOREIGN KEY (check_id) REFERENCES platform.declarative_checks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: declarative_check_instances declarative_check_instances_check_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.declarative_check_instances
+    ADD CONSTRAINT declarative_check_instances_check_id_fkey FOREIGN KEY (check_id) REFERENCES platform.declarative_checks(id) ON DELETE CASCADE;
 
 
 --
@@ -30205,6 +35014,38 @@ ALTER TABLE ONLY platform.device_composite_check_results
 
 ALTER TABLE ONLY platform.device_fleet_ordinals
     ADD CONSTRAINT device_fleet_ordinals_uid_fkey FOREIGN KEY (uid) REFERENCES platform.ocsf_devices(uid) ON DELETE RESTRICT;
+
+
+--
+-- Name: device_group_grants device_group_grants_device_group_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_grants
+    ADD CONSTRAINT device_group_grants_device_group_id_fkey FOREIGN KEY (device_group_id) REFERENCES platform.device_groups(id) ON DELETE CASCADE;
+
+
+--
+-- Name: device_group_grants device_group_grants_user_group_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_grants
+    ADD CONSTRAINT device_group_grants_user_group_id_fkey FOREIGN KEY (user_group_id) REFERENCES platform.user_groups(id) ON DELETE CASCADE;
+
+
+--
+-- Name: device_group_memberships device_group_memberships_device_group_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_memberships
+    ADD CONSTRAINT device_group_memberships_device_group_id_fkey FOREIGN KEY (device_group_id) REFERENCES platform.device_groups(id) ON DELETE CASCADE;
+
+
+--
+-- Name: device_group_memberships device_group_memberships_device_uid_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.device_group_memberships
+    ADD CONSTRAINT device_group_memberships_device_uid_fkey FOREIGN KEY (device_uid) REFERENCES platform.ocsf_devices(uid) ON DELETE CASCADE;
 
 
 --
@@ -30296,6 +35137,54 @@ ALTER TABLE ONLY platform.edge_onboarding_events
 
 
 --
+-- Name: edge_recovery_assignment_candidates edge_recovery_assignment_candidates_issuance_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_candidates
+    ADD CONSTRAINT edge_recovery_assignment_candidates_issuance_id_fkey FOREIGN KEY (issuance_id) REFERENCES platform.edge_recovery_assignment_issuances(id);
+
+
+--
+-- Name: edge_recovery_assignment_candidates edge_recovery_assignment_candidates_key_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_candidates
+    ADD CONSTRAINT edge_recovery_assignment_candidates_key_id_fkey FOREIGN KEY (key_id) REFERENCES platform.edge_recovery_assignment_keys(id);
+
+
+--
+-- Name: edge_recovery_assignment_keys edge_recovery_assignment_keys_selected_issuance_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_keys
+    ADD CONSTRAINT edge_recovery_assignment_keys_selected_issuance_id_fkey FOREIGN KEY (selected_issuance_id) REFERENCES platform.edge_recovery_assignment_issuances(id);
+
+
+--
+-- Name: edge_recovery_assignment_resolutions edge_recovery_assignment_resolutions_key_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_assignment_resolutions
+    ADD CONSTRAINT edge_recovery_assignment_resolutions_key_id_fkey FOREIGN KEY (key_id) REFERENCES platform.edge_recovery_assignment_keys(id);
+
+
+--
+-- Name: edge_recovery_loss_transitions edge_recovery_loss_transitions_span_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_loss_transitions
+    ADD CONSTRAINT edge_recovery_loss_transitions_span_id_fkey FOREIGN KEY (span_id) REFERENCES platform.edge_recovery_loss_spans(id);
+
+
+--
+-- Name: edge_recovery_range_losses edge_recovery_range_losses_span_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.edge_recovery_range_losses
+    ADD CONSTRAINT edge_recovery_range_losses_span_id_fkey FOREIGN KEY (span_id) REFERENCES platform.edge_recovery_loss_spans(id);
+
+
+--
 -- Name: endpoint_inventory_artifacts endpoint_inventory_artifacts_artifact_content_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -30328,6 +35217,14 @@ ALTER TABLE ONLY platform.endpoint_inventory_packages
 
 
 --
+-- Name: endpoint_inventory_scans endpoint_inventory_scans_package_set_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.endpoint_inventory_scans
+    ADD CONSTRAINT endpoint_inventory_scans_package_set_ref_fkey FOREIGN KEY (package_set_ref) REFERENCES platform.endpoint_package_sets(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: endpoint_vulnerability_assessments endpoint_vulnerability_assessments_endpoint_package_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -30352,35 +35249,19 @@ ALTER TABLE ONLY platform.endpoint_vulnerability_assessments
 
 
 --
--- Name: endpoint_vulnerability_matches endpoint_vulnerability_matches_advisory_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+-- Name: endpoint_vulnerability_finding_sync_queue endpoint_vulnerability_finding_sync_queue_assessment_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.endpoint_vulnerability_matches
-    ADD CONSTRAINT endpoint_vulnerability_matches_advisory_ref_fkey FOREIGN KEY (advisory_ref) REFERENCES platform.vulnerability_advisories(id) ON DELETE CASCADE;
-
-
---
--- Name: endpoint_vulnerability_matches endpoint_vulnerability_matches_endpoint_package_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.endpoint_vulnerability_matches
-    ADD CONSTRAINT endpoint_vulnerability_matches_endpoint_package_ref_fkey FOREIGN KEY (endpoint_package_ref) REFERENCES platform.endpoint_packages(id) ON DELETE SET NULL;
+ALTER TABLE ONLY platform.endpoint_vulnerability_finding_sync_queue
+    ADD CONSTRAINT endpoint_vulnerability_finding_sync_queue_assessment_id_fkey FOREIGN KEY (assessment_id) REFERENCES platform.endpoint_vulnerability_assessments(id) ON DELETE CASCADE;
 
 
 --
--- Name: endpoint_vulnerability_matches endpoint_vulnerability_matches_inventory_package_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+-- Name: exposure_snapshot_waits exposure_snapshot_waits_device_ord_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.endpoint_vulnerability_matches
-    ADD CONSTRAINT endpoint_vulnerability_matches_inventory_package_ref_fkey FOREIGN KEY (inventory_package_ref) REFERENCES platform.endpoint_inventory_packages(id) ON DELETE SET NULL;
-
-
---
--- Name: endpoint_vulnerability_matches endpoint_vulnerability_matches_scan_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.endpoint_vulnerability_matches
-    ADD CONSTRAINT endpoint_vulnerability_matches_scan_ref_fkey FOREIGN KEY (scan_ref) REFERENCES platform.endpoint_inventory_scans(id) ON DELETE SET NULL;
+ALTER TABLE ONLY platform.exposure_snapshot_waits
+    ADD CONSTRAINT exposure_snapshot_waits_device_ord_fkey FOREIGN KEY (device_ord) REFERENCES platform.exposure_reconciliation_checks(device_ord) ON DELETE CASCADE;
 
 
 --
@@ -30389,6 +35270,54 @@ ALTER TABLE ONLY platform.endpoint_vulnerability_matches
 
 ALTER TABLE ONLY platform.gateways
     ADD CONSTRAINT gateways_partition_id_fkey FOREIGN KEY (partition_id) REFERENCES platform.partitions(id);
+
+
+--
+-- Name: horizon_integrations horizon_integrations_api_key_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.horizon_integrations
+    ADD CONSTRAINT horizon_integrations_api_key_secret_id_fkey FOREIGN KEY (api_key_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: horizon_integrations horizon_integrations_watchlist_api_key_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.horizon_integrations
+    ADD CONSTRAINT horizon_integrations_watchlist_api_key_secret_id_fkey FOREIGN KEY (watchlist_api_key_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: installed_solution_pack_credential_bindings installed_solution_pack_bindings_credential_rule_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_pack_credential_bindings
+    ADD CONSTRAINT installed_solution_pack_bindings_credential_rule_fkey FOREIGN KEY (credential_rule_id) REFERENCES platform.network_credential_rules(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: installed_solution_pack_credential_bindings installed_solution_pack_bindings_credential_secret_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_pack_credential_bindings
+    ADD CONSTRAINT installed_solution_pack_bindings_credential_secret_fkey FOREIGN KEY (credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: installed_solution_pack_credential_bindings installed_solution_pack_bindings_installed_pack_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_pack_credential_bindings
+    ADD CONSTRAINT installed_solution_pack_bindings_installed_pack_fkey FOREIGN KEY (installed_pack_id) REFERENCES platform.installed_solution_packs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: installed_solution_packs installed_solution_packs_catalog_repository_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.installed_solution_packs
+    ADD CONSTRAINT installed_solution_packs_catalog_repository_id_fkey FOREIGN KEY (catalog_repository_id) REFERENCES platform.catalog_repositories(id) ON DELETE SET NULL;
 
 
 --
@@ -30477,6 +35406,14 @@ ALTER TABLE ONLY platform.managed_components
 
 ALTER TABLE ONLY platform.mapper_job_seeds
     ADD CONSTRAINT mapper_job_seeds_mapper_job_id_fkey FOREIGN KEY (mapper_job_id) REFERENCES platform.mapper_jobs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mapper_jobs mapper_jobs_snmp_credential_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.mapper_jobs
+    ADD CONSTRAINT mapper_jobs_snmp_credential_secret_id_fkey FOREIGN KEY (snmp_credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
 
 
 --
@@ -30589,6 +35526,38 @@ ALTER TABLE ONLY platform.netflow_provider_cidrs
 
 ALTER TABLE ONLY platform.netflow_settings
     ADD CONSTRAINT netflow_settings_otx_credential_secret_id_fkey FOREIGN KEY (otx_credential_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: netperf_policies netperf_policies_profile_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_policies
+    ADD CONSTRAINT netperf_policies_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES platform.netperf_profiles(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: netperf_policy_responders netperf_policy_responders_policy_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_policy_responders
+    ADD CONSTRAINT netperf_policy_responders_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES platform.netperf_policies(id) ON DELETE CASCADE;
+
+
+--
+-- Name: netperf_policy_responders netperf_policy_responders_responder_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_policy_responders
+    ADD CONSTRAINT netperf_policy_responders_responder_id_fkey FOREIGN KEY (responder_id) REFERENCES platform.netperf_responders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: netperf_responders netperf_responders_agent_uid_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.netperf_responders
+    ADD CONSTRAINT netperf_responders_agent_uid_fkey FOREIGN KEY (agent_uid) REFERENCES platform.ocsf_agents(uid) ON DELETE CASCADE;
 
 
 --
@@ -30968,6 +35937,14 @@ ALTER TABLE ONLY platform.oauth_clients
 
 
 --
+-- Name: oauth_clients oauth_clients_web_property_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.oauth_clients
+    ADD CONSTRAINT oauth_clients_web_property_id_fkey FOREIGN KEY (web_property_id) REFERENCES platform.web_properties(id) ON DELETE CASCADE;
+
+
+--
 -- Name: ocsf_agents ocsf_agents_device_uid_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -30989,14 +35966,6 @@ ALTER TABLE ONLY platform.ocsf_agents
 
 ALTER TABLE ONLY platform.ocsf_devices
     ADD CONSTRAINT ocsf_devices_availability_source_profile_id_fkey FOREIGN KEY (availability_source_profile_id) REFERENCES platform.availability_source_profiles(id) ON DELETE SET NULL;
-
-
---
--- Name: ocsf_devices ocsf_devices_group_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
---
-
-ALTER TABLE ONLY platform.ocsf_devices
-    ADD CONSTRAINT ocsf_devices_group_id_fkey FOREIGN KEY (group_id) REFERENCES platform.device_groups(id);
 
 
 --
@@ -31352,6 +36321,14 @@ ALTER TABLE ONLY platform.service_checks
 
 
 --
+-- Name: service_checks service_checks_web_property_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.service_checks
+    ADD CONSTRAINT service_checks_web_property_id_fkey FOREIGN KEY (web_property_id) REFERENCES platform.web_properties(id) ON DELETE SET NULL;
+
+
+--
 -- Name: snmp_oid_configs snmp_oid_configs_snmp_target_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
@@ -31696,19 +36673,59 @@ ALTER TABLE ONLY platform.virtualization_storage_systems
 
 
 --
--- Name: vulnerability_advisories vulnerability_advisories_snapshot_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+-- Name: vulnerability_package_checks vulnerability_package_checks_package_set_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.vulnerability_advisories
-    ADD CONSTRAINT vulnerability_advisories_snapshot_ref_fkey FOREIGN KEY (snapshot_ref) REFERENCES platform.vulnerability_feed_snapshots(id) ON DELETE SET NULL;
+ALTER TABLE ONLY platform.vulnerability_package_checks
+    ADD CONSTRAINT vulnerability_package_checks_package_set_ref_fkey FOREIGN KEY (package_set_ref) REFERENCES platform.endpoint_package_sets(id) ON DELETE CASCADE;
 
 
 --
--- Name: vulnerability_feed_snapshots vulnerability_feed_snapshots_feed_definition_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+-- Name: vulnerability_package_results vulnerability_package_results_check_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
 --
 
-ALTER TABLE ONLY platform.vulnerability_feed_snapshots
-    ADD CONSTRAINT vulnerability_feed_snapshots_feed_definition_ref_fkey FOREIGN KEY (feed_definition_ref) REFERENCES platform.vulnerability_feed_definitions(id) ON DELETE SET NULL;
+ALTER TABLE ONLY platform.vulnerability_package_results
+    ADD CONSTRAINT vulnerability_package_results_check_ref_fkey FOREIGN KEY (check_ref) REFERENCES platform.vulnerability_package_checks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: vulnerability_scan_checks vulnerability_scan_checks_check_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_scan_checks
+    ADD CONSTRAINT vulnerability_scan_checks_check_ref_fkey FOREIGN KEY (check_ref) REFERENCES platform.vulnerability_package_checks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: vulnerability_scan_checks vulnerability_scan_checks_scan_ref_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_scan_checks
+    ADD CONSTRAINT vulnerability_scan_checks_scan_ref_fkey FOREIGN KEY (scan_ref) REFERENCES platform.endpoint_inventory_scans(id) ON DELETE CASCADE;
+
+
+--
+-- Name: vulnerability_service_settings vulnerability_service_settings_api_key_secret_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.vulnerability_service_settings
+    ADD CONSTRAINT vulnerability_service_settings_api_key_secret_id_fkey FOREIGN KEY (api_key_secret_id) REFERENCES platform.network_credential_secrets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: web_property_bindings web_property_bindings_device_uid_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.web_property_bindings
+    ADD CONSTRAINT web_property_bindings_device_uid_fkey FOREIGN KEY (device_uid) REFERENCES platform.ocsf_devices(uid) ON DELETE CASCADE;
+
+
+--
+-- Name: web_property_bindings web_property_bindings_web_property_id_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.web_property_bindings
+    ADD CONSTRAINT web_property_bindings_web_property_id_fkey FOREIGN KEY (web_property_id) REFERENCES platform.web_properties(id) ON DELETE CASCADE;
 
 
 --
@@ -31819,7 +36836,7 @@ ALTER TABLE ONLY platform.wifi_sites
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 0okjQbrcf67Z4czTr3UwGKFPca5hpX9CeXwiYTPd6hKkajxe9n0C3Wwh8aVOUYY
+\unrestrict qQH7pyoxPj2WSy63zwRIYWT3nmMSnWc2oTw7ye37h3Qd7NjObaauXJ2zsleo6le
 
 --
 -- ServiceRadar: restore TimescaleDB hypertable registration.
@@ -31835,6 +36852,7 @@ SELECT platform.create_hypertable('platform.bmp_routing_events', 'time', chunk_t
 SELECT platform.create_hypertable('platform.capacity_forecasts', 'forecasted_at', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.cpu_cluster_metrics', 'timestamp', chunk_time_interval => '1 day'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.cpu_metrics', 'timestamp', chunk_time_interval => '1 day'::interval, migrate_data => true, if_not_exists => true);
+SELECT platform.create_hypertable('platform.device_availability_transitions', 'changed_at', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.disk_metrics', 'timestamp', chunk_time_interval => '1 day'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.endpoint_inventory_cpe_count_history', 'scan_time', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.endpoint_inventory_package_count_history', 'scan_time', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
@@ -31850,6 +36868,7 @@ SELECT platform.create_hypertable('platform.otel_metric_points', 'timestamp', ch
 SELECT platform.create_hypertable('platform.otel_metrics', 'timestamp', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.otel_traces', 'timestamp', chunk_time_interval => '01:00:00'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.process_metrics', 'timestamp', chunk_time_interval => '1 day'::interval, migrate_data => true, if_not_exists => true);
+SELECT platform.create_hypertable('platform.rum_beacons', 'observed_at', chunk_time_interval => '1 day'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.service_status', 'timestamp', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.stateful_alert_rule_histories', 'event_time', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
 SELECT platform.create_hypertable('platform.survey_arrow_ipc_frames', 'received_at', chunk_time_interval => '7 days'::interval, migrate_data => true, if_not_exists => true);
@@ -31888,15 +36907,15 @@ DROP VIEW IF EXISTS platform.timeseries_metrics_disk_hourly CASCADE; DROP VIEW I
 DROP VIEW IF EXISTS platform.timeseries_metrics_hourly CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._direct_view_27 CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._partial_view_27 CASCADE; DROP TABLE IF EXISTS _timescaledb_internal._materialized_hypertable_27 CASCADE;
 DROP VIEW IF EXISTS platform.timeseries_metrics_interface_hourly CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._direct_view_62 CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._partial_view_62 CASCADE; DROP TABLE IF EXISTS _timescaledb_internal._materialized_hypertable_62 CASCADE;
 DROP VIEW IF EXISTS platform.traces_stats_5m CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._direct_view_54 CASCADE; DROP VIEW IF EXISTS _timescaledb_internal._partial_view_54 CASCADE; DROP TABLE IF EXISTS _timescaledb_internal._materialized_hypertable_54 CASCADE;
-CREATE MATERIALIZED VIEW platform.cpu_metrics_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+CREATE MATERIALIZED VIEW platform.cpu_metrics_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     host_id,
     avg(usage_percent) AS avg_usage_percent,
     max(usage_percent) AS max_usage_percent,
     count(*) AS sample_count
-   FROM cpu_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.disk_metrics_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.cpu_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.disk_metrics_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     host_id,
     mount_point,
@@ -31905,17 +36924,17 @@ CREATE MATERIALIZED VIEW platform.disk_metrics_hourly WITH (timescaledb.continuo
     (avg(used_bytes))::double precision AS avg_used_bytes,
     (avg(available_bytes))::double precision AS avg_available_bytes,
     count(*) AS sample_count
-   FROM disk_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id, mount_point WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.endpoint_inventory_cpe_counts_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, scan_time) AS bucket,
+   FROM platform.disk_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id, mount_point WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.endpoint_inventory_cpe_counts_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, scan_time) AS bucket,
     cpe,
     max(host_count) AS max_host_count,
     min(host_count) AS min_host_count,
     (sum(count_delta))::integer AS net_count_delta,
     count(*) AS sample_count
-   FROM endpoint_inventory_cpe_count_history
-  GROUP BY (time_bucket('01:00:00'::interval, scan_time)), cpe WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.endpoint_inventory_package_counts_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, scan_time) AS bucket,
+   FROM platform.endpoint_inventory_cpe_count_history
+  GROUP BY (platform.time_bucket('01:00:00'::interval, scan_time)), cpe WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.endpoint_inventory_package_counts_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, scan_time) AS bucket,
     coordinate_hash,
     package_manager,
     COALESCE(ecosystem, ''::text) AS ecosystem,
@@ -31927,19 +36946,19 @@ CREATE MATERIALIZED VIEW platform.endpoint_inventory_package_counts_hourly WITH 
     min(host_count) AS min_host_count,
     (sum(count_delta))::integer AS net_count_delta,
     count(*) AS sample_count
-   FROM endpoint_inventory_package_count_history
-  GROUP BY (time_bucket('01:00:00'::interval, scan_time)), coordinate_hash, package_manager, COALESCE(ecosystem, ''::text), name, COALESCE(version, ''::text), COALESCE(architecture, ''::text), COALESCE(purl_canonical, ''::text) WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.logs_severity_stats_5m WITH (timescaledb.continuous) AS  SELECT time_bucket('00:05:00'::interval, "timestamp") AS bucket,
+   FROM platform.endpoint_inventory_package_count_history
+  GROUP BY (platform.time_bucket('01:00:00'::interval, scan_time)), coordinate_hash, package_manager, COALESCE(ecosystem, ''::text), name, COALESCE(version, ''::text), COALESCE(architecture, ''::text), COALESCE(purl_canonical, ''::text) WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.logs_severity_stats_5m WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('00:05:00'::interval, "timestamp") AS bucket,
     service_name,
     count(*) AS total_count,
-    count(*) FILTER (WHERE (serviceradar_log_severity_bucket(severity_text, severity_number) = 'fatal'::text)) AS fatal_count,
-    count(*) FILTER (WHERE (serviceradar_log_severity_bucket(severity_text, severity_number) = 'error'::text)) AS error_count,
-    count(*) FILTER (WHERE (serviceradar_log_severity_bucket(severity_text, severity_number) = 'warning'::text)) AS warning_count,
-    count(*) FILTER (WHERE (serviceradar_log_severity_bucket(severity_text, severity_number) = 'info'::text)) AS info_count,
-    count(*) FILTER (WHERE (serviceradar_log_severity_bucket(severity_text, severity_number) = 'debug'::text)) AS debug_count
-   FROM logs
-  GROUP BY (time_bucket('00:05:00'::interval, "timestamp")), service_name WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.memory_metrics_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+    count(*) FILTER (WHERE (platform.serviceradar_log_severity_bucket(severity_text, severity_number) = 'fatal'::text)) AS fatal_count,
+    count(*) FILTER (WHERE (platform.serviceradar_log_severity_bucket(severity_text, severity_number) = 'error'::text)) AS error_count,
+    count(*) FILTER (WHERE (platform.serviceradar_log_severity_bucket(severity_text, severity_number) = 'warning'::text)) AS warning_count,
+    count(*) FILTER (WHERE (platform.serviceradar_log_severity_bucket(severity_text, severity_number) = 'info'::text)) AS info_count,
+    count(*) FILTER (WHERE (platform.serviceradar_log_severity_bucket(severity_text, severity_number) = 'debug'::text)) AS debug_count
+   FROM platform.logs
+  GROUP BY (platform.time_bucket('00:05:00'::interval, "timestamp")), service_name WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.memory_metrics_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     host_id,
     avg(usage_percent) AS avg_usage_percent,
@@ -31947,14 +36966,14 @@ CREATE MATERIALIZED VIEW platform.memory_metrics_hourly WITH (timescaledb.contin
     (avg(used_bytes))::double precision AS avg_used_bytes,
     (avg(available_bytes))::double precision AS avg_available_bytes,
     count(*) AS sample_count
-   FROM memory_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.ocsf_events_hourly_stats WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "time") AS bucket,
+   FROM platform.memory_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.ocsf_events_hourly_stats WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "time") AS bucket,
     COALESCE(severity_id, 0) AS severity_id,
     count(*) AS total_count
-   FROM ocsf_events
-  GROUP BY (time_bucket('01:00:00'::interval, "time")), COALESCE(severity_id, 0) WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.otel_metrics_hourly_stats WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.ocsf_events
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "time")), COALESCE(severity_id, 0) WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.otel_metrics_hourly_stats WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     COALESCE(service_name, ''::text) AS service_name,
     count(*) AS total_count,
     count(*) FILTER (WHERE ((COALESCE(level, ''::text) = ANY (ARRAY['error'::text, 'ERROR'::text])) OR (COALESCE(http_status_code, ''::text) ~~ '4%'::text) OR (COALESCE(http_status_code, ''::text) ~~ '5%'::text) OR ((COALESCE(grpc_status_code, ''::text) <> ''::text) AND (COALESCE(grpc_status_code, ''::text) <> '0'::text)))) AS error_count,
@@ -31965,9 +36984,9 @@ CREATE MATERIALIZED VIEW platform.otel_metrics_hourly_stats WITH (timescaledb.co
     avg(duration_ms) AS avg_duration_ms,
     percentile_cont((0.95)::double precision) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE (duration_ms IS NOT NULL)) AS p95_duration_ms,
     max(duration_ms) AS max_duration_ms
-   FROM otel_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), COALESCE(service_name, ''::text) WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.process_metrics_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.otel_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), COALESCE(service_name, ''::text) WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.process_metrics_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     host_id,
     name,
@@ -31976,9 +36995,9 @@ CREATE MATERIALIZED VIEW platform.process_metrics_hourly WITH (timescaledb.conti
     (avg(memory_usage))::double precision AS avg_memory_usage,
     (max(memory_usage))::double precision AS max_memory_usage,
     count(*) AS sample_count
-   FROM process_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id, name WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.services_availability_5m WITH (timescaledb.continuous) AS  SELECT time_bucket('00:05:00'::interval, "timestamp") AS bucket,
+   FROM platform.process_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, host_id, name WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.services_availability_5m WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('00:05:00'::interval, "timestamp") AS bucket,
     gateway_id,
     agent_id,
     service_name,
@@ -31994,9 +37013,9 @@ CREATE MATERIALIZED VIEW platform.services_availability_5m WITH (timescaledb.con
             WHEN bool_or((available IS FALSE)) THEN 1
             ELSE 0
         END)::bigint AS unavailable_count
-   FROM service_status
-  GROUP BY (time_bucket('00:05:00'::interval, "timestamp")), gateway_id, agent_id, service_name, service_type WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.spans_red_1h WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.service_status
+  GROUP BY (platform.time_bucket('00:05:00'::interval, "timestamp")), gateway_id, agent_id, service_name, service_type WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.spans_red_1h WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     COALESCE(service_name, ''::text) AS service_name,
     COALESCE(service_namespace, ''::text) AS service_namespace,
     COALESCE(deployment_environment, ''::text) AS deployment_environment,
@@ -32007,9 +37026,9 @@ CREATE MATERIALIZED VIEW platform.spans_red_1h WITH (timescaledb.continuous) AS 
     percentile_cont((0.5)::double precision) WITHIN GROUP (ORDER BY (((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision)) FILTER (WHERE ((((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision) IS NOT NULL)) AS p50_duration_ms,
     percentile_cont((0.95)::double precision) WITHIN GROUP (ORDER BY (((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision)) FILTER (WHERE ((((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision) IS NOT NULL)) AS p95_duration_ms,
     max((((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision)) AS max_duration_ms
-   FROM otel_traces
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), COALESCE(service_name, ''::text), COALESCE(service_namespace, ''::text), COALESCE(deployment_environment, ''::text) WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.timeseries_metrics_disk_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.otel_traces
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), COALESCE(service_name, ''::text), COALESCE(service_namespace, ''::text), COALESCE(deployment_environment, ''::text) WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.timeseries_metrics_disk_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     metric_type,
     metric_name,
@@ -32019,10 +37038,10 @@ CREATE MATERIALIZED VIEW platform.timeseries_metrics_disk_hourly WITH (timescale
     min(value) AS min_value,
     max(value) AS max_value,
     count(*) AS sample_count
-   FROM timeseries_metrics
+   FROM platform.timeseries_metrics
   WHERE ((metric_type = 'sysmon.disk'::text) AND (device_id IS NOT NULL) AND ((tags ->> 'mount_point'::text) IS NOT NULL))
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, metric_type, metric_name, series_key, (tags ->> 'mount_point'::text) WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.timeseries_metrics_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, metric_type, metric_name, series_key, (tags ->> 'mount_point'::text) WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.timeseries_metrics_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     device_id,
     metric_type,
     metric_name,
@@ -32030,9 +37049,9 @@ CREATE MATERIALIZED VIEW platform.timeseries_metrics_hourly WITH (timescaledb.co
     min(value) AS min_value,
     max(value) AS max_value,
     count(*) AS sample_count
-   FROM timeseries_metrics
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), device_id, metric_type, metric_name WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.timeseries_metrics_interface_hourly WITH (timescaledb.continuous) AS  SELECT time_bucket('01:00:00'::interval, "timestamp") AS bucket,
+   FROM platform.timeseries_metrics
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), device_id, metric_type, metric_name WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.timeseries_metrics_interface_hourly WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('01:00:00'::interval, "timestamp") AS bucket,
     partition,
     device_id,
     target_device_ip,
@@ -32050,18 +37069,18 @@ CREATE MATERIALIZED VIEW platform.timeseries_metrics_interface_hourly WITH (time
             ELSE NULL::double precision
         END AS avg_rate_per_second,
     count(*) AS sample_count
-   FROM timeseries_metrics
+   FROM platform.timeseries_metrics
   WHERE ((if_index IS NOT NULL) AND (COALESCE((metadata ->> 'kind'::text), (metadata ->> 'metric_type'::text)) = ANY (ARRAY['sum'::text, 'counter'::text])) AND ((metadata ->> 'temporality'::text) = 'cumulative'::text) AND (lower(COALESCE((metadata ->> 'is_monotonic'::text), 'false'::text)) = ANY (ARRAY['true'::text, '1'::text])) AND (metadata ? 'raw_value'::text))
-  GROUP BY (time_bucket('01:00:00'::interval, "timestamp")), partition, device_id, target_device_ip, if_index, metric_type, metric_name, series_key WITH NO DATA;
-CREATE MATERIALIZED VIEW platform.traces_stats_5m WITH (timescaledb.continuous) AS  SELECT time_bucket('00:05:00'::interval, "timestamp") AS bucket,
+  GROUP BY (platform.time_bucket('01:00:00'::interval, "timestamp")), partition, device_id, target_device_ip, if_index, metric_type, metric_name, series_key WITH NO DATA;
+CREATE MATERIALIZED VIEW platform.traces_stats_5m WITH (timescaledb.continuous) AS  SELECT platform.time_bucket('00:05:00'::interval, "timestamp") AS bucket,
     service_name,
     count(*) AS total_count,
     count(*) FILTER (WHERE (status_code = 2)) AS error_count,
     avg((((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision)) AS avg_duration_ms,
     percentile_cont((0.95)::double precision) WITHIN GROUP (ORDER BY (((end_time_unix_nano - start_time_unix_nano))::double precision / (1000000.0)::double precision)) AS p95_duration_ms
-   FROM otel_traces
+   FROM platform.otel_traces
   WHERE (parent_span_id IS NULL)
-  GROUP BY (time_bucket('00:05:00'::interval, "timestamp")), service_name WITH NO DATA;
+  GROUP BY (platform.time_bucket('00:05:00'::interval, "timestamp")), service_name WITH NO DATA;
 
 SELECT add_continuous_aggregate_policy('platform.cpu_metrics_hourly', start_offset => '5 days'::interval, end_offset => '00:10:00'::interval, schedule_interval => '00:10:00'::interval, if_not_exists => true);
 SELECT add_continuous_aggregate_policy('platform.disk_metrics_hourly', start_offset => '5 days'::interval, end_offset => '00:10:00'::interval, schedule_interval => '00:10:00'::interval, if_not_exists => true);
@@ -32152,17 +37171,36 @@ SELECT platform.add_retention_policy('platform.traces_stats_5m', drop_after => '
 -- immutable are omitted, so each installation generates its own ids, epochs
 -- and timestamps.
 --
+ALTER TABLE platform.audit_event_settings DISABLE TRIGGER USER;
+INSERT INTO platform.audit_event_settings (id, enabled) VALUES ('true', 'false');
+ALTER TABLE platform.audit_event_settings ENABLE TRIGGER USER;
+ALTER TABLE platform.audit_event_sources DISABLE TRIGGER USER;
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('ash_events:api_events', 'api_events', 'capture_audit_ash_events_api_events', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.access', 'camera_recording_access_audits', 'capture_audit_recording_access', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.archive_settings', 'camera_recording_archive_settings', 'capture_audit_recording_archive_settings', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.camera_availability', 'camera_sources', 'capture_audit_recording_camera_availability', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.dispositions', 'camera_recording_dispositions', 'capture_audit_recording_dispositions', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.holds', 'camera_recording_holds', 'capture_audit_recording_holds', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.policies', 'camera_recording_policies', 'capture_audit_recording_policies', 'false');
+INSERT INTO platform.audit_event_sources (source_id, source_table, trigger_name, enabled) VALUES ('recording.storage_settings', 'camera_nvr_storage_settings', 'capture_audit_recording_storage_settings', 'false');
+ALTER TABLE platform.audit_event_sources ENABLE TRIGGER USER;
 ALTER TABLE platform.auth_settings DISABLE TRIGGER USER;
-INSERT INTO platform.auth_settings (mode, provider_type, oidc_client_id, encrypted_oidc_client_secret_encrypted, oidc_discovery_url, oidc_scopes, saml_idp_metadata_url, saml_idp_metadata_xml, saml_sp_entity_id, encrypted_saml_private_key_encrypted, saml_pinned_cert_fingerprints, jwt_public_key_pem, jwt_jwks_url, jwt_issuer, jwt_audience, jwt_header_name, claim_mappings, is_enabled, allow_password_fallback, sso_auto_provision, oidc_pkce_mode) VALUES ('password_only', NULL, NULL, NULL, NULL, 'openid email profile', NULL, NULL, NULL, NULL, '{}', NULL, NULL, NULL, NULL, 'Authorization', '{"sub": "sub", "name": "name", "email": "email"}', 'false', 'true', 'false', 'auto');
+INSERT INTO platform.auth_settings (mode, provider_type, oidc_client_id, encrypted_oidc_client_secret_encrypted, oidc_discovery_url, oidc_scopes, jwt_public_key_pem, jwt_jwks_url, jwt_issuer, jwt_audience, jwt_header_name, claim_mappings, is_enabled, allow_password_fallback, sso_auto_provision, oidc_pkce_mode, mobile_idle_days, mobile_absolute_days, mobile_unverified_sso_hours) VALUES ('password_only', NULL, NULL, NULL, NULL, 'openid email profile', NULL, NULL, NULL, NULL, 'Authorization', '{"sub": "sub", "name": "name", "email": "email"}', 'false', 'true', 'false', 'auto', '30', '90', '24');
 ALTER TABLE platform.auth_settings ENABLE TRIGGER USER;
 ALTER TABLE platform.availability_settings DISABLE TRIGGER USER;
 INSERT INTO platform.availability_settings (singleton, expiry_watermark, transition_events, converged_at) VALUES ('true', (now() AT TIME ZONE 'utc'), 'false', (now() AT TIME ZONE 'utc'));
 ALTER TABLE platform.availability_settings ENABLE TRIGGER USER;
+ALTER TABLE platform.camera_recording_event_settings DISABLE TRIGGER USER;
+INSERT INTO platform.camera_recording_event_settings (id, enabled) VALUES ('true', 'false');
+ALTER TABLE platform.camera_recording_event_settings ENABLE TRIGGER USER;
 ALTER TABLE platform.device_inventory_counts DISABLE TRIGGER USER;
 INSERT INTO platform.device_inventory_counts (key, value) VALUES ('available', '0');
 INSERT INTO platform.device_inventory_counts (key, value) VALUES ('total', '0');
 INSERT INTO platform.device_inventory_counts (key, value) VALUES ('unavailable', '0');
 ALTER TABLE platform.device_inventory_counts ENABLE TRIGGER USER;
+ALTER TABLE platform.edge_ledger_coverage DISABLE TRIGGER USER;
+INSERT INTO platform.edge_ledger_coverage (id, complete_since) VALUES ('1', '2026-11-27 02:51:16.148008+00');
+ALTER TABLE platform.edge_ledger_coverage ENABLE TRIGGER USER;
 ALTER TABLE platform.fleet_dictionary_epochs DISABLE TRIGGER USER;
 INSERT INTO platform.fleet_dictionary_epochs (name) VALUES ('inventory');
 ALTER TABLE platform.fleet_dictionary_epochs ENABLE TRIGGER USER;
@@ -32172,11 +37210,23 @@ INSERT INTO platform.interface_classification_rules (name, enabled, priority, ve
 INSERT INTO platform.interface_classification_rules (name, enabled, priority, vendor_pattern, model_pattern, sys_descr_pattern, if_name_pattern, if_descr_pattern, if_alias_pattern, if_type_ids, ip_cidr_allow, ip_cidr_deny, classifications, metadata) VALUES ('wireguard_interface_name', 'true', '90', NULL, NULL, NULL, '(?i)^wg', NULL, NULL, '{}', '{}', '{}', '{vpn,wireguard}', '{}');
 ALTER TABLE platform.interface_classification_rules ENABLE TRIGGER USER;
 ALTER TABLE platform.mapbox_settings DISABLE TRIGGER USER;
-INSERT INTO platform.mapbox_settings (enabled, encrypted_access_token, style_light, style_dark) VALUES ('false', NULL, 'mapbox://styles/mapbox/light-v11', 'mapbox://styles/mapbox/dark-v11');
+INSERT INTO platform.mapbox_settings (enabled, encrypted_access_token, style_light, style_dark, tile_url_light, tile_url_dark, tile_attribution) VALUES ('false', NULL, 'mapbox://styles/mapbox/light-v11', 'mapbox://styles/mapbox/dark-v11', NULL, NULL, NULL);
 ALTER TABLE platform.mapbox_settings ENABLE TRIGGER USER;
 ALTER TABLE platform.mtr_settings DISABLE TRIGGER USER;
 INSERT INTO platform.mtr_settings (mtr_retention_days, mtr_default_history_window, mtr_history_page_size_default, inserted_at, updated_at) VALUES ('30', 'last_30d', '50', (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'));
 ALTER TABLE platform.mtr_settings ENABLE TRIGGER USER;
+ALTER TABLE platform.partitions DISABLE TRIGGER USER;
+INSERT INTO platform.partitions (name, slug, description, enabled, cidr_ranges, default_gateway, dns_servers, site, region, environment, connectivity_type, proxy_endpoint, metadata, created_at, updated_at) VALUES ('Default', 'default', NULL, 'true', '{}', NULL, '{}', NULL, NULL, 'production', 'direct', NULL, '{}', (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'));
+ALTER TABLE platform.partitions ENABLE TRIGGER USER;
+ALTER TABLE platform.vulnerability_fleet_generation DISABLE TRIGGER USER;
+INSERT INTO platform.vulnerability_fleet_generation (id, generation) VALUES ('1', '0');
+ALTER TABLE platform.vulnerability_fleet_generation ENABLE TRIGGER USER;
+ALTER TABLE platform.catalog_repositories DISABLE TRIGGER USER;
+INSERT INTO platform.catalog_repositories (name, mode, provider_type, repo_url, branch, base_path, push_strategy, index_asset_name, signing_key_id, signing_public_key, credential_secret_id, builtin, is_default, enabled, auto_reconcile, last_sync_at, last_sync_error, last_sync_summary, created_by_id) VALUES ('ServiceRadar Official Solution Packs', 'release_catalog', 'github', 'https://github.com/carverauto/serviceradar', 'main', 'packs', 'pull_request', 'serviceradar-pack-index.json', 'serviceradar-first-party-v2', '2KMsaqvof357MV3RQl4/0DNXfF6+eIMQ+qjDJfL/N8I=', NULL, 'true', 'true', 'true', 'false', NULL, NULL, '{}', NULL);
+ALTER TABLE platform.catalog_repositories ENABLE TRIGGER USER;
+ALTER TABLE platform.horizon_integrations DISABLE TRIGGER USER;
+INSERT INTO platform.horizon_integrations (enabled, api_base_url, encrypted_api_key, encrypted_watchlist_api_key, api_key_secret_id, watchlist_api_key_secret_id, feed_mode, last_tested_at, last_test_status, last_test_message, inserted_at, updated_at) VALUES ('false', 'https://api.horizon.serviceradar.cloud', NULL, NULL, NULL, NULL, 'accountability_only', NULL, NULL, NULL, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'));
+ALTER TABLE platform.horizon_integrations ENABLE TRIGGER USER;
 ALTER TABLE platform.netflow_settings DISABLE TRIGGER USER;
 INSERT INTO platform.netflow_settings (ipinfo_enabled, ipinfo_base_url, encrypted_ipinfo_api_key, threat_intel_enabled, threat_intel_feed_urls, anomaly_enabled, anomaly_baseline_window_seconds, anomaly_threshold_percent, port_scan_enabled, port_scan_window_seconds, port_scan_unique_ports_threshold, geoip_enabled, geolite_mmdb_last_attempt_at, geolite_mmdb_last_success_at, geolite_mmdb_last_error, ip_enrichment_last_attempt_at, ip_enrichment_last_success_at, ip_enrichment_last_error, otx_enabled, otx_execution_mode, otx_base_url, encrypted_otx_api_key, otx_sync_interval_seconds, otx_page_size, otx_timeout_ms, otx_max_indicators, otx_modified_since, otx_raw_payload_archive_enabled, otx_retrohunt_window_seconds, threat_intel_match_window_seconds, otx_credential_secret_id, otx_retrohunt_interval_seconds) VALUES ('false', 'https://api.ipinfo.io', NULL, 'false', '{}', 'false', '604800', '300', 'false', '300', '50', 'false', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'edge_plugin', 'https://otx.alienvault.com', NULL, '3600', '100', '120000', '5000', NULL, 'false', '7776000', '3600', NULL, NULL);
 ALTER TABLE platform.netflow_settings ENABLE TRIGGER USER;
@@ -32187,5 +37237,8 @@ ALTER TABLE platform.plugin_repositories DISABLE TRIGGER USER;
 INSERT INTO platform.plugin_repositories (name, repo_url, artifact_kind, index_asset_name, signing_key_id, signing_public_key, credential_secret_id, enabled, builtin, is_default, last_sync_at, last_sync_error, created_by_id, inserted_at, updated_at, last_sync_summary) VALUES ('ServiceRadar', 'https://github.com/carverauto/serviceradar', 'wasm_plugin', 'serviceradar-wasm-plugin-index.json', 'serviceradar-first-party-v2', '2KMsaqvof357MV3RQl4/0DNXfF6+eIMQ+qjDJfL/N8I=', NULL, 'true', 'true', 'true', NULL, NULL, NULL, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'), NULL);
 ALTER TABLE platform.plugin_repositories ENABLE TRIGGER USER;
 ALTER TABLE platform.snmp_profiles DISABLE TRIGGER USER;
-INSERT INTO platform.snmp_profiles (name, description, poll_interval, timeout, retries, is_default, enabled, target_query, priority, version, community_encrypted, username, security_level, auth_protocol, auth_password_encrypted, priv_protocol, priv_password_encrypted, oid_template_ids, credential_secret_id, agent_ids, plugin_package_id) VALUES ('Default SNMP', 'Default SNMP polling profile for discovered devices', '60', '5', '3', 'true', 'true', 'in:devices', '0', 'v2c', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{}', NULL, '{}', NULL);
+INSERT INTO platform.snmp_profiles (name, description, poll_interval, timeout, retries, is_default, enabled, target_query, priority, version, community_encrypted, username, security_level, auth_protocol, auth_password_encrypted, priv_protocol, priv_password_encrypted, oid_template_ids, credential_secret_id, agent_ids, plugin_package_id) VALUES ('Default SNMP', 'Default SNMP polling profile for discovered devices', '60', '5', '3', 'true', 'true', 'in:devices', '0', 'v2c', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{d0c37992-79a2-4432-81ba-3619a57a2671,8d2b2e79-952f-4208-9816-aa1c600e1be1}', NULL, '{}', NULL);
 ALTER TABLE platform.snmp_profiles ENABLE TRIGGER USER;
+ALTER TABLE platform.vulnerability_service_settings DISABLE TRIGGER USER;
+INSERT INTO platform.vulnerability_service_settings (api_key_secret_id, last_contact_at, unreachable_since, last_error, data_version, subscription_ends_at, payment_required_since, last_sync_at, last_sync_origin, last_sync_error, last_sync_error_at, enabled) VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'false');
+ALTER TABLE platform.vulnerability_service_settings ENABLE TRIGGER USER;
