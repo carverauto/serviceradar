@@ -167,6 +167,52 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     end
   end
 
+  test "an IP-only sighting stays on the holder of its exact spelling of a shared address", %{
+    actor: actor
+  } do
+    hextet =
+      (rem(System.unique_integer([:positive]), 0xFFFE) + 1)
+      |> Integer.to_string(16)
+      |> String.downcase()
+
+    own = "2001:db8::8:#{hextet}"
+    other = "2001:0db8::8:#{hextet}"
+    long_ago = ~N[2026-01-01 00:00:00]
+
+    [own_uid, other_uid] =
+      for {name, ip} <- [{"exact-holder", own}, {"padded-holder", other}] do
+        uid = "sr:" <> Ecto.UUID.generate()
+
+        {:ok, _device} =
+          Device
+          |> Ash.Changeset.for_create(:create, %{uid: uid, hostname: name})
+          |> Ash.create(actor: actor)
+
+        Repo.query!(
+          "UPDATE platform.ocsf_devices SET ip = $1, last_seen_time = '2026-01-01 00:00:00' WHERE uid = $2",
+          [ip, uid]
+        )
+
+        uid
+      end
+
+    assert :ok =
+             SyncIngestor.ingest_updates([%{"ip" => own, "source" => "sweep"}], actor: actor)
+
+    rows =
+      "SELECT uid, ip, last_seen_time FROM platform.ocsf_devices WHERE uid = ANY($1)"
+      |> Repo.query!([[own_uid, other_uid]])
+      |> Map.fetch!(:rows)
+      |> Map.new(fn [uid, ip, seen] -> {uid, {ip, naive_seconds(seen)}} end)
+
+    assert {^own, own_seen} = rows[own_uid]
+    assert NaiveDateTime.compare(own_seen, long_ago) == :gt
+    assert rows[other_uid] == {other, long_ago}
+  end
+
+  defp naive_seconds(%DateTime{} = at), do: at |> DateTime.to_naive() |> naive_seconds()
+  defp naive_seconds(%NaiveDateTime{} = at), do: NaiveDateTime.truncate(at, :second)
+
   # #4705: an existing device never adopts a provisional seed. A device that moves onto an
   # address a sweep has seeded keeps its own record and takes the address, and the conflict is
   # recorded. The write used to land on the seed instead, leaving the device at its old address

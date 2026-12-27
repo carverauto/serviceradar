@@ -25,6 +25,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.SourceIdentityDrift
   alias ServiceRadar.Inventory.Sync.DeviceRecords
+  alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.Sync.ParameterChunking
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Repo
@@ -1406,9 +1407,46 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
             )
           end
         else
-          {Map.put(record, :uid, existing_uid),
-           {Map.put(remap, record.uid, existing_uid), conflicts, anchors, stale_releases}}
+          resolve_weak_ip_holder(
+            record,
+            [existing | contenders],
+            active_holders,
+            {remap, conflicts, anchors, stale_releases}
+          )
         end
+    end
+  end
+
+  # A weak write lands on the holder of its address: itself when it already holds an equivalent
+  # spelling, else the holder of its exact spelling or the only other holder. Among several
+  # other holders, none of them its own spelling, it adopts none and drops the address.
+  defp resolve_weak_ip_holder(
+         record,
+         others,
+         active_holders,
+         {remap, conflicts, anchors, releases}
+       ) do
+    holders = Map.get(active_holders, record_ip_key(record), [])
+    exact = Enum.filter(others, &(&1.ip == Map.get(record, :ip)))
+
+    holder =
+      cond do
+        Enum.any?(holders, &(&1.uid == record.uid)) -> :own
+        match?([_], exact) -> hd(exact)
+        match?([_], others) -> hd(others)
+        true -> nil
+      end
+
+    case holder do
+      :own ->
+        {record, {remap, conflicts, anchors, releases}}
+
+      %{uid: holder_uid} ->
+        {Map.put(record, :uid, holder_uid),
+         {Map.put(remap, record.uid, holder_uid), conflicts, anchors, releases}}
+
+      nil ->
+        {drop_record_ip(record), {remap, conflicts, anchors, releases}}
     end
   end
 
@@ -1478,7 +1516,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
       conflict = claimed_ip_conflict(record, holder_uid, ip)
 
-      {Map.put(record, :ip, nil),
+      {drop_record_ip(record),
        {remap, prepend_conflict(conflicts, conflict), anchors, stale_releases}}
     end
   end
@@ -2051,9 +2089,23 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
         if MapSet.member?(strong_uids, record.uid),
           do: claimed_ip_conflict(record, conflicting_uid, ip)
 
-      {Map.put(record, :ip, nil), {remap, prepend_conflict(conflicts, conflict)}}
+      {drop_record_ip(record), {remap, prepend_conflict(conflicts, conflict)}}
     else
       {record, {remap, conflicts}}
+    end
+  end
+
+  # An AWX observation's alias inputs for an address it was refused go with the address
+  # (`Normalize.strip_ip_alias_inputs/2`), as they do when admission refuses it.
+  defp drop_record_ip(record) do
+    case {Map.get(record, :awx_admitted), Map.get(record, :ip)} do
+      {true, ip} when is_binary(ip) ->
+        record
+        |> Map.put(:ip, nil)
+        |> Map.update(:metadata, %{}, &Normalize.strip_ip_alias_inputs(&1, ip))
+
+      _ ->
+        Map.put(record, :ip, nil)
     end
   end
 

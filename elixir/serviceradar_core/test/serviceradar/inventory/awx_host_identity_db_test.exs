@@ -847,6 +847,139 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
              ).rows == []
     end
 
+    test "a Q8 refusal strips the refused MAC from the AWX block and its memberships",
+         %{actor: actor, suffix: suffix} do
+      shared_mac = mac(suffix, 19)
+      controller = "ctrl-strip-#{suffix}"
+
+      observation = fn host_id ->
+        %{
+          "integration_id" => "awx:v2:#{controller}:host:#{host_id}",
+          "mac_addresses" => [shared_mac],
+          "awx" => %{
+            "controller_id" => controller,
+            "inventory_id" => 3,
+            "host_id" => host_id,
+            "mac_addresses" => [shared_mac],
+            "proxmox_hwaddr" => shared_mac,
+            "proxmox_net0" => "virtio=#{String.upcase(shared_mac)},bridge=vmbr0"
+          }
+        }
+      end
+
+      payload = awx_batch_payload([observation.(1), observation.(2)])
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      for host_id <- [1, 2] do
+        meta = device_metadata(integration_owner("awx:v2:#{controller}:host:#{host_id}"))
+        blocks = [meta["awx"] | Map.values(IntegrationIdentity.awx_memberships(meta))]
+
+        for block <- blocks, is_map(block) do
+          refute Map.has_key?(block, "mac_addresses")
+          refute Map.has_key?(block, "proxmox_hwaddr")
+          refute Map.has_key?(block, "proxmox_net0")
+        end
+
+        refute Map.has_key?(meta, "mac_addresses")
+      end
+    end
+
+    test "Q8 names both competing receivers when the refusal returns both hosts to one owner",
+         %{actor: actor, suffix: suffix} do
+      holder_uid =
+        create_device!(actor, %{
+          ip: test_ip(),
+          hostname: "swept#{suffix}",
+          discovery_sources: ["sweep"]
+        })
+
+      held_mac = mac(suffix, 20)
+      unseen_mac = mac(suffix, 21)
+      register_mac!(actor, holder_uid, held_mac)
+      {owner_uid, first_id} = create_awx_record!(actor, suffix)
+      second_id = "awx:v2:ctrl-#{suffix}:host:#{suffix + 1}"
+      register_identifier!(actor, owner_uid, :integration_id, second_id, "awx")
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => first_id, "mac_addresses" => [held_mac, unseen_mac]},
+          %{"integration_id" => second_id, "mac_addresses" => [unseen_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      assert_not_merged(owner_uid, holder_uid)
+
+      assert Repo.query!(
+               """
+               SELECT device_uids FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND subject = $1
+               """,
+               [String.upcase(String.replace(unseen_mac, ":", ""))]
+             ).rows == [[Enum.sort([owner_uid, holder_uid])]]
+    end
+
+    test "an address the shared write refuses an AWX host leaves no alias of it",
+         %{actor: actor, suffix: suffix} do
+      ip = test_ip("198.51.100")
+      scoped_id = "awx:v2:ctrl-mixed-#{suffix}:host:1"
+
+      payload = %{
+        "status" => "OK",
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "device_id" => scoped_id,
+                "hostname" => "mixed-awx-#{suffix}",
+                "ip" => ip,
+                "type" => "host",
+                "metadata" => %{
+                  "integration_id" => scoped_id,
+                  "awx" => %{"host_name" => "mixed-awx-#{suffix}", "ansible_host" => ip},
+                  "alt_ip:#{ip}" => "2026-01-01T00:00:00Z"
+                }
+              }
+            ]
+          },
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "integration-test",
+            "devices" => [
+              %{
+                "device_id" => "integration-#{suffix}",
+                "hostname" => "mixed-other-#{suffix}",
+                "ip" => ip,
+                "type" => "host",
+                "metadata" => %{
+                  "integration_type" => "test-integration",
+                  "integration_id" => "integration-#{suffix}"
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      awx_uid = integration_owner(scoped_id)
+      assert device_ip(awx_uid) != ip
+
+      meta = device_metadata(awx_uid)
+      refute Map.has_key?(meta, "alt_ip:#{ip}")
+      refute Map.has_key?(meta, "ip_alias:#{ip}")
+      refute meta["_alias_last_seen_ip"] == ip
+
+      assert Repo.query!(
+               "SELECT 1 FROM platform.device_alias_states WHERE device_id = $1 AND alias_value = $2",
+               [awx_uid, ip]
+             ).rows == []
+    end
+
     test "Q8: same-batch unseen MAC claimed by two distinct scoped owners refuses both as a set",
          %{actor: actor, suffix: suffix} do
       {uid_a, id_a} = create_awx_record!(actor, suffix * 10 + 1)

@@ -1705,22 +1705,24 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   # The Q8 decision names each competing observation's receiver as it stands once the batch's
-  # merges have run, or the receiver it claimed when the refusal leaves it without one.
+  # merges have run, or the receiver it claimed when the refusal leaves it without one. When the
+  # refusal lands every claimant on one receiver, it names the receivers they competed as.
   defp record_same_batch_mac_conflicts(contested, entries, redirects) do
     by_index = Map.new(entries, &{&1.index, &1})
 
     Enum.each(contested, fn {{partition, mac}, claimants} ->
-      first_two =
+      claimed = Enum.map(claimants, &merged_uid(&1.receiver_key, redirects))
+
+      landed =
         claimants
-        |> Enum.map(fn claimant ->
-          Map.fetch!(by_index, claimant.index).receiver_key ||
-            merged_uid(claimant.receiver_key, redirects)
+        |> Enum.zip(claimed)
+        |> Enum.map(fn {claimant, claimed_uid} ->
+          Map.fetch!(by_index, claimant.index).receiver_key || claimed_uid
         end)
         |> Enum.uniq()
-        |> Enum.sort()
-        |> Enum.take(2)
 
-      record_ambiguous_mac_owners(first_two, nil, partition, mac)
+      named = if match?([_, _ | _], landed), do: landed, else: Enum.uniq(claimed)
+      record_ambiguous_mac_owners(named |> Enum.sort() |> Enum.take(2), nil, partition, mac)
     end)
   end
 
@@ -1832,12 +1834,54 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     metadata = Map.reject(metadata, fn {k, _v} -> is_binary(k) and String.starts_with?(k, "alt_mac:") end)
 
     if entry.macs_refused? or entry.admissible_macs == [] do
-      {Map.put(update, "mac", nil), Map.delete(metadata, "mac_addresses")}
+      {Map.put(update, "mac", nil), strip_awx_mac_evidence(metadata)}
     else
       {Map.put(update, "mac", List.first(entry.admissible_macs)),
        Map.put(metadata, "mac_addresses", entry.admissible_macs)}
     end
   end
+
+  # Every copy of the observation's MACs goes with a refusal: the AWX block and its membership
+  # entries carry them too, and a later guest sync reads them as hardware evidence.
+  defp strip_awx_mac_evidence(metadata) do
+    metadata = Map.delete(metadata, "mac_addresses")
+
+    metadata =
+      case Map.get(metadata, "awx") do
+        awx when is_map(awx) -> Map.put(metadata, "awx", drop_awx_macs(awx))
+        _ -> metadata
+      end
+
+    case Map.get(metadata, "awx_memberships") do
+      memberships when is_map(memberships) ->
+        stripped =
+          Map.new(memberships, fn
+            {key, entry} when is_map(entry) -> {key, drop_awx_macs(entry)}
+            other -> other
+          end)
+
+        Map.put(metadata, "awx_memberships", stripped)
+
+      _ ->
+        metadata
+    end
+  end
+
+  defp drop_awx_macs(awx) do
+    Map.reject(awx, fn {key, value} ->
+      key = to_string(key)
+
+      key in ["mac_addresses", "proxmox_hwaddr"] or
+        (String.starts_with?(key, "proxmox_net") and carries_mac?(value))
+    end)
+  end
+
+  defp carries_mac?(value) when is_binary(value),
+    do: Regex.match?(~r/(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/, value)
+
+  defp carries_mac?(value) when is_map(value), do: value |> Map.values() |> carries_mac?()
+  defp carries_mac?(value) when is_list(value), do: Enum.any?(value, &carries_mac?/1)
+  defp carries_mac?(_value), do: false
 
   defp apply_awx_ip_decision(update, metadata, entry, ip_conflicts, ip_holders) do
     case awx_candidate_ip(entry) do
