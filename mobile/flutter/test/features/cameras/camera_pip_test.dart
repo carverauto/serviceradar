@@ -1695,6 +1695,44 @@ void main() {
     );
 
     testWidgets(
+      'a failed iOS PiP handoff seek surfaces the playback error instead of waiting forever',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+
+        final seekGate = player.seekGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(find.text('Could not play this recording.'), findsNothing);
+
+        seekGate.completeError(StateError('seek failed'));
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+        expect(player.isPlaying, isFalse);
+      },
+    );
+
+    testWidgets(
       'restoring iOS PiP while the app is still in the background seeks once, after the app resumes',
       (tester) async {
         final h = await _RecordingHarness.mount(
@@ -2275,6 +2313,7 @@ void main() {
         await tester.pump();
         expect(shownTime() - startTime, const Duration(seconds: 80));
         expect(transportPlaying(), isTrue);
+        expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
 
         await _emitNativePipEvent(tester, {
           'event': 'progress',
@@ -2285,6 +2324,8 @@ void main() {
         await tester.pump();
         expect(shownTime() - startTime, const Duration(seconds: 81));
         expect(transportPlaying(), isFalse);
+        expect(find.text('Paused in Picture-in-Picture'), findsOneWidget);
+        expect(find.text('Playing in Picture-in-Picture'), findsNothing);
 
         await _emitNativePipEvent(tester, {
           'event': 'restored',
@@ -2350,6 +2391,7 @@ void main() {
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
+        expect(calls.where((c) => c.method == 'isSupported'), isEmpty);
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
 

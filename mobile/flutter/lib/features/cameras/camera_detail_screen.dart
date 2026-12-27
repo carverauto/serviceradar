@@ -152,6 +152,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _isIosPlatform = Theme.of(context).platform == TargetPlatform.iOS;
+    if (_isIosPlatform) unawaited(_pipController.checkSupport());
   }
 
   @override
@@ -164,7 +165,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _pipController
       ..addListener(_onPipControllerChanged)
       ..addEventListener(_onPipEvent);
-    unawaited(_pipController.checkSupport());
     _liveController = CameraLiveController(
       api: widget.api,
       cameraSourceId: widget.camera.id,
@@ -873,10 +873,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       final resumeAt = _pendingDartHlsPosition;
       if (resumeAt != null && resumeAt != player.position) {
         await player.seekTo(resumeAt);
-        if (!mounted ||
-            _hlsPlayer != player ||
-            player.hasError ||
-            _renewingTicket) {
+        if (!mounted || _hlsPlayer != player || _renewingTicket) return;
+        if (player.hasError) {
+          _handleHlsFailure(player);
           return;
         }
       }
@@ -895,10 +894,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   void _handleHlsFailure(CameraHlsPlayer player) {
     if (!mounted || _hlsPlayer != player) return;
-    if (player.isAuthError && !_isNativeExternalPipActive) {
+    if (_isNativeExternalPipActive) {
+      _notifyDetailChanged();
+    } else if (player.isAuthError) {
       unawaited(_renewExpiredTicket());
     } else {
-      _notifyDetailChanged();
+      _pendingDartHlsPosition = null;
+      _markRecordingFailed();
     }
   }
 
@@ -1404,20 +1406,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               },
             ),
           if (showNativePip && !_isActiveRecordingFailed)
-            const Center(
-              key: ValueKey<String>('camera_native_pip_indicator'),
+            Center(
+              key: const ValueKey<String>('camera_native_pip_indicator'),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(
+                  const Icon(
                     Icons.picture_in_picture_alt_rounded,
                     color: Colors.white70,
                     size: 36,
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: 8),
                   Text(
-                    'Playing in Picture-in-Picture',
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                    _nativeHlsPlaying
+                        ? 'Playing in Picture-in-Picture'
+                        : 'Paused in Picture-in-Picture',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                 ],
               ),

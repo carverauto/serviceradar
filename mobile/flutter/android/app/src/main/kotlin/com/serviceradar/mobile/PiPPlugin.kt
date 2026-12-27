@@ -99,7 +99,6 @@ class PiPPlugin(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "isSupported" -> result.success(isSupported())
             "updatePiPState" -> {
                 val args = call.arguments as? Map<*, *>
                 autoEnterAllowed = (args?.get("autoEnterAllowed") as? Boolean) ?: false
