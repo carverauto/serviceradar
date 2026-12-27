@@ -43,12 +43,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_template_id, nil)
     |> assign(:binding_inventories, [])
     |> assign(:binding_notice, nil)
+    |> assign(:binding_versions_status, :unavailable)
     |> assign(:binding_version_count, 0)
     |> assign(:show_binding_form, false)
     |> assign(:binding_form, to_form(%{}, as: :binding))
     |> assign(:binding_choice_notice, nil)
     |> assign(:binding_choice_count, 0)
     |> assign(:binding_review, nil)
+    |> assign(:binding_review_display, :modal)
+    |> assign(:binding_error, nil)
+    |> assign(:binding_saved, nil)
     |> assign(:binding_pending, nil)
     |> assign(:binding_generation, 0)
     |> assign(:revoking_binding, nil)
@@ -84,12 +88,14 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
         end
 
       socket
+      |> discard_review_if(template_id != socket.assigns.binding_template_id)
       |> assign(:binding_template_id, template_id)
       |> load_versions()
     else
       socket
       |> assign(:binding_controller_id, keep_or_first(requested_controller, controllers))
       |> assign(:binding_template_id, nil)
+      |> assign(:binding_saved, nil)
       |> close_form()
       |> load_templates()
       |> load_inventories()
@@ -130,6 +136,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> next_generation()
     |> assign(:show_binding_form, true)
     |> assign(:binding_review, nil)
+    |> assign(:binding_error, nil)
+    |> assign(:binding_saved, nil)
     |> assign(:binding_form, to_form(params, as: :binding))
     |> load_choices(params["inventory_id"])
   end
@@ -174,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
         |> start_prepare(request, :prepare)
 
       {:error, message} ->
-        put_flash(socket, :error, message)
+        assign(socket, :binding_error, message)
     end
   end
 
@@ -182,7 +190,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   def create(%{assigns: %{binding_pending: pending}} = socket) when not is_nil(pending), do: socket
 
   def create(%{assigns: %{binding_review: nil}} = socket) do
-    put_flash(socket, :error, "Prepare and inspect a review before creating the binding.")
+    assign(socket, :binding_error, "Prepare and inspect a review before creating the binding.")
   end
 
   def create(%{assigns: %{binding_review: %{request: request, digest: digest}}} = socket) do
@@ -192,6 +200,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
     socket
     |> assign(:binding_pending, :create)
+    |> assign(:binding_error, nil)
     |> start_async(:ansible_binding_create, fn ->
       {generation, request, automation().create_binding(scope, body)}
     end)
@@ -199,6 +208,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   def discard_review(%{assigns: %{binding_pending: :create}} = socket), do: socket
   def discard_review(socket), do: assign(socket, :binding_review, nil)
+
+  @doc """
+  Changes how the prepared review is shown without discarding it or reading AWX
+  again: `"dialog"`, `"inline"`, or `"closed"` (the dialog was dismissed).
+  """
+  def show_review(%{assigns: %{binding_review: nil}} = socket, _display), do: socket
+  def show_review(socket, "dialog"), do: assign(socket, :binding_review_display, :modal)
+  def show_review(socket, "inline"), do: assign(socket, :binding_review_display, :inline)
+  def show_review(socket, "closed"), do: assign(socket, :binding_review_display, :closed)
+  def show_review(socket, _display), do: socket
 
   @doc "Handles the result of a prepare started by `prepare/2` or a changed create."
   def prepared(%{assigns: %{binding_generation: generation}} = socket, {:ok, {generation, request, outcome}}) do
@@ -214,7 +233,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   def prepared(socket, _result) do
     socket
     |> assign(:binding_pending, nil)
-    |> put_flash(:error, "The binding review could not be prepared.")
+    |> assign(:binding_error, "The binding review could not be prepared. Prepare it again.")
   end
 
   @doc "Handles the result of a create started by `create/1`."
@@ -222,12 +241,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     socket =
       if generation == socket.assigns.binding_generation, do: close_form(socket), else: socket
 
+    message = "Created binding version #{binding[:binding_version]} for template #{binding[:job_template_id]}."
+
     socket =
-      put_flash(
-        socket,
-        :info,
-        "Created binding version #{binding[:binding_version]} for template #{binding[:job_template_id]}."
-      )
+      socket
+      |> assign(:binding_saved, message)
+      |> put_flash(:info, message)
 
     if request["controller_id"] == socket.assigns.binding_controller_id do
       socket
@@ -249,12 +268,17 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   def created(socket, _result) do
     socket
     |> assign(:binding_pending, nil)
-    |> put_flash(:error, "The binding was not created.")
+    |> assign(:binding_error, "The binding was not created. Try again.")
   end
 
   defp apply_prepared(socket, request, {:ok, %{review: review, review_digest: digest}}, changed?)
        when is_map(review) and is_binary(digest) do
-    assign(socket, :binding_review, %{
+    socket
+    |> assign(:binding_error, nil)
+    |> assign(:binding_review_display, :modal)
+    |> assign(:binding_review, %{
+      template_name: get_in(review, ["attributes", "reviewed_launch_snapshot", "template", "name"]),
+      selected_labels: Enum.map(review["selected_memberships"], &"#{&1["host_name"]} (#{&1["awx_host_id"]})"),
       request: request,
       review: review,
       digest: digest,
@@ -263,30 +287,30 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   end
 
   defp apply_prepared(socket, _request, {:error, reason}, _changed?) do
-    put_flash(socket, :error, "The binding review could not be prepared: #{format_reason(reason)}.")
+    assign(socket, :binding_error, "The binding review could not be prepared: #{format_reason(reason)}.")
   end
 
   defp apply_prepared(socket, _request, _outcome, _changed?) do
-    put_flash(socket, :error, "The binding review could not be prepared.")
+    assign(socket, :binding_error, "The binding review could not be prepared. Prepare it again.")
   end
 
   defp apply_created(socket, request, {:error, :binding_review_changed}) do
     socket
     |> assign(:binding_review, nil)
-    |> put_flash(
-      :error,
+    |> start_prepare(request, :reprepare)
+    |> assign(
+      :binding_error,
       "AWX changed after you prepared the review, so nothing was created. " <>
         "The review is being prepared again; inspect it before creating."
     )
-    |> start_prepare(request, :reprepare)
   end
 
   defp apply_created(socket, _request, {:error, reason}) do
-    put_flash(socket, :error, "The binding was not created: #{format_reason(reason)}.")
+    assign(socket, :binding_error, "The binding was not created: #{format_reason(reason)}.")
   end
 
   defp apply_created(socket, _request, _outcome) do
-    put_flash(socket, :error, "The binding was not created.")
+    assign(socket, :binding_error, "The binding was not created. Try again.")
   end
 
   ## Revoke ------------------------------------------------------------------
@@ -295,7 +319,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   def start_revoke(socket, id) do
     case fetch_versions(socket) do
       {:ok, versions} ->
-        socket = put_versions(socket, versions)
+        socket = put_versions(socket, versions, :listed)
 
         case Enum.find(versions, &(to_string(&1.id) == id)) do
           %{} = binding ->
@@ -401,8 +425,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
          {:ok, template_id} <- awx_id(params, "template_id", "Template ID"),
          {:ok, project_id} <- awx_id(params, "project_id", "Project ID"),
          {:ok, inventory_id} <- awx_id(params, "inventory_id", "Inventory ID"),
-         {:ok, credential_ids} <- credential_ids(params["credential_ids"]),
          {:ok, machine_id} <- awx_id(params, "machine_credential_id", "Machine credential ID"),
+         {:ok, credential_ids} <- credential_ids(params["credential_ids"], machine_id),
          :ok <- machine_in_credentials(machine_id, credential_ids),
          {:ok, environment_id} <-
            awx_id(params, "execution_environment_id", "Execution environment ID"),
@@ -440,6 +464,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
     socket
     |> assign(:binding_pending, marker)
+    |> assign(:binding_error, nil)
     |> start_async(:ansible_binding_prepare, fn ->
       {generation, request, automation().prepare_binding(scope, request)}
     end)
@@ -454,11 +479,15 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> next_generation()
     |> assign(:show_binding_form, false)
     |> assign(:binding_review, nil)
+    |> assign(:binding_error, nil)
     |> assign(:binding_pending, nil)
     |> assign(:binding_choice_count, 0)
     |> assign(:binding_choice_notice, nil)
     |> stream(:binding_choices, [], reset: true)
   end
+
+  defp discard_review_if(socket, true), do: assign(socket, :binding_review, nil)
+  defp discard_review_if(socket, false), do: socket
 
   defp load_templates(%{assigns: %{binding_controller_id: nil}} = socket) do
     socket
@@ -513,7 +542,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp load_versions(socket) do
     case fetch_versions(socket) do
-      {:ok, versions} -> put_versions(socket, versions)
+      {:ok, versions} -> put_versions(socket, versions, :listed)
       {:error, socket} -> socket
     end
   end
@@ -537,18 +566,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
           {:ok, versions}
 
         {:error, reason} ->
-          {:error,
-           socket
-           |> put_versions([])
-           |> assign(:binding_notice, "Could not list binding versions: #{format_reason(reason)}.")}
+          {:error, put_versions(socket, [], {:error, "Could not list binding versions: #{format_reason(reason)}."})}
       end
     else
       {:error, put_versions(socket, [])}
     end
   end
 
-  defp put_versions(socket, versions) do
+  defp put_versions(socket, versions, status \\ :unavailable) do
     socket
+    |> assign(:binding_versions_status, status)
     |> assign(:binding_version_count, length(versions))
     |> stream(:binding_versions, versions, reset: true)
   end
@@ -649,7 +676,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp parse_awx_id(_value), do: :error
 
-  defp credential_ids(value) when is_binary(value) do
+  defp credential_ids("", machine_id), do: {:ok, [machine_id]}
+
+  defp credential_ids(value, _machine_id) when is_binary(value) do
     ids =
       value
       |> String.split([",", " ", "\n", "\t"], trim: true)
@@ -663,7 +692,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     end
   end
 
-  defp credential_ids(_value), do: {:error, "Enter at least one AWX credential ID."}
+  defp credential_ids(_value, _machine_id), do: {:error, "Enter at least one AWX credential ID."}
 
   defp machine_in_credentials(machine_id, credential_ids) do
     if machine_id in credential_ids,
@@ -738,6 +767,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
       %DateTime{} = expires_at -> DateTime.after?(expires_at, now)
       _ -> false
     end
+  end
+
+  defp format_reason(:controller_provenance_command_failed) do
+    "the agent could not verify the AWX configuration. Check agent connectivity, " <>
+      "the execution account’s access to the template, project, inventory, credentials " <>
+      "and execution environment, and the sync account’s access to the inventory groups"
   end
 
   defp format_reason(reason) when is_atom(reason), do: reason |> Atom.to_string() |> String.replace("_", " ")

@@ -4,42 +4,42 @@ title: Ansible Integration
 
 # Ansible Integration
 
-ServiceRadar drives Ansible playbook execution against devices in its inventory by talking to a customer-side AWX/AAP controller, and surfaces every hardened launch as a canonical operation with lifecycle status plus immutable target, authority, controller, and dispatch evidence. It is the supported alternative to running ARA next to a stand-alone AWX deployment.
+Install the signed `awx` WASM plugin on a ServiceRadar agent that can reach your AWX or Ansible Automation Platform (AAP) controller. A standard ServiceRadar installation already includes the database setup. Enabling Ansible requires no separate database commands.
 
-This guide covers:
+## Quick start
+
+1. [Import the signed plugin packages](#deploy-the-awx-wasm-plugin) (`awx` and `awx-inventory-sync`) and assign the **AWX / AAP Bridge** (`awx`) to an agent that can reach AWX. One agent with access to AWX can serve many managed hosts. Do not assign inventory sync yourself.
+2. [Store the AWX tokens](#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker) and [register the controller](#2-register-an-awx-controller). Registration creates the scheduled inventory-sync assignment on the controller's agent. Check controller health and wait for the inventory and template catalog to sync.
+3. [Verify the device-to-host mapping](#5-approve-awx-memberships) and [approve the template](#6-review-template-bindings). These are separate decisions about where a job may run and what it can execute.
+4. Dry-run on one known host first if the template supports check mode. The [UI launch flow](#launch-against-a-single-device) always runs in `run` mode and applies changes, so submit the dry run through the [operations API](./ansible-provisioning-api.md#prepare-launch-and-observe-operations) with `"mode": "check"`. Inspect the operation and AWX recap before running changes or adding hosts.
 
 - [Architecture](#architecture)
 - [Deployment](#deployment)
 - [Operator guide](#operator-guide) — registering controllers and repositories, approving memberships, reviewing bindings
 - [User guide](#user-guide) — launching playbooks and inspecting operations
-- [Configuration reference](#configuration-reference) — env vars + per-resource overrides
+- [Deployment settings](#optional-deployment-settings) and [per-resource overrides](#configuration-reference)
 - [RBAC reference](#rbac-reference) — the ten `ansible.*` permission keys
 - [Troubleshooting](#troubleshooting)
 - [v1 limitations](#v1-limitations)
 
 ## Architecture
 
-```
-ServiceRadar core (SaaS / control plane)
-        │
-        │ AgentCommandBus.dispatch/4
-        ▼
-ServiceRadar agent-gateway
-        │
-        │ ControlStream (gRPC)
-        ▼
-ServiceRadar agent  (runs inside the customer's network)
-        │
-        │ invokes WASM plugin
-        ▼
-awx WASM plugin
-        │
-        │ HTTPS REST + per-call credential broker grant
-        ▼
-AWX / AAP controller  (in the customer's network)
+```mermaid
+flowchart TB
+  subgraph sr["ServiceRadar"]
+    operator["Signed-in operator"] -->|Review and launch| core["API and core<br/>RBAC, approvals and operations"]
+    core -->|Scoped command| gateway["Agent gateway"]
+    gateway -->|Inventory and job results| core
+  end
+  subgraph site["Managed network"]
+    agent["ServiceRadar agent<br/>awx WASM plugin"] -->|HTTPS with scoped grant| awx["AWX or AAP"]
+    awx -->|Job status and inventory| agent
+    awx -->|Execution environment| hosts["Selected hosts"]
+  end
+  gateway <-->|Control stream| agent
 ```
 
-AWX usually lives in the customer's private network. ServiceRadar core cannot reach it directly; the agent can. So every AWX REST call traverses the chain above — `core → agent-gateway → agent → awx WASM plugin → AWX`. The plugin is the network bridge; orchestration and persistence stay in Elixir.
+The agent needs network access to AWX. The AWX execution environment needs its own path to the managed hosts. A healthy controller connection verifies only the first path. For example, a Linux job can still time out if its execution environment cannot reach the host over SSH.
 
 **Two execution patterns** in the plugin:
 
@@ -61,41 +61,24 @@ A single playbook can appear via both sources; both source types coexist in the 
 
 - An AWX or AAP instance reachable from at least one ServiceRadar agent.
 - Purpose-scoped AWX OAuth2 tokens: a read-only sync principal and an execution principal limited to the exact inventories, templates, and machine credentials ServiceRadar may use. Callback-enabled playbooks additionally need the reviewed callback credential lifecycle described below.
-- A ServiceRadar agent registered to the gateway and reachable from the AWX network (typical: same Kubernetes cluster, same VPC, same VLAN).
-
-### Apply the schema migration
-
-Apply the committed migrations using the application's database migration task,
-with the runtime configured for your target database:
-
-```bash
-cd elixir/serviceradar_core
-mix serviceradar.db.migrate
-```
-
-Verify with:
-
-```sql
-SELECT table_name FROM information_schema.tables
- WHERE table_schema = 'platform' AND table_name LIKE 'ansible_%'
- ORDER BY table_name;
-```
-
-The result should include the Ansible controller, repository, catalog, operation,
-execution, target, approval, and version-history tables.
+- A ServiceRadar agent registered to the gateway that can reach the AWX controller (typical: same Kubernetes cluster, same VPC, same VLAN).
 
 ### Deploy the `awx` WASM plugin
 
 The AWX integration runs as a WASM plugin that exposes two manifests:
 
-- An on-demand `run_check` entrypoint for AWX REST verbs.
-- A scheduled `inventory_sync` entrypoint that emits `DeviceDiscovery` records.
+- **AWX / AAP Bridge** (`awx`) runs `run_check` on demand for AWX API calls.
+- **AWX Inventory Sync** (`awx-inventory-sync`) runs `inventory_sync` on a schedule to discover devices.
 
 ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
 verification against the release key for plugin imports; see the [WASM Plugins](./wasm-plugins.md)
-guide for the publishing flow. Then assign both plugin manifests to the agent(s)
-that reach your AWX network. Assign `inventory_sync` to [sync AWX memberships](#4-watch-inventory-flow-in-automatically).
+guide for the publishing flow. Import both manifests, then assign the **AWX / AAP
+Bridge** (`awx`) to the agent(s) that reach your AWX network. Do not assign
+**AWX Inventory Sync** manually: registering a controller creates one
+`awx-inventory-sync` assignment per controller agent, carrying every controller
+that agent reaches, and ServiceRadar disables manual duplicates. That generated
+`inventory_sync` assignment [syncs AWX memberships](#4-watch-inventory-flow-in-automatically).
 A complete sync can retire missing memberships. See the
 [DIRE identity model](./dire-identity-model.md) for when a device loses its AWX source.
 
@@ -115,7 +98,7 @@ If you are authoring or customizing WASM plugins, see the developer portal at
 [developer.serviceradar.cloud](https://developer.serviceradar.cloud) for the
 plugin SDK, build toolchain, and publishing workflow.
 
-### Configure environment variables
+### Optional deployment settings
 
 ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `docker-compose.yml` and the Helm chart values (`helm show values oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version>`). The defaults are conservative; tune only when needed.
 
@@ -182,7 +165,7 @@ Navigate to **Settings → Ansible → Controllers** and click **+ Add controlle
 | Field | Notes |
 |---|---|
 | Name | Operator-facing label, unique. Used in run logs, OCSF events, audit trails. |
-| Agent ID | The ServiceRadar agent that reaches this AWX. Must have both plugin assignments. |
+| Agent ID | The ServiceRadar agent that reaches this AWX. It needs the AWX / AAP Bridge assignment; saving the controller adds its inventory-sync assignment. |
 | Description | Optional. |
 | Base URL | `https://awx.internal.example.com` — must include scheme. |
 | Sync credential | Required. It can be replaced later but not cleared. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
@@ -289,7 +272,7 @@ Whenever the worker writes no row, any earlier entry keeps its previous content.
 
 ### 4. Watch inventory flow in automatically
 
-If the `inventory_sync` plugin assignment is wired up on the controller's agent, within `inventory_sync_interval_seconds` you should see devices in your inventory gain `awx` in `discovery_sources`, with the AWX host recorded under `metadata.awx` and `metadata.awx_memberships` (keyed by `<controller_id>:<inventory_id>:<host_id>`). This is driven by:
+Once the controller is registered, its generated `inventory_sync` assignment runs on the controller's agent. Within `inventory_sync_interval_seconds` you should see devices in your inventory gain `awx` in `discovery_sources`, with the AWX host recorded under `metadata.awx` and `metadata.awx_memberships` (keyed by `<controller_id>:<inventory_id>:<host_id>`). This is driven by:
 
 1. Plugin runs on schedule.
 2. Plugin calls AWX inventory API.
@@ -326,11 +309,12 @@ See [A membership stays `quarantined`](#a-membership-stays-quarantined) for what
 A launch also needs a current approved binding for the AWX job template. Binding review reads existing AWX configuration through the controller's agent; it does not create or change anything in AWX, and it supports non-callback bindings only.
 
 1. Open **Settings → Ansible → Template bindings** (requires `ansible.controllers.manage`; listing also requires `ansible.catalog.view`, and choosing memberships requires `ansible.runs.view`).
-2. Pick the controller and enter or pick the AWX job template ID. No template is preselected. The table lists the chosen template's binding versions with state, expiry, inventory, project revision, content hash, and supported modes.
-3. Click **Review a binding** and fill in the request: template, project, inventory, AWX credential IDs, machine credential ID, execution environment ID, the approved memberships to bind, content SHA-256, review ticket, approval TTL, and optionally an input schema and input classifications (JSON objects declaring typed, non-secret launch inputs). Choosing a template prefills its project and inventory from the AWX catalog sync when known, inventories with current memberships are suggested, and the approved memberships listed follow the inventory ID you enter. The content SHA-256 and review ticket are values you attest; AWX does not report them.
-4. Click **Prepare review**. ServiceRadar reads the template, project, inventory, credentials, and execution environment from AWX and opens a dialog with what it observed: inventory policy, project and SCM revision, credential IDs and kinds, prompt-on-launch flags, run and check support, inventory groups, the input schema, and the review digest. **Discard** (or Escape) closes it; editing any field discards the review.
-5. Click **Create approved binding** in the dialog. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. If AWX changed in between, nothing is created and the page shows the refreshed review for you to inspect before creating again.
-6. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
+2. Choose the controller and a job template, or enter its ID. Check the suggested name, project and inventory if the template is in the catalog. Otherwise, verify the ID in AWX. Approval history loads independently of the catalog. **No saved approvals** means the lookup succeeded and found no versions. If the version lookup fails, the history is unknown.
+3. Before reviewing, configure the AWX job template for ServiceRadar dispatch. Leave **Prompt on launch** for variables disabled, so AWX rejects arbitrary extra variables. Enable a survey that declares exactly these two reserved fields, which ServiceRadar fills at launch: `serviceradar_dispatch_id` (text, required, minimum and maximum length 36) and `serviceradar_snapshot_digest` (text, required, minimum and maximum length 64). Any other survey field must match the binding's reviewed input schema. Do not declare the reserved names as launch inputs.
+4. Click **Review a binding**. Verify the project and inventory, then enter the machine credential ID and execution environment ID. Leave **All credential IDs** blank for the machine credential alone. For multiple credentials, enter every ID, including the machine credential ID, separated by commas. Never enter secrets. Select the relevant approved memberships and set the approval duration. Leave **Optional launch inputs** closed unless the playbook needs them.
+5. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml > reviewed-playbook.yml && shasum -a 256 reviewed-playbook.yml`, substituting the pinned commit and file path. If `git show` fails, fix the revision or path; do not hash empty output. Click **Prepare review**. Check the template name and ID in the prepared review against AWX. The name comes from the fresh AWX read and can differ from the catalog suggestion. Verify the selected host names and AWX host IDs. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests. While AWX is read, a status line below **Prepare review** says so; if preparation fails, the error stays there until you prepare again.
+6. A prepared review is **Not saved**. Closing the dialog keeps the review. Use **Show review inline** or **Open review dialog** below **Prepare review** to return to it without reading AWX again. **Discard**, cancelling the form, editing a field or choosing another template drops it. Click **Create approved binding** to save. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. A change to a selected host name during inventory sync can change the digest. If the digest differs, ServiceRadar saves nothing and requests a fresh review. Inspect the new review before approving again. If the refresh fails, correct the reported problem and click **Prepare review** again. A saved binding is confirmed above the version table.
+7. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
 
 The same steps are available to scripts through the [provisioning API](./ansible-provisioning-api.md#exact-membership-and-binding-review); both paths use the same services, permissions, and human-principal requirement.
 
@@ -397,7 +381,7 @@ start Ansible execution through **Launch Playbook** and its reviewed typed input
 
 On a device detail page, the Ansible panel recognizes [AWX inventory evidence](#4-watch-inventory-flow-in-automatically) such as the `awx` discovery source. It shows **Launch Playbook** if you have `ansible.runs.launch` and the device is not soft-deleted. The button stays disabled until a playbook is available.
 
-Clicking it opens the launch flow with that device pre-filled. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
+Clicking it opens the launch flow with that device pre-filled. Launches from the UI use `run` mode and apply changes; use the [operations API](./ansible-provisioning-api.md#prepare-launch-and-observe-operations) with `"mode": "check"` for a dry run. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
 
 ### The launch form
 
@@ -479,7 +463,7 @@ Provider-neutral device/interface actions use separate keys: `northbound.actions
 
 Probable causes, in order of likelihood:
 
-1. **Plugin not assigned**. Confirm both `awx` plugin manifests are assigned to the controller's `agent_id` via `/settings/plugins` (or `iex` → `ServiceRadar.Plugins`). Without the `run_check` entrypoint assigned the agent can't even respond to `awx.ping`.
+1. **Bridge not assigned**. In `/settings/plugins`, check that the controller's agent has the [AWX / AAP Bridge assignment](#deploy-the-awx-wasm-plugin). The health probe sends `awx.ping` through the bridge's on-demand `run_check` entrypoint.
 2. **Agent offline**. Check the agent's connection state. The hardened launch path fails closed when it cannot establish the selected edge principal and controller path; controller health calls fail silently. Look for `[info] AWX ControllerHealthWorker: probe not dispatched, agent has no control session` in the core-elx logs; a brief run of these during a gateway roll is expected, and the next probe retries. Any other dispatch failure logs `[warning] AWX ControllerHealthWorker: dispatch failed` with the `controller_id`, `agent_id` and `reason`.
 3. **Agent can't reach AWX**. From inside the agent's network namespace, test the exact controller origin with its trusted CA: `curl --cacert /path/to/awx-ca.pem https://<base_url>/api/v2/ping/`. Do not put an AWX bearer on a shell command line or use `-k`; use a credential-safe diagnostic or the ServiceRadar controller health action for authenticated checks.
 4. **TLS verification**. The default is to verify. For an AWX certificate issued by a private CA, mount the public PEM bundle on the selected edge agent and add its absolute path to `plugin_http_trusted_ca_files` in `agent.json`. Helm deployments use `agent.pluginHTTPTrustedCAFiles` and trust the ServiceRadar runtime CA in addition to operating-system roots by default. The host-owned transport loads these roots before starting Wasm, never exposes them to the module, and disables outbound plug-in HTTP if a configured path is unreadable, oversized, or contains no certificate. Restart the agent after changing the trust bundle. Do not use `metadata.insecure_skip_verify` for credential-bearing production traffic.
@@ -508,11 +492,11 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows every `fatal:` and `error:` line in the order Git printed them, falling back to the last nonblank line or the command and exit status if Git prints nothing. Before shortening the message, the worker replaces the configured address with `<repository>` when recognized, and the path of the cache directory or its clone with `<cache>`. This includes expanded paths and paths with symbolic links resolved. The rest of the path stays visible, as in `<cache>/.git/index.lock`. It replaces the quoted value after `Invalid proxy URL` or `Unsupported proxy syntax in` with `<proxy>` and the rest of a line after `credential url cannot be parsed:` with `<credentials>`. On every line that holds an `@`, it replaces the text before the last `@` with `<credentials>`, starting at the first place where an address can begin: an opening quote, or a word that holds `://` or an `@`. That also shortens a file name or a mail address with an `@`. If the original line reaches Git's limit of 4095 printed bytes, the worker hides everything from the start of the address or proxy value to the end of the line. On shorter lines, it also hides the rest of the proxy value and any trailing explanation when the text starting at `Unsupported proxy syntax in` reaches libcurl's 255-byte limit. A host that a connection error names stays when an address in the message, the configured address, or the address Git uses for the repository shows it. Any other named host becomes `<host>` if an address in the message holds an `@`, or if the address Git uses differs from the configured one and holds an `@` before the path it keeps from the configured address (the longest shared end that begins with `/`), for example because Git's configuration rewrites the repository's address to one with credentials. The host of the address Git uses is what follows the last `@` in that part. Otherwise that host stays, so a proxy that refuses the connection is named. Messages over 200 characters retain the final 197 characters after a leading `...`, so earlier lines can be missing. If core cannot locate, create or write to the cache directory, the summary gives the reason without the path of that directory. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Optional deployment settings](#optional-deployment-settings). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows every `fatal:` and `error:` line in the order Git printed them, falling back to the last nonblank line or the command and exit status if Git prints nothing. Before shortening the message, the worker replaces the configured address with `<repository>` when recognized, and the path of the cache directory or its clone with `<cache>`. This includes expanded paths and paths with symbolic links resolved. The rest of the path stays visible, as in `<cache>/.git/index.lock`. It replaces the quoted value after `Invalid proxy URL` or `Unsupported proxy syntax in` with `<proxy>` and the rest of a line after `credential url cannot be parsed:` with `<credentials>`. On every line that holds an `@`, it replaces the text before the last `@` with `<credentials>`, starting at the first place where an address can begin: an opening quote, or a word that holds `://` or an `@`. That also shortens a file name or a mail address with an `@`. If the original line reaches Git's limit of 4095 printed bytes, the worker hides everything from the start of the address or proxy value to the end of the line. On shorter lines, it also hides the rest of the proxy value and any trailing explanation when the text starting at `Unsupported proxy syntax in` reaches libcurl's 255-byte limit. A host that a connection error names stays when an address in the message, the configured address, or the address Git uses for the repository shows it. Any other named host becomes `<host>` if an address in the message holds an `@`, or if the address Git uses differs from the configured one and holds an `@` before the path it keeps from the configured address (the longest shared end that begins with `/`), for example because Git's configuration rewrites the repository's address to one with credentials. The host of the address Git uses is what follows the last `@` in that part. Otherwise that host stays, so a proxy that refuses the connection is named. Messages over 200 characters retain the final 197 characters after a leading `...`, so earlier lines can be missing. If core cannot locate, create or write to the cache directory, the summary gives the reason without the path of that directory. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't gain the `awx` discovery source
 
-- Confirm the `inventory_sync` plugin manifest is assigned (separate from the on-demand manifest).
+- Check for the [automatically generated inventory-sync assignment](#deploy-the-awx-wasm-plugin) on the controller's agent.
 - Confirm the agent can reach AWX (same constraint as health).
 - Check `DiscoveryRecord` ingestion in DIRE — the AWX hosts may be matching onto different devices. Look for `awx` in the device's `discovery_sources` set.
 - Check the [inventory flow](#4-watch-inventory-flow-in-automatically) for plugin reporting and DIRE admission rules. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
@@ -524,6 +508,10 @@ Synchronization quarantines a membership when more than one device carries its A
 A quarantine never clears by itself, even after the cause is fixed. Fix the cause first (remove duplicate devices, or correct the host in AWX), then release the membership with **Release quarantine** under **Settings → Ansible → Memberships**, or with `POST /api/admin/ansible-memberships/{id}/release`, as a user with `ansible.controllers.manage`. ServiceRadar checks current device inventory: one match makes the membership `proposed`, which you then approve as usual; no match makes it `unlinked`; several matches refuse the release and list the devices. A release never approves a membership.
 
 A membership quarantine is not a target hold. A target hold blocks a device after a failed or unproven mutation and is cleared through its own gate; releasing a membership does not clear it.
+
+### AWX configuration could not be verified
+
+If **Prepare review** fails, check the controller agent and verify the execution account can read the template, project, inventory, credentials and execution environment. Also verify the sync account can read the inventory's groups; binding review lists them with that account. A successful catalog sync cannot establish execution access, because it uses only the sync account. Check the IDs against AWX and prepare the review again.
 
 ### Operation stuck in `:planned` or `:dispatching`
 
