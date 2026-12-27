@@ -71,14 +71,14 @@ Pinned map capacity bounds are explicit in the eBPF object:
   values above 1,048,576 are clamped).
 - `process_info`: 8,192 hash entries.
 - `interface_allowlist`: 1,024 hash entries.
-- `packet_tap_budget`: unpinned, 16,384 per-CPU LRU entries keyed like
-  `flow_table`. Only the kernel writes it; an evicted flow starts a fresh
-  budget.
 
 The userspace startup path creates `/sys/fs/bpf/serviceradar/netprobe` and
 chmods both `/sys/fs/bpf/serviceradar` and the `netprobe` leaf to mode `0700`
-before privilege drop. The later loader work pins these maps under that
-directory.
+before privilege drop. The loader pins these maps under that directory.
+
+The unpinned `packet_tap_budget` map has 16,384 per-CPU LRU entries keyed
+like `flow_table`. Only the kernel writes it. An evicted flow starts a fresh
+budget.
 
 The `tcp_syn_signatures` ring buffer carries raw SYN observations. Userspace
 builds the p0f signature from the TCP/IP fields and correlates payload evidence

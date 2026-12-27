@@ -303,7 +303,9 @@ Useful metric classes include:
 - Attribution cache hits, misses, stale entries, and eviction counts.
 - Ring buffer queue lag and backpressure/drop counters.
 - Raw observations emitted and duplicate observations suppressed.
-- AF_XDP packet counts, drops, and unsupported-interface fallbacks.
+- Both capture methods contribute to `netprobe_packets_processed_total` and
+  `netprobe_packets_dropped_total`. The drop counter includes lost TC perf
+  samples, so an increase does not imply that the host dropped traffic.
 - Cold-path metadata enrichment counts and failures.
 
 In the ServiceRadar UI:

@@ -73,7 +73,7 @@ struct AllowlistInterface {
 }
 
 pub struct NetprobeEbpfRuntime {
-    // The packet-capture / DPI / fingerprint / AF_XDP-sampling runtimes only run
+    // The packet-capture / DPI / fingerprint / adaptive sampling runtimes only run
     // when at least one capture interface is configured. In attribution-only mode
     // they are absent, so netprobe stays bounded and never touches the data path.
     _classifier_runtime: Option<AfXdpClassifierRuntime>,
@@ -921,7 +921,7 @@ fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
     // XSKMAP, which CONSUMES the frame — the kernel network stack never sees it.
     // Attaching it to the host's primary/default-route NIC therefore black-holes
     // host connectivity (SSH, the agent's own gateway traffic, etc.). Refuse it;
-    // packet capture must run on a dedicated or mirror/SPAN interface.
+    // only dedicated or mirror/SPAN interfaces should use XDP redirect.
     for interface in interfaces {
         if is_default_route_interface(interface) {
             anyhow::bail!(
