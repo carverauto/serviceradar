@@ -85,7 +85,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
             "status" => "{{ alert.status }}",
             "message" => "{{ snapshot.message }}",
             "event_action" => "{{ delivery.event_action }}",
-            "dedupe_key" => "{{ delivery.dedupe_key }}"
+            "dedupe_key" => "{{ delivery.dedupe_key }}",
+            "state" => "{{ delivery.state }}",
+            "attempt_count" => "{{ delivery.attempt_count }}",
+            "lifecycle_reason" => "{{ delivery.lifecycle_reason }}",
+            "queued_at" => "{{ delivery.queued_at }}",
+            "started_at" => "{{ delivery.started_at | default: \"unstarted\" }}"
           }
         },
         "success" => %{"status" => [200]},
@@ -108,6 +113,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
     assert request.body["message"] =~ "test notification from ServiceRadar"
     assert request.body["event_action"] == "trigger"
     assert request.body["dedupe_key"] == "test-send:" <> delivery_id
+    assert request.body["state"] == "pending"
+    assert request.body["attempt_count"] == "0"
+    assert request.body["lifecycle_reason"] == "fire"
+    assert {:ok, _queued_at, 0} = DateTime.from_iso8601(request.body["queued_at"])
+    assert request.body["started_at"] == "unstarted"
   end
 
   defp capture(status, response) do

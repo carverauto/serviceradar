@@ -596,14 +596,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
           },
           "delivery" => %{
             "id" => delivery_id,
-            "state" => "dispatching",
-            "attempt_count" => 1,
+            "state" => "pending",
+            "attempt_count" => 0,
             "max_attempts" => 1,
             "occurrence_count" => 1,
             "dedupe_key" => dedupe_key,
             "payload_format" => to_string(rendered.payload_format),
             "queued_at" => now,
-            "started_at" => now,
             "lifecycle_reason" => "fire",
             "event_action" => to_string(Dispatcher.event_action(:fire))
           },

@@ -238,7 +238,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
         alert_snapshot: TestSend.sample_alert(),
         execution_route: channel.execution_route,
         agent_uid: channel.agent_uid,
-        max_attempts: 1
+        max_attempts: 1,
+        queued_at: DateTime.utc_now(),
+        lifecycle_reason: :fire
       },
       scope: scope
     )
