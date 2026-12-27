@@ -244,6 +244,8 @@ fn a_definition_without_a_name_gives_nothing_its_oid() {
             "OBJECT IDENTIFIER ::= { acme 7 }\n",
             "OBJECT IDENTIFIER : ::= { acme 7 }\n",
             &object,
+            &object.replace("SYNTAX", ": SYNTAX"),
+            "TRAP-TYPE , ENTERPRISE acme DESCRIPTION \"d\" ::= 6\n",
             "TRAP-TYPE ENTERPRISE acme DESCRIPTION \"d\" ::= 6\n",
         ] {
             let compiled = compile(&format!("{before}\n{after}{last}"));

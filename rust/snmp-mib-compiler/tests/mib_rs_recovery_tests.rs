@@ -90,9 +90,19 @@ fn imports_are_read_wherever_they_stand() {
 /// A module with a lowercase name can stand in front of a dot also before its import.
 #[test]
 fn imports_after_an_oid_tell_its_modules() {
+    // The mark in front of the module is skipped wherever the imports stand.
+    for imports in [
+        "IMPORTS base FROM acme-Base-MIB;",
+        "IMPORTS base FROM : acme-Base-MIB;",
+        "IMPORTS a, 5 b FROM GONE-MIB { iso 3 } base FROM , acme-Base-MIB;",
+    ] {
+        check_imports_after_an_oid(imports);
+    }
+}
+
+fn check_imports_after_an_oid(imports: &str) {
     let base = "acme-Base-MIB DEFINITIONS ::= BEGIN\n\
         base OBJECT IDENTIFIER ::= { iso 9 }\nEND\n";
-    let imports = "IMPORTS base FROM acme-Base-MIB;";
     let steps = "tank OBJECT IDENTIFIER ::= { acme-Base-MIB.base 2 }\n\
         pump OBJECT IDENTIFIER ::= { iso acme-Base-MIB.old(8) 3 }\n\
         level OBJECT IDENTIFIER ::= { iso.lone(7) 4 }";

@@ -74,6 +74,22 @@ pub(crate) fn foreign_comment_end(source: &[u8], at: usize) -> Option<usize> {
     Some(at + close.map_or(line.len(), |body| body + 4))
 }
 
+/// Where the hex or binary string ends that starts at `at`, or `None` without one. The lexer
+/// reads one over several lines only when it has nothing but hex digits.
+pub(crate) fn literal_end(source: &[u8], at: usize) -> Option<usize> {
+    let body = source.get(at..)?.strip_prefix(b"'")?;
+    let mut is_text = false;
+    let mut has_lines = false;
+    let close = body.iter().position(|byte| {
+        has_lines |= matches!(byte, b'\n' | b'\r');
+        is_text |=
+            !byte.is_ascii_hexdigit() && !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\'');
+        *byte == b'\'' || (is_text && has_lines)
+    })?;
+    let suffix = body[close..].strip_prefix(b"'")?.first()?;
+    matches!(suffix, b'H' | b'h' | b'B' | b'b').then_some(at + close + 3)
+}
+
 /// Whether a character shows nothing. Editors leave such marks in a file.
 fn is_invisible(c: char) -> bool {
     let shows_nothing = c.is_ascii_control()

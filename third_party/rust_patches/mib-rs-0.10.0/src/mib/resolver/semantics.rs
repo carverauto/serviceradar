@@ -1578,21 +1578,45 @@ struct KnownObject {
     is_known: bool,
 }
 
-/// Whether the module, or the one that it imports the name from, defines it as an identifier.
-fn is_identifier(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) -> bool {
-    let own = ctx.module_symbol_to_node.get(&ir_mod);
-    let source = if own.is_some_and(|symbols| symbols.contains_key(name)) {
-        Some(&ir_mod)
+/// The node of a name that the module, or the one that it imports the name from, defines as an
+/// identifier, and whether it is imported. A label or a trap of the module does not hide the
+/// import.
+fn identifier_node(
+    ctx: &ResolverContext,
+    ir_mod: IrModuleId,
+    name: &str,
+) -> Option<(NodeId, bool)> {
+    let own = ctx.module_oid_def_names.get(&ir_mod);
+    let is_own = own.is_some_and(|names| names.contains(name));
+    let source = if is_own {
+        ir_mod
     } else {
-        let imports = ctx.module_imports.get(&ir_mod);
-        imports.and_then(|imports| imports.get(name))
+        *ctx.module_imports.get(&ir_mod)?.get(name)?
     };
-    source.is_some_and(|source| {
-        let mut definitions = ctx.modules[source.index()].definitions.iter();
-        definitions.any(
-            |definition| matches!(definition, ir::Definition::ValueAssignment(it) if it.name == name),
-        )
-    })
+    let node = *ctx.module_symbol_to_node.get(&source)?.get(name)?;
+    let mut definitions = ctx.modules[source.index()].definitions.iter();
+    let is_identifier = definitions.any(
+        |definition| matches!(definition, ir::Definition::ValueAssignment(it) if it.name == name),
+    );
+    is_identifier.then_some((node, !is_own))
+}
+
+/// The object that an identifier with this name stands for, and whether the identifier is
+/// imported. Many modules declare an object of another module again, such as
+/// `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the same
+/// object, but an object with another name is not. A label or a trap is no object.
+fn declared_again(
+    ctx: &ResolverContext,
+    ir_mod: IrModuleId,
+    name: &str,
+) -> Option<(ObjectId, bool)> {
+    let objects = ctx.mib.objects_by_name.get(name)?;
+    let (node, is_imported) = identifier_node(ctx, ir_mod, name)?;
+    let node_of = |object: ObjectId| ctx.mib.raw().object(object).node();
+    let object = objects
+        .iter()
+        .find(|object| node_of(**object) == Some(node))?;
+    Some((*object, is_imported))
 }
 
 fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str) -> KnownObject {
@@ -1602,7 +1626,8 @@ fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str
     let is_own = own.is_some_and(|names| names.contains(name));
     let object = ctx
         .lookup_object_for_module(ir_mod, name)
-        .filter(|(_, used_import)| !(is_own && *used_import));
+        .filter(|(_, used_import)| !(is_own && *used_import))
+        .or_else(|| declared_again(ctx, ir_mod, name));
     let node = ctx
         .lookup_node_for_module(ir_mod, name)
         .filter(|(_, used_import)| !(is_own && *used_import));
@@ -1611,22 +1636,10 @@ fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str
     {
         ctx.mark_import_used(ir_mod, name);
     }
-    let node = node.map(|(node, _)| node);
-
-    // Many modules declare an object of another module again as an identifier, such as
-    // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
-    // same object, but an object with another name is not. A label or a trap is no object.
-    let same = || {
-        let mut objects = ctx.mib.objects_by_name.get(name)?.iter();
-        let node = Some(node?);
-        let object = objects.find(|object| ctx.mib.raw().object(**object).node() == node);
-        object.filter(|_| is_identifier(ctx, ir_mod, name))
-    };
-    let object = object.map(|(object, _)| object).or_else(|| same().copied());
     let imports = &ctx.modules[ir_mod.index()].imports;
     KnownObject {
-        object,
-        node,
+        object: object.map(|(object, _)| object),
+        node: node.map(|(node, _)| node),
         is_known: is_own || imports.iter().any(|import| import.symbol == name),
     }
 }

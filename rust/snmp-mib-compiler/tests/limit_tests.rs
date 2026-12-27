@@ -298,6 +298,18 @@ fn a_name_that_is_too_long_is_refused() {
         assert!(Collection::single(&text).try_compile().is_ok(), "{modules}");
     }
 
+    // Hex digits are no name, also in a body that is skipped.
+    let digits = "A".repeat(256);
+    for literal in [format!("'{digits}'H"), format!("'{digits}\n{digits}'h")] {
+        let text = format!(
+            "EXPORTS {literal};\nX MACRO ::= BEGIN {literal} END\n{}",
+            level("INTEGER")
+        );
+        assert!(module("", &text).is_ok(), "{literal}");
+    }
+    let refused = module("", &format!("X MACRO ::= BEGIN '{digits}'x END\n{tank}"));
+    assert_eq!(limit(refused), "name length in bytes");
+
     // Text that is no name can be long.
     let compiled = module(
         "",

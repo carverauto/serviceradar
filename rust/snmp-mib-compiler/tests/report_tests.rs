@@ -387,6 +387,11 @@ fn an_identifier_stands_for_the_object_with_its_name_and_oid() {
             for acme in [
                 format!("{header};\n{identifier}{notification}END\n"),
                 format!("{header} level FROM LEVEL-MIB;\n{notification}END\n"),
+                // A trap with the name has another OID, and does not hide the import.
+                format!(
+                    "{header} level FROM LEVEL-MIB;\n{notification}\
+                     level TRAP-TYPE ENTERPRISE enterprises ::= 7\nEND\n"
+                ),
                 format!("{header} {object} FROM OTHER-MIB;\n{identifier}{notification}END\n"),
             ] {
                 let files = [

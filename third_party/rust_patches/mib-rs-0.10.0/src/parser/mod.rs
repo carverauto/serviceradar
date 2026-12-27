@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::lexer::{
-    Lexer, SyntaxKind, Token, ends_module_oid, foreign_comment_end, starts_definition,
+    Lexer, SyntaxKind, Token, ends_module_oid, foreign_comment_end, literal_end, starts_definition,
 };
 use crate::source::{ByteOffset, SourceDocument, SourceRange};
 use crate::types::{Access, AccessKeyword, DiagCode, Diagnostic, DiagnosticConfig, Status};
@@ -564,9 +564,9 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     /// `previous` of another definition that cannot be read.
     fn at_nameless_definition(&self, previous: Option<SyntaxKind>) -> bool {
         let [first, second, third] = self.buf.map(|token| token.kind);
-        // A keyword that is written twice starts nothing new.
+        // A keyword that is written twice starts nothing new. `at_clause` skips a stray mark.
         let is_macro = first.is_macro_keyword()
-            && second.is_clause_keyword()
+            && (second.is_clause_keyword() || (is_stray_mark(second) && third.is_clause_keyword()))
             && previous != Some(first);
         let starts = is_macro
             || (first == SyntaxKind::KwObject
@@ -2901,20 +2901,20 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
     /// Adds the modules of the imports that come later, up to the next module.
     fn find_later_imports(&mut self) {
-        let mut lexer = self.lexer.fork();
-        let after = std::iter::from_fn(|| Some(next_non_comment(&mut lexer)));
-        let tokens = self.buf.into_iter().chain(after).take_while(|token| {
-            !matches!(token.kind, SyntaxKind::EofToken | SyntaxKind::KwDefinitions)
-        });
-        let mut in_imports = false;
-        let mut is_source = false;
-        for token in tokens {
-            in_imports |= token.kind == SyntaxKind::KwImports;
-            if is_source && token.kind.is_name() {
-                let name = self.text(token.span).to_string();
-                self.lowercase_modules.insert(name);
+        let mut later = Parser {
+            lexer: self.lexer.fork(),
+            diagnostics: Vec::new(),
+            lowercase_modules: HashSet::new(),
+            ..*self
+        };
+        while !later.is_eof() && !later.check(SyntaxKind::KwDefinitions) {
+            if later.check(SyntaxKind::KwImports) {
+                let sources = later.parse_imports().into_iter();
+                let sources = sources.map(|clause| clause.from_module.name);
+                self.lowercase_modules.extend(sources);
+            } else {
+                later.advance();
             }
-            is_source = in_imports && token.kind == SyntaxKind::KwFrom;
         }
     }
 
@@ -3025,8 +3025,8 @@ pub fn names_longer_than(document: &SourceDocument, max: usize) -> Vec<SourceRan
     long
 }
 
-/// The names in a piece of text, outside its comments, also those of other languages, and
-/// closed strings.
+/// The names in a piece of text, outside its comments, also those of other languages, closed
+/// strings, and hex and binary strings.
 fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -3049,6 +3049,8 @@ fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                 // A quote without a partner starts no string.
                 let close = rest[1..].iter().position(|byte| *byte == b'"');
                 at += close.map_or(1, |close| close + 2);
+            } else if let Some(end) = literal_end(text, at) {
+                at = end;
             } else if rest[0].is_ascii_alphanumeric() {
                 let start = at;
                 while at < text.len()
