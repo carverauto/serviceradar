@@ -721,7 +721,7 @@ its rows. The query reads CNPG with StarRocks on or off.
 | `hostname` | | Hostname the observer last reported |
 | `mac` | | Reported MAC in uppercase hexadecimal. Filters accept other MAC notations. Agent check-ins omit locally administered MACs. |
 | `observer_kind` | | `sweep`, `mapper`, `sync`, `camera` or `agent` |
-| `observer_ref` | | Sweep group, discovery job, integration source, plugin assignment or agent ID. A report without its job or assignment is identified by the reporting agent. |
+| `observer_ref` | | Sweep group, discovery job, integration source, plugin assignment or agent ID. A mapper or camera report without its job or assignment is identified by the reporting agent; a sync report without an assignment falls back to its integration source, source instance or source name. |
 | `acknowledged` | | `true` after an operator chose to keep the device deleted or added a new device at its address. Returns to `false` when the reported hostname or MAC changes |
 | `acknowledged_by` | | The operator who acknowledged it |
 | `seen_count` | | How often the observer found the device |

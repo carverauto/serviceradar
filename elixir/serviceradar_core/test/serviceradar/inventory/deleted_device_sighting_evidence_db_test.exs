@@ -74,18 +74,30 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
     assert {sighting.observer_kind, sighting.observer_ref} == {:sync, instance}
   end
 
-  # Both assignments run one plugin, which names itself the same way in each. The agent's label
-  # on the result is what tells them apart, so a plugin has nothing to declare.
+  # Both assignments run one plugin, which names itself the same way in each, claims the mapper
+  # as its source and carries a stray assignment of its own. The agent's provenance stamp on the
+  # result is what tells them apart, so a plugin has nothing to declare.
   test "plugin discovery is named by the assignment the agent ran it for", ctx do
     payload = %{
       "schema" => "serviceradar.device_discovery.v1",
-      "source" => "example-inventory",
-      "metadata" => %{"source_instance" => "same-in-both"},
+      "source" => "mapper",
+      "metadata" => %{"source_instance" => "same-in-both", "job_id" => "plugin-claimed-job"},
       "devices" => [%{"ip" => ctx.ip, "mac" => mac(ctx.n), "hostname" => ctx.hostname}]
     }
 
     [first, second] = assignments = [Ash.UUID.generate(), Ash.UUID.generate()]
-    discover = &DeviceDiscoveryIngestor.ingest(payload, %{assignment_id: &1}, actor: ctx.actor)
+    claimed = Ash.UUID.generate()
+
+    discover =
+      &DeviceDiscoveryIngestor.ingest(
+        payload,
+        %{
+          assignment_id: claimed,
+          labels: %{"assignment_id" => claimed},
+          plugin_provenance: %{"assignment_id" => &1}
+        },
+        actor: ctx.actor
+      )
 
     assert :ok = discover.(first)
     assert {:ok, [device]} = live_at(ctx)

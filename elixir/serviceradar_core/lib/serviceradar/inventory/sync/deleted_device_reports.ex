@@ -15,7 +15,10 @@ defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
   # `reports` pairs a normalized update with the uid it resolved to.
   @spec record([{map(), String.t()}]) :: :ok
   def record(reports) do
-    {mapper, sync} = Enum.split_with(reports, fn {update, _uid} -> update.source == "mapper" end)
+    {mapper, sync} =
+      Enum.split_with(reports, fn {update, _uid} ->
+        update.source == "mapper" and is_nil(Map.get(update, :plugin_assignment_id))
+      end)
 
     record(:mapper, mapper, &DeletedDevicePolls.observer_ref(&1.metadata, &1.agent_id))
     record(:sync, sync, &sync_ref/1)

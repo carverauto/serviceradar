@@ -74,6 +74,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
+  alias ServiceRadar.Observability.PluginResultProvenance
   alias ServiceRadar.Repo
 
   require Logger
@@ -664,7 +665,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       "source_instance" =>
         string_value(map_value(envelope, ["metadata"]) || %{}, ["source_instance"]) ||
           string_value(envelope, ["source_instance"]),
-      "plugin_assignment_id" => status_field(status, :assignment_id),
+      "plugin_assignment_id" => provenance_assignment_id(status),
       "facts" => discovery_facts(device, metadata)
     }
 
@@ -672,6 +673,15 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       {:ok, update}
     else
       {:skip, :no_identity_evidence}
+    end
+  end
+
+  defp provenance_assignment_id(status) do
+    with %{"assignment_id" => assignment_id} <- PluginResultProvenance.from_status(status),
+         {:ok, uuid} <- Ecto.UUID.cast(assignment_id) do
+      uuid
+    else
+      _ -> nil
     end
   end
 
