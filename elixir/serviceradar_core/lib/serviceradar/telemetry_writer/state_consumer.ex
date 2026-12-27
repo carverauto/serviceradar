@@ -23,6 +23,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   @default_retry_ms 5_000
   @default_batch_size 64
   @default_expires_ms 2_000
+  @default_max_concurrency 4
   @stream StateStreamSpec.state_stream_name()
 
   defstruct [
@@ -35,6 +36,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :expires_ms,
     :pull_interval_ms,
     :retry_ms,
+    max_concurrency: @default_max_concurrency,
     polling: %{},
     waiting: :queue.new(),
     acked: 0,
@@ -101,6 +103,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       |> Enum.map(&normalize_durable/1)
       |> Enum.uniq_by(& &1.durable_name)
 
+    max_concurrency =
+      opts
+      |> Keyword.get(
+        :max_concurrency,
+        :serviceradar_core
+        |> Application.get_env(__MODULE__, [])
+        |> Keyword.get(:max_concurrency, @default_max_concurrency)
+      )
+      |> normalize_max_concurrency()
+
     state = %__MODULE__{
       connect_fun: Keyword.get(opts, :connect_fun, &Connection.get/0),
       route_fun: Keyword.get(opts, :route_fun, &Router.route/2),
@@ -110,7 +122,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       batch_size: Keyword.get(opts, :batch_size, @default_batch_size),
       expires_ms: Keyword.get(opts, :expires_ms, @default_expires_ms),
       pull_interval_ms: Keyword.get(opts, :pull_interval_ms, @default_pull_interval_ms),
-      retry_ms: Keyword.get(opts, :retry_ms, @default_retry_ms)
+      retry_ms: Keyword.get(opts, :retry_ms, @default_retry_ms),
+      max_concurrency: max_concurrency
     }
 
     if Keyword.get(opts, :poll_on_boot, true) do
@@ -167,9 +180,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
      })}
   end
 
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
+      when is_map_key(state.polling, ref) do
+    {spec, polling} = Map.pop!(state.polling, ref)
+    Process.send_after(self(), {:ready, spec}, state.retry_ms)
+    {:noreply, start_pulls(%{state | polling: polling})}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp start_pulls(state) when map_size(state.polling) >= 32, do: state
+  defp start_pulls(state) when map_size(state.polling) >= state.max_concurrency, do: state
 
   defp start_pulls(state) do
     case :queue.out(state.waiting) do
@@ -363,4 +383,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   defp maybe_put_lease(opts, nil), do: opts
   defp maybe_put_lease(opts, lease), do: Keyword.put(opts, :lease, lease)
+
+  defp normalize_max_concurrency(value) when is_integer(value) and value >= 1, do: value
+  defp normalize_max_concurrency(_), do: @default_max_concurrency
 end

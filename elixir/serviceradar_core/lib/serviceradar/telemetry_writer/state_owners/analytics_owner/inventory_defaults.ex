@@ -1,7 +1,13 @@
 defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefaults do
   @moduledoc """
-  Default CNPG fence lookup, OCSF finding/package-change upsert, and JetStream
-  publish adapters for `AnalyticsOwner.apply_inventory/2`.
+  Default CNPG fence lookup/upsert and JetStream lifecycle publish adapters for
+  `AnalyticsOwner.apply_inventory/2`.
+
+  Fencing state lives in the primary-key-indexed control-plane table
+  `platform.analytics_inventory_fences`, never in the `platform.ocsf_events`
+  telemetry hypertable. The OCSF lifecycle event itself is published to
+  JetStream (`events.analytics.inventory.lifecycle`) so the telemetry writer
+  persists it to the single active telemetry store (StarRocks or CNPG).
   """
 
   alias ServiceRadar.NATS.JetStreamPublish
@@ -11,34 +17,42 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   @resolved_statuses ~w(resolved closed fixed not_affected)
 
   @finding_fence_sql """
-  SELECT MAX((unmapped ->> 'finding_version')::bigint)
-  FROM platform.ocsf_events
-  WHERE (unmapped ->> 'finding_id' = $1::text OR ($2::uuid IS NOT NULL AND id = $2::uuid))
-    AND (unmapped ->> 'finding_version') ~ '^[0-9]+$'
+  SELECT version_fence
+  FROM platform.analytics_inventory_fences
+  WHERE finding_id = $1::text
   """
 
   @finding_upsert_sql """
-  INSERT INTO platform.ocsf_events (
-    id, time, class_uid, category_uid, type_uid, activity_id, activity_name,
-    severity_id, status, message, device, unmapped, log_name
+  INSERT INTO platform.analytics_inventory_fences (
+    finding_id, version_fence, last_event_id, last_status, last_log_name, last_observed_at, updated_at
   )
-  VALUES ($1::uuid, $2::timestamptz, $3::int, $4::int, $5::int, $6::int, $7::text,
-          $8::int, $9::text, $10::text, $11::jsonb, $12::jsonb, $13::text)
-  ON CONFLICT (id, time) DO UPDATE SET
-    class_uid = EXCLUDED.class_uid,
-    category_uid = EXCLUDED.category_uid,
-    type_uid = EXCLUDED.type_uid,
-    activity_id = EXCLUDED.activity_id,
-    activity_name = EXCLUDED.activity_name,
-    severity_id = EXCLUDED.severity_id,
-    status = EXCLUDED.status,
-    message = EXCLUDED.message,
-    device = EXCLUDED.device,
-    unmapped = EXCLUDED.unmapped,
-    log_name = EXCLUDED.log_name
+  VALUES ($1::text, $2::bigint, $3::uuid, $4::text, $5::text, $6::timestamptz, now())
+  ON CONFLICT (finding_id) DO UPDATE SET
+    version_fence = GREATEST(platform.analytics_inventory_fences.version_fence, EXCLUDED.version_fence),
+    last_event_id = CASE
+      WHEN EXCLUDED.version_fence >= platform.analytics_inventory_fences.version_fence
+      THEN EXCLUDED.last_event_id
+      ELSE platform.analytics_inventory_fences.last_event_id
+    END,
+    last_status = CASE
+      WHEN EXCLUDED.version_fence >= platform.analytics_inventory_fences.version_fence
+      THEN EXCLUDED.last_status
+      ELSE platform.analytics_inventory_fences.last_status
+    END,
+    last_log_name = CASE
+      WHEN EXCLUDED.version_fence >= platform.analytics_inventory_fences.version_fence
+      THEN COALESCE(EXCLUDED.last_log_name, platform.analytics_inventory_fences.last_log_name)
+      ELSE platform.analytics_inventory_fences.last_log_name
+    END,
+    last_observed_at = CASE
+      WHEN EXCLUDED.version_fence >= platform.analytics_inventory_fences.version_fence
+      THEN EXCLUDED.last_observed_at
+      ELSE platform.analytics_inventory_fences.last_observed_at
+    END,
+    updated_at = now()
   """
 
-  @doc "Reads the maximum committed `finding_version` fence from `platform.ocsf_events`."
+  @doc "Reads the committed `version_fence` from `platform.analytics_inventory_fences`."
   @spec current_fence(String.t(), module()) :: {:ok, non_neg_integer() | nil} | {:error, term()}
   def current_fence(finding_id, repo \\ Repo)
 
@@ -48,9 +62,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
         {:error, {:invalid_finding_id, finding_id}}
 
       trimmed ->
-        uuid_bin = dump_uuid_or_nil(trimmed)
-
-        case repo.query(@finding_fence_sql, [trimmed, uuid_bin]) do
+        case repo.query(@finding_fence_sql, [trimmed]) do
           {:ok, %{rows: [[nil]]}} -> {:ok, nil}
           {:ok, %{rows: [[version]]}} -> {:ok, parse_version(version)}
           {:ok, %{rows: []}} -> {:ok, nil}
@@ -61,7 +73,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
   def current_fence(other, _repo), do: {:error, {:invalid_finding_id, other}}
 
-  @doc "Persists an inventory vulnerability finding or package-change lifecycle row."
+  @doc "Advances the finding fence in `platform.analytics_inventory_fences` and builds the OCSF lifecycle event."
   @spec upsert_finding(map(), module()) :: {:ok, map()} | {:error, term()}
   def upsert_finding(payload, repo \\ Repo) when is_map(payload) do
     finding_id = non_empty(get_field(payload, :finding_id))
@@ -103,19 +115,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
         |> Map.put_new("producer_kind", kind)
 
       params = [
+        finding_id,
+        version_fence,
         Ecto.UUID.dump!(event_uuid),
-        observed_at,
-        class_uid,
-        category_uid,
-        type_uid,
-        activity_id,
-        activity_name,
-        severity_id,
         status,
-        message,
-        %{"uid" => device_uid},
-        unmapped,
-        log_name
+        log_name,
+        observed_at
       ]
 
       case repo.query(@finding_upsert_sql, params) do
@@ -195,13 +200,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
     message = non_empty(meta["message"]) || "Inventory vulnerability #{entity_key}"
     {2002, 2, type_uid, activity_id, activity_name, status, message}
-  end
-
-  defp dump_uuid_or_nil(value) do
-    case Ecto.UUID.dump(value) do
-      {:ok, bin} -> bin
-      :error -> nil
-    end
   end
 
   defp parse_version(value) when is_integer(value) and value >= 0, do: value

@@ -132,13 +132,23 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
       SQL.query!(
         Repo,
         """
-        SELECT status, log_name FROM platform.ocsf_events
-        WHERE unmapped ->> 'finding_id' = $1 ORDER BY unmapped ->> 'finding_version'
+        SELECT version_fence, last_status, last_log_name
+        FROM platform.analytics_inventory_fences
+        WHERE finding_id = $1
         """,
         [key]
       )
 
-    assert result.rows == [["open", source], ["resolved", source], ["open", source]]
+    assert result.rows == [[3, "open", source]]
+
+    ocsf_shadow =
+      SQL.query!(
+        Repo,
+        "SELECT count(*) FROM platform.ocsf_events WHERE unmapped ->> 'finding_id' = $1",
+        [key]
+      )
+
+    assert ocsf_shadow.rows == [[0]]
   end
 
   for dataset <- [:logs, :events] do
