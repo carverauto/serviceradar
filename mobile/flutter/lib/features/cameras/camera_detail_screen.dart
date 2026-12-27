@@ -864,7 +864,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
-    if (_isActiveRecordingFailed) return;
+    if (_isActiveRecordingFailed || _renewingTicket) return;
     if (_isInlineHlsDeferred) {
       _deferInlineHlsResume();
       return;

@@ -133,6 +133,7 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
   Duration currentPosition = const Duration(seconds: 15);
   Duration totalDuration = const Duration(minutes: 5);
   final List<Duration> seeks = [];
+  final List<Duration> seekRequests = [];
   int pauseCount = 0;
   int playCount = 0;
   Completer<void>? initGate;
@@ -169,6 +170,7 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
 
   @override
   Future<void> seekTo(Duration position) async {
+    seekRequests.add(position);
     if (seekExpiresTicket) {
       ticketExpired = true;
       onStateChanged?.call();
@@ -2227,14 +2229,6 @@ void main() {
         });
         final playsBefore = player.playCount;
 
-        h.rejectPlayback = true;
-        final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
-          'event': 'failed',
-          'inPipWindow': false,
-          'positionMs': 30000,
-          'authError': true,
-        });
         final seekGate = player.seekGate = Completer<void>();
         await _emitNativePipEvent(tester, {
           'event': 'restored',
@@ -2243,17 +2237,93 @@ void main() {
           'isPlaying': true,
         });
         await tester.pump();
+        expect(player.seekRequests, [const Duration(seconds: 30)]);
+        expect(player.seeks, isEmpty);
+
+        h.rejectPlayback = true;
+        final renewalGate = h.playbackGate = Completer<void>();
+        player.ticketExpired = true;
+        player.onStateChanged!();
+        await tester.pump();
+        expect(find.text('Could not play this recording.'), findsNothing);
 
         renewalGate.complete();
         await tester.pump();
         await tester.pump();
         expect(find.text('Could not play this recording.'), findsOneWidget);
 
+        player.ticketExpired = false;
         seekGate.complete();
         await tester.pump();
         await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 30)]);
         expect(player.playCount, playsBefore);
         expect(player.isPlaying, isFalse);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'a superseded replacement that finishes initializing while renewal is pending never plays',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final hlsFactory = h.hlsFactory;
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+
+        hlsFactory.holdInitialization = true;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final replacement = hlsFactory.created.last
+          ..currentPosition = Duration.zero;
+        expect(replacement.isInitialized, isFalse);
+
+        h.rejectPlayback = true;
+        final renewalGate = h.playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 0,
+          'authError': true,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 0,
+          'isPlaying': true,
+        });
+        await tester.pump();
+
+        replacement.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(replacement.isInitialized, isTrue);
+        expect(replacement.playCount, 0);
+
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(replacement.playCount, 0);
+        expect(replacement.isPlaying, isFalse);
         expect(find.text('Could not play this recording.'), findsOneWidget);
       },
     );
