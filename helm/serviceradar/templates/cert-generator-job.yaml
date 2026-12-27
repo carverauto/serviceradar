@@ -324,6 +324,9 @@ spec:
         {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
         {{- $baselineCerts = concat $baselineCerts (list "media-worker.pem" "media-worker-key.pem" "vantage.pem" "vantage-key.pem") }}
         {{- end }}
+        {{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+        {{- $baselineCerts = concat $baselineCerts (list "telemetry-writer.pem" "telemetry-writer-key.pem") }}
+        {{- end }}
         {{- $projectedCerts := list }}
         {{- if eq "true" (include "serviceradar.coreProjectsFixedNatsInventory" .) }}
         {{- range (include "serviceradar.natsChartIdentities" . | fromYamlArray) }}
