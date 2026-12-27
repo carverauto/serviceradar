@@ -1,3 +1,19 @@
+# Unreleased
+
+## Repository credentials
+
+- Binding a stored credential to a catalog or plugin repository, changing it,
+  or changing where a repository with a credential sends its token (address,
+  provider and mode, and for catalog repositories the branch, base path and
+  push strategy) now requires `settings.credentials.manage`. A role with only
+  `catalog.repositories.manage` or `plugins.repositories.manage` can still
+  change other settings, remove a token (except from a `gitops_tree` catalog
+  repository, which requires one) and change the address of a repository
+  without a credential. Default roles are unaffected; review custom role
+  profiles. A plugin repository credential must be a GitHub credential when it
+  is set or changed. Removing or replacing a plugin repository token keeps the
+  old credential active while another record or a live grant still uses it.
+
 # ServiceRadar v1.15.1
 
 This patch release eliminates the top PostgreSQL lock contention and query

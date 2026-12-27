@@ -15,10 +15,12 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Catalog.CatalogRepository
+  alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.PluginRepositoryNotifier
   alias ServiceRadar.Plugins.RepositoryCredentials
+  alias ServiceRadar.Repo
 
   require Ash.Query
 
@@ -56,6 +58,66 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
     PluginRepository
     |> Ash.Changeset.for_create(:create, attrs(overrides), actor: actor)
     |> Ash.create()
+  end
+
+  defp issue_live_grant(secret_id) do
+    unique = System.unique_integer([:positive])
+
+    {:ok, _grant} =
+      CredentialBrokerGrant.issue_grant(
+        CredentialBrokerGrant.issue_attrs(%{
+          secret_id: secret_id,
+          grant_type: "integration_test",
+          consumer_kind: :device_task,
+          consumer_id: "task-#{unique}",
+          purpose: "device-task-api-call",
+          target_kind: "device",
+          target_id: "device-#{unique}",
+          agent_id: "agent-#{unique}",
+          resolution_location: :agent,
+          inject: %{"type" => "http_header", "name" => "Authorization", "scheme" => "Bearer"},
+          ttl_seconds: 600
+        }),
+        actor: SystemActor.system(:test)
+      )
+
+    :ok
+  end
+
+  defp rotation_state(secret_id) do
+    {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
+    secret.rotation_state
+  end
+
+  defp repository_secret_ids(repository) do
+    prefix = "plugin-repository-#{repository.id}-"
+
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(contains(name, ^prefix))
+    |> Ash.read!(actor: SystemActor.system(:test))
+    |> Enum.map(& &1.id)
+  end
+
+  defp reload(repository) do
+    {:ok, reloaded} = PluginRepository.get_by_id(repository.id, actor: SystemActor.system(:test))
+    reloaded
+  end
+
+  # Hides one credential usage source inside this test's sandbox transaction, so
+  # the inventory lookup fails the way a broken source would.
+  defp with_usage_source_unavailable(fun) do
+    Repo.query!(
+      "ALTER TABLE platform.horizon_integrations RENAME TO _horizon_integrations_hidden"
+    )
+
+    try do
+      fun.()
+    after
+      Repo.query!(
+        "ALTER TABLE platform._horizon_integrations_hidden RENAME TO horizon_integrations"
+      )
+    end
   end
 
   describe "create" do
@@ -307,6 +369,84 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert catalog.credential_secret_id == secret_id
       assert {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: system)
       assert secret.rotation_state == :active
+    end
+
+    test "clearing leaves a secret active while a live broker grant uses it", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_granted",
+          actor: SystemActor.system(:test)
+        )
+
+      secret_id = repository.credential_secret_id
+      :ok = issue_live_grant(secret_id)
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert reload(repository).credential_secret_id == nil
+      assert rotation_state(secret_id) == :active
+    end
+
+    test "replacing leaves the previous secret active while a live broker grant uses it", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_granted",
+          actor: SystemActor.system(:test)
+        )
+
+      previous_id = repository.credential_secret_id
+      :ok = issue_live_grant(previous_id)
+
+      assert {:ok, replaced} =
+               RepositoryCredentials.put_token(repository, "ghp_next",
+                 actor: SystemActor.system(:test)
+               )
+
+      assert replaced.credential_secret_id != previous_id
+      assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert rotation_state(previous_id) == :active
+    end
+
+    test "a failed usage lookup refuses the removal and changes nothing", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
+
+      secret_id = repository.credential_secret_id
+
+      result =
+        with_usage_source_unavailable(fn ->
+          RepositoryCredentials.clear_token(repository, actor: repo_admin())
+        end)
+
+      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
+      assert reload(repository).credential_secret_id == secret_id
+      assert rotation_state(secret_id) == :active
+    end
+
+    test "a failed usage lookup refuses the replacement and leaves no new secret behind", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_kept", actor: SystemActor.system(:test))
+
+      previous_id = repository.credential_secret_id
+
+      result =
+        with_usage_source_unavailable(fn ->
+          RepositoryCredentials.put_token(repository, "ghp_refused",
+            actor: SystemActor.system(:test)
+          )
+        end)
+
+      assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
+      assert reload(repository).credential_secret_id == previous_id
+      assert rotation_state(previous_id) == :active
+      assert repository_secret_ids(repository) == [previous_id]
     end
   end
 end

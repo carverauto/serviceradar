@@ -23,7 +23,10 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
       action -- deliberately: its retirement mechanism is the rotation state
       machine. Replacing a token therefore creates a new secret and retires the
       old one with `disable_rotation`; clearing retires it the same way. A secret
-      that another record still references is left as it is.
+      that is still in use -- by another record or a live broker grant -- is left
+      as it is. The binding change and the retirement commit together or not at
+      all, so a failed usage lookup leaves the repository and its secret as they
+      were.
 
     * **Resolution goes through `SecretBroker`**, not through hand-decryption,
       so every read of the token is recorded in
@@ -32,10 +35,13 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Credentials.CredentialUsage
+  alias ServiceRadar.Credentials.CredentialUsage.Result
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
   alias ServiceRadar.Plugins.PluginRepository
+  alias ServiceRadar.Repo
 
   @provider "github"
   @lifecycle_actor SystemActor.system(:plugin_repository_credentials_lifecycle)
@@ -44,7 +50,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   Stores `token` for `repository`, replacing any token already bound.
 
   Replacement creates a new secret, moves the repository's reference to it, then
-  retires the previous one. Nothing is left active and unreferenced.
+  retires the previous one if nothing else uses it, all in one transaction.
+  Nothing is left active and unreferenced.
   """
   @spec put_token(PluginRepository.t(), String.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
@@ -77,12 +84,12 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
         {:error, :token_contains_whitespace}
 
       true ->
-        with {:ok, repository} <- create_secret_and_attach(repository, token, actor) do
-          # Retire the old secret only after the repository points at the new
-          # one, so a failure here leaves a working credential rather than none.
-          retire_secret(previous)
-          {:ok, repository}
-        end
+        transact(fn ->
+          with {:ok, repository} <- create_secret_and_attach(repository, token, actor),
+               :ok <- retire_if_unused(previous) do
+            {:ok, repository}
+          end
+        end)
     end
   end
 
@@ -99,8 +106,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   Detaches the repository's credential and retires the secret behind it.
 
   Retire rather than detach-only: a secret bound to nothing should not stay
-  `:active`. Retiring means `disable_rotation`. A secret that another record
-  still references is only detached.
+  `:active`. Retiring means `disable_rotation`. A secret that is still in use is
+  only detached. Detaching and retiring happen in one transaction.
   """
   @spec clear_token(PluginRepository.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
@@ -113,12 +120,12 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
     actor = actor(opts)
     secret_id = repository.credential_secret_id
 
-    with {:ok, repository} <- detach(repository, actor) do
-      # The result is checked, not swallowed: an earlier version ignored it,
-      # which is how a secret that outlived its repository went unnoticed.
-      :ok = retire_secret(secret_id)
-      {:ok, repository}
-    end
+    transact(fn ->
+      with {:ok, repository} <- detach(repository, actor),
+           :ok <- retire_if_unused(secret_id) do
+        {:ok, repository}
+      end
+    end)
   end
 
   def clear_token(_repository, _opts), do: {:error, :invalid_repository}
@@ -158,7 +165,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
     with {:ok, secret} <-
            NetworkCredentialSecret
            |> Ash.Changeset.for_create(:create, attrs, actor: actor)
-           |> Ash.create() do
+           |> Ash.create(return_notifications?: true)
+           |> queue_notifications() do
       attach(repository, secret.id, actor)
     end
   end
@@ -166,14 +174,34 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   defp attach(repository, secret_id, actor) do
     repository
     |> Ash.Changeset.for_update(:update, %{credential_secret_id: secret_id}, actor: actor)
-    |> Ash.update()
+    |> Ash.update(return_notifications?: true)
+    |> queue_notifications()
   end
 
   defp detach(repository, actor) do
     repository
     |> Ash.Changeset.for_update(:update, %{credential_secret_id: nil}, actor: actor)
-    |> Ash.update()
+    |> Ash.update(return_notifications?: true)
+    |> queue_notifications()
   end
+
+  defp transact(fun) do
+    NotificationQueue.with_queue(fn ->
+      Repo.transaction(fn ->
+        case fun.() do
+          {:ok, result} -> result
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+    end)
+  end
+
+  defp queue_notifications({:ok, record, notifications}) do
+    NotificationQueue.notify_after_commit(notifications)
+    {:ok, record}
+  end
+
+  defp queue_notifications({:error, _reason} = error), do: error
 
   # No destroy action exists on the resource; `disable_rotation` is its
   # retirement transition, and `WriteSecretLifecycleEvent` implements atomic/3
@@ -182,15 +210,15 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   # The lifecycle actor also reads the secret: detaching a token needs only the
   # repository permission, and a caller with no more than that cannot read secrets.
   #
-  # Other records can reference the same secret, and a disabled secret can no
-  # longer be rotated for them, so it is retired only when nothing uses it.
-  defp retire_secret(nil), do: :ok
+  # Other records and live broker grants can use the same secret, and a disabled
+  # secret can no longer be rotated or resolved for them, so it is retired only
+  # when the usage inventory reports it unused -- the rule credential deletion
+  # applies.
+  defp retire_if_unused(nil), do: :ok
 
-  defp retire_secret(secret_id) do
-    case CredentialUsage.for_secret(secret_id, actor: @lifecycle_actor) do
-      {:ok, %{consumers: []}} -> disable_secret(secret_id)
-      {:ok, _still_used} -> :ok
-      {:error, reason} -> {:error, reason}
+  defp retire_if_unused(secret_id) do
+    with {:ok, usage} <- CredentialUsage.for_secret(secret_id, actor: @lifecycle_actor) do
+      if Result.unused?(usage), do: disable_secret(secret_id), else: :ok
     end
   end
 
@@ -199,7 +227,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
          {:ok, _secret} <-
            secret
            |> Ash.Changeset.for_update(:disable_rotation, %{}, actor: @lifecycle_actor)
-           |> Ash.update(actor: @lifecycle_actor) do
+           |> Ash.update(actor: @lifecycle_actor, return_notifications?: true)
+           |> queue_notifications() do
       :ok
     end
   end

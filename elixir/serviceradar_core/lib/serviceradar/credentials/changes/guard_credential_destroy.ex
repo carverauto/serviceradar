@@ -117,8 +117,9 @@ defmodule ServiceRadar.Credentials.Changes.GuardCredentialDestroy do
     end
   end
 
-  defp reject_live_usage(%Result{consumers: [], live_grants: []}), do: :ok
-  defp reject_live_usage(%Result{}), do: {:error, :credential_in_use}
+  defp reject_live_usage(%Result{} = usage) do
+    if Result.unused?(usage), do: :ok, else: {:error, :credential_in_use}
+  end
 
   defp validate_prunable_grants(grants, now) do
     if Enum.all?(grants, &prunable?(&1, now)) do
