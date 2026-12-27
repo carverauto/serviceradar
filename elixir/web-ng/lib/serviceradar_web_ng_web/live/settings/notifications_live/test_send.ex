@@ -216,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   defp contract_errors(%{provider_type: :declarative, definition: raw}, config, secret_refs, _route) do
     case Definition.parse(raw) do
-      {:ok, definition} -> declarative_errors(definition, stringify_keys(config), runtime_refs(secret_refs))
+      {:ok, definition} -> declarative_errors(definition, stringify_keys(config), stored_refs(secret_refs))
       {:error, errors} -> [%{field: "definition", message: Definition.describe_errors(errors)}]
     end
   end
@@ -232,7 +232,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
     missing_refs =
       for field <- required_secret_fields(definition.config_schema),
-          not Map.has_key?(refs, SecretRefs.runtime_field_name(field)),
+          not Map.has_key?(refs, field),
           do: %{field: "secret_refs.#{field}", message: "is required"}
 
     schema_errors ++ missing_refs
@@ -252,11 +252,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     module.validate_config(Map.drop(config, Enum.map(url_values(config), &elem(&1, 0))))
   end
 
-  defp runtime_refs(secret_refs) do
+  defp stored_refs(secret_refs) do
     for {key, value} <- SecretRefs.public_params(secret_refs),
         is_binary(value) and SecretRefs.secret_ref?(value),
         into: %{},
-        do: {SecretRefs.runtime_field_name(key), value}
+        do: {key, value}
+  end
+
+  defp runtime_refs(secret_refs) do
+    Map.new(stored_refs(secret_refs), fn {key, value} -> {SecretRefs.runtime_field_name(key), value} end)
   end
 
   defp effective_config(config, secret_refs, route) do

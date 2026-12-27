@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Notifications.NotificationDelivery
+  alias ServiceRadar.Notifications.ProviderSeeder
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.OpenAPI.AdminSpec
@@ -204,6 +205,44 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     end
   end
 
+  test "config keys a closed provider schema does not declare are refused, not dropped" do
+    schemas = Map.new(ProviderSeeder.default_providers(), &{&1.provider_key, &1.config_schema})
+
+    assert :ok = NotificationsSupport.validate_config_shapes(schemas["email"], %{"to" => ["noc@example.com"]})
+
+    assert {:error, :invalid_request, message} =
+             NotificationsSupport.validate_config_shapes(schemas["email"], %{
+               "to" => ["noc@example.com"],
+               "relay" => "smtp.example.com"
+             })
+
+    assert message =~ "config.relay"
+
+    assert :ok =
+             NotificationsSupport.validate_config_shapes(schemas["webhook"], %{
+               "url" => "https://hooks.example.com/notify",
+               "headers" => %{"X-Team" => "ops"}
+             })
+
+    nested = %{
+      "type" => "object",
+      "properties" => %{
+        "routing" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{"team" => %{"type" => "string"}}
+        }
+      }
+    }
+
+    assert :ok = NotificationsSupport.validate_config_shapes(nested, %{"routing" => %{"team" => "ops"}, "extra" => 1})
+
+    assert {:error, :invalid_request, nested_message} =
+             NotificationsSupport.validate_config_shapes(nested, %{"routing" => %{"team" => "ops", "teem" => "ops"}})
+
+    assert nested_message =~ "config.routing.teem"
+  end
+
   test "request timestamps must carry a UTC offset" do
     assert {:ok, %DateTime{}} = NotificationsSupport.parse_optional_datetime("2026-03-01T10:00:00Z", "starts_at")
     assert {:ok, %DateTime{}} = NotificationsSupport.parse_optional_datetime("2026-03-01T10:00:00+02:00", "starts_at")
@@ -396,6 +435,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
           {Map.put(target, "url", url), token, :control_plane, "url"},
           {target, %{}, :control_plane, "secret_refs.api_token:"},
           {target, %{"api_token" => "plain-text-token"}, :control_plane, "secret_refs.api_token:"},
+          {target, %{"api_token_secret_ref" => ref}, :control_plane, "secret_refs.api_token:"},
           {target, token, :edge_agent, "execution_route:"}
         ] do
       assert {:error, message} = TestSend.validate_saved_configuration(declarative, config, refs, route)

@@ -361,7 +361,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
          partition_id: channel.partition_id,
          agent_uid: channel.agent_uid,
          fail_closed: channel.fail_closed,
-         fallback_channel_id: channel.fallback_channel_id
+         fallback_channel_id: channel.fallback_channel_id,
+         provider_status: EdgeRouteSafety.provider_status(channel)
        }}
     end)
   end

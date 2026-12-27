@@ -205,6 +205,34 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
              |> json_response(400)
              |> Map.fetch!("message") =~ "config.bcc"
 
+      undeclared_config = %{"to" => ["oncall@example.com"], "relay" => "smtp.example.com"}
+
+      for {method, path} <- [
+            {:post, ~p"/api/admin/notifications/channels"},
+            {:post, ~p"/api/admin/notifications/channels/test-send"}
+          ] do
+        body =
+          conn
+          |> ApiHelpers.key_conn(key)
+          |> dispatch(@endpoint, method, path, %{
+            "name" => bcc_name,
+            "provider_id" => email.id,
+            "config" => undeclared_config
+          })
+          |> json_response(400)
+
+        assert body["message"] =~ "config.relay"
+      end
+
+      refute Enum.any?(
+               conn
+               |> ApiHelpers.key_conn(key)
+               |> get(~p"/api/admin/notifications/channels")
+               |> json_response(200)
+               |> Map.fetch!("data"),
+               &(&1["name"] == bcc_name)
+             )
+
       stored =
         NotificationsFixtures.channel_fixture(%{
           provider: webhook,
@@ -222,6 +250,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert shown["data"]["config"]["headers"] == %{"X-Team" => "ops"}
       refute inspect(shown) =~ "stored-header-secret"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> patch(~p"/api/admin/notifications/channels/#{stored.id}", %{
+               "config" => %{"url" => "https://hooks.example.com/notify/stored", "verb" => "DELETE"}
+             })
+             |> json_response(400)
+             |> Map.fetch!("message") =~ "config.verb"
     end
 
     test "updates, toggles enabled state, and deletes channels", %{

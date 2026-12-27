@@ -108,6 +108,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     NotificationChannel
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> Ash.Query.filter(id in ^ids)
+    |> Ash.Query.load([:provider])
     |> Ash.read(scope: scope)
   end
 
@@ -120,7 +121,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
       partition_id: channel.partition_id,
       agent_uid: channel.agent_uid,
       fail_closed: channel.fail_closed,
-      fallback_channel_id: channel.fallback_channel_id
+      fallback_channel_id: channel.fallback_channel_id,
+      provider_status: EdgeRouteSafety.provider_status(channel)
     }
   end
 
@@ -331,18 +333,20 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
 
   @doc """
   Refuses config values whose JSON type cannot satisfy the provider schema's
-  declared property type, before form-style normalization coerces them.
+  declared property type, and keys an `additionalProperties: false` object does
+  not declare, before form-style normalization coerces or drops them.
   """
   @spec validate_config_shapes(map(), map()) :: :ok | {:error, :invalid_request, String.t()}
   def validate_config_shapes(schema, config) when is_map(schema) and is_map(config) do
     case shape_errors(schema, config, "config") do
       [] -> :ok
-      [path | _rest] -> {:error, :invalid_request, "#{path} has the wrong JSON type for the provider schema"}
+      [{:type, path} | _rest] -> {:error, :invalid_request, "#{path} has the wrong JSON type for the provider schema"}
+      [{:undeclared, path} | _rest] -> {:error, :invalid_request, "#{path} is not a property of the provider schema"}
     end
   end
 
   defp shape_errors(%{"type" => type} = schema, value, path) when is_binary(type) do
-    if json_type?(type, value), do: nested_shape_errors(schema, value, path), else: [path]
+    if json_type?(type, value), do: nested_shape_errors(schema, value, path), else: [{:type, path}]
   end
 
   defp shape_errors(schema, value, path), do: nested_shape_errors(schema, value, path)
@@ -353,14 +357,22 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     |> Enum.flat_map(fn {item, index} -> shape_errors(items, item, "#{path}[#{index}]") end)
   end
 
-  defp nested_shape_errors(%{"properties" => properties}, value, path) when is_map(properties) and is_map(value) do
-    Enum.flat_map(properties, fn {key, property} ->
-      case Map.fetch(value, key) do
-        {:ok, nil} -> []
-        {:ok, child} when is_map(property) -> shape_errors(property, child, "#{path}.#{key}")
-        _other -> []
-      end
-    end)
+  defp nested_shape_errors(%{"properties" => properties} = schema, value, path)
+       when is_map(properties) and is_map(value) do
+    undeclared =
+      if Map.get(schema, "additionalProperties") == false,
+        do:
+          for(key <- Map.keys(value), not Map.has_key?(properties, to_string(key)), do: {:undeclared, "#{path}.#{key}"}),
+        else: []
+
+    undeclared ++
+      Enum.flat_map(properties, fn {key, property} ->
+        case Map.fetch(value, key) do
+          {:ok, nil} -> []
+          {:ok, child} when is_map(property) -> shape_errors(property, child, "#{path}.#{key}")
+          _other -> []
+        end
+      end)
   end
 
   defp nested_shape_errors(_schema, _value, _path), do: []

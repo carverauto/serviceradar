@@ -30,8 +30,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
   warning says so explicitly rather than leaving an operator to infer that the
   fallback they configured is inert.
 
-  A disabled channel is not reachable either, as a step channel or as a
-  fallback: the dispatcher withholds a delivery to it as `channel_disabled`.
+  A disabled channel, or one whose provider is not active, is not reachable
+  either, as a step channel or as a fallback: the dispatcher withholds a
+  delivery to it.
 
   ## The per-channel advisory
 
@@ -111,7 +112,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
     end
   end
 
-  defp disabled?(channel), do: fetch(channel, :enabled) == false
+  defp disabled?(channel) do
+    fetch(channel, :enabled) == false or fetch(channel, :provider_status) not in [nil, :active, "active"]
+  end
+
+  @doc """
+  The status of a channel record's loaded provider, for a safety index entry:
+  a delivery to a channel whose provider is not active is withheld, exactly as
+  one to a disabled channel is.
+  """
+  @spec provider_status(map()) :: atom() | String.t() | nil
+  def provider_status(%{provider: %{status: status}}), do: status
+  def provider_status(_channel), do: nil
 
   # A fail_closed channel never fails over, so its fallback is not reachable.
   defp fallback(%{fail_closed: true}, _channels), do: []
@@ -270,7 +282,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
       headline: "The failover channel is disabled",
       message:
         "This channel egresses from #{site(channel)} and names a failover channel that is " <>
-          "disabled, so the dispatcher withholds the failover instead of delivering it.",
+          "disabled or whose provider is not active, so the dispatcher withholds the " <>
+          "failover instead of delivering it.",
       remediation: @channel_remediation
     }
   end
