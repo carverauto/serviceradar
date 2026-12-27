@@ -1,7 +1,7 @@
 //! Bounded passive NetBIOS Name Service dissector (`udp/137`, RFC 1002).
 //!
-//! Extracts service suffix role hints (`<00>`, `<1b>`, `<1c>`, `<1d>`, `<20>`)
-//! only from evidence the sender owns: name registration/refresh requests,
+//! `NbnsRole::from_suffix` distinguishes group names from unique names.
+//! Attribute roles only from the sender's registration or refresh requests,
 //! node-status responses, and positive query answers whose NB address is the
 //! sender's own. Decoded names are never retained.
 
