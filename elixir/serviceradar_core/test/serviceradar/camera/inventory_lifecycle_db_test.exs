@@ -571,21 +571,22 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
 
     payload = %{
       "metadata" => %{"plugin" => "axis-camera"},
-      "camera_host" => "[#{ipv6_id}]:8443",
+      "camera_host" => ipv6_id,
       "device_info" => %{"ProdType" => "Network Camera"},
       "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.45/axis-media/media.amp"}]
     }
 
-    InventoryIngestor.ingest(payload, ctx.status, actor: system_actor(), observed_at: @t0)
-
-    existing_uid = existing.uid
+    opts = [actor: system_actor(), observed_at: @t0]
+    assert :ok = InventoryIngestor.ingest(payload, ctx.status, opts)
 
     source =
       Source
       |> Ash.Query.filter(vendor == "axis" and vendor_camera_id == ^ipv6_id)
       |> Ash.read_one!(actor: system_actor())
 
-    refute match?(%Source{device_uid: ^existing_uid}, source)
+    assert %Source{device_uid: device_uid} = source
+    assert is_binary(device_uid) and device_uid != ""
+    refute device_uid == existing.uid
   end
 
   defp camera!(ctx) do

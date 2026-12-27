@@ -507,11 +507,14 @@ func TestAxisCameraIDSkipsPlaceholderMACForValidAlternateField(t *testing.T) {
 	}
 }
 
-func TestAxisCameraIDUsesBareIPOfEndpointWithPort(t *testing.T) {
+func TestAxisCameraIDUsesIPEndpointWithItsPort(t *testing.T) {
 	cases := map[string]string{
-		"192.0.2.45:8443":        "192.0.2.45",
-		"[2001:db8::45]:8443":    "2001:db8::45",
+		"192.0.2.45:8443":        "192.0.2.45:8443",
+		"192.0.2.45:9443":        "192.0.2.45:9443",
+		"[2001:db8::45]:8443":    "[2001:db8::45]:8443",
 		"2001:db8::46":           "2001:db8::46",
+		"[2001:db8::47]":         "2001:db8::47",
+		"192.0.2.48":             "192.0.2.48",
 		"cam01.example.com:8443": "",
 	}
 	for host, want := range cases {
@@ -520,7 +523,7 @@ func TestAxisCameraIDUsesBareIPOfEndpointWithPort(t *testing.T) {
 		}
 	}
 	descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.45:8443", DeviceInfo: map[string]string{"ProdType": "Network Camera"}})
-	if len(descriptors) != 1 || descriptors[0].CameraID != "192.0.2.45" {
-		t.Fatalf("descriptors = %+v, want one keyed by 192.0.2.45", descriptors)
+	if len(descriptors) != 1 || descriptors[0].CameraID != "192.0.2.45:8443" {
+		t.Fatalf("descriptors = %+v, want one keyed by 192.0.2.45:8443", descriptors)
 	}
 }

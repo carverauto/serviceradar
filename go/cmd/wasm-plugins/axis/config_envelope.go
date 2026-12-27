@@ -95,7 +95,7 @@ type axisTargetBatch struct {
 func newAxisTargetBatch(targets []axisTarget) axisTargetBatch {
 	batch := axisTargetBatch{Targets: targets, byID: make(map[string]int, len(targets)*6)}
 	for i, t := range targets {
-		for _, candidate := range []string{t.Serial, t.Host, ipLiteralHost(t.Host), t.Hostname, t.UID} {
+		for _, candidate := range []string{t.Serial, t.Host, axisEndpointID(t.Host), t.Hostname, t.UID} {
 			batch.index("id:"+strings.ToLower(strings.TrimSpace(candidate)), candidate, i)
 		}
 		for _, candidate := range []string{t.MAC, t.Serial} {

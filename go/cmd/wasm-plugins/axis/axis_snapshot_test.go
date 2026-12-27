@@ -55,14 +55,17 @@ func TestAxisSnapshot(t *testing.T) {
 
 	standaloneWithPort := axisConfig(true)
 	standaloneWithPort["host"] = "192.0.2.45:8443"
-	// A camera with neither serial nor MAC that inventory reports by its bare IP.
+	// Two cameras with neither serial nor MAC behind different ports of one
+	// address, which inventory reports by their IP endpoints.
 	portFleet := multiCameraEnvelope([]map[string]any{
 		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
 		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+		{"uid": "sr:cam-46", "ip": "192.0.2.45:9443"},
 	}, false)
 	portPages := []map[string]any{
 		{"uid": "sr:cam-44", "ip": "192.0.2.44", "mac": "02:00:5E:10:00:44"},
 		{"uid": "sr:cam-45", "ip": "192.0.2.45:8443"},
+		{"uid": "sr:cam-46", "ip": "192.0.2.45:9443"},
 	}
 	stillOnly := map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}}
 
@@ -190,28 +193,39 @@ func TestAxisSnapshot(t *testing.T) {
 			wantHost:     "192.0.2.22",
 		},
 		{
-			name:         "a camera configured with a port is asked directly by its bare IP",
+			name:         "a camera configured with a port is asked directly by its IP endpoint",
 			config:       standaloneWithPort,
-			cameraID:     "192.0.2.45",
+			cameraID:     "192.0.2.45:8443",
 			routes:       stillOnly,
 			wantRequests: []string{wantAxisStill},
 			wantHost:     "192.0.2.45:8443",
 		},
 		{
-			name:         "a fleet camera configured with a port is found by its bare IP",
+			name:         "a fleet camera behind a second port of one address is found by its endpoint",
 			config:       portFleet,
-			cameraID:     "192.0.2.45",
+			cameraID:     "192.0.2.45:9443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:9443",
+		},
+		{
+			name:         "a paged fleet camera behind one port of a shared address is found by its endpoint",
+			pages:        portPages,
+			cameraID:     "192.0.2.45:8443",
 			routes:       stillOnly,
 			wantRequests: []string{wantAxisStill},
 			wantHost:     "192.0.2.45:8443",
 		},
 		{
-			name:         "a paged fleet camera configured with a port is found by its bare IP",
-			pages:        portPages,
-			cameraID:     "192.0.2.45",
-			routes:       stillOnly,
-			wantRequests: []string{wantAxisStill},
-			wantHost:     "192.0.2.45:8443",
+			name:      "a bare address shared by two fleet endpoints selects neither camera directly",
+			config:    portFleet,
+			cameraID:  "192.0.2.45",
+			routes:    stillOnly,
+			wantClass: sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{
+				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
+				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
+			},
 		},
 		{
 			name:      "a one-camera fleet does not answer for a camera it no longer holds",

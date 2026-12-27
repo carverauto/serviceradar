@@ -1904,31 +1904,39 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   defp axis_camera_id(serial, raw_macs, host) do
     mac = raw_macs |> List.wrap() |> Enum.find_value(&normalize_mac/1)
-    first_present([serial, mac, ip_literal(host)])
+    first_present([serial, mac, axis_endpoint_id(host)])
   end
 
-  defp ip_literal(host) when is_binary(host) do
+  defp axis_endpoint_id(host) when is_binary(host) do
     trimmed = String.trim(host)
 
-    candidate =
-      case Regex.run(~r/^\[([^\]]+)\](?::\d+)?$/, trimmed) do
-        [_, bracketed] ->
-          bracketed
-
-        _ ->
-          case Regex.run(~r/^([^:]+):\d+$/, trimmed) do
-            [_, without_port] -> without_port
-            _ -> trimmed
-          end
+    {ip, port} =
+      case Regex.run(~r/^\[([^\]]+)\](?::(\d+))?$/, trimmed) do
+        [_, bracketed, port] -> {bracketed, port}
+        [_, bracketed] -> {bracketed, nil}
+        _ -> split_ipv4_port(trimmed)
       end
 
-    case :inet.parse_strict_address(String.to_charlist(candidate)) do
-      {:ok, _address} -> candidate
+    case :inet.parse_strict_address(String.to_charlist(ip)) do
+      {:ok, _address} -> join_host_port(ip, port)
       _ -> nil
     end
   end
 
-  defp ip_literal(_host), do: nil
+  defp axis_endpoint_id(_host), do: nil
+
+  defp split_ipv4_port(value) do
+    case Regex.run(~r/^([^:]+):(\d+)$/, value) do
+      [_, ip, port] -> {ip, port}
+      _ -> {value, nil}
+    end
+  end
+
+  defp join_host_port(ip, port) when port in [nil, ""], do: ip
+
+  defp join_host_port(ip, port) do
+    if String.contains?(ip, ":"), do: "[#{ip}]:#{port}", else: "#{ip}:#{port}"
+  end
 
   defp axis_profile_descriptor(stream) when is_map(stream) do
     url = string_value(stream, ["url"])

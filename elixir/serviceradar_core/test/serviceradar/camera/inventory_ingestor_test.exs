@@ -1102,13 +1102,14 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       refute_received {:legacy_axis_source, _, _}
     end
 
-    test "an IP endpoint with a port is keyed by its bare IP", %{status: status} do
-      host = "192.0.2.45:8443"
+    test "IP endpoints sharing an address are keyed apart by their ports", %{status: status} do
+      for host <- ["192.0.2.45:8443", "192.0.2.45:9443"] do
+        payload = %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]}
+        assert :ok = ingest_recording(payload, status)
+      end
 
-      payload = %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]}
-
-      assert :ok = ingest_recording(payload, status)
-      assert_receive {:legacy_axis_source, "192.0.2.45", "192.0.2.45"}
+      assert_receive {:legacy_axis_source, "192.0.2.45:8443", "192.0.2.45:8443"}
+      assert_receive {:legacy_axis_source, "192.0.2.45:9443", "192.0.2.45:9443"}
     end
 
     test "a numeric hostname is not an IP literal", %{status: status} do
@@ -1208,7 +1209,7 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert_receive {:axis_source, "ACCC8E000003"}
   end
 
-  test "legacy axis payload keys a MAC-less camera at an IP endpoint with a port by its IP" do
+  test "legacy axis payload keys a MAC-less camera at an IP endpoint by that endpoint" do
     status = %{
       plugin_id: "axis-camera",
       agent_id: "agent-cam-1",
@@ -1218,7 +1219,7 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
 
     parent = self()
 
-    for host <- ["192.0.2.45:8443", "[2001:db8::45]:8443"] do
+    for host <- ["192.0.2.45:8443", "[2001:db8::45]:8443", "[2001:db8::46]", "192.0.2.47"] do
       payload = %{
         "metadata" => %{"plugin" => "axis-camera"},
         "camera_host" => host,
@@ -1238,8 +1239,10 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
                )
     end
 
-    assert_receive {:axis_source, "192.0.2.45"}
-    assert_receive {:axis_source, "2001:db8::45"}
+    assert_receive {:axis_source, "192.0.2.45:8443"}
+    assert_receive {:axis_source, "[2001:db8::45]:8443"}
+    assert_receive {:axis_source, "2001:db8::46"}
+    assert_receive {:axis_source, "192.0.2.47"}
   end
 
   test "legacy axis payload refuses a numeric hostname as an IP fallback" do

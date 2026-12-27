@@ -94,20 +94,20 @@ func axisIdentityMAC(raw string) string {
 	return mac
 }
 
-func ipLiteralHost(host string) string {
-	trimmed := strings.TrimSpace(host)
-	if withoutPort, _, err := net.SplitHostPort(trimmed); err == nil {
-		trimmed = withoutPort
+func axisEndpointID(host string) string {
+	ip := stripHostPort(host)
+	if net.ParseIP(ip) == nil {
+		return ""
 	}
-	trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
-	if net.ParseIP(trimmed) != nil {
-		return trimmed
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil && port != "" {
+		return net.JoinHostPort(ip, port)
 	}
-	return ""
+	return ip
 }
 
 // axisCameraID is the stable id inventory reports a camera under: serial, then
-// normalized MAC, then an IP literal. Hostnames never derive a camera id.
+// normalized MAC, then the IP endpoint (with its port, when configured with one).
+// Hostnames never derive a camera id.
 func axisCameraID(deviceInfo map[string]string, host string) string {
 	if id := firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial"); id != "" {
 		return id
@@ -115,7 +115,7 @@ func axisCameraID(deviceInfo map[string]string, host string) string {
 	if mac := axisDeviceMAC(deviceInfo); mac != "" {
 		return mac
 	}
-	return ipLiteralHost(host)
+	return axisEndpointID(host)
 }
 
 // identifyAxisEvent names the camera the way inventory does, so that core finds
