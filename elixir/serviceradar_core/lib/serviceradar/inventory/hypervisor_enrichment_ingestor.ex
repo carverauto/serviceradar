@@ -3023,7 +3023,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           decoded
 
         _ ->
-          parse_simple_yaml_variables(trimmed)
+          parse_simple_yaml_variables(raw)
       end
     end
   end
@@ -3031,15 +3031,20 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   def parse_awx_variables(_raw), do: %{}
 
   defp parse_simple_yaml_variables(text) do
-    text
-    |> String.split(~r/\r?\n/, trim: true)
-    |> Enum.reduce(%{}, fn line, acc ->
+    lines =
+      text
+      |> String.split(~r/\r?\n/)
+      |> Enum.reject(fn line ->
+        trimmed = String.trim(line)
+        trimmed in ["", "---"] or String.starts_with?(trimmed, "#")
+      end)
+
+    root = lines |> List.first("") |> yaml_indent()
+
+    Enum.reduce(lines, %{}, fn line, acc ->
       trimmed = String.trim(line)
 
-      if trimmed == "" or String.starts_with?(trimmed, ["#"]) or
-           String.trim_leading(line) != line do
-        acc
-      else
+      if yaml_indent(line) == root do
         case String.split(trimmed, ":", parts: 2) do
           [key, value] ->
             clean_key = String.trim(key)
@@ -3055,9 +3060,13 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           _ ->
             acc
         end
+      else
+        acc
       end
     end)
   end
+
+  defp yaml_indent(line), do: ~r/\A[ \t]*/ |> Regex.run(line) |> hd()
 
   defp yaml_scalar(<<mark, rest::binary>>) when mark in [?", ?'] do
     case String.split(rest, <<mark>>, parts: 2) do

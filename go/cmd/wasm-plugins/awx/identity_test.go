@@ -229,3 +229,24 @@ func TestBuildDiscoveredHostEmitsProxmoxLinkMetadata(t *testing.T) {
 		t.Fatalf("unexpected proxmox metadata in awx block: %#v", awxBlock)
 	}
 }
+
+func TestAWXProxmoxRefReadsOnlyRootYAMLKeys(t *testing.T) {
+	cases := map[string]string{
+		"uniformly indented root": "  proxmox_vmid: 207\n  proxmox_node: pve-01\n  ansible_host: 192.0.2.107\n",
+		"nested child mapping": "---\nproxmox_vmid: 207\nproxmox_node: pve-01\n" +
+			"backup:\n  proxmox_vmid: 999\n  proxmox_node: pve-09\n",
+	}
+
+	for name, vars := range cases {
+		t.Run(name, func(t *testing.T) {
+			vmid, node, _ := awxProxmoxRef(vars)
+			if vmid != 207 || node != "pve-01" {
+				t.Fatalf("awxProxmoxRef(%q) = (%d, %q), want (207, \"pve-01\")", vars, vmid, node)
+			}
+		})
+	}
+
+	if vmid, node, _ := awxProxmoxRef("backup:\n  proxmox_vmid: 999\n  proxmox_node: pve-09\n"); vmid != 0 || node != "" {
+		t.Fatalf("nested-only keys must not be read, got (%d, %q)", vmid, node)
+	}
+}

@@ -123,9 +123,19 @@ func parseAWXVariables(variables string) map[string]any {
 	}
 
 	decoded := make(map[string]any)
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+	root := ""
+	rootFound := false
+	for _, raw := range strings.Split(variables, "\n") {
+		raw = strings.TrimRight(raw, "\r")
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || line == "---" {
+			continue
+		}
+		indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
+		if !rootFound {
+			root, rootFound = indent, true
+		}
+		if indent != root {
 			continue
 		}
 		key, rawVal, found := strings.Cut(line, ":")
