@@ -1732,6 +1732,93 @@ void main() {
       },
     );
 
+    Future<_PipFakeHlsPlayer> restoreWithSlowSeek(
+      WidgetTester tester,
+      _RecordingHarness h,
+      Completer<void> seekGate,
+    ) async {
+      await tester.tap(find.text('Recorded, 10 min'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final player = h.hlsFactory.created.single;
+      await tester.tap(find.byKey(const ValueKey<String>('camera_pip_button')));
+      await tester.pump();
+      await _emitNativePipEvent(tester, {
+        'event': 'active',
+        'inPipWindow': false,
+      });
+      player.seekGate = seekGate;
+      await _emitNativePipEvent(tester, {
+        'event': 'restored',
+        'inPipWindow': false,
+        'positionMs': 95000,
+        'isPlaying': true,
+      });
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      return player;
+    }
+
+    testWidgets(
+      'a restored iOS handoff seek that completes behind App Lock waits for unlock before playing',
+      (tester) async {
+        var locked = false;
+        final unlocked = Completer<void>();
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          isAppLocked: () => locked,
+          waitUntilUnlocked: () => unlocked.future,
+        );
+        final seekGate = Completer<void>();
+        final player = await restoreWithSlowSeek(tester, h, seekGate);
+
+        locked = true;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
+        expect(player.isPlaying, isFalse);
+
+        locked = false;
+        unlocked.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
+        expect(player.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'a restored iOS handoff seek that completes in the background resumes playback when the app returns',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final seekGate = Completer<void>();
+        final player = await restoreWithSlowSeek(tester, h, seekGate);
+
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
+        expect(player.isPlaying, isTrue);
+      },
+    );
+
     testWidgets(
       'restoring iOS PiP while the app is still in the background seeks once, after the app resumes',
       (tester) async {

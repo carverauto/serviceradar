@@ -880,6 +880,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
       }
       if (_pendingDartHlsPosition == resumeAt) _pendingDartHlsPosition = null;
+      if (_isInlineHlsDeferred) {
+        _deferInlineHlsResume();
+        _notifyDetailChanged();
+        return;
+      }
       if (!_isDartHlsHeldPaused &&
           _canStartDartHls &&
           !player.isPlaying &&
