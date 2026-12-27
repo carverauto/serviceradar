@@ -32,22 +32,10 @@ in_dir() (
     "$@" .
 )
 
-# Print the write access that group and others have to a directory, as a chmod
-# argument. A lock takes away nothing else, so nothing else is saved and given back:
-# the setuid, setgid and sticky bits never pass through this script.
-shared_write_access() {
-    access="$(in_dir "$1" stat -c '%A')" || return 1
-    case "$access" in
-        ?????w??w*) echo go+w ;;
-        ?????w*) echo g+w ;;
-        ????????w*) echo o+w ;;
-        *) echo go-w ;;
-    esac
-}
-
 # The service account may own a shared directory and can then replace its entries.
-# Hold it as root during setup. The saved owner and mode are for early exit
-# only. A successful install hands the tree to the service account.
+# Hold it as root during setup. The saved owner and complete mode are for early exit
+# only, until the release has finished: the release changes more than the hold took
+# away. A successful install hands the tree to the service account.
 held_dir=""
 hold_shared_dir() {
     if [ -L "$1" ]; then
@@ -56,7 +44,7 @@ hold_shared_dir() {
     fi
     mkdir -p "$1"
     held_owner="$(in_dir "$1" stat -c '%u:%g')"
-    held_mode="$(shared_write_access "$1")"
+    held_mode="$(in_dir "$1" stat -c '%a')"
     held_dir="$1"
     in_dir "$1" chown root:root
     in_dir "$1" chmod go-w

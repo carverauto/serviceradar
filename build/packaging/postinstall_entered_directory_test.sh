@@ -237,13 +237,7 @@ check_final_owners "$nats_spec" "none:$certs"
 
 # systemd runs the netprobe setup with /bin/sh, which is bash on some distributions.
 # The pwd builtin of bash answers from the path it was given, so the setup must ask
-# /bin/pwd under each of them.
-sh_shells=("$(command -v sh)")
-if command -v bash > /dev/null; then
-    sh_shells+=("$(command -v bash)")
-else
-    echo "bash is not installed; the netprobe setup does not run under it"
-fi
+# /bin/pwd under each shell.
 for run_shell in "${sh_shells[@]}"; do
     echo "netprobe setup under $(shell_name "$run_shell")"
     parent_open=1 check_installer "$netprobe_unit" \
