@@ -465,7 +465,9 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
       "plugin_repositories_credential_secret_id_fkey" => "r",
       "snmp_profiles_credential_secret_id_fkey" => "r",
       "snmp_targets_credential_secret_id_fkey" => "r",
-      "vulnerability_service_settings_api_key_secret_id_fkey" => "r"
+      "vulnerability_service_settings_api_key_secret_id_fkey" => "r",
+      "webhook_endpoints_credential_id_fkey" => "r",
+      "webhook_endpoints_retiring_id_fkey" => "r"
     }
 
     # Selected by the referenced table, not by name, so a new foreign key fails

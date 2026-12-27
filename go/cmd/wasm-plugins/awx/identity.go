@@ -17,10 +17,8 @@ import (
 //     will never cross-link an AWX host to the same machine discovered by an
 //     agent or by Proxmox. That is correct: a database primary key is not
 //     evidence about hardware.
-//   - awxHostMACs is HARDWARE EVIDENCE when the MAC is universally
-//     administered. Such a MAC is the same NIC the in-guest agent reports, so it
-//     merges the two rows behaviorally. A locally administered MAC is emitted
-//     too, but core only lets it contradict a match, never make one.
+//   - awxHostMACs reports configured NICs. Core decides which MACs can
+//     identify hardware and excludes locally administered addresses.
 //
 // Neither the Proxmox node name nor the VMID is identity. Proxmox clusters reuse
 // both, and AWX does not say which cluster a host came from, so they are emitted
@@ -33,15 +31,8 @@ import (
 
 // awxIntegrationID builds the canonical source key for an AWX host.
 //
-// Without this the ingestor mints its own key: `prefixed_identifier/2` walks
-// serial -> stable hardware id -> hostname -> MAC, and since this plugin emits
-// none of the others it lands on the hostname, producing `awx:host:<name>`.
-// That key is scoped by source and kind only, so two different machines named
-// `pve01` on two different controllers mint the SAME identifier and collapse
-// into one device.
-//
-// (controller_id, host_id) is AWX's own primary key: immutable across renames
-// and re-IPs, and already the tuple AwxMembershipReconciler resolves against.
+// The controller and host ID survive renames and address changes. Names
+// can collide across controllers and must never substitute for this pair.
 func awxIntegrationID(controllerID string, hostID int) string {
 	controllerID = strings.TrimSpace(controllerID)
 	if controllerID == "" || hostID <= 0 {
@@ -108,9 +99,19 @@ func parseAWXVariables(variables string) map[string]any {
 	}
 
 	decoded := make(map[string]any)
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+	root := ""
+	rootFound := false
+	for _, raw := range strings.Split(variables, "\n") {
+		raw = strings.TrimRight(raw, "\r")
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || isYAMLDocumentMarker(line) {
+			continue
+		}
+		indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
+		if !rootFound {
+			root, rootFound = indent, true
+		}
+		if indent != root {
 			continue
 		}
 		key, rawVal, found := strings.Cut(line, ":")
@@ -118,17 +119,37 @@ func parseAWXVariables(variables string) map[string]any {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		val := strings.TrimSpace(rawVal)
-		if i := strings.Index(val, " #"); i >= 0 {
-			val = strings.TrimSpace(val[:i])
-		}
-		val = strings.Trim(val, "\"'")
+		val := yamlScalar(strings.TrimSpace(rawVal))
 		if key != "" && val != "" {
 			decoded[key] = val
 		}
 	}
 
 	return decoded
+}
+
+func yamlScalar(val string) string {
+	if val != "" && (val[0] == '"' || val[0] == '\'') {
+		if end := strings.IndexByte(val[1:], val[0]); end >= 0 {
+			return strings.TrimSpace(val[1 : end+1])
+		}
+		return ""
+	}
+	for i := 0; i < len(val); i++ {
+		if val[i] == '#' && (i == 0 || val[i-1] == ' ' || val[i-1] == '\t') {
+			return strings.TrimSpace(val[:i])
+		}
+	}
+	return val
+}
+
+func isYAMLDocumentMarker(line string) bool {
+	for _, marker := range []string{"---", "..."} {
+		if rest, ok := strings.CutPrefix(line, marker); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
 }
 
 func awxProxmoxRef(variables string) (int, string, string) {

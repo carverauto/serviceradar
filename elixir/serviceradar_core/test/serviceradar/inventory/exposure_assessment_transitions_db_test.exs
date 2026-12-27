@@ -39,6 +39,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   alias ServiceRadar.Inventory.ExposureTransitionRelay
   alias ServiceRadar.Repo
   alias ServiceRadar.Repo.DirectSession
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.ExposureBroker
   alias ServiceRadar.TestSupport.ExposureTransitionCleanup
@@ -2600,18 +2601,17 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       assert {:ok, ^position, body} = ExposureRecovery.fetch_envelope(subject, hash, position)
 
       copy = fn seq ->
-        [
-          %{
-            data: body,
-            metadata: %{
-              subject: subject,
-              jetstream_ack: %{stream: "EXPOSURE_RECOVERY", stream_sequence: seq}
-            }
+        InventoryAndTelemetryOwners.exposure_delivery(
+          %{kind: :EXPOSURE_DELIVERY_KIND_SNAPSHOT, payload_json: body},
+          envelope: %{
+            source_stream: "EXPOSURE_RECOVERY",
+            source_sequence: seq,
+            source_subject: subject
           }
-        ]
+        )
       end
 
-      assert {:ok, 1} = ExposureSnapshots.process_batch(copy.(position))
+      assert {:ok, %{rows: 1}} = copy.(position)
       assert {:ok, ^position, ^body} = ExposureRecovery.fetch_envelope(subject, hash, position)
       assert {:ok, 1} = ExposureDelivery.run([message], fn _, _ -> {:ok, 1} end)
 
@@ -2621,7 +2621,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
                ]).rows
 
       assert {:ok, late_position} = ExposureRecovery.retain_envelope(subject, body, hash)
-      assert {:ok, 1} = ExposureSnapshots.process_batch(copy.(late_position))
+      assert {:ok, %{rows: 1}} = copy.(late_position)
       assert :missing = ExposureRecovery.fetch_envelope(subject, hash, late_position)
       refute_received {:load, _, _, _, _}
     end)
@@ -2999,7 +2999,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       send(http, :commit)
       assert {:ok, 1} = Task.await(task, @step_timeout)
 
-      assert {:ok, 1} =
+      assert {:ok, %{rows: 1}} =
                deliver_transition!(
                  ctx,
                  inflight_transition(ctx, ordinal, 41, "resolved", post_xid)
@@ -3071,7 +3071,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
           String.to_integer(xid)
         end)
 
-      assert {:ok, 1} =
+      assert {:ok, %{rows: 1}} =
                deliver_transition!(
                  ctx,
                  inflight_transition(ctx, ordinal, 42, "resolved", later_xid)
@@ -3186,18 +3186,14 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   defp deliver_transition!(ctx, payload) do
     task =
       Task.async(fn ->
-        ExposureTransitions.process_batch([
-          %{
-            data: Jason.encode!(payload),
-            metadata: %{
-              subject: ExposureTransitionRelay.subject(ctx.device_uid),
-              jetstream_ack: %{
-                stream: "EXPOSURE_TRANSITIONS",
-                stream_sequence: payload["transition_seq"]
-              }
-            }
+        InventoryAndTelemetryOwners.exposure_delivery(
+          %{kind: :EXPOSURE_DELIVERY_KIND_TRANSITIONS, payload_json: Jason.encode!(payload)},
+          envelope: %{
+            source_subject: ExposureTransitionRelay.subject(ctx.device_uid),
+            source_stream: "EXPOSURE_TRANSITIONS",
+            source_sequence: payload["transition_seq"]
           }
-        ])
+        )
       end)
 
     assert_receive {:load, http, "/api/serviceradar/exposure_facts/_stream_load", _, [fact]},

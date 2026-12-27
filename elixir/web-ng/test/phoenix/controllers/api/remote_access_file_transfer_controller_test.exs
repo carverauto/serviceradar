@@ -2,7 +2,12 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0, viewer_user_fixture: 0]
+    only: [
+      admin_user_fixture: 0,
+      put_test_permissions: 2,
+      remote_access_session_fixture: 2,
+      viewer_user_fixture: 0
+    ]
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
@@ -47,12 +52,12 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferControllerTest do
 
     conn = Plug.Conn.put_req_header(conn, "authorization", auth_header)
 
-    %{conn: conn, auth_header: auth_header}
+    %{conn: conn, auth_header: auth_header, user: user}
   end
 
   describe "GET /api/remote-access/file-transfers" do
-    test "lists transfer history for a session", %{conn: conn} do
-      session_id = Ecto.UUID.generate()
+    test "lists transfer history for a session", %{conn: conn, user: user} do
+      %{id: session_id} = remote_access_session_fixture(user, :ssh)
 
       conn = get(conn, ~p"/api/remote-access/file-transfers", %{"session_id" => session_id})
 
@@ -77,6 +82,38 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferControllerTest do
       body = json_response(conn, 403)
       assert body["error"] == "forbidden"
       refute_receive {:remote_access_file_transfer_list, _session_id, _opts}
+    end
+
+    test "history of the caller's own SSH session needs the SSH permission", %{
+      conn: conn,
+      user: user
+    } do
+      # The session is a stored row, so the manager reads it as it does in production.
+      Application.delete_env(:serviceradar_web_ng, :remote_access_file_transfer_manager)
+      session = remote_access_session_fixture(user, :ssh)
+
+      history = &get(conn, ~p"/api/remote-access/file-transfers", %{"session_id" => &1})
+
+      put_test_permissions(user, ["devices.remote_access.files.list"])
+
+      missing = Ecto.UUID.generate() |> history.() |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+      assert session.id |> history.() |> json_response(404) == missing
+
+      put_test_permissions(user, [
+        "devices.remote_access.files.list",
+        "devices.remote_access.rdp.open"
+      ])
+
+      assert Ecto.UUID.generate() |> history.() |> json_response(404) == missing
+      assert session.id |> history.() |> json_response(404) == missing
+
+      put_test_permissions(user, [
+        "devices.remote_access.files.list",
+        "devices.remote_access.ssh.open"
+      ])
+
+      assert session.id |> history.() |> json_response(200) == %{"data" => []}
     end
   end
 
@@ -298,6 +335,39 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessFileTransferControllerTest do
       end
 
       refute_receive {:remote_access_file_transfer, _session_id, _request, _opts}
+    end
+  end
+
+  test "history and transfers answer for a session the caller may not use as for one that does not exist", %{
+    conn: conn,
+    user: user
+  } do
+    # The sessions are stored rows, so the manager reads them as it does in production.
+    Application.delete_env(:serviceradar_web_ng, :remote_access_file_transfer_manager)
+    other_user = viewer_user_fixture()
+
+    hidden = [
+      remote_access_session_fixture(other_user, :ssh),
+      remote_access_session_fixture(other_user, :rdp),
+      remote_access_session_fixture(user, :rdp)
+    ]
+
+    requests = [
+      &get(conn, ~p"/api/remote-access/file-transfers", %{"session_id" => &1}),
+      &post(conn, ~p"/api/remote-access/file-transfers", %{
+        "session_id" => &1,
+        "operation" => "stat",
+        "path" => "/var/log/example.log"
+      })
+    ]
+
+    for request <- requests do
+      missing = Ecto.UUID.generate() |> request.() |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+
+      for session <- hidden do
+        assert session.id |> request.() |> json_response(404) == missing
+      end
     end
   end
 

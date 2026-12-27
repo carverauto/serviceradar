@@ -12,6 +12,11 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
 
   defmodule Automation do
     @moduledoc false
+    def launch(_, _) do
+      send(self(), :launched)
+      {:ok, %{operation: %{id: Ecto.UUID.generate()}}}
+    end
+
     def prepare(scope, params) do
       send(self(), {:prepare, scope.user.id, params})
       {:ok, %{variables: [], targets: []}}
@@ -54,6 +59,15 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
     assert json_response(conn, 200) == %{"targets" => [], "variables" => []}
     assert_receive {:prepare, id, ^params}
     assert id == c.scope.user.id
+  end
+
+  test "launch requires bundle read access before dispatch", c do
+    launch_only = %{c.scope | permissions: MapSet.new(["ansible.runs.launch"])}
+    conn = c.conn |> assign(:current_scope, launch_only) |> call(:create, %{})
+    assert json_response(conn, 403)["error"] == "forbidden"
+    refute_received :launched
+    assert json_response(call(c.conn, :create, %{}), 202)["operation"]["id"]
+    assert_received :launched
   end
 
   test "OAuth clients cannot silently launch as their human owner", c do
@@ -109,6 +123,14 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
 
     assert_receive {:release_membership, user_id, ^id, %{"controller_id" => "synthetic"}}
     assert user_id == c.scope.user.id
+  end
+
+  test "group resolution and schedule writes require additional authority", c do
+    for action <- [:agent_targets, :group, :weekly_prepare, :weekly_create, :weekly_revoke] do
+      assert json_response(call(c.conn, action, %{}), 403)["error"] == "forbidden"
+      client = assign(c.conn, :oauth_client_id, "synthetic-client")
+      assert json_response(call(client, action, %{}), 403)["error"] == "human_principal_required"
+    end
   end
 
   defp call(conn, action, params), do: Controller.call(%{conn | params: params}, Controller.init(action))

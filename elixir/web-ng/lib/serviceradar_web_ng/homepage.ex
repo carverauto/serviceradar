@@ -194,7 +194,7 @@ defmodule ServiceRadarWebNG.Homepage do
           integer() | String.t() | nil
         ) :: {:ok, UserGroup.t()} | {:error, term()}
   def set_group_homepage(scope, group_id, homepage, priority) when is_binary(group_id) do
-    with {:ok, group} <- Ash.get(UserGroup, group_id, scope: scope) do
+    with {:ok, %UserGroup{} = group} <- managed_group(scope, group_id) do
       priority = if priority in [nil, ""], do: group.homepage_priority, else: priority
 
       group
@@ -208,6 +208,22 @@ defmodule ServiceRadarWebNG.Homepage do
   end
 
   def set_group_homepage(_scope, _group_id, _homepage, _priority), do: {:error, :not_found}
+
+  @doc """
+  The user group `group_id` as `scope` reads it at the privilege boundary;
+  `{:error, :not_found}` when it is absent or hidden.
+  """
+  @spec managed_group(term(), String.t()) :: {:ok, UserGroup.t()} | {:error, term()}
+  def managed_group(scope, group_id) do
+    UserGroup
+    |> Ash.Query.for_read(:for_privilege_boundary, %{id: group_id}, scope: scope)
+    |> Ash.read_one(scope: scope)
+    |> case do
+      {:ok, %UserGroup{} = group} -> {:ok, group}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
+    end
+  end
 
   @doc """
   Sets (or clears) the deployment default homepage. Requires the
@@ -275,6 +291,22 @@ defmodule ServiceRadarWebNG.Homepage do
   def encode_choice(%{"kind" => "dashboard", "target_type" => type, "target_id" => id}), do: type <> ":" <> id
   def encode_choice(%{"kind" => kind}), do: kind
   def encode_choice(_homepage), do: ""
+
+  @doc """
+  The message of a homepage choice rejection: a `decode_choice/1` error or an
+  Ash error on the `:homepage` field. `nil` for any other error.
+  """
+  @spec choice_error_message(term()) :: String.t() | nil
+  def choice_error_message(message) when is_binary(message), do: message
+
+  def choice_error_message(%Ash.Error.Invalid{errors: errors}) do
+    Enum.find_value(errors, fn
+      %{field: :homepage, message: message} when is_binary(message) -> message
+      _error -> nil
+    end)
+  end
+
+  def choice_error_message(_error), do: nil
 
   @doc "Decodes `encode_choice/1` output; anything else is an error, never a path."
   @spec decode_choice(term()) :: {:ok, Homepage.t() | nil} | {:error, String.t()}

@@ -218,7 +218,8 @@ The holder keeps the address, and the incoming record drops it, in these cases
   address to a newer check-in.
 
 One further case adopts the holder's uid instead of moving the address: an
-anchorless provisional seed at the address. It applies only to an incoming
+anchorless provisional seed at the address. AWX admission excludes this path.
+It applies only to an incoming
 record that is not yet a device: an existing device that moves onto a seeded
 address takes it under the rules above, and the seed releases it (below).
 
@@ -231,10 +232,8 @@ source `sync_ip_hostname_agreement`) naming both records, with the hostname,
 the address and both uids in its evidence. The decision opens a
 de-duplication task for an operator to merge, mark distinct or dismiss, so the
 record never forks from the holder silently. Hostname agreement never merges
-two existing devices either. For an AWX inventory host, host-name agreement
-only corroborates an exact `ansible_host` address match with the device
-holding that address; it is never identity on its own (see
-[Ansible](./ansible.md)).
+two existing devices either. See [AWX inventory admission](./ansible.md#4-watch-inventory-flow-in-automatically)
+for the separate review rule for AWX-reported addresses.
 
 Manual device add and CSV import (`ManualDeviceCreator`) match existing
 inventory only by deterministic manual UID, primary IP, or IP identifier,
@@ -341,14 +340,14 @@ the MACs identify.
   operator restores it. No poll, sweep, integration sync or agent check-in
   revives it, and its source ids, MACs and address get no other record while no
   live device holds them. The deletion outlives the retention purge, which
-  removes the device's data but keeps its name, hostname, address and
-  identifiers. An
-  agent whose id only the deleted device holds stays connected, but its check-in
-  does not restore the device. The purge keeps that agent and its checks. A
+  removes the device's data but keeps its name, hostname, address, identifiers
+  and sightings. An agent linked only to the deleted device stays connected.
+  Its check-in does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
-  own.
-- Evidence that is only an address goes to a live device holding it, whatever
-  tombstones share it. With no live holder, the most recently deleted record at
+  own. The devices found again are listed under
+  [Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
+- Automatic ingestion sends address-only evidence to the live holder, even if
+  tombstones share the address. With no live holder, the most recently deleted record at
   that address decides: when an operator deleted it, nothing is created or
   restored there; when it was a later automatic deletion, such as an expiry, the
   usual rules apply, so an older operator deletion does not keep a device that
@@ -588,17 +587,20 @@ for dry-run review, execution gates, and device/source allowlists.
   after a complete AWX inventory observation commits): an AWX host the controller's latest
   observation no longer reports loses its AWX source. Only a complete observation counts: a
   partial one (an unreadable inventory or page, an expired token) makes the pass retire nothing,
-  and so does a controller whose sync never sent a versioned aggregate. A record linked to the
-  controller (it holds an `awx:v2:<controller>:host:<id>` integration id, or its
-  `metadata.awx.controller_id` names the controller) is retired when its host is not reported,
-  or when its host is reported but another record holds the host's v2 id (a record from the
-  pre-v2 `awx:host:<name>` identity). Its AWX integration ids move to `device_identifier_archive`
-  (reason `source_absent`) with a `source_id_retired` decision per id. A record AWX alone reported
-  is marked `source_retired` when it is retired-only (see below), and that mark also archives
-  every other identifier it holds (an address or MAC AWX gave it). An absent or superseded
-  record that is not marked loses only its AWX source (`awx` leaves `discovery_sources`,
-  `metadata.awx` is dropped, and an AWX `metadata.integration_id` drops with
-  `metadata.legacy_integration_ids`). An id retires only once AWX last reported it at least
+  and so does a controller whose sync never sent a versioned aggregate. DIRE tracks
+  each controller, inventory and host separately in `metadata.awx_memberships`.
+  It also reads the compatibility block `metadata.awx` and the controller's
+  `awx:v2:<controller>:host:<id>` identifiers. Expiring one inventory membership
+  preserves the others. A host reported under another device's scoped ID loses
+  its superseded metadata on the old device.
+  Retired identifiers move to `device_identifier_archive` with reason `source_absent`
+  and a `source_id_retired` decision per id. The separate upgrade migration archives
+  legacy `awx:host:<name>` keys as `awx_name_keyed` and removes their metadata
+  references even on soft-deleted devices. It never merges, splits or restores devices.
+  A device with another controller's AWX evidence keeps its AWX source. When the
+  last AWX source expires, a retired-only device reported solely by AWX is marked
+  `source_retired` and releases its remaining identifiers. Other devices stay
+  visible and lose only the expired AWX data. An id retires only once AWX last reported it at least
   `source_retirement_min_absence_hours` ago: the later of the identifier's `last_seen` and, for
   an absent host, the membership `last_seen_at`. A record with no AWX id row uses that
   membership time when it has one (another source cannot refresh it), and its `last_seen_time`
@@ -660,8 +662,8 @@ for dry-run review, execution gates, and device/source allowlists.
   `live_devices`, and a raised pass `:failed`, which never stops the purge. A returning device
   is restored with a revival audit row: a sweep that finds its address answering restores it
   whatever its discovery sources, and so does a sync that reports it again; a sweep that finds
-  the address down leaves it deleted. A sweep never writes its sighting to a tombstone it does
-  not restore.
+  the address down leaves it deleted. A sweep leaves the device record unchanged if it
+  does not restore it. Sightings of operator-deleted devices are stored separately.
 - Scheduled duplicate reconciliation (`Identity.DuplicateSweep`) is
   bounded (all five candidate scans pushed down into SQL, optional
   `:query_timeout_ms`, capped merges per run) and obeys the same merge policy

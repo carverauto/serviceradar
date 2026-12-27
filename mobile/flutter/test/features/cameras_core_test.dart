@@ -3589,14 +3589,14 @@ void main() {
       viewerCloseGate = Completer<void>();
       final retrying = controller.retry();
       await pumpEventQueue();
-      expect(first.disposed, isFalse);
+      expect(first.disposed, isTrue);
       expect(first.audioMutedCalls.last, isTrue);
       expect(controller.state.hasAudioTrack, isFalse);
       expect(controller.audioMuted, isFalse);
       viewerCloseGate.complete();
       await retrying;
       expect(peerFactory.created, hasLength(2));
-      expect(first.disposed, isTrue);
+
       final second = peerFactory.created.last;
       expect(second.audioMutedAtOffer, isFalse);
       expect(controller.state.hasAudioTrack, isFalse);
@@ -3937,6 +3937,7 @@ void main() {
           category: CameraDetectionCategory.person,
           minConfidence: 70,
           mutedSources: {'mqtt', 'plugin'},
+          mutedLabels: ['wind', 'shadow'],
           minSeverity: 2,
         );
         expect(clips.clips, isEmpty);
@@ -3945,6 +3946,7 @@ void main() {
         expect(clipReq['category'], 'person');
         expect(clipReq['min_confidence'], '70');
         expect(clipReq['muted_sources'], 'mqtt,plugin');
+        expect(clipReq['muted_labels'], 'shadow,wind');
         expect(clipReq['min_severity'], '2');
 
         final overlays = await api.fetchTimelineOverlays(
@@ -4105,18 +4107,56 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      // Smart empty + all > 0 falls back to all.
+      // Smart empty + all > 0 STAYS in Smart mode (no auto-fallback to raw recordings).
       await controller.loadDay(day);
       expect(controller.state.clipsSupported, isTrue);
+      expect(controller.state.clipsMode, CameraDetectionMode.smart);
+      expect(controller.state.clipsPage?.clips, isEmpty);
+
+      // Explicit switch to All loads the non-smart item.
+      await controller.setClipsMode(CameraDetectionMode.all);
       expect(controller.state.clipsMode, CameraDetectionMode.all);
       expect(controller.state.clipsPage?.clips.single.id, 'rec-1');
 
-      // Smart > 0 auto-selects smart.
+      // Smart > 0 on a new day resets back to Smart.
       hasSmart = true;
       final nextDay = DateTime(2026, 12, 24);
       await controller.loadDay(nextDay);
       expect(controller.state.clipsMode, CameraDetectionMode.smart);
       expect(controller.state.clipsPage?.clips.single.id, 'smart-1');
+      expect(controller.smartClips.single.id, 'smart-1');
+
+      // Visibility filters reload from page 1 with query parameters and persist.
+      await controller.toggleMutedSource('mqtt');
+      await controller.toggleMutedLabel('tree_sway');
+      await controller.setMinSeverity(3);
+      expect(controller.state.mutedSources, {'mqtt'});
+      expect(controller.state.mutedLabels, {'tree_sway'});
+      expect(controller.state.minSeverity, 3);
+      expect(controller.state.activeVisibilityFilterCount, 3);
+      final lastVisParams = http.requests
+          .lastWhere((r) => r.uri.path.endsWith('/timeline/clips'))
+          .uri
+          .queryParameters;
+      expect(lastVisParams['muted_sources'], 'mqtt');
+      expect(lastVisParams['muted_labels'], 'tree_sway');
+      expect(lastVisParams['min_severity'], '3');
+      expect(lastVisParams['page'], '1');
+
+      await controller.toggleMutedSource('mqtt');
+      expect(controller.state.mutedSources, isEmpty);
+      await controller.resetVisibilityFilters();
+      expect(controller.state.mutedSources, isEmpty);
+      expect(controller.state.mutedLabels, isEmpty);
+      expect(controller.state.minSeverity, 0);
+      expect(controller.state.hasActiveVisibilityFilters, isFalse);
+      final resetParams = http.requests
+          .lastWhere((r) => r.uri.path.endsWith('/timeline/clips'))
+          .uri
+          .queryParameters;
+      expect(resetParams.containsKey('muted_sources'), isFalse);
+      expect(resetParams.containsKey('muted_labels'), isFalse);
+      expect(resetParams.containsKey('min_severity'), isFalse);
 
       // Reconciliation & clamping.
       await controller.setClipsCategory(CameraDetectionCategory.motion);
@@ -4191,6 +4231,143 @@ void main() {
       expect(controller.state.clipsSupported, isFalse);
       expect(controller.state.coverage, isNotNull);
       expect(controller.playableBlocks, hasLength(1));
+    });
+
+    test('activeWindowMarkers filters by overlap, excludes recordings, and orders smart on top', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final dayEndUs = DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch;
+      final winStart = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final winEnd = winStart + const Duration(minutes: 10).inMicroseconds;
+
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': winStart,
+                  'timeline_end_us': winEnd,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/clips')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'total_count': 2,
+              'counts': {'all': 4, 'smart': 1, 'basic': 2},
+              'clips': [
+                {
+                  'id': 'c-smart',
+                  'category': 'person',
+                  'smart_type': 'smart',
+                  'start_us': winStart + 10000000,
+                  'end_us': winStart + 15000000,
+                  'peak_ts_us': winStart + 12000000,
+                },
+                {
+                  'id': 'c-basic',
+                  'category': 'motion',
+                  'smart_type': 'basic',
+                  'start_us': winStart + 20000000,
+                  'end_us': winStart + 25000000,
+                  'peak_ts_us': winStart + 22000000,
+                },
+              ],
+              'markers': [
+                {
+                  'id': 'm-smart',
+                  'category': 'person',
+                  'smart_type': 'smart',
+                  'start_us': winStart + 10000000,
+                  'end_us': winStart + 15000000,
+                  'peak_ts_us': winStart + 12000000,
+                },
+                {
+                  'id': 'm-motion',
+                  'category': 'motion',
+                  'smart_type': 'basic',
+                  'start_us': winStart + 20000000,
+                  'end_us': winStart + 25000000,
+                  'peak_ts_us': winStart + 22000000,
+                },
+                {
+                  'id': 'm-recording',
+                  'category': 'recording',
+                  'smart_type': 'basic',
+                  'start_us': winStart,
+                  'end_us': winEnd,
+                  'peak_ts_us': winStart,
+                },
+                {
+                  'id': 'm-outside',
+                  'category': 'vehicle',
+                  'smart_type': 'smart',
+                  'start_us': winEnd + 60000000,
+                  'end_us': winEnd + 65000000,
+                  'peak_ts_us': winEnd + 62000000,
+                },
+              ],
+            },
+          });
+        }
+        if (path.endsWith('/playback')) {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t1',
+              'expires_at': '2026-12-26T00:00:00Z',
+              'from_us': body['from_us'],
+              'to_us': body['to_us'],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/overlays')) {
+          return _jsonResponse(200, {
+            'data': {'detections': <Object>[]},
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.loadDay(day);
+      expect(controller.smartClips.map((c) => c.id), ['c-smart']);
+
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(winStart, isUtc: true),
+      );
+      // Smart mode keeps ONLY overlapping smart markers.
+      expect(controller.activeWindowMarkers.map((m) => m.id), ['m-smart']);
+
+      // All mode includes basic first and smart last, excluding recording & out-of-window.
+      await controller.setClipsMode(CameraDetectionMode.all);
+      expect(controller.activeWindowMarkers.map((m) => m.id), [
+        'm-motion',
+        'm-smart',
+      ]);
     });
 
     testWidgets(

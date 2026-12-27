@@ -24,7 +24,7 @@ target="//go/cmd/agent:agent"
 # the configuration away from every other bazel call in the release job for no effect.
 bazel build \
   "${bazel_args[@]}" \
-  --remote_download_outputs=all \
+  --remote_download_outputs=toplevel \
   "${target}"
 
 output="$(

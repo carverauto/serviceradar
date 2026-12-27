@@ -25,6 +25,23 @@ exports_files([
 ])
 
 ash_schema(
+    name = "weekly_delegation_schema",
+    outs = ["generated_weekly_delegation/schedule.json"],
+    app = ":erlang_app",
+    generator = "//build:weekly_delegation_schema.exs",
+    tags = ["manual"],
+)
+
+write_source_files(
+    name = "update_weekly_delegation_schema",
+    diff_test = False,
+    files = {
+        "priv/resource_snapshots/repo/platform.ansible_weekly_delegations/20261226160000.json": ":generated_weekly_delegation/schedule.json",
+    },
+    tags = ["manual"],
+)
+
+ash_schema(
     name = "recovery_effect_schema",
     outs = [
         "generated_recovery_effect/span.json",
@@ -1014,7 +1031,7 @@ INTEGRATION_SELECTION_SOURCE_SETS = integration_selection_source_sets(ALL_TEST_S
 # media runtime and synthetic tools off unrelated lanes and production core deps.
 RECORDING_WORKER_TEST_SRC = "test/integration/camera_recording_worker_integration_test.exs"
 
-# Files integration tests open at runtime. Both the eight ordinary lanes and the focused
+# Files integration tests open at runtime. Both the ordinary lanes and the focused
 # large-ingestion gate use the same application/configuration fixtures, but release-gate test
 # sources remain source-separated and arrive only through the dedicated target's srcs.
 # Shared runtime inputs for unit tests and guarded integration lanes.
@@ -1384,6 +1401,7 @@ CORE_SRCS = [
 # themselves arrive via native_libs, and reach a release through this app's priv.
 CORE_EXTRA_CONFIG = [
     "config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true",
+    "config :serviceradar_core, ServiceRadar.Observability.RuleIndexNif, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Observability.DispositionKernels, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Dgraph.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.NetworkConfig.Native, skip_compilation?: true",
@@ -1400,6 +1418,7 @@ CORE_NATIVE_LIBS = {
     "//elixir/serviceradar_core/native/topology_atlas_nif:topology_atlas_nif": "topology_atlas_nif",
     "//elixir/serviceradar_core/native/vulnerability_catalog_nif:vulnerability_catalog_nif": "vulnerability_catalog_nif",
     "//elixir/serviceradar_core/native/zen_nif:zen_nif": "zen_nif",
+    "//elixir/serviceradar_core/native/rule_index_nif:rule_index_nif": "rule_index_nif",
 }
 
 CORE_DEPS = [
@@ -1517,7 +1536,7 @@ ex_unit_tests(
     name = "unit_tests",
     srcs = ALL_TEST_SRCS,
     config_loader = "//build:elixir_test_config_loader.exs",
-    data = _TEST_RUNTIME_DATA,
+    data = _TEST_RUNTIME_DATA + ["//rust/telemetry-writer:fixtures/oracle/manifest.json"],
     test_helper = "test/test_helper.exs",
     deps = [":erlang_app"],
 )

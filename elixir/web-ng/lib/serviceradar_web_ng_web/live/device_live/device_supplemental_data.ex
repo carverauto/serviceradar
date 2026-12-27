@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   alias ServiceRadarWebNGWeb.DeviceLive.AvailabilityData
   alias ServiceRadarWebNGWeb.DeviceLive.BumblebeeData
   alias ServiceRadarWebNGWeb.DeviceLive.CompositeVerdictData
+  alias ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTaskData
   alias ServiceRadarWebNGWeb.DeviceLive.DiscoveryData
   alias ServiceRadarWebNGWeb.DeviceLive.FlowData
@@ -183,6 +184,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       has_virtualization_guests: virtualization_guests?(virtualization_summary),
       sweep_results: Map.get(batch_results, :sweep, []),
       source_observations: Map.get(batch_results, :source_observations, []),
+      deletion_sightings: Map.get(batch_results, :deletion_sightings),
       sysmon_profile_info: sysmon_profile_info,
       available_profiles: available_profiles,
       network_interfaces: network_interfaces,
@@ -259,6 +261,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       end),
       DeviceTaskData.spec(slow_device_task_ms, :source_observations, fn ->
         SourceObservationData.load(current_scope, uid)
+      end),
+      DeviceTaskData.spec(slow_device_task_ms, :deletion_sightings, fn ->
+        DeletionSightingsComponents.load(current_scope, uid, device_row)
       end),
       DeviceTaskData.spec(slow_device_task_ms, :mapper, fn ->
         DiscoveryData.load_mapper_jobs_for_device(scope, device_row)

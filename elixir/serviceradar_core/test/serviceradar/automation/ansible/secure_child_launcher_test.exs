@@ -161,6 +161,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncherTest do
     )
   end
 
+  test "refuses more than 128 memberships before loading targets" do
+    ids = Enum.map(1..129, fn _ -> Ash.UUID.generate() end)
+    assert {:error, :too_many_memberships} = launch(%{membership_ids: ids})
+    refute_received {:load_memberships, _}
+  end
+
   test "loads exact durable identities and dispatches an attenuated immutable plan" do
     assert {:ok, result} = launch()
 
@@ -211,6 +217,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncherTest do
                live_preflight: fn _context, _opts -> {:error, :awx_preflight_unavailable} end
              )
 
+    refute_receive {:launch, _, _}
+  end
+
+  test "a delegation revoked during preflight cannot dispatch" do
+    guard = fn _ ->
+      if Process.put(:checked, true), do: {:error, :delegation_changed}, else: :ok
+    end
+
+    assert {:error, :delegation_changed} = launch(%{}, delegation_guard: guard)
+    assert_receive {:live_preflight, _context}
     refute_receive {:launch, _, _}
   end
 

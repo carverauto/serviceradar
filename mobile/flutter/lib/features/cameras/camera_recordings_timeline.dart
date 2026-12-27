@@ -48,14 +48,16 @@ IconData cameraSubjectIcon(String? objectClass) {
   };
 }
 
-/// Vertical recordings timeline matching the approved Shift camera compositions.
+enum _CameraRecordingsViewTab { detections, timeline }
+
+/// Recordings & detections panel supporting web-parity **Detections**-first
+/// viewing and a raw vertical **Timeline** view.
 ///
-/// Displays a local day selector, Recorded/Not recorded legend, optional
-/// semantic video search bar, web-parity detections & clips filter strip,
-/// blue recorded track with detection markers, diagonal-hatched gap segments
-/// with "Jump to next" actions, active green indicator bar, and tappable block
-/// cards with authenticated thumbnails.
-class CameraRecordingsTimeline extends StatelessWidget {
+/// Defaults to **Detections** whenever the server supports `/timeline/clips`
+/// so Smart object detections (`Person`, `Vehicle`, `Animal`, `Package`,
+/// `Custom`) are always shown first without raw recording block clutter.
+/// Falls back cleanly to **Timeline** with a calm notice on older servers.
+class CameraRecordingsTimeline extends StatefulWidget {
   const CameraRecordingsTimeline({
     super.key,
     required this.cameraId,
@@ -70,6 +72,10 @@ class CameraRecordingsTimeline extends StatelessWidget {
     this.onSelectCategory,
     this.onChangeMinConfidence,
     this.onChangeClipsPage,
+    this.onToggleMutedSource,
+    this.onToggleMutedLabel,
+    this.onChangeMinSeverity,
+    this.onResetVisibilityFilters,
     this.onSemanticSearch,
     this.onClearSemanticSearch,
     this.onSelectSearchHit,
@@ -89,14 +95,42 @@ class CameraRecordingsTimeline extends StatelessWidget {
   final ValueChanged<CameraDetectionCategory>? onSelectCategory;
   final ValueChanged<int>? onChangeMinConfidence;
   final ValueChanged<int>? onChangeClipsPage;
+  final ValueChanged<String>? onToggleMutedSource;
+  final ValueChanged<String>? onToggleMutedLabel;
+  final ValueChanged<int>? onChangeMinSeverity;
+  final VoidCallback? onResetVisibilityFilters;
   final void Function(String query, String? objectClass)? onSemanticSearch;
   final VoidCallback? onClearSemanticSearch;
   final ValueChanged<CameraSemanticSearchHit>? onSelectSearchHit;
   final bool isLiveMode;
   final DateTime? now;
 
+  @override
+  State<CameraRecordingsTimeline> createState() =>
+      _CameraRecordingsTimelineState();
+}
+
+class _CameraRecordingsTimelineState extends State<CameraRecordingsTimeline> {
+  _CameraRecordingsViewTab _selectedTab = _CameraRecordingsViewTab.detections;
+  bool _userSelectedTab = false;
+
+  _CameraRecordingsViewTab get _effectiveTab {
+    if (!widget.state.clipsSupported) return _CameraRecordingsViewTab.timeline;
+    return _userSelectedTab
+        ? _selectedTab
+        : _CameraRecordingsViewTab.detections;
+  }
+
+  void _selectTab(_CameraRecordingsViewTab tab) {
+    if (!widget.state.clipsSupported) return;
+    setState(() {
+      _selectedTab = tab;
+      _userSelectedTab = true;
+    });
+  }
+
   DateTime get _todayLocal {
-    final base = (now ?? DateTime.now()).toLocal();
+    final base = (widget.now ?? DateTime.now()).toLocal();
     return DateTime(base.year, base.month, base.day);
   }
 
@@ -119,6 +153,9 @@ class CameraRecordingsTimeline extends StatelessWidget {
     final palette = ShiftPalette.of(context);
     final recordedColor = palette.chart[0];
     final activeColor = palette.status.ok.fill;
+    final state = widget.state;
+    final effectiveTab = _effectiveTab;
+    final isDetectionsTab = effectiveTab == _CameraRecordingsViewTab.detections;
 
     return CustomScrollView(
       slivers: <Widget>[
@@ -131,90 +168,61 @@ class CameraRecordingsTimeline extends StatelessWidget {
                   ShiftSpacing.side,
                   ShiftSpacing.xsmall,
                   ShiftSpacing.side,
-                  2,
+                  4,
                 ),
                 child: Row(
                   children: <Widget>[
                     Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          'Recordings',
-                          style: ShiftTypography.narrow.section.toTextStyle(
-                            color: palette.colors.ink,
-                            platform: palette.platform,
-                          ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: state.clipsSupported
+                              ? _ViewTabSwitcher(
+                                  selectedTab: effectiveTab,
+                                  onSelect: _selectTab,
+                                )
+                              : Semantics(
+                                  header: true,
+                                  child: Text(
+                                    'Recordings',
+                                    style: ShiftTypography.narrow.section
+                                        .toTextStyle(
+                                          color: palette.colors.ink,
+                                          platform: palette.platform,
+                                        ),
+                                  ),
+                                ),
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     _DaySelectorButton(
                       label: _dayLabel(state.selectedDay),
                       days: _availableDays,
                       selectedDay: state.selectedDay,
                       labelFor: _dayLabel,
-                      onSelected: onSelectDay,
+                      onSelected: widget.onSelectDay,
                     ),
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  ShiftSpacing.side,
-                  0,
-                  ShiftSpacing.side,
-                  6,
-                ),
-                child: Wrap(
-                  spacing: ShiftSpacing.medium,
-                  runSpacing: ShiftSpacing.xsmall,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    _LegendSwatch(
-                      label: 'Recorded',
-                      swatch: Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: recordedColor,
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
+              if (!state.clipsSupported)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    0,
+                    ShiftSpacing.side,
+                    6,
+                  ),
+                  child: _CalmSearchNotice(
+                    key: const ValueKey<String>(
+                      'camera_clips_unsupported_banner',
                     ),
-                    _LegendSwatch(
-                      label: 'Not recorded',
-                      swatch: ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: CustomPaint(
-                          size: const Size(12, 12),
-                          painter: _DiagonalHatchPainter(
-                            stripeColor: palette.colors.outline,
-                            backgroundColor: palette.colors.subtle,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (onSemanticSearch != null)
-                _CameraTimelineSearchSection(
-                  state: state,
-                  snapshotQueue: snapshotQueue,
-                  onSearch: onSemanticSearch!,
-                  onClear: onClearSemanticSearch,
-                  onSelectHit: onSelectSearchHit,
-                ),
-              if (state.clipsSupported && _shouldShowClipsSection(state))
-                _DetectionsAndClipsSection(
-                  cameraId: cameraId,
-                  state: state,
-                  snapshotQueue: snapshotQueue,
-                  activeColor: activeColor,
-                  onSelectMode: onSelectMode,
-                  onSelectCategory: onSelectCategory,
-                  onChangeMinConfidence: onChangeMinConfidence,
-                  onChangePage: onChangeClipsPage,
-                  onSelectClip: onSelectClip,
+                    icon: Icons.info_outline_rounded,
+                    text: 'Object detections & smart clips require the latest server update — showing raw recordings.',
+                  ),
                 ),
               if (state.gapNotice != null)
                 Padding(
@@ -228,19 +236,111 @@ class CameraRecordingsTimeline extends StatelessWidget {
                     notice: state.gapNotice!,
                     onJumpToNext: state.nextRecordedAfterGap == null
                         ? null
-                        : () => onJumpToNextAfter(state.nextRecordedAfterGap!),
+                        : () => widget.onJumpToNextAfter(
+                            state.nextRecordedAfterGap!,
+                          ),
                   ),
                 ),
-              if (isLiveMode)
-                Container(
-                  height: 2.5,
-                  margin: const EdgeInsets.only(left: 72),
-                  color: activeColor,
+              if (isDetectionsTab) ...<Widget>[
+                if (widget.onSemanticSearch != null)
+                  _CameraTimelineSearchSection(
+                    state: state,
+                    snapshotQueue: widget.snapshotQueue,
+                    onSearch: widget.onSemanticSearch!,
+                    onClear: widget.onClearSemanticSearch,
+                    onSelectHit: widget.onSelectSearchHit,
+                  ),
+                _DetectionsAndClipsSection(
+                  cameraId: widget.cameraId,
+                  state: state,
+                  snapshotQueue: widget.snapshotQueue,
+                  activeColor: activeColor,
+                  onSelectMode: widget.onSelectMode,
+                  onSelectCategory: widget.onSelectCategory,
+                  onChangeMinConfidence: widget.onChangeMinConfidence,
+                  onChangePage: widget.onChangeClipsPage,
+                  onToggleMutedSource: widget.onToggleMutedSource,
+                  onToggleMutedLabel: widget.onToggleMutedLabel,
+                  onChangeMinSeverity: widget.onChangeMinSeverity,
+                  onResetVisibilityFilters: widget.onResetVisibilityFilters,
+                  onSelectClip: widget.onSelectClip,
                 ),
+              ] else ...<Widget>[
+                if (state.clipsSupported)
+                  _SmartDetectionsQuickStrip(
+                    cameraId: widget.cameraId,
+                    state: state,
+                    snapshotQueue: widget.snapshotQueue,
+                    activeColor: activeColor,
+                    onSelectClip: widget.onSelectClip,
+                  ),
+                if (!state.clipsSupported && widget.onSemanticSearch != null)
+                  _CameraTimelineSearchSection(
+                    state: state,
+                    snapshotQueue: widget.snapshotQueue,
+                    onSearch: widget.onSemanticSearch!,
+                    onClear: widget.onClearSemanticSearch,
+                    onSelectHit: widget.onSelectSearchHit,
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    0,
+                    ShiftSpacing.side,
+                    6,
+                  ),
+                  child: Wrap(
+                    spacing: ShiftSpacing.medium,
+                    runSpacing: ShiftSpacing.xsmall,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      _LegendSwatch(
+                        label: 'Recorded',
+                        swatch: Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: recordedColor,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                      _LegendSwatch(
+                        label: 'Not recorded',
+                        swatch: ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: CustomPaint(
+                            size: const Size(12, 12),
+                            painter: _DiagonalHatchPainter(
+                              stripeColor: palette.colors.outline,
+                              backgroundColor: palette.colors.subtle,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.isLiveMode)
+                  Container(
+                    height: 2.5,
+                    margin: const EdgeInsets.only(left: 72),
+                    color: activeColor,
+                  ),
+              ],
             ],
           ),
         ),
-        ..._buildBodySlivers(context, recordedColor, activeColor),
+        if (isDetectionsTab)
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height:
+                  (widget.isLiveMode ? 24 : 112) +
+                  MediaQuery.paddingOf(context).bottom,
+            ),
+          )
+        else
+          ..._buildBodySlivers(context, recordedColor, activeColor),
       ],
     );
   }
@@ -250,6 +350,7 @@ class CameraRecordingsTimeline extends StatelessWidget {
     Color recordedColor,
     Color activeColor,
   ) {
+    final state = widget.state;
     if (state.isLoading && state.coverage == null) {
       return <Widget>[
         SliverPadding(
@@ -273,7 +374,7 @@ class CameraRecordingsTimeline extends StatelessWidget {
           child: ShiftErrorView(
             title: 'Could not load recordings',
             message: state.error!,
-            onRetry: onRetry,
+            onRetry: widget.onRetry,
           ),
         ),
       ];
@@ -299,7 +400,7 @@ class CameraRecordingsTimeline extends StatelessWidget {
             .toList()
           ..sort((a, b) => a.timelineStartUs.compareTo(b.timelineStartUs));
     final activeBlockId =
-        (!isLiveMode &&
+        (!widget.isLiveMode &&
             state.currentBlockIndex != null &&
             state.currentBlockIndex! >= 0 &&
             state.currentBlockIndex! < playableBlocks.length)
@@ -313,7 +414,8 @@ class CameraRecordingsTimeline extends StatelessWidget {
         padding: EdgeInsets.only(
           top: ShiftSpacing.small,
           bottom:
-              (isLiveMode ? 24 : 112) + MediaQuery.paddingOf(context).bottom,
+              (widget.isLiveMode ? 24 : 112) +
+              MediaQuery.paddingOf(context).bottom,
         ),
         sliver: SliverList.builder(
           itemCount: entries.length,
@@ -321,20 +423,22 @@ class CameraRecordingsTimeline extends StatelessWidget {
             final entry = entries[index];
             return switch (entry) {
               _BlockTimelineEntry(:final block) => _RecordedBlockRow(
-                cameraId: cameraId,
+                cameraId: widget.cameraId,
                 block: block,
-                snapshotQueue: snapshotQueue,
+                snapshotQueue: widget.snapshotQueue,
                 recordedColor: recordedColor,
                 activeColor: activeColor,
                 isActive: block.id == activeBlockId,
                 markers: _markersForBlock(markers, block),
-                onTap: block.playable ? () => onSelectBlock(block) : null,
+                onTap: block.playable
+                    ? () => widget.onSelectBlock(block)
+                    : null,
               ),
               _GapTimelineEntry(:final gap, :final hasNextRecorded) =>
                 _GapTimelineRow(
                   gap: gap,
                   onJumpToNext: hasNextRecorded
-                      ? () => onJumpToNextAfter(gap.endAt)
+                      ? () => widget.onJumpToNextAfter(gap.endAt)
                       : null,
                 ),
             };
@@ -358,20 +462,6 @@ class CameraRecordingsTimeline extends StatelessWidget {
     ];
   }
 
-  static bool _shouldShowClipsSection(CameraRecordingsState state) {
-    if (state.clipsError != null) return true;
-    if (state.clipsMode != CameraDetectionMode.all ||
-        state.clipsCategory != CameraDetectionCategory.all) {
-      return true;
-    }
-    final page = state.clipsPage;
-    if (page == null) return false;
-    return page.clips.isNotEmpty ||
-        page.markers.isNotEmpty ||
-        page.totalCount > 0 ||
-        page.counts.values.any((c) => c > 0);
-  }
-
   List<_TimelineEntry> _buildEntries(CameraTimelineCoverage? coverage) {
     if (coverage == null) return const [];
     final items = <_TimelineEntry>[];
@@ -390,6 +480,281 @@ class CameraRecordingsTimeline extends StatelessWidget {
     // Newest first, matching the approved vertical Shift timeline composition.
     items.sort((a, b) => b.sortStartUs.compareTo(a.sortStartUs));
     return items;
+  }
+}
+
+class _ViewTabSwitcher extends StatelessWidget {
+  const _ViewTabSwitcher({required this.selectedTab, required this.onSelect});
+
+  final _CameraRecordingsViewTab selectedTab;
+  final ValueChanged<_CameraRecordingsViewTab> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: palette.colors.subtle,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _tabItem(
+            palette: palette,
+            key: const ValueKey<String>('camera_recordings_tab_detections'),
+            label: 'Detections',
+            selected: selectedTab == _CameraRecordingsViewTab.detections,
+            onTap: () => onSelect(_CameraRecordingsViewTab.detections),
+          ),
+          _tabItem(
+            palette: palette,
+            key: const ValueKey<String>('camera_recordings_tab_timeline'),
+            label: 'Timeline',
+            selected: selectedTab == _CameraRecordingsViewTab.timeline,
+            onTap: () => onSelect(_CameraRecordingsViewTab.timeline),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabItem({
+    required ShiftPalette palette,
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected ? palette.colors.surface : Colors.transparent,
+      shape: const StadiumBorder(),
+      elevation: selected ? 0.5 : 0,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            label,
+            style: ShiftTypography.caption
+                .toTextStyle(
+                  color: selected ? palette.colors.ink : palette.colors.muted,
+                  platform: palette.platform,
+                )
+                .copyWith(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SmartDetectionsQuickStrip extends StatelessWidget {
+  const _SmartDetectionsQuickStrip({
+    required this.cameraId,
+    required this.state,
+    required this.snapshotQueue,
+    required this.activeColor,
+    this.onSelectClip,
+  });
+
+  final String cameraId;
+  final CameraRecordingsState state;
+  final CameraSnapshotQueue snapshotQueue;
+  final Color activeColor;
+  final ValueChanged<CameraEventClip>? onSelectClip;
+
+  List<CameraEventClip> _smartItems() {
+    final page = state.clipsPage;
+    if (page == null) return const [];
+    final smartFromClips = page.clips.where((c) => c.category.isSmart).toList();
+    if (smartFromClips.isNotEmpty) return smartFromClips;
+
+    final synthesized = <CameraEventClip>[];
+    for (final marker in page.markers) {
+      if (marker.category == CameraDetectionCategory.recording ||
+          !isSmartCameraMarker(marker)) {
+        continue;
+      }
+      synthesized.add(
+        CameraEventClip(
+          id: marker.id,
+          category: marker.category,
+          smartType: marker.smartType,
+          sourceKind: marker.sourceKind,
+          label: marker.label,
+          confidence: marker.confidence,
+          startUs: marker.startUs,
+          endUs: marker.endUs,
+          peakTsUs: marker.peakTsUs,
+          visualFrameId: marker.visualFrameId,
+          bbox: marker.bbox,
+          thumbnailUrl: marker.thumbnailUrl,
+        ),
+      );
+    }
+    return synthesized;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _smartItems();
+    if (items.isEmpty) return const SizedBox.shrink();
+    final palette = ShiftPalette.of(context);
+
+    return Padding(
+      key: const ValueKey<String>('camera_timeline_smart_strip'),
+      padding: const EdgeInsets.only(bottom: ShiftSpacing.small),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              ShiftSpacing.side,
+              0,
+              ShiftSpacing.side,
+              6,
+            ),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  'Smart Detections',
+                  style: ShiftTypography.label
+                      .toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      )
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${items.length}',
+                  style: ShiftTypography.caption.toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(
+                horizontal: ShiftSpacing.side,
+              ),
+              itemCount: items.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final clip = items[index];
+                final accent = cameraDetectionColor(clip.category.wireName);
+                final isSelected = clip.id == state.selectedClipId;
+                final timeLabel = DateFormat('HH:mm')
+                    .format(clip.startAt.toLocal());
+                final confPct = clip.confidencePercent;
+
+                return SizedBox(
+                  width: 132,
+                  child: Material(
+                    color: palette.colors.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(ShiftRadii.small),
+                      side: BorderSide(
+                        color: isSelected ? activeColor : palette.colors.line,
+                        width: isSelected ? 2 : 1,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: ValueKey<String>(
+                        'camera_smart_strip_item_${clip.id}',
+                      ),
+                      onTap: onSelectClip == null
+                          ? null
+                          : () => onSelectClip!(clip),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          CameraBlockThumbnail(
+                            cameraId: cameraId,
+                            blockId: clip.catalogEntryId ?? '',
+                            snapshotQueue: snapshotQueue,
+                            width: 132,
+                            height: 68,
+                            fallbackIcon: cameraDetectionIcon(clip.category),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: accent.withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        clip.effectiveLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: palette.colors.ink,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    if (confPct != null)
+                                      Text(
+                                        '$confPct%',
+                                        style: TextStyle(
+                                          color: palette.colors.muted,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  timeLabel,
+                                  style: ShiftTypography.caption
+                                      .toTextStyle(
+                                        color: palette.colors.muted,
+                                        platform: palette.platform,
+                                      )
+                                      .copyWith(fontSize: 10),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -537,10 +902,16 @@ class _RecordedBlockRow extends StatelessWidget {
     for (final marker in markers) {
       counts[marker.category] = (counts[marker.category] ?? 0) + 1;
     }
-    final summary = [
-      for (final entry in counts.entries)
-        (category: entry.key, count: entry.value),
-    ]..sort((a, b) => b.count.compareTo(a.count));
+    final summary =
+        [
+          for (final entry in counts.entries)
+            (category: entry.key, count: entry.value),
+        ]..sort((a, b) {
+          final aSmart = a.category.isSmart ? 0 : 1;
+          final bSmart = b.category.isSmart ? 0 : 1;
+          if (aSmart != bSmart) return aSmart.compareTo(bSmart);
+          return b.count.compareTo(a.count);
+        });
     return summary.take(3).toList(growable: false);
   }
 
@@ -1110,7 +1481,7 @@ class _CameraTimelineSearchSectionState
 }
 
 class _CalmSearchNotice extends StatelessWidget {
-  const _CalmSearchNotice({required this.icon, required this.text});
+  const _CalmSearchNotice({super.key, required this.icon, required this.text});
 
   final IconData icon;
   final String text;
@@ -1296,6 +1667,10 @@ class _DetectionsAndClipsSection extends StatelessWidget {
     this.onSelectCategory,
     this.onChangeMinConfidence,
     this.onChangePage,
+    this.onToggleMutedSource,
+    this.onToggleMutedLabel,
+    this.onChangeMinSeverity,
+    this.onResetVisibilityFilters,
     this.onSelectClip,
   });
 
@@ -1307,14 +1682,21 @@ class _DetectionsAndClipsSection extends StatelessWidget {
   final ValueChanged<CameraDetectionCategory>? onSelectCategory;
   final ValueChanged<int>? onChangeMinConfidence;
   final ValueChanged<int>? onChangePage;
+  final ValueChanged<String>? onToggleMutedSource;
+  final ValueChanged<String>? onToggleMutedLabel;
+  final ValueChanged<int>? onChangeMinSeverity;
+  final VoidCallback? onResetVisibilityFilters;
   final ValueChanged<CameraEventClip>? onSelectClip;
 
-  static const List<CameraDetectionCategory> _baseCategories = [
+  static const List<CameraDetectionCategory> _smartCategories = [
     CameraDetectionCategory.all,
     CameraDetectionCategory.person,
     CameraDetectionCategory.vehicle,
     CameraDetectionCategory.animal,
     CameraDetectionCategory.package,
+  ];
+
+  static const List<CameraDetectionCategory> _basicCategories = [
     CameraDetectionCategory.motion,
     CameraDetectionCategory.cameraEvent,
   ];
@@ -1338,6 +1720,32 @@ class _DetectionsAndClipsSection extends StatelessWidget {
     );
   }
 
+  void _openSourcesSheet(BuildContext context) {
+    final page = state.clipsPage;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: ShiftPalette.of(context).colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(ShiftRadii.sheet),
+        ),
+      ),
+      builder: (_) => _SourcesAndNoiseSheet(
+        initialMutedSources: state.mutedSources,
+        initialMutedLabels: state.mutedLabels,
+        initialMinSeverity: state.minSeverity,
+        sourceCounts: page?.sourceCounts ?? const {},
+        labelCounts: page?.labelCounts ?? const [],
+        onToggleMutedSource: onToggleMutedSource,
+        onToggleMutedLabel: onToggleMutedLabel,
+        onChangeMinSeverity: onChangeMinSeverity,
+        onReset: onResetVisibilityFilters,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
@@ -1345,17 +1753,17 @@ class _DetectionsAndClipsSection extends StatelessWidget {
     final counts = page?.counts ?? const <String, int>{};
     final customCount = counts['custom_detection'] ?? 0;
     final categories = <CameraDetectionCategory>[
-      ..._baseCategories,
+      ..._smartCategories,
       if (customCount > 0) CameraDetectionCategory.customDetection,
+      if (state.clipsMode != CameraDetectionMode.smart) ..._basicCategories,
     ];
     final clips = page?.clips ?? const <CameraEventClip>[];
-    final hasNonRecordingClips = clips.any(
-      (c) => c.category != CameraDetectionCategory.recording,
-    );
-    final showClipsSection =
-        state.clipsMode != CameraDetectionMode.all ||
-        state.clipsCategory != CameraDetectionCategory.all ||
-        hasNonRecordingClips;
+    final filterCount = state.activeVisibilityFilterCount;
+    final hasSourcesControl =
+        onToggleMutedSource != null ||
+        onToggleMutedLabel != null ||
+        onChangeMinSeverity != null ||
+        onResetVisibilityFilters != null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -1367,44 +1775,46 @@ class _DetectionsAndClipsSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: <Widget>[
-                      for (final mode
-                          in CameraDetectionMode.values) ...<Widget>[
-                        _CompactFilterChip(
-                          key: ValueKey<String>(
-                            'camera_clips_mode_${mode.wireName}',
-                          ),
-                          label: counts[mode.wireName] != null
-                              ? '${mode.label} ${counts[mode.wireName]}'
-                              : mode.label,
-                          selected: state.clipsMode == mode,
-                          onTap: onSelectMode == null
-                              ? null
-                              : () => onSelectMode!(mode),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                    ],
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                for (final mode in CameraDetectionMode.values) ...<Widget>[
+                  _CompactFilterChip(
+                    key: ValueKey<String>('camera_clips_mode_${mode.wireName}'),
+                    label: counts[mode.wireName] != null
+                        ? '${mode.label} ${counts[mode.wireName]}'
+                        : mode.label,
+                    selected: state.clipsMode == mode,
+                    onTap: onSelectMode == null
+                        ? null
+                        : () => onSelectMode!(mode),
                   ),
+                  const SizedBox(width: 6),
+                ],
+                _CompactFilterChip(
+                  key: const ValueKey<String>('camera_clips_confidence_button'),
+                  label: 'Min conf: ${state.minConfidence}%',
+                  icon: Icons.tune_rounded,
+                  selected: false,
+                  onTap: onChangeMinConfidence == null
+                      ? null
+                      : () => _openConfidenceSheet(context),
                 ),
-              ),
-              const SizedBox(width: 6),
-              _CompactFilterChip(
-                key: const ValueKey<String>('camera_clips_confidence_button'),
-                label: 'Min conf: ${state.minConfidence}%',
-                icon: Icons.tune_rounded,
-                selected: false,
-                onTap: onChangeMinConfidence == null
-                    ? null
-                    : () => _openConfidenceSheet(context),
-              ),
-            ],
+                if (hasSourcesControl) ...<Widget>[
+                  const SizedBox(width: 6),
+                  _CompactFilterChip(
+                    key: const ValueKey<String>('camera_clips_sources_button'),
+                    label: filterCount > 0
+                        ? 'Sources ($filterCount)'
+                        : 'Sources',
+                    icon: Icons.filter_list_rounded,
+                    selected: filterCount > 0,
+                    onTap: () => _openSourcesSheet(context),
+                  ),
+                ],
+              ],
+            ),
           ),
           const SizedBox(height: 6),
           SingleChildScrollView(
@@ -1450,86 +1860,144 @@ class _DetectionsAndClipsSection extends StatelessWidget {
                 text: state.clipsError!,
               ),
             ),
-          if (showClipsSection) ...<Widget>[
-            const SizedBox(height: 10),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    'Detections & Clips',
-                    style: ShiftTypography.label
-                        .toTextStyle(
-                          color: palette.colors.ink,
-                          platform: palette.platform,
-                        )
-                        .copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                if (page != null)
-                  Text(
-                    '${page.totalCount}',
-                    style: ShiftTypography.caption.toTextStyle(
-                      color: palette.colors.muted,
-                      platform: palette.platform,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            if (clips.isEmpty && !state.isLoadingClips)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
                 child: Text(
-                  'No detections match the current filter.',
+                  'Detections & Clips',
+                  style: ShiftTypography.label
+                      .toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      )
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (page != null)
+                Text(
+                  '${page.totalCount}',
                   style: ShiftTypography.caption.toTextStyle(
                     color: palette.colors.muted,
                     platform: palette.platform,
                   ),
                 ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (clips.isEmpty && !state.isLoadingClips)
+            if (state.clipsMode == CameraDetectionMode.smart)
+              Container(
+                key: const ValueKey<String>('camera_clips_smart_empty'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ShiftSpacing.medium,
+                  vertical: ShiftSpacing.large,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.colors.subtle,
+                  borderRadius: BorderRadius.circular(ShiftRadii.small),
+                ),
+                child: Column(
+                  children: <Widget>[
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 28,
+                      color: palette.colors.muted,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'No smart object detections for this day',
+                      textAlign: TextAlign.center,
+                      style: ShiftTypography.label
+                          .toTextStyle(
+                            color: palette.colors.ink,
+                            platform: palette.platform,
+                          )
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (onSelectMode != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      OutlinedButton(
+                        key: const ValueKey<String>(
+                          'camera_clips_show_all_button',
+                        ),
+                        onPressed: () => onSelectMode!(CameraDetectionMode.all),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: palette.colors.ink,
+                          side: BorderSide(color: palette.colors.outline),
+                          shape: const StadiumBorder(),
+                        ),
+                        child: const Text('Show all events & recordings'),
+                      ),
+                    ],
+                  ],
+                ),
               )
             else
-              for (var i = 0; i < clips.length; i++) ...<Widget>[
-                _EventClipCard(
-                  key: ValueKey<String>('camera_event_clip_${clips[i].id}'),
-                  cameraId: cameraId,
-                  clip: clips[i],
-                  snapshotQueue: snapshotQueue,
-                  isSelected: clips[i].id == state.selectedClipId,
-                  activeColor: activeColor,
-                  onTap: () => onSelectClip?.call(clips[i]),
-                ),
-                if (i < clips.length - 1) const SizedBox(height: 6),
-              ],
-            if (page != null && page.totalPages > 1) ...<Widget>[
-              const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  TextButton(
-                    key: const ValueKey<String>('camera_clips_prev_page'),
-                    onPressed: (page.page > 1 && onChangePage != null)
-                        ? () => onChangePage!(page.page - 1)
-                        : null,
-                    child: const Text('Prev'),
-                  ),
-                  Text(
-                    'Page ${page.page} of ${page.totalPages}',
-                    style: ShiftTypography.caption.toTextStyle(
-                      color: palette.colors.muted,
-                      platform: palette.platform,
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Column(
+                  children: <Widget>[
+                    Text(
+                      'No detections match the current filter.',
+                      style: ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
                     ),
-                  ),
-                  TextButton(
-                    key: const ValueKey<String>('camera_clips_next_page'),
-                    onPressed:
-                        (page.page < page.totalPages && onChangePage != null)
-                        ? () => onChangePage!(page.page + 1)
-                        : null,
-                    child: const Text('Next'),
-                  ),
-                ],
+                    if (state.hasActiveVisibilityFilters &&
+                        onResetVisibilityFilters != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: onResetVisibilityFilters,
+                        child: const Text('Reset filters'),
+                      ),
+                    ],
+                  ],
+                ),
+              )
+          else
+            for (var i = 0; i < clips.length; i++) ...<Widget>[
+              _EventClipCard(
+                key: ValueKey<String>('camera_event_clip_${clips[i].id}'),
+                cameraId: cameraId,
+                clip: clips[i],
+                snapshotQueue: snapshotQueue,
+                isSelected: clips[i].id == state.selectedClipId,
+                activeColor: activeColor,
+                onTap: () => onSelectClip?.call(clips[i]),
               ),
+              if (i < clips.length - 1) const SizedBox(height: 6),
             ],
+          if (page != null && page.totalPages > 1) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                TextButton(
+                  key: const ValueKey<String>('camera_clips_prev_page'),
+                  onPressed: (page.page > 1 && onChangePage != null)
+                      ? () => onChangePage!(page.page - 1)
+                      : null,
+                  child: const Text('Prev'),
+                ),
+                Text(
+                  'Page ${page.page} of ${page.totalPages}',
+                  style: ShiftTypography.caption.toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey<String>('camera_clips_next_page'),
+                  onPressed:
+                      (page.page < page.totalPages && onChangePage != null)
+                      ? () => onChangePage!(page.page + 1)
+                      : null,
+                  child: const Text('Next'),
+                ),
+              ],
+            ),
           ],
         ],
       ),
@@ -1807,6 +2275,286 @@ class _MinConfidenceSheetState extends State<_MinConfidenceSheet> {
               child: const Text('Apply'),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourcesAndNoiseSheet extends StatefulWidget {
+  const _SourcesAndNoiseSheet({
+    required this.initialMutedSources,
+    required this.initialMutedLabels,
+    required this.initialMinSeverity,
+    required this.sourceCounts,
+    required this.labelCounts,
+    this.onToggleMutedSource,
+    this.onToggleMutedLabel,
+    this.onChangeMinSeverity,
+    this.onReset,
+  });
+
+  final Set<String> initialMutedSources;
+  final Set<String> initialMutedLabels;
+  final int initialMinSeverity;
+  final Map<String, int> sourceCounts;
+  final List<CameraLabelFacet> labelCounts;
+  final ValueChanged<String>? onToggleMutedSource;
+  final ValueChanged<String>? onToggleMutedLabel;
+  final ValueChanged<int>? onChangeMinSeverity;
+  final VoidCallback? onReset;
+
+  @override
+  State<_SourcesAndNoiseSheet> createState() => _SourcesAndNoiseSheetState();
+}
+
+class _SourcesAndNoiseSheetState extends State<_SourcesAndNoiseSheet> {
+  static const List<({String key, String label})> _sourceSpecs = [
+    (key: 'visual_ai', label: 'Visual AI'),
+    (key: 'vantage_sdk', label: 'Vantage SDK'),
+    (key: 'mqtt', label: 'MQTT'),
+    (key: 'vapix', label: 'VAPIX'),
+    (key: 'plugin', label: 'Plugin'),
+  ];
+
+  static const List<({int value, String label})> _severitySpecs = [
+    (value: 0, label: 'All'),
+    (value: 1, label: 'Info+'),
+    (value: 2, label: 'Low+'),
+    (value: 3, label: 'Medium+'),
+    (value: 4, label: 'High+'),
+  ];
+
+  late Set<String> _mutedSources;
+  late Set<String> _mutedLabels;
+  late int _minSeverity;
+
+  @override
+  void initState() {
+    super.initState();
+    _mutedSources = Set<String>.of(widget.initialMutedSources);
+    _mutedLabels = Set<String>.of(widget.initialMutedLabels);
+    _minSeverity = widget.initialMinSeverity;
+  }
+
+  void _toggleSource(String key) {
+    setState(() {
+      if (!_mutedSources.remove(key)) {
+        _mutedSources.add(key);
+      }
+    });
+    widget.onToggleMutedSource?.call(key);
+  }
+
+  void _toggleLabel(String labelKey) {
+    setState(() {
+      if (!_mutedLabels.remove(labelKey)) {
+        _mutedLabels.add(labelKey);
+      }
+    });
+    widget.onToggleMutedLabel?.call(labelKey);
+  }
+
+  void _selectSeverity(int value) {
+    setState(() => _minSeverity = value);
+    widget.onChangeMinSeverity?.call(value);
+  }
+
+  void _reset() {
+    setState(() {
+      _mutedSources.clear();
+      _mutedLabels.clear();
+      _minSeverity = 0;
+    });
+    widget.onReset?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final hasActive =
+        _mutedSources.isNotEmpty || _mutedLabels.isNotEmpty || _minSeverity > 0;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          ShiftSpacing.side,
+          0,
+          ShiftSpacing.side,
+          ShiftSpacing.large,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Sources & Noise Control',
+                    style: ShiftTypography.narrow.sheetTitle.toTextStyle(
+                      color: palette.colors.ink,
+                      platform: palette.platform,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey<String>('camera_sources_reset_button'),
+                  onPressed: hasActive || widget.onReset != null
+                      ? _reset
+                      : null,
+                  child: const Text('Reset filters'),
+                ),
+              ],
+            ),
+            const SizedBox(height: ShiftSpacing.small),
+            Text(
+              'Event sources',
+              style: ShiftTypography.label
+                  .toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  )
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final spec in _sourceSpecs)
+                  _ToggleMuteChip(
+                    key: ValueKey<String>('camera_source_toggle_${spec.key}'),
+                    label:
+                        '${spec.label} ${widget.sourceCounts[spec.key] ?? 0}',
+                    muted: _mutedSources.contains(spec.key),
+                    onTap: widget.onToggleMutedSource == null
+                        ? null
+                        : () => _toggleSource(spec.key),
+                  ),
+              ],
+            ),
+            const SizedBox(height: ShiftSpacing.medium),
+            Text(
+              'Minimum severity',
+              style: ShiftTypography.label
+                  .toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  )
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final sev in _severitySpecs)
+                  _CompactFilterChip(
+                    key: ValueKey<String>(
+                      'camera_severity_option_${sev.value}',
+                    ),
+                    label: sev.label,
+                    selected: _minSeverity == sev.value,
+                    onTap: widget.onChangeMinSeverity == null
+                        ? null
+                        : () => _selectSeverity(sev.value),
+                  ),
+              ],
+            ),
+            if (widget.labelCounts.isNotEmpty) ...<Widget>[
+              const SizedBox(height: ShiftSpacing.medium),
+              Text(
+                'Labels (tap to mute)',
+                style: ShiftTypography.label
+                    .toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
+                    )
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  for (final facet in widget.labelCounts)
+                    _ToggleMuteChip(
+                      key: ValueKey<String>(
+                        'camera_label_toggle_${facet.labelKey}',
+                      ),
+                      label: '${facet.label} ${facet.count}',
+                      muted: _mutedLabels.contains(facet.labelKey),
+                      onTap: widget.onToggleMutedLabel == null
+                          ? null
+                          : () => _toggleLabel(facet.labelKey),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: ShiftSpacing.medium),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ToggleMuteChip extends StatelessWidget {
+  const _ToggleMuteChip({
+    super.key,
+    required this.label,
+    required this.muted,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool muted;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final bg = muted
+        ? palette.colors.subtle
+        : palette.colors.brand.withValues(alpha: 0.14);
+    final border = muted
+        ? palette.colors.line
+        : palette.colors.brand.withValues(alpha: 0.55);
+    final fg = muted ? palette.colors.muted : palette.colors.ink;
+    return Material(
+      color: bg,
+      shape: StadiumBorder(side: BorderSide(color: border, width: 0.9)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                muted ? Icons.visibility_off_outlined : Icons.check_rounded,
+                size: 13,
+                color: fg,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: ShiftTypography.caption
+                    .toTextStyle(color: fg, platform: palette.platform)
+                    .copyWith(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      decoration: muted ? TextDecoration.lineThrough : null,
+                    ),
+              ),
+            ],
+          ),
         ),
       ),
     );

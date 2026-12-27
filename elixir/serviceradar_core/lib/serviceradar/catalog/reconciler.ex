@@ -1349,7 +1349,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
         :ok
 
       rule ->
-        case Ash.destroy(rule, actor: @reconciler_actor) do
+        case Ash.destroy(rule, action: :destroy, actor: @reconciler_actor) do
           :ok -> :ok
           {:error, err} -> {:error, err}
         end

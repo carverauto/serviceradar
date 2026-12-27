@@ -57,7 +57,7 @@ of the proposal's base commit and will drift.
   - Undoing merges that name evidence made in the past. They stand; open check OC4 counts them
     so an operator can review them through the existing unmerge path.
   - Changing address-based behavior (the manual creator's IP match and duplicate merge, the
-    credential resolver's IP arm, the AWX unanchored-holder address match). Those follow
+    credential resolver's IP arm). Those follow
     "Address Is Evidence, Not Identity" and are out of scope.
   - Read-only diagnostics that take a hostname as input (the MCP `trace_device_identity` tool,
     SRQL filters). They identify nothing.
@@ -124,32 +124,13 @@ evaluated once under the new rules (requirement "Blocked Components Are Not Retr
 Unchanged").
 
 ### D4. AWX host-label agreement is a review and claims nothing (A5)
-`host_labels_agree?/2` no longer feeds `ip_holder_corroboration/4` or `awx_claim_type/2`:
-- the `"ip_host_name"` corroboration is removed; an address match is accepted only by an
-  overlapping universally administered MAC, a Proxmox guest anchor, or a holder without MACs,
-  and a MAC contradiction still refuses it;
-- the claim type is `:host_inventory_record` only for a MAC match; every other accepted match
-  claims as `:managed_child_asset`, which an agent-managed device refuses;
-- when the address holder's label agrees but no non-name evidence accepted the match, the AWX
-  update stays on its own record and the pair is recorded per D1 with source `awx_host_name`.
-
-This supersedes `add-awx-host-address-corroboration` (see proposal). The consequence is that an
-AWX host whose only link to an agent-managed device is its name at that address stays a
-separate record, carrying `ansible_managed`, until an operator merges the pair from the queue.
+D15 defines when to open the D1 review. It supersedes
+`add-awx-host-address-corroboration` (see proposal).
 
 ### D5. AWX legacy name-keyed ids are retired as lookup keys (A7)
-- The AWX plugin stops computing `awxLegacyIDs` and stops emitting `legacy_integration_ids`.
-- Core ignores `awx:host:` values wherever it reads legacy integration ids, in the same place
-  it already drops ambiguous Proxmox values (`Ids.get_identifier_values(:integration_id, _)`),
-  and `lookup_awx_integration_owner/2` reads only controller-scoped ids. Because those are
-  unique per live record, its `ORDER BY last_seen DESC LIMIT 1` pick is replaced by "exactly one
-  owner, otherwise none".
-- `AwxSourceRetirement` keeps archiving `awx:host:` rows it finds, which is the cleanup path for
-  any that remain. Independently of a retirement, task 3.8 archives the live `awx:host:` rows
-  and migrates or archives `awx:host:` references held in device
-  metadata (`integration_id` and `legacy_integration_ids`), not only identifier rows; OC2 found
-  such references on one deployment. Removing a reference merges or splits no device. An older plugin that still sends legacy ids during a rolling upgrade is
-  harmless, because core ignores them.
+See D15 for core admission, migration and plugin rollout. Core ignores legacy ids from
+older plugins during rolling upgrades. `AwxSourceRetirement` still archives any remaining
+legacy rows during source retirement.
 
 ### D6. Derived integration ids never key on a name (A6)
 `prefixed_identifier/2` becomes: plugin-supplied integration id (already preferred by
@@ -283,6 +264,97 @@ them after this change would replay wording this change removes, and archiving
 `add-awx-host-address-corroboration` after this change would overwrite this change's copy of
 "Hostname Agreement Is Not Identity". Task group 0 amends or archives each before this change is
 archived. This proposal does not edit them, to keep its diff to its own change directory.
+
+
+### D15. AWX admission rules (A5, A7; consolidates D4 and D5)
+PR 2b implements AWX admission directly from this single settled, fail-closed,
+partition-scoped contract. Neither an address (including a Proxmox guest's address) nor a
+name attaches an AWX observation. A refused address can trigger an
+`active_ip_conflict` record. Only an AWX-reported address held by another eligible
+endpoint with an agreeing first DNS label triggers a D1 `awx_host_name` review.
+
+**Terms**
+- **Scope**: every lookup runs in the observation's partition (`ocsf_devices.partition`
+  and `COALESCE(device_identifiers.partition, 'default')`), including guest NIC
+  holders, active-IP checks, and hostname reviews.
+- **Scoped primary**: valid `awx:v2:<controller_id>:host:<positive_int>`. A
+  scoped primary with no owner or accepted MAC match seeds its device from the partition and scoped
+  primary alone, so every observation of it in a batch lands on one receiver
+  before same-batch MAC refusal runs, and that refusal covers every
+  observation of a refused scoped host. A derived uid naming a deleted or
+  source-retired row reseeds until it names an eligible one. An admitted
+  receiver keeps its identity at the write boundary and never adopts an
+  address holder or merges an IP-alias holder.
+- **Admissible MAC**: normalized, universally administered, unicast, non-reserved
+  MAC accepted by `SourceCorroboration.hardware_macs/1`. Holder counting and MAC
+  writes use this same set.
+- **Eligible endpoint**: `deleted_at IS NULL AND source_retired_at IS NULL`.
+- **MAC holder**: distinct eligible device in scope holding an admissible MAC in
+  `ocsf_devices.mac`, `device_identifiers` (`identifier_type = 'mac'`), or a
+  matching non-loopback Proxmox guest NIC (positive VMID, compatible node when
+  both nodes are known). Holders are counted across all three before testing
+  claim eligibility; when a device matches both as a guest and directly, the
+  guest match takes precedence (`:managed_child_asset`).
+- **MAC set refusal**: if any reported admissible MAC is refused (unclaimable,
+  vetoed, or ambiguous), the entire incoming MAC set is cleared and none of its
+  MACs is written or used to seed a device.
+
+**Resolved decisions (open questions #3-#8)**
+- **Q3 (no valid scoped primary, unheld and unrefused admissible MACs)**: keep
+  deterministic MAC-seeded device (consistent with D6 / `BatchResolver`), with
+  no derived `awx:host:` integration id.
+- **Q4 (no valid scoped primary, address-only IP + hostname)**: skip and count
+  as `:no_identity_evidence`. Explicit AWX carve-out in `Integration Identifiers
+  Are Not Name-Keyed`.
+- **Q5 (no valid scoped primary, only locally administered MAC)**: skip and
+  count as `:no_identity_evidence`. Explicit AWX carve-out in the same spec
+  requirement. With a valid scoped primary, the record is admitted under it and
+  the locally administered MAC is excluded from matching and writes.
+- **Q6 (observation fold attribution and multiple AWX memberships)**:
+  - *Q6a*: carry transient per-observation `:address_claims` (and
+    `:awx_refused_address_claims`) through `DeviceRecords` and `DeviceWrites`
+    (dropped before DB insert), resolving conflict attribution deterministically
+    by source authority (`armis` > `netbox` > generic > `awx`) independent of
+    input order. Refused AWX addresses suppress alias inputs
+    (`_alias_last_seen_ip`, `ip_alias:`, `interface_ip_alias:`, `alt_ip:`) on
+    that observation only.
+  - *Q6b*: persist additive JSONB map `metadata.awx_memberships` keyed by
+    `"<controller_id>:<inventory_id>:<host_id>"` (merged additively on fold and
+    in upsert SQL while retaining `metadata.awx` for compatibility).
+    `AwxMembershipReconciler` and `AwxSourceRetirement` read and prune per
+    controller tuple so retiring or folding one membership never drops another.
+- **Q7 (owner-plus-one-MAC-holder merge claim-type rule)**: keep claim-type
+  refusal enforced (fail-closed). A guest NIC match requests
+  `:managed_child_asset` and refuses an agent-managed device; direct universal
+  MAC matches request `:host_inventory_record`. On refusal or merge-guard veto,
+  no merge occurs and the owner keeps the update without the disputed MAC.
+- **Q8 (same-batch claims of a previously unseen admissible MAC by >=2 distinct
+  receivers in one partition)**: refuse as a full MAC-set refusal on every
+  competing observation and record `ambiguous_awx_mac_owners` naming the first
+  two receiver UIDs in sorted UID order. Same-receiver duplicates do not
+  conflict.
+
+**Sanitization, legacy keys, and migration**
+- `PluginResultIngestor.ingest/2` and `ingest_durable/3` call
+  `DeviceDiscoveryIngestor.sanitize_awx_payload/1` before persisting
+  `service_status.details` or writing state: extract admissible MACs and Proxmox
+  link fields (VMID, node, vmtype) plus allowed `ansible_host`, keep membership
+  tuple fields, then strip raw `variables` from `metadata.awx`, `metadata`, and
+  the device map.
+- `IntegrationIdentity.ambiguous_name_keyed?/1` rejects retired `awx:host:`
+  keys; discovery and `Sync.Normalize.strip_retired_awx_ids/1` strip them;
+  the scoped-owner lookup returns an owner only on a single eligible match
+  (never `ORDER BY last_seen DESC LIMIT 1`). Admission lookups are batched per
+  partition, a failed lookup refuses the batch, and the admitted device is
+  pinned through generic resolution so no identifier, address or MAC-sibling
+  match substitutes another endpoint.
+- Migration `20261227040000_archive_awx_name_keyed_identifiers` archives live
+  `awx:host:` `integration_id` rows with reason `awx_name_keyed` and strips
+  `awx:host:` from `integration_id`/`integrationId`/`legacy_integration_ids`/
+  `legacyIntegrationIds` on live and soft-deleted devices, dropping empty keys.
+- Deferred to PR 3: task 3.5 (`awxLegacyIDs` Go removal), AWX DNS-only host
+  reporting, Proxmox `ip_match?`/`awx_match?` re-attach removal, and Axis
+  hostname camera id removal.
 
 ## Risks / Trade-offs
 - More review tasks, fewer automatic convergences. A genuine Armis re-key that reports a new

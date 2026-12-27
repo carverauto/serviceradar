@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/shift_theme.dart';
 import 'camera_controls.dart';
 import 'camera_models.dart';
+import 'camera_playback_scrubber.dart';
 import 'camera_ptz_controller.dart';
 
 /// Full-bleed immersive camera viewer pushed via [Navigator] so the active
@@ -32,7 +33,15 @@ class CameraFullscreenPage extends StatefulWidget {
     required this.onBackToLive,
     this.showOverlays,
     this.onToggleOverlays,
+    this.activeWindow,
+    this.playbackPosition,
+    this.playbackDuration,
+    this.activeWindowMarkers,
+    this.onSeek,
     this.initialPtzVisible = false,
+    this.canEnterPip,
+    this.onEnterPip,
+    this.isInPipWindow,
   });
 
   final CameraSource camera;
@@ -54,7 +63,15 @@ class CameraFullscreenPage extends StatefulWidget {
   final VoidCallback onBackToLive;
   final bool Function()? showOverlays;
   final VoidCallback? onToggleOverlays;
+  final CameraPlaybackWindow? Function()? activeWindow;
+  final Duration Function()? playbackPosition;
+  final Duration? Function()? playbackDuration;
+  final List<CameraEventMarker> Function()? activeWindowMarkers;
+  final ValueChanged<Duration>? onSeek;
   final bool initialPtzVisible;
+  final bool Function()? canEnterPip;
+  final VoidCallback? onEnterPip;
+  final bool Function()? isInPipWindow;
 
   @override
   State<CameraFullscreenPage> createState() => _CameraFullscreenPageState();
@@ -122,6 +139,18 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
           final liveActive = widget.isLiveActive();
           final hasProfiles = widget.camera.streamProfiles.isNotEmpty;
           final supportsPtz = _supportsPtzMovement;
+          final inPipWindow = widget.isInPipWindow?.call() ?? false;
+          final showPipButton =
+              (widget.canEnterPip?.call() ?? false) &&
+              widget.onEnterPip != null;
+          if (inPipWindow) {
+            return Center(
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: widget.buildVideoStage(context),
+              ),
+            );
+          }
 
           return Stack(
             fit: StackFit.expand,
@@ -204,12 +233,16 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                                         ),
                                       ),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        badge,
-                                        style: const TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
+                                      Flexible(
+                                        child: Text(
+                                          badge,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -231,6 +264,17 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                                   selectedProfileId: widget.selectedProfileId(),
                                   onSelect: widget.onSelectProfile,
                                 ),
+                              ),
+                            ],
+                            if (showPipButton) ...<Widget>[
+                              const SizedBox(width: 8),
+                              _HudCircleButton(
+                                key: const ValueKey<String>(
+                                  'camera_fullscreen_pip_button',
+                                ),
+                                icon: Icons.picture_in_picture_alt_rounded,
+                                tooltip: 'Picture in Picture',
+                                onPressed: widget.onEnterPip!,
                               ),
                             ],
                             if (!recordingMode && supportsPtz) ...<Widget>[
@@ -338,6 +382,22 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                           ],
                         ),
                       ),
+                      if (widget.activeWindow?.call() != null &&
+                          widget.onSeek != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                          child: CameraPlaybackScrubber(
+                            window: widget.activeWindow!.call()!,
+                            position:
+                                widget.playbackPosition?.call() ??
+                                Duration.zero,
+                            duration: widget.playbackDuration?.call(),
+                            markers:
+                                widget.activeWindowMarkers?.call() ?? const [],
+                            onSeek: widget.onSeek!,
+                            onDarkOverlay: true,
+                          ),
+                        ),
                       CameraRecordedTransportBar(
                         isPlaying: widget.isPlayingRecording(),
                         onPrevious: widget.onPreviousBlock,

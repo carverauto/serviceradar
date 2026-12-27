@@ -362,7 +362,8 @@ core's inventory projection, the subject list core reads, and the generator's
 required-files check, so the three cannot drift. The files that are copies of
 another identity's certificate (flowgger, otel, netflow-collector) are not
 identities and are not listed. Disabling vantage removes the addon media worker
-from this inventory even if the Secret still holds its certificate.
+from this inventory even if the Secret still holds its certificate, and the
+telemetry writer identity is listed only while telemetryWriter.enabled is true.
 */}}
 {{- define "serviceradar.natsChartIdentities" -}}
 - {file: "tools.pem", cn: "serviceradar-tools"}
@@ -378,6 +379,9 @@ from this inventory even if the Secret still holds its certificate.
 - {file: "falcosidekick.pem", cn: "serviceradar-falcosidekick"}
 - {file: "trivy-sidecar.pem", cn: "serviceradar-trivy-sidecar"}
 - {file: "k8s-inventory.pem", cn: "serviceradar-k8s-inventory"}
+{{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+- {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
+{{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
 - {file: "media-worker.pem", cn: "serviceradar-media-worker"}
 - {file: "vantage.pem", cn: "serviceradar-vantage"}
@@ -1994,6 +1998,20 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
   (dict "id" "aranciniFallback" "stream" "ARANCINI_CAUSAL" "source" "core.eventWriter.streams.ARANCINI_CAUSAL.maxBytes" "value" $ewArancini.maxBytes "replicaSource" "core.eventWriter.streams.ARANCINI_CAUSAL.replicas" "replicaValue" $ewArancini.replicas "counted" false)
 ) -}}
 
+{{- if $v.telemetryWriter.enabled -}}
+{{- $compact := has $profileName (list "compact" "tenant-2g") -}}
+{{- $state := ternary "256Mi" (ternary "8Gi" "1Gi" (eq $profileName "large")) $compact -}}
+{{- $dlq := ternary "128Mi" (ternary "4Gi" "512Mi" (eq $profileName "large")) $compact -}}
+{{- $writerReplicas := ternary 1 3 $compact -}}
+{{- $snmpOverride := trim (toString (default "" (default (dict) $core.extraEnv).SERVICERADAR_JS_SNMP_TRAPS_MAX_BYTES)) -}}
+{{- $snmp := ternary $snmpOverride $state (and (regexMatch "^[0-9]+$" $snmpOverride) (gt (int64 $snmpOverride) 0)) -}}
+{{- $writerSizes := dict "STATE_V1" $state "SNMP_TRAPS" $snmp "TELEMETRY_DLQ_V1" $dlq "TELEMETRY_WRITER_HEALTH" "16Mi" "KV_telemetry_block_leases" "4Mi" "KV_SERVICERADAR_WRITER_LEASES" "4Mi" "KV_SERVICERADAR_WRITER_SNAPSHOTS" "64Mi" "OBJ_SERVICERADAR_WRITER_PAYLOADS" "512Mi" -}}
+{{- range $stream, $size := $writerSizes -}}
+{{- $snapshot := has $stream (list "KV_SERVICERADAR_WRITER_SNAPSHOTS" "OBJ_SERVICERADAR_WRITER_PAYLOADS") -}}
+{{- $entries = append $entries (dict "id" $stream "stream" $stream "source" "telemetryWriter.enabled" "value" $size "replicaSource" "telemetryWriter.enabled" "replicaValue" (ternary 1 $writerReplicas $snapshot) "counted" true) -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* The Vantage addon's media worker creates its jobs and results streams itself at
      fixed sizes, one replica each; the chart cannot change them, so it counts them
      while vantage is enabled. */ -}}
@@ -2411,7 +2429,7 @@ tls://{{ . }}
 {{- define "serviceradar.componentServiceAccount" -}}
 {{- $component := .component -}}
 {{- $values := .values -}}
-{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
+{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
 {{- $neutral := get (default (dict) $values.serviceAccounts) $component -}}
 {{- $fallback := get $defaults $component -}}
 {{- if eq $component "agent" -}}
@@ -2575,6 +2593,54 @@ dnsConfig:
     items:
       - key: {{ printf "%s.conf" . | quote }}
         path: ssl_dist.conf
+{{- end -}}
+
+{{- define "serviceradar.extraFlowEnv" -}}
+        {{- /* Exact EventWriter flow consumer subjects: concrete flows.raw.* only. */ -}}
+        {{- /* flow.host-slice.* is attribution intermediate (joiner), not ocsf consumers. */ -}}
+        {{- /* Whole-token wildcards that cover the raw-flow namespace fail closed. */ -}}
+        {{- $extraFlowSubjects := list -}}
+        {{- $fcConfig := dict -}}
+        {{- if and .Values.flowCollector .Values.flowCollector.config }}
+          {{- $fcConfig = .Values.flowCollector.config -}}
+        {{- end }}
+        {{- range (default list (get $fcConfig "stream_subjects")) }}
+          {{- $subj := . | toString -}}
+          {{- if $subj }}
+            {{- /* Reject any whole-token wildcard filter: *.>, *.raw.>, flows.>, > all cover flows.raw.*. Binary Config::validate is the source of truth for NATS-pattern overlap. */ -}}
+            {{- if regexMatch "(^|\\.)(\\*|\\>)(\\.|$)" $subj }}
+              {{- fail (printf "flowCollector.config.stream_subjects entry %q uses a whole-token NATS wildcard. Use concrete flows.raw.<name> leaves; ownership filters (including *.> / flows.>) leave extensions unconsumed and can overlap events." $subj) -}}
+            {{- end }}
+            {{- if and (ne $subj "flows.raw.netflow") (ne $subj "flows.raw.sflow") (hasPrefix "flows.raw." $subj) }}
+              {{- $extraFlowSubjects = append $extraFlowSubjects $subj -}}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- range (default list (get $fcConfig "listeners")) }}
+          {{- $subj := default "" .subject -}}
+          {{- if $subj }}
+            {{- /* Publish subjects must always be concrete — unconditional wildcard reject. */ -}}
+            {{- if regexMatch "(^|\\.)(\\*|\\>)(\\.|$)" $subj }}
+              {{- fail (printf "flowCollector.config.listeners subject %q uses a whole-token NATS wildcard. Listener publish subjects must be concrete." $subj) -}}
+            {{- end }}
+            {{- if and (ne $subj "flows.raw.netflow") (ne $subj "flows.raw.sflow") (hasPrefix "flows.raw." $subj) }}
+              {{- $extraFlowSubjects = append $extraFlowSubjects $subj -}}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- if $extraFlowSubjects }}
+        - name: EVENT_WRITER_FLOW_EXTRA_SUBJECTS
+          value: {{ $extraFlowSubjects | uniq | join "," | quote }}
+        {{- end }}
+{{- end -}}
+
+{{- define "serviceradar.otelLogsSubject" -}}
+{{- $name := default "logs.otel" (default dict (default dict .Values.logCollector).otlp).logsSubject -}}
+{{- $badBlock := and (regexMatch "^logs[.]v1[.]b[0-9]{3}([.]|$)" $name) (not (regexMatch "^logs[.]v1[.]b(0[0-9]{2}|1[01][0-9]|12[0-7])[.]" $name)) -}}
+{{- if or $badBlock (regexMatch "^logs[.](v1[.]b[0-9]{3}[.])?normalized[.]" $name) (not (regexMatch "^logs[.][a-zA-Z0-9_-]+([.][a-zA-Z0-9_-]+)*$" $name)) -}}
+{{- fail "logCollector.otlp.logsSubject must be a concrete logs subject" -}}
+{{- end -}}
+{{- $name -}}
 {{- end -}}
 
 {{/*

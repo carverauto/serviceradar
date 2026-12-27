@@ -25,6 +25,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
   alias ServiceRadar.Plugins.Validations.AddonPackageApproved
   alias ServiceRadar.Plugins.Validations.NoDuplicateEnabledAddonAssignment
   alias ServiceRadar.Plugins.Validations.NotHeldByActiveRollout
+  alias ServiceRadar.TelemetryWriter.QueueRuleSnapshot
 
   @mutable_fields [
     :addon_package_id,
@@ -89,6 +90,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       primary? true
       require_atomic? false
       validate {NotHeldByActiveRollout, source_type: :assignment}
+      change QueueRuleSnapshot
     end
 
     read :by_package do
@@ -115,11 +117,11 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
 
     create :create do
       accept @create_fields
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
+      change QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -127,11 +129,11 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
 
     update :update do
       accept @mutable_fields
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       change ApplyAddonUpdatePolicyDefaults
       change SetDirectLeafAccess
+      change QueueRuleSnapshot
       validate AddonPackageApproved
       validate NoDuplicateEnabledAddonAssignment
       validate AddonAssignmentParams
@@ -150,10 +152,10 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
     update :promote_rollout do
       require_atomic? false
       accept [:addon_package_id, :rollout_package_id, :rollout_id, :rollout_started_at]
-
       change SetAssignmentAddonId
       change ApplyAddonConfigDefaults
       validate AddonPackageApproved
+      change QueueRuleSnapshot
       validate AddonAssignmentParams
     end
 
@@ -175,6 +177,7 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       accept []
       argument :validity_days, :integer, allow_nil?: false, default: 30
       change IssueDirectLeafAccess
+      change QueueRuleSnapshot
     end
 
     update :mark_direct_access_ready do

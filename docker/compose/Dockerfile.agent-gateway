@@ -16,7 +16,7 @@
 # The build and runtime stages must stay on the same Debian release: the release bundles
 # ERTS and NIFs linked against the build stage's glibc and OpenSSL.
 
-FROM hexpm/elixir:1.20.5-erlang-29.2-debian-trixie-20261123-slim@sha256:0f79ca207fc3e2974f95b5f820361dd771262d91217e9ac4d62a91483fee6b05 AS build
+FROM hexpm/elixir:1.20.5-erlang-29.2.1-debian-trixie-20261218-slim@sha256:c371debfc69922b7effc240b8bf86b8a012c8b8c7edc2279ab3b426f3d867d25 AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \

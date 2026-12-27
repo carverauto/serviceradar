@@ -169,6 +169,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
         end),
       write_gate:
         Keyword.get(opts, :write_gate, %{
+          with_writer_lock: &with_writer_lock/2,
           pause_cluster: &TraceWriteGate.pause_cluster/1,
           drain_cluster: &TraceWriteGate.drain_cluster/1,
           resume_cluster: &TraceWriteGate.resume_cluster/0
@@ -481,20 +482,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     pause_started = state.monotonic_ms.()
     pause_deadline = pause_started + state.pause_bound_ms
 
-    with :ok <- state.write_gate.pause_cluster.(state.pause_bound_ms) do
-      try do
-        with :ok <- drain_within_budget(state, pause_deadline),
-             {:ok, :migrate} <- recheck_layout_for_swap(state, :migrate),
-             :ok <- final_catch_up(state, columns, anchor, pause_deadline),
-             :ok <- ensure_swap_budget(state, pause_deadline),
-             :ok <- drop_views_and_swap(state, pause_deadline),
-             :ok <- align_post_swap_state(state, set_watermark) do
-          {:ok, :swapped}
-        end
-      after
-        _ = state.write_gate.resume_cluster.()
+    with_paused_writers(state, fn ->
+      with :ok <- drain_within_budget(state, pause_deadline),
+           {:ok, :migrate} <- recheck_layout_for_swap(state, :migrate),
+           :ok <- final_catch_up(state, columns, anchor, pause_deadline),
+           :ok <- ensure_swap_budget(state, pause_deadline),
+           :ok <- drop_views_and_swap(state, pause_deadline),
+           :ok <- align_post_swap_state(state, set_watermark) do
+        {:ok, :swapped}
       end
-    end
+    end)
   end
 
   defp drop_views_and_swap(state, pause_deadline) do
@@ -579,25 +576,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     pause_started = state.monotonic_ms.()
     pause_deadline = pause_started + state.pause_bound_ms
 
-    with :ok <- state.write_gate.pause_cluster.(state.pause_bound_ms) do
-      try do
-        bounded_state = with_pause_deadline(state, pause_deadline)
-        since = DateTime.shift(anchor, second: -@catch_up_clock_overlap_seconds)
+    with_paused_writers(state, fn ->
+      bounded_state = with_pause_deadline(state, pause_deadline)
+      since = DateTime.shift(anchor, second: -@catch_up_clock_overlap_seconds)
 
-        with :ok <- drain_within_budget(state, pause_deadline),
-             {:ok, :finish_swap} <- recheck_layout_for_swap(state, :finish_swap),
-             {:ok, hours} <- hours_modified_since(bounded_state, @spans, since),
-             days = hours |> Enum.map(&date_of!/1) |> Enum.uniq() |> Enum.sort(Date),
-             :ok <- derive_days(bounded_state, days, @spans, @summaries_staging),
-             :ok <- ensure_swap_budget(state, pause_deadline),
-             :ok <- exec(state, swap_sql(state, @summaries, @summaries_staging)),
-             :ok <- align_post_swap_state(state, set_watermark) do
-          {:ok, :swapped}
-        end
-      after
-        _ = state.write_gate.resume_cluster.()
+      with :ok <- drain_within_budget(state, pause_deadline),
+           {:ok, :finish_swap} <- recheck_layout_for_swap(state, :finish_swap),
+           {:ok, hours} <- hours_modified_since(bounded_state, @spans, since),
+           days = hours |> Enum.map(&date_of!/1) |> Enum.uniq() |> Enum.sort(Date),
+           :ok <- derive_days(bounded_state, days, @spans, @summaries_staging),
+           :ok <- ensure_swap_budget(state, pause_deadline),
+           :ok <- exec(state, swap_sql(state, @summaries, @summaries_staging)),
+           :ok <- align_post_swap_state(state, set_watermark) do
+        {:ok, :swapped}
       end
-    end
+    end)
   end
 
   # -- Post-swap finish & cleanup ---------------------------------------------
@@ -662,6 +655,44 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
   end
 
   # -- Budget & layout guards -------------------------------------------------
+
+  defp with_paused_writers(state, fun) do
+    with :ok <- state.write_gate.pause_cluster.(state.pause_bound_ms) do
+      try do
+        case state.write_gate do
+          %{with_writer_lock: lock} ->
+            lock.(min(state.pause_bound_ms, state.drain_timeout_ms), fun)
+
+          _ ->
+            fun.()
+        end
+      after
+        _ = state.write_gate.resume_cluster.()
+      end
+    end
+  end
+
+  defp with_writer_lock(budget, fun) do
+    DirectSession.run(fn session ->
+      case Postgrex.transaction(
+             session,
+             fn tx ->
+               Postgrex.query!(tx, "SET LOCAL lock_timeout = '#{max(1, budget)}ms'", [])
+
+               case Postgrex.query(tx, "SELECT pg_advisory_xact_lock($1)", [7_203_950_116],
+                      timeout: budget + @lock_timeout_ms
+                    ) do
+                 {:ok, _} -> fun.()
+                 {:error, _} -> Postgrex.rollback(tx, :pause_bound_exceeded)
+               end
+             end,
+             timeout: :infinity
+           ) do
+        {:ok, result} -> result
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
 
   defp drain_within_budget(state, pause_deadline) do
     remaining = pause_deadline - state.monotonic_ms.() - state.pause_safety_margin_ms

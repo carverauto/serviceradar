@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "port": {
+      "title": "Loopback HTTP port behind the HTTPS proxy",
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "default": 9847
+    }
+  }
+}

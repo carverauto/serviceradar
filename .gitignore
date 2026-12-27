@@ -266,6 +266,11 @@ elixir/**/deps
 elixir/**/.elixir_ls/
 elixir/**/erl_crash.dump
 elixir/**/priv/resource_snapshots/
+!elixir/serviceradar_core/priv/resource_snapshots/
+elixir/serviceradar_core/priv/resource_snapshots/*
+!elixir/serviceradar_core/priv/resource_snapshots/repo/
+elixir/serviceradar_core/priv/resource_snapshots/repo/*
+!elixir/serviceradar_core/priv/resource_snapshots/repo/platform.ansible_weekly_delegations/
 elixir/**/priv/static/assets/
 
 *.pdb

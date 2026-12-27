@@ -196,6 +196,11 @@ pub(super) fn apply_filter<'a>(
         "device_uid_exact" => {
             query = apply_device_uid_exact_filter(query, filter)?;
         }
+        key @ ("repository" | "endpoint_id" | "outcome" | "environment" | "workflow_id"
+        | "head_branch") => {
+            let path = format!("unmapped #>> '{{log_attributes,{key}}}'");
+            query = apply_metadata_exact_filter(query, filter, &[&path], key, true)?;
+        }
         "episode_uid" => {
             query = apply_metadata_exact_filter(
                 query,
@@ -919,6 +924,12 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
         | "uid"
         | "source_device_uid"
         | "device_uid_exact"
+        | "repository"
+        | "endpoint_id"
+        | "outcome"
+        | "environment"
+        | "workflow_id"
+        | "head_branch"
         | "episode_uid"
         | "source_event_id"
         | "service_radar_device_uid"

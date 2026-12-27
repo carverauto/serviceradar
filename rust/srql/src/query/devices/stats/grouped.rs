@@ -104,8 +104,7 @@ fn build_grouped_stats_order_clause(
 
     let mut parts = Vec::new();
     for clause in &plan.order {
-        let (expr, nulls) = if clause.field.eq_ignore_ascii_case(alias) || clause.field == "count"
-        {
+        let (expr, nulls) = if clause.field.eq_ignore_ascii_case(alias) || clause.field == "count" {
             ("COUNT(*)".to_string(), "")
         } else if let Some(group_field) = group_fields
             .iter()

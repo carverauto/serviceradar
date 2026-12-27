@@ -342,7 +342,7 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
     _, _ -> nil
   end
 
-  # Mirror `AuditHistory.list_recent/1`'s per-resource `read_versions/6`: it
+  # Mirror `AuditHistory.list_recent/1`'s per-resource `read_versions/7`: it
   # isolates every resource behind a `rescue -> []` and treats `{:error, _}` as
   # empty, so one resource whose `<Resource>.Version` table is unavailable (e.g.
   # not migrated on this deployment, or an RBAC/read failure) is dropped rather

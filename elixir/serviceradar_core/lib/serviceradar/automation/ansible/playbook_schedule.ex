@@ -1,12 +1,8 @@
 defmodule ServiceRadar.Automation.Ansible.PlaybookSchedule do
   @moduledoc """
-  A recurring schedule that fires `PlaybookRun`s at a cron cadence.
-
-  ScheduleEvaluatorWorker (AshOban) reads enabled rows, evaluates their cron
-  expressions against `last_evaluated_at` / `next_run_at`, and creates a new
-  `PlaybookRun` per fire. When the previous run is still non-terminal and
-  `allow_concurrent = false`, the worker records `skipped_overlap` on the
-  schedule's audit trail and skips the fire.
+  Legacy cron schedule retained for evaluation history. Setting `enabled`
+  does not grant launch authority. See `ScheduleEvaluatorWorker` for how
+  these rows and reviewed weekly delegations are handled.
   """
 
   use Ash.Resource,

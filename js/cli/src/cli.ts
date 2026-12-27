@@ -5,6 +5,7 @@
 
 import {parseArgs} from "./args.js"
 import {dispatchAuth} from "./auth/index.js"
+import {dispatchAnsible} from "./ansible.js"
 import {dispatchDashboard} from "./dashboard/index.js"
 import {dispatchDevices} from "./devices/index.js"
 import {doctorCommand, printVersion} from "./doctor.js"
@@ -37,6 +38,8 @@ async function main(): Promise<void> {
   if (first === "doctor") {
     return doctorCommand(parseArgs(rest))
   }
+
+  if (first === "ansible") return dispatchAnsible(rest)
 
   if (first === "auth") {
     const [authSub = "help", ...authRest] = rest
@@ -112,6 +115,7 @@ Usage:
   serviceradar-cli doctor
 
 Groups:
+  ansible     Review and launch AWX operations. See serviceradar-cli ansible help.
   auth        Authenticate against a ServiceRadar instance and manage stored credentials.
   dashboard   Author and operate ServiceRadar dashboard packages.
   devices     Bulk import devices and cameras (JSON/CSV) and emit templates.

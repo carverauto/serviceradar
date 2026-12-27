@@ -10,6 +10,8 @@ defmodule ServiceRadar.Integrations do
   use Ash.Domain
 
   resources do
+    resource ServiceRadar.Webhooks.Endpoint
+    resource ServiceRadar.Webhooks.Receipt
     resource ServiceRadar.Integrations.HorizonSettings
     resource ServiceRadar.VulnerabilityService.Settings
     resource ServiceRadar.Integrations.IntegrationSource

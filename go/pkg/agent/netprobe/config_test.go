@@ -27,6 +27,8 @@ import (
 	netprobepb "github.com/carverauto/serviceradar/proto/agent/netprobe/v1"
 )
 
+const testFingerprintIP = "192.0.2.10"
+
 func TestParseVisibilityConfig(t *testing.T) {
 	parsed := ParseVisibilityConfig(&monitoringpb.VisibilityConfig{
 		Enabled:                 true,

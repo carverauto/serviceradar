@@ -179,3 +179,72 @@ func TestBuildDiscoveredHostEmitsProxmoxLinkMetadata(t *testing.T) {
 		t.Fatalf("unexpected proxmox metadata in awx block: %#v", awxBlock)
 	}
 }
+
+func TestAWXProxmoxRefReadsOnlyRootYAMLKeys(t *testing.T) {
+	cases := map[string]string{
+		"uniformly indented root": "  proxmox_vmid: 207\n  proxmox_node: pve-01\n  ansible_host: 192.0.2.107\n",
+		"nested child mapping": "---\nproxmox_vmid: 207\nproxmox_node: pve-01\n" +
+			"backup:\n  proxmox_vmid: 999\n  proxmox_node: pve-09\n",
+	}
+
+	for name, vars := range cases {
+		t.Run(name, func(t *testing.T) {
+			vmid, node, _ := awxProxmoxRef(vars)
+			if vmid != 207 || node != "pve-01" {
+				t.Fatalf("awxProxmoxRef(%q) = (%d, %q), want (207, \"pve-01\")", vars, vmid, node)
+			}
+		})
+	}
+
+	if vmid, node, _ := awxProxmoxRef("backup:\n  proxmox_vmid: 999\n  proxmox_node: pve-09\n"); vmid != 0 || node != "" {
+		t.Fatalf("nested-only keys must not be read, got (%d, %q)", vmid, node)
+	}
+}
+
+func TestAWXAnsibleHostReadsOnlyRootYAMLKeys(t *testing.T) {
+	cases := map[string]string{
+		"nested before root":   "backup:\n  ansible_host: 192.0.2.20\nansible_host: 192.0.2.21\n",
+		"nested ssh host":      "backup:\n  ansible_ssh_host: 192.0.2.20\nansible_ssh_host: 192.0.2.21\n",
+		"root host precedence": "ansible_ssh_host: 192.0.2.22\nansible_host: 192.0.2.21\n",
+	}
+
+	for name, vars := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := extractAnsibleHostFromVariables(vars); got != "192.0.2.21" {
+				t.Fatalf("extractAnsibleHostFromVariables(%q) = %q, want 192.0.2.21", vars, got)
+			}
+		})
+	}
+}
+
+func TestAWXProxmoxRefSkipsCommentedDocumentMarker(t *testing.T) {
+	for _, marker := range []string{"--- # inventory", "---\t", "... # end"} {
+		vars := marker + "\n  proxmox_vmid: 207\n  proxmox_node: pve-01\n  proxmox_net0: virtio=00:00:5E:00:53:14\n"
+		vmid, node, _ := awxProxmoxRef(vars)
+		if vmid != 207 || node != "pve-01" {
+			t.Fatalf("awxProxmoxRef(%q) = (%d, %q), want (207, \"pve-01\")", vars, vmid, node)
+		}
+	}
+}
+
+func TestAWXYAMLScalarsDropWhitespaceComments(t *testing.T) {
+	cases := map[string]string{
+		"tab comment":           "ansible_host: 192.0.2.21\t# management\n",
+		"space comment":         "ansible_host: 192.0.2.21 # management\n",
+		"double quoted comment": "ansible_host: \"192.0.2.21\"\t# management\n",
+		"single quoted":         "ansible_ssh_host: '192.0.2.21'\n",
+	}
+
+	for name, vars := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := extractAnsibleHostFromVariables(vars); got != "192.0.2.21" {
+				t.Fatalf("extractAnsibleHostFromVariables(%q) = %q, want 192.0.2.21", vars, got)
+			}
+		})
+	}
+
+	vmid, node, _ := awxProxmoxRef("proxmox_vmid: 207\t# guest\nproxmox_node: pve-01\t# node\n")
+	if vmid != 207 || node != "pve-01" {
+		t.Fatalf("awxProxmoxRef = (%d, %q), want (207, \"pve-01\")", vmid, node)
+	}
+}

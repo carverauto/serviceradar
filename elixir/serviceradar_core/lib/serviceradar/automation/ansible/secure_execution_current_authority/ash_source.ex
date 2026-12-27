@@ -10,6 +10,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority.AshSou
 
   @behaviour ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority.Source
 
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Automation.CallbackGrants.CurrentAuthorityAshSource
 
   @impl true
@@ -17,12 +18,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority.AshSou
     to: CurrentAuthorityAshSource
 
   @impl true
-  defdelegate load_memberships(membership_ids), to: CurrentAuthorityAshSource
+  defdelegate load_memberships(membership_ids), to: LaunchTargets
 
   @impl true
   defdelegate load_current_binding(controller_id, job_template_id),
     to: CurrentAuthorityAshSource
 
   @impl true
-  defdelegate active_holds(device_uids), to: CurrentAuthorityAshSource
+  defdelegate active_holds(device_uids), to: LaunchTargets
 end

@@ -19,9 +19,14 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
   @ordinary 1_048_576
   @definition 4_194_304
+  # The `:read_length` default of `Plug.Parsers.MULTIPART`: its first read
+  # returns this many bytes of a longer body.
+  @first_read 1_000_000
   @multipart "multipart/form-data; boundary=synthetic"
   @pack_import "/api/v2/catalog/packs/import"
   @part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"\r\n\r\n)
+  @file_part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"; filename="example.bin"\r\n\r\n)
+  @closing_boundary "\r\n--synthetic--\r\n"
   @missing_upload {400, "import requires a file upload, archive_base64, or files map"}
   @invalid_agent {400, "invalid_agent"}
 
@@ -93,7 +98,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
   # RFC 9112, section 9.6: a server that does not read a body to its end sends
   # `connection: close` and closes the connection after the response.
-  test "PUT /api/plugin-packages/:id/blob over the upload limit closes the HTTP/1.1 connection", %{conn: _conn} do
+  test "PUT /api/plugin-packages/:id/blob closes the HTTP/1.1 connection only over the upload limit", %{conn: _conn} do
     limit = 16
     storage = Application.get_env(:serviceradar_web_ng, :plugin_storage)
     Application.put_env(:serviceradar_web_ng, :plugin_storage, Keyword.put(storage, :max_upload_bytes, limit))
@@ -127,6 +132,17 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     end)
 
     refute Storage.blob_exists?(object_key)
+
+    socket = HTTPWire.open_http1(port)
+    body = String.duplicate("a", limit)
+
+    for attempt <- ["first", "second"] do
+      {status, response_headers, response} = HTTPWire.http1(socket, "PUT", path, headers, body)
+      assert {status, response} == {201, ""}, attempt
+      assert List.keyfind(response_headers, "connection", 0) == nil, attempt
+    end
+
+    assert Storage.blob_exists?(object_key)
   end
 
   test "PUT /api/plugin-packages/:id/blob rejects a token after the package is approved", %{
@@ -347,18 +363,30 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   # Each document but the last parses, so the pack import answers that it has no
   # pack file. Without a boundary the parser reads no part and leaves the body
   # unread. A field past the 1 MiB budget for fields is the parser's refusal.
+  #
+  # After the parser, the server reads and discards up to @ordinary bytes. The
+  # two bodies that do not end within that are one byte longer than what the
+  # server reads. A client that still has much to send when the server closes
+  # gets a reset, which can discard the response before the test reads it.
   defp multipart_cases do
-    complete = @part <> "example\r\n--synthetic--\r\n"
+    complete = @part <> "example" <> @closing_boundary
 
     [
       {"complete", @multipart, complete, true, @missing_upload},
       {"short epilogue", @multipart, complete <> "epilogue", true, @missing_upload},
-      {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
-      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
-      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> "\r\n--synthetic--\r\n", false,
+      {"end in the second read", @multipart, upload(2 * @first_read), true, @missing_upload},
+      {"epilogue after the first read", @multipart, upload(@first_read) <> "epilogue", true, @missing_upload},
+      {"epilogue past the budget", @multipart, pad(complete, @first_read + @ordinary + 1), false, @missing_upload},
+      {"no boundary", "multipart/form-data", pad(@part, @ordinary + 1), false, @missing_upload},
+      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> @closing_boundary, false,
        {400, "malformed_request"}}
     ]
   end
+
+  # A file upload of exactly `size` bytes that ends with its closing boundary.
+  defp upload(size), do: pad(@file_part, size - byte_size(@closing_boundary)) <> @closing_boundary
+
+  defp pad(prefix, size), do: prefix <> :binary.copy("a", size - byte_size(prefix))
 
   defp answer(status, body), do: {status, Jason.decode!(body)["error"]}
 

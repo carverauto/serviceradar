@@ -23,6 +23,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Automation.Ansible.HardenedLaunchPlan
   alias ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher.AshAdapter
+  alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.Targeting
   alias ServiceRadar.Automation.Ansible.VariableSchema
   alias ServiceRadar.Automation.CallbackGrants.ActionContract
@@ -30,7 +31,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Edge.AgentCommandBus
 
   @launch_permission "ansible.runs.launch"
-  @max_targets 500
+  @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @request_source ~r/\A[a-z][a-z0-9_.:-]{0,127}\z/
   @forbidden_request_keys MapSet.new([
                             "ansible_host",
@@ -84,12 +85,14 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
 
     with {:ok, normalized} <- validate_request(request),
          {:ok, preflight_state} <- load_launch_state(normalized, adapter, now),
+         :ok <- check_delegation(opts, preflight_state),
          {:ok, dispatcher_identity} <-
            authenticated_edge_principal(preflight_state.controller, opts),
          {:ok, preflight_attestation} <-
            attest_live_preflight(preflight_state, dispatcher_identity, now, opts),
          post_preflight_now = Keyword.get(opts, :post_preflight_now, now),
          {:ok, launch_state} <- load_launch_state(normalized, adapter, post_preflight_now),
+         :ok <- check_delegation(opts, launch_state),
          actor_snapshot =
            actor_snapshot(
              launch_state.current_actor,
@@ -131,6 +134,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
 
   def launch(_request, _opts), do: {:error, :invalid_secure_launch_request}
 
+  defp check_delegation(opts, state) do
+    case Keyword.fetch(opts, :delegation_guard) do
+      :error -> :ok
+      {:ok, guard} -> guard.(state)
+    end
+  end
+
   # Every launch takes this read-only state snapshot twice: once to construct
   # the exact preflight request, then again after the edge response and before
   # any mutable operation/execution is created. The second read is not an
@@ -156,6 +166,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
              normalized.mode,
              now
            ),
+         :ok <- SecureLaunchResolver.validate_addresses(binding, memberships),
          :ok <- require_action_permissions(authorization, callback_contract),
          {:ok, held_device_uids} <- adapter.active_hold_device_uids(scope.device_uids),
          :ok <- reject_active_holds(held_device_uids, scope.device_uids),

@@ -74,7 +74,9 @@ impl StartError {
         match self {
             Self::Rejected(rejection) => rejection.code(),
             Self::Descriptor(CaptureError::NotAllowlisted(_)) => "capture_interface_denied",
-            Self::Descriptor(CaptureError::NotPreOpened(_)) => "capture_restart_required",
+            Self::Descriptor(
+                CaptureError::NotPreOpened(_) | CaptureError::OpenFailedAtStartup(_),
+            ) => "capture_restart_required",
             Self::Descriptor(CaptureError::AlreadyInUse(_)) | Self::AlreadyCapturing(_) => {
                 "capture_session_active"
             }
