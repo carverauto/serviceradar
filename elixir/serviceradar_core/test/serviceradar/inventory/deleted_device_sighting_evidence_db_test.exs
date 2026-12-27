@@ -183,6 +183,10 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
     Device
     |> Ash.Query.filter(hostname == ^hostname and is_nil(deleted_at))
     |> Ash.read!(actor: ctx.actor)
+    |> case do
+      %Ash.Page.Keyset{results: rows} -> rows
+      rows -> rows
+    end
   end
 
   defp sightings(ctx, device_uid) do
