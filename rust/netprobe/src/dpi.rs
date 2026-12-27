@@ -4,6 +4,7 @@ pub mod dhcp;
 pub mod ipp;
 pub mod llmnr;
 pub mod nbns;
+pub mod ot;
 pub mod rtsp_onvif;
 pub mod sip;
 pub mod ssdp;
@@ -14,9 +15,10 @@ use etherparse::{LaxPacketHeaders, LaxPayloadSlice, NetHeaders, TransportHeader}
 use crate::{
     af_xdp_classifier::{canonical_flow_key, transport_protocol},
     census::MacAddress,
-    classifier::{AnchorKey, CaptureFlags, EvidenceFamily, HostSignals},
+    classifier::{AnchorKey, CaptureFlags, EvidenceFamily, HostSignals, ModelState},
     fingerprint::{DpiPayloadContext, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator},
     proto::netprobe::DpiEvent,
+    runtime_config::OtProtocolFlags,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -336,6 +338,228 @@ impl DpiPipeline {
         }
 
         None
+    }
+
+    /// Extract Phase 2 OT / ICS / BMS classification signals for IP-carried
+    /// protocols, gated by explicit opt-in [`OtProtocolFlags`] (all `false` by
+    /// default). L2 PROFINET DCP (`0x8892`) is handled by
+    /// [`Self::observe_profinet_dcp_frame`].
+    #[allow(dead_code)]
+    pub fn observe_ot_classification_packet(
+        packet: &[u8],
+        ot_flags: OtProtocolFlags,
+        capture_flags: CaptureFlags,
+    ) -> Option<(AnchorKey, EvidenceFamily, HostSignals)> {
+        if !ot_flags.any_enabled() {
+            return None;
+        }
+        let (flow, payload) = parse_flow_auto(packet)?;
+        let anchor = ip_anchor(flow.source_ip)?;
+
+        if flow.transport_protocol == "tcp" {
+            match (flow.source_port, flow.destination_port) {
+                (502, _) | (_, 502) if ot_flags.modbus_tcp => {
+                    let obs = ot::modbus_tcp::parse_modbus_tcp(
+                        payload,
+                        flow.source_port,
+                        flow.destination_port,
+                    )?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("modbus_tcp".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ot_model_hint: obs.model_hint,
+                            firmware_version: obs.firmware_version,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (44818, _) | (_, 44818) if ot_flags.ethernet_ip_cip => {
+                    let obs =
+                        ot::ethernet_ip_cip::parse_ethernet_ip(payload, capture_flags.ot_serial)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("ethernet_ip_cip".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ot_vendor_id: obs.vendor_id.map(u32::from),
+                            ot_device_type: obs.device_type_name.map(str::to_owned),
+                            ot_model_hint: obs.model_hint,
+                            firmware_version: obs.firmware_version,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (102, _) | (_, 102) if ot_flags.s7comm => {
+                    let obs = ot::s7comm::parse_s7comm(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("s7comm".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ot_family: obs.family.map(str::to_owned),
+                            ot_model_hint: obs.model_hint,
+                            firmware_version: obs.firmware_version,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (4840, _) | (_, 4840) if ot_flags.opc_ua => {
+                    let obs = ot::opc_ua::parse_opc_ua(payload, capture_flags.opc_ua_url)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("opc_ua".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (20000, _) | (_, 20000) if ot_flags.dnp3 => {
+                    let obs = ot::dnp3::parse_dnp3(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("dnp3".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (2404, _) | (_, 2404) if ot_flags.iec104 => {
+                    let obs = ot::iec104::parse_iec104(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("iec104".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => return None,
+            }
+        }
+
+        if flow.transport_protocol == "udp" {
+            match (flow.source_port, flow.destination_port) {
+                (44818, _) | (_, 44818) if ot_flags.ethernet_ip_cip => {
+                    let obs =
+                        ot::ethernet_ip_cip::parse_ethernet_ip(payload, capture_flags.ot_serial)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("ethernet_ip_cip".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ot_vendor_id: obs.vendor_id.map(u32::from),
+                            ot_device_type: obs.device_type_name.map(str::to_owned),
+                            ot_model_hint: obs.model_hint,
+                            firmware_version: obs.firmware_version,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (2222, _) | (_, 2222) if ot_flags.ethernet_ip_cip => {
+                    let obs = ot::ethernet_ip_cip::parse_cip_implicit_io(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("ethernet_ip_cip".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (47808, _) | (_, 47808) if ot_flags.bacnet_ip => {
+                    let obs = ot::bacnet_ip::parse_bacnet_ip(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("bacnet_ip".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ot_vendor_id: obs.vendor_id,
+                            ot_model_hint: obs.model_hint,
+                            firmware_version: obs.firmware_version,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (20000, _) | (_, 20000) if ot_flags.dnp3 => {
+                    let obs = ot::dnp3::parse_dnp3(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("dnp3".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                (1628, _) | (_, 1628) | (1629, _) | (_, 1629) if ot_flags.cea852_lonworks => {
+                    let obs = ot::cea852_lonworks::parse_cea852_lonworks(payload)?;
+                    return Some((
+                        anchor,
+                        EvidenceFamily::OtIdentity,
+                        HostSignals {
+                            protocol: Some("cea852_lonworks".to_owned()),
+                            ot_role: Some(obs.role.as_str().to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => return None,
+            }
+        }
+
+        None
+    }
+
+    /// Extract Phase 2 L2 PROFINET DCP (`0x8892`) signals, gated by both
+    /// `ot_flags.profinet_dcp` and the explicit per-interface allowlist.
+    #[allow(dead_code)]
+    pub fn observe_profinet_dcp_frame(
+        ethernet_frame: &[u8],
+        interface_name: &str,
+        allowed_interfaces: &[String],
+        ot_flags: OtProtocolFlags,
+        capture_flags: CaptureFlags,
+    ) -> Option<(AnchorKey, EvidenceFamily, HostSignals)> {
+        if !ot_flags.profinet_dcp {
+            return None;
+        }
+        let obs = ot::profinet_dcp::parse_profinet_dcp_ethernet(
+            ethernet_frame,
+            interface_name,
+            allowed_interfaces,
+            capture_flags.profinet_name_of_station,
+        )?;
+        let anchor = AnchorKey::from_mac_or_ip(Some(MacAddress::new(obs.source_mac)), None)?;
+        let mut ot_model_hint = ModelState::Unseen;
+        if let Some(device_type) = obs.device_type.as_deref() {
+            ot_model_hint.add(device_type);
+        }
+        Some((
+            anchor,
+            EvidenceFamily::OtIdentity,
+            HostSignals {
+                protocol: Some("profinet_dcp".to_owned()),
+                ot_role: Some(obs.role.as_str().to_owned()),
+                ot_vendor_id: obs.vendor_id.map(u32::from),
+                ot_model_hint,
+                ..Default::default()
+            },
+        ))
     }
 }
 
@@ -1470,5 +1694,139 @@ mod tests {
             offset = end;
         }
         packets
+    }
+
+    #[test]
+    fn ot_dissectors_are_off_by_default_and_gate_per_protocol() {
+        use crate::{
+            classifier::{CaptureFlags, ClassifierEngine, EvidenceFamily, RulePack},
+            runtime_config::OtProtocolFlags,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        // Synthetic Modbus TCP FC 03 request (client -> tcp/502)
+        let modbus_req = tcp_packet(
+            51234,
+            502,
+            &[
+                0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x01,
+            ],
+        );
+
+        // Default flags must ignore all OT packets.
+        assert!(
+            DpiPipeline::observe_ot_classification_packet(
+                &modbus_req,
+                OtProtocolFlags::default(),
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
+
+        // Enabling a different OT protocol must still ignore Modbus.
+        let only_dnp3 = OtProtocolFlags {
+            dnp3: true,
+            ..Default::default()
+        };
+        assert!(
+            DpiPipeline::observe_ot_classification_packet(
+                &modbus_req,
+                only_dnp3,
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
+
+        // Enabling Modbus classifies the client request as SCADA Level 2.
+        let only_modbus = OtProtocolFlags {
+            modbus_tcp: true,
+            ..Default::default()
+        };
+        let (anchor, family, signals) = DpiPipeline::observe_ot_classification_packet(
+            &modbus_req,
+            only_modbus,
+            CaptureFlags::default(),
+        )
+        .expect("opted-in Modbus parses");
+        assert_eq!(family, EvidenceFamily::OtIdentity);
+
+        let pack = Arc::new(RulePack::bundled().expect("bundled pack valid"));
+        let mut engine =
+            ClassifierEngine::new(pack, 16, Duration::from_secs(60), CaptureFlags::default());
+        let obs = engine
+            .observe(1, anchor, family, signals, 1_000)
+            .expect("Modbus client classifies");
+        assert_eq!(obs.asset_class, "scada_server");
+        assert_eq!(obs.purdue_level, Some(2));
+
+        // Port-only noise on tcp/502 must be rejected even when enabled.
+        let noise = tcp_packet(51234, 502, b"not modbus bytes");
+        assert!(
+            DpiPipeline::observe_ot_classification_packet(
+                &noise,
+                only_modbus,
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
+
+        // PROFINET DCP L2 frame must be rejected without both flag and allowlisted interface.
+        let mut dcp_eth = vec![
+            0x01, 0x0e, 0xcf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5e, 0x00, 0x53, 0x44, 0x88, 0x92,
+            0xfe, 0xff, 0x05, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x02, 0x04,
+            0x00, 0x04, 0x00, 0x00, 0x01, 0x00,
+        ];
+        let allowed = vec!["eth1".to_owned()];
+        assert!(
+            DpiPipeline::observe_profinet_dcp_frame(
+                &dcp_eth,
+                "eth1",
+                &allowed,
+                OtProtocolFlags::default(),
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
+        let only_pn = OtProtocolFlags {
+            profinet_dcp: true,
+            ..Default::default()
+        };
+        assert!(
+            DpiPipeline::observe_profinet_dcp_frame(
+                &dcp_eth,
+                "eth0",
+                &allowed,
+                only_pn,
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
+        let (pn_anchor, pn_family, pn_signals) = DpiPipeline::observe_profinet_dcp_frame(
+            &dcp_eth,
+            "eth1",
+            &allowed,
+            only_pn,
+            CaptureFlags::default(),
+        )
+        .expect("allowlisted PROFINET parses");
+        let pn_obs = engine
+            .observe(1, pn_anchor, pn_family, pn_signals, 2_000)
+            .expect("PROFINET IO device classifies");
+        assert_eq!(pn_obs.asset_class, "io_adapter");
+        assert_eq!(pn_obs.purdue_level, Some(0));
+
+        // Corrupt EtherType rejected.
+        dcp_eth[13] = 0x00;
+        assert!(
+            DpiPipeline::observe_profinet_dcp_frame(
+                &dcp_eth,
+                "eth1",
+                &allowed,
+                only_pn,
+                CaptureFlags::default(),
+            )
+            .is_none()
+        );
     }
 }

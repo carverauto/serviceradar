@@ -289,6 +289,272 @@
       "set": {
         "asset_class": "server"
       }
+    },
+    {
+      "id": "ot-modbus-server-plc",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 820,
+      "confidence": 88,
+      "match": {
+        "protocols_contains": ["modbus_tcp"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "purdue_level": 1,
+        "role": "modbus_server"
+      }
+    },
+    {
+      "id": "ot-modbus-client-scada",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 780,
+      "confidence": 72,
+      "match": {
+        "protocols_contains": ["modbus_tcp"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "scada_server",
+        "purdue_level": 2,
+        "role": "modbus_client"
+      }
+    },
+    {
+      "id": "ot-enip-plc",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 860,
+      "confidence": 92,
+      "match": {
+        "ot_device_types_contains": ["plc"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "purdue_level": 1,
+        "role": "cip_plc"
+      }
+    },
+    {
+      "id": "ot-enip-vfd-drive",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 860,
+      "confidence": 92,
+      "match": {
+        "ot_device_types_contains": ["vfd_drive"]
+      },
+      "set": {
+        "asset_class": "vfd_drive",
+        "purdue_level": 0,
+        "role": "motor_drive"
+      }
+    },
+    {
+      "id": "ot-enip-hmi",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 860,
+      "confidence": 90,
+      "match": {
+        "ot_device_types_contains": ["hmi"]
+      },
+      "set": {
+        "asset_class": "hmi",
+        "purdue_level": 2,
+        "role": "operator_panel"
+      }
+    },
+    {
+      "id": "ot-enip-io-adapter",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 860,
+      "confidence": 90,
+      "match": {
+        "ot_device_types_contains": ["io_adapter"]
+      },
+      "set": {
+        "asset_class": "io_adapter",
+        "purdue_level": 0,
+        "role": "field_io_adapter"
+      }
+    },
+    {
+      "id": "ot-bacnet-bms-controller",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 840,
+      "confidence": 90,
+      "match": {
+        "protocols_contains": ["bacnet_ip"]
+      },
+      "set": {
+        "asset_class": "bms_controller",
+        "purdue_level": 1,
+        "role": "bacnet_controller"
+      }
+    },
+    {
+      "id": "ot-s7-plc-family",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 880,
+      "confidence": 94,
+      "match": {
+        "ot_families_contains": ["s7-300", "s7-400", "s7-1200", "s7-1500"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "vendor_name": "Siemens",
+        "purdue_level": 1,
+        "role": "s7_plc"
+      }
+    },
+    {
+      "id": "ot-opc-ua-server",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 810,
+      "confidence": 85,
+      "match": {
+        "protocols_contains": ["opc_ua"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "opc_ua_server",
+        "purdue_level": 2,
+        "role": "opc_ua_server"
+      }
+    },
+    {
+      "id": "ot-opc-ua-client",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 770,
+      "confidence": 75,
+      "match": {
+        "protocols_contains": ["opc_ua"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "historian",
+        "purdue_level": 3,
+        "role": "opc_ua_client"
+      }
+    },
+    {
+      "id": "ot-dnp3-outstation-rtu",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 850,
+      "confidence": 90,
+      "match": {
+        "protocols_contains": ["dnp3"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "rtu",
+        "purdue_level": 1,
+        "role": "dnp3_outstation"
+      }
+    },
+    {
+      "id": "ot-dnp3-master-scada",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 810,
+      "confidence": 84,
+      "match": {
+        "protocols_contains": ["dnp3"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "scada_server",
+        "purdue_level": 2,
+        "role": "dnp3_master"
+      }
+    },
+    {
+      "id": "ot-iec104-rtu-ied",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 850,
+      "confidence": 90,
+      "match": {
+        "protocols_contains": ["iec104"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "ied",
+        "purdue_level": 1,
+        "role": "iec104_outstation"
+      }
+    },
+    {
+      "id": "ot-iec104-scada-master",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 810,
+      "confidence": 84,
+      "match": {
+        "protocols_contains": ["iec104"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "scada_server",
+        "purdue_level": 2,
+        "role": "iec104_master"
+      }
+    },
+    {
+      "id": "ot-profinet-io-device",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 840,
+      "confidence": 89,
+      "match": {
+        "protocols_contains": ["profinet_dcp"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "io_adapter",
+        "purdue_level": 0,
+        "role": "profinet_io_device"
+      }
+    },
+    {
+      "id": "ot-profinet-controller",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 830,
+      "confidence": 86,
+      "match": {
+        "protocols_contains": ["profinet_dcp"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "purdue_level": 1,
+        "role": "profinet_io_controller"
+      }
+    },
+    {
+      "id": "ot-cea852-lonworks-bms",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 800,
+      "confidence": 84,
+      "match": {
+        "protocols_contains": ["cea852_lonworks"]
+      },
+      "set": {
+        "asset_class": "bms_controller",
+        "purdue_level": 1,
+        "role": "lonworks_node"
+      }
     }
   ]
 }

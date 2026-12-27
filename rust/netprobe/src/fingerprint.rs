@@ -148,6 +148,15 @@ pub struct RecogObservation {
     pub observed_ns: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndpointFingerprintSnapshot {
+    pub key: EndpointKey,
+    pub ja4: Option<String>,
+    pub hassh_client: Option<String>,
+    pub hassh_server: Option<String>,
+    pub recog_matches: Vec<RecogObservation>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct AccumulatedFingerprint {
     ja4: Option<String>,
@@ -316,6 +325,28 @@ impl FingerprintAccumulator {
         if entry.version != version {
             inner.pending_enrichment.insert(key);
         }
+    }
+
+    pub fn drain_all(&self) -> Vec<EndpointFingerprintSnapshot> {
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("fingerprint accumulator lock poisoned");
+        if guard.flows.is_empty() {
+            return Vec::new();
+        }
+        guard.pending_enrichment.clear();
+        guard
+            .flows
+            .drain()
+            .map(|(key, entry)| EndpointFingerprintSnapshot {
+                key,
+                ja4: entry.ja4,
+                hassh_client: entry.hassh.as_ref().map(|pair| pair.client.md5.clone()),
+                hassh_server: entry.hassh.as_ref().map(|pair| pair.server.md5.clone()),
+                recog_matches: entry.recog_matches,
+            })
+            .collect()
     }
 
     /// Starts a new connection on `key` when a SYN with a different initial

@@ -30,7 +30,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51";
+    "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -99,6 +99,9 @@ pub struct CaptureFlags {
     pub dhcp_hostname: bool,
     pub dhcp_vendor_class: bool,
     pub http_uri: bool,
+    pub ot_serial: bool,
+    pub opc_ua_url: bool,
+    pub profinet_name_of_station: bool,
 }
 
 /// Canonical per-host anchor key. A locally administered (randomized) MAC MUST
@@ -163,6 +166,11 @@ pub struct HostSignals {
     pub recog_version: Option<String>,
     pub recog_os_family: Option<String>,
     pub firmware_version: Option<String>,
+    pub ot_role: Option<String>,
+    pub ot_vendor_id: Option<u32>,
+    pub ot_device_type: Option<String>,
+    pub ot_family: Option<String>,
+    pub ot_model_hint: ModelState,
 }
 
 impl fmt::Debug for HostSignals {
@@ -193,6 +201,11 @@ impl fmt::Debug for HostSignals {
             .field("recog_version", &self.recog_version)
             .field("recog_os_family", &self.recog_os_family)
             .field("firmware_version", &self.firmware_version)
+            .field("ot_role", &self.ot_role)
+            .field("ot_vendor_id", &self.ot_vendor_id)
+            .field("ot_device_type", &self.ot_device_type)
+            .field("ot_family", &self.ot_family)
+            .field("ot_model_hint", &self.ot_model_hint)
             .finish()
     }
 }
@@ -248,10 +261,18 @@ pub struct RuleMatch {
     pub recog_product_contains: Vec<String>,
     #[serde(default)]
     pub protocols_contains: Vec<String>,
+    #[serde(default)]
+    pub ot_roles_contains: Vec<String>,
+    #[serde(default)]
+    pub ot_device_types_contains: Vec<String>,
+    #[serde(default)]
+    pub ot_families_contains: Vec<String>,
+    #[serde(default)]
+    pub ot_vendor_ids_exact: Vec<u32>,
 }
 
 impl RuleMatch {
-    fn patterns_mut(&mut self) -> [&mut Vec<String>; 14] {
+    fn patterns_mut(&mut self) -> [&mut Vec<String>; 17] {
         [
             &mut self.dhcp_vendor_class_contains,
             &mut self.dhcp_prl_exact,
@@ -267,6 +288,9 @@ impl RuleMatch {
             &mut self.hassh_exact,
             &mut self.recog_product_contains,
             &mut self.protocols_contains,
+            &mut self.ot_roles_contains,
+            &mut self.ot_device_types_contains,
+            &mut self.ot_families_contains,
         ]
     }
 
@@ -295,6 +319,10 @@ impl RuleMatch {
             && self.hassh_exact.is_empty()
             && self.recog_product_contains.is_empty()
             && self.protocols_contains.is_empty()
+            && self.ot_roles_contains.is_empty()
+            && self.ot_device_types_contains.is_empty()
+            && self.ot_families_contains.is_empty()
+            && self.ot_vendor_ids_exact.is_empty()
     }
 }
 
@@ -327,6 +355,13 @@ impl RulePack {
         if !sha256.eq_ignore_ascii_case(expected_sha256.trim()) {
             bail!("rule pack sha256 {sha256} does not match expected {expected_sha256}");
         }
+        Self::parse(raw, sha256)
+    }
+
+    /// Load an operator-supplied rule pack JSON file without a pinned digest.
+    /// Computes and records the SHA-256 and runs all structural validations.
+    pub fn from_json_unchecked(raw: &str) -> Result<Self> {
+        let sha256 = hex_lower(&Sha256::digest(raw.as_bytes()));
         Self::parse(raw, sha256)
     }
 
@@ -652,6 +687,7 @@ impl FamilyHints {
         self.rule_models.merge(rule_models);
         self.packet_models.merge(&signals.onvif_hardware);
         self.packet_models.merge(&signals.ipp_model_hint);
+        self.packet_models.merge(&signals.ot_model_hint);
         if let Some(model) = signals.mdns_model.as_deref() {
             self.packet_models.add(model);
         }
@@ -1121,22 +1157,42 @@ fn has_disagreement(
 
 fn rule_matches(rule: &ClassificationRule, signals: &HostSignals) -> bool {
     let m = &rule.matcher;
-    contains_any_substr(
+    let check_substr = |value: Option<&str>, patterns: &[String]| {
+        patterns.is_empty() || contains_any_substr(value, patterns)
+    };
+    let check_exact = |value: Option<&str>, patterns: &[String]| {
+        patterns.is_empty() || exact_any(value, patterns)
+    };
+    let check_list = |values: &[String], patterns: &[String]| {
+        patterns.is_empty() || list_contains_any(values, patterns)
+    };
+    let check_u32 = |value: Option<u32>, expected: &[u32]| {
+        expected.is_empty() || value.is_some_and(|v| expected.contains(&v))
+    };
+
+    check_substr(
         signals.dhcp_vendor_class.as_deref(),
         &m.dhcp_vendor_class_contains,
-    ) || exact_any(signals.dhcp_prl_csv.as_deref(), &m.dhcp_prl_exact)
-        || contains_any_substr(signals.ssdp_target_type.as_deref(), &m.ssdp_target_contains)
-        || contains_any_substr(signals.ssdp_server.as_deref(), &m.ssdp_server_contains)
-        || list_contains_any(&signals.nbns_roles, &m.nbns_roles_contains)
-        || list_contains_any(&signals.onvif_types, &m.onvif_types_contains)
-        || contains_any_substr(signals.rtsp_server.as_deref(), &m.rtsp_server_contains)
-        || contains_any_substr(signals.sip_banner.as_deref(), &m.sip_banner_contains)
-        || list_contains_any(&signals.mdns_services, &m.mdns_services_contains)
-        || contains_any_substr(signals.p0f_os_family.as_deref(), &m.p0f_os_family_contains)
-        || exact_any(signals.ja4.as_deref(), &m.ja4_exact)
-        || exact_any(signals.hassh.as_deref(), &m.hassh_exact)
-        || contains_any_substr(signals.recog_product.as_deref(), &m.recog_product_contains)
-        || contains_any_substr(signals.protocol.as_deref(), &m.protocols_contains)
+    ) && check_exact(signals.dhcp_prl_csv.as_deref(), &m.dhcp_prl_exact)
+        && check_substr(signals.ssdp_target_type.as_deref(), &m.ssdp_target_contains)
+        && check_substr(signals.ssdp_server.as_deref(), &m.ssdp_server_contains)
+        && check_list(&signals.nbns_roles, &m.nbns_roles_contains)
+        && check_list(&signals.onvif_types, &m.onvif_types_contains)
+        && check_substr(signals.rtsp_server.as_deref(), &m.rtsp_server_contains)
+        && check_substr(signals.sip_banner.as_deref(), &m.sip_banner_contains)
+        && check_list(&signals.mdns_services, &m.mdns_services_contains)
+        && check_substr(signals.p0f_os_family.as_deref(), &m.p0f_os_family_contains)
+        && check_exact(signals.ja4.as_deref(), &m.ja4_exact)
+        && check_exact(signals.hassh.as_deref(), &m.hassh_exact)
+        && check_substr(signals.recog_product.as_deref(), &m.recog_product_contains)
+        && check_substr(signals.protocol.as_deref(), &m.protocols_contains)
+        && check_substr(signals.ot_role.as_deref(), &m.ot_roles_contains)
+        && check_substr(
+            signals.ot_device_type.as_deref(),
+            &m.ot_device_types_contains,
+        )
+        && check_substr(signals.ot_family.as_deref(), &m.ot_families_contains)
+        && check_u32(signals.ot_vendor_id, &m.ot_vendor_ids_exact)
 }
 
 fn contains_any_substr(value: Option<&str>, patterns: &[String]) -> bool {
@@ -1318,7 +1374,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51"
+            "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f"
         );
     }
 
@@ -2340,7 +2396,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51"
+            "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);
@@ -2355,6 +2411,7 @@ mod tests {
             dhcp_hostname: true,
             dhcp_vendor_class: true,
             http_uri: false,
+            ..Default::default()
         });
         let anchor = AnchorKey::Ip("192.0.2.40".parse().unwrap());
         let obs = engine
@@ -2387,5 +2444,105 @@ mod tests {
 
         let bad_pack = r#"{"schema_version":99,"pack_version":"1","rules":[]}"#;
         assert!(RulePack::parse(bad_pack, String::new()).is_err());
+    }
+
+    #[test]
+    fn classifies_ot_identity_roles_and_purdue_levels() {
+        let mut engine = test_engine(CaptureFlags::default());
+
+        let plc = AnchorKey::Ip("192.0.2.101".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                plc,
+                EvidenceFamily::OtIdentity,
+                HostSignals {
+                    protocol: Some("modbus_tcp".to_owned()),
+                    ot_role: Some("server".to_owned()),
+                    ot_model_hint: ModelState::Unique("ExamplePLC-900".to_owned()),
+                    firmware_version: Some("4.2.1".to_owned()),
+                    ..Default::default()
+                },
+                100,
+            )
+            .expect("modbus server classifies");
+        assert_eq!(obs.asset_class, "plc");
+        assert_eq!(obs.purdue_level, Some(1));
+        assert_eq!(obs.model.as_deref(), Some("ExamplePLC-900"));
+        assert_eq!(obs.firmware_version.as_deref(), Some("4.2.1"));
+
+        // Client role on the same protocol must classify as SCADA Level 2, not PLC Level 1.
+        let scada = AnchorKey::Ip("192.0.2.102".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                scada,
+                EvidenceFamily::OtIdentity,
+                HostSignals {
+                    protocol: Some("modbus_tcp".to_owned()),
+                    ot_role: Some("client".to_owned()),
+                    ..Default::default()
+                },
+                200,
+            )
+            .expect("modbus client classifies");
+        assert_eq!(obs.asset_class, "scada_server");
+        assert_eq!(obs.purdue_level, Some(2));
+
+        // S7 family overrides generic role with vendor Siemens.
+        let s7 = AnchorKey::Ip("192.0.2.103".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                s7,
+                EvidenceFamily::OtIdentity,
+                HostSignals {
+                    protocol: Some("s7comm".to_owned()),
+                    ot_family: Some("S7-1500".to_owned()),
+                    firmware_version: Some("V2.9.4".to_owned()),
+                    ..Default::default()
+                },
+                300,
+            )
+            .expect("s7comm PLC classifies");
+        assert_eq!(obs.asset_class, "plc");
+        assert_eq!(obs.vendor_name.as_deref(), Some("Siemens"));
+        assert_eq!(obs.purdue_level, Some(1));
+
+        // VFD drive -> Level 0.
+        let vfd = AnchorKey::Ip("192.0.2.104".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                vfd,
+                EvidenceFamily::OtIdentity,
+                HostSignals {
+                    protocol: Some("ethernet_ip_cip".to_owned()),
+                    ot_device_type: Some("vfd_drive".to_owned()),
+                    ..Default::default()
+                },
+                400,
+            )
+            .expect("VFD drive classifies");
+        assert_eq!(obs.asset_class, "vfd_drive");
+        assert_eq!(obs.purdue_level, Some(0));
+
+        // OPC UA client -> historian Level 3.
+        let hist = AnchorKey::Ip("192.0.2.105".parse().unwrap());
+        let obs = engine
+            .observe(
+                1,
+                hist,
+                EvidenceFamily::OtIdentity,
+                HostSignals {
+                    protocol: Some("opc_ua".to_owned()),
+                    ot_role: Some("client".to_owned()),
+                    ..Default::default()
+                },
+                500,
+            )
+            .expect("OPC UA client classifies");
+        assert_eq!(obs.asset_class, "historian");
+        assert_eq!(obs.purdue_level, Some(3));
     }
 }

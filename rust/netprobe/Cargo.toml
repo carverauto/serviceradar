@@ -22,6 +22,10 @@ harness = false
 name = "census_decode_cpu"
 harness = false
 
+[[bench]]
+name = "dpi_classifier_bench"
+harness = false
+
 [dependencies]
 addon-sdk = { path = "../addon-sdk" }
 anyhow = { workspace = true }
@@ -48,6 +52,8 @@ tokio-stream = { workspace = true, features = ["sync"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
+hegeltest = { workspace = true }
 # The af_xdp_cpu bench calls getrusage unconditionally, but the only libc declaration is
 # under [target.'cfg(target_os = "linux")'.dependencies], so `cargo clippy --all-targets`
 # failed to resolve it anywhere else. AF_XDP itself is Linux-only, but af_xdp and

@@ -119,7 +119,7 @@ NETPROBE_RUSTC_FLAGS = select({
     "//conditions:default": [],
 })
 
-NETPROBE_VERSION = "0.2.89"
+NETPROBE_VERSION = "0.2.90"
 
 cargo_build_script(
     name = "build_script",
@@ -198,6 +198,21 @@ rust_test(
     data = ["//third_party/netprobe_corpora:satori_xml"],
     proc_macro_deps = NETPROBE_PROC_MACROS,
     deps = ["@crates//:tempfile"],
+)
+
+rust_test(
+    name = "pcap_replay_test",
+    srcs = ["tests/pcap_replay_test.rs"],
+    crate_features = NETPROBE_FEATURES,
+    data = [":netprobe"],
+    env = {
+        "NETPROBE_BINARY": "$(rootpath :netprobe)",
+    },
+    proc_macro_deps = NETPROBE_PROC_MACROS,
+    deps = NETPROBE_DEPS + [
+        ":netprobe_lib",
+        "@crates//:tempfile",
+    ],
 )
 
 # Privileged production-object gate for the TCP attribution lifecycle. This is
@@ -423,6 +438,34 @@ rust_binary(
     deps = NETPROBE_DEPS + [":netprobe_lib"],
 )
 
+rust_test(
+    name = "dpi_classifier_props_test",
+    srcs = ["tests/dpi_classifier_props.rs"],
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_DERANDOMIZE": "false",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    proc_macro_deps = NETPROBE_PROC_MACROS,
+    deps = NETPROBE_DEPS + [
+        ":netprobe_lib",
+        "@crates//:hegeltest",
+    ],
+)
+
+rust_binary(
+    name = "dpi_classifier_bench_bin",
+    srcs = ["benches/dpi_classifier_bench.rs"],
+    crate_features = NETPROBE_FEATURES,
+    crate_root = "benches/dpi_classifier_bench.rs",
+    proc_macro_deps = NETPROBE_PROC_MACROS,
+    rustc_flags = NETPROBE_RUSTC_FLAGS,
+    deps = NETPROBE_DEPS + [
+        ":netprobe_lib",
+        "@crates//:criterion",
+    ],
+)
+
 rust_benchmark(
     name = "af_xdp_cpu_bench",
     binary = ":af_xdp_cpu_bench_bin",
@@ -431,4 +474,9 @@ rust_benchmark(
 rust_benchmark(
     name = "census_decode_cpu_bench",
     binary = ":census_decode_cpu_bench_bin",
+)
+
+rust_benchmark(
+    name = "dpi_classifier_bench",
+    binary = ":dpi_classifier_bench_bin",
 )
