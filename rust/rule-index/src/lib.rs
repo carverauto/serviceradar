@@ -18,12 +18,12 @@ mod trie;
 pub use compiler::{CompiledRuleIndex, IndexStats};
 pub use matcher::{
     GroupValue,
-    anomaly_open_rule, build_group, event_candidate, event_matches, log_matches,
+    anomaly_open_rule, build_group, canonicalize_group_key, event_candidate, event_matches, log_matches,
     metric_condition_result, metric_matches, rule_matches_event, rule_matches_log,
     rule_matches_metric, rule_recovers_event, unknown_match_keys,
 };
 pub use model::{
-    CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, RecordView,
+    CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, ReadFields, RecordView,
     RuleSetSnapshot, Signal, StatefulRule,
 };
 pub use promotion::{

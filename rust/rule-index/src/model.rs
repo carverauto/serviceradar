@@ -270,6 +270,32 @@ impl<'a> RecordView<'a> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFields {
+    pub(crate) names: Arc<[String]>,
+    pub(crate) template_start: usize,
+}
+
+impl ReadFields {
+    pub fn projections(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.names.iter().enumerate().map(|(i, name)| (name.as_str(), i >= self.template_start))
+    }
+}
+
+impl From<Vec<String>> for ReadFields {
+    fn from(names: Vec<String>) -> Self {
+        Self { template_start: names.len(), names: names.into() }
+    }
+}
+
+impl std::ops::Deref for ReadFields {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
+}
+
 /// A matched stateful rule candidate emitted by [`crate::CompiledRuleIndex`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CandidateMatch {
@@ -284,7 +310,7 @@ pub struct CandidateMatch {
     pub metric_condition_details: Option<Map<String, Value>>,
     pub recovery_match: bool,
     pub requires_seasonal_disposition: bool,
-    pub rule_read_fields: Arc<[String]>,
+    pub rule_read_fields: ReadFields,
 }
 
 /// A matched log-promotion rule emitted by [`crate::CompiledRuleIndex::match_log`].

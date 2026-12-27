@@ -214,7 +214,11 @@ impl PendingPublishQueue {
 
     pub fn complete(&mut self, item: PendingPublish) {
         self.schedule.complete(&item);
-        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. }) {
+        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. })
+            && self.free.len() < crate::transforms::MAX_POOLED_OUTPUTS
+            && item.subject.capacity() + item.msg_id.capacity() + item.encoded.capacity()
+                + item.order_key.as_ref().map_or(0, |key| key.capacity()) <= crate::transforms::MAX_SLOT_BYTES
+        {
             self.free.push(item);
         }
     }
@@ -371,4 +375,29 @@ impl PendingPublishQueue {
             self.in_flight.push(InFlightPublish { item, handle });
         }
     }
+}
+
+#[test]
+fn completed_large_publications_do_not_pin_encoded_buffers() {
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let now = Instant::now();
+    let mut candidate = Candidate {
+        inline_payload_json: "x".repeat(300 * 1024),
+        ..Default::default()
+    };
+    for id in 0..64 {
+        candidate.group_key = format!("example-{id}");
+        queue.enqueue_candidate(id, &candidate, false, now);
+    }
+    for _ in 0..64 {
+        let item = queue.pop_due(now).unwrap();
+        assert!(item.encoded.len() >= 300 * 1024);
+        queue.complete(item);
+    }
+    assert!(queue.is_empty());
+    let retained: usize = queue.free.iter().map(|item| {
+        item.encoded.capacity() + item.subject.capacity() + item.msg_id.capacity()
+            + item.order_key.as_ref().unwrap().capacity()
+    }).sum();
+    assert!(retained <= 16 * 1024 * 1024);
 }

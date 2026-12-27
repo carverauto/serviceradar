@@ -203,7 +203,7 @@ pub(crate) fn collect_read_fields(
     group_by: &[String],
     event: &Map<String, Value>,
     alert: &Map<String, Value>,
-) -> Vec<String> {
+) -> crate::ReadFields {
     let mut fields = BTreeSet::new();
     collect_match_fields(match_clause, &mut fields);
     if let Some(recovery) = match_clause.get("recovery").and_then(Value::as_object) {
@@ -212,9 +212,21 @@ pub(crate) fn collect_read_fields(
     for key in group_by {
         fields.insert(format!("group.{key}"));
     }
-    collect_template_placeholders(event, &mut fields);
-    collect_template_placeholders(alert, &mut fields);
-    fields.into_iter().collect()
+    let mut templates = BTreeSet::new();
+    collect_template_placeholders(event, &mut templates);
+    collect_template_placeholders(alert, &mut templates);
+    templates.retain(|key| {
+        if fields.contains(key) {
+            fields.insert(format!("group.{key}"));
+            false
+        } else {
+            true
+        }
+    });
+    crate::ReadFields {
+        template_start: fields.len(),
+        names: fields.into_iter().chain(templates).collect(),
+    }
 }
 
 fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<String>) {

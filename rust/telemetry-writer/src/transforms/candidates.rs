@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use serde_json::Value;
-use serviceradar_rule_index::{GroupValue, Node, RecordView, Signal};
+use serviceradar_rule_index::{GroupValue, Node, ReadFields, RecordView, Signal};
 
 use serviceradar_telemetry_proto::{
     Candidate, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
@@ -117,7 +117,7 @@ pub(super) fn emit<'k, 'v>(
     limit: usize,
     rule: &str,
     revision: u64,
-    fields: &[String],
+    fields: &ReadFields,
     violated: bool,
     recovery: bool,
     signal: &str,
@@ -146,9 +146,10 @@ pub(super) fn emit<'k, 'v>(
 
 #[allow(clippy::too_many_arguments)]
 fn finish<'a>(
-    outputs: &'a mut TransformOutputs, mut c: Candidate, limit: usize, fields: &[String],
+    outputs: &'a mut TransformOutputs, mut c: Candidate, limit: usize, fields: &ReadFields,
     signal: &str, id: &str, timestamp_us: i64, record: Node<'_>,
 ) -> &'a mut Candidate {
+    serviceradar_rule_index::canonicalize_group_key(&mut c.group_key);
     c.virtual_partition = u32::from(virtual_partition_for_pair(&c.rule_id, &c.group_key));
     c.block = u32::from(block_for_pair(&c.rule_id, &c.group_key));
     c.signal_type.push_str(signal);
@@ -183,7 +184,7 @@ fn finish<'a>(
         scratch.reserve_exact(limit - scratch.len());
         scratch.resize(limit, 0);
     }
-    c.inline_payload_json.reserve_exact(4096.min(limit));
+    c.inline_payload_json.reserve_exact(2048.min(limit));
     let budget = limit.saturating_sub(c.encoded_len());
     if let Some(payload) = inline(&mut scratch[..budget], &view, kind, &c.group_values_json, fields) {
         c.inline_payload_json.reserve_exact(payload.len());
@@ -232,12 +233,19 @@ impl std::io::Write for Projection<'_> {
 }
 
 fn project(
-    bytes: &mut [u8], view: &RecordView<'_>, signal: Signal, groups: &str, key: &str,
+    bytes: &mut [u8], view: &RecordView<'_>, signal: Signal, groups: &str, key: &str, template: bool,
 ) -> Option<usize> {
     use std::io::Write;
     let mut dst = Projection { bytes, len: 0 };
     serde_json::to_writer(&mut dst, key).ok()?;
     dst.write_all(b":").ok()?;
+    if template && let Some(value) = view.borrowed_group_value(key) {
+        match value {
+            GroupValue::Text(text) => serde_json::to_writer(&mut dst, text).ok()?,
+            other => write!(dst, "{other}").ok()?,
+        }
+        return Some(dst.len);
+    }
     if let Some(name) = key.strip_prefix("group.") {
         match view.borrowed_group_value(name) {
             Some(GroupValue::Text(text)) => serde_json::to_writer(&mut dst, text).ok()?,
@@ -274,13 +282,13 @@ fn project(
 }
 
 fn inline<'a>(
-    bytes: &'a mut [u8], view: &RecordView<'_>, signal: Signal, groups: &str, fields: &[String],
+    bytes: &'a mut [u8], view: &RecordView<'_>, signal: Signal, groups: &str, fields: &ReadFields,
 ) -> Option<&'a str> {
     *bytes.first_mut()? = b'{';
     let mut end = 1;
-    for field in fields {
+    for (field, template) in fields.projections() {
         let start = end + usize::from(end > 1);
-        let Some(n) = project(bytes.get_mut(start..)?, view, signal, groups, field) else { continue };
+        let Some(n) = project(bytes.get_mut(start..)?, view, signal, groups, field, template) else { continue };
         if start + n >= bytes.len() { return None; }
         if end > 1 { bytes[end] = b','; }
         end = start + n;
@@ -295,27 +303,21 @@ fn inline<'a>(
 
 fn bound_reference(
     c: &mut Candidate, limit: usize, scratch: &mut [u8],
-    view: &RecordView<'_>, signal: Signal, fields: &[String],
+    view: &RecordView<'_>, signal: Signal, fields: &ReadFields,
 ) {
     use prost::Message;
-    use sha2::{Digest, Sha256};
     c.rule_read_fields_json.clear();
     c.rule_read_fields_json.push_str("{}");
     if c.encoded_len() > limit {
         c.group_values_json.clear();
         c.group_values_json.push_str("{}");
-        if c.group_key.len() > 71 && c.encoded_len() > limit {
-            c.group_key = format!("sha256:{}", hex::encode(Sha256::digest(c.group_key.as_bytes())));
-            c.virtual_partition = u32::from(virtual_partition_for_pair(&c.rule_id, &c.group_key));
-            c.block = u32::from(block_for_pair(&c.rule_id, &c.group_key));
-        }
     }
-    for key in fields {
+    for (key, template) in fields.projections() {
         let old = c.rule_read_fields_json.len();
         let comma = usize::from(old > 2);
         let remaining = limit.saturating_sub(c.encoded_len() + comma);
         if remaining == 0 { break; }
-        let Some(len) = project(&mut scratch[..remaining], view, signal, &c.group_values_json, key)
+        let Some(len) = project(&mut scratch[..remaining], view, signal, &c.group_values_json, key, template)
             else { continue };
         let new = old + comma + len;
         if len + prost::length_delimiter_len(new) - prost::length_delimiter_len(old) > remaining {
@@ -334,16 +336,23 @@ fn bound_reference(
 fn encoded_envelope_and_large_group_force_reference() {
     use prost::Message;
     let mut out = TransformOutputs::default();
-    for size in [12, 1_100_000] {
-        let c = serviceradar_telemetry_proto::Candidate {
-            group_key: "x".repeat(size),
-            rule_id: "rule".into(), ..Default::default()
-        };
-        let row = serde_json::json!({"body":"a".repeat(95)});
-        finish(&mut out, c, 100, &["body".into()], "log", "row", 42, (&row).into());
-        let r = out.deferred_candidates.last().unwrap();
-        assert!(r.truncated_to_reference && r.encoded_len() <= 524_288);
-        assert_eq!(r.stored_record_ref, "row");
+    for size in [12, 200, 1_100_000] {
+        out.clear();
+        for limit in [524_288, 100] {
+            let c = Candidate {
+                group_key: "x".repeat(size), rule_id: "rule".into(),
+                recovery_match: limit == 100, ..Default::default()
+            };
+            let row = serde_json::json!({"body":"a".repeat(95)});
+            finish(&mut out, c, limit, &vec!["body".into()].into(), "log", "row", 42, (&row).into());
+        }
+        let open = &out.candidates[0];
+        let recovery = &out.deferred_candidates[0];
+        assert!(recovery.truncated_to_reference && recovery.encoded_len() <= 524_288);
+        assert_eq!(recovery.stored_record_ref, "row");
+        if size <= 200 { assert_eq!(recovery.group_key, "x".repeat(size)); }
+        assert_eq!(open.group_key, recovery.group_key);
+        assert_eq!((open.block, open.virtual_partition), (recovery.block, recovery.virtual_partition));
     }
 }
 
@@ -389,7 +398,7 @@ fn oversized_projections_leave_room_for_later_fields_in_both_record_forms() {
         requires_seasonal_disposition: false, rule_read_fields: fields.clone().into(),
     };
     emit_json(&mut out, 524_288, vec![rule; 8], "log", "row", 42, &log);
-    emit(&mut out, 524_288, "example", 1, &fields, false, false, "log",
+    emit(&mut out, 524_288, "example", 1, &fields.into(), false, false, "log",
         &mut std::iter::empty(), "row", 42, arena.root());
     assert_eq!(out.deferred_candidates.len(), 9);
     for c in &out.deferred_candidates {
@@ -404,7 +413,71 @@ fn oversized_projections_leave_room_for_later_fields_in_both_record_forms() {
 fn unrelated_attributes_do_not_count_toward_the_inline_budget() {
     let row = serde_json::json!({"service_name":"example", "attributes":{"unused":"x".repeat(400 * 1024)}});
     let mut out = TransformOutputs::default();
-    emit(&mut out, 512, "example", 1, &["service_name".into()], false, false,
+    emit(&mut out, 512, "example", 1, &vec!["service_name".into()].into(), false, false,
         "log", &mut std::iter::empty(), "row", 42, (&row).into());
     assert_eq!(out.candidates[0].inline_payload_json, r#"{"service_name":"example"}"#);
+}
+
+#[test]
+fn core_template_aliases_and_match_values_survive_both_envelopes() {
+    use serviceradar_rule_index::{CompiledRuleIndex, RecordArena};
+    let index = CompiledRuleIndex::compile(serde_json::from_value(serde_json::json!({
+        "metric_rules":[{"rule_id":"example","signal":"metric","match":{"metric_name":"altitude"},
+            "alert":{"title":"{serviceradar.metric} {serviceradar.metric_name} {serviceradar.metric_type} {serviceradar.gateway_id} {serviceradar.agent_id} {serviceradar.device_id} {serviceradar.device_uid} {metric_name} {unit} {tags.extra}"}}]
+    })).unwrap()).unwrap();
+    let row = serde_json::json!({
+        "metric_name":"altitude","metric_type":"gauge","gateway_id":"gateway-a","agent_id":"agent-a",
+        "device_id":"dev-a","device_uid":"uid-a","unit":"m",
+        "tags":{"metric_name":"label","unit":"tag-unit","extra":"x".repeat(4096)}
+    });
+    let mut arena = RecordArena::default();
+    assert!(arena.decode(&row.to_string()));
+    for limit in [1024, 8192] {
+        let mut out = TransformOutputs::default();
+        emit_json(&mut out, limit, index.match_metric(&RecordView::from_metric(&row)), "metric", "id", 42, &row);
+        assert!(index.visit_matches(Signal::Metric, &RecordView::from_metric(arena.root()), &mut Vec::new(),
+            |id, rev, fields, group, violated, recovery| {
+                emit(&mut out, limit, id, rev, fields, violated, recovery, "metric", group, "id", 42, arena.root());
+            }));
+        let candidates = if limit == 1024 { &out.deferred_candidates } else { &out.candidates };
+        assert_eq!(candidates.len(), 2);
+        for c in candidates {
+            assert_eq!(c.truncated_to_reference, limit == 1024);
+            let fields: Value = serde_json::from_str(if c.truncated_to_reference {
+                &c.rule_read_fields_json
+            } else { &c.inline_payload_json }).unwrap();
+            for (key, expected) in [
+                ("serviceradar.metric", "altitude"), ("serviceradar.metric_name", "altitude"),
+                ("serviceradar.metric_type", "gauge"), ("serviceradar.gateway_id", "gateway-a"),
+                ("serviceradar.agent_id", "agent-a"), ("serviceradar.device_id", "dev-a"),
+                ("serviceradar.device_uid", "uid-a"), ("metric_name", "altitude"),
+                ("group.metric_name", "label"), ("unit", "tag-unit"),
+            ] {
+                assert_eq!(fields[key], expected, "{key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn recycling_large_inline_fanout_releases_payload_storage() {
+    let mut out = TransformOutputs::default();
+    let row = serde_json::json!({"body":"x".repeat(300 * 1024)});
+    let fields = vec!["body".into()].into();
+    for _ in 0..64 {
+        emit(&mut out, 524_288, "example", 1, &fields, false, false, "log",
+            &mut std::iter::empty(), "row", 42, (&row).into());
+    }
+    assert_eq!(out.candidates.len(), 64);
+    assert!(out.candidates.iter().all(|c| c.inline_payload_json.len() > 300 * 1024));
+    out.clear();
+    assert_eq!(out.candidate_pool.len(), 64);
+    for c in &out.candidate_pool {
+        let retained = c.candidate_id.capacity() + [
+            &c.rule_id, &c.group_key, &c.group_values_json, &c.signal_type, &c.record_id,
+            &c.stored_table, &c.stored_record_ref, &c.seasonal_disposition,
+            &c.rule_read_fields_json, &c.inline_payload_json,
+        ].iter().map(|s| s.capacity()).sum::<usize>();
+        assert!(retained <= 16 * 1024 * 1024 / 4096);
+    }
 }

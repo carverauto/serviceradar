@@ -304,7 +304,16 @@ pub fn build_group<'a>(keys: &[String], record: impl Into<Node<'a>>) -> Option<(
             return None;
         }
     }
-    Some((parts.join("|"), values))
+    let mut key = parts.join("|");
+    canonicalize_group_key(&mut key);
+    Some((key, values))
+}
+
+pub fn canonicalize_group_key(key: &mut String) {
+    use sha2::{Digest, Sha256};
+    if key.len() > 256 * 1024 {
+        *key = format!("sha256:{}", hex::encode(Sha256::digest(key.as_bytes())));
+    }
 }
 
 pub enum GroupValue<'a> {

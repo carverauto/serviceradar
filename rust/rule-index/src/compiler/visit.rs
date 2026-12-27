@@ -49,7 +49,7 @@ impl CompiledRuleIndex {
 
     pub fn visit_matches(
         &self, signal: Signal, record: &RecordView<'_>, scratch: &mut Vec<usize>,
-        mut emit: impl for<'k, 'v> FnMut(&str, u64, &[String], &mut dyn Iterator<Item = (&'k str, crate::GroupValue<'v>)>, bool, bool),
+        mut emit: impl for<'k, 'v> FnMut(&str, u64, &crate::ReadFields, &mut dyn Iterator<Item = (&'k str, crate::GroupValue<'v>)>, bool, bool),
     ) -> bool {
         if signal == Signal::Event && record.engine_generated() {
             scratch.clear();

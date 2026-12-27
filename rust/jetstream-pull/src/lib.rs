@@ -29,7 +29,7 @@ pub mod lease;
 mod tests;
 
 pub use ack::{
-    AckBatcher, AckDisposition, AckHandle, DlqPubAckProof, FlushReport, PlannedAck, QueuedAck,
+    AckBatcher, AckHandle, DlqPubAckProof, FlushReport, PlannedAck, QueuedAck,
     plan_flush,
 };
 pub use capacity::{

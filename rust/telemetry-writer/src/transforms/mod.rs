@@ -138,6 +138,7 @@ pub struct TransformOutputs {
 }
 
 pub(crate) const MAX_POOLED_OUTPUTS: usize = 4_096;
+pub(crate) const MAX_SLOT_BYTES: usize = 16 * 1024 * 1024 / MAX_POOLED_OUTPUTS;
 
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
@@ -216,15 +217,20 @@ impl TransformOutputs {
 
     pub(crate) fn recycle_candidate(&mut self, mut candidate: Candidate) {
         if self.candidate_pool.len() < MAX_POOLED_OUTPUTS {
+            let mut remaining = MAX_SLOT_BYTES;
             for field in [
-                &mut candidate.inline_payload_json, &mut candidate.rule_read_fields_json,
-                &mut candidate.group_values_json, &mut candidate.group_key,
-                &mut candidate.stored_record_ref, &mut candidate.record_id,
-                &mut candidate.rule_id, &mut candidate.seasonal_disposition,
+                &mut candidate.rule_id, &mut candidate.group_key, &mut candidate.group_values_json,
+                &mut candidate.signal_type, &mut candidate.record_id, &mut candidate.stored_table,
+                &mut candidate.stored_record_ref, &mut candidate.seasonal_disposition,
+                &mut candidate.rule_read_fields_json, &mut candidate.inline_payload_json,
             ] {
-                if field.capacity() > MAX_CANDIDATE_BYTES {
+                if field.capacity() > remaining {
                     *field = String::new();
                 }
+                remaining -= field.capacity();
+            }
+            if candidate.candidate_id.capacity() > remaining {
+                candidate.candidate_id = Vec::new();
             }
             self.candidate_pool.push(candidate);
         }

@@ -36,7 +36,7 @@ struct CompiledStatefulRule {
     predicates: CompiledPredicates,
     recovery_predicates: Option<CompiledPredicates>,
     anomaly_open: bool,
-    read_fields: Arc<[String]>,
+    read_fields: crate::ReadFields,
 }
 
 mod visit;
@@ -148,7 +148,7 @@ impl CompiledRuleIndex {
                 metric_condition_details: None,
                 recovery_match: is_recovery,
                 requires_seasonal_disposition: compiled.anomaly_open,
-                rule_read_fields: Arc::clone(&compiled.read_fields),
+                rule_read_fields: compiled.read_fields.clone(),
             });
         }
         matches
@@ -191,7 +191,7 @@ impl CompiledRuleIndex {
                 },
                 recovery_match: false,
                 requires_seasonal_disposition: false,
-                rule_read_fields: Arc::clone(&compiled.read_fields),
+                rule_read_fields: compiled.read_fields.clone(),
             });
         }
         matches
@@ -228,7 +228,7 @@ impl CompiledRuleIndex {
                     metric_condition_details: None,
                     recovery_match: false,
                     requires_seasonal_disposition: false,
-                    rule_read_fields: Arc::clone(&compiled.read_fields),
+                    rule_read_fields: compiled.read_fields.clone(),
                 });
             }
         }
@@ -277,9 +277,8 @@ fn compile_stateful_rules(
         let predicates = CompiledPredicates::compile(&rule.match_clause);
         let recovery_predicates = rule.match_clause.get("recovery")
             .and_then(Value::as_object).map(CompiledPredicates::compile);
-        let read_fields: Arc<[String]> =
-            collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert)
-                .into();
+        let read_fields =
+            collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert);
 
         let mut in_catch_all = buckets.index_clause(&rule.match_clause, Some(rule.signal), idx);
         if let Some(recovery) = rule.match_clause.get("recovery").and_then(Value::as_object)
@@ -321,7 +320,7 @@ fn compile_promotion_rules(
     for (idx, (_, rule)) in active.into_iter().enumerate() {
         let predicates = CompiledPredicates::compile(&rule.match_clause);
         let read_fields: Arc<[String]> =
-            collect_read_fields(&rule.match_clause, &[], &rule.event, &Map::new()).into();
+            collect_read_fields(&rule.match_clause, &[], &rule.event, &Map::new()).names;
         if buckets.index_clause(&rule.match_clause, None, idx) {
             catch_all_count += 1;
         }

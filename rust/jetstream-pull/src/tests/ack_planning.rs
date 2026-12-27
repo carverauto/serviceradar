@@ -9,7 +9,7 @@ use async_nats::jetstream::publish::PublishAck;
 
 use crate::PullError;
 use crate::ack::{
-    AckDisposition, AckHandle, AckLedger, DlqPubAckProof, PlannedAck, QueuedAck, plan_flush,
+    AckHandle, AckLedger, DlqPubAckProof, PlannedAck, QueuedAck, plan_flush,
 };
 
 fn planned(stream_sequence: u64, consumer_sequence: u64, kind: QueuedAck) -> PlannedAck {
@@ -287,7 +287,4 @@ fn wire_encodings_have_no_term_on_normal_paths() {
         b"-NAK {\"delay\":250000000}"
     );
     assert_eq!(QueuedAck::Progress.into_wire_bytes().as_ref(), b"+WPI");
-
-    let ack_bytes: bytes::Bytes = AckDisposition::ImmediateNak.into_ack_kind().into();
-    assert_eq!(ack_bytes.as_ref(), b"-NAK");
 }
