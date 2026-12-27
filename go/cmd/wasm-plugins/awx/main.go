@@ -2917,7 +2917,7 @@ func projectAWXTemplate(raw json.RawMessage) (map[string]any, bool) {
 	}
 	// Non-secret discovery hints only. Launch preflight independently
 	// verifies the complete credential set and resolved environment.
-	if playbook == "upgrade-linux-packages.yml" {
+	if playbook == maintenancePlaybook {
 		var summary struct {
 			Credentials []struct {
 				ID   int    `json:"id"`

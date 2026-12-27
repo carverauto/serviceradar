@@ -160,14 +160,16 @@ core:
 With the maintenance pilot enabled, open **Settings → Ansible → Template bindings**.
 Under **Upgrade Linux packages**, choose one named template per site and select
 **Review setup**. Expand the device counts to see exactly which hosts qualify.
-Check each site and SSH account, then select **Approve once**. This saves the
+Check each site and the SSH account name AWX reports for its machine
+credential, then select **Approve once**. This saves the
 review for all selected sites together. It starts no jobs and grants no user
 additional launch permissions.
 
 Authorized operators can check or install updates on any subset of those
 devices. This playbook does not reboot them. ServiceRadar checks the current
 operator, reviewer, device identities and AWX configuration again. Changed
-membership or configuration requires a new review. Use **Revoke** in template
+membership, host address, inventory groups or configuration requires a new
+review. Use **Revoke** in template
 history to withdraw an approval. Earlier time-limited approvals keep their
 expiry unless explicitly replaced.
 
@@ -179,7 +181,16 @@ The pilot supports up to ten inventories per review and up to 100 eligible
 devices per inventory. Only active, approved mappings with resolved IP
 addresses qualify. Use the updated AWX agent plugin and refresh the catalog
 for new templates. Only the pinned [Linux package release](https://github.com/carverauto/serviceradar-ansible/pull/16)
-with its reviewed execution image and a single SSH credential qualifies.
+with its reviewed execution image, no template default variables and a single
+SSH credential with a username qualifies. Templates must stay on one
+controller and use one template per inventory.
+
+API clients use the same review as the page. `POST
+/api/admin/ansible-template-bindings/maintenance/prepare` takes
+`{"playbook_ids": [...]}` and returns the verified sites and a
+`review_digest`. `POST /api/admin/ansible-template-bindings/maintenance` takes
+the same IDs with `expected_review_digest` and saves every approval or none.
+Both require a human principal and the reviewer permissions above.
 
 > Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
 

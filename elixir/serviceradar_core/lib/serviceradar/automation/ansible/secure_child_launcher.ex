@@ -89,6 +89,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
            authenticated_edge_principal(preflight_state.controller, opts),
          {:ok, preflight_attestation} <-
            attest_live_preflight(preflight_state, dispatcher_identity, now, opts),
+         :ok <-
+           MaintenanceApproval.verify_groups(preflight_state.binding, preflight_state.controller,
+             expected_controller_snapshot: preflight_state.controller_security_snapshot,
+             expected_partition_id: dispatcher_identity.partition_id
+           ),
          post_preflight_now = Keyword.get(opts, :post_preflight_now, now),
          {:ok, launch_state} <- load_launch_state(normalized, adapter, post_preflight_now),
          actor_snapshot =

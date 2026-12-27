@@ -1082,6 +1082,8 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-memberships/:id/release", AnsibleAutomationController, :release_membership)
     get("/ansible-template-bindings", AnsibleAutomationController, :bindings)
     post("/ansible-template-bindings/prepare", AnsibleAutomationController, :prepare_binding)
+    post("/ansible-template-bindings/maintenance/prepare", AnsibleAutomationController, :prepare_maintenance)
+    post("/ansible-template-bindings/maintenance", AnsibleAutomationController, :approve_maintenance)
     post("/ansible-template-bindings", AnsibleAutomationController, :create_binding)
     post("/ansible-template-bindings/:id/revoke", AnsibleAutomationController, :revoke_binding)
   end

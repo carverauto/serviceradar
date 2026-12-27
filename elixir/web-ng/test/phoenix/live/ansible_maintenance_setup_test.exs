@@ -22,8 +22,8 @@ defmodule ServiceRadarWebNGWeb.AnsibleMaintenanceSetupTest do
     socket = %Socket{assigns: %{__changed__: %{}, stage: :preparing, token: token}}
     assert {:noreply, ^socket} = MaintenanceSetup.handle_async({:prepare, make_ref()}, {:ok, {:ok, %{}}}, socket)
 
-    assert {:noreply, review} =
-             MaintenanceSetup.handle_async({:prepare, token}, {:ok, {:ok, %{digest: "trusted"}}}, socket)
+    prepared = {:ok, {:ok, %{review_digest: "trusted", sites: []}}}
+    assert {:noreply, review} = MaintenanceSetup.handle_async({:prepare, token}, prepared, socket)
 
     assert review.assigns.stage == :review
 

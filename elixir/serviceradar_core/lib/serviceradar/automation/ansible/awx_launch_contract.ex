@@ -153,6 +153,10 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
   # cannot detect a secret or injector change made in place on AWX.
   @credential_keys MapSet.new(["id", "name", "modified", "type"])
   @credential_type_keys MapSet.new(["id", "name", "kind"])
+  # Emitted only for the reviewed maintenance release. Their presence is part
+  # of the reviewed static projection, so any change is ordinary drift.
+  @optional_template_keys MapSet.new(["extra_vars_empty"])
+  @optional_credential_keys MapSet.new(["username"])
   @environment_keys MapSet.new(["id", "name", "image_reference", "image_digest"])
   @survey_keys MapSet.new(["spec"])
   @survey_required_field_keys MapSet.new(["variable", "question_name", "type", "required"])
@@ -610,7 +614,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
   def launchable?(binding), do: match?({:ok, _snapshot}, from_binding(binding))
 
   defp validate_template(value) do
-    with :ok <- exact_map(value, @template_keys),
+    with :ok <- exact_map_with_optional(value, @template_keys, @optional_template_keys),
+         :ok <- optional_boolean(value, "extra_vars_empty"),
          :ok <- valid_positive_id(value["id"]),
          :ok <- bounded_text(value["name"], 255, false),
          :ok <- valid_timestamp(value["modified"]),
@@ -856,7 +861,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
   defp validate_credentials(_values), do: {:error, :invalid_awx_credentials}
 
   defp validate_credential(value) do
-    with :ok <- exact_map(value, @credential_keys),
+    with :ok <- exact_map_with_optional(value, @credential_keys, @optional_credential_keys),
+         :ok <- optional_text(value, "username"),
          :ok <- valid_positive_id(value["id"]),
          :ok <- bounded_text(value["name"], 255, false),
          :ok <- valid_timestamp(value["modified"]) do
@@ -1264,6 +1270,31 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
   end
 
   defp exact_map(_value, _expected_keys), do: {:error, :invalid_awx_launch_contract_fields}
+
+  defp exact_map_with_optional(value, required, optional) when is_map(value) do
+    keys = MapSet.new(Map.keys(value))
+
+    if MapSet.subset?(required, keys) and MapSet.subset?(keys, MapSet.union(required, optional)),
+      do: :ok,
+      else: {:error, :invalid_awx_launch_contract_fields}
+  end
+
+  defp exact_map_with_optional(_value, _required, _optional),
+    do: {:error, :invalid_awx_launch_contract_fields}
+
+  defp optional_boolean(value, key) do
+    case Map.fetch(value, key) do
+      :error -> :ok
+      {:ok, flag} -> boolean(flag, :invalid_awx_launch_contract_fields)
+    end
+  end
+
+  defp optional_text(value, key) do
+    case Map.fetch(value, key) do
+      :error -> :ok
+      {:ok, text} -> bounded_text(text, 255, false)
+    end
+  end
 
   defp map_with_required_and_optional_keys(value, required, optional) when is_map(value) do
     keys = MapSet.new(Map.keys(value))

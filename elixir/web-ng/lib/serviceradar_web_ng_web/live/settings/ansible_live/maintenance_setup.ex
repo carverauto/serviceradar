@@ -2,8 +2,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup do
   @moduledoc false
   use Phoenix.LiveComponent
 
-  alias ServiceRadar.Automation.Ansible.AwxBindingReview
   alias ServiceRadar.Automation.Ansible.MaintenanceApproval
+  alias ServiceRadarWebNG.AnsibleAutomation
   alias ServiceRadarWebNG.RBAC
 
   @impl true
@@ -30,19 +30,22 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup do
       {:noreply,
        socket
        |> assign(stage: :preparing, ids: ids, error: nil)
-       |> start_async({:prepare, token}, fn -> AwxBindingReview.prepare_maintenance(scope, ids) end)}
+       |> start_async({:prepare, token}, fn ->
+         AnsibleAutomation.prepare_maintenance(scope, %{"playbook_ids" => ids})
+       end)}
     else
       {:noreply, assign(socket, error: "Choose one template per site for up to ten sites.")}
     end
   end
 
   def handle_event("approve", _, %{assigns: %{stage: :review} = a} = socket) do
-    %{scope: scope, ids: ids, review: %{digest: digest}, token: token} = a
+    %{scope: scope, ids: ids, review: %{review_digest: digest}, token: token} = a
+    params = %{"playbook_ids" => ids, "expected_review_digest" => digest}
 
     {:noreply,
      socket
      |> assign(stage: :saving)
-     |> start_async({:save, token}, fn -> AwxBindingReview.approve_maintenance(scope, ids, digest) end)}
+     |> start_async({:save, token}, fn -> AnsibleAutomation.approve_maintenance(scope, params) end)}
   end
 
   def handle_event("back", _, %{assigns: %{stage: :review}} = socket), do: {:noreply, reset(socket)}
@@ -98,19 +101,18 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup do
           <p>
             Allow authorized operators to check or install APT and RPM updates without rebooting. Approval runs no jobs.
           </p>
-          <div :for={row <- @review.rows}>
-            <% snapshot = row.attrs["reviewed_launch_snapshot"] %>
-            <strong>{snapshot["inventory"]["name"]}</strong>
-            · {row.controller} · {hd(snapshot["credentials"])["name"]}
+          <div :for={site <- @review.sites}>
+            <strong>{site.inventory}</strong>
+            · {site.controller} · signs in as <code>{site.account}</code> ({site.credential})
             <details>
               <summary class="cursor-pointer">
-                {length(row.names)} eligible devices · {snapshot["template"]["name"]}
+                {length(site.devices)} eligible devices · {site.template}
               </summary>
               <ul>
-                <li :for={host <- row.names}>{host.name} ({host.address})</li>
+                <li :for={host <- site.devices}>{host.name} ({host.address})</li>
               </ul>
-              <p>Execution image {snapshot["execution_environment"]["image_reference"]}</p>
-              <p>Revision {snapshot["project"]["scm_revision"]}</p>
+              <p>Execution image {site.execution_image}</p>
+              <p>Revision {site.revision}</p>
             </details>
           </div>
           <p>

@@ -17,6 +17,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   alias ServiceRadar.Automation.Ansible.DispatchMarkerContract
   alias ServiceRadar.Automation.Ansible.MaintenanceApproval
   alias ServiceRadar.Automation.Ansible.Playbook
+  alias ServiceRadar.Automation.Ansible.Targeting
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.CurrentUserAuthority
@@ -73,6 +74,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          true <- Enum.uniq(ids) == ids and Enum.all?(ids, &is_binary/1),
          {:ok, rows} <- maintenance_rows(Enum.sort(ids)),
          true <- Enum.uniq_by(rows, & &1.inventory) == rows,
+         [_controller] <- Enum.uniq_by(rows, & &1.controller_id),
          {:ok, digest} <- CanonicalJSON.digest(%{reviewer: user.id, rows: rows}) do
       {:ok, %{digest: digest, rows: rows}}
     else
@@ -99,6 +101,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     end
   end
 
+  def approve_maintenance(_, _, _), do: {:error, :binding_review_digest_required}
+
   defp maintenance_reviewer(scope) do
     with {:ok, user} <- current_reviewer(scope, dependencies([])),
          {:ok, _} <- CurrentUserAuthority.authorize(user, MaintenanceApproval.permissions()) do
@@ -120,7 +124,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
            Playbook.get_by_id(id, actor: @actor),
          true <- book.metadata["playbook"] == MaintenanceApproval.path(),
          {:ok, previous} <- current_version(book.controller_id, book.awx_job_template_id),
-         {:ok, request} <- maintenance_request(book, previous),
+         {:ok, request} <- maintenance_request(book),
          true <- is_integer(request["inventory_id"]) and request["inventory_id"] > 0,
          {:ok, selection} <-
            MaintenanceApproval.scope(book.controller_id, request["inventory_id"]),
@@ -129,7 +133,13 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          {:ok, %{"attributes" => attrs}} <- fetch_review(normalized),
          snapshot = attrs["reviewed_launch_snapshot"],
          true <- MaintenanceApproval.release?(snapshot),
-         true <- attrs["check_mode_supported"] and attrs["run_mode_supported"] do
+         true <- attrs["check_mode_supported"] and attrs["run_mode_supported"],
+         {:ok, _child} <-
+           Targeting.build_child(
+             Enum.map(selection.hosts, &target/1),
+             book.controller_id,
+             attrs["inventory_group_names"]
+           ) do
       {:ok,
        %{
          controller_id: book.controller_id,
@@ -137,6 +147,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          template: book.awx_job_template_id,
          inventory: [book.controller_id, request["inventory_id"]],
          previous_id: previous && previous.id,
+         account: MaintenanceApproval.account(snapshot),
          names: Enum.map(selection.hosts, &%{name: &1.host_name, address: &1.ansible_host}),
          attrs: put_in(attrs, ["review_metadata", "policy_version"], selection.policy)
        }}
@@ -152,14 +163,21 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     )
   end
 
-  defp maintenance_request(book, previous) do
-    metadata = book.metadata
-    # An earlier version can supply discovery hints on older agents. It
-    # supplies no authority and none of its attestations are copied.
-    machine = metadata["machine_credential_id"] || (previous && previous.machine_credential_id)
+  defp target(host) do
+    %{
+      controller_id: host.controller_id,
+      inventory_id: host.inventory_id,
+      awx_host_id: host.awx_host_id,
+      device_uid: host.canonical_device_uid,
+      awx_host_name: host.host_name,
+      ansible_host: host.ansible_host
+    }
+  end
 
-    environment =
-      metadata["execution_environment"] || (previous && previous.execution_environment_id)
+  defp maintenance_request(book) do
+    metadata = book.metadata
+    machine = metadata["machine_credential_id"]
+    environment = metadata["execution_environment"]
 
     {:ok,
      %{
@@ -299,6 +317,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
              preflight_request,
              provenance_opts
            ),
+         :ok <- AwxLaunchContract.verify_targets(preflight_request, result.preflight),
          {:ok, snapshot} <- AwxLaunchContract.static_projection(result.preflight),
          {:ok, digest} <- AwxLaunchContract.digest(snapshot),
          {:ok, groups} <-
@@ -493,6 +512,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
         revoked
       else
         {:ok, nil} -> Repo.rollback(:not_found)
+        {:ok, _replacement} -> Repo.rollback(:binding_review_changed)
         {:error, reason} -> Repo.rollback(reason)
       end
     end)

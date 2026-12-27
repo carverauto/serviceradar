@@ -22,6 +22,16 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
       {:error, {:membership_link_ambiguous, ["sr:synthetic-device-a", "sr:synthetic-device-b"]}}
     end
 
+    def prepare_maintenance(scope, params) do
+      send(self(), {:prepare_maintenance, scope.user.id, params})
+      {:ok, %{review_digest: "synthetic-digest", sites: []}}
+    end
+
+    def approve_maintenance(scope, params) do
+      send(self(), {:approve_maintenance, scope.user.id, params})
+      {:error, :binding_review_changed}
+    end
+
     def request_cancel(_, _), do: {:error, :cancellation_not_implemented}
     def get_operation(_, id), do: {:ok, %{operation: %{id: id, state: :running}}}
   end
@@ -109,6 +119,43 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
 
     assert_receive {:release_membership, user_id, ^id, %{"controller_id" => "synthetic"}}
     assert user_id == c.scope.user.id
+  end
+
+  test "maintenance review is a human ansible.controllers.manage action through the shared service", c do
+    manage = %{c.scope | permissions: MapSet.new(["ansible.controllers.manage"])}
+    conn = assign(c.conn, :current_scope, manage)
+    ids = ["00000000-0000-4000-8000-000000000455"]
+
+    for action <- [:prepare_maintenance, :approve_maintenance] do
+      refused = conn |> assign(:oauth_client_id, "synthetic-client") |> call(action, %{"playbook_ids" => ids})
+      assert json_response(refused, 403)["error"] == "human_principal_required"
+
+      forbidden = call(c.conn, action, %{"playbook_ids" => ids})
+      assert json_response(forbidden, 403)["error"] == "forbidden"
+    end
+
+    refute_receive {:prepare_maintenance, _, _}
+    refute_receive {:approve_maintenance, _, _}
+
+    prepared = call(conn, :prepare_maintenance, %{"playbook_ids" => ids})
+    assert json_response(prepared, 200) == %{"review_digest" => "synthetic-digest", "sites" => []}
+    assert_receive {:prepare_maintenance, user_id, %{"playbook_ids" => ^ids}}
+    assert user_id == c.scope.user.id
+
+    params = %{"playbook_ids" => ids, "expected_review_digest" => "synthetic-digest"}
+    changed = call(conn, :approve_maintenance, params)
+    assert json_response(changed, 422)["error"] == "binding_review_changed"
+    assert_receive {:approve_maintenance, ^user_id, ^params}
+  end
+
+  test "maintenance review accepts only playbook IDs and the review digest", c do
+    for {fun, params} <- [
+          {:prepare_maintenance, %{"playbook_ids" => [], "inventory_id" => 8}},
+          {:approve_maintenance,
+           %{"playbook_ids" => [], "expected_review_digest" => "d", "approval_ttl_seconds" => 60}}
+        ] do
+      assert {:error, :unreviewed_request_fields} = apply(AnsibleAutomation, fun, [c.scope, params])
+    end
   end
 
   defp call(conn, action, params), do: Controller.call(%{conn | params: params}, Controller.init(action))

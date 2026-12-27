@@ -782,3 +782,79 @@ func TestLaunchPreflightSurveyNormalizesEmptyChoices(t *testing.T) {
 		t.Fatalf("empty choices not normalized: %#v", choices)
 	}
 }
+
+func TestMaintenancePreflightReportsDefaultVariablesAndAccountOnly(t *testing.T) {
+	template := func(extraVars any) []byte {
+		var row map[string]any
+		if err := json.Unmarshal(launchPreflightTemplateBody(t, "2026-07-14T20:00:00Z", ""), &row); err != nil {
+			t.Fatal(err)
+		}
+		row["playbook"] = maintenancePlaybook
+		if extraVars == nil {
+			delete(row, "extra_vars")
+		} else {
+			row["extra_vars"] = extraVars
+		}
+		return mustLaunchPreflightJSON(t, row)
+	}
+	machine := func(inputs map[string]any) *sdk.HTTPResponse {
+		var row map[string]any
+		if err := json.Unmarshal(launchPreflightCredentialBody(t, 101, "Machine SSH", "ssh", "2026-07-14T19:30:00Z"), &row); err != nil {
+			t.Fatal(err)
+		}
+		row["inputs"] = inputs
+		return &sdk.HTTPResponse{Status: http.StatusOK, Body: mustLaunchPreflightJSON(t, row)}
+	}
+	account := map[string]any{"username": "maint-user", "password": launchPreflightTestSecret}
+
+	run := func(extraVars any, inputs map[string]any) *sdk.Result {
+		body := template(extraVars)
+		responses := launchPreflightResponses(t, body, body)
+		responses[4] = machine(inputs)
+		swapHTTP(t, &scriptedHTTPClient{responses: responses})
+		return dispatch(Config{BaseURL: "https://awx.example.test", APIToken: "broker-sentinel", Verb: launchPreflightVerb, Args: validLaunchPreflightArgs()})
+	}
+
+	for _, tc := range []struct {
+		extraVars any
+		empty     bool
+	}{
+		{"", true},
+		{"---\n", true},
+		{" {} ", true},
+		{"package_names: [kernel]", false},
+	} {
+		result := run(tc.extraVars, account)
+		if result.Status != sdk.StatusOK {
+			t.Fatalf("extra_vars %q: %s", tc.extraVars, result.Summary)
+		}
+		if strings.Contains(result.Details, launchPreflightTestSecret) || strings.Contains(result.Details, "kernel") {
+			t.Fatalf("preflight leaked credential or variable content: %s", result.Details)
+		}
+		var payload struct {
+			Preflight struct {
+				Template    map[string]any   `json:"template"`
+				Credentials []map[string]any `json:"credentials"`
+			} `json:"preflight"`
+		}
+		if err := json.Unmarshal([]byte(result.Details), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Preflight.Template["extra_vars_empty"] != tc.empty {
+			t.Fatalf("extra_vars %q: evidence %#v", tc.extraVars, payload.Preflight.Template["extra_vars_empty"])
+		}
+		if payload.Preflight.Credentials[0]["username"] != "maint-user" {
+			t.Fatalf("machine account = %#v", payload.Preflight.Credentials[0])
+		}
+		if _, present := payload.Preflight.Credentials[1]["username"]; present {
+			t.Fatalf("non-machine credential gained an account: %#v", payload.Preflight.Credentials[1])
+		}
+	}
+
+	if result := run(nil, account); result.Status == sdk.StatusOK {
+		t.Fatal("maintenance template without observable default variables was accepted")
+	}
+	if result := run("", map[string]any{"password": launchPreflightTestSecret}); result.Status == sdk.StatusOK {
+		t.Fatal("maintenance machine credential without a username was accepted")
+	}
+}

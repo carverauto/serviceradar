@@ -6,7 +6,9 @@ defmodule ServiceRadar.Automation.Ansible.MaintenanceApproval do
   """
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.AwxHostMembership
+  alias ServiceRadar.Automation.Ansible.AwxLaunchContract
   alias ServiceRadar.Automation.Ansible.Controller
+  alias ServiceRadar.Automation.Ansible.ControllerProvenance
   alias ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Identity.CurrentUserAuthority
@@ -36,49 +38,47 @@ defmodule ServiceRadar.Automation.Ansible.MaintenanceApproval do
   def path, do: @path
   def content, do: @content
 
-  def release?(%{
-        "project" => %{
-          "scm_type" => "git",
-          "scm_clean" => true,
-          "scm_url" => @repo,
-          "scm_revision" => @revision,
-          "scm_branch" => @revision
-        },
-        "template" => %{
-          "playbook" => @path,
-          "survey_enabled" => true,
-          "allow_simultaneous" => false,
-          "diff_mode" => false,
-          "job_tags" => "",
-          "skip_tags" => "",
-          "scm_branch" => "",
-          "job_slice_count" => "1"
-        },
-        "survey" => %{"spec" => [first, second]},
-        "credentials" => [%{"type" => %{"kind" => "ssh"}}],
-        "execution_environment" => %{"image_reference" => @image, "image_digest" => @image_digest}
-      }) do
-    [first, second] |> Enum.map(&marker/1) |> Enum.sort() == [
-      "serviceradar_dispatch_id",
-      "serviceradar_snapshot_digest"
-    ]
+  @doc """
+  True only for a validated launch contract of the reviewed release: the
+  dispatcher markers are the whole survey, the template has no default
+  variables and the single machine credential names a verified account.
+  """
+  def release?(snapshot) do
+    match?(
+      {:ok,
+       %{
+         "project" => %{
+           "scm_type" => "git",
+           "scm_clean" => true,
+           "scm_url" => @repo,
+           "scm_revision" => @revision,
+           "scm_branch" => @revision
+         },
+         "template" => %{
+           "playbook" => @path,
+           "survey_enabled" => true,
+           "allow_simultaneous" => false,
+           "diff_mode" => false,
+           "job_tags" => "",
+           "skip_tags" => "",
+           "scm_branch" => "",
+           "job_slice_count" => "1",
+           "extra_vars_empty" => true
+         },
+         "survey" => %{"spec" => [_, _]},
+         "credentials" => [%{"type" => %{"kind" => "ssh"}, "username" => _}],
+         "execution_environment" => %{
+           "image_reference" => @image,
+           "image_digest" => @image_digest
+         }
+       }},
+      AwxLaunchContract.validate(snapshot)
+    )
   end
 
-  def release?(_), do: false
-
-  defp marker(%{
-         "variable" => name,
-         "required" => true,
-         "type" => "text",
-         "min" => size,
-         "max" => size
-       })
-       when {name, size} in [
-              {"serviceradar_dispatch_id", "36"},
-              {"serviceradar_snapshot_digest", "64"}
-            ], do: name
-
-  defp marker(_), do: nil
+  @doc "The verified SSH account of a reviewed release snapshot."
+  def account(%{"credentials" => [%{"username" => username}]}), do: username
+  def account(_), do: nil
 
   def scope(controller_id, inventory_id) do
     with {:ok, controller} when not is_nil(controller) <-
@@ -165,6 +165,36 @@ defmodule ServiceRadar.Automation.Ansible.MaintenanceApproval do
   end
 
   def verify(_, _), do: @denied
+
+  @doc """
+  Rereads the inventory's AWX groups before a standing approval is used to
+  send a host limit. Any change from the reviewed group set fails closed.
+  """
+  def verify_groups(binding, controller, provenance_opts) when is_map(binding) do
+    if maintenance?(binding) do
+      with [inventory] <- binding.allowed_inventory_ids,
+           {:ok, groups} <-
+             ControllerProvenance.list_inventory_groups(controller, inventory, provenance_opts),
+           reviewed when is_list(reviewed) <- binding.inventory_group_names,
+           true <- Enum.sort(groups) == Enum.sort(reviewed) do
+        :ok
+      else
+        _ -> @denied
+      end
+    else
+      :ok
+    end
+  end
+
+  def verify_groups(_, _, _), do: @denied
+
+  defp maintenance?(binding) do
+    case Map.get(binding, :review_metadata) do
+      %{"policy_version" => @prefix <> _} -> true
+      %{policy_version: @prefix <> _} -> true
+      _ -> false
+    end
+  end
 
   defp verify_scope(binding, selected, policy) do
     with true <- enabled?(),
