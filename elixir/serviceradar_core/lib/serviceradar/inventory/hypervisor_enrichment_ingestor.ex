@@ -3036,7 +3036,8 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     |> Enum.reduce(%{}, fn line, acc ->
       trimmed = String.trim(line)
 
-      if trimmed == "" or String.starts_with?(trimmed, ["#"]) do
+      if trimmed == "" or String.starts_with?(trimmed, ["#"]) or
+           String.trim_leading(line) != line do
         acc
       else
         case String.split(trimmed, ":", parts: 2) do

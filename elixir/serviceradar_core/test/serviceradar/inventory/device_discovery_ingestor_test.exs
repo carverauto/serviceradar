@@ -1586,6 +1586,55 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?21/i
     end
 
+    test "sanitize_awx_payload ignores identity keys nested under another YAML mapping" do
+      variables = """
+      ---
+      ansible_host: 192.0.2.107
+      backup:
+        ansible_host: 192.0.2.207
+        proxmox_vmid: 207
+        proxmox_node: pve-09
+        proxmox_net0: virtio=00:00:5E:00:53:27,bridge=vmbr0
+      """
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-107",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:107",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 107,
+                    "host_name" => "guest-107",
+                    "variables" => variables
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      meta = device["metadata"]
+      assert meta["awx"]["ansible_host"] == "192.0.2.107"
+      assert meta["awx_memberships"]["ctrl-1:7:107"]["ansible_host"] == "192.0.2.107"
+      refute Map.has_key?(meta["awx"], "proxmox_vmid")
+      refute Map.has_key?(meta["awx"], "proxmox_node")
+      assert meta["mac_addresses"] in [nil, []]
+      refute inspect(meta) =~ ~r/00:?00:?5E:?00:?53:?27/i
+    end
+
     test "sanitize_awx_payload fills blank AWX fields from the raw variables it drops" do
       payload = %{
         "device_discovery" => [
