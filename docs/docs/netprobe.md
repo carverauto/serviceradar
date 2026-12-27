@@ -62,14 +62,14 @@ At startup, Netprobe selects a capture method for each interface in
   the host stack, so a single-NIC host can capture traffic on its primary interface.
 - For other interfaces, use only dedicated capture or mirror ports. XDP redirects
   incoming frames to AF_XDP sockets, which can prevent delivery to the host stack.
+  Redirected frames bypass TC, so p0f, passive device census and mDNS do not
+  observe them.
 
 Netprobe enumerates IPv4 default routes across all routing tables, including ECMP
 members and nexthop objects. If that enumeration fails or is incomplete, Netprobe
 uses the TC tap on every capture interface and attaches no XDP redirect.
 
-If Netprobe cannot open the tap's perf buffers, it logs `netprobe TC packet tap disabled`.
-The affected interfaces lose payload inspection. Process attribution, passive
-device census, p0f SYN fingerprinting and any active mDNS collection continue.
+For partial capture failures, see [Add-on reports degraded](#add-on-reports-degraded).
 
 Cold-path `/proc` reads are reserved for metadata that the kernel events do not carry
 directly, such as process command line and cgroup/container hints. These reads must be
@@ -353,13 +353,22 @@ updates.
 
 ### Add-on reports degraded
 
-netprobe reports `degraded` when a name in `capture_interfaces` does not exist on the
-host. It keeps running and skips the absent interfaces instead of exiting. The status
-reason names the absent interfaces, the configured interfaces that are present, and
-the host's interfaces. Compare it with `ip -o link show` and
-correct the assignment's `capture_interfaces`. A fleet-wide assignment can reach hosts
-whose NICs have different names, such as bridges or bonds. A degraded netprobe still
-counts as running for rollout and attribution.
+A degraded Netprobe still counts as running for rollout and process attribution.
+Check the health details to see which interfaces need attention.
+
+- `capture_interfaces.missing` lists absent interfaces that Netprobe skipped.
+  Compare the assignment with `ip -o link show` on the host. Interface names can
+  differ across a fleet, especially on hosts with bridges or bonds.
+- `capture_interfaces.disabled` lists interfaces that remain available on the
+  host but lost capture during setup. If AF_XDP binding or XDP attachment fails
+  alongside a confirmed default-route TC tap, Netprobe logs
+  `netprobe mirror capture disabled` and keeps the tap running. The same failure
+  stops startup on a mirror-only host. If default-route capture initialization
+  fails, Netprobe can fall back to process attribution alone.
+- `capture_interfaces.payload_unavailable` lists interfaces still running TC
+  without DPI or payload fingerprinting. If the tap's perf buffers fail to open,
+  look for `netprobe TC packet tap disabled` in the journal. Passive device
+  census, p0f SYN fingerprinting and any active mDNS collection continue.
 
 ### No attributed flows
 

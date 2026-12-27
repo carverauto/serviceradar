@@ -7,10 +7,9 @@
 //! netprobe forever and flow attribution -- which needs no capture interface at
 //! all -- went down with it.
 //!
-//! The plan splits the configured list into present and absent names once, at
-//! startup. Capture, the interface allowlist and the TC/XDP attachment use only
-//! the present ones; the absent ones become a DEGRADED health report so the
-//! operator sees the misconfiguration instead of a restart counter.
+//! Startup first filters out absent names, then updates the plan as capture
+//! starts. Health distinguishes missing interfaces, disabled capture and
+//! capture that continues without payload inspection.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +28,7 @@ pub const DETAIL_PAYLOAD_UNAVAILABLE: &str = "capture_interfaces.payload_unavail
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CapturePlan {
-    /// Configured interfaces that exist on this host, in configured order.
+    /// Configured interfaces retained for capture, in configured order.
     pub present: Vec<String>,
     /// Configured interfaces that do not exist on this host.
     pub missing: Vec<String>,

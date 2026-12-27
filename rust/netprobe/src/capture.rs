@@ -129,9 +129,8 @@ impl CaptureHandles {
         open_allowlisted_interfaces(config, &AfPacketOpener)
     }
 
-    /// Like [`CaptureHandles::open`], but an interface that is not a confirmed
-    /// default-route carrier may fail to open without aborting startup, as
-    /// long as at least one confirmed carrier opened. **Privileged.**
+    /// Privileged open with the missing-interface handling described in
+    /// [`open_allowlisted_interfaces_isolating`].
     pub fn open_isolating<F>(config: &Config, is_confirmed_carrier: F) -> Result<Self>
     where
         F: Fn(&str) -> bool,

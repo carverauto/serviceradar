@@ -17,9 +17,8 @@ pub trait StartupOps {
 
     fn assert_phase1_capabilities(&mut self) -> Result<()>;
     fn prepare_bpf_pin_directory(&mut self, path: &Path) -> Result<()>;
-    /// Opens one descriptor per allowlisted interface. An interface for which
-    /// `is_confirmed_carrier` is false may be skipped when it fails to open and
-    /// a confirmed carrier opened.
+    /// Opens capture descriptors before privilege drop. See
+    /// [`CaptureHandles::open_isolating`] for the missing-interface policy.
     fn open_capture_handles(
         &mut self,
         config: &Config,
