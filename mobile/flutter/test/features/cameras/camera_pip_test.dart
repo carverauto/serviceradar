@@ -136,6 +136,7 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
   int pauseCount = 0;
   int playCount = 0;
   Completer<void>? initGate;
+  Completer<void>? seekGate;
   bool reportsInitializedBeforeReady = false;
   bool ticketExpired = false;
   bool seekExpiresTicket = false;
@@ -173,6 +174,7 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
       onStateChanged?.call();
       return;
     }
+    await seekGate?.future;
     currentPosition = position;
     seeks.add(position);
     onStateChanged?.call();
@@ -1634,6 +1636,53 @@ void main() {
         expect(selected.isPlaying, isFalse);
         expect(selected.playCount, playsBefore);
         expect(selected.seeks, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'iOS PiP re-entry waits for the restored handoff seek and then carries the restored position and play intent',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        player.currentPosition = const Duration(seconds: 15);
+        await tester.tap(pipButton);
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        final seekGate = player.seekGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(pipButton, findsNothing);
+
+        seekGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+        await tester.tap(pipButton);
+        await tester.pump();
+        final reentry =
+            (h.calls.lastWhere((c) => c.method == 'enterPiP').arguments as Map)
+                .cast<String, Object?>();
+        expect(reentry['positionMs'], 95000);
+        expect(reentry['isPlaying'], isTrue);
       },
     );
 

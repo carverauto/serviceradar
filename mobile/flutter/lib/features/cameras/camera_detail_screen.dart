@@ -390,7 +390,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _canEnterPip(BuildContext context) =>
       Theme.of(context).platform == TargetPlatform.iOS &&
       _pipController.isSupported &&
-      _currentPipContext() != null;
+      _pipEntryContext() != null;
+
+  CameraPipPlaybackContext? _pipEntryContext() =>
+      _isRecordingMode && _pendingDartHlsPosition != null
+      ? null
+      : _currentPipContext();
 
   bool get _isNativeExternalPipActive =>
       _nativePipGeneration == _recordingTransitionGeneration;
@@ -547,7 +552,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterPip() async {
-    final ctx = _currentPipContext();
+    final ctx = _pipEntryContext();
     if (ctx == null) return;
     _lastSyncedPlaylistUri = ctx.playlistUri;
     await _pipController.enterPiP(ctx);
