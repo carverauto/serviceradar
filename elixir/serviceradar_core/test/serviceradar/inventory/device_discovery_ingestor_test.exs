@@ -1719,6 +1719,34 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert meta["mac_addresses"] == ["00005E005328"]
     end
 
+    test "sanitize_awx_payload leaves a non-map AWX block for validation instead of raising" do
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-111",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:111",
+                  "awx" => "invalid"
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      refute is_map(device["metadata"]["awx"])
+      refute Map.has_key?(device["metadata"], "awx_memberships")
+    end
+
     test "sanitize_awx_payload fills blank AWX fields from the raw variables it drops" do
       payload = %{
         "device_discovery" => [

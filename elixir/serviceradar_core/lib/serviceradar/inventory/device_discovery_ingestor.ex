@@ -1299,7 +1299,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
-  defp split_mac_fields(input) do
+  defp split_mac_fields(input) when is_map(input) do
     input
     |> split_mac_values()
     |> update_map_value("awx", &split_mac_fields/1)
@@ -1307,6 +1307,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       vars |> HypervisorEnrichmentIngestor.parse_awx_variables() |> split_mac_values()
     end)
   end
+
+  defp split_mac_fields(other), do: other
 
   defp update_map_value(map, key, fun) do
     case Map.get(map, key) do
