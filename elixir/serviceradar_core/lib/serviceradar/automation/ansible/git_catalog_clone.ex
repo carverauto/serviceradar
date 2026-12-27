@@ -71,6 +71,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   def reason_text({:git_failed, _code, reason}), do: reason
   def reason_text({:invalid_git_source, field, message}), do: "#{field} #{message}"
 
+  def reason_text({:cache_directory, reason}),
+    do: "the playbook cache directory could not be created: #{:file.format_error(reason)}"
+
   def reason_text({:git_output, command}),
     do: "git #{command} printed a record that is not in its documented format"
 
@@ -98,13 +101,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   end
 
   defp clone(url, ref, repo_dir, runner) do
-    File.mkdir_p!(Path.dirname(repo_dir))
     clone = ["clone", "--depth", "50", "--branch", ref, "--", url, repo_dir]
 
-    with {:ok, _full_ref} <- resolve_ref(runner, ref, url, nil, url),
+    with :ok <- create_cache_dir(Path.dirname(repo_dir)),
+         {:ok, _full_ref} <- resolve_ref(runner, ref, url, nil, url),
          {:ok, _} <- git(runner, clone, nil, url) do
       :ok
     end
+  end
+
+  defp create_cache_dir(dir) do
+    with {:error, reason} <- File.mkdir_p(dir), do: {:error, {:cache_directory, reason}}
   end
 
   # fetch reads its argument as a refspec, so it gets the full name. Branches come
@@ -178,27 +185,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     String.replace(message, ~r/#{Regex.escape(stem)}(?:\.git)?\/?(?![^\s'"])/, "<repository>")
   end
 
-  # Git puts the cause at the end of its message.
+  # A line of git's ends with its cause, so a long message loses its beginning. When that
+  # message has several lines, the first ones are shortened or dropped.
   defp keep_end(message) do
     if String.length(message) > @max_reason_length,
       do: "..." <> String.slice(message, -(@max_reason_length - 3)..-1//1),
       else: message
   end
 
-  # Trace, progress and redirect lines can precede the cause, so the reason is git's
-  # last block of fatal: or error: lines, or else its last line.
+  # The reason is every fatal: and error: line in git's order, or else its last line.
+  # Trace and progress lines surround them, and an interrupted transfer prints its cause
+  # first, with an unprefixed line before the errors that follow from it.
   defp diagnostic(output) do
-    lines = output |> String.split(["\r\n", "\n", "\r"]) |> Enum.map(&String.trim/1)
+    lines =
+      output
+      |> String.split(["\r\n", "\n", "\r"])
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
 
-    failure =
-      lines
-      |> Enum.chunk_by(&failure_line?/1)
-      |> Enum.filter(&failure_line?(hd(&1)))
-      |> List.last()
-
-    case failure do
-      nil -> lines |> Enum.reject(&(&1 == "")) |> List.last("")
-      block -> Enum.join(block, "\n")
+    case Enum.filter(lines, &failure_line?/1) do
+      [] -> List.last(lines, "")
+      failures -> Enum.join(failures, "\n")
     end
   end
 
@@ -206,6 +213,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     do: String.starts_with?(line, "fatal: ") or String.starts_with?(line, "error: ")
 
   # An accepted address carries no credentials, but git can print one it was redirected
-  # or rewritten to.
-  defp redact(message), do: String.replace(message, ~r/https?:\/\/[^@\s]+@/, "<credentials>@")
+  # or rewritten to, and a proxy value it refuses. A refused value need not hold an @, so
+  # it is replaced whole. In every other word the text up to the last @ is replaced, with
+  # or without a scheme; that also shortens a mail address or a file name with an @.
+  defp redact(message) do
+    message
+    |> String.replace(~r/((?:Invalid|Unsupported) proxy [^'\n]*)'(?:.*'|.*)/, "\\1'<proxy>'")
+    |> String.replace(~r/(credential url cannot be parsed: ).+/, "\\1<credentials>")
+    |> String.replace(~r/(?<!\S)(['"]*+)\S*@/u, "\\1<credentials>@")
+  end
 end

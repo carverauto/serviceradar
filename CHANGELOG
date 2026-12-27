@@ -69,6 +69,13 @@ release and CI wall time.
   `/var/lib/serviceradar/netprobe` is a symbolic link. Replace the link
   with a real directory before restarting the service.
 
+## Ansible Git catalog
+
+- A failed Git catalog sync now records every `fatal:` and `error:` line
+  that fits the summary, replaces credentials in addresses and proxy
+  values, and reports a cache directory that cannot be created. Matching
+  stored playbooks to repository links reads only their paths.
+
 # ServiceRadar v1.15.0
 
 This release hardens device identity and merge fencing across inventory,

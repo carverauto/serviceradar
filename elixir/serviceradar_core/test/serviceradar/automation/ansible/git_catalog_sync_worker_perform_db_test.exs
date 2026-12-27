@@ -88,6 +88,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
     assert summary =~ "linked/site.yml: #{reason}"
   end
 
+  test "the path read returns one repository's paths without the playbook content" do
+    repo = seed_repository!("https://git.example.com/playbooks.git")
+    other = seed_repository!("https://git.example.com/other.git")
+    stored = %{name: "Site play", declared_vars: %{"port" => 8080}, parse_status: :ok}
+
+    for {repository, fields} <- [
+          {repo, %{path: "site.yml"}},
+          {repo, %{}},
+          {other, %{path: "other.yml"}}
+        ] do
+      args = stored |> Map.merge(fields) |> Map.put(:repository_id, repository.id)
+      assert {:ok, _row} = Playbook.upsert_git(args, actor: actor())
+    end
+
+    assert {:ok, [row]} = Playbook.list_paths_by_repository(repo.id, actor: actor())
+    assert row.path == "site.yml"
+
+    for field <- [:declared_vars, :vars_prompt, :survey_spec, :parse_diagnostics, :metadata],
+        do: refute(Ash.Resource.selected?(row, field))
+  end
+
   @tag :tmp_dir
   test "a playbook refused for a blank tag is named with the reason", %{tmp_dir: tmp} do
     on_exit(fn -> File.rm_rf!(tmp) end)
