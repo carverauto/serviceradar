@@ -219,8 +219,11 @@ provision upstream objects.
 
 To resolve device UIDs, use `GET /ansible-groups/{id}` for a group subtree or
 `POST /ansible-agent-targets` with an `agent_uids` array for reciprocal agent
-links. Both return `device_uids`. Review the complete selection of 1 to 128
-distinct live devices in one approved controller inventory.
+links. Both return `device_uids`. Review the complete selection of distinct
+live devices in one approved controller inventory. Binding review accepts
+fewer memberships per request than operation preparation accepts devices.
+See `AnsibleBindingPrepare.membership_ids` and `AnsibleOperationPrepare.device_uids`
+in `GET /api/admin/openapi` for the respective limits.
 
 `POST /ansible-operations/prepare` accepts only `device_uids` and `playbook_id`.
 It resolves the approved membership/binding and returns allowed modes and

@@ -64,10 +64,10 @@ defmodule ServiceRadar.Automation.Ansible.ScheduleEvaluatorWorker do
   ## Pure helpers (testable without DB) ----------------------------------------
 
   @doc """
-  Decide what to do with a due schedule given its previous run.
+  Decide how to evaluate a due legacy cron schedule given its previous run.
   Returns one of:
 
-    * `:fire` — proceed with launch
+    * `:fire` - attempt the disabled legacy launcher and record its rejection
     * `:skip_overlap` — `allow_concurrent: false` AND last run is still non-terminal
     * `:skip_disabled` — schedule is no longer enabled
   """
