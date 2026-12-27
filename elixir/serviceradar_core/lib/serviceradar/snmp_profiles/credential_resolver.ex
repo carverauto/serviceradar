@@ -1184,7 +1184,9 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   A record read with `select_credential_presence/1`, with each encrypted inline
   credential column `true` when set and `nil` otherwise.
   """
-  @spec credential_presence(struct()) :: struct()
+  @spec credential_presence(struct() | nil) :: struct() | nil
+  def credential_presence(nil), do: nil
+
   def credential_presence(record) do
     %{
       record

@@ -2471,7 +2471,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       agent_b = "agent-splitend-b-#{unique}"
       vendor_a = "Example Split Vendor A #{unique}"
       vendor_b = "Example Split Vendor B #{unique}"
-      management_alias = "10.77.1.3"
+      management_ip = "198.51.100.198"
       management_hostname = "splitend-#{unique}.example.com"
       tag_val = "dedup-splitend-#{unique}"
 
@@ -2482,23 +2482,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         create_dedup_device(actor, %{
           uid: "sr:splitend-#{unique}",
           hostname: management_hostname,
+          ip: management_ip,
           vendor_name: vendor_a
         })
-
-      {:ok, alias_state} =
-        DeviceAliasState.create_detected(
-          %{
-            device_id: management.uid,
-            partition: "default",
-            alias_type: :ip,
-            alias_value: management_alias,
-            metadata: %{}
-          },
-          actor: actor
-        )
-
-      {:ok, _confirmed} =
-        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
 
       {:ok, child} =
         create_dedup_device(actor, %{
@@ -2532,8 +2518,95 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert [%{"host" => ^management_hostname, "community" => "split-a-community"}] =
                config_a["targets"]
 
-      assert [%{"id" => child_id, "community" => "split-b-community"}] = config_b["targets"]
+      assert [
+               %{
+                 "id" => child_id,
+                 "host" => ^management_ip,
+                 "community" => "split-b-community"
+               }
+             ] = config_b["targets"]
+
       assert child_id == child.uid
+    end
+
+    @tag :integration
+    test "a query device an explicit address replaces follows it when an endpoint splits",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-splitrepl-a-#{unique}"
+      agent_b = "agent-splitrepl-b-#{unique}"
+      vendor_a = "Example Split Replace Vendor A #{unique}"
+      vendor_b = "Example Split Replace Vendor B #{unique}"
+      management_ip = "198.51.100.199"
+      child_hostname = "splitrepl-child-#{unique}.example.com"
+      tag_val = "dedup-splitrepl-#{unique}"
+
+      secret_a = create_snmp_secret("Split Replace A #{unique}", "repl-a-community", actor)
+      secret_b = create_snmp_secret("Split Replace B #{unique}", "repl-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-#{unique}",
+          hostname: "splitrepl-#{unique}.example.com",
+          ip: management_ip,
+          vendor_name: vendor_a
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-child-#{unique}",
+          hostname: child_hostname,
+          ip: "198.51.100.200",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b
+        })
+
+      {:ok, queried} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitrepl-queried-#{unique}",
+          hostname: "splitrepl-queried-#{unique}.example.com",
+          ip: "198.51.100.201",
+          management_device_id: management.uid,
+          tags: %{"splitrepl_group" => tag_val}
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: queried.uid, version: :v2c, community: "override-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      create_agent_snmp_rule!(actor, "Split Repl A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split Repl B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Replace Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.splitrepl_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitReplIp#{unique}", management_ip, %{}, actor)
+      explicit_target(profile, "SplitReplName#{unique}", child_hostname, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      polled_on_management_ip =
+        for {agent, config} <- [{agent_a, config_a}, {agent_b, config_b}],
+            target <- config["targets"],
+            target["host"] == management_ip,
+            do: {agent, target["community"]}
+
+      assert polled_on_management_ip == [{agent_a, "repl-a-community"}]
+
+      assert [%{"host" => ^child_hostname, "community" => "repl-b-community"}] =
+               config_b["targets"]
     end
 
     @tag :integration
