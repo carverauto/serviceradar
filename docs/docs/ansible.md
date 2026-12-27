@@ -394,7 +394,7 @@ Revocation cannot undo a dispatched operation.
 
 ## User guide
 
-> Permissions: **Launch Playbook** and the device Ansible launch flow require `ansible.runs.launch`. Canonical operation history requires `ansible.runs.view`. The separate provider-neutral **Run Action** control requires `northbound.actions.launch`, and its non-Ansible Action History requires `northbound.actions.view`; those northbound permissions never grant Ansible launch or history.
+> Permissions: The row and toolbar **Run playbook** actions and the device detail **Launch Playbook** action require `ansible.runs.launch`. Canonical operation history requires `ansible.runs.view`. The separate provider-neutral **Run Action** control requires `northbound.actions.launch`, and its non-Ansible Action History requires `northbound.actions.view`; those northbound permissions never grant Ansible launch or history.
 
 ### Browse the catalog
 
@@ -410,7 +410,7 @@ The binding filter reflects whether a catalog row carries an AWX job-template ID
 
 1. On `/devices`, select the checkbox beside each device and choose **Run playbook**. To run on one device, use the play icon beside its name.
 2. Review the exact selection and choose a playbook. Each device needs an approved membership for the same controller and inventory. Select individual rows even when a search matches your entire group.
-3. Choose **Check** for a dry run when supported. Choose **Run on N devices** to apply changes. Review the count and device names before submitting.
+3. Choose **Check** for a dry run when supported. Choose **Run on N devices** to apply changes. Before submitting, verify the count and each device by name or ID.
 
 The Launch page validates the targets:
 
@@ -427,10 +427,10 @@ Clicking it opens the launch flow with that device pre-filled. Launches from the
 
 ### The launch form
 
-1. **Targets**: read-only summary of selected canonical devices.
-2. **AWX playbook**: the picker contains only parse-valid AWX-sourced catalog rows. Selecting one resolves its current approved binding and the exact durable AWX memberships for every target.
+1. **Selected devices** shows the exact target list. Launch permission alone does not grant access to device names. When a name is unavailable, verify the displayed device ID.
+2. **Choose a playbook** lists only parse-valid AWX-sourced catalog rows. Selecting one resolves its current approved binding and the exact durable AWX memberships for every target.
 3. **Reviewed inputs**: the form renders only typed, non-secret fields declared by the approved binding. Supported fields are text, textarea, integer, float, single choice, and multiple choice. Password fields, raw JSON/YAML, undeclared names, transport variables, and callback-control fields are never accepted from the browser. A value containing a URL with a username or password (`user@` or `user:password@` before the host) is rejected; supply that credential through a secret input instead.
-4. ServiceRadar rechecks permission, membership, approval and AWX settings before dispatch. If the review changes, select the playbook again. Operators with `ansible.runs.view` go to the operation page.
+4. ServiceRadar rechecks permission, membership, approval and AWX settings before dispatch. If the review changes, select the playbook again. After a successful launch, operators with `ansible.runs.view` go to the operation page. Other operators return to `/devices`.
 
 Before saving any execution targets, ServiceRadar checks that each device
 is still live, its AWX membership still points to it, and it has no active
@@ -491,7 +491,7 @@ The ten Ansible permission keys, with the default role assignments:
 | `ansible.repositories.manage` | `admin` | Register / edit / delete `PlaybookRepository`. Required to reach the Repositories tab. See [credential permissions](./credentials.md#awx--aap) for changes to a repository credential or Git URL. |
 | `ansible.catalog.view` | `all` (viewer / helpdesk / operator / admin) | Browse `/ansible/catalog`. List template binding versions. |
 | `ansible.runs.view` | `all` | View `/ansible/operations` and `/ansible/operations/:id`. List AWX inventory memberships. The deployed permission key is retained for RBAC compatibility. |
-| `ansible.runs.launch` | `operator` / `admin` | Show **Launch Playbook** and authorize the canonical Ansible launch flow. It does not authorize provider-neutral **Run Action**. |
+| `ansible.runs.launch` | `operator` / `admin` | Authorize the [device playbook actions](#user-guide) and the canonical Ansible launch flow. It does not authorize provider-neutral **Run Action**. |
 | `ansible.runs.cancel` | `operator` / `admin` | Authorize cancellation services. The canonical operation pages are currently read-only. |
 | `ansible.schedules.view` | `all` | List your own weekly delegations. |
 | `ansible.schedules.manage` | `operator` / `admin` | Revoke your own weekly delegations. Preparing, creating and executing them also require `devices.view` and `ansible.runs.launch`. |

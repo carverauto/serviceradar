@@ -2,7 +2,7 @@
 
 ## Operator flow
 
-Select rows → Run playbook → Upgrade Linux packages → Check or Run on N devices. The review is a persistent panel, accessible by keyboard on a small screen. Show human-readable device and site names. If an inventory is ambiguous, offer only authorized named alternatives to the administrator. Show one actionable explanation per blocked device. Return to the same selection after a fix. The operator can explicitly remove blocked rows and review the resulting exact set.
+Select rows -> Run playbook -> Upgrade Linux packages -> Check or Run on N devices. The review is a persistent panel, accessible by keyboard on a small screen. Show human-readable device and site names. If an inventory is ambiguous, offer only authorized named alternatives to the administrator. Show one actionable explanation per blocked device. Return to the same selection after a fix. The operator can explicitly remove blocked rows and review the resulting exact set.
 
 ## Discovery and approval
 
