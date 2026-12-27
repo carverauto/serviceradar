@@ -617,13 +617,17 @@ struct FamilyHints {
 }
 
 impl FamilyHints {
-    fn merge_from(&mut self, signals: &HostSignals, rule_models: &ModelState) {
+    fn merge_models(&mut self, signals: &HostSignals, rule_models: &ModelState) {
         self.rule_models.merge(rule_models);
         self.packet_models.merge(&signals.onvif_hardware);
         self.packet_models.merge(&signals.ipp_model_hint);
         if let Some(model) = signals.mdns_model.as_deref() {
             self.packet_models.add(model);
         }
+    }
+
+    fn merge_from(&mut self, signals: &HostSignals, rule_models: &ModelState) {
+        self.merge_models(signals, rule_models);
         if self.firmware_version.is_none()
             && let Some(fw) = signals.firmware_version.as_deref()
             && !fw.trim().is_empty()
@@ -658,7 +662,8 @@ impl HostSignalCache {
     /// `rule_models` the models declared by every matching rule of that family.
     /// A family slot keeps its stronger rule when weaker traffic of that family
     /// arrives. Model hints fold across rules that agree on the asset class
-    /// (in either arrival order) and from split mDNS announcements; a rule of a
+    /// (in either arrival order) while firmware stays with the retained rule,
+    /// and service-less mDNS announcements fold in unmatched; a rule of a
     /// different class replaces or is ignored without lending its hints.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
@@ -699,7 +704,9 @@ impl HostSignalCache {
 
         // One slot per orthogonal family: repeated traffic never duplicates
         // entries or inflates confidence, and never downgrades stronger evidence.
-        if rule_index.is_none() && family != EvidenceFamily::Mdns {
+        if rule_index.is_none()
+            && (family != EvidenceFamily::Mdns || !signals.mdns_services.is_empty())
+        {
             return;
         }
         match host.families.get_mut(&family) {
@@ -715,10 +722,13 @@ impl HostSignalCache {
                     .zip(class_of(rule_index))
                     .is_some_and(|(held, new)| held.is_none() || new.is_none() || held == new) =>
             {
-                existing.hints.merge_from(&signals, rule_models);
                 if rule_index < existing.rule_index {
                     existing.rule_index = rule_index;
                     existing.observed_at_unix_nano = observed_at_unix_nano;
+                    existing.hints.firmware_version = None;
+                    existing.hints.merge_from(&signals, rule_models);
+                } else {
+                    existing.hints.merge_models(&signals, rule_models);
                 }
             }
             Some(existing)
@@ -1646,6 +1656,85 @@ mod tests {
                 obs.model.as_deref(),
                 Some("ExampleLaser 4000"),
                 "ptr_first={ptr_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn unmatched_mdns_service_announcement_never_lends_its_model() {
+        let ipp = || HostSignals {
+            protocol: Some("mdns".to_owned()),
+            mdns_services: vec!["_ipp._tcp".to_owned()],
+            ..Default::default()
+        };
+        let airplay = || HostSignals {
+            protocol: Some("mdns".to_owned()),
+            mdns_services: vec!["_airplay._tcp".to_owned()],
+            mdns_model: Some("ExampleSpeaker 2".to_owned()),
+            ..Default::default()
+        };
+        for ipp_first in [true, false] {
+            let mut engine = test_engine(CaptureFlags::default());
+            let anchor = AnchorKey::Ip("192.0.2.91".parse().unwrap());
+            let order = if ipp_first {
+                [ipp(), airplay()]
+            } else {
+                [airplay(), ipp()]
+            };
+            for (tick, signals) in order.into_iter().enumerate() {
+                engine.observe(1, anchor, EvidenceFamily::Mdns, signals, tick as i64 + 1);
+            }
+            let obs = engine
+                .classify(1, anchor)
+                .expect("printer service classified");
+            assert_eq!(obs.asset_class, "printer", "ipp_first={ipp_first}");
+            assert_eq!(obs.model, None, "ipp_first={ipp_first}");
+        }
+    }
+
+    #[test]
+    fn firmware_stays_with_the_stronger_same_class_rule() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"ipp-printer","family":"ipp_jetdirect","priority":20,"confidence":80,
+             "match":{"protocols_contains":["ipp"]},
+             "set":{"asset_class":"printer"}},
+            {"id":"jetdirect-printer","family":"ipp_jetdirect","priority":10,"confidence":70,
+             "match":{"protocols_contains":["jetdirect"]},
+             "set":{"asset_class":"printer"}}]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let packet = |protocol: &str, firmware: &str| HostSignals {
+            protocol: Some(protocol.to_owned()),
+            firmware_version: Some(firmware.to_owned()),
+            ..Default::default()
+        };
+        for weaker_first in [true, false] {
+            let mut engine = ClassifierEngine::new(
+                pack.clone(),
+                4,
+                Duration::from_secs(60),
+                CaptureFlags::default(),
+            );
+            let anchor = AnchorKey::Ip("192.0.2.90".parse().unwrap());
+            let order = if weaker_first {
+                [packet("jetdirect", "1.0"), packet("ipp", "2.0")]
+            } else {
+                [packet("ipp", "2.0"), packet("jetdirect", "1.0")]
+            };
+            for (tick, signals) in order.into_iter().enumerate() {
+                engine.observe(
+                    1,
+                    anchor,
+                    EvidenceFamily::IppJetdirect,
+                    signals,
+                    tick as i64 + 1,
+                );
+            }
+            let obs = engine.classify(1, anchor).expect("printer classified");
+            assert_eq!(obs.matched_rule_ids, vec!["ipp-printer"]);
+            assert_eq!(
+                obs.firmware_version.as_deref(),
+                Some("2.0"),
+                "weaker_first={weaker_first}"
             );
         }
     }
