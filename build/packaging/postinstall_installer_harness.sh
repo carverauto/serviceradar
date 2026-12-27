@@ -50,7 +50,8 @@ fail() {
     exit 1
 }
 
-# Prints the root commands of an installer as a shell script.
+# Prints the root commands of an installer as a shell script. The setup command of a
+# unit runs with run_shell in place of /bin/sh.
 installer_body() {
     case "$1" in
         *.spec)
@@ -59,7 +60,8 @@ installer_body() {
         *.service)
             echo 'set -e'
             awk '{ if (sub(/\\$/, "")) printf "%s", $0; else print }' "$1" |
-                sed -n -e '/\/sys\/fs\/bpf/d' -e 's/^ExecStartPre=+//p' | sed -e 's/\$\$/$/g'
+                sed -n -e '/\/sys\/fs\/bpf/d' -e 's/^ExecStartPre=+//p' |
+                sed -e 's/\$\$/$/g' -e "s#^/bin/sh #${run_shell:-/bin/sh} #"
             ;;
         *)
             cat "$1"
@@ -508,7 +510,9 @@ check_linked_parent() {
 # The entry at PATH is exchanged for a link after the shell entered the directory and
 # just before /bin/pwd answers. The installer must see that it is not in the directory
 # at PATH any more and stop, with neither that directory nor the target of the link
-# changed. tree_walk=1 allows a recursive chown by path to change the owner. This
+# changed, and with no chown or chmod recorded for that directory, which holds also
+# when the service account is the runner's own. tree_walk=1 allows a recursive chown
+# by path to change the owner. This
 # exercises the comparison with the answer of the program, in each shell. It does not
 # reproduce how the builtin of bash answers: an installer that asks the builtin never
 # calls the stand-in, and fails here for that.
@@ -526,6 +530,14 @@ check_exchanged_while_entered() {
         [[ -L "$path" ]] || fail "$installer never asked /bin/pwd inside $path"
         [[ "$(stat -c "$format" "$test_root/moved")" == "$before" ]] ||
             fail "$installer changed $path to $(describe "$test_root/moved") before it knew where it was"
+        if [[ -e "$test_root/changes.log" ]] &&
+            awk -v entered="$path" -v moved="$test_root/moved" -v walk="${tree_walk:-}" '
+                ($2 == entered || $2 == moved) && !(walk != "" && $3 == "recursive") { found = 1 }
+                END { exit !found }
+            ' "$test_root/changes.log"; then
+            cat "$test_root/changes.log" >&2
+            fail "$installer ran the changes above on $path before it knew where it was"
+        fi
         grep -q -F "refusing symlinked $path" "$test_root/install.log" ||
             fail "$installer failed for another reason after $path was exchanged"
         outside_unchanged || fail "$installer followed the link that replaced $path"

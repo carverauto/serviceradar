@@ -245,6 +245,7 @@ else
     echo "bash is not installed; the netprobe setup does not run under it"
 fi
 for run_shell in "${sh_shells[@]}"; do
+    echo "netprobe setup under $(shell_name "$run_shell")"
     parent_open=1 check_installer "$netprobe_unit" \
         service:/run/serviceradar/netprobe:750 service:/var/lib/serviceradar/netprobe:750
     for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
