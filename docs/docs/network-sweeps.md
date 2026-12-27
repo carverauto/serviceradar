@@ -285,13 +285,9 @@ reported hostname or MAC returns the device to **Still seen** and the count.
 Viewing the list requires `devices.view`. The actions require the fleet-wide
 permissions listed above.
 
-The same list and actions are available over the API, with the same
-permissions: `GET /api/devices/deleted-seen` (with optional `sweep_group_id`,
-`kept=true` and `page`), `GET /api/devices/deleted-seen/summary`, and `POST` to
-`/api/devices/{uid}/deleted-seen/keep`, `.../add-as-new` and `.../restore`.
-Keep deleted and Add as new device take the `reports` value of the entry you
-were shown, and refuse with `changed` when something new was reported since.
-See the [API specification](/api/).
+For the same list, counts and actions over HTTP, see the **Devices** section
+of the [API specification](/api/). To query individual reports, use
+[`in:deleted_device_sightings`](./srql-language-reference.md#deleted_device_sightings).
 
 ## Running Scans Panel
 

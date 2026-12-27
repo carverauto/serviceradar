@@ -475,7 +475,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeletedDeviceError'
         '409':
-          description: Already kept deleted (`already_kept`), or something new was reported since (`changed`)
+          description: All sightings are already acknowledged (`already_kept`), or the reports digest no longer matches (`changed`)
           content:
             application/json:
               schema:
@@ -555,7 +555,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeletedDeviceError'
         '409':
-          description: Something new was reported since (`changed`), or a device already holds the address (`address_in_use`)
+          description: The reports digest no longer matches (`changed`), or a device already holds the address (`address_in_use`)
           content:
             application/json:
               schema:
@@ -1437,8 +1437,11 @@ components:
         reports:
           type: string
           description: |
-            Opaque digest of all the device's sightings, acknowledged ones
-            included. Pass it back with Keep deleted or Add as new device.
+            Opaque digest of all sightings, including each sighting's ID,
+            address, hostname, MAC and acknowledgement state. A repeat that
+            changes only timestamps or counts leaves the digest unchanged.
+            Pass it back with Keep deleted or Add as new device. On a
+            `changed` response, fetch and review the entry again before retrying.
         sightings:
           type: array
           description: Every sighting, acknowledged ones included.

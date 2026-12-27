@@ -728,6 +728,11 @@ the query works with StarRocks on or off.
 | `last_seen_at` | | Last time the observer found the device. Accepts the same RFC3339 comparisons. The `time:` range applies to this field. |
 | `id` | | Sighting UUID |
 
+Use a single value per filter for `acknowledged`, `seen_count` and the three
+timestamps. Ordered comparisons apply only to the count and timestamps.
+Text filters accept equality, negation, lists of exact values and single
+patterns with `%` wildcards.
+
 The result includes `acknowledged_hostname` and `acknowledged_mac` for comparison
 with the current report. These values reflect the last acknowledgement, even
 if `acknowledged` is now `false`. They cannot be used as filters.
