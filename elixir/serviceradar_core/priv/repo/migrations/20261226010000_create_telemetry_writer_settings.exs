@@ -52,46 +52,60 @@ defmodule ServiceRadar.Repo.Migrations.CreateTelemetryWriterSettings do
                            prefix: @prefix
                          )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_singleton_true,
-                           check: "singleton = true",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_singleton_true",
+      "singleton = true"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_positive_version,
-                           check: "version >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_positive_version",
+      "version >= 1"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_positive_flush_bounds,
-                           check:
-                             "default_flush_max_rows >= 1 AND default_flush_max_bytes >= 1 AND default_flush_max_age_ms >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_positive_flush_bounds",
+      "default_flush_max_rows >= 1 AND default_flush_max_bytes >= 1 AND default_flush_max_age_ms >= 1"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_valid_load_concurrency,
-                           check:
-                             "load_concurrency_min >= 1 AND load_concurrency_max >= load_concurrency_min AND load_concurrency_increase_after_successes >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_valid_load_concurrency",
+      "load_concurrency_min >= 1 AND load_concurrency_max >= load_concurrency_min AND load_concurrency_increase_after_successes >= 1"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_valid_in_flight_budget,
-                           check: "in_flight_budget_messages >= 1 AND in_flight_budget_bytes >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_valid_in_flight_budget",
+      "in_flight_budget_messages >= 1 AND in_flight_budget_bytes >= 1"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_valid_pull_bounds,
-                           check:
-                             "candidate_inline_max_bytes >= 1 AND ack_wait_ms >= 1 AND progress_interval_ms >= 1 AND pull_batch_size >= 1 AND pull_max_bytes >= 1 AND pull_expires_ms >= 1 AND publish_retry_backoff_max_ms >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_valid_pull_bounds",
+      "candidate_inline_max_bytes >= 1 AND ack_wait_ms >= 1 AND progress_interval_ms >= 1 AND pull_batch_size >= 1 AND pull_max_bytes >= 1 AND pull_expires_ms >= 1 AND publish_retry_backoff_max_ms >= 1"
+    )
 
-    create_if_not_exists constraint(@table, :telemetry_writer_settings_valid_state_stream_size,
-                           check: "state_stream_max_bytes IS NULL OR state_stream_max_bytes >= 1",
-                           prefix: @prefix
-                         )
+    ensure_check_constraint(
+      "telemetry_writer_settings_valid_state_stream_size",
+      "state_stream_max_bytes IS NULL OR state_stream_max_bytes >= 1"
+    )
   end
 
   def down do
     drop_if_exists table(@table, prefix: @prefix)
+  end
+
+  defp ensure_check_constraint(name, check_expr) do
+    execute("""
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = '#{name}'
+          AND conrelid = '#{@prefix}.#{@table}'::regclass
+      ) THEN
+        ALTER TABLE #{@prefix}.#{@table}
+          ADD CONSTRAINT #{name} CHECK (#{check_expr});
+      END IF;
+    END $$;
+    """)
   end
 end
