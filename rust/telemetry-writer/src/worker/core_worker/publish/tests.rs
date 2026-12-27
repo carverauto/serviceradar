@@ -50,6 +50,8 @@ fn state_pub(msg_idx: u32, subject: &str, now: Instant) -> PendingPublish {
         msg_idx,
         kind: PubKind::StateInput,
         subject: subject.to_owned(),
+        msg_id: String::new(),
+        encoded: Vec::new(),
         headers: HeaderMap::new(),
         payload: Bytes::from_static(b"state"),
         order_key: Some(format!("state:{subject}").into()),
@@ -63,20 +65,20 @@ fn state_pub(msg_idx: u32, subject: &str, now: Instant) -> PendingPublish {
 fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
     for id in 1..=3 {
-        queue.stash_deferred_candidates(id, &[synthetic_candidate("r1", "g1", 1, 8)]);
+        queue.enqueue_candidate(id, &synthetic_candidate("r1", "g1", 1, 8), true, Instant::now());
     }
     let now = Instant::now();
     queue.release_deferred_publications(3);
     assert!(!queue.has_due(now));
     queue.release_deferred_publications(1);
-    let first = queue.schedule.pop_due(now).unwrap();
+    let first = queue.pop_due(now).unwrap();
     assert_eq!(first.subject, "alerts.candidates.v1.b001.v0008");
     assert_eq!(first.msg_idx, 1);
     queue.record_acked(first, &mut ReapReport::default());
     assert!(!queue.has_due(now));
     queue.cancel_message(2);
     queue.release_deferred_publications(2);
-    let third = queue.schedule.pop_due(now).unwrap();
+    let third = queue.pop_due(now).unwrap();
     assert_eq!(third.msg_idx, 3);
     queue.record_acked(third, &mut ReapReport::default());
     assert!(queue.is_empty());
@@ -101,7 +103,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
 
     // First failure schedules backoff without exhausting or committing seen keys.
     queue.push(state_pub(10, "state.v1.service_catalog.b000", now));
-    let first = queue.schedule.pop_due(now).unwrap();
+    let first = queue.pop_due(now).unwrap();
     queue.push(state_pub(11, "state.v1.service_catalog.b000", now));
     let mut r1 = ReapReport::default();
     queue.record_attempt(
@@ -112,7 +114,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     );
     assert!(fresh(&mut out));
     assert!(!queue.has_due(now));
-    let retry_item = queue.schedule.pop_due(now + Duration::from_millis(100)).unwrap();
+    let retry_item = queue.pop_due(now + Duration::from_millis(100)).unwrap();
     assert_eq!(retry_item.msg_idx, 10);
     assert!(retry_item.next_attempt_at > now);
     let mut r2 = ReapReport::default();
@@ -124,16 +126,16 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     );
     assert!(fresh(&mut out));
     for _ in 0..40 {
-        let first = queue.schedule.pop_due(queue.schedule.next().unwrap()).unwrap();
+        let first = queue.pop_due(queue.schedule.next().unwrap()).unwrap();
         assert_eq!(first.msg_idx, 10);
         let due = first.next_attempt_at;
         queue.record_attempt(first, PublishAttempt::TimedOut, due, &mut r2);
         assert!(queue.schedule.next().unwrap() <= due + Duration::from_millis(200));
     }
-    let first = queue.schedule.pop_due(queue.schedule.next().unwrap()).unwrap();
+    let first = queue.pop_due(queue.schedule.next().unwrap()).unwrap();
     queue.record_acked(first, &mut r2);
     assert!(!fresh(&mut out));
-    let next = queue.schedule.pop_due(now).unwrap();
+    let next = queue.pop_due(now).unwrap();
     assert_eq!(next.msg_idx, 11);
     queue.record_acked(next, &mut r2);
     assert!(queue.is_empty());
@@ -153,14 +155,14 @@ fn seen_keys_commit_only_when_every_state_input_is_acked() {
 
     let mut r1 = ReapReport::default();
     queue.push(state_pub(7, "state.v1.a.b000", now));
-    let item = queue.schedule.pop_due(now).unwrap();
+    let item = queue.pop_due(now).unwrap();
     queue.record_acked(item, &mut r1);
     assert!(fresh(&mut out));
     assert_eq!(r1.state_inputs_published, 1);
 
     let mut r2 = ReapReport::default();
     queue.push(state_pub(7, "state.v1.b.b000", now));
-    let item = queue.schedule.pop_due(now).unwrap();
+    let item = queue.pop_due(now).unwrap();
     queue.record_acked(item, &mut r2);
     assert!(!fresh(&mut out));
     assert_eq!(r2.state_inputs_published, 1);
@@ -181,8 +183,8 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
         let mut ledger = state_pub(4, "state.v1.edge_record_ledger.b000", now);
         ledger.kind = PubKind::Ledger { waiting_store: true };
         queue.push(ledger);
-        let first = queue.schedule.pop_due(now).unwrap();
-        let second = queue.schedule.pop_due(now).unwrap();
+        let first = queue.pop_due(now).unwrap();
+        let second = queue.pop_due(now).unwrap();
         if store_first {
             queue.release_deferred_publications(4);
         }
@@ -190,14 +192,14 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
         assert!(!queue.has_due(now));
         queue.record_attempt(second, PublishAttempt::TimedOut, now, &mut report);
         assert!(!queue.has_due(now));
-        let retry = queue.schedule.pop_due(now + Duration::from_secs(1)).unwrap();
+        let retry = queue.pop_due(now + Duration::from_secs(1)).unwrap();
         assert_eq!(retry.kind, PubKind::Republish);
         queue.record_acked(retry, &mut report);
         if !store_first {
             assert!(!queue.has_due(now));
             queue.release_deferred_publications(4);
         }
-        let ledger = queue.schedule.pop_due(now).unwrap();
+        let ledger = queue.pop_due(now).unwrap();
         assert_eq!(ledger.kind, PubKind::Ledger { waiting_store: false });
         queue.record_acked(ledger, &mut report);
         assert!(queue.is_empty());
@@ -229,7 +231,7 @@ fn large_fanout_resumes_in_order_across_store_commit() {
             assert!(!queue.has_due(Instant::now()));
             queue.release_deferred_publications(42);
         }
-        let item = queue.schedule.pop_due(Instant::now()).unwrap();
+        let item = queue.pop_due(Instant::now()).unwrap();
         assert_eq!(item.subject, format!("alerts.candidates.v1.b001.v{vp:04}"));
         assert_eq!(item.kind, PubKind::Candidate);
         queue.record_acked(item, &mut report);
@@ -258,11 +260,11 @@ fn missing_stream_completes_only_optional_status_delivery() {
         });
         queue.source = Some((idx, false));
         queue.fill(&mut outputs, now);
-        let item = queue.schedule.pop_due(Instant::now()).unwrap();
+        let item = queue.pop_due(Instant::now()).unwrap();
         queue.record_attempt(item, PublishAttempt::NoStream, now, &mut report);
     }
     assert_eq!(report.completed_republishes, [1, 2]);
-    let retry = queue.schedule.pop_due(now + Duration::from_secs(1)).unwrap();
+    let retry = queue.pop_due(now + Duration::from_secs(1)).unwrap();
     assert_eq!(retry.subject, "addons.records.example.v1");
     assert!(!queue.has_due(now + Duration::from_secs(1)));
 }

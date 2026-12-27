@@ -31,13 +31,11 @@ use async_nats::HeaderMap;
 use async_nats::jetstream::context::PublishErrorKind;
 use async_nats::jetstream::publish::PublishAck;
 use bytes::Bytes;
-use serviceradar_telemetry_proto::{StateFamily, state_input_subject};
+use serviceradar_telemetry_proto::StateFamily;
 use tracing::{debug, warn};
 
-pub use self::queue::PendingPublishQueue;
-pub(super) use self::queue::{
-    PendingPublish, PubKind, candidate_to_pending, msg_id_headers,
-};
+pub use self::queue::{PendingPublish, PendingPublishQueue};
+use self::queue::PubKind;
 use super::{CoreWorker, Io};
 use crate::worker::nats::prost_encode_bytes;
 
@@ -143,12 +141,12 @@ impl CoreWorker {
         }
         for msg_idx in report
             .acked_candidates
-            .into_iter()
-            .chain(report.completed_republishes)
+            .drain(..)
+            .chain(report.completed_republishes.drain(..))
         {
             self.tracker.complete_candidate_ack(msg_idx);
         }
-        for msg_idx in report.acked_state_inputs {
+        for msg_idx in report.acked_state_inputs.drain(..) {
             self.tracker.complete_state_ack(msg_idx);
         }
         self.pending_pubs.fill(&mut self.outputs, now);
@@ -161,7 +159,7 @@ impl PendingPublishQueue {
         let Some((msg_idx, waiting_store)) = self.source else { return };
         let n = self.headroom().min(outputs.candidates.len());
         for candidate in outputs.candidates.drain(..n) {
-            self.push(candidate_to_pending(msg_idx, &candidate, now));
+            self.enqueue_candidate(msg_idx, &candidate, false, now);
             if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
                 outputs.candidate_pool.push(candidate);
             }
@@ -176,6 +174,8 @@ impl PendingPublishQueue {
                 msg_idx,
                 kind: republish.horizon_expires_us.map_or(PubKind::Republish, PubKind::Horizon),
                 subject: republish.subject,
+                msg_id: String::new(),
+                encoded: Vec::new(),
                 headers,
                 payload: republish.payload,
                 order_key: None,
@@ -187,33 +187,12 @@ impl PendingPublishQueue {
 
         let n = self.headroom().min(outputs.state_inputs.len());
         for input in &outputs.state_inputs[..n] {
-            let family = StateFamily::try_from(input.family).expect("validated state family");
-            let subject = state_input_subject(family, input.block as u8);
-            self.push(PendingPublish {
-                msg_idx,
-                kind: if family == StateFamily::EdgeRecordLedger {
-                    PubKind::Ledger { waiting_store }
-                } else {
-                    PubKind::StateInput
-                },
-                subject: subject.clone(),
-                headers: msg_id_headers(&input.idempotency_key),
-                payload: prost_encode_bytes(input),
-                order_key: Some(format!("state:{subject}").into()),
-                attempts: 0,
-                next_attempt_at: now,
-                backoff: INITIAL_PUBLISH_BACKOFF,
-            });
+            self.enqueue_state(msg_idx, input, waiting_store, now);
         }
         outputs.recycle_inputs(n);
         let n = self.headroom().min(outputs.deferred_candidates.len());
-        let deferred = &outputs.deferred_candidates[..n];
-        if waiting_store {
-            self.stash_deferred_candidates(msg_idx, deferred);
-        } else {
-            for candidate in deferred {
-                self.push(candidate_to_pending(msg_idx, candidate, now));
-            }
+        for candidate in &outputs.deferred_candidates[..n] {
+            self.enqueue_candidate(msg_idx, candidate, waiting_store, now);
         }
         for candidate in outputs.deferred_candidates.drain(..n) {
             if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {

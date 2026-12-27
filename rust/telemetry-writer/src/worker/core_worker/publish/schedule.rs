@@ -45,8 +45,9 @@ impl Eq for Due {}
 pub(super) struct Schedule {
     ready: VecDeque<PendingPublish>,
     retries: BinaryHeap<Due>,
-    followers: HashMap<Arc<str>, VecDeque<PendingPublish>>,
-    waiting: HashMap<u32, (PendingPublish, Vec<PendingPublish>)>,
+    spare: Vec<VecDeque<PendingPublish>>,
+    followers: HashMap<Arc<String>, VecDeque<PendingPublish>>,
+    waiting: HashMap<u32, (PendingPublish, VecDeque<PendingPublish>)>,
     stores: HashSet<u32>,
     republishes: HashMap<u32, usize>,
     pub(super) pending: usize,
@@ -57,6 +58,7 @@ impl Schedule {
         Self {
             ready: VecDeque::with_capacity(capacity),
             retries: BinaryHeap::new(),
+            spare: Vec::new(),
             followers: HashMap::with_capacity(capacity),
             waiting: HashMap::with_capacity(capacity),
             stores: HashSet::with_capacity(capacity),
@@ -76,6 +78,9 @@ impl Schedule {
         }
         if let Some(key) = &item.order_key {
             if let Some(queue) = self.followers.get_mut(key) {
+                if queue.capacity() == 0 {
+                    *queue = self.spare.pop().unwrap_or_default();
+                }
                 queue.push_back(item);
                 return;
             }
@@ -95,9 +100,15 @@ impl Schedule {
             }
             PubKind::Ledger { .. } | PubKind::Deferred => {
                 match self.waiting.entry(id) {
-                    Entry::Occupied(mut entry) => entry.get_mut().1.push(item),
+                    Entry::Occupied(mut entry) => {
+                        let rest = &mut entry.get_mut().1;
+                        if rest.capacity() == 0 {
+                            *rest = self.spare.pop().unwrap_or_default();
+                        }
+                        rest.push_back(item);
+                    }
                     Entry::Vacant(entry) => {
-                        entry.insert((item, Vec::new()));
+                        entry.insert((item, VecDeque::new()));
                     }
                 }
                 return;
@@ -114,9 +125,13 @@ impl Schedule {
     }
 
     fn wake(&mut self, id: u32) {
-        if let Some((first, rest)) = self.waiting.remove(&id) {
-            for item in std::iter::once(first).chain(rest) {
+        if let Some((first, mut rest)) = self.waiting.remove(&id) {
+            self.schedule_head(first);
+            for item in rest.drain(..) {
                 self.schedule_head(item);
+            }
+            if rest.capacity() > 0 {
+                self.spare.push(rest);
             }
         }
     }
@@ -139,15 +154,17 @@ impl Schedule {
         }
     }
 
-    fn advance(&mut self, key: &Arc<str>) {
-        if let Some(next) = self.followers.get_mut(key).unwrap().pop_front() {
+    fn advance(&mut self, key: &Arc<String>) {
+        let mut queue = self.followers.remove(key).unwrap();
+        if let Some(next) = queue.pop_front() {
+            self.followers.insert(next.order_key.clone().unwrap(), queue);
             self.schedule_head(next);
-        } else {
-            self.followers.remove(key);
+        } else if queue.capacity() > 0 {
+            self.spare.push(queue);
         }
     }
 
-    pub(super) fn cancel(&mut self, id: u32, mut heads: Vec<Arc<str>>) {
+    pub(super) fn cancel(&mut self, id: u32, mut heads: Vec<Arc<String>>) {
         self.stores.remove(&id);
         self.republishes.remove(&id);
         for queue in self.followers.values_mut() {

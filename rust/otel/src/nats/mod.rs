@@ -12,6 +12,8 @@
 pub mod chunker;
 mod connection;
 mod msg_id;
+#[cfg(test)]
+pub(crate) use msg_id::ensure_msg_id_header;
 mod publish;
 mod stream;
 

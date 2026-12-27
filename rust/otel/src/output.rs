@@ -245,6 +245,21 @@ fn derived_metric_point(metric: &PerformanceMetric) -> MetricPoint {
     }
 }
 
+pub(crate) fn observation_time(end: u64, start: u64) -> String {
+    let ns = if end == 0 { start } else { end };
+    if ns == 0 {
+        return chrono::Utc::now().to_rfc3339();
+    }
+    chrono::DateTime::from_timestamp((ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as u32)
+        .expect("u64 nanoseconds fit in a UTC timestamp")
+        .to_rfc3339()
+}
+
+#[test]
+fn absent_span_end_uses_start_nanos() {
+    assert_eq!(observation_time(0, 1_000_000_001), "1970-01-01T00:00:01.000000001+00:00");
+}
+
 fn timestamp_unix_nano(timestamp: &str) -> u64 {
     DateTime::parse_from_rfc3339(timestamp)
         .ok()

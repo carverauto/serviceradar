@@ -20,6 +20,8 @@
 //! - 1,024 virtual partitions (`0..1024`), frozen under hash version `v1`.
 //! - 128 blocks (`0..128`), each holding 8 consecutive virtual partitions.
 
+use std::fmt::Write;
+
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -124,23 +126,37 @@ pub fn candidate_id_v1(rule_id: &str, source_key: &str, kind: CandidateKind) -> 
 
 /// Formats the `STATE_V1` subject `state.v1.<family>.b<block>`.
 pub fn state_input_subject(family: StateFamily, block: u8) -> String {
+    let mut out = String::new();
+    state_input_subject_into(&mut out, family, block);
+    out
+}
+
+pub fn state_input_subject_into(out: &mut String, family: StateFamily, block: u8) {
+    out.clear();
     debug_assert!(block < BLOCK_COUNT);
-    format!(
+    write!(out,
         "{STATE_INPUT_SUBJECT_PREFIX}.{}.b{:03}",
         family.subject_token(),
         block % BLOCK_COUNT
-    )
+    ).unwrap();
 }
 
 /// Formats the candidate subject `alerts.candidates.v1.b<block>.v<vp>`.
 pub fn candidate_subject(block: u8, vp: u16) -> String {
+    let mut out = String::new();
+    candidate_subject_into(&mut out, block, vp);
+    out
+}
+
+pub fn candidate_subject_into(out: &mut String, block: u8, vp: u16) {
+    out.clear();
     debug_assert!(block < BLOCK_COUNT);
     debug_assert!(vp < VIRTUAL_PARTITION_COUNT);
-    format!(
+    write!(out,
         "{CANDIDATE_SUBJECT_PREFIX}.b{:03}.v{:04}",
         block % BLOCK_COUNT,
         vp % VIRTUAL_PARTITION_COUNT
-    )
+    ).unwrap();
 }
 
 /// Formats the plain-NATS flush notification subject `notify.v1.<dataset>`.

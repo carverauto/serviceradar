@@ -14,12 +14,14 @@
 
 //! Pure + `LocalSet`-backed bounded non-blocking JetStream publication queue.
 
+use std::fmt::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use bytes::Bytes;
-use serviceradar_telemetry_proto::{Candidate, candidate_subject};
+use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
+use serviceradar_telemetry_proto::partition::{candidate_subject_into, state_input_subject_into};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
@@ -28,7 +30,7 @@ use super::{
     INITIAL_PUBLISH_BACKOFF, PUBLISH_ATTEMPT_TIMEOUT, PublishAttempt, publish_once_with_timeout,
 };
 use super::schedule::Schedule;
-use crate::worker::nats::prost_encode_bytes;
+use crate::worker::nats::prost_encode_into;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::worker::core_worker) enum PubKind {
@@ -41,14 +43,16 @@ pub(in crate::worker::core_worker) enum PubKind {
 }
 
 /// One queued durable JetStream publication tied to source message `msg_idx`.
-pub(in crate::worker::core_worker) struct PendingPublish {
-    pub(in crate::worker::core_worker) msg_idx: u32,
+pub struct PendingPublish {
+    pub msg_idx: u32,
     pub(in crate::worker::core_worker) kind: PubKind,
-    pub(in crate::worker::core_worker) subject: String,
+    pub subject: String,
+    pub msg_id: String,
+    pub encoded: Vec<u8>,
     pub(in crate::worker::core_worker) headers: HeaderMap,
     pub(in crate::worker::core_worker) payload: Bytes,
     /// Optional ordering key enforcing serial-within-key delivery (design D6).
-    pub(in crate::worker::core_worker) order_key: Option<Arc<str>>,
+    pub(in crate::worker::core_worker) order_key: Option<Arc<String>>,
     pub(in crate::worker::core_worker) attempts: u32,
     pub(in crate::worker::core_worker) next_attempt_at: Instant,
     pub(in crate::worker::core_worker) backoff: Duration,
@@ -73,6 +77,8 @@ pub(in crate::worker::core_worker) struct ReapReport {
 pub struct PendingPublishQueue {
     pub(super) schedule: Schedule,
     in_flight: Vec<InFlightPublish>,
+    free: Vec<PendingPublish>,
+    report: ReapReport,
     pub(super) seen: crate::transforms::PendingSeenKeys,
     max_concurrent: usize,
     pub(super) source: Option<(u32, bool)>,
@@ -100,7 +106,9 @@ impl PendingPublishQueue {
         Self {
             source: None,
             schedule: Schedule::new(max_pending),
-            in_flight: Vec::new(),
+            in_flight: Vec::with_capacity(max_concurrent),
+            free: Vec::with_capacity(max_pending),
+            report: ReapReport::default(),
             seen: Default::default(),
             max_concurrent: max_concurrent.max(1),
             max_pending: max_pending.max(1),
@@ -114,7 +122,7 @@ impl PendingPublishQueue {
     }
 
     #[inline]
-    pub(in crate::worker::core_worker) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.source.is_none() && self.schedule.pending == 0
     }
 
@@ -140,17 +148,74 @@ impl PendingPublishQueue {
         self.schedule.push(item);
     }
 
-    /// Stashes oversized reference-only candidates until all table loads for
-    /// `msg_idx` commit to the store (R23).
-    pub fn stash_deferred_candidates(
-        &mut self,
-        msg_idx: u32,
-        candidates: &[Candidate],
-    ) {
-        for candidate in candidates {
-            let mut item = candidate_to_pending(msg_idx, candidate, Instant::now());
-            item.kind = PubKind::Deferred;
-            self.push(item);
+    fn slot(&mut self, msg_idx: u32, kind: PubKind, now: Instant) -> PendingPublish {
+        if let Some(mut slot) = self.free.pop() {
+            slot.msg_idx = msg_idx;
+            slot.kind = kind;
+            slot.attempts = 0;
+            slot.next_attempt_at = now;
+            slot.backoff = INITIAL_PUBLISH_BACKOFF;
+            slot.msg_id.clear();
+            return slot;
+        }
+        PendingPublish {
+            msg_idx,
+            kind,
+            subject: String::with_capacity(64),
+            msg_id: String::with_capacity(64),
+            encoded: Vec::with_capacity(256),
+            headers: HeaderMap::new(),
+            payload: Bytes::new(),
+            order_key: Some(Arc::new(String::with_capacity(64))),
+            attempts: 0,
+            next_attempt_at: now,
+            backoff: INITIAL_PUBLISH_BACKOFF,
+        }
+    }
+
+    pub fn enqueue_candidate(&mut self, id: u32, candidate: &Candidate, deferred: bool, now: Instant) {
+        let kind = if deferred { PubKind::Deferred } else { PubKind::Candidate };
+        let mut item = self.slot(id, kind, now);
+        candidate_subject_into(&mut item.subject, candidate.block as u8, candidate.virtual_partition as u16);
+        for byte in &candidate.candidate_id {
+            write!(item.msg_id, "{byte:02x}").unwrap();
+        }
+        let key = Arc::get_mut(item.order_key.as_mut().unwrap()).unwrap();
+        key.clear();
+        write!(key, "cand:{}:{}", candidate.rule_id, candidate.group_key).unwrap();
+        prost_encode_into(candidate, &mut item.encoded);
+        self.push(item);
+    }
+
+    pub fn enqueue_state(&mut self, id: u32, input: &StateInput, waiting_store: bool, now: Instant) {
+        let family = StateFamily::try_from(input.family).expect("validated state family");
+        let kind = if family == StateFamily::EdgeRecordLedger {
+            PubKind::Ledger { waiting_store }
+        } else {
+            PubKind::StateInput
+        };
+        let mut item = self.slot(id, kind, now);
+        state_input_subject_into(&mut item.subject, family, input.block as u8);
+        item.msg_id.push_str(&input.idempotency_key);
+        let key = Arc::get_mut(item.order_key.as_mut().unwrap()).unwrap();
+        key.clear();
+        key.push_str("state:");
+        key.push_str(&item.subject);
+        prost_encode_into(input, &mut item.encoded);
+        self.push(item);
+    }
+
+    pub fn pop_due(&mut self, now: Instant) -> Option<PendingPublish> {
+        if self.in_flight.len() >= self.max_concurrent {
+            return None;
+        }
+        self.schedule.pop_due(now)
+    }
+
+    pub fn complete(&mut self, item: PendingPublish) {
+        self.schedule.complete(&item);
+        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::Ledger { .. }) {
+            self.free.push(item);
         }
     }
 
@@ -180,7 +245,6 @@ impl PendingPublishQueue {
     }
 
     pub(super) fn record_acked(&mut self, item: PendingPublish, report: &mut ReapReport) {
-        self.schedule.complete(&item);
         match item.kind {
             PubKind::Deferred => unreachable!(),
             PubKind::Candidate => {
@@ -196,6 +260,7 @@ impl PendingPublishQueue {
                 self.seen.ack(item.msg_idx);
             }
         }
+        self.complete(item);
     }
 
     /// Records a failed/missing/timed-out attempt with bounded retry backoff.
@@ -251,8 +316,10 @@ impl PendingPublishQueue {
     pub(in crate::worker::core_worker) async fn reap_finished(
         &mut self,
         now: Instant,
-    ) -> ReapReport {
-        let mut report = ReapReport::default();
+    ) -> &mut ReapReport {
+        let mut report = std::mem::take(&mut self.report);
+        report.candidates_published = 0;
+        report.state_inputs_published = 0;
         let mut idx = 0;
         while idx < self.in_flight.len() {
             if !self.in_flight[idx].handle.is_finished() {
@@ -267,7 +334,8 @@ impl PendingPublishQueue {
             self.record_attempt(active.item, outcome, now, &mut report);
             idx = 0;
         }
-        report
+        self.report = report;
+        &mut self.report
     }
 
     pub(in crate::worker::core_worker) fn spawn_due(
@@ -279,12 +347,17 @@ impl PendingPublishQueue {
         if deadline.is_some_and(|d| now >= d) {
             return;
         }
-        while self.has_due(now) {
-            let item = self.schedule.pop_due(now).unwrap();
+        while let Some(item) = self.pop_due(now) {
             let js = js.clone();
             let subject = item.subject.clone();
-            let headers = item.headers.clone();
-            let payload = item.payload.clone();
+            let mut headers = item.headers.clone();
+            if !item.msg_id.is_empty() {
+                headers.insert("Nats-Msg-Id", item.msg_id.as_str());
+            }
+            let payload = match item.kind {
+                PubKind::Republish | PubKind::Horizon(_) => item.payload.clone(),
+                _ => Bytes::copy_from_slice(&item.encoded),
+            };
             let timeout = self.attempt_timeout;
             let kind = item.kind;
             let handle = tokio::task::spawn_local(async move {
@@ -297,34 +370,5 @@ impl PendingPublishQueue {
             });
             self.in_flight.push(InFlightPublish { item, handle });
         }
-    }
-}
-
-pub(in crate::worker::core_worker) fn msg_id_headers(id: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    if !id.is_empty() {
-        headers.insert("Nats-Msg-Id", id);
-    }
-    headers
-}
-
-pub(in crate::worker::core_worker) fn candidate_to_pending(
-    msg_idx: u32,
-    candidate: &Candidate,
-    now: Instant,
-) -> PendingPublish {
-    let subject = candidate_subject(candidate.block as u8, candidate.virtual_partition as u16);
-    let id = hex::encode(&candidate.candidate_id);
-    let order_key = format!("cand:{}:{}", candidate.rule_id, candidate.group_key);
-    PendingPublish {
-        msg_idx,
-        kind: PubKind::Candidate,
-        subject,
-        headers: msg_id_headers(&id),
-        payload: prost_encode_bytes(candidate),
-        order_key: Some(order_key.into()),
-        attempts: 0,
-        next_attempt_at: now,
-        backoff: INITIAL_PUBLISH_BACKOFF,
     }
 }

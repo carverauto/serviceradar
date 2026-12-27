@@ -15,30 +15,85 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use serviceradar_telemetry_proto::Candidate;
+use prost::Message;
+use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
 use serviceradar_telemetry_writer::{sealed, worker::PendingPublishQueue};
 
 #[test]
-fn blocked_reference_candidates_are_never_due_before_commit_and_poll_without_allocating() {
+fn each_store_commit_releases_exactly_its_source_without_allocating() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
-    for id in 0..4096 {
-        let candidate = Candidate {
-            rule_id: "example".into(),
-            group_key: format!("host{id}.example.com"),
-            truncated_to_reference: true,
-            ..Default::default()
-        };
-        queue.stash_deferred_candidates(id, &[candidate]);
-        sealed(|| assert!(!black_box(&queue).has_due(Instant::now())));
-    }
-    let now = Instant::now();
-    sealed(|| {
-        for _ in 0..4096 {
-            assert!(!black_box(&queue).has_due(now));
+    let candidates: Vec<_> = (0..4096u32)
+        .map(|id| {
+            let candidate = Candidate {
+                candidate_id: id.to_be_bytes().repeat(4),
+                rule_id: "example".into(),
+                group_key: format!("host{id:04}.example.com"),
+                truncated_to_reference: true,
+                ..Default::default()
+            };
+            let bytes = candidate.encode_to_vec();
+            let header = hex::encode(&candidate.candidate_id);
+            (candidate, bytes, header)
+        })
+        .collect();
+    let mut cycle = || {
+        let now = Instant::now();
+        for (id, (candidate, _, _)) in candidates.iter().enumerate() {
+            queue.enqueue_candidate(id as u32, candidate, true, now);
+            assert!(black_box(&mut queue).pop_due(now).is_none());
         }
-        for id in (0..4096).rev() {
-            queue.release_deferred_publications(id);
-            assert!(queue.has_due(now));
+        for (id, (_, bytes, header)) in candidates.iter().enumerate().rev() {
+            assert!(!queue.has_due(now));
+            queue.release_deferred_publications(id as u32);
+            let item = queue.pop_due(now).expect("committed candidate");
+            assert_eq!(item.msg_idx, id as u32);
+            assert_eq!(item.subject, "alerts.candidates.v1.b000.v0000");
+            assert_eq!(&item.msg_id, header);
+            assert_eq!(&item.encoded, bytes);
+            queue.complete(item);
         }
-    });
+        assert!(queue.is_empty());
+    };
+    cycle();
+    sealed(cycle);
+}
+
+#[test]
+fn inline_candidates_and_ordered_state_reuse_slots_after_ack() {
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let candidate = Candidate {
+        candidate_id: vec![0xab; 16],
+        rule_id: "example".into(),
+        group_key: "example.com".into(),
+        ..Default::default()
+    };
+    let input = StateInput {
+        family: StateFamily::ServiceCatalog as i32,
+        idempotency_key: "example-service".into(),
+        block: 7,
+        ..Default::default()
+    };
+    let bytes = input.encode_to_vec();
+    let mut cycle = || {
+        let now = Instant::now();
+        queue.enqueue_candidate(1, &candidate, false, now);
+        let item = queue.pop_due(now).unwrap();
+        assert_eq!(item.msg_id, "abababababababababababababababab");
+        queue.complete(item);
+        for id in 2..5 {
+            queue.enqueue_state(id, &input, false, now);
+        }
+        for id in 2..5 {
+            let item = queue.pop_due(now).unwrap();
+            assert_eq!(item.msg_idx, id);
+            assert_eq!(item.subject, "state.v1.service_catalog.b007");
+            assert_eq!(item.msg_id, "example-service");
+            assert_eq!(item.encoded, bytes);
+            assert!(!queue.has_due(now));
+            queue.complete(item);
+        }
+        assert!(queue.is_empty());
+    };
+    cycle();
+    sealed(cycle);
 }

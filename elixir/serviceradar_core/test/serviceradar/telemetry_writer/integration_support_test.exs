@@ -247,13 +247,13 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert compact.retention == "workqueue"
       assert compact.discard == "new"
       assert compact.num_replicas == 1
-      assert compact.max_bytes == StateStreamSpec.profile_default_max_bytes(:compact)
-
+      assert compact.max_bytes == 268_435_456
+      assert StateStreamSpec.snmp_traps_stream_config(profile: :compact).max_bytes == 268_435_456
       override = StateStreamSpec.state_stream_config(profile: :standard, max_bytes: 99_999_999)
       assert override.num_replicas == 3
       assert override.max_bytes == 99_999_999
-
-      dlq = StateStreamSpec.dlq_stream_config(profile: :standard)
+      dlq = StateStreamSpec.dlq_stream_config(profile: :compact)
+      assert dlq.max_bytes == 134_217_728
       assert dlq.name == "TELEMETRY_DLQ_V1"
       assert dlq.subjects == ["telemetry.dlq.v1.>"]
       assert dlq.retention == "limits"

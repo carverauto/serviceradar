@@ -52,7 +52,7 @@ pub(super) fn chunk_msg_id(
 
 /// Ensures `headers` carries a `Nats-Msg-Id` without overriding one the caller
 /// already supplied.
-pub(super) fn ensure_msg_id_header(
+pub(crate) fn ensure_msg_id_header(
     headers: &mut async_nats::HeaderMap,
     signal: &str,
     subject: &str,

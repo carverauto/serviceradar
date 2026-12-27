@@ -303,7 +303,6 @@ impl ServiceRadarCollector {
 
         // Calculate durations and collect performance metrics for NATS publishing
         let mut performance_metrics = Vec::new();
-        let current_time = chrono::Utc::now().to_rfc3339();
 
         for resource_span in &trace_data.resource_spans {
             // Extract service name from resource attributes
@@ -365,7 +364,10 @@ impl ServiceRadarCollector {
 
                     // Create base performance metric
                     let base_metric = PerformanceMetric {
-                        timestamp: current_time.clone(),
+                        timestamp: crate::output::observation_time(
+                            span.end_time_unix_nano,
+                            span.start_time_unix_nano,
+                        ),
                         trace_id: trace_id.clone(),
                         span_id: span_id.clone(),
                         service_name: service_name.to_string(),
@@ -845,6 +847,41 @@ mod tests {
     use opentelemetry::proto::resource::v1::Resource;
     use opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span, Status as SpanStatus};
 
+    #[tokio::test]
+    async fn retried_trace_export_keeps_derived_bytes_and_message_id() {
+        let output = Arc::new(MockOutput { fail_first_export: true, ..Default::default() });
+        let collector = ServiceRadarCollector::with_output(output.clone());
+        let mut request = create_test_trace_request();
+        let span = &mut request.resource_spans[0].scope_spans[0].spans[0];
+        for (key, value) in [("http.route", "/example"), ("rpc.method", "example.Service/Get")] {
+            span.attributes.push(KeyValue {
+                key: key.into(),
+                value: Some(AnyValue {
+                    value: Some(opentelemetry::proto::common::v1::any_value::Value::StringValue(value.into())),
+                }),
+            });
+        }
+        let ctx = IngestContext::anonymous();
+        assert!(collector.handle_traces(request.clone(), &ctx).await.is_err());
+        assert_eq!(output.derived.lock().unwrap().len(), 1);
+        collector.handle_traces(request, &ctx).await.unwrap();
+        let batches = output.derived.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        for batch in batches.iter() {
+            assert_eq!(batch.len(), 4);
+            assert!(batch.iter().all(|m| m.timestamp == "2022-01-01T00:00:01+00:00"));
+        }
+        let first = crate::output::encode_derived_metric_batch(&batches[0]);
+        let second = crate::output::encode_derived_metric_batch(&batches[1]);
+        assert_eq!(first, second);
+        let id = |bytes: &[u8]| {
+            let mut headers = async_nats::HeaderMap::new();
+            crate::nats::ensure_msg_id_header(&mut headers, "derived_metrics", "otel.metrics.derived", bytes, 0);
+            headers.get("Nats-Msg-Id").unwrap().as_str().to_owned()
+        };
+        assert_eq!(id(&first), id(&second));
+    }
+
     fn create_test_trace_request() -> ExportTraceServiceRequest {
         ExportTraceServiceRequest {
             resource_spans: vec![ResourceSpans {
@@ -1140,6 +1177,8 @@ mod tests {
         metric_calls: std::sync::atomic::AtomicUsize,
         rejected: usize,
         fail: bool,
+        fail_first_export: bool,
+        derived: std::sync::Mutex<Vec<Vec<PerformanceMetric>>>,
         /// Last [`IngestContext`] seen by any publish method, for asserting
         /// identity threading from the listeners into the output backend.
         last_ctx: std::sync::Mutex<Option<IngestContext>>,
@@ -1179,8 +1218,10 @@ mod tests {
             ctx: &IngestContext,
         ) -> anyhow::Result<crate::output::PublishOutcome> {
             self.record_ctx(ctx);
-            self.trace_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let call = self.trace_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_first_export && call < 2 {
+                anyhow::bail!("primary trace publish failed");
+            }
             let spans = traces
                 .resource_spans
                 .iter()
@@ -1224,6 +1265,7 @@ mod tests {
             ctx: &IngestContext,
         ) -> anyhow::Result<crate::output::PublishOutcome> {
             self.record_ctx(ctx);
+            self.derived.lock().unwrap().push(metrics.to_vec());
             self.outcome(metrics.len())
         }
 

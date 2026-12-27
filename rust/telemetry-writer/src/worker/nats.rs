@@ -68,8 +68,14 @@ async fn connect_nats(config: &WriterConfig, role: &str) -> Result<async_nats::C
 }
 
 pub(super) fn prost_encode_bytes<M: prost::Message>(msg: &M) -> Bytes {
-    let mut buf = Vec::with_capacity(msg.encoded_len());
-    msg.encode(&mut buf)
-        .expect("encoding into a Vec with reserved capacity cannot fail");
+    let mut buf = Vec::new();
+    prost_encode_into(msg, &mut buf);
     Bytes::from(buf)
+}
+
+pub(super) fn prost_encode_into<M: prost::Message>(msg: &M, buf: &mut Vec<u8>) {
+    buf.clear();
+    buf.reserve(msg.encoded_len());
+    msg.encode(buf)
+        .expect("encoding into a Vec with reserved capacity cannot fail");
 }
