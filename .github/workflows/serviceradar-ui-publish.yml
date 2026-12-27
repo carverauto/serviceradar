@@ -65,7 +65,7 @@ jobs:
         env:
           ImageOS: ubuntu24
         with:
-          otp-version: "28.1"
+          otp-version: "28.5.0.10"
           elixir-version: "1.20.5"
 
       - name: Cache deps + _build
