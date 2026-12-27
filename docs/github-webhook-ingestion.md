@@ -48,9 +48,10 @@ an endpoint to another receiver or change its origin.
 For `organizations`, `repositories` and `cidrs`, send an array of strings or
 text separated by commas or whitespace. Omitting a field keeps its restriction.
 An empty array or blank text removes that restriction. The API rejects `null`.
-Each CIDR must be in canonical form, such as `192.0.2.0/24` or
-`2001:db8::/32`. The API rejects IPv4-mapped IPv6 prefixes, zones, signs and
-leading zeros, because the agent receiver cannot read them.
+Use canonical CIDRs such as `192.0.2.0/24` or `2001:db8::/32`. Prefix lengths
+must be 1-32 for IPv4 or 1-128 for IPv6, without signs or leading zeros.
+Omit zone identifiers. Use IPv4 directly because central and agent receivers
+match IPv4-mapped IPv6 addresses differently.
 
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
@@ -125,8 +126,13 @@ that address. GitHub must be able to reach the proxy.
 
 The agent injects expiring scoped signing material at configuration time.
 The listener refuses expired leases. An agent 202 means the minimized record
-was written to the local spool. The hub displays it after relay. The spool
-holds at most 1024 records or 8 MiB in total, with at most 256 KiB per record.
+was written to the local spool. The hub displays it after relay. If Events
+publication is temporarily unavailable after relay, EventWriter retries with
+backoff while the [record stream](docs/data-pipeline.md#native-add-on-record-relay)
+retains the delivery. Invalid or revoked records are rejected.
+
+The add-on spool holds up to 1024 records or 8 MiB in total, with a limit of
+256 KiB per record.
 During an outage, check add-on health and allow the relay to drain before
 disabling the endpoint or removing the assignment. Revoked placements cannot
 publish pending deliveries into Events.
