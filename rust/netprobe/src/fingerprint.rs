@@ -145,6 +145,7 @@ pub struct DpiPayloadContext {
 pub struct RecogObservation {
     pub service: RecogService,
     pub label: RecogLabel,
+    pub observed_ns: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -153,7 +154,8 @@ struct AccumulatedFingerprint {
     hassh: Option<hassh::HasshPair>,
     recog_matches: Vec<RecogObservation>,
     last_observed_ns: u64,
-    evidence_observed_ns: u64,
+    ja4_observed_ns: u64,
+    hassh_observed_ns: u64,
     connection_isn: Option<u32>,
     version: u64,
     published_version: u64,
@@ -244,14 +246,14 @@ impl FingerprintAccumulator {
         payload: &[u8],
         observed_at_unix_nano: i64,
     ) {
+        let observed_ns = observed_at_unix_nano.max(0) as u64;
         let ja4 = crate::ja4::fingerprint_tls_client_hello(payload);
         let hassh = hassh::fingerprint_ssh_kexinit(payload);
-        let recog_matches = recog_observations(payload, context);
+        let recog_matches = recog_observations(payload, context, observed_ns);
         if ja4.is_none() && hassh.is_none() && recog_matches.is_empty() {
             return;
         }
 
-        let observed_ns = observed_at_unix_nano.max(0) as u64;
         let key = (context.ifindex, context.flow_key, context.source_endpoint);
         let mut guard = self
             .inner
@@ -261,19 +263,20 @@ impl FingerprintAccumulator {
         let Some(entry) = inner.entry_mut(key, observed_ns) else {
             return;
         };
-        entry.evidence_observed_ns = entry.evidence_observed_ns.max(observed_ns);
         let mut changed = false;
-        if let Some(ja4) = ja4
-            && entry.ja4.as_ref() != Some(&ja4)
-        {
-            entry.ja4 = Some(ja4);
-            changed = true;
+        if let Some(ja4) = ja4 {
+            entry.ja4_observed_ns = entry.ja4_observed_ns.max(observed_ns);
+            if entry.ja4.as_ref() != Some(&ja4) {
+                entry.ja4 = Some(ja4);
+                changed = true;
+            }
         }
-        if let Some(hassh) = hassh
-            && entry.hassh.as_ref() != Some(&hassh)
-        {
-            entry.hassh = Some(hassh);
-            changed = true;
+        if let Some(hassh) = hassh {
+            entry.hassh_observed_ns = entry.hassh_observed_ns.max(observed_ns);
+            if entry.hassh.as_ref() != Some(&hassh) {
+                entry.hassh = Some(hassh);
+                changed = true;
+            }
         }
         changed |= upsert_recog_matches(entry, recog_matches);
         if changed {
@@ -316,8 +319,9 @@ impl FingerprintAccumulator {
     }
 
     /// Starts a new connection on `key` when a SYN with a different initial
-    /// sequence number arrives: evidence observed before that SYN belongs to
-    /// an earlier connection and is dropped, as is the earlier published SYN.
+    /// sequence number arrives: each signal last observed before that SYN
+    /// belongs to an earlier connection and is dropped, as is the earlier
+    /// published SYN.
     /// A retransmitted SYN (same sequence number) changes nothing, and
     /// evidence observed after the SYN is kept for payload processed first.
     fn begin_connection(&self, key: EndpointKey, isn: u32, syn_observed_ns: u64) {
@@ -333,11 +337,15 @@ impl FingerprintAccumulator {
             return;
         }
         entry.connection_isn = Some(isn);
-        if entry.evidence_observed_ns < syn_observed_ns {
+        if entry.ja4_observed_ns < syn_observed_ns {
             entry.ja4 = None;
-            entry.hassh = None;
-            entry.recog_matches.clear();
         }
+        if entry.hassh_observed_ns < syn_observed_ns {
+            entry.hassh = None;
+        }
+        entry
+            .recog_matches
+            .retain(|matched| matched.observed_ns >= syn_observed_ns);
         entry.published_syn = None;
         entry.version = entry.version.wrapping_add(1);
         entry.published_version = entry.version;
@@ -399,10 +407,12 @@ fn upsert_recog_matches(
             .iter_mut()
             .find(|existing| existing.service == matched.service)
         {
-            if *existing != matched {
+            let observed_ns = existing.observed_ns.max(matched.observed_ns);
+            if existing.label != matched.label {
                 *existing = matched;
                 changed = true;
             }
+            existing.observed_ns = observed_ns;
         } else {
             entry.recog_matches.push(matched);
             changed = true;
@@ -411,68 +421,111 @@ fn upsert_recog_matches(
     changed
 }
 
-fn recog_observations(payload: &[u8], context: DpiPayloadContext) -> Vec<RecogObservation> {
+fn recog_observations(
+    payload: &[u8],
+    context: DpiPayloadContext,
+    observed_ns: u64,
+) -> Vec<RecogObservation> {
     let mut observations = Vec::new();
 
     if let Some(server) = http_response_server_banner(payload) {
-        push_recog_match(&mut observations, RecogService::HttpServer, server);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::HttpServer,
+            server,
+        );
     }
     if let Some(ssh) = ssh_banner(payload) {
-        push_recog_match(&mut observations, RecogService::SshBanner, ssh);
+        push_recog_match(&mut observations, observed_ns, RecogService::SshBanner, ssh);
     }
     if context.transport_protocol == "tcp"
         && has_port(context, 21)
         && let Some(ftp) = status_line_banner(payload)
     {
-        push_recog_match(&mut observations, RecogService::FtpBanner, ftp);
+        push_recog_match(&mut observations, observed_ns, RecogService::FtpBanner, ftp);
     }
     if context.transport_protocol == "tcp"
         && [25, 465, 587].iter().any(|port| has_port(context, *port))
         && let Some(smtp) = status_line_banner(payload)
     {
-        push_recog_match(&mut observations, RecogService::SmtpBanner, smtp);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::SmtpBanner,
+            smtp,
+        );
     }
     if context.transport_protocol == "tcp"
         && has_port(context, 23)
         && let Some(telnet) = first_text_line(payload)
     {
-        push_recog_match(&mut observations, RecogService::TelnetBanner, telnet);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::TelnetBanner,
+            telnet,
+        );
     }
     if context.transport_protocol == "tcp"
         && [139, 445].iter().any(|port| has_port(context, *port))
         && let Some(smb) = first_text_line(payload)
     {
-        push_recog_match(&mut observations, RecogService::SmbVersion, smb);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::SmbVersion,
+            smb,
+        );
     }
     if context.transport_protocol == "udp"
         && has_port(context, 161)
         && let Some(snmp) = first_text_line(payload)
     {
-        push_recog_match(&mut observations, RecogService::SnmpBanner, snmp);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::SnmpBanner,
+            snmp,
+        );
     }
     if has_port(context, 5060)
         && let Some(sip) = sip_banner(payload)
     {
-        push_recog_match(&mut observations, RecogService::SipBanner, sip);
+        push_recog_match(&mut observations, observed_ns, RecogService::SipBanner, sip);
     }
     if context.transport_protocol == "tcp"
         && has_port(context, 3389)
         && let Some(rdp) = first_text_line(payload)
     {
-        push_recog_match(&mut observations, RecogService::RdpBanner, rdp);
+        push_recog_match(&mut observations, observed_ns, RecogService::RdpBanner, rdp);
     }
     if has_port(context, 53)
         && let Some(dns_version) = dns_version_bind_banner(payload)
     {
-        push_recog_match(&mut observations, RecogService::DnsVersion, dns_version);
+        push_recog_match(
+            &mut observations,
+            observed_ns,
+            RecogService::DnsVersion,
+            dns_version,
+        );
     }
 
     observations
 }
 
-fn push_recog_match(observations: &mut Vec<RecogObservation>, service: RecogService, banner: &str) {
+fn push_recog_match(
+    observations: &mut Vec<RecogObservation>,
+    observed_ns: u64,
+    service: RecogService,
+    banner: &str,
+) {
     if let Some(label) = recog::match_recog(service, banner) {
-        observations.push(RecogObservation { service, label });
+        observations.push(RecogObservation {
+            service,
+            label,
+            observed_ns,
+        });
     }
 }
 
@@ -1897,6 +1950,57 @@ mod p0f_ring_tests {
         }
 
         #[test]
+        fn reconnect_payload_processed_before_its_syn_keeps_only_new_evidence() {
+            let mut harness = Harness::new(Vec::new());
+            let first = wall_clock_record(FLOW_ENDPOINT_B, 20 * SEC_NS);
+            assert!(harness.syn(&first));
+            harness.drain();
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 19 * SEC_NS,
+            );
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                super::HTTP_SERVER_RESPONSE,
+                WALL_NOW_NS - 19 * SEC_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            let enriched = harness.drain();
+            assert!(!license_clean(&enriched[0]).ja4.is_empty());
+            assert!(license_clean(&enriched[0]).recog_http.is_some());
+
+            let mut reconnect = wall_clock_record(FLOW_ENDPOINT_B, 10 * SEC_NS);
+            reconnect.isn = SECOND_ISN;
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                b"SSH-2.0-OpenSSH_9.9\r\n",
+                WALL_NOW_NS - 9 * SEC_NS,
+            );
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &ssh_kexinit_payload(),
+                WALL_NOW_NS - 9 * SEC_NS,
+            );
+            assert!(harness.syn(&reconnect));
+            let events = harness.drain();
+            assert_eq!(events.len(), 1);
+            let fingerprint = license_clean(&events[0]);
+            assert!(fingerprint.hassh_observed);
+            assert!(fingerprint.recog_ssh.is_some());
+            assert!(fingerprint.ja4.is_empty());
+            assert!(fingerprint.recog_http.is_none());
+        }
+
+        #[test]
         fn payload_on_another_interface_never_enriches_the_syn() {
             let mut harness = Harness::new(Vec::new());
             let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
@@ -2027,49 +2131,65 @@ mod p0f_ring_tests {
 
         #[test]
         fn disabled_tls_and_http_evidence_is_never_published() {
-            let mut harness = Harness::new(vec![client_binding(false, false, 0)]);
-            let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
-            harness.accumulator.observe_dpi_payload(
-                TAP_IFINDEX,
-                record.flow_key,
-                FLOW_ENDPOINT_B,
-                &tls_client_hello_payload(),
-                WALL_NOW_NS - 2 * SEC_NS,
-            );
-            harness.accumulator.observe_dpi_payload(
-                TAP_IFINDEX,
-                record.flow_key,
-                FLOW_ENDPOINT_B,
-                b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Length: 0\r\n\r\n",
-                WALL_NOW_NS - 2 * SEC_NS,
-            );
+            for enabled in [true, false] {
+                let mut harness = Harness::new(vec![client_binding(enabled, enabled, 0)]);
+                let record = wall_clock_record(FLOW_ENDPOINT_B, 2 * SEC_NS);
+                harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
+                    record.flow_key,
+                    FLOW_ENDPOINT_B,
+                    &tls_client_hello_payload(),
+                    WALL_NOW_NS - SEC_NS,
+                );
+                harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
+                    record.flow_key,
+                    FLOW_ENDPOINT_B,
+                    super::HTTP_SERVER_RESPONSE,
+                    WALL_NOW_NS - SEC_NS,
+                );
 
-            assert!(harness.syn(&record));
-            let events = harness.drain();
-            assert_eq!(events.len(), 1);
-            let fingerprint = license_clean(&events[0]);
-            assert!(!fingerprint.p0f_signature.is_empty());
-            assert!(fingerprint.ja4.is_empty());
-            assert!(fingerprint.ja4_match.is_none());
-            assert!(!fingerprint.ja4_observed);
-            assert!(fingerprint.recog_http.is_none());
-            assert!(!fingerprint.http_observed);
-            assert_eq!(fingerprint.agreement_count, 1);
+                assert!(harness.syn(&record));
+                let events = harness.drain();
+                assert_eq!(events.len(), 1);
+                let fingerprint = license_clean(&events[0]);
+                assert!(!fingerprint.p0f_signature.is_empty());
+                assert_eq!(!fingerprint.ja4.is_empty(), enabled);
+                assert_eq!(fingerprint.ja4_observed, enabled);
+                assert_eq!(fingerprint.recog_http.is_some(), enabled);
+                assert_eq!(fingerprint.http_observed, enabled);
 
-            assert_eq!(harness.enrichments(), 0);
-            harness.accumulator.observe_dpi_payload(
-                TAP_IFINDEX,
-                record.flow_key,
-                FLOW_ENDPOINT_B,
-                &ssh_kexinit_payload(),
-                WALL_NOW_NS,
-            );
-            assert_eq!(harness.enrichments(), 1);
-            let enriched = harness.drain();
-            let fingerprint = license_clean(&enriched[0]);
-            assert!(fingerprint.hassh_observed);
-            assert!(fingerprint.ja4.is_empty());
-            assert!(fingerprint.recog_http.is_none());
+                let mut harness = Harness::new(vec![client_binding(enabled, enabled, 0)]);
+                assert!(harness.syn(&record));
+                harness.drain();
+                harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
+                    record.flow_key,
+                    FLOW_ENDPOINT_B,
+                    &tls_client_hello_payload(),
+                    WALL_NOW_NS - SEC_NS,
+                );
+                harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
+                    record.flow_key,
+                    FLOW_ENDPOINT_B,
+                    super::HTTP_SERVER_RESPONSE,
+                    WALL_NOW_NS - SEC_NS,
+                );
+                harness.accumulator.observe_dpi_payload(
+                    TAP_IFINDEX,
+                    record.flow_key,
+                    FLOW_ENDPOINT_B,
+                    &ssh_kexinit_payload(),
+                    WALL_NOW_NS,
+                );
+                assert_eq!(harness.enrichments(), 1);
+                let enriched = harness.drain();
+                let fingerprint = license_clean(&enriched[0]);
+                assert!(fingerprint.hassh_observed);
+                assert_eq!(!fingerprint.ja4.is_empty(), enabled);
+                assert_eq!(fingerprint.recog_http.is_some(), enabled);
+            }
         }
     }
 
@@ -2358,6 +2478,9 @@ mod p0f_ring_tests {
         out[..4].copy_from_slice(&addr);
         out
     }
+
+    const HTTP_SERVER_RESPONSE: &[u8] =
+        b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Length: 0\r\n\r\n";
 
     fn tls_client_hello_payload() -> Vec<u8> {
         let cipher_suites = [0x1301u16, 0x1302u16];
