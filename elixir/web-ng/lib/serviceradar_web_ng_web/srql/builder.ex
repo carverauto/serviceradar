@@ -978,21 +978,34 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp list_kind(value) do
-    cond do
-      String.starts_with?(value, "(") and String.ends_with?(value, ")") and byte_size(value) > 1 ->
-        inner = binary_part(value, 1, byte_size(value) - 2)
-
-        if String.contains?(inner, "'") or String.match?(inner, ~r/[\s%]|(^|,)"?[<>]/),
-          do: :unsupported,
-          else: :editable
-
-      String.starts_with?(value, ["(", "["]) ->
-        :unsupported
-
-      true ->
-        nil
+  defp list_kind("(" <> rest) do
+    case read_list_items(String.graphemes(rest), "", [], false) do
+      {:ok, items} -> if Enum.all?(items, &editable_list_item?/1), do: :editable, else: :unsupported
+      :error -> :unsupported
     end
+  end
+
+  defp list_kind("[" <> _rest), do: :unsupported
+  defp list_kind(_value), do: nil
+
+  defp read_list_items([")"], current, items, false), do: {:ok, Enum.reverse([current | items])}
+  defp read_list_items([], _current, _items, _quoted), do: :error
+  defp read_list_items(["\\" | _rest], _current, _items, _quoted), do: :error
+  defp read_list_items(["\"" | rest], current, items, quoted), do: read_list_items(rest, current <> "\"", items, not quoted)
+  defp read_list_items([ch | rest], current, items, true), do: read_list_items(rest, current <> ch, items, true)
+  defp read_list_items(["," | rest], current, items, false), do: read_list_items(rest, "", [current | items], false)
+  defp read_list_items([ch | _rest], _current, _items, false) when ch in ["'", "(", ")", "[", "]"], do: :error
+  defp read_list_items([ch | rest], current, items, false), do: read_list_items(rest, current <> ch, items, false)
+
+  defp editable_list_item?(item) do
+    value =
+      case item do
+        "\"" <> quoted -> if String.ends_with?(quoted, "\""), do: String.slice(quoted, 0..-2//1)
+        unquoted -> unquoted
+      end
+
+    is_binary(value) and value != "" and not String.contains?(value, "\"") and
+      not String.match?(value, ~r/[\s%]/u) and not String.starts_with?(value, ["<", ">"])
   end
 
   defp unwrap_contains_like("%" <> rest) do

@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Query do
   @moduledoc false
 
+  alias ServiceRadarWebNGWeb.SRQL.Builder
+
   require Logger
 
   # Size of one SRQL page while expanding "select all matching". This is a
@@ -118,7 +120,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Query do
   defp parse_count_value(_value), do: nil
 
   defp lifecycle_filter?(query) when is_binary(query) do
-    String.match?(query, ~r/(^|\s)(?:is_active|active|include_inactive):/i)
+    query
+    |> Builder.tokenize()
+    |> Enum.any?(&(&1 |> String.downcase() |> String.starts_with?(["is_active:", "active:", "include_inactive:"])))
   end
 
   defp normalize_device_count_query(""), do: "in:devices"
@@ -135,10 +139,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Query do
 
   defp strip_device_count_control_tokens(query) do
     query
-    |> String.replace(~r/(^|\s)(?:limit|sort|cursor|window_scan):"[^"]*"(?=\s|$)/i, " ")
-    |> String.replace(~r/(^|\s)(?:limit|sort|cursor|window_scan):\S+/i, " ")
-    |> String.trim()
-    |> String.replace(~r/\s+/, " ")
+    |> Builder.tokenize()
+    |> Enum.reject(&(&1 |> String.downcase() |> String.starts_with?(["limit:", "sort:", "cursor:", "window_scan:"])))
+    |> Enum.join(" ")
   end
 
   defp fetch_all_uids_paginated(srql_module, scope, query, cursor, acc) do

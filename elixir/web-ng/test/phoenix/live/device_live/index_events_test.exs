@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Northbound
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page
 
@@ -50,6 +51,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
         ] do
       assert Helpers.toggle_include_deleted_query(link_query) == toggled
     end
+  end
+
+  test "including deleted devices keeps a list value that holds the filter text intact" do
+    query = ~S|in:devices vendor_name:("80% include_deleted:true")|
+    refute Rows.has_filter?(%{query: query}, "include_deleted", "true")
+
+    on = Helpers.toggle_include_deleted_query(query)
+    assert on == ~S|in:devices vendor_name:("80% include_deleted:true") include_deleted:true|
+    assert Rows.has_filter?(%{query: on}, "include_deleted", "true")
+
+    assert Helpers.toggle_include_deleted_query(on) == query
   end
 
   test "picking an all-matching modal scope then cancelling leaves the toolbar selection untouched" do
