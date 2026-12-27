@@ -5,9 +5,9 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   """
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Observability.MtrAutomationDispatcher
   alias ServiceRadarWebNG.Diagnostics.MtrOptions
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.SRQL.EntityAccess
 
   @run_permission "scans.execute"
@@ -17,6 +17,8 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   @max_api_selector_limit 500
   @max_form_selector_limit 5_000
   @max_hops_limit 64
+  @single_keys ~w(agent_id target protocol)
+  @bulk_keys ~w(agent_id targets target_query protocol execution_profile concurrency selector_limit tcp_port max_hops)
 
   @doc "Dispatches a single on-demand `mtr.run` trace."
   @spec run_single(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -24,6 +26,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     strict? = Keyword.get(opts, :strict?, false)
 
     with {:ok, _refreshed_scope, actor} <- authorize(scope),
+         :ok <- reject_unknown_keys(params, @single_keys, strict?),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, target} <- validate_target(params["target"]),
          {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?) do
@@ -55,6 +58,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     strict? = Keyword.get(opts, :strict?, false)
 
     with {:ok, refreshed_scope, actor} <- authorize(scope),
+         :ok <- reject_unknown_keys(params, @bulk_keys, strict?),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?),
          {:ok, execution_profile} <-
@@ -155,19 +159,18 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   end
 
   defp authorize(scope) do
-    case CurrentUserAuthority.authorize(scope, [@run_permission]) do
-      {:ok, %{user: user, permissions: permissions}} ->
-        {:ok, refresh_scope(scope, user, permissions), user}
-
-      {:error, _reason} ->
-        {:error, :permission_revoked}
+    with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@run_permission]) do
+      {:ok, refreshed_scope, refreshed_scope.user}
     end
   end
 
-  defp refresh_scope(scope, user, permissions) when is_map(scope) do
-    scope
-    |> Map.put(:user, user)
-    |> Map.put(:permissions, permissions)
+  defp reject_unknown_keys(_params, _allowed, false), do: :ok
+
+  defp reject_unknown_keys(params, allowed, true) do
+    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
+      [] -> :ok
+      unknown -> {:error, {:unknown_fields, unknown}}
+    end
   end
 
   defp validate_agent(agent_id) when is_binary(agent_id) do
@@ -232,7 +235,11 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
 
   defp parse_optional_tcp_port(port, protocol, strict?) do
     with {:ok, valid_port} <- parse_bounded_int(port, nil, 1, 65_535, strict?, :invalid_tcp_port) do
-      if protocol == "tcp", do: {:ok, valid_port}, else: {:ok, nil}
+      cond do
+        protocol == "tcp" -> {:ok, valid_port}
+        strict? and not is_nil(valid_port) -> {:error, :invalid_tcp_port}
+        true -> {:ok, nil}
+      end
     end
   end
 

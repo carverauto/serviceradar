@@ -74,6 +74,10 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
     send_error(conn, :bad_request, Atom.to_string(reason), validation_message(reason))
   end
 
+  defp render_error(conn, {:unknown_fields, fields}) do
+    send_error(conn, :bad_request, "unknown_fields", "Unknown request fields: #{Enum.join(fields, ", ")}")
+  end
+
   defp render_error(conn, :empty_srql_targets) do
     send_error(conn, :unprocessable_entity, "empty_srql_targets", "SRQL query returned no eligible targets")
   end
@@ -119,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   defp validation_message(:invalid_execution_profile), do: "execution_profile must be fast, balanced, or deep"
   defp validation_message(:invalid_concurrency), do: "concurrency must be an integer between 1 and 256"
   defp validation_message(:invalid_selector_limit), do: "selector_limit must be an integer between 1 and 500"
-  defp validation_message(:invalid_tcp_port), do: "tcp_port must be an integer between 1 and 65535"
+  defp validation_message(:invalid_tcp_port), do: "tcp_port must be an integer between 1 and 65535 with protocol tcp"
   defp validation_message(:invalid_max_hops), do: "max_hops must be an integer between 1 and 64"
 
   defp send_error(conn, status, code, message) do

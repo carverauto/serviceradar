@@ -8,11 +8,11 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   """
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Monitoring.NetperfPolicy
   alias ServiceRadar.Monitoring.NetperfProfile
   alias ServiceRadar.Monitoring.NetperfResponder
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.RBAC
 
   @manage_permission "settings.networks.manage"
 
@@ -530,12 +530,9 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   defp authorize(scope) do
-    case CurrentUserAuthority.authorize(scope, [@manage_permission]) do
-      {:ok, %{user: user, permissions: permissions}} ->
-        {:ok, scope |> Map.put(:user, user) |> Map.put(:permissions, permissions)}
-
-      {:error, _reason} ->
-        {:error, :forbidden}
+    case RBAC.authorize_current(scope, [@manage_permission]) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope}
+      {:error, _reason} -> {:error, :forbidden}
     end
   end
 

@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNGWeb.Api.RequireJsonObjectBody do
   import Phoenix.Controller, only: [json: 2]
   import Plug.Conn
 
+  alias ServiceRadarWebNGWeb.Api.RawBodyReader
+
   def init(opts), do: opts
 
   @doc "Returns the JSON object body validated by this plug."
@@ -15,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.RequireJsonObjectBody do
 
   def call(conn, _opts) do
     with :ok <- require_json_content_type(conn),
+         :ok <- require_body_present(conn),
          {:ok, body} <- validate_object_body(conn.body_params) do
       assign(conn, :json_body, body)
     else
@@ -40,6 +43,10 @@ defmodule ServiceRadarWebNGWeb.Api.RequireJsonObjectBody do
       [] ->
         {:error, :unsupported_media_type}
     end
+  end
+
+  defp require_body_present(conn) do
+    if RawBodyReader.body_bytes_read(conn) == 0, do: {:error, :invalid_request}, else: :ok
   end
 
   defp validate_object_body(%Plug.Conn.Unfetched{}), do: {:error, :invalid_request}

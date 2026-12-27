@@ -143,15 +143,26 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> json_response(400)
            |> Map.get("error") == "invalid_duration"
 
-    for action <- ["acknowledge", "snooze"] do
+    for {action, extra} <- [{"acknowledge", %{}}, {"snooze", %{"duration" => "15m"}}] do
       assert conn
-             |> post("/api/v1/alerts/bulk/#{action}", %{
-               "alert_ids" => [Ecto.UUID.generate()],
-               "duration" => "15m",
-               "note" => nil
-             })
+             |> post(
+               "/api/v1/alerts/bulk/#{action}",
+               Map.merge(%{"alert_ids" => [Ecto.UUID.generate()], "note" => nil}, extra)
+             )
              |> json_response(400)
              |> Map.get("error") == "invalid_note"
+    end
+
+    for {action, body} <- [
+          {"acknowledge", %{"duration" => "15m"}},
+          {"acknowledge", %{"custom_minutes" => 30}},
+          {"unsnooze", %{"duration" => "15m"}},
+          {"snooze", %{"duration" => "15m", "notes" => "typo"}}
+        ] do
+      assert conn
+             |> post("/api/v1/alerts/bulk/#{action}", Map.put(body, "alert_ids", [Ecto.UUID.generate()]))
+             |> json_response(400)
+             |> Map.get("error") == "unknown_fields"
     end
   end
 
@@ -190,7 +201,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
     assert conn
            |> post(~p"/api/v1/alerts/bulk/unsnooze", %{"alert_ids" => [dedup_alert.id], "note" => "Ignored?"})
            |> json_response(400)
-           |> Map.get("error") == "invalid_note"
+           |> Map.get("error") == "unknown_fields"
 
     missing_upper = String.upcase(Ecto.UUID.generate())
 
@@ -272,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> put_req_header("content-type", "application/json")
            |> post(~p"/api/mobile/v1/alerts/bulk/unsnooze", %{"alert_ids" => [a1.id], "note" => "Not allowed"})
            |> json_response(400)
-           |> Map.get("error") == "invalid_note"
+           |> Map.get("error") == "unknown_fields"
 
     unsnoozed =
       build_conn()

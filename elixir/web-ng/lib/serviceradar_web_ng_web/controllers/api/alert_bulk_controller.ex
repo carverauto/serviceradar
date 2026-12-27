@@ -17,6 +17,11 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
   @custom_snooze_value AlertActions.custom_snooze_value()
+  @action_keys %{
+    acknowledge: ~w(alert_ids note),
+    snooze: ~w(alert_ids duration custom_minutes note),
+    unsnooze: ~w(alert_ids)
+  }
 
   plug RequireJsonObjectBody
 
@@ -33,8 +38,9 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
     params = RequireJsonObjectBody.json_body(conn)
 
     with {:ok, scope} <- current_user_scope(conn),
+         :ok <- reject_unknown_keys(params, Map.fetch!(@action_keys, action)),
          {:ok, ids} <- extract_ids(params),
-         {:ok, note} <- extract_note(action, params),
+         {:ok, note} <- extract_note(params),
          {:ok, action_opts} <- build_action_opts(action, params, note),
          {:ok, result} <- AlertActions.bulk(scope, action, ids, action_opts) do
       json(conn, %{
@@ -66,6 +72,13 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
     case conn.assigns[:current_scope] do
       %Scope{user: user} = scope when not is_nil(user) -> {:ok, scope}
       _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp reject_unknown_keys(params, allowed) do
+    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
+      [] -> :ok
+      unknown -> {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
     end
   end
 
@@ -102,16 +115,11 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
 
   defp cast_uuid(_value), do: :error
 
-  defp extract_note(:unsnooze, %{"note" => _}),
-    do: {:error, {:invalid_request, "invalid_note", "note is not supported for unsnooze"}}
+  defp extract_note(%{"note" => note}) when is_binary(note), do: {:ok, note}
 
-  defp extract_note(:unsnooze, _params), do: {:ok, nil}
+  defp extract_note(%{"note" => _}), do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
 
-  defp extract_note(_action, %{"note" => note}) when is_binary(note), do: {:ok, note}
-
-  defp extract_note(_action, %{"note" => _}), do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
-
-  defp extract_note(_action, _params), do: {:ok, nil}
+  defp extract_note(_params), do: {:ok, nil}
 
   defp build_action_opts(:snooze, %{"duration" => duration, "custom_minutes" => _}, _note)
        when duration != @custom_snooze_value do

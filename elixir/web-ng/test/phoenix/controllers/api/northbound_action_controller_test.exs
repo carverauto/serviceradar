@@ -188,6 +188,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
     for {body, code} <- [
           {%{"device_uids" => ["sr:dev-1", %{"x" => 1}]}, "invalid_device_uids"},
           {%{"device_uids" => ["sr:dev-1"], "stop_on_error" => %{}}, "invalid_stop_on_error"},
+          {%{"device_uids" => ["sr:dev-1"], "stop_on_erorr" => true}, "unknown_fields"},
           {%{"device_uids" => ["sr:dev-1"], "input" => "reason"}, "invalid_input"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}}, "invalid_action"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"},

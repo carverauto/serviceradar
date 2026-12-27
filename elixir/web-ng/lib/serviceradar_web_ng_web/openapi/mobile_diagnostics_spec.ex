@@ -40,7 +40,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
           target: string("Target hostname or IP address"),
           protocol: one_of(["icmp", "udp", "tcp"])
         })
-        | required: [:agent_id, :target]
+        | required: [:agent_id, :target],
+          additionalProperties: false
       },
       "MobileMtrBulkRunRequest" => %{
         object(%{
@@ -51,10 +52,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
           execution_profile: one_of(["fast", "balanced", "deep"]),
           concurrency: %Schema{type: :integer, minimum: 1, maximum: 256},
           selector_limit: %Schema{type: :integer, minimum: 1, maximum: 500},
-          tcp_port: %Schema{type: :integer, minimum: 1, maximum: 65_535},
+          tcp_port: %Schema{type: :integer, minimum: 1, maximum: 65_535, description: "Requires protocol tcp."},
           max_hops: %Schema{type: :integer, minimum: 1, maximum: 64}
         })
         | required: [:agent_id],
+          additionalProperties: false,
           description: "Provide exactly one of targets or target_query."
       },
       "MobileMtrDispatchResponse" =>

@@ -280,6 +280,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "NorthboundActionLaunchRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["descriptor_id", "device_uids"],
         "properties" => %{
           "descriptor_id" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36},
@@ -300,6 +301,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "MtrRunRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["agent_id", "target"],
         "properties" => %{
           "agent_id" => %{"type" => "string"},
@@ -309,6 +311,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "MtrBulkRunRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "description" => "Provide exactly one of targets or target_query.",
         "required" => ["agent_id"],
         "properties" => %{
@@ -319,12 +322,18 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "execution_profile" => %{"type" => "string", "enum" => ["fast", "balanced", "deep"]},
           "concurrency" => %{"type" => "integer", "minimum" => 1, "maximum" => 256},
           "selector_limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 500},
-          "tcp_port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
+          "tcp_port" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "maximum" => 65_535,
+            "description" => "Requires protocol tcp."
+          },
           "max_hops" => %{"type" => "integer", "minimum" => 1, "maximum" => 64}
         }
       },
       "AlertBulkActionRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["alert_ids"],
         "properties" => %{
           "alert_ids" => %{
@@ -336,6 +345,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "AlertBulkUnsnoozeRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["alert_ids"],
         "properties" => %{
           "alert_ids" => %{
@@ -346,6 +356,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "AlertBulkSnoozeRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["alert_ids", "duration"],
         "properties" => %{
           "alert_ids" => %{
@@ -432,7 +443,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "target_port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
           "protocol" => %{"type" => "string", "enum" => ["tcp", "udp"]},
           "direction" => %{"type" => "string", "enum" => ["upload", "download", "bidirectional"]},
-          "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000},
+          "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000, "maximum" => 10_000_000_000},
           "duration_sec" => %{"type" => "integer", "minimum" => 1, "maximum" => 30},
           "omit_sec" => %{
             "type" => "integer",
@@ -477,7 +488,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "listen_port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
         "udp_enabled" => %{"type" => "boolean"},
         "max_concurrent_sessions" => %{"type" => "integer", "minimum" => 1, "maximum" => 64},
-        "max_total_bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000}
+        "max_total_bandwidth_bps" => %{
+          "type" => "integer",
+          "minimum" => 100_000,
+          "maximum" => 100_000_000_000
+        }
       }
     }
   end
@@ -491,7 +506,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "description" => %{"type" => "string", "nullable" => true},
         "protocol" => %{"type" => "string", "enum" => ["tcp", "udp"]},
         "direction" => %{"type" => "string", "enum" => ["upload", "download", "bidirectional"]},
-        "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000},
+        "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000, "maximum" => 10_000_000_000},
         "duration_sec" => %{"type" => "integer", "minimum" => 1, "maximum" => 30},
         "omit_sec" => %{"type" => "integer", "minimum" => 0, "maximum" => 5},
         "parallel" => %{"type" => "integer", "minimum" => 1, "maximum" => 8},

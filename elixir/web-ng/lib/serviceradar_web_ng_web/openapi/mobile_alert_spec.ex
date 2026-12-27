@@ -50,11 +50,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       "MobileAlertSnoozeRequest" => object(%{duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value))}),
       "MobileAlertBulkRequest" => %{
         object(%{alert_ids: array(canonical_uuid()), note: string()})
-        | required: [:alert_ids]
+        | required: [:alert_ids],
+          additionalProperties: false
       },
       "MobileAlertBulkUnsnoozeRequest" => %{
         object(%{alert_ids: array(canonical_uuid())})
-        | required: [:alert_ids]
+        | required: [:alert_ids],
+          additionalProperties: false
       },
       "MobileAlertBulkSnoozeRequest" => %{
         object(%{
@@ -74,7 +76,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
           },
           note: string()
         })
-        | required: [:alert_ids, :duration]
+        | required: [:alert_ids, :duration],
+          additionalProperties: false
       },
       "MobileAlertBulkResult" =>
         object(%{

@@ -102,16 +102,22 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
              ActionForm.parse_input(action, %{"input" => %{"force" => "on", "count" => "3"}})
   end
 
-  test "RequireJsonObjectBody rejects a parsed non-object JSON body and passes an object" do
+  test "RequireJsonObjectBody rejects an empty or non-object JSON body and passes an object" do
     parse = fn body ->
       :post
       |> Plug.Test.conn("/", body)
       |> Plug.Conn.put_req_header("content-type", "application/json")
-      |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
+      |> Plug.Parsers.call(
+        Plug.Parsers.init(
+          parsers: [:json],
+          json_decoder: Jason,
+          body_reader: {ServiceRadarWebNGWeb.Api.RawBodyReader, :read_body, []}
+        )
+      )
       |> RequireJsonObjectBody.call([])
     end
 
-    for body <- [~s([{"name":"curl"}]), ~s("curl"), "7", "null"] do
+    for body <- ["", ~s([{"name":"curl"}]), ~s("curl"), "7", "null"] do
       conn = parse.(body)
       assert conn.halted
       assert conn.status == 400

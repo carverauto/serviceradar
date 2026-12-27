@@ -9,9 +9,9 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   """
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.EndpointInventoryScan
+  alias ServiceRadarWebNG.RBAC
 
   @ask_permission "endpoint_inventory.query"
   @scan_permission "endpoint_inventory.force_fresh_scan"
@@ -197,19 +197,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   defp optional_filter(_value), do: {:error, :invalid_package_filter}
 
   defp authorize(scope, permission) do
-    case CurrentUserAuthority.authorize(scope, [permission]) do
-      {:ok, %{user: user, permissions: permissions}} ->
-        {:ok, refresh_scope(scope, user, permissions), user}
-
-      {:error, _reason} ->
-        {:error, :forbidden}
+    case RBAC.authorize_current(scope, [permission]) do
+      {:ok, refreshed_scope} -> {:ok, refreshed_scope, refreshed_scope.user}
+      {:error, _reason} -> {:error, :forbidden}
     end
-  end
-
-  defp refresh_scope(scope, user, permissions) when is_map(scope) do
-    scope
-    |> Map.put(:user, user)
-    |> Map.put(:permissions, permissions)
   end
 
   defp resolve_device_agent(scope, uid) do

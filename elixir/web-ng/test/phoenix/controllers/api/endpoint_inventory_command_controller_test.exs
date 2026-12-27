@@ -258,6 +258,13 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
     assert_received {:scan, ^agent_id, %{sources: []}, _opts}
 
+    assert json_conn
+           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", "")
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
+    refute_received {:scan, _, _, _}
+
     for path <- [
           ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan",
           ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query",

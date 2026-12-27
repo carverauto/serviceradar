@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   @launch_permission "northbound.actions.launch"
   @max_targets 1_000
   @target_scope "device"
+  @launch_keys ~w(descriptor_id device_uids input stop_on_error)
 
   @doc "GET /api/v1/northbound-actions"
   def index(conn, _params) do
@@ -46,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     body = RequireJsonObjectBody.json_body(conn)
 
     with {:ok, fresh_scope} <- authorize(conn, @launch_permission),
+         :ok <- reject_unknown_keys(body),
          {:ok, targets} <- parse_targets(body),
          {:ok, on_error} <- parse_on_error(body),
          {:ok, raw_input} <- parse_raw_input(body),
@@ -164,6 +166,13 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
       _ ->
         {:error, :unauthorized}
+    end
+  end
+
+  defp reject_unknown_keys(body) do
+    case body |> Map.keys() |> Enum.reject(&(&1 in @launch_keys)) |> Enum.sort() do
+      [] -> :ok
+      unknown -> {:error, {:invalid_request, "unknown_fields", "Unknown request fields: #{Enum.join(unknown, ", ")}"}}
     end
   end
 
