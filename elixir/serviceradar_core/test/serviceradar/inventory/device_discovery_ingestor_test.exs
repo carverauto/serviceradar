@@ -1481,6 +1481,44 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert meta["awx"]["proxmox_node"] == "pve-01"
       assert meta["awx_memberships"]["ctrl-1:7:104"]["host_id"] == 104
     end
+
+    test "sanitize_awx_payload fills blank AWX fields from the raw variables it drops" do
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "hostname" => "guest-105",
+                "metadata" => %{
+                  "integration_id" => "awx:v2:ctrl-1:host:105",
+                  "awx" => %{
+                    "controller_id" => "ctrl-1",
+                    "inventory_id" => 7,
+                    "host_id" => 105,
+                    "host_name" => "guest-105",
+                    "ansible_host" => "",
+                    "proxmox_node" => "  ",
+                    "variables" => ~s({"ansible_host":"192.0.2.105","proxmox_node":"pve-02"})
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      [device] =
+        payload
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> get_in(["device_discovery", Access.at(0), "devices"])
+
+      awx = device["metadata"]["awx"]
+      refute Map.has_key?(awx, "variables")
+      assert awx["ansible_host"] == "192.0.2.105"
+      assert awx["proxmox_node"] == "pve-02"
+    end
   end
 
   defp awx_payload_with_device do

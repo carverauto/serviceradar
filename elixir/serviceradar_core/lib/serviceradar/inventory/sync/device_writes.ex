@@ -1064,7 +1064,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           :address_claims,
           :awx_refused_address_claims,
           :awx_admitted,
-          :awx_alias_keys,
+          :sibling_alias_entries,
           :awx_refused_ip
         ])
       )
@@ -1609,7 +1609,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           into: MapSet.new(),
           do: uid
 
-    awx_alias_keys = awx_alias_keys(resolved_updates)
+    sibling_alias_entries = sibling_alias_entries(resolved_updates, admitted)
 
     # A record observed at its address (SourcePolicy.observed_address_source?/1)
     # may take that address from a stale holder.
@@ -1626,40 +1626,27 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       |> Map.put(:address_claims, Map.get(address_claims, record.uid, []))
       |> Map.put(:awx_refused_address_claims, Map.get(awx_refused, record.uid, []))
       |> Map.put(:awx_admitted, MapSet.member?(admitted, record.uid))
-      |> Map.put(:awx_alias_keys, Map.get(awx_alias_keys, record.uid, MapSet.new()))
+      |> Map.put(:sibling_alias_entries, Map.get(sibling_alias_entries, record.uid, MapSet.new()))
       |> put_identity_observed_at(observed_at)
     end)
   end
 
-  # Per device, the alias inputs only its AWX observations contributed for the address each
-  # reported: the inputs a refusal of that address takes with it.
-  defp awx_alias_keys(resolved_updates) do
-    {awx, other} =
-      Enum.reduce(resolved_updates, {%{}, %{}}, fn {update, uid}, {awx, other} ->
-        metadata = Map.get(update, :metadata) || %{}
-
-        if Map.get(update, :awx_admitted_uid) != nil do
-          keys = own_alias_keys(metadata, Map.get(update, :ip))
-          {Map.update(awx, uid, keys, &MapSet.union(&1, keys)), other}
-        else
-          keys = MapSet.new(Map.keys(metadata))
-          {awx, Map.update(other, uid, keys, &MapSet.union(&1, keys))}
-        end
-      end)
-
-    Map.new(awx, fn {uid, keys} ->
-      {uid, MapSet.difference(keys, Map.get(other, uid, MapSet.new()))}
-    end)
+  # Per AWX-admitted device, the alias inputs its other observations reported, each with the
+  # address it names: a refusal of an address the AWX observation reported leaves these.
+  defp sibling_alias_entries(resolved_updates, admitted) do
+    for {update, uid} <- resolved_updates,
+        MapSet.member?(admitted, uid),
+        Map.get(update, :awx_admitted_uid) == nil,
+        {key, value} <- Map.get(update, :metadata) || %{},
+        reduce: %{} do
+      acc ->
+        entry = alias_entry(key, value)
+        Map.update(acc, uid, MapSet.new([entry]), &MapSet.put(&1, entry))
+    end
   end
 
-  defp own_alias_keys(metadata, ip) when is_binary(ip) do
-    metadata
-    |> Map.keys()
-    |> MapSet.new()
-    |> MapSet.difference(MapSet.new(Map.keys(Normalize.strip_ip_alias_inputs(metadata, ip))))
-  end
-
-  defp own_alias_keys(_metadata, _ip), do: MapSet.new()
+  defp alias_entry("_alias_last_seen_ip" = key, value), do: {key, value}
+  defp alias_entry(key, _value), do: {key, nil}
 
   # Records an upstream admission decision (D15 AWX admission) settled: they keep their identity
   # at an occupied address and never adopt its holder.
@@ -2138,34 +2125,33 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
-  # A refused address takes with it the alias inputs the AWX observation that reported it
-  # contributed (`Normalize.strip_ip_alias_inputs/2`), as they go when admission refuses it.
+  # An AWX-admitted record's refused address takes with it the alias inputs naming it
+  # (`Normalize.strip_ip_alias_inputs/2`), as they go when admission refuses it, except the
+  # ones another observation of the device reported.
   defp drop_record_ip(record) do
     ip = Map.get(record, :ip)
-    awx_keys = Map.get(record, :awx_alias_keys) || MapSet.new()
     record = Map.put(record, :ip, nil)
 
-    record =
-      if Map.get(record, :awx_admitted) == true and is_binary(ip),
-        do: Map.put(record, :awx_refused_ip, ip),
-        else: record
+    if Map.get(record, :awx_admitted) == true and is_binary(ip) do
+      siblings = Map.get(record, :sibling_alias_entries) || MapSet.new()
 
-    if is_binary(ip) and MapSet.size(awx_keys) > 0 do
-      Map.update(record, :metadata, %{}, &drop_refused_alias_inputs(&1, ip, awx_keys))
+      record
+      |> Map.put(:awx_refused_ip, ip)
+      |> Map.update(:metadata, %{}, &drop_refused_alias_inputs(&1, ip, siblings))
     else
       record
     end
   end
 
-  defp drop_refused_alias_inputs(metadata, ip, awx_keys) when is_map(metadata) do
+  defp drop_refused_alias_inputs(metadata, ip, siblings) when is_map(metadata) do
     kept = Normalize.strip_ip_alias_inputs(metadata, ip)
 
-    Map.reject(metadata, fn {key, _value} ->
-      not Map.has_key?(kept, key) and MapSet.member?(awx_keys, key)
+    Map.reject(metadata, fn {key, value} ->
+      not Map.has_key?(kept, key) and not MapSet.member?(siblings, alias_entry(key, value))
     end)
   end
 
-  defp drop_refused_alias_inputs(metadata, _ip, _awx_keys), do: metadata
+  defp drop_refused_alias_inputs(metadata, _ip, _siblings), do: metadata
 
   # A strong-identified record that did not take an address another device holds.
   defp active_ip_decision(conflict) do

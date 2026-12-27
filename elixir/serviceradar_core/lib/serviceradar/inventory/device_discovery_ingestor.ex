@@ -1109,9 +1109,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     if present?(Map.get(map, key)), do: map, else: Map.delete(map, key)
   end
 
-  defp maybe_put_new(map, _key, nil), do: map
-  defp maybe_put_new(map, _key, ""), do: map
-  defp maybe_put_new(map, key, value), do: Map.put_new(map, key, value)
+  defp maybe_put_new(map, key, value) do
+    if present?(value) and not present?(Map.get(map, key)),
+      do: Map.put(map, key, value),
+      else: map
+  end
 
   defp first_present(values), do: Enum.find(values, &present?/1)
 
@@ -1841,54 +1843,80 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     metadata = Map.reject(metadata, fn {k, _v} -> is_binary(k) and String.starts_with?(k, "alt_mac:") end)
 
     if entry.macs_refused? or entry.admissible_macs == [] do
-      {Map.put(update, "mac", nil), strip_awx_mac_evidence(metadata)}
+      {Map.put(update, "mac", nil), retain_awx_mac_evidence(metadata, MapSet.new())}
     else
+      kept = retain_awx_mac_evidence(metadata, MapSet.new(entry.admissible_macs))
+
       {Map.put(update, "mac", List.first(entry.admissible_macs)),
-       Map.put(metadata, "mac_addresses", entry.admissible_macs)}
+       Map.put(kept, "mac_addresses", entry.admissible_macs)}
     end
   end
 
-  # Every copy of the observation's MACs goes with a refusal: the AWX block and its membership
-  # entries carry them too, and a later guest sync reads them as hardware evidence.
-  defp strip_awx_mac_evidence(metadata) do
-    metadata = drop_awx_macs(metadata)
+  # Every copy of the observation's MACs keeps only the admitted ones: the metadata root, the
+  # AWX block and its membership entries all carry them, and a later guest sync reads them as
+  # hardware evidence.
+  defp retain_awx_mac_evidence(metadata, admitted) do
+    metadata = retain_admitted_macs(metadata, admitted)
 
     metadata =
       case Map.get(metadata, "awx") do
-        awx when is_map(awx) -> Map.put(metadata, "awx", drop_awx_macs(awx))
+        awx when is_map(awx) -> Map.put(metadata, "awx", retain_admitted_macs(awx, admitted))
         _ -> metadata
       end
 
     case Map.get(metadata, "awx_memberships") do
       memberships when is_map(memberships) ->
-        stripped =
+        retained =
           Map.new(memberships, fn
-            {key, entry} when is_map(entry) -> {key, drop_awx_macs(entry)}
+            {key, entry} when is_map(entry) -> {key, retain_admitted_macs(entry, admitted)}
             other -> other
           end)
 
-        Map.put(metadata, "awx_memberships", stripped)
+        Map.put(metadata, "awx_memberships", retained)
 
       _ ->
         metadata
     end
   end
 
-  defp drop_awx_macs(awx) do
-    Map.reject(awx, fn {key, value} ->
-      key = to_string(key)
+  defp retain_admitted_macs(map, admitted) do
+    Enum.reduce(map, %{}, fn {key, value}, acc ->
+      name = to_string(key)
 
-      key in ["mac_addresses", "proxmox_hwaddr"] or
-        (String.starts_with?(key, "proxmox_net") and carries_mac?(value))
+      cond do
+        name == "mac_addresses" ->
+          case Enum.filter(List.wrap(value), &admitted_mac?(&1, admitted)) do
+            [] -> acc
+            kept -> Map.put(acc, key, kept)
+          end
+
+        name == "proxmox_hwaddr" ->
+          if admitted_mac?(value, admitted), do: Map.put(acc, key, value), else: acc
+
+        String.starts_with?(name, "proxmox_net") ->
+          if Enum.all?(mac_texts(value), &admitted_mac?(&1, admitted)),
+            do: Map.put(acc, key, value),
+            else: acc
+
+        true ->
+          Map.put(acc, key, value)
+      end
     end)
   end
 
-  defp carries_mac?(value) when is_binary(value),
-    do: Regex.match?(~r/(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/, value)
+  defp admitted_mac?(value, admitted) when is_binary(value) do
+    macs = SourceCorroboration.hardware_macs([value])
+    MapSet.size(macs) > 0 and MapSet.subset?(macs, admitted)
+  end
 
-  defp carries_mac?(value) when is_map(value), do: value |> Map.values() |> carries_mac?()
-  defp carries_mac?(value) when is_list(value), do: Enum.any?(value, &carries_mac?/1)
-  defp carries_mac?(_value), do: false
+  defp admitted_mac?(_value, _admitted), do: false
+
+  defp mac_texts(value) when is_binary(value),
+    do: ~r/(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/ |> Regex.scan(value) |> List.flatten()
+
+  defp mac_texts(value) when is_map(value), do: value |> Map.values() |> mac_texts()
+  defp mac_texts(value) when is_list(value), do: Enum.flat_map(value, &mac_texts/1)
+  defp mac_texts(_value), do: []
 
   defp apply_awx_ip_decision(update, metadata, entry, ip_conflicts, ip_holders) do
     case awx_candidate_ip(entry) do

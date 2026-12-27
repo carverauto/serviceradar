@@ -884,6 +884,46 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
+    test "an admitted AWX host keeps no locally administered MAC in any copy of its metadata",
+         %{actor: actor, suffix: suffix} do
+      universal = mac(suffix, 25)
+      local = local_mac(suffix, 26)
+      controller = "ctrl-lamac-#{suffix}"
+      scoped_id = "awx:v2:#{controller}:host:1"
+
+      payload =
+        awx_batch_payload([
+          %{
+            "integration_id" => scoped_id,
+            "proxmox_net1" => "virtio=#{String.upcase(local)},bridge=vmbr0",
+            "awx" => %{
+              "controller_id" => controller,
+              "inventory_id" => 3,
+              "host_id" => 1,
+              "mac_addresses" => [universal, local],
+              "proxmox_hwaddr" => local,
+              "proxmox_net0" => "virtio=#{String.upcase(universal)},bridge=vmbr0",
+              "proxmox_net2" => "virtio=#{String.upcase(local)},bridge=vmbr1"
+            }
+          }
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      meta = device_metadata(integration_owner(scoped_id))
+      membership = meta["awx_memberships"]["#{controller}:3:1"]
+
+      for block <- [meta["awx"], membership] do
+        assert block["mac_addresses"] == [universal]
+        assert block["proxmox_net0"] == "virtio=#{String.upcase(universal)},bridge=vmbr0"
+        refute Map.has_key?(block, "proxmox_hwaddr")
+        refute Map.has_key?(block, "proxmox_net2")
+      end
+
+      refute Map.has_key?(meta, "proxmox_net1")
+      assert meta["mac_addresses"] == [String.upcase(String.replace(universal, ":", ""))]
+    end
+
     test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
          %{actor: actor, suffix: suffix} do
       shared_mac = mac(suffix, 24)
@@ -1010,6 +1050,66 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                "SELECT 1 FROM platform.device_alias_states WHERE device_id = $1 AND alias_value = $2",
                [awx_uid, ip]
              ).rows == []
+    end
+
+    test "a refused AWX address leaves no last-seen alias when a sibling reported another",
+         %{actor: actor, suffix: suffix} do
+      contested_ip = test_ip("198.51.100")
+      sibling_ip = test_ip("192.0.2")
+      {shared_uid, scoped_id} = create_awx_record!(actor, suffix)
+      sibling_id = "integration-sib-#{suffix}"
+      register_identifier!(actor, shared_uid, :integration_id, sibling_id, "integration-test")
+
+      integration_device = fn id, ip ->
+        %{
+          "device_id" => id,
+          "hostname" => "#{id}-host",
+          "ip" => ip,
+          "type" => "host",
+          "metadata" => %{
+            "integration_type" => "test-integration",
+            "integration_id" => id,
+            "_alias_last_seen_ip" => ip
+          }
+        }
+      end
+
+      payload = %{
+        "status" => "OK",
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "integration-test",
+            "devices" => [
+              integration_device.(sibling_id, sibling_ip),
+              integration_device.("integration-rival-#{suffix}", contested_ip)
+            ]
+          },
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "device_id" => scoped_id,
+                "hostname" => "host#{suffix}",
+                "ip" => contested_ip,
+                "type" => "host",
+                "metadata" => %{
+                  "integration_id" => scoped_id,
+                  "awx" => %{"host_name" => "host#{suffix}", "ansible_host" => contested_ip},
+                  "_alias_last_seen_ip" => contested_ip
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert integration_owner(scoped_id) == shared_uid
+      assert device_ip(shared_uid) != contested_ip
+      refute device_metadata(shared_uid)["_alias_last_seen_ip"] == contested_ip
     end
 
     test "a scoped host reporting two free addresses keeps an alias of each",
