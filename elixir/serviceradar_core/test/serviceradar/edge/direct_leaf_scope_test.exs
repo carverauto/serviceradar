@@ -48,7 +48,7 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
   end
 
   test "only admits routable OTLP subjects and hub-sourced streams" do
-    for name <- ~w(logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
+    for name <- ~w(metrics.custom traps.snmp.v1.example arancini.updates.example logs.normalized.foo logs.v1.b127.normalized.foo logs.v1.b128.example events.v1.b999.example) do
       for key <- ~w(subject logs_subject) do
         assert {:error, :invalid_subject_scope} = DirectLeafScope.build(%{"nats" => %{key => name}})
       end

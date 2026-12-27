@@ -66,7 +66,10 @@ impl CoreWorker {
         let route = {
             let settings = matches!(binding, DatasetId::Logs | DatasetId::Events)
                 .then(|| self.snapshots.settings.load()).flatten();
-            delivery_dataset(binding, raw, subject, content_type, settings.as_ref().map(|s| &s.value))
+            delivery_dataset(
+                binding, raw, subject, content_type, header(message.headers.as_ref(), "Sr-Otlp-Signal"),
+                pulled.retry_attempt(), settings.as_ref().map(|s| &s.value),
+            )
         };
         let routed = route.as_ref().copied().unwrap_or(binding);
         let dataset = if self.active.contains(&routed) {
@@ -142,7 +145,7 @@ impl CoreWorker {
             let unstored = match &result {
                 Ok(TransformOutcome::AckUnstored) if !matches!(dataset,
                     DatasetId::Flows | DatasetId::FlowAttributionObservations | DatasetId::FlowAttributionUpdates
-                ) => 1,
+                ) => self.outputs.unstored_records.max(1),
                 Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) => self.outputs.unstored_records,
                 _ => 0,
             };

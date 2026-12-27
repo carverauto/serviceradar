@@ -34,6 +34,12 @@ pub struct PulledMessage {
     local_retries: u32,
 }
 
+impl PulledMessage {
+    pub fn retry_attempt(&self) -> u32 {
+        self.handle.retry_attempt().saturating_add(self.local_retries)
+    }
+}
+
 /// Bind-only JetStream pull consumer wrapper.
 ///
 /// ONLY calls `get_stream` and `get_consumer`. Never creates, updates, or

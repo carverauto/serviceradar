@@ -26,11 +26,12 @@ fn make_log_request_with_device(device_id: &str) -> ExportLogsServiceRequest {
 
 #[test]
 fn build_headers_stamps_ingest_identity() {
-    let headers = build_headers(Some("tenant-a"), &[]);
+    let headers = build_headers("logs", Some("tenant-a"), &[]);
     assert_eq!(
         headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
         Some("tenant-a")
     );
+    assert_eq!(headers.get("Sr-Otlp-Signal").unwrap().as_str(), "logs");
     assert_eq!(headers.get("Content-Type").unwrap().as_str(), "application/x-protobuf");
     assert!(headers.get(SR_DEVICE_ID_HEADER).is_none());
 }
@@ -38,7 +39,7 @@ fn build_headers_stamps_ingest_identity() {
 #[test]
 fn build_headers_stamps_device_id() {
     let ids = vec!["dev-abc".to_owned()];
-    let headers = build_headers(None, &ids);
+    let headers = build_headers("logs", None, &ids);
     assert_eq!(
         headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
         Some("dev-abc")
@@ -49,7 +50,7 @@ fn build_headers_stamps_device_id() {
 #[test]
 fn build_headers_stamps_both_when_present() {
     let ids = vec!["dev-xyz".to_owned()];
-    let headers = build_headers(Some("tenant-b"), &ids);
+    let headers = build_headers("logs", Some("tenant-b"), &ids);
     assert_eq!(
         headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
         Some("tenant-b")
@@ -72,7 +73,7 @@ fn resplit_chunks_of_a_retried_export_keep_their_msg_ids() {
         chunks
             .iter()
             .enumerate().map(|(index, chunk)| {
-                let mut headers = build_headers(Some("tenant-a"), &log_chunk_device_ids(chunk));
+                let mut headers = build_headers("logs", Some("tenant-a"), &log_chunk_device_ids(chunk));
                 ensure_msg_id_header(&mut headers, "logs", "otel.logs", &chunk.encode_to_vec(), index);
                 headers
                     .get(super::super::msg_id::NATS_MSG_ID_HEADER)

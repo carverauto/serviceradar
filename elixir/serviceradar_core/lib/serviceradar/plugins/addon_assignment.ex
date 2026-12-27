@@ -182,7 +182,6 @@ defmodule ServiceRadar.Plugins.AddonAssignment do
       require_atomic? false
       accept []
       argument :generation, :integer, allow_nil?: false
-      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
 
       change fn changeset, _context ->
         generation = Ash.Changeset.get_argument(changeset, :generation)

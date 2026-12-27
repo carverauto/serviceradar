@@ -117,6 +117,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
          ordered = StateStreamSpec.ordered_specs(Keyword.merge(opts, pull_opts)),
+         {:ok, ordered} <- retain_routes(request_fun, ordered),
          :ok <- ensure_ordered_subjects(request_fun, ordered) do
       ensure_durables(request_fun, ordered)
     end
@@ -226,6 +227,37 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     end
   catch
     :exit, reason -> {:error, {:nats_connection_died, reason}}
+  end
+
+  defp retain_routes(request, specs) do
+    owners = Enum.filter(specs, &(&1.block == 0 and &1.family in ["logs", "events"]))
+    filters = Enum.flat_map(owners, & &1.filter_subject)
+    patterns = ServiceRadar.Edge.DirectLeafScope.other_stream_subjects()
+    Enum.reduce_while(owners, {:ok, specs}, fn owner, {:ok, current} ->
+      subject = "$JS.API.CONSUMER.INFO.#{owner.stream}.#{owner.durable_name}"
+      with {:ok, body} <- request.(subject, ""),
+           {:ok, info} <- Jason.decode(body) do
+        case info do
+          %{"error" => %{"code" => 404}} -> {:cont, {:ok, current}}
+          %{"config" => config} ->
+            retained =
+              for name <- Map.get(config, "filter_subjects", []),
+                  ServiceRadar.Edge.DirectLeafScope.available?(name, patterns),
+                  not Enum.any?(filters, &ServiceRadar.Edge.DirectLeafScope.subject_within_scope?(name, &1)),
+                  do: name
+
+            updated = Enum.map(current, fn
+              ^owner -> %{owner | filter_subject: owner.filter_subject ++ retained}
+              spec -> spec
+            end)
+            {:cont, {:ok, updated}}
+
+          _ -> {:halt, {:error, {:consumer_info, info}}}
+        end
+      else
+        err -> {:halt, err}
+      end
+    end)
   end
 
   defp ensure_ordered_subjects(request_fun, specs) do

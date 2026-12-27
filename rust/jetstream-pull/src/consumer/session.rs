@@ -176,7 +176,7 @@ impl PullSession {
     }
 
     pub fn requeue_ordered(&mut self, mut delivery: PulledMessage) {
-        let attempt = delivery.handle.retry_attempt().saturating_add(delivery.local_retries);
+        let attempt = delivery.retry_attempt();
         let delay = self.config.retry_delay(attempt);
         delivery.local_retries = delivery.local_retries.saturating_add(1);
         self.recover_after = Some(Instant::now() + delay);

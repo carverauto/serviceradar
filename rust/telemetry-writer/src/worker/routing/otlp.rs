@@ -1,0 +1,128 @@
+use super::{DatasetId, logical_dataset};
+use crate::transforms::TransformOutcome;
+
+pub(super) fn otlp_dataset(
+    subject: &str,
+    settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
+) -> Option<DatasetId> {
+    let direct = |prefix: &str| {
+        prefix == "events.otlp" || settings.is_some_and(|s| s.otlp_prefixes.iter().any(|p| p == prefix))
+    };
+    if subject.strip_suffix(".traces.raw").is_some_and(direct) {
+        return Some(DatasetId::OtelTraces);
+    }
+    if subject.strip_suffix(".metrics.raw")
+        .or_else(|| subject.strip_suffix(".metrics.derived"))
+        .is_some_and(direct)
+    {
+        return Some(DatasetId::OtelMetrics);
+    }
+    if settings.is_some_and(|s| s.otlp_log_subjects.iter().any(|name| name == subject)) {
+        return Some(DatasetId::Logs);
+    }
+
+    (subject == "events.otlp.logs").then_some(DatasetId::Logs)
+}
+
+pub(crate) fn delivery_dataset(
+    binding: DatasetId,
+    raw: &str,
+    subject: &str,
+    content_type: Option<&str>,
+    signal: Option<&str>,
+    attempt: u32,
+    settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
+) -> Result<DatasetId, TransformOutcome> {
+    let dataset = logical_dataset(subject);
+    if matches!(binding, DatasetId::Logs | DatasetId::Events) {
+        let protobuf = content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"));
+        if protobuf {
+            match signal {
+                Some("logs") => return Ok(DatasetId::Logs),
+                Some("traces") => return Ok(DatasetId::OtelTraces),
+                Some("metrics_raw" | "metrics_derived") => return Ok(DatasetId::OtelMetrics),
+                _ => {}
+            }
+        }
+        if let Some(dataset) = otlp_dataset(raw, settings)
+            .or_else(|| (raw != subject).then(|| otlp_dataset(subject, settings)).flatten())
+        {
+            return Ok(dataset);
+        }
+        if protobuf {
+            let fallback = if subject.ends_with(".traces.raw") {
+                Some(DatasetId::OtelTraces)
+            } else if subject.ends_with(".metrics.raw") || subject.ends_with(".metrics.derived") {
+                Some(DatasetId::OtelMetrics)
+            } else if binding == DatasetId::Logs {
+                return Ok(DatasetId::Logs);
+            } else {
+                subject.ends_with(".logs").then_some(DatasetId::Logs)
+            };
+            if attempt == 0 {
+                return Err(TransformOutcome::DeferRetry);
+            }
+            return fallback.ok_or_else(|| TransformOutcome::DeadLetter {
+                reason: "unknown_otlp_signal".to_owned(),
+                detail: subject.to_owned(),
+            });
+        }
+        if binding == DatasetId::Logs && dataset == DatasetId::Default {
+            return Ok(DatasetId::Logs);
+        }
+    }
+    Ok(dataset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_leaf_protobuf_waits_for_the_routing_snapshot() {
+        use DatasetId::{Events, Logs, OtelMetrics, OtelTraces};
+        let settings = serde_json::from_str(
+            r#"{"otlp_prefixes":["events.example","edge.example"],
+                "otlp_log_subjects":["collectorlogs","events.example.logs","events.v1.b127.custom"]}"#,
+        ).unwrap();
+        let proto = Some("application/x-protobuf");
+        for (raw, subject, expected) in [
+            ("events.example.logs", "events.example.logs", Logs),
+            ("events.v1.b127.custom", "events.custom", Logs),
+            ("events.example.metrics.raw", "events.example.metrics.raw", OtelMetrics),
+            ("events.example.metrics.derived", "events.example.metrics.derived", OtelMetrics),
+            ("events.example.traces.raw", "events.example.traces.raw", OtelTraces),
+            ("edge.example.traces.raw", "edge.example.traces.raw", OtelTraces),
+        ] {
+            assert_eq!(delivery_dataset(Events, raw, subject, proto, None, 0, None), Err(TransformOutcome::DeferRetry));
+            assert_eq!(delivery_dataset(Events, raw, subject, proto, None, 0, Some(&settings)), Ok(expected));
+        }
+        assert_eq!(otlp_dataset("collectorlogs", Some(&settings)), Some(Logs));
+        assert_eq!(otlp_dataset("events.otlp.traces.raw", None), Some(OtelTraces));
+        assert_eq!(otlp_dataset("events.otlp.metrics.raw", None), Some(OtelMetrics));
+        assert_eq!(otlp_dataset("events.otlp.metrics.derived", None), Some(OtelMetrics));
+        let other = "events.other.metrics.raw";
+        assert_eq!(delivery_dataset(Events, other, other, None, None, 0, Some(&settings)), Ok(Events));
+    }
+
+    #[test]
+    fn buffered_exports_drain_after_assignment_retirement() {
+        use DatasetId::{Events, Logs, OtelMetrics, OtelTraces};
+        let proto = Some("application/x-protobuf");
+        for (signal, suffix, expected) in [
+            ("logs", "logs", Logs),
+            ("traces", "traces.raw", OtelTraces),
+            ("metrics_raw", "metrics.raw", OtelMetrics),
+            ("metrics_derived", "metrics.derived", OtelMetrics),
+        ] {
+            let name = format!("events.old.{suffix}");
+            assert_eq!(delivery_dataset(Events, &name, &name, proto, Some(signal), 0, None), Ok(expected));
+            assert_eq!(delivery_dataset(Events, &name, &name, proto, None, 1, None), Ok(expected));
+        }
+        let name = "events.old.custom";
+        assert_eq!(delivery_dataset(Events, name, name, proto, Some("logs"), 0, None), Ok(Logs));
+        assert_eq!(delivery_dataset(Events, name, name, proto, None, 0, None), Err(TransformOutcome::DeferRetry));
+        assert!(matches!(delivery_dataset(Events, name, name, proto, None, 1, None),
+            Err(TransformOutcome::DeadLetter { .. })));
+    }
+}

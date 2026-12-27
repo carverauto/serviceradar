@@ -28,9 +28,10 @@ use super::msg_id::ensure_msg_id_header;
 /// is stamped later by [`ensure_msg_id_header`] from the encoded chunk, so a
 /// retried chunk keeps its id. Downstream consumers ignore headers they do not
 /// know.
-fn build_headers(identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
+fn build_headers(signal: &'static str, identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
     headers.insert("Content-Type", "application/x-protobuf");
+    headers.insert("Sr-Otlp-Signal", signal);
     if let Some(id) = identity {
         headers.insert(INGEST_IDENTITY_HEADER, id);
     }
@@ -206,7 +207,7 @@ impl TelemetryOutput for NATSOutput {
                 &traces_subject,
                 payload,
                 "traces",
-                Some(build_headers(ctx.identity.as_deref(), &[])),
+                Some(build_headers("traces", ctx.identity.as_deref(), &[])),
                 index,
             )
             .await?;
@@ -282,7 +283,7 @@ impl TelemetryOutput for NATSOutput {
                 logs_subject.as_ref(),
                 payload,
                 "logs",
-                Some(build_headers(ctx.identity.as_deref(), &device_ids)),
+                Some(build_headers("logs", ctx.identity.as_deref(), &device_ids)),
                 index,
             )
             .await?;
@@ -332,7 +333,7 @@ impl TelemetryOutput for NATSOutput {
             &otel_metrics_subject,
             payload,
             "derived_metrics",
-            Some(build_headers(ctx.identity.as_deref(), &[])),
+            Some(build_headers("metrics_derived", ctx.identity.as_deref(), &[])),
             0,
         )
         .await?;
@@ -393,7 +394,7 @@ impl TelemetryOutput for NATSOutput {
                 &raw_subject,
                 payload,
                 "raw_metrics",
-                Some(build_headers(ctx.identity.as_deref(), &[])),
+                Some(build_headers("metrics_raw", ctx.identity.as_deref(), &[])),
                 index,
             )
             .await?;

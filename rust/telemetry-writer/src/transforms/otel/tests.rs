@@ -275,3 +275,33 @@ fn json_trace_parses_string_nanos_and_stores_null_not_literal_null() {
     assert_eq!(fields[19], CSV_NULL_LITERAL, "attributes");
     assert_eq!(fields[20], CSV_NULL_LITERAL, "resource_attributes");
 }
+
+#[test]
+fn unsupported_metric_points_are_counted_in_mixed_and_unstored_requests() {
+    for (gauge, expected) in [(false, TransformOutcome::AckUnstored), (true, TransformOutcome::Stored)] {
+        let mut metrics = Vec::new();
+        for (tag, count) in [(10, 2), (11, 3), (5, usize::from(gauge))] {
+            let mut data = Vec::new();
+            for _ in 0..count {
+                let mut point = Vec::new();
+                pb::fixed64(3, 1_700_000_000_000_000_000, &mut point);
+                if tag == 5 {
+                    pb::fixed64(4, 1.0_f64.to_bits(), &mut point);
+                }
+                pb::bytes(1, &point, &mut data);
+            }
+            let mut metric = Vec::new();
+            pb::str(1, "latency", &mut metric);
+            pb::bytes(tag, &data, &mut metric);
+            metrics.push(metric);
+        }
+        let mut req = Vec::new();
+        pb::bytes(1, &resource_metrics("example", &metrics), &mut req);
+        let mut sinks = ndjson_sinks();
+        let mut out = TransformOutputs::default();
+        let message = msg("otel.metrics.raw", &req);
+        assert_eq!(run_with(transform_metrics, &message, true, &mut sinks, &mut out), expected);
+        assert_eq!(out.unstored_records, 5);
+        assert_eq!(sinks[TableId::OtelMetricPoints.index()].row_count(), usize::from(gauge));
+    }
+}

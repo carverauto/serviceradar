@@ -258,12 +258,14 @@ pub fn transform(
         nats_msg_id: Some(&event_id_str),
         ..*msg
     };
+    let mut outcome = TransformOutcome::Stored;
     match rec.contract_id {
         "serviceradar.metrics.batch" => {
             let record = TelemetryRecord { event_id: "", kind: 7, payload: body_bytes };
-            if let Err(reason) = store_records(&[record], None, &projected, ctx, arena, sinks, outputs) {
-                return Ok(refuse(msg, "invalid_metric_batch", reason));
-            }
+            outcome = match store_records(&[record], None, &projected, ctx, arena, sinks, outputs) {
+                Ok(result) => result,
+                Err(reason) => return Ok(refuse(msg, "invalid_metric_batch", reason)),
+            };
             emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.telemetry.batch" => {
@@ -271,9 +273,10 @@ pub fn transform(
                 Ok(batch) => batch,
                 Err(detail) => return Ok(refuse(msg, "invalid_telemetry_batch", detail)),
             };
-            if let Err(reason) = store_records(&batch.records, Some(batch.producer), &projected, ctx, arena, sinks, outputs) {
-                return Ok(refuse(msg, "invalid_telemetry_batch", reason));
-            }
+            outcome = match store_records(&batch.records, Some(batch.producer), &projected, ctx, arena, sinks, outputs) {
+                Ok(result) => result,
+                Err(reason) => return Ok(refuse(msg, "invalid_telemetry_batch", reason)),
+            };
             if batch.needs_core_state {
                 emit_ledger(
                     msg,
@@ -290,9 +293,10 @@ pub fn transform(
                 Ok(records) => records,
                 Err(detail) => return Ok(refuse(msg, "invalid_otlp_relay_frame", detail)),
             };
-            if let Err(reason) = store_records(&records, None, &projected, ctx, arena, sinks, outputs) {
-                return Ok(refuse(msg, "invalid_otlp_relay_frame", reason));
-            }
+            outcome = match store_records(&records, None, &projected, ctx, arena, sinks, outputs) {
+                Ok(result) => result,
+                Err(reason) => return Ok(refuse(msg, "invalid_otlp_relay_frame", reason)),
+            };
             emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.netprobe.flow_attribution" => {
@@ -368,7 +372,7 @@ pub fn transform(
             ));
         }
     }
-    Ok(TransformOutcome::Stored)
+    Ok(outcome)
 }
 
 #[cfg(test)]

@@ -208,6 +208,7 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
         headers =
           base_headers ++
             [
+              {"Sr-Otlp-Signal", Map.fetch!(%{logs: "logs", traces: "traces", metric_points: "metrics_raw", metrics: "metrics_derived"}, signal)},
               {"Sr-Ingress-Id", ingress_id},
               {"Sr-Ingress-Time-Unix-Nano", Integer.to_string(ingress_time)}
             ]

@@ -8,6 +8,9 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   JetStream stream-management, and request/ack subjects.
   """
 
+  alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
+
   @default_subject "events.otlp"
   @default_stream "events"
 
@@ -55,7 +58,6 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   def subject_within_scope?(_subject, _pattern), do: false
 
   defp match_tokens?([], []), do: true
-  defp match_tokens?([], [">"]), do: true
   defp match_tokens?([_ | _], []), do: false
   defp match_tokens?([], [_ | _]), do: false
   defp match_tokens?(_subject, [">"]), do: true
@@ -68,12 +70,26 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   defp match_tokens?(_subject, _pattern), do: false
 
-  def subjects(prefix, explicit) do
+  def other_stream_subjects do
+    streams = Config.load().streams ++ Config.load_flow().streams
+    sources = for stream <- streams, Config.jetstream_stream_name(stream) != "events", do: stream.subject
+    writer = [StateStreamSpec.state_stream_config(), StateStreamSpec.dlq_stream_config(),
+              StateStreamSpec.snmp_traps_stream_config(), StateStreamSpec.health_stream_config(1)]
+    sources ++ Enum.flat_map(writer, & &1.subjects)
+  end
+
+  def available?(name, patterns) do
+    valid_subject_name?(name) and not Enum.any?(patterns, &subject_within_scope?(name, &1))
+  end
+
+  def signals(prefix), do: for(suffix <- ~w(traces.raw metrics.raw metrics.derived), do: "#{prefix}.#{suffix}")
+
+  def subjects(prefix, explicit, patterns \\ other_stream_subjects()) do
     subject = prefix || @default_subject
 
-    with true <- is_binary(subject) and valid_subject_name?("#{subject}.traces.raw"),
+    with true <- is_binary(subject) and Enum.all?(signals(subject), &available?(&1, patterns)),
          logs = explicit || default_logs_subject(subject),
-         true <- valid_subject_name?(logs) do
+         true <- available?(logs, patterns) do
       {:ok, subject, logs}
     else
       _ -> {:error, :invalid_subject_scope}
@@ -95,8 +111,6 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   defp valid_subject_token?(token), do: Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, token)
 
-  defp map_value(map, key) when is_map(map),
+  defp map_value(map, key),
     do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
-
-  defp map_value(_map, _key), do: nil
 end

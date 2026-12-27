@@ -173,6 +173,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
             {:ok, Jason.encode!(%{"config" => cfg})}
 
+          "$JS.API.CONSUMER.INFO." <> rest ->
+            case Agent.get(streams, & &1.durables[rest]) do
+              nil -> {:ok, Jason.encode!(%{error: %{code: 404}})}
+              cfg -> {:ok, Jason.encode!(%{config: cfg})}
+            end
+
           "$JS.API.CONSUMER.DURABLE.CREATE." <> rest ->
             cfg = Jason.decode!(body)["config"]
             Agent.update(streams, &put_in(&1, [:durables, rest], cfg))
@@ -190,7 +196,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end
 
       query = fn _, [] ->
-        {:ok, %{rows: [["invalid.example", "logs.*"], ["events.otlp", "logs.collector.only.example"],
+        {:ok, %{rows: [["invalid.example", "logs.*"], ["metrics.custom", nil],
+                       ["invalid.example", "metrics.custom"], ["events.otlp", "logs.collector.only.example"],
                        ["edge.example", "collectorlogs"], ["events.custom", "logs.otel"],
                        ["events.custom", "logs.v1.b127.example"], ["invalid.example", "logs.v1.b128.example"]]}}
       end
@@ -207,6 +214,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "collectorlogs" in snapshot["otlp_log_subjects"]
       assert "logs.v1.b127.example" in snapshot["otlp_log_subjects"]
       refute "logs.v1.b128.example" in snapshot["otlp_log_subjects"]
+      refute "metrics.custom" in snapshot["otlp_log_subjects"]
       refute "logs.*" in snapshot["otlp_log_subjects"]
       assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
@@ -299,12 +307,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert :ok =
                StateStreamReconciler.reconcile_with(request,
                  profile: :compact,
-                 otlp_subjects: subjects,
+                 otlp_subjects: %{logs: [], prefixes: []},
                  max_bytes: 512_000_000
                )
 
       assert Agent.get(streams, & &1.streams["STATE_V1"]["config"]["max_bytes"]) == 512_000_000
       assert "STATE_V1" in Agent.get(streams, & &1.updates)
+      updated = Agent.get(streams, & &1.durables)
+      assert "edge.example.metrics.raw" in updated["events.serviceradar-event-writer-events-b000"]["filter_subjects"]
+      assert "collectorlogs" in updated["events.serviceradar-event-writer-logs-b000"]["filter_subjects"]
     end
   end
 

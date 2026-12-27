@@ -126,3 +126,20 @@ fn scope_resolution_and_revocation_precede_nested_projection() {
         }
     }
 }
+
+#[test]
+fn relay_acknowledges_summary_points_and_emits_the_ledger() {
+    let mut record = Vec::new();
+    enc_uint(4, 5, &mut record);
+    enc_bytes(5, b"\x0a\x0a\x12\x08\x12\x06\x5a\x04\x0a\x00\x0a\x00", &mut record);
+    let mut batch = Vec::new();
+    enc_bytes(2, &record, &mut batch);
+    let mut relay = Vec::new();
+    enc_bytes(2, &batch, &mut relay);
+    let frame = wrap_edge_record("serviceradar.otlp.relay", 1, &relay);
+    let (result, out, sinks) = run_bulk(&frame);
+    assert_eq!(result, TransformOutcome::AckUnstored);
+    assert_eq!(out.unstored_records, 2);
+    assert_eq!(out.state_inputs.len(), 1);
+    assert!(sinks.iter().all(|sink| sink.row_count() == 0));
+}

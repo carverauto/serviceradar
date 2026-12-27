@@ -107,6 +107,7 @@ fn walk_resource_metrics(
                 ctx,
                 arena,
                 sinks,
+                outputs,
             )?;
         }
     }
@@ -127,6 +128,7 @@ fn emit_metric(
     ctx: &TransformContext<'_>,
     arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
 ) -> Result<usize, wire::WireError> {
     let mut m = wire::WireReader::new(m_bytes);
     let mut metric_name = "";
@@ -140,7 +142,7 @@ fn emit_metric(
                 let u = m.read_str()?;
                 unit = (!u.is_empty()).then_some(u);
             }
-            (5 | 7 | 9, wire::WIRE_LEN_DELIM) => data = Some((mtag, m.read_len_delimited()?)),
+            (5 | 7 | 9 | 10 | 11, wire::WIRE_LEN_DELIM) => data = Some((mtag, m.read_len_delimited()?)),
             _ => m.skip(mwt)?,
         }
     }
@@ -188,6 +190,10 @@ fn emit_metric(
                 arena,
                 sinks,
             )?,
+            10 | 11 => {
+                outputs.unstored_records += 1;
+                continue;
+            }
             _ => emit_histogram_point(dp, &ident, temp_str, msg, ctx, arena, sinks)?,
         }
         emitted += 1;

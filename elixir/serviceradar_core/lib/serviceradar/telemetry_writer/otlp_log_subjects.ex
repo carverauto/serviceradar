@@ -5,20 +5,28 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   alias ServiceRadar.Edge.Projectors.OtlpRelay
   alias ServiceRadar.EventWriter.Config
 
+  require Logger
+
   @sql """
   SELECT DISTINCT params #> '{nats,subject}', params #> '{nats,logs_subject}'
   FROM platform.addon_assignments
-  WHERE enabled AND addon_id = 'otel-collector' AND params #>> '{output,backend}' = 'jetstream'
+  WHERE addon_id = 'otel-collector' AND params #>> '{output,backend}' = 'jetstream'
     AND COALESCE(params #>> '{nats,stream}', 'events') = 'events'
   ORDER BY 1, 2
   """
 
   def load(query \\ &ServiceRadar.Repo.query/2) do
     with {:ok, %{rows: rows}} <- query.(@sql, []) do
+      patterns = DirectLeafScope.other_stream_subjects()
       direct =
-        for [prefix, logs] <- rows,
-            {:ok, base, name} <- [DirectLeafScope.subjects(prefix, logs)],
-            do: {base, name}
+        Enum.flat_map(rows, fn [prefix, logs] ->
+          case DirectLeafScope.subjects(prefix, logs, patterns) do
+            {:ok, base, name} -> [{base, name}]
+            {:error, reason} ->
+              Logger.warning("Skipping invalid collector routing scope", reason: reason)
+              []
+          end
+        end)
 
       {:ok, configured(direct)}
     end
@@ -29,13 +37,14 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   end
 
   def configured(extra \\ []) do
+    patterns = DirectLeafScope.other_stream_subjects()
     sources = for s <- Config.load().streams, s.name == "LOGS", do: s.subject
     {prefixes, logs} = Enum.unzip(extra)
     names =
       for value <- [System.get_env("OTEL_LOGS_SUBJECT"), OtlpRelay.logs_subject()] ++ sources ++ logs,
           is_binary(value),
           name = String.trim(value),
-          DirectLeafScope.valid_subject_name?(name),
+          DirectLeafScope.available?(name, patterns),
           uniq: true,
           do: name
 
@@ -45,8 +54,8 @@ defmodule ServiceRadar.TelemetryWriter.OtlpLogSubjects do
   def filters(%{logs: logs, prefixes: prefixes}) do
     signals =
       for prefix <- prefixes, prefix != "otel",
-          suffix <- ~w(traces.raw metrics.raw metrics.derived),
-          do: "#{prefix}.#{suffix}"
+          name <- DirectLeafScope.signals(prefix),
+          do: name
 
     (Enum.map(logs, &{&1, "logs"}) ++ Enum.map(signals, &{&1, "events"}))
     |> Enum.uniq_by(&elem(&1, 0))

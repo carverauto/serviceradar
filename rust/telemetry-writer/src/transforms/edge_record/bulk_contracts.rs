@@ -129,9 +129,11 @@ pub(super) fn store_records(
     arena: &mut crate::arena::ScratchArena,
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
-) -> Result<(), &'static str> {
+) -> Result<crate::transforms::TransformOutcome, &'static str> {
     use crate::tables::DatasetId;
     use crate::transforms::{TransformOutcome, dispatch_dataset};
+    let mut stored = false;
+    let before = outputs.unstored_records;
     for (index, record) in records.iter().enumerate() {
         let (dataset, subject) = match record.kind {
             1 => (DatasetId::Events, "events.edge"),
@@ -150,6 +152,7 @@ pub(super) fn store_records(
             nats_msg_id: (!record.event_id.is_empty()).then_some(record.event_id),
             ..*msg
         };
+        let previous = outputs.unstored_records;
         let result = if dataset == DatasetId::Metrics {
             if let Some((kind, id)) = producer
                 && (!matches!(kind, "plugin" | "addon") || id.is_empty())
@@ -172,9 +175,19 @@ pub(super) fn store_records(
         } else {
             dispatch_dataset(dataset, &nested, ctx, arena, sinks, outputs)
         };
-        if !matches!(result, Ok(TransformOutcome::Stored)) {
-            return Err("invalid_nested_telemetry");
+        match result {
+            Ok(TransformOutcome::Stored) => stored = true,
+            Ok(TransformOutcome::AckUnstored) => {
+                if outputs.unstored_records == previous {
+                    outputs.unstored_records += 1;
+                }
+            }
+            _ => return Err("invalid_nested_telemetry"),
         }
     }
-    Ok(())
+    Ok(if stored || outputs.unstored_records == before {
+        TransformOutcome::Stored
+    } else {
+        TransformOutcome::AckUnstored
+    })
 }
