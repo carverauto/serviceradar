@@ -4430,3 +4430,78 @@ fn close_after_ttl_lapse_matches_close_before_open() {
         assert_accounting(&shard);
     }
 }
+
+#[test]
+fn close_after_capped_redelivery_still_reconciles_with_the_omission() {
+    // Oracle: design.md requires arrival-order independence, and a CLOSE at
+    // 65 ends validity at 65. OPEN [0, 60) omitted at 70, then CLOSE(65), is
+    // owned at 63 whether or not the original OPEN is redelivered first.
+    let o = owner(b"agent-redeliver", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(222), 443);
+    let key = EventKey::Endpoint(sock);
+    let open = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    let close = socket_ev(LeaseOp::Close, key, 1, 0, 65, 60, true);
+    for redeliver in [false, true] {
+        let mut shard = omitted_shard(b"agent-redeliver", &o, &[open]);
+        if redeliver {
+            assert_eq!(shard.apply_event(&o, &open), Ok(true));
+        }
+        assert_eq!(shard.apply_event(&o, &close), Ok(true));
+        assert_eq!(
+            found_pid(&shard, &LookupKey::Endpoint(sock), 63),
+            Some(1),
+            "redeliver={redeliver}"
+        );
+        assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), None);
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn reaffirmed_metadata_outranks_an_older_delayed_open() {
+    // Oracle: design.md keeps the metadata of the latest observation. B/R2
+    // replaced A at 10 and was reaffirmed at 30; after omission at 100 a
+    // delayed OPEN observed at 20 with C/R3 is older and must not apply.
+    let a = owner(b"agent-reaffirm", 1, b"ctr-a", b"");
+    let b = owner(b"agent-reaffirm", 1, b"ctr-b", b"");
+    let c = owner(b"agent-reaffirm", 1, b"ctr-c", b"");
+    let sock = EndpointKey::new(1, 6, ip6(223), 443);
+    let key = EventKey::Endpoint(sock);
+    let r2 = RemoteEndpoint {
+        ip: ip6(224),
+        port: 443,
+    };
+    let r3 = RemoteEndpoint {
+        ip: ip6(225),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    assert_eq!(shard.apply_event(&a, &first), Ok(true));
+    let mut update = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+    update.remote = Some(r2);
+    assert_eq!(shard.apply_event(&b, &update), Ok(true));
+    let mut reaffirm = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    reaffirm.remote = Some(r2);
+    assert_eq!(shard.apply_event(&b, &reaffirm), Ok(true));
+    shard.advance_time(91);
+    assert!(shard.begin_snapshot(b"agent-reaffirm", 100));
+    assert_eq!(shard.complete_snapshot(b"agent-reaffirm"), 0);
+    let mut late = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    late.remote = Some(r3);
+    assert_eq!(shard.apply_event(&c, &late), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 40, 0) {
+        LookupOutcome::Found {
+            owner_id, remote, ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-b");
+            assert_eq!(remote, Some(r2));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}

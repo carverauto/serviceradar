@@ -1404,10 +1404,11 @@ impl OwnershipShard {
             (None, None, None, i64::MIN),
             |&(cap, owner_at, remote_at, pre)| (Some(cap), Some(owner_at), Some(remote_at), pre),
         );
+        let extends_close = ev.closed && (!node.is_closed() || cap.is_some());
         if ev.closed {
-            if node.is_closed() {
+            if !extends_close {
                 self.stats.duplicate_closes += 1;
-                if finish >= old_finish && cap.is_none_or(|c| finish >= c) {
+                if finish >= old_finish {
                     return Ok(true);
                 }
             }
@@ -1421,7 +1422,6 @@ impl OwnershipShard {
         let clamped_by_snapshot = omission_cap.is_some();
         let effective_finish = omission_cap.map_or(finish, |cap| finish.min(cap));
         let close_now = ev.closed || clamped_by_snapshot;
-        let extends_close = ev.closed && !node.is_closed();
         let new_finish = if extends_close {
             cap.map_or(finish, |c| finish.min(c))
         } else if ev.closed {
@@ -1510,17 +1510,20 @@ impl OwnershipShard {
                 owner_changed = true;
             }
         }
+        let owner_seen = owner_fresh && ev.op == LeaseOp::Open;
+        let remote_seen = remote_fresh && ev.remote.is_some();
         if cap.is_none()
-            && (owner_changed || new_remote.is_some())
-            && (ev.last_seen > first || self.enrichment_times.contains_key(&idx))
+            && (owner_seen || remote_seen)
+            && (self.enrichment_times.contains_key(&idx)
+                || (ev.last_seen > first && (owner_changed || new_remote.is_some())))
         {
             let at = self
                 .enrichment_times
                 .get_or_insert_with(idx, || (i64::MIN, i64::MIN));
-            if owner_changed {
+            if owner_seen {
                 at.0 = ev.last_seen;
             }
-            if new_remote.is_some() {
+            if remote_seen {
                 at.1 = ev.last_seen;
             }
         }
@@ -1534,11 +1537,6 @@ impl OwnershipShard {
             self.omission_caps.remove(&idx);
         } else if ev.closed {
             self.note_late_conflict(key_ref, node.owner_id(), new_finish, old_finish, true);
-            if finish <= old_finish {
-                self.omission_caps.remove(&idx);
-            } else if let Some((c, _, _, _)) = self.omission_caps.get_mut(&idx) {
-                *c = (*c).min(finish);
-            }
         } else if clamped_by_snapshot {
             if new_finish > old_finish {
                 self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish, false);
@@ -1548,10 +1546,10 @@ impl OwnershipShard {
             }
             node.set_closed();
             if let Some((_, owner_at, remote_at, _)) = self.omission_caps.get_mut(&idx) {
-                if owner_fresh && ev.op == LeaseOp::Open {
+                if owner_seen {
                     *owner_at = ev.last_seen;
                 }
-                if remote_fresh && ev.remote.is_some() {
+                if remote_seen {
                     *remote_at = ev.last_seen;
                 }
             }
@@ -1873,10 +1871,11 @@ impl OwnershipShard {
                 lease_id: ev.lease_id,
             };
             let cap = self.addr_omission_caps.get(&lease_id_key).copied();
+            let extends_close = closing && (!lease.closed || cap.is_some());
             if closing {
-                if lease.closed {
+                if !extends_close {
                     self.stats.duplicate_closes += 1;
-                    if finish >= lease.finish && cap.is_none_or(|c| finish >= c) {
+                    if finish >= lease.finish {
                         return Ok(true);
                     }
                 }
@@ -1888,7 +1887,7 @@ impl OwnershipShard {
             let clamped_by_snapshot = omission_cap.is_some();
             let effective_finish = omission_cap.map_or(finish, |cap| finish.min(cap));
             let close_now = closing || clamped_by_snapshot;
-            let new_finish = if closing && !lease.closed {
+            let new_finish = if extends_close {
                 cap.map_or(finish, |c| finish.min(c))
             } else if closing {
                 finish.min(lease.finish)
@@ -1913,12 +1912,8 @@ impl OwnershipShard {
                     lease.expired = false;
                 }
             }
-            if closing {
-                if !lease.closed || finish <= lease.finish {
-                    self.addr_omission_caps.remove(&lease_id_key);
-                } else if let Some(c) = self.addr_omission_caps.get_mut(&lease_id_key) {
-                    *c = (*c).min(finish);
-                }
+            if extends_close {
+                self.addr_omission_caps.remove(&lease_id_key);
             } else if clamped_by_snapshot && !lease.closed {
                 self.stats.snapshot_omitted_closed += 1;
             }
