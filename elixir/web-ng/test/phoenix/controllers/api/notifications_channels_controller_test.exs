@@ -372,6 +372,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       admin_write_key: key
     } do
       channel = NotificationsFixtures.channel_fixture(%{enabled: false})
+      summary_before = suppression_summary(conn, key)
 
       bodies =
         for _attempt <- 1..2 do
@@ -392,6 +393,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       assert length(recorded) == 2
       assert Enum.all?(recorded, &(&1.is_test and &1.state == :suppressed))
       assert MapSet.new(recorded, & &1.id) == MapSet.new(bodies, & &1["data"]["id"])
+
+      for body <- bodies do
+        assert conn
+               |> ApiHelpers.key_conn(key)
+               |> get(~p"/api/admin/notifications/deliveries/#{body["data"]["id"]}")
+               |> json_response(200)
+               |> get_in(["data", "is_test"]) == true
+      end
+
+      assert suppression_summary(conn, key) == summary_before
     end
 
     test "saved test-send answers 429 when the channel's rate limit is spent and cancels the unsent delivery", %{
@@ -604,5 +615,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert json_response(selector, 400)["error"] == "invalid_request"
     end
+  end
+
+  defp suppression_summary(conn, key) do
+    conn
+    |> ApiHelpers.key_conn(key)
+    |> get(~p"/api/admin/notifications/deliveries")
+    |> json_response(200)
+    |> Map.fetch!("suppression_summary")
   end
 end

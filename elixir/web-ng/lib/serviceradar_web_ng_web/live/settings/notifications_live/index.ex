@@ -66,6 +66,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   alias ServiceRadar.Plugins.SecretRefs
   alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ChannelWrite
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Components
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
@@ -474,6 +475,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
          |> assign(:channel_form, nil)
          |> assign(:test_result, nil)
          |> do_load_tab("channels")}
+
+      {:error, _rejection, message} ->
+        {:noreply, put_flash(socket, :error, "Could not save the channel: #{message}")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not save the channel: #{error_message(reason)}")}
@@ -1226,15 +1230,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp provider_default(_provider), do: 3
 
   defp save_channel(scope, %{mode: :new}, attrs, provider_id) do
-    NotificationChannel
-    |> Ash.Changeset.for_create(:create, Map.put(attrs, :provider_id, blank_to_nil(provider_id)), scope: scope)
-    |> Ash.create()
+    ChannelWrite.run(scope, fn ->
+      NotificationChannel
+      |> Ash.Changeset.for_create(:create, Map.put(attrs, :provider_id, blank_to_nil(provider_id)), scope: scope)
+      |> Ash.create()
+    end)
   end
 
   defp save_channel(scope, %{record: record}, attrs, _provider_id) when not is_nil(record) do
-    record
-    |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-    |> Ash.update()
+    ChannelWrite.run(scope, fn ->
+      record
+      |> Ash.Changeset.for_update(:update, attrs, scope: scope)
+      |> Ash.update()
+    end)
   end
 
   defp save_channel(_scope, _form, _attrs, _provider_id), do: {:error, :no_channel}
@@ -1243,8 +1251,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     scope = socket.assigns.current_scope
 
     with channel when not is_nil(channel) <- fetch_channel(scope, id),
-         {:ok, _updated} <-
-           channel |> Ash.Changeset.for_update(action, %{}, scope: scope) |> Ash.update() do
+         {:ok, _updated} <- apply_channel_toggle(scope, channel, action) do
       {:noreply,
        socket
        |> put_flash(:info, message)
@@ -1254,9 +1261,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       nil ->
         {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, "Channel unavailable.")}
 
+      {:error, _rejection, rejection_message} ->
+        {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, rejection_message)}
+
       {:error, reason} ->
         {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, error_message(reason))}
     end
+  end
+
+  defp apply_channel_toggle(scope, channel, :enable) do
+    ChannelWrite.run(scope, fn -> update_channel_state(scope, channel, :enable) end)
+  end
+
+  defp apply_channel_toggle(scope, channel, :disable), do: update_channel_state(scope, channel, :disable)
+
+  defp update_channel_state(scope, channel, action) do
+    channel |> Ash.Changeset.for_update(action, %{}, scope: scope) |> Ash.update()
   end
 
   defp toggle_provider(socket, id, action, message) do
@@ -1347,8 +1367,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp create_definition(socket, form, definition) do
-    NotificationProvider
-    |> Ash.Changeset.for_create(:create, ProviderUpload.create_attrs(definition), scope: socket.assigns.current_scope)
+    definition
+    |> ProviderUpload.create_changeset(socket.assigns.current_scope)
     |> Ash.create()
     |> case do
       {:ok, provider} ->

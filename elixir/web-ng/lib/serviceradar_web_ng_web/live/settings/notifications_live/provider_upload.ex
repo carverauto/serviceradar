@@ -70,6 +70,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
 
   alias Palisade.OutboundURLPolicy
   alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.Template.Syntax
   alias ServiceRadar.Notifications.Transports.Declarative
 
@@ -280,6 +281,32 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
     provider
     |> Ash.Changeset.for_update(:update, update_attrs(definition, provider.definition_version), scope: scope)
     |> Ash.Changeset.filter(definition_version: provider.definition_version)
+    |> refuse_literal_url(definition)
+  end
+
+  @doc """
+  The create that installs `definition` as a new `:declarative` provider.
+
+  Like `replace_changeset/3`, it carries `validate_literal_url/1`'s verdict, so no
+  writer can store a definition aimed at a refused literal host.
+  """
+  @spec create_changeset(Definition.t(), term()) :: Ash.Changeset.t()
+  def create_changeset(%Definition{} = definition, scope) do
+    NotificationProvider
+    |> Ash.Changeset.for_create(:create, create_attrs(definition), scope: scope)
+    |> refuse_literal_url(definition)
+  end
+
+  defp refuse_literal_url(changeset, definition) do
+    case validate_literal_url(definition) do
+      :ok ->
+        changeset
+
+      {:error, errors} ->
+        Enum.reduce(errors, changeset, fn %{path: path, message: message}, acc ->
+          Ash.Changeset.add_error(acc, field: :definition, message: "#{path} #{message}")
+        end)
+    end
   end
 
   @doc "The version number an upload over `current_version` produces."

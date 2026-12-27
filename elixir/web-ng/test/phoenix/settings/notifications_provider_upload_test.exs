@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUploadTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions
 
@@ -243,6 +244,27 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUploadTest do
       assert attrs.definition_version == 5
       refute Map.has_key?(attrs, :provider_key)
       refute Map.has_key?(attrs, :provider_type)
+    end
+
+    test "the create and replace changesets refuse a definition aimed at a literal private host" do
+      {:ok, unsafe} =
+        @document
+        |> String.replace(~s(url: "{{ config.webhook_url }}"), ~s(url: "https://127.0.0.1/{{ config.team }}"))
+        |> Definition.parse()
+
+      safe = valid_form().definition
+      stored = %NotificationProvider{definition_version: 1, provider_type: :declarative}
+
+      assert ProviderUpload.create_changeset(safe, nil).valid?
+      assert ProviderUpload.replace_changeset(stored, safe, nil).valid?
+
+      for changeset <- [
+            ProviderUpload.create_changeset(unsafe, nil),
+            ProviderUpload.replace_changeset(stored, unsafe, nil)
+          ] do
+        refute changeset.valid?
+        assert Enum.any?(changeset.errors, &(&1.field == :definition and &1.message =~ "request.url"))
+      end
     end
 
     test "the stored document round-trips back through the validator" do

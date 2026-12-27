@@ -281,10 +281,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   end
 
   defp create_declarative_provider(conn, scope, definition) do
-    attrs = ProviderUpload.create_attrs(definition)
-
-    NotificationProvider
-    |> Ash.Changeset.for_create(:create, attrs, scope: scope)
+    definition
+    |> ProviderUpload.create_changeset(scope)
     |> Ash.create(scope: scope)
     |> case do
       {:ok, provider} ->

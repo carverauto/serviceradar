@@ -11,13 +11,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.Renderer
-  alias ServiceRadar.Notifications.Transports.ChannelCredentials
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
-  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ChannelWrite
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend
 
@@ -76,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          {:ok, provider} <- resolve_provider(params),
          {:ok, attrs} <- build_create_attrs(params, provider),
          {:ok, channel} <-
-           guard_channel_write(provider, fn ->
+           ChannelWrite.run(scope, fn ->
              NotificationChannel
              |> Ash.Changeset.for_create(:create, attrs, scope: scope)
              |> Ash.create(scope: scope)
@@ -103,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          :ok <- reject_provider_change(params, channel),
          {:ok, attrs} <- build_update_attrs(params, channel.provider),
          {:ok, updated} <-
-           guard_channel_write(channel.provider, fn ->
+           ChannelWrite.run(scope, fn ->
              channel
              |> Ash.Changeset.for_update(:update, attrs, scope: scope)
              |> ConfigurationRequest.constrain(mutation_opts)
@@ -214,7 +213,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     do: apply_toggle(channel, :disable, scope, mutation_opts)
 
   defp toggle_channel(channel, :enable, scope, mutation_opts) do
-    guard_channel_write(channel.provider, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)
+    ChannelWrite.run(scope, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)
   end
 
   defp apply_toggle(channel, action, scope, mutation_opts) do
@@ -224,58 +223,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     |> Ash.update(scope: scope)
     |> ConfigurationRequest.normalize_result()
   end
-
-  defp guard_channel_write(provider, write) do
-    fn ->
-      with {:ok, channel} <- write.(),
-           :ok <- validate_destination(channel, provider),
-           :ok <- validate_configuration(channel, provider) do
-        channel
-      else
-        {:error, tag, message} -> Repo.rollback({:rejected, tag, message})
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end
-    |> Repo.transaction()
-    |> case do
-      {:ok, channel} -> {:ok, channel}
-      {:error, {:rejected, tag, message}} -> {:error, tag, message}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp validate_configuration(channel, provider) do
-    case TestSend.validate_saved_configuration(
-           provider,
-           channel.config || %{},
-           channel.secret_refs || %{},
-           channel.execution_route
-         ) do
-      :ok -> :ok
-      {:error, message} -> {:error, :invalid_configuration, message}
-    end
-  end
-
-  defp validate_destination(channel, provider) do
-    case TestSend.validate_saved_destination(provider, channel.config || %{}, destination_secrets(channel, provider)) do
-      :ok -> :ok
-      {:error, message} -> {:error, :outbound_url_refused, message}
-    end
-  end
-
-  defp destination_secrets(%{execution_route: :control_plane} = channel, provider) do
-    opts = [
-      broker_opts: ChannelCredentials.broker_opts(channel.id),
-      grant_issuer: &ChannelCredentials.issue_grant(&1, channel.id, to_string(provider.provider_key))
-    ]
-
-    case SecretRefs.resolve_runtime_params(Contracts.config_schema(provider), channel.secret_refs || %{}, opts) do
-      {:ok, resolved} -> resolved
-      {:error, _errors} -> %{}
-    end
-  end
-
-  defp destination_secrets(_channel, _provider), do: %{}
 
   defp save_rejected(conn, tag, message), do: NotificationsSupport.unprocessable(conn, Atom.to_string(tag), message)
 

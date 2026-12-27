@@ -298,7 +298,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   @spec read_suppression_summary(term(), DateTime.t() | nil) :: {:ok, map()} | {:error, term()}
   def read_suppression_summary(scope, since) do
     NotificationDelivery
-    |> Ash.Query.for_read(:read)
+    |> Ash.Query.for_read(:countable)
     |> Ash.Query.filter(state == :suppressed)
     |> filter_since(since)
     |> Ash.Query.sort(last_evaluated_at: :desc, id: :desc)
