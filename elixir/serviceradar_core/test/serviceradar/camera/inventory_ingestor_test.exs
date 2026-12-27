@@ -1102,6 +1102,39 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       refute_received {:legacy_axis_source, _, _}
     end
 
+    test "a camera whose DNS name equals its reported MAC is accepted on that MAC",
+         %{status: status} do
+      host = "00408C123456"
+
+      descriptor =
+        host
+        |> legacy_axis_descriptor(host, host)
+        |> put_in(["metadata", "mac_address"], "00:40:8C:12:34:56")
+
+      for payload <- [
+            %{"camera_descriptors" => [descriptor]},
+            %{"details" => %{"camera_descriptors" => [descriptor]}}
+          ] do
+        assert :ok = ingest_recording(payload, status)
+        assert_receive {:legacy_axis_source, "00408C123456", "00408C123456"}
+      end
+    end
+
+    test "a separate HTTP port keys a serial-less camera by its effective endpoint",
+         %{status: status} do
+      for port <- ["8443", "9443"] do
+        descriptor =
+          "192.0.2.45"
+          |> legacy_axis_descriptor("192.0.2.45", "192.0.2.45")
+          |> put_in(["metadata", "camera_endpoint"], "192.0.2.45:" <> port)
+
+        assert :ok = ingest_recording(%{"camera_descriptors" => [descriptor]}, status)
+      end
+
+      assert_receive {:legacy_axis_source, "192.0.2.45:8443", "192.0.2.45:8443"}
+      assert_receive {:legacy_axis_source, "192.0.2.45:9443", "192.0.2.45:9443"}
+    end
+
     test "IP endpoints sharing an address are keyed apart by their ports", %{status: status} do
       for host <- ["192.0.2.45:8443", "192.0.2.45:9443"] do
         payload = %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]}

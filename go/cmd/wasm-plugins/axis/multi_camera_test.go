@@ -767,3 +767,62 @@ func TestAxisMultiCameraSourceResolutionRuleBindings(t *testing.T) {
 		})
 	}
 }
+
+func TestAxisKeysSerialLessCamerasByEffectiveHTTPEndpoint(t *testing.T) {
+	got := map[string]bool{}
+	for _, port := range []int{8443, 9443} {
+		fleet := &fleetMockHandler{
+			cameras: map[string]fleetMockCamera{
+				"192.0.2.45": {model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+			},
+		}
+		rawCfg, err := json.Marshal(map[string]any{
+			"host": "192.0.2.45", "http_port": port, "scheme": "https",
+			"username": "invented-user", "password": "invented-pass", "insecure_skip_verify": true,
+		})
+		if err != nil {
+			t.Fatalf("marshal config: %v", err)
+		}
+		capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+			ConfigJSON:  rawCfg,
+			HTTPHandler: fleet.handle,
+		}, func() error {
+			run_check()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("RunLocalHost: %v", err)
+		}
+		var result struct {
+			Details string `json:"details"`
+		}
+		if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+			t.Fatalf("decode result: %v", err)
+		}
+		var details ResultDetails
+		if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+			t.Fatalf("decode details: %v", err)
+		}
+		for _, descriptor := range details.CameraDescriptors {
+			got[descriptor.CameraID] = true
+		}
+	}
+	if len(got) != 2 || !got["192.0.2.45:8443"] || !got["192.0.2.45:9443"] {
+		t.Fatalf("camera ids = %v, want one per HTTP endpoint 192.0.2.45:8443 and 192.0.2.45:9443", got)
+	}
+}
+
+func TestAxisTargetLookupPrefersHardwareIdentityOverAnAddress(t *testing.T) {
+	raw, _ := json.Marshal(multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.31", "mac": "00:40:8C:12:34:56"},
+	}, false))
+	_, batch, err := decodeTargets(raw)
+	if err != nil {
+		t.Fatalf("decodeTargets: %v", err)
+	}
+	target, ok := batch.lookup("00408C123456")
+	if !ok || target.UID != "sr:cam-b" {
+		t.Fatalf("lookup(00408C123456) = %+v, %v; want the camera with that MAC, sr:cam-b", target, ok)
+	}
+}

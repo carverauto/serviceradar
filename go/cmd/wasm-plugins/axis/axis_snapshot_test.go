@@ -68,6 +68,20 @@ func TestAxisSnapshot(t *testing.T) {
 		{"uid": "sr:cam-46", "ip": "192.0.2.45:9443"},
 	}
 	stillOnly := map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}}
+	// A camera whose DNS name spells another camera's MAC.
+	hostnamedLikeMAC := axisConfig(true)
+	hostnamedLikeMAC["host"] = "00408C123456"
+	macHostFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.31", "mac": "00:40:8C:12:34:56"},
+	}, false)
+	cameraB := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "SerialNumber=00408C123456\nMACAddress=00:40:8C:12:34:56\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
+	separateHTTPPort := axisConfig(true)
+	separateHTTPPort["host"] = "192.0.2.45"
+	separateHTTPPort["http_port"] = 9443
 
 	cases := []struct {
 		name         string
@@ -226,6 +240,30 @@ func TestAxisSnapshot(t *testing.T) {
 				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
 				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
 			},
+		},
+		{
+			name:         "a camera whose name spells a MAC is identified before it is asked",
+			config:       hostnamedLikeMAC,
+			cameraID:     "00408C123456",
+			routes:       replacement,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
+		},
+		{
+			name:         "a fleet asks the camera with a MAC, not one whose name spells it",
+			config:       macHostFleet,
+			cameraID:     "00408C123456",
+			routes:       cameraB,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.31",
+		},
+		{
+			name:         "a camera on a separate HTTP port is asked directly by its endpoint",
+			config:       separateHTTPPort,
+			cameraID:     "192.0.2.45:9443",
+			routes:       stillOnly,
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.45:9443",
 		},
 		{
 			name:      "a one-camera fleet does not answer for a camera it no longer holds",

@@ -373,9 +373,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   # Axis plugin results that predate the identity rule named a serial-less camera by its host,
   # even a DNS name. Such an id is replaced by the identity the rule selects from what the
-  # descriptor carries (a device_uid MAC, then an IP literal), with the device info of a
-  # single-camera payload, or refused.
-  defp apply_axis_camera_identity_rule(descriptor, {serial, device_info_macs}) do
+  # descriptor carries (its serial and MAC metadata, a device_uid MAC, then an IP endpoint),
+  # with the device info of a single-camera payload, or refused.
+  defp apply_axis_camera_identity_rule(descriptor, {device_info_serial, device_info_macs}) do
     {vendor, camera_id} = source_identity(descriptor)
     metadata = map_value(descriptor, ["metadata"]) || %{}
 
@@ -388,10 +388,14 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     if host_axis_camera_id?(vendor, camera_id, host) do
       device_uid = string_value(descriptor, @device_uid_keys)
 
-      mac_evidence =
+      uid_mac =
         if blank?(device_uid) or same_host?(device_uid, host), do: [], else: [device_uid]
 
-      case axis_camera_id(serial, mac_evidence ++ device_info_macs, host) do
+      serial = first_present([string_value(metadata, ["serial"]), device_info_serial])
+      macs = [string_value(metadata, ["mac_address"]) | uid_mac] ++ device_info_macs
+      endpoint = first_present([string_value(metadata, ["camera_endpoint"]), host])
+
+      case axis_camera_id(serial, macs, endpoint) do
         nil ->
           Map.put(descriptor, @axis_identity_refused, true)
 
@@ -1860,7 +1864,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     device_info = map_value(details, ["device_info"]) || %{}
     streams = list_value(details, ["streams"])
     {serial, macs} = axis_device_info_identity(device_info)
-    camera_id = axis_camera_id(serial, macs, host)
+    endpoint = first_present([string_value(details, ["camera_endpoint"]), host])
+    camera_id = axis_camera_id(serial, macs, endpoint)
 
     if blank?(camera_id) do
       nil
@@ -1987,7 +1992,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         axis_camera_id(
           string_value(identity, ["serial"]),
           string_value(identity, ["mac"]),
-          camera_host
+          first_present([string_value(details, ["camera_endpoint"]), camera_host])
         )
       else
         first_present([

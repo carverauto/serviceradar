@@ -131,7 +131,7 @@ func locatePagedAxisTarget(
 			continue
 		}
 		sawAnyTarget = true
-		if target, found := newAxisTargetBatch(page.Targets).lookup(vendorCameraID); found {
+		if target, found := newAxisTargetBatch(page.Targets, baseCfg).lookup(vendorCameraID); found {
 			targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
 			if resolveErr != nil {
 				return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
@@ -152,7 +152,7 @@ func locatePagedAxisTarget(
 	if len(maclessCandidates) == 0 {
 		return ctx, baseCfg, notFound
 	}
-	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates), vendorCameraID)
+	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates, baseCfg), vendorCameraID)
 }
 
 // locateAxisFleetTarget finds the camera a vendor camera id names inside a

@@ -110,6 +110,7 @@ type CameraStreamProfile struct {
 
 type ResultDetails struct {
 	CameraHost        string                 `json:"camera_host,omitempty"`
+	CameraEndpoint    string                 `json:"camera_endpoint,omitempty"`
 	DeviceInfo        map[string]string      `json:"device_info,omitempty"`
 	DiscoveredAPIs    map[string]any         `json:"discovered_apis,omitempty"`
 	Streams           []StreamInfo           `json:"streams,omitempty"`
@@ -206,8 +207,9 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	eventMode := effectiveEventMode(cfg)
 
 	details := ResultDetails{
-		CameraHost: cfg.Host,
-		Endpoints:  make([]EndpointResult, 0, 6),
+		CameraHost:     cfg.Host,
+		CameraEndpoint: axisHTTPBaseHost(cfg),
+		Endpoints:      make([]EndpointResult, 0, 6),
 		StreamAuthMode: normalizeStreamAuthMode(
 			cfg.StreamAuthMode,
 			cfg.PasswordSecretRef,
@@ -272,7 +274,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	case axisEventModeMQTTPush:
 		if ctx.Err() == nil && len(details.DeviceInfo) > 0 {
 			var mqttEndpoints []EndpointResult
-			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, axisCameraID(details.DeviceInfo, cfg.Host))
+			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, axisCameraID(details.DeviceInfo, details.CameraEndpoint))
 			details.Endpoints = append(details.Endpoints, mqttEndpoints...)
 			if mqttStatus.State != "" {
 				details.Metadata["mqtt_client_state"] = mqttStatus.State
@@ -355,7 +357,7 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
 		result.WithLabel("camera_model", model)
 	}
-	_ = emitAxisEvents(resultEvents, cfg.Host, axisCameraID(details.DeviceInfo, cfg.Host))
+	_ = emitAxisEvents(resultEvents, cfg.Host, axisCameraID(details.DeviceInfo, details.CameraEndpoint))
 	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
 
 	return result, nil
@@ -921,7 +923,7 @@ func buildEnrichment(details ResultDetails) map[string]any {
 }
 
 func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
-	cameraID := axisCameraID(details.DeviceInfo, details.CameraHost)
+	cameraID := axisCameraID(details.DeviceInfo, details.CameraEndpoint)
 	if cameraID == "" {
 		return nil
 	}
@@ -933,11 +935,18 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 		DisplayName: firstNonEmpty(details.DeviceInfo, "ProdFullName", "ProductFullName", "ProdNbr", "Brand", "ProdShortName"),
 		SourceURL:   firstStreamURL(details.Streams),
 		Metadata: map[string]interface{}{
-			"camera_host": details.CameraHost,
-			"plugin_id":   "axis-camera",
+			"camera_host":     details.CameraHost,
+			"camera_endpoint": details.CameraEndpoint,
+			"plugin_id":       "axis-camera",
 		},
 		PTZ:        details.PTZ,
 		SensorKind: axisSensorKind(details.DeviceInfo),
+	}
+	if serial := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"); serial != "" {
+		descriptor.Metadata["serial"] = serial
+	}
+	if mac := axisDeviceMAC(details.DeviceInfo); mac != "" {
+		descriptor.Metadata["mac_address"] = mac
 	}
 
 	if descriptor.DisplayName == "" {

@@ -79,7 +79,7 @@ func TestAxisListenerIdentifiesTheCameraOnceItGivesItsSerial(t *testing.T) {
 	if got := listenedDevice(t, first.State); got != "axis:camera:192.0.2.21" {
 		t.Fatalf("device without a serial = %q", got)
 	}
-	descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.21", DeviceInfo: map[string]string{"ProdType": "Network Camera"}})
+	descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.21", CameraEndpoint: "192.0.2.21", DeviceInfo: map[string]string{"ProdType": "Network Camera"}})
 	if len(descriptors) != 1 || descriptors[0].CameraID != "192.0.2.21" {
 		t.Fatalf("inventory descriptors = %+v", descriptors)
 	}

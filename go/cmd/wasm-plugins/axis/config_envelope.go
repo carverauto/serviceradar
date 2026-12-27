@@ -80,10 +80,11 @@ func (item pluginInputItem) toTarget() axisTarget {
 }
 
 // axisTargetBatch is the ordered, deduplicated set of camera targets an
-// assignment carries, indexed by every identifier a camera source resolution
-// request may name: serial, host/IP, hostname and device UID (case-insensitive),
-// plus MAC and serial normalized without separators (AXIS serial numbers are
-// the camera's MAC without separators).
+// assignment carries. Targets are indexed by hardware identity (serial, and MAC
+// and serial normalized without separators; AXIS serial numbers are the
+// camera's MAC without separators) and, separately, by address: host, the
+// effective HTTP endpoint the camera id falls back to, hostname and device UID
+// (case-insensitive). Hardware identity always wins over an address.
 type axisTargetBatch struct {
 	Targets []axisTarget
 	byID    map[string]int
@@ -92,14 +93,19 @@ type axisTargetBatch struct {
 	fleet bool
 }
 
-func newAxisTargetBatch(targets []axisTarget) axisTargetBatch {
-	batch := axisTargetBatch{Targets: targets, byID: make(map[string]int, len(targets)*6)}
+func newAxisTargetBatch(targets []axisTarget, baseCfg Config) axisTargetBatch {
+	batch := axisTargetBatch{Targets: targets, byID: make(map[string]int, len(targets)*7)}
 	for i, t := range targets {
-		for _, candidate := range []string{t.Serial, t.Host, axisEndpointID(t.Host), t.Hostname, t.UID} {
-			batch.index("id:"+strings.ToLower(strings.TrimSpace(candidate)), candidate, i)
-		}
+		batch.index("serial:"+strings.ToLower(strings.TrimSpace(t.Serial)), t.Serial, i)
 		for _, candidate := range []string{t.MAC, t.Serial} {
 			batch.index("hex:"+normalizeHexIdentifier(candidate), candidate, i)
+		}
+		endpoint := ""
+		if targetCfg, err := resolveTargetConfig(baseCfg, t); err == nil {
+			endpoint = axisEndpointID(axisHTTPBaseHost(targetCfg))
+		}
+		for _, candidate := range []string{t.Host, endpoint, t.Hostname, t.UID} {
+			batch.index("addr:"+strings.ToLower(strings.TrimSpace(candidate)), candidate, i)
 		}
 	}
 	return batch
@@ -114,20 +120,23 @@ func (b axisTargetBatch) index(key, candidate string, i int) {
 	}
 }
 
-// lookup returns the target identified by vendorCameraID, preferring an exact
-// identifier match over a normalized MAC/serial match.
+// lookup returns the target identified by vendorCameraID: by exact serial, then
+// by normalized MAC/serial, and only then by address.
 func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
 	needle := strings.TrimSpace(vendorCameraID)
 	if needle == "" {
 		return axisTarget{}, false
 	}
-	if i, ok := b.byID["id:"+strings.ToLower(needle)]; ok {
+	if i, ok := b.byID["serial:"+strings.ToLower(needle)]; ok {
 		return b.Targets[i], true
 	}
 	if norm := normalizeHexIdentifier(needle); norm != "" {
 		if i, ok := b.byID["hex:"+norm]; ok {
 			return b.Targets[i], true
 		}
+	}
+	if i, ok := b.byID["addr:"+strings.ToLower(needle)]; ok {
+		return b.Targets[i], true
 	}
 	return axisTarget{}, false
 }
@@ -312,7 +321,7 @@ func decodeTargets(raw []byte) (Config, axisTargetBatch, error) {
 	} else if cfg.Host != "" {
 		targets = []axisTarget{{Host: cfg.Host}}
 	}
-	batch := newAxisTargetBatch(targets)
+	batch := newAxisTargetBatch(targets, cfg)
 	batch.fleet = fleet
 	return cfg, batch, nil
 }

@@ -382,7 +382,7 @@ func (c *fleetCameraState) toEndpointResult(path string, res batchHTTPResult) En
 }
 
 func (c *fleetCameraState) cameraIDForMQTT() string {
-	return axisCameraID(c.deviceInfo, c.target.Host)
+	return axisCameraID(c.deviceInfo, c.details.CameraEndpoint)
 }
 
 func (b *batchHTTPExecutor) pollPage(
@@ -424,6 +424,7 @@ func (b *batchHTTPExecutor) pollPage(
 			client:    client,
 			details: ResultDetails{
 				CameraHost:      target.Host,
+				CameraEndpoint:  axisHTTPBaseHost(camCfg),
 				Endpoints:       make([]EndpointResult, 0, 6),
 				StreamAuthMode:  camAuthMode,
 				CredentialRefID: camCredRefID,
@@ -1750,7 +1751,7 @@ func runMultiCameraSweep(
 				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted, cam.cfg)
 			}
 
-			_ = emitAxisEvents(cam.events, cam.target.Host, axisCameraID(cam.details.DeviceInfo, cam.target.Host))
+			_ = emitAxisEvents(cam.events, cam.target.Host, axisCameraID(cam.details.DeviceInfo, cam.details.CameraEndpoint))
 			emitAxisMetricTelemetry(cam.target.Host, healthMetrics)
 		}
 
@@ -1948,7 +1949,7 @@ func runMultiCameraCheckLegacy(
 			}
 		}
 
-		_ = emitAxisEvents(camEvents, target.Host, axisCameraID(camDetails.DeviceInfo, target.Host))
+		_ = emitAxisEvents(camEvents, target.Host, axisCameraID(camDetails.DeviceInfo, camDetails.CameraEndpoint))
 		emitAxisMetricTelemetry(target.Host, camMetrics)
 	}
 	flushPending()

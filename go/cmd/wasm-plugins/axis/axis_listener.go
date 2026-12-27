@@ -249,7 +249,7 @@ func connectAxisListener(ctx context.Context, raw []byte, input cameraEventsDevi
 			return cameraEventsDeviceAnswer{FailureClass: cameraEventsFailureAuthentication}
 		}
 		if len(deviceInfo) > 0 || state.CameraID == "" || state.Realm != realm {
-			state.identify(deviceInfo, cfg.Host, target, realm)
+			state.identify(deviceInfo, cfg, target, realm)
 		}
 	}
 
@@ -325,15 +325,16 @@ func (s *axisListenerState) encode() string {
 	return string(encoded)
 }
 
-func (s *axisListenerState) identify(deviceInfo map[string]string, host string, target axisTarget, realm string) {
+func (s *axisListenerState) identify(deviceInfo map[string]string, cfg Config, target axisTarget, realm string) {
 	previous, previousRealm := s.CameraID, s.Realm
-	s.Host, s.Realm = host, realm
+	s.Host, s.Realm = cfg.Host, realm
+	endpoint := axisHTTPBaseHost(cfg)
 	s.Identified = firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial") != ""
 	s.ProductType = firstNonEmpty(deviceInfo, "ProdType")
 	if len(deviceInfo) == 0 {
-		s.CameraID = firstNonBlank(target.Serial, axisIdentityMAC(target.MAC), axisEndpointID(host))
+		s.CameraID = firstNonBlank(target.Serial, axisIdentityMAC(target.MAC), axisEndpointID(endpoint))
 	} else {
-		s.CameraID = axisCameraID(deviceInfo, host)
+		s.CameraID = axisCameraID(deviceInfo, endpoint)
 	}
 	if previous != s.CameraID || (previousRealm != "" && realm != "" && previousRealm != realm) {
 		s.Seen = map[string]string{}
