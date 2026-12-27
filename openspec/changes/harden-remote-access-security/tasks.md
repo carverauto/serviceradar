@@ -1286,7 +1286,7 @@ Coverage classification: COVERED / PARTIAL / MISSING / N/A.
 | 5.1 | C | COVERED | `remote_access_host_keys_live_test.exs` and `remote_access_desktop_targets_live_test.exs` revoke cached permissions after mount and assert mutation events redirect without changing state | Keep route-level Permit hook migration as optional cleanup if settings sessions are reorganized |
 | 5.2 | H | MISSING | `remote_access_stream_handler_test.exs` has no revocation scenario | Revoke perm via pubsub mid-stream; assert socket closes + audit |
 | 5.3 | H | MISSING | `remote_access_session_controller_test.exs` lacks target_host/port override RBAC | Flag on, actor missing override perm; assert rejection + not-in-allowlist case |
-| 5.4 | H | MISSING | `remote_access_recording_controller_test.exs` has no IDOR case | Actor A reads recording from B's session; assert 403 unless `recordings.view_all` |
+| 5.4 | H | COVERED | `remote_access_recording_controller_test.exs` compares hidden and missing recordings across all four actions | Keep the [cross-session denial](specs/edge-architecture/spec.md#scenario-cross-session-recording-read-denied) cases |
 | 5.5 | H | N/A → CI lint | No build-time enforcement | Add a CI script that fails the build if a mutating remote-access route bypasses `:protect_from_forgery` |
 | 5.E2.3 | M | MISSING | No browser test for codec allowlist | Frontend unit: feed unknown codec; assert renderer fails closed |
 | 6.1 | C | MISSING | No test file for `palisade/network_address_policy.ex` | Feed `::ffff:10.0.0.1`; assert reject after embedded-v4 extraction |

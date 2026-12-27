@@ -61,7 +61,9 @@ Each endpoint also needs a permission of its own:
   `devices.remote_access.recordings.view_all`.
 - Exporting a recording: `devices.remote_access.recordings.export`.
 - Deleting a recording: `devices.remote_access.recordings.delete`.
-- File-transfer history: `devices.remote_access.files.list`.
+- File-transfer history: `devices.remote_access.files.list`. A requester who
+  has this permission but lacks `devices.remote_access.ssh.open` gets HTTP 404
+  for their own SSH session.
 - Requesting a file transfer: `devices.remote_access.ssh.open`, then the
   permission for the operation, such as `devices.remote_access.files.download`.
 - Desktop WebRTC signaling: `devices.remote_access.rdp.open`.
