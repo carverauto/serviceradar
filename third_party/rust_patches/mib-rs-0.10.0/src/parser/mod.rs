@@ -8,7 +8,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::lexer::{Lexer, SyntaxKind, Token, ends_module_oid, starts_definition};
+use crate::lexer::{
+    Lexer, SyntaxKind, Token, ends_module_oid, foreign_comment_end, starts_definition,
+};
 use crate::source::{ByteOffset, SourceDocument, SourceRange};
 use crate::types::{Access, AccessKeyword, DiagCode, Diagnostic, DiagnosticConfig, Status};
 use tracing::{debug, debug_span, info_span, trace};
@@ -49,6 +51,8 @@ pub struct Parser<'src, 'cfg> {
     /// The modules with a lowercase name that the module can write in front of a dot: itself
     /// and those that it imports from. Other names in front of a dot are steps of an OID.
     lowercase_modules: HashSet<String>,
+    /// Whether these include the modules of imports that come later in the module.
+    has_later_imports: bool,
 }
 
 /// Deepest type nesting accepted. Published modules nest fewer than ten levels.
@@ -115,6 +119,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             syntax_depth: 0,
             oid_unreadable: false,
             lowercase_modules: HashSet::new(),
+            has_later_imports: false,
         }
     }
 
@@ -738,6 +743,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         );
 
         self.lowercase_modules = HashSet::from([module_name.clone()]);
+        self.has_later_imports = false;
         self.skip_exports();
         while self.skip_stray_mark("expected IMPORTS or a definition") {
             self.skip_exports();
@@ -2873,6 +2879,37 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             })
     }
 
+    /// Whether a name in front of a dot is a module and not a step of an OID.
+    fn is_module(&mut self, kind: SyntaxKind, name: &str) -> bool {
+        if kind == SyntaxKind::UppercaseIdent || self.lowercase_modules.contains(name) {
+            return true;
+        }
+        if !self.has_later_imports {
+            self.has_later_imports = true;
+            self.find_later_imports();
+        }
+        self.lowercase_modules.contains(name)
+    }
+
+    /// Adds the modules of the imports that come later, up to the next module.
+    fn find_later_imports(&mut self) {
+        let mut lexer = self.lexer.fork();
+        let after = std::iter::from_fn(|| Some(next_non_comment(&mut lexer)));
+        let tokens = self.buf.into_iter().chain(after).take_while(|token| {
+            !matches!(token.kind, SyntaxKind::EofToken | SyntaxKind::KwDefinitions)
+        });
+        let mut in_imports = false;
+        let mut is_source = false;
+        for token in tokens {
+            in_imports |= token.kind == SyntaxKind::KwImports;
+            if is_source && token.kind.is_name() {
+                let name = self.text(token.span).to_string();
+                self.lowercase_modules.insert(name);
+            }
+            is_source = in_imports && token.kind == SyntaxKind::KwFrom;
+        }
+    }
+
     fn parse_oid_component(
         &mut self,
         named_number_context: &str,
@@ -2891,9 +2928,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 let ident = self.make_ident(token);
 
                 // Check for qualified name: Module.name
-                let is_module = token.kind == SyntaxKind::UppercaseIdent
-                    || self.lowercase_modules.contains(&ident.name);
-                if self.check(SyntaxKind::Dot) && is_module {
+                if self.check(SyntaxKind::Dot) && self.is_module(token.kind, &ident.name) {
                     if self.peek_nth(1).kind.is_name() {
                         self.advance(); // consume dot
                         let name_token = self.expect_identifier()?;
@@ -2982,7 +3017,8 @@ pub fn names_longer_than(document: &SourceDocument, max: usize) -> Vec<SourceRan
     long
 }
 
-/// The names in a piece of text, outside its comments and closed strings.
+/// The names in a piece of text, outside its comments, also those of other languages, and
+/// closed strings.
 fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -2999,6 +3035,8 @@ fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                 if text[at..].starts_with(b"--") {
                     at += 2;
                 }
+            } else if let Some(end) = foreign_comment_end(text, at) {
+                at = end;
             } else if rest[0] == b'"' {
                 // A quote without a partner starts no string.
                 let close = rest[1..].iter().position(|byte| *byte == b'"');
@@ -3011,8 +3049,9 @@ fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                 {
                     at += 1;
                 }
-                // Not a number.
-                if text[start..at].iter().any(u8::is_ascii_alphabetic) {
+                // Not a number. The lexer reads 1_2 as a name too.
+                let is_in_name = |b: &u8| b.is_ascii_alphabetic() || *b == b'_';
+                if text[start..at].iter().any(is_in_name) {
                     return Some(start..at);
                 }
             } else {

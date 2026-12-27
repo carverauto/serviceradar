@@ -31,6 +31,46 @@ fn is_identifier_body_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
+/// The character at a place and its length. A byte that is no UTF-8 is one of Latin-1.
+fn char_at(source: &[u8], at: usize) -> Option<(char, usize)> {
+    let byte = *source.get(at)?;
+    if byte.is_ascii() {
+        return Some((char::from(byte), 1));
+    }
+    let end = source.len().min(at + 4);
+    let text = source[at..end].utf8_chunks().next()?.valid();
+    let first = text.chars().next();
+    Some(first.map_or((char::from(byte), 1), |c| (c, c.len_utf8())))
+}
+
+/// Where the text ends that a mark at `at` hides, or `None` without such a mark: the start of
+/// a comment in another language, a dash that stands for `--`, a drawn line, or the `&` of a
+/// page foot. It hides the rest of its line, or the text to the end of a comment such as
+/// `/* x */` in it.
+pub(crate) fn foreign_comment_end(source: &[u8], at: usize) -> Option<usize> {
+    let rest = source.get(at..)?;
+    let is_mark = matches!(
+        rest,
+        [b'#' | b'%' | b'!' | b'&' | b'*', ..]
+            | [b'/', b'/' | b'*', ..]
+            | [b'=', b'=', ..]
+            | [b'~', b'~', ..]
+            | [b'+', b'+', ..]
+    ) || matches!(
+        char_at(source, at),
+        Some(('\u{96}' | '\u{97}' | '\u{2013}' | '\u{2014}', _))
+    );
+    if !is_mark {
+        return None;
+    }
+    let is_end = |b: &u8| matches!(b, b'\n' | b'\r');
+    let line = &rest[..rest.iter().position(is_end).unwrap_or(rest.len())];
+    let close = line
+        .strip_prefix(b"/*")
+        .and_then(|body| body.windows(2).position(|pair| pair == b"*/"));
+    Some(at + close.map_or(line.len(), |body| body + 4))
+}
+
 /// Whether a character shows nothing. Editors leave such marks in a file.
 fn is_invisible(c: char) -> bool {
     let shows_nothing = c.is_ascii_control()
@@ -219,16 +259,8 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         Some(b)
     }
 
-    /// The character at a place and its length. A byte that is no UTF-8 is one of Latin-1.
     fn char_at(&self, at: usize) -> Option<(char, usize)> {
-        let byte = *self.source.get(at)?;
-        if byte.is_ascii() {
-            return Some((char::from(byte), 1));
-        }
-        let end = self.source.len().min(at + 4);
-        let text = self.source[at..end].utf8_chunks().next()?.valid();
-        let first = text.chars().next();
-        Some(first.map_or((char::from(byte), 1), |c| (c, c.len_utf8())))
+        char_at(self.source, at)
     }
 
     /// The bytes of the blank at a place, or 0. Every white space of Unicode is one, and so
@@ -401,38 +433,16 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         (is_word || self.mode == LexerMode::Lossless).then_some(token)
     }
 
-    /// Whether a mark starts here that hides the rest of its line: the start of a comment in
-    /// another language, a dash that stands for `--`, a drawn line, or the `&` of a page foot.
     fn at_foreign_comment(&self) -> bool {
-        self.at_slash_comment()
-            || matches!(
-                self.remaining(),
-                [b'#' | b'%' | b'!' | b'&' | b'*', ..]
-                    | [b'=', b'=', ..]
-                    | [b'~', b'~', ..]
-                    | [b'+', b'+', ..]
-            )
-            || matches!(
-                self.char_at(self.pos),
-                Some(('\u{96}' | '\u{97}' | '\u{2013}' | '\u{2014}', _))
-            )
+        foreign_comment_end(self.source, self.pos).is_some()
     }
 
     fn at_slash_comment(&self) -> bool {
         matches!(self.remaining(), [b'/', b'/' | b'*', ..])
     }
 
-    /// Skips to the end of the line, or to the end of a comment such as `/* x */` in it.
     fn skip_foreign_comment(&mut self) {
-        let has_end = self.remaining().starts_with(b"/*");
-        let body = self.pos + 2;
-        while self.peek().is_some_and(|b| !matches!(b, b'\n' | b'\r')) {
-            if has_end && self.pos >= body && self.remaining().starts_with(b"*/") {
-                self.pos += 2;
-                return;
-            }
-            self.advance();
-        }
+        self.pos = foreign_comment_end(self.source, self.pos).unwrap_or(self.pos);
     }
 
     /// Whether a character starts here that belongs to no token.

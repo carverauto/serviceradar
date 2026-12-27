@@ -256,6 +256,7 @@ fn a_name_that_is_too_long_is_refused() {
         Collection::single(&text).try_compile()
     };
     let tank = "tank OBJECT IDENTIFIER ::= { enterprises 99999 }";
+    let digits = format!("1_{}", "2".repeat(too_long.len() - 2));
     let level = |syntax: &str| {
         format!(
             "{tank}\nlevel OBJECT-TYPE SYNTAX {syntax} MAX-ACCESS read-only \
@@ -280,6 +281,8 @@ fn a_name_that_is_too_long_is_refused() {
         module("", &level(&format!("INTEGER {{ {too_long}(1) }}"))),
         module("", &level(&format!("BITS {{ {too_long}(1) }}"))),
         module("", &level(&format!("INTEGER {{ 1{longest}(1) }}"))),
+        module("", &format!("{digits} OBJECT IDENTIFIER ::= {{ iso 9 }}")),
+        module("", &format!("EXPORTS {digits};")),
     ] {
         assert_eq!(limit(refused), "name length in bytes");
     }
@@ -305,4 +308,12 @@ fn a_name_that_is_too_long_is_refused() {
         compiled.unwrap().name(&enterprise(&[99999, 1])),
         "ACME-MIB::level"
     );
+    for mark in ["#", "%", "!", "&", "*", "//", "/*", "==", "\u{2013}"] {
+        let comment = format!("{mark} {too_long}\n");
+        let bodies = format!("EXPORTS a,\n{comment}b;\nX MACRO ::= BEGIN\n{comment}END\n");
+        let text = format!("{comment}{bodies}{}", level("INTEGER"));
+        let compiled = module("", &text).unwrap();
+        let name = compiled.name(&enterprise(&[99999, 1]));
+        assert_eq!(name, "ACME-MIB::level", "{mark}");
+    }
 }

@@ -87,6 +87,28 @@ fn imports_are_read_wherever_they_stand() {
     }
 }
 
+/// A module with a lowercase name can stand in front of a dot also before its import.
+#[test]
+fn imports_after_an_oid_tell_its_modules() {
+    let base = "acme-Base-MIB DEFINITIONS ::= BEGIN\n\
+        base OBJECT IDENTIFIER ::= { iso 9 }\nEND\n";
+    let imports = "IMPORTS base FROM acme-Base-MIB;";
+    let steps = "tank OBJECT IDENTIFIER ::= { acme-Base-MIB.base 2 }\n\
+        pump OBJECT IDENTIFIER ::= { iso acme-Base-MIB.old(8) 3 }\n\
+        level OBJECT IDENTIFIER ::= { iso.lone(7) 4 }";
+    let mut results = Vec::new();
+    for body in [format!("{imports}\n{steps}"), format!("{steps}\n{imports}")] {
+        let text = format!("ACME-MIB DEFINITIONS ::= BEGIN\n{body}\nEND\n");
+        let files = [("base.mib", base), ("acme.mib", &*text)];
+        let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+        let oids: [&[u32]; 5] = [&[1, 9, 2], &[1, 8], &[1, 8, 3], &[1, 7], &[1, 7, 4]];
+        results.push(oids.map(|oid| compiled.name(oid).to_string()));
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0][0], "ACME-MIB::tank");
+    assert_eq!(results[0][1], "acme-Base-MIB::old");
+}
+
 /// A mistake costs only the clause that it is in, and invents no definition.
 #[test]
 fn a_mistake_in_the_imports_keeps_the_clauses_after_it() {
