@@ -393,3 +393,27 @@ func decodeAxisInventoryDetails(t *testing.T, capture sdk.LocalHostCapture) Resu
 	}
 	return details
 }
+
+func TestAxisCameraIDNeverDerivesFromHostname(t *testing.T) {
+	if got := axisCameraID(map[string]string{"ProdType": "Network Camera"}, "cam01.example.com"); got != "" {
+		t.Fatalf("hostname must not derive camera id, got %q", got)
+	}
+	if got := buildCameraDescriptors(ResultDetails{
+		CameraHost: "cam01.example.com",
+		DeviceInfo: map[string]string{"ProdType": "Network Camera"},
+	}); len(got) != 0 {
+		t.Fatalf("hostname-only camera must not emit descriptor, got %+v", got)
+	}
+
+	first := buildCameraDescriptors(ResultDetails{
+		CameraHost: "cam01.example.com",
+		DeviceInfo: map[string]string{"MACAddress": "00:00:5e:00:53:01"},
+	})
+	second := buildCameraDescriptors(ResultDetails{
+		CameraHost: "cam01.example.com",
+		DeviceInfo: map[string]string{"MACAddress": "00:00:5e:00:53:02"},
+	})
+	if len(first) != 1 || len(second) != 1 || first[0].CameraID == second[0].CameraID {
+		t.Fatalf("same-hostname cameras must stay distinct by MAC: %+v vs %+v", first, second)
+	}
+}

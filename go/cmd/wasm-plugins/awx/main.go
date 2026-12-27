@@ -3853,7 +3853,7 @@ func runInventorySyncController(cfg InventorySyncControllerConfig) *sdk.Result {
 				complete = false
 				continue
 			}
-			if !awxHostIsReportable(host) {
+			if !awxHostIsReportable(cfg.ControllerID, host) {
 				continue
 			}
 			discovery.AddDevice(buildDiscoveredHost(cfg, inv, host))
@@ -3961,11 +3961,10 @@ func buildDiscoveredHost(cfg InventorySyncControllerConfig, inv awxInventoryRow,
 }
 
 // awxHostMetadata carries the AWX join keys plus the identity channels the
-// inventory ingestor reads: `integration_id` overrides the hostname-derived key
-// it would otherwise mint, `legacy_integration_ids` bridges rows already
-// registered under that old key, and `mac_addresses` is the only hardware
-// evidence AWX can supply. All three are looked up under `metadata`, not at the
-// top level -- Sync.Normalize rebuilds a fixed-key map and a top-level
+// inventory ingestor reads: `integration_id` supplies the controller-scoped
+// `awx:v2:<controller>:host:<id>` key, and `mac_addresses` is the only hardware
+// evidence AWX can supply. Both are looked up under `metadata`, not at the top
+// level -- Sync.Normalize rebuilds a fixed-key map and a top-level
 // `mac_addresses` would be dropped.
 func awxHostMetadata(
 	cfg InventorySyncControllerConfig,
@@ -4005,10 +4004,6 @@ func awxHostMetadata(
 
 	if integrationID != "" {
 		metadata["integration_id"] = integrationID
-
-		if legacy := awxLegacyIDs(hostname, host.Name, integrationID); len(legacy) > 0 {
-			metadata["legacy_integration_ids"] = legacy
-		}
 	}
 
 	if macs := awxHostMACs(host.Variables); len(macs) > 0 {

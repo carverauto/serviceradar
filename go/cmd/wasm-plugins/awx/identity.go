@@ -51,36 +51,6 @@ func awxIntegrationID(controllerID string, hostID int) string {
 	return fmt.Sprintf("awx:v2:%s:host:%s", controllerID, strconv.Itoa(hostID))
 }
 
-// awxLegacyIDs lists the hostname-derived keys this host may already be
-// registered under, so the canonical key above adopts the existing row instead
-// of creating a second one.
-//
-// These are looked up, never registered. The set must mirror what the ingestor
-// would have minted, which is `awx:host:<hostname>` using the Hostname field as
-// emitted -- and buildDiscoveredHost substitutes ansible_host when the AWX name
-// is empty, so both spellings are emitted when they differ.
-func awxLegacyIDs(emittedHostname, awxHostName, integrationID string) []string {
-	var out []string
-
-	seen := make(map[string]bool)
-	for _, name := range []string{emittedHostname, awxHostName} {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-
-		legacy := "awx:host:" + name
-		if legacy == integrationID || seen[legacy] {
-			continue
-		}
-
-		seen[legacy] = true
-		out = append(out, legacy)
-	}
-
-	return out
-}
-
 // awxHostMACs extracts NIC MACs that AWX already holds in a host's variables.
 //
 // No extra API call is possible here even if we wanted one: the agent pins
@@ -195,23 +165,18 @@ func awxProxmoxRef(variables string) (int, string, string) {
 	return vmid, node, vmtype
 }
 
-// awxHostIsReportable reports whether inventory_sync emits an AWX host. It skips
-// a hostname-only entry: one whose variables declare no IP
-// ansible_host/ansible_ssh_host, no configured NIC MAC and no Proxmox guest
-// reference. DIRE can never merge such an entry with the real device, so
-// emitting it would only mint a permanent duplicate.
+// awxHostIsReportable reports whether inventory_sync emits an AWX host.
 //
-// Reporting a host claims nothing about its identity. Only an IP and a
-// universally administered MAC are evidence of the machine, and core binds or
-// merges an AWX host on those alone. A host whose only declarations are a
-// Proxmox node and VMID, or a locally administered MAC, has no such evidence: core
-// keeps it as its own AWX record. It is still reported, because leaving it out
-// of a complete aggregate would expire its AWX membership and retire that
-// record.
-//
-// Hostname agreement is never identity (#4734), so a DNS-name ansible_host
-// does not make a host reportable.
-func awxHostIsReportable(host awxHostRow) bool {
+// Any host with a valid controller-scoped primary (`awx:v2:<controller>:host:<id>`)
+// is reportable, including DNS-only hosts: core keeps it under that scoped
+// primary across repeated syncs rather than expiring its membership.
+// Without a valid controller-scoped primary, fall back to requiring a declared
+// IP, configured NIC MAC, or Proxmox guest reference (never a bare hostname).
+func awxHostIsReportable(controllerID string, host awxHostRow) bool {
+	if awxIntegrationID(controllerID, host.ID) != "" {
+		return true
+	}
+
 	for _, candidate := range extractAnsibleHostsFromVariables(host.Variables) {
 		if isProbablyIP(candidate) {
 			return true

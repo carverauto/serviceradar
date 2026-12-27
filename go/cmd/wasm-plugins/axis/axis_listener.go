@@ -330,11 +330,11 @@ func (s *axisListenerState) identify(deviceInfo map[string]string, host string, 
 	s.Host, s.Realm = host, realm
 	s.Identified = firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial") != ""
 	s.ProductType = firstNonEmpty(deviceInfo, "ProdType")
-	hint := host
 	if len(deviceInfo) == 0 {
-		hint = firstNonBlank(target.Serial, normalizeHexIdentifier(target.MAC), host)
+		s.CameraID = firstNonBlank(target.Serial, normalizeHexIdentifier(target.MAC), ipLiteralHost(host))
+	} else {
+		s.CameraID = axisCameraID(deviceInfo, host)
 	}
-	s.CameraID = axisCameraID(deviceInfo, hint)
 	if previous != s.CameraID || (previousRealm != "" && realm != "" && previousRealm != realm) {
 		s.Seen = map[string]string{}
 	}

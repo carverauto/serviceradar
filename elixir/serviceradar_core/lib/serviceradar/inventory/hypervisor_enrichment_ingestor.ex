@@ -2468,15 +2468,10 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       |> Enum.map(& &1.value)
       |> Enum.uniq()
 
-    has_vmids? =
-      Enum.any?(records.guests, fn guest ->
-        not is_nil(normalize_guest_vmid(Map.get(guest, :vmid)))
-      end)
-
-    if all_macs == [] and all_ips == [] and not has_vmids? do
+    if all_macs == [] and all_ips == [] do
       {:ok, %{by_ref: %{}, merge_sources: %{}, inferred_ips: %{}}}
     else
-      case query_guest_candidate_devices(all_ips, all_macs, has_vmids?) do
+      case query_guest_candidate_devices(all_ips, all_macs) do
         {:ok, candidates} ->
           {:ok,
            build_guest_resolution(
@@ -2503,7 +2498,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     end)
   end
 
-  defp query_guest_candidate_devices(all_ips, all_macs, has_vmids?) do
+  defp query_guest_candidate_devices(all_ips, all_macs) do
     sql = """
     SELECT d.uid,
            d.ip,
@@ -2545,8 +2540,8 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     -- match itself. The address arm reads the live-address index: every writer of `ip` trims
     -- it. MACs match only through identifier rows: the display `mac` column is a projection a
     -- merge or an earlier binding can leave naming another machine (`guest_candidate/1`).
-    -- The AWX arm reads the partial index of AWX records (migration 20261026070000; its
-    -- condition must match the index predicate).
+    -- AWX records match only through overlapping universally administered MAC rows, never
+    -- through address or metadata.awx.ansible_host hints.
     WHERE d.uid IN (
         SELECT i.uid FROM platform.ocsf_devices i
         WHERE i.deleted_at IS NULL AND i.ip = ANY($1::text[]) AND i.ip <> ''
@@ -2554,15 +2549,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         SELECT di.device_id FROM platform.device_identifiers di
         WHERE (di.identifier_type = 'mac' AND di.identifier_value = ANY($2::text[]))
            OR (di.identifier_type = 'ip' AND di.identifier_value = ANY($1::text[]))
-        UNION
-        SELECT a.uid FROM platform.ocsf_devices a
-        WHERE $3::boolean
-          AND a.deleted_at IS NULL
-          AND (
-            'awx' = ANY(COALESCE(a.discovery_sources, ARRAY[]::text[]))
-            OR COALESCE(a.metadata->>'integration_type', '') = 'awx'
-            OR COALESCE(a.metadata, '{}'::jsonb) ? 'awx'
-          )
       )
       AND d.deleted_at IS NULL
       AND d.source_retired_at IS NULL
@@ -2577,18 +2563,10 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
               OR (di.identifier_type = 'ip' AND di.identifier_value = ANY($1::text[]))
             )
         )
-        OR (
-          $3::boolean
-          AND (
-            'awx' = ANY(COALESCE(d.discovery_sources, ARRAY[]::text[]))
-            OR COALESCE(d.metadata->>'integration_type', '') = 'awx'
-            OR COALESCE(d.metadata, '{}'::jsonb) ? 'awx'
-          )
-        )
       )
     """
 
-    case query_without_jit(sql, [all_ips, all_macs, has_vmids?]) do
+    case query_without_jit(sql, [all_ips, all_macs]) do
       {:ok, %{rows: rows}} ->
         {:ok, Enum.map(rows, &guest_candidate/1)}
 
@@ -2616,7 +2594,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   end
 
   @doc false
-  # The pure half of `query_guest_candidate_devices/3`, one candidate per row, so that the evidence
+  # The pure half of `query_guest_candidate_devices/2`, one candidate per row, so that the evidence
   # bar is testable without a database. A candidate's evidence is what it holds as identifier rows,
   # its current address, and the AWX host claim it backs with that host's row
   # (`backed_awx_claim/3`). Its display MAC column and the metadata that repeats identifiers
@@ -2720,8 +2698,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         g_macs = guest_macs |> Map.get(guest_ref, []) |> MapSet.new()
         g_ips = guest_ips |> Map.get(guest_ref, []) |> MapSet.new()
         active? = not stopped_guest_status?(Map.get(guest, :status))
-        g_vmid = normalize_guest_vmid(Map.get(guest, :vmid))
-        g_node = guest_node_name(guest)
 
         other_guest_uids =
           integration_identity
@@ -2735,14 +2711,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           candidates
           |> Enum.filter(&(&1.partition == partition))
           |> Enum.flat_map(fn cand ->
-            case classify_guest_candidate_match(
-                   cand,
-                   g_macs,
-                   g_ips,
-                   active?,
-                   g_node,
-                   g_vmid
-                 ) do
+            case classify_guest_candidate_match(cand, g_macs, g_ips, active?) do
               nil -> []
               rank -> [{rank, cand}]
             end
@@ -2852,7 +2821,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     end
   end
 
-  defp classify_guest_candidate_match(cand, g_macs, g_ips, active?, g_node, g_vmid) do
+  # An AWX record never attaches to a Proxmox guest by address (including metadata.awx.ansible_host)
+  # or by (node, VMID); only an overlapping universally administered MAC attaches it.
+  defp classify_guest_candidate_match(cand, g_macs, g_ips, active?) do
     universal_distinct? =
       Mac.distinct_hardware?(
         Mac.universal_macs(MapSet.to_list(g_macs)),
@@ -2868,46 +2839,22 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
          MapSet.disjoint?(g_macs, cand.macs)) or universal_distinct?
 
     ip_match? =
-      active? and MapSet.size(g_ips) > 0 and not MapSet.disjoint?(g_ips, cand.ips) and
-        not mac_contradicts?
-
-    awx_match? =
-      awx_candidate_matches_guest?(cand.awx, g_node, g_vmid, g_ips, ip_match?, mac_contradicts?)
+      active? and not awx_candidate?(cand) and MapSet.size(g_ips) > 0 and
+        not MapSet.disjoint?(g_ips, cand.ips) and not mac_contradicts?
 
     cond do
       mac_match? -> 0
-      awx_match? and ip_match? -> 1
       ip_match? -> 2
-      awx_match? -> 3
       true -> nil
     end
   end
 
-  # An AWX host's (node, VMID) narrows it to this guest but never identifies it: Proxmox clusters
-  # reuse node names and VMIDs, and an AWX host does not say which cluster it came from. The
-  # guest must also report the address the AWX host declares, or hold an address of the
-  # candidate's record, and no address or MAC may contradict it.
-  defp awx_candidate_matches_guest?(nil, _g_node, _g_vmid, _g_ips, _ip_match?, _mac_contradicts?),
-    do: false
-
-  defp awx_candidate_matches_guest?(_awx, _g_node, nil, _g_ips, _ip_match?, _mac_contradicts?),
-    do: false
-
-  defp awx_candidate_matches_guest?(awx, g_node, g_vmid, g_ips, ip_match?, mac_contradicts?) do
-    vmid_matches? = awx.vmid == g_vmid
-
-    node_matches? =
-      is_nil(g_node) or is_nil(awx.node) or
-        String.downcase(g_node) == String.downcase(awx.node)
-
-    awx_ip_matches? =
-      MapSet.size(g_ips) > 0 and present?(awx.ip) and MapSet.member?(g_ips, awx.ip)
-
-    ip_contradicts? =
-      MapSet.size(g_ips) > 0 and present?(awx.ip) and not MapSet.member?(g_ips, awx.ip)
-
-    vmid_matches? and node_matches? and not mac_contradicts? and not ip_contradicts? and
-      (ip_match? or awx_ip_matches?)
+  defp awx_candidate?(cand) do
+    cand.awx != nil or
+      "awx" in cand.discovery_sources or
+      Map.get(cand.metadata, "integration_type") == "awx" or
+      Map.has_key?(cand.metadata, "awx") or
+      Enum.any?(cand.integration_identifiers, &awx_integration_id?/1)
   end
 
   defp stopped_guest_status?(status) when is_binary(status) do
@@ -2918,20 +2865,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   end
 
   defp stopped_guest_status?(_status), do: false
-
-  defp guest_node_name(guest) when is_map(guest) do
-    meta_node =
-      guest
-      |> Map.get(:metadata, %{})
-      |> string_value("node")
-
-    meta_node ||
-      Enum.find_value(
-        [Map.get(guest, :host_provider_ref), Map.get(guest, :provider_ref)] ++
-          List.wrap(Map.get(guest, :legacy_provider_refs)),
-        &node_name_from_provider_ref/1
-      )
-  end
 
   defp normalize_guest_vmid(value) when is_integer(value) and value > 0, do: value
 

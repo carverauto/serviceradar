@@ -837,5 +837,60 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     end
   end
 
+  test "legacy axis payload never derives a camera id from a hostname" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    hostname_only = %{
+      "metadata" => %{"plugin" => "axis-camera"},
+      "camera_host" => "cam01.example.com",
+      "device_info" => %{"ProdType" => "Network Camera"},
+      "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.40/axis-media/media.amp"}]
+    }
+
+    assert :ok =
+             InventoryIngestor.ingest(hostname_only, status,
+               source_upsert: fn attrs, _ ->
+                 flunk("hostname-only axis payload must not upsert source: #{inspect(attrs)}")
+               end,
+               profile_upsert: fn attrs, _ ->
+                 flunk("hostname-only axis payload must not upsert profile: #{inspect(attrs)}")
+               end,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
+
+    parent = self()
+
+    for mac <- ["00:00:5e:00:53:41", "00:00:5e:00:53:42"] do
+      payload = %{
+        "metadata" => %{"plugin" => "axis-camera"},
+        "camera_host" => "cam01.example.com",
+        "device_info" => %{"MACAddress" => mac},
+        "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.40/axis-media/media.amp"}]
+      }
+
+      assert :ok =
+               InventoryIngestor.ingest(payload, status,
+                 source_upsert: fn attrs, _ ->
+                   send(parent, {:axis_source, attrs.vendor_camera_id, attrs.device_uid})
+                   {:ok, %{id: Ecto.UUID.generate()}}
+                 end,
+                 profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+                 resolve_device_uid: &preserve_explicit_device_uid/3,
+                 device_sync: fn _, _, _, _ -> :ok end
+               )
+    end
+
+    assert_receive {:axis_source, id_a, uid_a}
+    assert_receive {:axis_source, id_b, uid_b}
+    assert id_a != id_b
+    assert uid_a != uid_b
+    refute id_a == "cam01.example.com"
+  end
+
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil
 end

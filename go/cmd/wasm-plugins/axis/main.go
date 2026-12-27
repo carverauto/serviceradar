@@ -925,18 +925,12 @@ func buildEnrichment(details ResultDetails) map[string]any {
 }
 
 func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
-	deviceUID := firstNonEmpty(
-		details.DeviceInfo,
-		"S.Nbr",
-		"SerialNumber",
-		"Serial",
-		"MACAddress",
-		"root.Network.eth0.MACAddress",
-		"Network.HWaddress",
-		"root.Network.HWaddress",
-	)
+	deviceUID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
 	if deviceUID == "" {
-		deviceUID = strings.TrimSpace(details.CameraHost)
+		deviceUID = axisDeviceMAC(details.DeviceInfo)
+	}
+	if deviceUID == "" {
+		deviceUID = ipLiteralHost(details.CameraHost)
 	}
 
 	cameraID := axisCameraID(details.DeviceInfo, details.CameraHost)

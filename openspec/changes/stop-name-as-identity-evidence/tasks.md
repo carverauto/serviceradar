@@ -86,7 +86,7 @@ invented uids and names). Unboxed database tests delete every row they create.
       its address and host name" (line 67): without an overlapping MAC it does not merge.
 - [ ] 3.4 **Guard**: an AWX host with a different name and an overlapping universally
       administered MAC still merges; a MAC contradiction still refuses.
-- [ ] 3.5 AWX plugin (`go/cmd/wasm-plugins/awx/identity.go`): delete `awxLegacyIDs` and stop
+- [x] 3.5 AWX plugin (`go/cmd/wasm-plugins/awx/identity.go`): delete `awxLegacyIDs` and stop
       emitting `legacy_integration_ids`; update the file comment and the Go tests.
 - [ ] 3.6 Core: ignore `awx:host:` values in `Ids.get_identifier_values(:integration_id, _)` and
       in `lookup_awx_integration_owner/2`; replace its `ORDER BY ... LIMIT 1` with "exactly one

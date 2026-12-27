@@ -1717,7 +1717,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
                source_scope: source_scope
              )
 
-    # Guest device now owns the IP, MAC, and AWX integration_id; swept and AWX duplicates are merged
+    # Guest device owns the IP and MAC (swept merged via MAC), while AWX stays separate on address alone
     assert [[^guest_uid, ^guest_ip, ^normalized_mac, nil]] =
              Repo.query!(
                """
@@ -1736,13 +1736,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
 
     assert swept_deleted_at
 
-    assert [[awx_deleted_at]] =
+    assert [[nil]] =
              Repo.query!(
                "SELECT deleted_at FROM platform.ocsf_devices WHERE uid = $1",
                [awx_uid]
              ).rows
-
-    assert awx_deleted_at
 
     assert [[^guest_uid]] =
              Repo.query!(

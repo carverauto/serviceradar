@@ -29,50 +29,34 @@ func TestAWXIntegrationIDIsControllerScoped(t *testing.T) {
 	}
 }
 
-func TestAWXLegacyIDsBridgeTheHostnameKey(t *testing.T) {
-	// buildDiscoveredHost substitutes ansible_host when the AWX name is blank,
-	// so both spellings have to be offered or the existing row will not bridge.
-	got := awxLegacyIDs("db01.example.org", "db01", "awx:v2:farm01:host:7")
-	want := []string{"awx:host:db01.example.org", "awx:host:db01"}
-
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("legacy ids = %#v, want %#v", got, want)
-	}
-
-	// Identical names collapse to one entry.
-	if got := awxLegacyIDs("db01", "db01", "awx:v2:farm01:host:7"); len(got) != 1 {
-		t.Fatalf("duplicate names must dedupe, got %#v", got)
-	}
-
-	// A legacy key equal to the canonical one is never emitted.
-	if got := awxLegacyIDs("x", "x", "awx:host:x"); len(got) != 0 {
-		t.Fatalf("canonical id must not be listed as legacy, got %#v", got)
-	}
-}
-
 func TestAWXHostIsReportable(t *testing.T) {
 	cases := map[string]struct {
-		variables string
-		want      bool
+		controllerID string
+		hostID       int
+		variables    string
+		want         bool
 	}{
-		"ip ansible_host":                                {`{"ansible_host":"192.0.2.44"}`, true},
-		"yaml ip ansible_host":                           {"ansible_host: 192.0.2.44\n", true},
-		"proxmox nic mac":                                {`{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, true},
-		"dns ansible_host only":                          {`{"ansible_host":"db01.example.org"}`, false},
-		"dns ansible_host with ip ansible_ssh_host":      {`{"ansible_host":"db01.example.org","ansible_ssh_host":"10.0.0.5"}`, true},
-		"yaml dns ansible_host with ip ansible_ssh_host": {"ansible_host: db01.example.org\nansible_ssh_host: 10.0.0.5\n", true},
-		"empty variables":                                {"", false},
-		"blank ansible_host":                             {`{"ansible_host":""}`, false},
-		"yaml without host":                              {"ansible_connection: local\nansible_user: root\n", false},
-		"loopback only":                                  {`{"proxmox_lxc_interfaces":[{"name":"lo","hwaddr":"00:00:00:00:00:00"}]}`, false},
-		"empty json object":                              {`{}`, false},
-		"ip and mac both present":                        {`{"ansible_host":"192.0.2.44","proxmox_net0":"virtio=BC:24:11:53:84:67"}`, true},
+		"dns only with scoped primary":                   {"ctrl-1", 7, `{"ansible_host":"db01.example.org"}`, true},
+		"empty variables with scoped primary":            {"ctrl-1", 8, "", true},
+		"ip ansible_host":                                {"", 0, `{"ansible_host":"192.0.2.44"}`, true},
+		"yaml ip ansible_host":                           {"", 0, "ansible_host: 192.0.2.44\n", true},
+		"proxmox nic mac":                                {"", 0, `{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, true},
+		"dns ansible_host without scoped primary":        {"", 0, `{"ansible_host":"db01.example.org"}`, false},
+		"dns ansible_host with ip ansible_ssh_host":      {"", 0, `{"ansible_host":"db01.example.org","ansible_ssh_host":"10.0.0.5"}`, true},
+		"yaml dns ansible_host with ip ansible_ssh_host": {"", 0, "ansible_host: db01.example.org\nansible_ssh_host: 10.0.0.5\n", true},
+		"empty variables without scoped primary":         {"", 0, "", false},
+		"blank ansible_host":                             {"", 0, `{"ansible_host":""}`, false},
+		"yaml without host":                              {"", 0, "ansible_connection: local\nansible_user: root\n", false},
+		"loopback only":                                  {"", 0, `{"proxmox_lxc_interfaces":[{"name":"lo","hwaddr":"00:00:00:00:00:00"}]}`, false},
+		"empty json object":                              {"", 0, `{}`, false},
+		"ip and mac both present":                        {"", 0, `{"ansible_host":"192.0.2.44","proxmox_net0":"virtio=BC:24:11:53:84:67"}`, true},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := awxHostIsReportable(awxHostRow{Variables: tc.variables}); got != tc.want {
-				t.Fatalf("awxHostIsReportable(%q) = %v, want %v", tc.variables, got, tc.want)
+			host := awxHostRow{ID: tc.hostID, Variables: tc.variables}
+			if got := awxHostIsReportable(tc.controllerID, host); got != tc.want {
+				t.Fatalf("awxHostIsReportable(%q, %+v) = %v, want %v", tc.controllerID, host, got, tc.want)
 			}
 		})
 	}
@@ -144,9 +128,8 @@ func TestBuildDiscoveredHostEmitsIdentityChannels(t *testing.T) {
 		t.Fatalf("integration_id = %#v", got)
 	}
 
-	legacy, ok := device.Metadata["legacy_integration_ids"].([]string)
-	if !ok || len(legacy) != 1 || legacy[0] != "awx:host:ns01" {
-		t.Fatalf("legacy_integration_ids = %#v", device.Metadata["legacy_integration_ids"])
+	if legacy, present := device.Metadata["legacy_integration_ids"]; present {
+		t.Fatalf("must not emit legacy_integration_ids, got %#v", legacy)
 	}
 
 	macs, ok := device.Metadata["mac_addresses"].([]string)

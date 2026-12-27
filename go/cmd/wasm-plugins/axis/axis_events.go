@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"strings"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
@@ -71,12 +72,34 @@ func axisEventNotification(event sdk.OCSFEvent) map[string]interface{} {
 	return notification
 }
 
-// axisCameraID is the id inventory reports a camera under.
+func axisDeviceMAC(deviceInfo map[string]string) string {
+	return normalizeHexIdentifier(firstNonEmpty(
+		deviceInfo,
+		"MACAddress",
+		"root.Network.eth0.MACAddress",
+		"Network.HWaddress",
+		"root.Network.HWaddress",
+	))
+}
+
+func ipLiteralHost(host string) string {
+	trimmed := strings.TrimSpace(host)
+	if net.ParseIP(trimmed) != nil {
+		return trimmed
+	}
+	return ""
+}
+
+// axisCameraID is the stable id inventory reports a camera under: serial, then
+// normalized MAC, then an IP literal. Hostnames never derive a camera id.
 func axisCameraID(deviceInfo map[string]string, host string) string {
 	if id := firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial"); id != "" {
 		return id
 	}
-	return strings.TrimSpace(host)
+	if mac := axisDeviceMAC(deviceInfo); mac != "" {
+		return mac
+	}
+	return ipLiteralHost(host)
 }
 
 // identifyAxisEvent names the camera the way inventory does, so that core finds

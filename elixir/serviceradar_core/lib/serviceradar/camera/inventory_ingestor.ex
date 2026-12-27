@@ -1792,23 +1792,20 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     streams = list_value(details, ["streams"])
     serial = string_value(device_info, ["S.Nbr", "SerialNumber", "Serial"])
 
-    device_uid =
-      first_present([
-        serial,
-        string_value(device_info, [
-          "MACAddress",
-          "root.Network.eth0.MACAddress",
-          "Network.HWaddress",
-          "root.Network.HWaddress"
-        ]),
-        host
+    mac =
+      device_info
+      |> string_value([
+        "MACAddress",
+        "root.Network.eth0.MACAddress",
+        "Network.HWaddress",
+        "root.Network.HWaddress"
       ])
+      |> normalize_mac()
 
-    vendor_camera_id =
-      first_present([
-        serial,
-        host
-      ])
+    ip_host = if ip_address?(host), do: host
+
+    device_uid = first_present([serial, mac, ip_host])
+    vendor_camera_id = first_present([serial, mac, ip_host])
 
     if blank?(device_uid) or blank?(vendor_camera_id) do
       nil
