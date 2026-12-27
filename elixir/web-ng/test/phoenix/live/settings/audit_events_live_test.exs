@@ -34,6 +34,19 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditEventsLiveTest do
     %{conn: log_in_user(conn, user), events: events, marker: marker, at: at}
   end
 
+  test "the events load on the connected page, not in the static render", %{conn: conn, events: [event | _]} do
+    static_html = conn |> get("/settings/audit/events") |> html_response(200)
+
+    assert static_html =~ "Loading security events."
+    refute static_html =~ "No security events yet."
+    refute static_html =~ event.id
+
+    {:ok, _view, html} = live(conn, "/settings/audit/events")
+
+    assert html =~ event.id
+    refute html =~ "Loading security events."
+  end
+
   test "keyset paging preserves filters and ignores live events on older pages", %{
     conn: conn,
     events: events,

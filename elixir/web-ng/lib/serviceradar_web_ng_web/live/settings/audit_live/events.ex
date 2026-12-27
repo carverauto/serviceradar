@@ -59,9 +59,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
       |> assign(:query_error, nil)
       |> assign(:selected_event, nil)
       |> assign(:refresh_pending?, false)
-      |> load_events()
+      |> assign(:loading?, true)
 
-    {:ok, socket}
+    {:ok, if(connected?(socket), do: load_events(socket), else: socket)}
   end
 
   @impl true
@@ -179,7 +179,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
   defp reset_page(socket), do: assign(socket, cursors: [], selected_event: nil)
 
   defp load_events(socket) do
-    if connected?(socket) and socket.assigns.can_view? do
+    socket = assign(socket, :loading?, false)
+
+    if socket.assigns.can_view? do
       with {:ok, start_at, end_at} <- time_range(socket.assigns.filters),
            {:ok, events} <-
              Ash.read(event_query(socket, start_at, end_at), actor: socket.assigns.ash_actor) do
@@ -476,13 +478,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
                     </td>
                   </tr>
                 <% end %>
-                <%= if Enum.empty?(@events) do %>
-                  <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
-                      No security events yet.
-                    </td>
-                  </tr>
-                <% end %>
+                <tr :if={@loading?}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    Loading security events.
+                  </td>
+                </tr>
+                <tr :if={!@loading? and @events == []}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    No security events yet.
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
