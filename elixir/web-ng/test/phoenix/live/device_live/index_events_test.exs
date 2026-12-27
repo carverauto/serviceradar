@@ -37,6 +37,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
     refute params["q"] =~ "hostname:"
   end
 
+  test "including deleted devices keeps the value a breakdown link searches for" do
+    for {link_query, toggled} <- [
+          {~S|in:devices vendor_name:"Example Networks"|,
+           ~S|in:devices include_deleted:true vendor_name:"Example Networks" sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("80% full")|, ~S|in:devices vendor_name:("80% full") include_deleted:true|},
+          {~S|in:devices vendor_name:("<unknown>")|, ~S|in:devices vendor_name:("<unknown>") include_deleted:true|}
+        ] do
+      assert Helpers.toggle_include_deleted_query(link_query) == toggled
+    end
+  end
+
   test "picking an all-matching modal scope then cancelling leaves the toolbar selection untouched" do
     socket =
       selection_socket(%{

@@ -994,14 +994,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     cond do
       String.starts_with?(raw_value, "(") and String.ends_with?(raw_value, ")") ->
-        inner =
-          raw_value
-          |> String.trim_leading("(")
-          |> String.trim_trailing(")")
-          |> String.replace("\\ ", " ")
-
-        op = if negated, do: "not_equals", else: "equals"
-        {:ok, op, inner}
+        parse_list_value(negated, raw_value)
 
       String.starts_with?(value, ">=") ->
         if negated,
@@ -1036,6 +1029,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       true ->
         op = if negated, do: "not_equals", else: "equals"
         {:ok, op, String.replace(value, "\\ ", " ")}
+    end
+  end
+
+  # List items keep their quotes here, and `build/1` writes a list of one back as a
+  # single value. A quoted item with whitespace would be quoted twice, and one with a
+  # wildcard or comparison sign would stop being compared as it is, so the query is
+  # left to the text editor.
+  defp parse_list_value(negated, raw_value) do
+    inner =
+      raw_value
+      |> String.trim_leading("(")
+      |> String.trim_trailing(")")
+      |> String.replace("\\ ", " ")
+
+    if String.contains?(inner, "\"") and String.match?(inner, ~r/[\s%<>]/) do
+      {:error, :unsupported_list}
+    else
+      {:ok, if(negated, do: "not_equals", else: "equals"), inner}
     end
   end
 

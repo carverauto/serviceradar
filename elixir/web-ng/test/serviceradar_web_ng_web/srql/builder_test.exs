@@ -72,6 +72,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert {:ok, ^parsed} = Builder.parse(rebuilt)
   end
 
+  test "a quoted list is parsed only when the builder writes the same values back" do
+    query = ~S|in:logs service_name:("checkout","billing") sort:timestamp:desc limit:50|
+    assert {:ok, state} = Builder.parse(query)
+    assert Builder.build(state) =~ ~S|service_name:("checkout","billing")|
+
+    for list <- [~S|("Lab A")|, ~S|("Lab A","Lab B")|, ~S|("80%")|, ~S|("<unknown>")|] do
+      assert Builder.parse("in:logs service_name:#{list}") == {:error, :unsupported_list}
+    end
+  end
+
   test "an apostrophe inside an unquoted value does not swallow the rest of the query" do
     query = ~s|in:logs time:last_1h body:can't limit:100|
 
