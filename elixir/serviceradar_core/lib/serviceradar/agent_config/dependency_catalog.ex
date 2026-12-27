@@ -17,6 +17,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyResolvers
+  alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Edge.AgentConfigGenerator
@@ -255,7 +256,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       ),
       config_server_entry(
         :mapper_credential_rule_config,
-        ServiceRadar.Credentials.NetworkCredentialRule,
+        NetworkCredentialRule,
         :mapper,
         MapperCompiler
       ),
@@ -306,6 +307,12 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       config_server_entry(
         :device_snmp_config,
         Device,
+        :snmp,
+        SNMPCompiler
+      ),
+      config_server_entry(
+        :snmp_credential_rule_config,
+        NetworkCredentialRule,
         :snmp,
         SNMPCompiler
       ),

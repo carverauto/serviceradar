@@ -464,6 +464,19 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       assert Enum.sort(config_types) == [:mapper, :snmp]
     end
 
+    test "SNMP credential rule changes invalidate polling and mapper consumers" do
+      notification = %Notification{
+        resource: ServiceRadar.Credentials.NetworkCredentialRule,
+        action: %{type: :update, name: :update},
+        data: %{}
+      }
+
+      config_types =
+        notification |> DependencyCatalog.for_notification() |> Enum.map(& &1.config_type)
+
+      assert Enum.sort(config_types) == [:mapper, :snmp]
+    end
+
     test "ConfigInstance create/update/destroy invalidates the instance config_type for its target agent or fleet, while mark_delivered is ignored" do
       agent_notification = %Notification{
         resource: ConfigInstance,

@@ -154,15 +154,38 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
   defp agent_rule_devices(agent_id, device_uids, actor) do
     with {:ok, rules} <- load_snmp_rules([agent_id: agent_id], actor) do
-      rules
-      |> Enum.reject(&(Map.get(&1, :secret_id) in [nil, ""]))
-      |> Enum.reduce_while({:ok, MapSet.new()}, fn rule, {:ok, matched} ->
-        case snmp_rule_matches(rule, device_uids, actor) do
-          {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+      secret_rule_devices(rules, device_uids, MapSet.new(), actor)
     end
+  end
+
+  @doc """
+  The devices among `device_uids` that resolve a credential whichever agent
+  polls them: those with an SNMP override, and those an enabled
+  `partition`-scoped SNMP monitoring rule with a stored secret selects. Rule
+  metadata only: no secret is read.
+  """
+  @spec agent_independent_devices([String.t()], String.t() | nil, map()) ::
+          {:ok, MapSet.t(String.t())} | {:error, term()}
+  def agent_independent_devices([], _partition, _actor), do: {:ok, MapSet.new()}
+
+  def agent_independent_devices(device_uids, partition, actor) do
+    device_uids = Enum.uniq(device_uids)
+
+    with {:ok, overrides} <- load_device_overrides(device_uids, actor),
+         {:ok, rules} <- load_snmp_rules([partition: partition], actor) do
+      secret_rule_devices(rules, device_uids, MapSet.new(Map.keys(overrides)), actor)
+    end
+  end
+
+  defp secret_rule_devices(rules, device_uids, matched, actor) do
+    rules
+    |> Enum.reject(&(Map.get(&1, :secret_id) in [nil, ""]))
+    |> Enum.reduce_while({:ok, matched}, fn rule, {:ok, matched} ->
+      case snmp_rule_matches(rule, device_uids, actor) do
+        {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   @doc """
@@ -553,8 +576,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   The uid of the device a polling host belongs to: the device whose uid it is,
   the device holding it as a confirmed IP alias, or the device whose IP,
   hostname or name it is, preferred in that field order. The lowest uid breaks
-  a tie between devices sharing the IP; a hostname or name attributes only when
-  exactly one live device carries it. `{:error, :device_not_found}` when none
+  a tie between devices sharing the IP; a hostname or name, compared without
+  case, attributes only when exactly one live device carries it. `{:error, :device_not_found}` when none
   does or the name is ambiguous; any other error is a failed read.
   """
   @spec device_uid_for_host(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
@@ -954,9 +977,11 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   defp read_device_for_host_field(field, host, actor) when field in [:hostname, :name] do
+    name = String.downcase(host)
+
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
-    |> Ash.Query.do_filter([{field, host}])
+    |> filter_name_field(field, name)
     |> Ash.Query.limit(2)
     |> Ash.read(actor: actor)
     |> case do
@@ -969,6 +994,12 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp filter_name_field(query, :hostname, name),
+    do: Ash.Query.filter(query, string_downcase(hostname) == ^name)
+
+  defp filter_name_field(query, :name, name),
+    do: Ash.Query.filter(query, string_downcase(name) == ^name)
 
   defp lookup_device_uid_by_ip_alias(host, actor) do
     query =
