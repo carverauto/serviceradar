@@ -26,10 +26,23 @@ Install the dedicated policy public key through the trusted enrollment or
 operator configuration channel, independently of the policy response. Do not
 replace it with a key supplied by the policy endpoint itself.
 
-The release selects `serviceradar_core/priv/managed_ssl_dist.config`. OTP evaluates
-this packaged configuration before application startup; certificate directories
-remain read-only. Managed distribution uses TLS 1.3, requires client
-certificates, and disables TLS session resumption. Missing files fail startup.
+The release selects `serviceradar_core/priv/managed_ssl_dist.config`, a literal
+OTP options term that fixes the TLS policy: TLS 1.3, peer verification, client
+certificates required, TLS session resumption disabled, and the policy
+verifier. OTP 29.2.1 and later read this file as data and never evaluate it, so
+it contains no certificate paths. Before OTP starts, the release scripts and the
+image launcher require each of the three `SERVICERADAR_DIST_*` settings and
+`SERVICERADAR_CERT_POLICY_KEY_FILE` to name a regular file, then pass the
+certificate, key, and CA paths to OTP as `-ssl_dist_opt` server and client
+values. A missing setting or file stops startup with a message that names the
+setting. These paths must be absolute and must not contain whitespace, quotes,
+backslashes, or control characters, because `ERL_FLAGS` splits on them; the same
+applies to the release directory. These checks run for every release command
+(`start`, `eval`, `rpc`, `remote`, and `pid`), so a container that runs one of
+them with the managed policy settings needs the same files mounted. Options in
+the packaged file take precedence over `-ssl_dist_opt` values, so the command
+line cannot change its verification options. Certificate directories remain
+read-only.
 Without policy configuration, the release retains its existing distribution
 configuration; installing certificates alone does not establish that TLS
 distribution is enabled.

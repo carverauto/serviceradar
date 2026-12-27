@@ -603,7 +603,7 @@
     "@@rules_erlang+//bzlmod:extensions.bzl%erlang_config": {
       "general": {
         "bzlTransitiveDigest": "5kMlE+eP+RmYBPLRmtqbBR/cjjJ9B+mfqj/My6LxY/k=",
-        "usagesDigest": "i2Ak8wPNcFbx2DZjy+kK9l0FzXG6RAOgogxlcpHRpPY=",
+        "usagesDigest": "a8JbTGgR9wM//dvdxdmRzXrVUajh1ieEgYAMQMij3Yw=",
         "recordedInputs": [
           "REPO_MAPPING:rules_erlang+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_erlang+,bazel_tools bazel_tools"
@@ -614,43 +614,43 @@
             "attributes": {
               "rules_erlang_workspace": "@rules_erlang",
               "types": {
-                "otp_29_2_darwin": "internal",
-                "otp_29_2": "prebuilt"
+                "otp_29_2_1_darwin": "internal",
+                "otp_29_2_1": "prebuilt"
               },
               "versions": {
-                "otp_29_2_darwin": "29.2",
-                "otp_29_2": "29.2"
+                "otp_29_2_1_darwin": "29.2.1",
+                "otp_29_2_1": "29.2.1"
               },
               "urls": {
-                "otp_29_2_darwin": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
-                "otp_29_2": "https://builds.hex.pm/builds/otp/amd64/ubuntu-24.04/OTP-29.2.tar.gz"
+                "otp_29_2_1_darwin": "https://github.com/erlang/otp/releases/download/OTP-29.2.1/otp_src_29.2.1.tar.gz",
+                "otp_29_2_1": "https://builds.hex.pm/builds/otp/amd64/ubuntu-24.04/OTP-29.2.1.tar.gz"
               },
               "strip_prefixs": {
-                "otp_29_2_darwin": "otp_src_29.2",
-                "otp_29_2": "OTP-29.2"
+                "otp_29_2_1_darwin": "otp_src_29.2.1",
+                "otp_29_2_1": "OTP-29.2.1"
               },
               "sha256s": {
-                "otp_29_2_darwin": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
-                "otp_29_2": "ae41f072f9a07336cdd921c8f53eb81c12ae8fc6d9140dd6c17703f2b51ca30b"
+                "otp_29_2_1_darwin": "f0e009b4279f0ec8c1071b470e83203ffe510ba48ac978f1f5ab394552b72491",
+                "otp_29_2_1": "7f2e7c33a3435b7c23f2c79f0b7d4901ae9fe06a63d0b3d7732d7267727bbe17"
               },
               "erlang_homes": {},
               "pre_configure_cmdss": {
-                "otp_29_2_darwin": []
+                "otp_29_2_1_darwin": []
               },
               "extra_configure_optss": {
-                "otp_29_2_darwin": []
+                "otp_29_2_1_darwin": []
               },
               "post_configure_cmdss": {
-                "otp_29_2_darwin": []
+                "otp_29_2_1_darwin": []
               },
               "extra_make_optss": {
-                "otp_29_2_darwin": []
+                "otp_29_2_1_darwin": []
               },
               "extra_exec_constraintss": {
-                "otp_29_2_darwin": [
+                "otp_29_2_1_darwin": [
                   "@platforms//os:macos"
                 ],
-                "otp_29_2": [
+                "otp_29_2_1": [
                   "@platforms//os:linux"
                 ]
               }
