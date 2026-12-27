@@ -713,16 +713,6 @@ impl AddrLease {
     fn is_active(&self) -> bool {
         !self.closed && !self.expired
     }
-
-    /// Next expiry (while active) or history-horizon (once ended) event.
-    #[inline]
-    fn next_event(&self, horizon: i64) -> i64 {
-        if self.is_active() {
-            self.finish
-        } else {
-            self.finish.saturating_add(horizon)
-        }
-    }
 }
 
 struct AddrLeaseSet {
@@ -796,8 +786,10 @@ pub struct OwnershipShard {
     /// traverses them.
     entry_bytes: usize,
     stats: ShardStats,
-    /// Until the clock reaches this time, a refused rejected-close tombstone
-    /// may be unrecorded, so history-cap replacement by a non-close is refused.
+    /// Until the clock reaches this time, terminal evidence refused by the
+    /// byte budget or overwritten by the bounded tombstone set may be missing,
+    /// so fresh non-close leases first seen before it minus the horizon are
+    /// refused.
     evicted_close_refusal_floor: i64,
     lookup_stats: AtomicLookupStats,
 }
@@ -1111,7 +1103,8 @@ impl OwnershipShard {
                             finish = snapshot_time;
                             ended = true;
                             closed_any = true;
-                        } else if !node.is_closed() && !self.record_omission_cap(cur, snapshot_time)
+                        } else if (!node.is_closed() || self.omission_caps.contains_key(&cur))
+                            && !self.record_omission_cap(cur, snapshot_time)
                         {
                             ended = true;
                             closed_any = true;
@@ -1313,12 +1306,19 @@ impl OwnershipShard {
         }
         if node.is_closed() {
             if !ev.closed {
-                self.stats.stale_reopens_ignored += 1;
-                return Ok(true);
-            }
-            self.stats.duplicate_closes += 1;
-            if finish >= old_finish {
-                return Ok(true);
+                if !self
+                    .omission_caps
+                    .get(&idx)
+                    .is_some_and(|&cap| ev.last_seen < cap)
+                {
+                    self.stats.stale_reopens_ignored += 1;
+                    return Ok(true);
+                }
+            } else {
+                self.stats.duplicate_closes += 1;
+                if finish >= old_finish {
+                    return Ok(true);
+                }
             }
         }
 
@@ -1399,9 +1399,10 @@ impl OwnershipShard {
             if new_finish > old_finish {
                 self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish, false);
             }
+            if !node.is_closed() {
+                self.stats.snapshot_omitted_closed += 1;
+            }
             node.set_closed();
-            self.omission_caps.remove(&idx);
-            self.stats.snapshot_omitted_closed += 1;
         } else if new_finish > old_finish {
             self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish, false);
         }
@@ -1445,6 +1446,14 @@ impl OwnershipShard {
         prune_cutoff: i64,
         mut cache: Option<&mut OwnerSlot>,
     ) -> Result<bool, String> {
+        if !ev.closed && self.stale_open_refused(ev.first_seen) {
+            if ev.connected {
+                self.stats.budget_refusals_connected += 1;
+            } else {
+                self.stats.budget_refusals_bound += 1;
+            }
+            return Ok(false);
+        }
         let mut victim = None;
         let cap_cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
         if let Some(kr) = key_ref
@@ -1461,14 +1470,6 @@ impl OwnershipShard {
                 Reverse(ev.lease_id),
             );
             match self.cap_victim(kr, cap_cutoff, incoming) {
-                Ok(_) if !ev.closed && self.refusal_floor_active() => {
-                    if ev.connected {
-                        self.stats.budget_refusals_connected += 1;
-                    } else {
-                        self.stats.budget_refusals_bound += 1;
-                    }
-                    return Ok(false);
-                }
                 Ok(found) => victim = Some(found),
                 Err(in_horizon) => {
                     if in_horizon && ev.closed {
@@ -1484,10 +1485,9 @@ impl OwnershipShard {
         let victim_tombstone = match (key_ref, victim) {
             (Some(kr), Some((_, idx, true))) => {
                 let node = *self.intervals.get(idx);
-                let omission_cap = self.omission_caps.get(&idx).copied();
-                if node.is_closed() || omission_cap.is_some() {
+                if node.is_closed() || self.omission_caps.contains_key(&idx) {
                     let (first, finish) = self.get_times(idx, &node);
-                    let close_finish = omission_cap.map_or(finish, |cap| cap.max(finish));
+                    let close_finish = self.omission_boundary(idx, finish);
                     let meta = self.owners.meta(node.owner_id());
                     Some((
                         kr,
@@ -1670,21 +1670,28 @@ impl OwnershipShard {
             if lease.first != ev.first_seen {
                 return Err("lease_id_first_seen_mismatch".into());
             }
-            if lease.closed {
-                if !closing {
-                    self.stats.stale_reopens_ignored += 1;
-                    return Ok(true);
-                }
-                self.stats.duplicate_closes += 1;
-                if finish >= lease.finish {
-                    return Ok(true);
-                }
-            }
             let lease_id_key = AddrLeaseId {
                 key,
                 agent_idx,
                 lease_id: ev.lease_id,
             };
+            if lease.closed {
+                if !closing {
+                    if !self
+                        .addr_omission_caps
+                        .get(&lease_id_key)
+                        .is_some_and(|&cap| ev.last_seen < cap)
+                    {
+                        self.stats.stale_reopens_ignored += 1;
+                        return Ok(true);
+                    }
+                } else {
+                    self.stats.duplicate_closes += 1;
+                    if finish >= lease.finish {
+                        return Ok(true);
+                    }
+                }
+            }
             let omission_cap = if !closing {
                 self.addr_omission_caps
                     .get(&lease_id_key)
@@ -1719,11 +1726,10 @@ impl OwnershipShard {
                     lease.expired = false;
                 }
             }
-            if close_now {
+            if closing {
                 self.addr_omission_caps.remove(&lease_id_key);
-                if clamped_by_snapshot {
-                    self.stats.snapshot_omitted_closed += 1;
-                }
+            } else if clamped_by_snapshot && !lease.closed {
+                self.stats.snapshot_omitted_closed += 1;
             }
             if mark && !close_now {
                 self.mark_seen_addr(agent_idx, key, ev.lease_id);
@@ -1759,6 +1765,10 @@ impl OwnershipShard {
             return Ok(true);
         }
 
+        if !closing && self.stale_open_refused(ev.first_seen) {
+            self.stats.budget_refusals_bound += 1;
+            return Ok(false);
+        }
         let mut replace = None;
         let cap_cutoff = prune_cutoff.max(ev.last_seen.saturating_sub(self.config.horizon_secs));
         if self.config.history_cap > 0
@@ -1778,17 +1788,14 @@ impl OwnershipShard {
                 .enumerate()
                 .map(|(pos, l)| {
                     let agent = self.owners.agent_bytes(l.agent_idx);
+                    let finish = addr_omission_boundary(&self.addr_omission_caps, key, l);
                     (
-                        addr_cap_rank(cap_cutoff, l.finish, l.first, agent, l.lease_id),
+                        addr_cap_rank(cap_cutoff, finish, l.first, agent, l.lease_id),
                         pos,
                     )
                 })
                 .min();
             match victim {
-                Some((rank, _)) if rank <= incoming && !closing && self.refusal_floor_active() => {
-                    self.stats.budget_refusals_bound += 1;
-                    return Ok(false);
-                }
                 Some((rank, pos)) if rank <= incoming => replace = Some((pos, rank.0)),
                 _ if incoming.0 && closing => {
                     return Ok(self.record_rejected_addr_close(key, owner, ev, finish, cap_cutoff));
@@ -1804,17 +1811,8 @@ impl OwnershipShard {
         let evicted_addr_tombstone = match replace {
             Some((pos, true)) => self.addr_leases.get(&key).and_then(|set| {
                 let evicted = set.leases[pos];
-                let omission_cap = self
-                    .addr_omission_caps
-                    .get(&AddrLeaseId {
-                        key,
-                        agent_idx: evicted.agent_idx,
-                        lease_id: evicted.lease_id,
-                    })
-                    .copied();
-                let close_finish =
-                    omission_cap.map_or(evicted.finish, |cap| cap.max(evicted.finish));
-                (evicted.closed || omission_cap.is_some()).then_some(EvictedAddrClose {
+                let close_finish = addr_omission_boundary(&self.addr_omission_caps, key, &evicted);
+                (evicted.closed || close_finish > evicted.finish).then_some(EvictedAddrClose {
                     lease_id: evicted.lease_id,
                     agent_idx: evicted.agent_idx,
                     first: evicted.first,
@@ -2100,13 +2098,8 @@ impl OwnershipShard {
 
             let event_at = if node.is_active() {
                 finish
-            } else if node.is_closed() || self.omission_caps.len() == 0 {
-                finish.saturating_add(horizon)
             } else {
-                self.omission_caps
-                    .get(&cur)
-                    .map_or(finish, |&cap| cap.max(finish))
-                    .saturating_add(horizon)
+                self.omission_boundary(cur, finish).saturating_add(horizon)
             };
             if event_at <= now_secs {
                 self.unlink(key_ref, prev, cur);
@@ -2564,6 +2557,7 @@ impl OwnershipShard {
         while cur != EMPTY {
             let node = *self.intervals.get(cur);
             let (first, finish) = self.get_times(cur, &node);
+            let finish = self.omission_boundary(cur, finish);
             let meta = self.owners.meta(node.owner_id());
             let rank = (
                 finish >= cutoff,
@@ -2584,6 +2578,16 @@ impl OwnershipShard {
             Some((prev, idx, rank)) if rank <= incoming => Ok((prev, idx, rank.0)),
             _ => Err(incoming.0),
         }
+    }
+
+    /// An interval's finish extended to its omission cap, if any.
+    fn omission_boundary(&self, idx: u32, finish: i64) -> i64 {
+        if self.omission_caps.len() == 0 {
+            return finish;
+        }
+        self.omission_caps
+            .get(&idx)
+            .map_or(finish, |&cap| cap.max(finish))
     }
 
     /// Count a `late_conflict` when validity changes over `[start, end)` at or
@@ -2697,7 +2701,8 @@ impl OwnershipShard {
                 .min_by_key(|(_, e)| (e.close_finish, e.first, Reverse(e.lease_id)))
                 .map(|(pos, _)| pos)
             {
-                entries[pos] = entry;
+                let dropped = std::mem::replace(&mut entries[pos], entry).expires_at;
+                self.raise_refusal_floor(dropped);
             }
         } else {
             let before = entries.capacity();
@@ -2720,7 +2725,7 @@ impl OwnershipShard {
     ) -> bool {
         let growth = self.owners.agent_growth(owner.agent_id) + self.evicted_close_growth(key_ref);
         if !self.admit(ev.connected, false, growth) {
-            self.raise_refusal_floor(finish);
+            self.raise_refusal_floor(finish.saturating_add(self.config.horizon_secs));
             return false;
         }
         let agent_idx = self.owners.intern_agent(owner.agent_id);
@@ -2741,16 +2746,19 @@ impl OwnershipShard {
         true
     }
 
-    fn raise_refusal_floor(&mut self, close_finish: i64) {
-        let until = close_finish.saturating_add(self.config.horizon_secs);
+    /// Record that terminal evidence expiring at `until` was dropped.
+    fn raise_refusal_floor(&mut self, until: i64) {
         self.evicted_close_refusal_floor = self.evicted_close_refusal_floor.max(until);
     }
 
-    /// Whether a history-cap replacement by a non-close must be refused
-    /// because a refused tombstone may still be needed.
-    fn refusal_floor_active(&self) -> bool {
+    /// Whether a fresh non-close lease first seen at `first_seen` must be
+    /// refused because it may be a stale `OPEN` of a lease whose terminal
+    /// evidence was dropped and would still be inside the horizon.
+    fn stale_open_refused(&self, first_seen: i64) -> bool {
         let floor = self.evicted_close_refusal_floor;
-        floor != i64::MIN && self.wheel.last_now.is_none_or(|now| now < floor)
+        floor != i64::MIN
+            && first_seen <= floor.saturating_sub(self.config.horizon_secs)
+            && self.wheel.last_now.is_none_or(|now| now < floor)
     }
 
     /// Address counterpart of [`Self::record_rejected_close`].
@@ -2764,7 +2772,7 @@ impl OwnershipShard {
     ) -> bool {
         let growth = self.owners.agent_growth(owner.agent_id) + self.addr_evicted_close_growth(key);
         if !self.admit(false, false, growth) {
-            self.raise_refusal_floor(finish);
+            self.raise_refusal_floor(finish.saturating_add(self.config.horizon_secs));
             return false;
         }
         let agent_idx = self.owners.intern_agent(owner.agent_id);
@@ -2809,7 +2817,8 @@ impl OwnershipShard {
                 .min_by_key(|(_, e)| (e.close_finish, e.first, Reverse(e.lease_id)))
                 .map(|(pos, _)| pos)
             {
-                entries[pos] = entry;
+                let dropped = std::mem::replace(&mut entries[pos], entry).expires_at;
+                self.raise_refusal_floor(dropped);
             }
         } else {
             let before = entries.capacity();
@@ -3271,16 +3280,27 @@ fn addr_lease_next_event(
     lease: &AddrLease,
     horizon: i64,
 ) -> i64 {
-    let at = lease.next_event(horizon);
-    if lease.is_active() || lease.closed || caps.len() == 0 {
-        return at;
+    if lease.is_active() {
+        return lease.finish;
+    }
+    addr_omission_boundary(caps, key, lease).saturating_add(horizon)
+}
+
+/// An address lease's finish extended to its omission cap, if any.
+fn addr_omission_boundary(
+    caps: &PeakMap<AddrLeaseId, i64>,
+    key: AddrKey,
+    lease: &AddrLease,
+) -> i64 {
+    if caps.len() == 0 {
+        return lease.finish;
     }
     caps.get(&AddrLeaseId {
         key,
         agent_idx: lease.agent_idx,
         lease_id: lease.lease_id,
     })
-    .map_or(at, |&cap| at.max(cap.saturating_add(horizon)))
+    .map_or(lease.finish, |&cap| cap.max(lease.finish))
 }
 
 fn addr_update_in(
