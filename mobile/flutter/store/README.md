@@ -12,9 +12,20 @@ Team IDs to git.
 
 - **Bundle ID / Application ID**: `com.serviceradar.mobile`
 - **Privacy Policy**: `https://serviceradar.cloud/privacy`
-- **iOS Export Compliance**: `ITSAppUsesNonExemptEncryption` is set to `false` in
-  `ios/Runner/Info.plist` (standard OS HTTPS/TLS + Apple-exempt authentication
-  and Keychain storage only).
+- **iOS Export Compliance**: `ITSAppUsesNonExemptEncryption` is set to `true` in
+  `ios/Runner/Info.plist`. The encryption inventory is:
+  - OS-provided HTTPS/TLS for API, authentication and HLS requests;
+  - Keychain storage for credentials;
+  - live camera WebRTC sessions, which use DTLS-SRTP from the bundled
+    `flutter_webrtc` / WebRTC (BoringSSL) library rather than the encryption
+    built into iOS.
+
+  All algorithms are standard (no proprietary cryptography). Because WebRTC
+  ships its own implementation, answer App Store Connect's export compliance
+  questions accordingly ("standard encryption algorithms instead of, or in
+  addition to, Apple's operating system") and complete any required export
+  documentation, such as the U.S. annual self-classification report, before
+  distribution.
 - **iOS Background Modes**: `audio` is declared in `ios/Runner/Info.plist`
   solely to satisfy Apple Picture-in-Picture background playback requirements;
   camera streams remain muted.

@@ -97,7 +97,7 @@ jobs:
               assert apk_package == "com.serviceradar.mobile", f"Built {variant} APK package is {apk_package!r}"
 
           info = plistlib.loads(pathlib.Path("ios/Runner/Info.plist").read_bytes())
-          assert info.get("ITSAppUsesNonExemptEncryption") is False
+          assert info.get("ITSAppUsesNonExemptEncryption") is True
           assert "audio" in info.get("UIBackgroundModes", [])
           for key in (
               "NSFaceIDUsageDescription",
