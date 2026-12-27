@@ -336,14 +336,13 @@ the MACs identify.
   revives it, and its source ids, MACs and address get no other record while no
   live device holds them. The deletion outlives the retention purge, which
   removes the device's data but keeps its name, hostname, address, identifiers
-  and sightings. An
-  agent whose id only the deleted device holds stays connected, but its check-in
-  does not restore the device. The purge keeps that agent and its checks. A
+  and sightings. An agent linked only to the deleted device stays connected.
+  Its check-in does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
   own. The devices found again are listed under
   [Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
-- Evidence that is only an address goes to a live device holding it, whatever
-  tombstones share it. With no live holder, the most recently deleted record at
+- Automatic ingestion sends address-only evidence to the live holder, even if
+  tombstones share the address. With no live holder, the most recently deleted record at
   that address decides: when an operator deleted it, nothing is created or
   restored there; when it was a later automatic deletion, such as an expiry, the
   usual rules apply, so an older operator deletion does not keep a device that

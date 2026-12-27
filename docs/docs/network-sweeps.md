@@ -273,7 +273,7 @@ shows every sighting, including acknowledged ones.
 
 | Action | Effect | Permission |
 | --- | --- | --- |
-| **Restore** | Returns the device to inventory and clears its sightings. | `devices.update` |
+| **Restore** | Returns the device to inventory, clears its sightings and reactivates cameras retired by the deletion. Cameras removed separately stay removed. If reactivation fails, the device stays deleted and retains its sightings. | `devices.update` |
 | **Add as new device** | Adds a separate device at the reported address and acknowledges the deleted device's current sightings. The deleted device stays deleted. Later sweeps update the new device. | `devices.create` |
 | **Keep deleted** | Acknowledges the device's current sightings and leaves it deleted. | `devices.update` |
 

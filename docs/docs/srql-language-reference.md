@@ -707,20 +707,21 @@ is deleted after a grace period, unless the query asks for it with
 
 ### deleted_device_sightings
 
-A device that an operator deletes stays deleted, even when something still finds
-it. Each row here is one observer that found one deleted device. A repeat
-updates the row and raises `seen_count`, so the rows are current state, not
-history. Restoring the device removes its rows. The rows are stored in CNPG, so
-the query works with StarRocks on or off.
+Each row represents one deleted device and one observer, identified by
+`observer_kind` and `observer_ref`. A repeat updates the row and increments
+`seen_count`. The address, hostname and MAC each retain their most recent
+reported value by observation time. A delayed report can therefore update a
+hostname without moving `last_seen_at` forward. Restoring the device removes
+its rows. The query reads CNPG with StarRocks on or off.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
 | `device_uid` | | The deleted device |
 | `address` | | Address at which it was found |
 | `hostname` | | Hostname the observer last reported |
-| `mac` | | MAC the observer last reported, in any notation |
+| `mac` | | Reported MAC in uppercase hexadecimal. Filters accept other MAC notations. Agent check-ins omit locally administered MACs. |
 | `observer_kind` | | `sweep`, `mapper`, `sync`, `camera` or `agent` |
-| `observer_ref` | | The sweep group, discovery job, integration source, camera plugin assignment or agent id |
+| `observer_ref` | | Sweep group, discovery job, integration source, camera plugin assignment or agent ID. Discovery and camera reports can identify the reporting agent when the job or assignment is missing. |
 | `acknowledged` | | `true` after an operator chose to keep the device deleted or added a new device at its address. Returns to `false` when the reported hostname or MAC changes |
 | `acknowledged_by` | | The operator who acknowledged it |
 | `seen_count` | | How often the observer found the device |
