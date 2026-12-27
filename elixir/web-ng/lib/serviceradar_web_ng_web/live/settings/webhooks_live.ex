@@ -202,7 +202,9 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
                 Applied revision {String.slice(@selected.applied_revision, 0, 12)} at {@selected.applied_at} UTC
               </p>
               <p
-                :if={@health.receiver.desired && @selected.applied_revision != @health.receiver.desired}
+                :if={
+                  @health.receiver.desired && @selected.applied_revision != @health.receiver.desired
+                }
                 class="text-warning"
               >
                 Pending revision {String.slice(@health.receiver.desired, 0, 12)}

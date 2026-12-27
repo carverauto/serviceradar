@@ -42,8 +42,7 @@ defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
          instance when is_binary(instance) <- header(headers, "sr-addon-instance"),
          {:ok, %{"assignment" => ^instance} = record} <- Jason.decode(bytes),
          {:ok, assignment} <- Ecto.UUID.cast(instance),
-         {:ok,
-          %{enabled: true, agent_uid: ^agent, addon_id: "webhook", addon_package: package}} <-
+         {:ok, %{enabled: true, agent_uid: ^agent, addon_id: "webhook", addon_package: package}} <-
            Ash.get(AddonAssignment, assignment, actor: @actor, load: [:addon_package]),
          true <- Edge.relay_approved?(package) do
       apply_record(record, assignment)
