@@ -49,7 +49,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_form, to_form(%{}, as: :binding))
     |> assign(:binding_choice_notice, nil)
     |> assign(:binding_choice_count, 0)
-    |> assign(:binding_host_labels, %{})
     |> assign(:binding_review, nil)
     |> assign(:binding_review_display, :modal)
     |> assign(:binding_error, nil)
@@ -274,14 +273,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp apply_prepared(socket, request, {:ok, %{review: review, review_digest: digest}}, changed?)
        when is_map(review) and is_binary(digest) do
-    labels = socket.assigns.binding_host_labels
 
     socket
     |> assign(:binding_error, nil)
     |> assign(:binding_review_display, :modal)
     |> assign(:binding_review, %{
       template_name: get_in(review, ["attributes", "reviewed_launch_snapshot", "template", "name"]),
-      selected_labels: Enum.map(request["membership_ids"], &Map.get(labels, &1, &1)),
+      selected_labels: Enum.map(review["selected_memberships"], &"#{&1["host_name"]} (#{&1["awx_host_id"]})"),
       request: request,
       review: review,
       digest: digest,
@@ -485,7 +483,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_error, nil)
     |> assign(:binding_pending, nil)
     |> assign(:binding_choice_count, 0)
-    |> assign(:binding_host_labels, %{})
     |> assign(:binding_choice_notice, nil)
     |> stream(:binding_choices, [], reset: true)
   end
@@ -599,7 +596,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
       socket
       |> assign(:binding_choice_count, length(choices))
-      |> assign(:binding_host_labels, Map.new(choices, &{to_string(&1.id), "#{&1.host_name} (#{&1.awx_host_id})"}))
       |> assign(
         :binding_choice_notice,
         if(choices == [],
@@ -630,7 +626,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   defp put_choices_notice(socket, notice) do
     socket
     |> assign(:binding_choice_count, 0)
-    |> assign(:binding_host_labels, %{})
     |> assign(:binding_choice_notice, notice)
     |> stream(:binding_choices, [], reset: true)
   end

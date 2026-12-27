@@ -303,7 +303,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     assert_receive {:prepare, user_id, ^expected_request}
     assert user_id == user.id
     assert has_element?(view, "#ansible-binding-review", "CHG-0001")
-    assert has_element?(view, "#ansible-binding-selected-hosts", "host03.example.com (103)")
+    assert has_element?(view, "#ansible-binding-selected-hosts", "host03-renamed.example.com (103)")
+    refute has_element?(view, "#ansible-binding-selected-hosts", "host03.example.com (103)")
     assert has_element?(view, "#ansible-binding-details:not([open])", "group01")
     assert has_element?(view, "#ansible-binding-review-digest", @review_digest_1)
     refute_receive {:create, _, _}
@@ -488,7 +489,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     assert has_element?(
              view,
              "#ansible-binding-review-inline #ansible-binding-selected-hosts",
-             "host03.example.com (103)"
+             "host03-renamed.example.com (103)"
            )
 
     assert has_element?(view, "#ansible-binding-review-inline #ansible-binding-review-digest", @review_digest_1)
@@ -884,7 +885,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
         "review_metadata" => %{"review_ticket" => "CHG-0001"},
         "reviewed_launch_snapshot" => %{"template" => %{"id" => 42, "name" => "Patch hosts (verified)"}}
       },
-      "approval_ttl_seconds" => 3_600
+      "approval_ttl_seconds" => 3_600,
+      "selected_memberships" => [
+        %{"membership_id" => @approved_id, "awx_host_id" => "103", "host_name" => "host03-renamed.example.com"}
+      ]
     }
   end
 
