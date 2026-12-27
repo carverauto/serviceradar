@@ -1958,3 +1958,228 @@ fn map_estimates_cover_real_allocation_through_deletion_churn() {
         "churn never resized a table with tombstones"
     );
 }
+
+#[test]
+fn delayed_renew_after_post_expiry_omission_snapshot_stays_closed() {
+    let o = owner(b"agent-snap", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(201), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr = AddrKey::new(1, ip6(202));
+    let addr_ev = EventKey::Address(addr);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 900,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+
+    // Socket: open [0, 60), expire at 61, empty snapshot at 70, delayed renew at 50 TTL 60.
+    shard
+        .apply_event(&o, &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false))
+        .unwrap();
+    shard.advance_time(61);
+    assert!(shard.begin_snapshot(b"agent-snap", 70));
+    assert_eq!(shard.complete_snapshot(b"agent-snap"), 0);
+    assert_eq!(
+        shard.apply_event(&o, &socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 50, 60, false)),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().snapshot_omitted_closed, 1);
+    assert!(!shard.is_address_monitored(1, ip6(201)));
+    assert_eq!(
+        shard.lookup_with_skew(&LookupKey::Endpoint(sock), 70, 0),
+        LookupOutcome::NotFound
+    );
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 69, 0) {
+        LookupOutcome::Found { finish, closed, .. } => {
+            assert_eq!(finish, 70);
+            assert!(closed);
+        }
+        other => panic!("expected closed interval clamped to 70, got {other:?}"),
+    }
+    // Later renewal still sees terminal closure.
+    assert_eq!(
+        shard.apply_event(&o, &socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 80, 60, false)),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 1);
+    assert!(!shard.is_address_monitored(1, ip6(201)));
+    assert_accounting(&shard);
+
+    // Address: open [0, 60), expire at 61, empty snapshot at 70, delayed renew at 50 TTL 60.
+    shard
+        .apply_event(
+            &o,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 0, 60, false),
+        )
+        .unwrap();
+    shard.advance_time(61);
+    assert!(shard.begin_snapshot(b"agent-snap", 70));
+    assert_eq!(shard.complete_snapshot(b"agent-snap"), 0);
+    assert_eq!(
+        shard.apply_event(
+            &o,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 50, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().snapshot_omitted_closed, 2);
+    assert!(!shard.is_address_monitored(1, ip6(202)));
+    assert_eq!(
+        shard.apply_event(
+            &o,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 80, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 2);
+    assert!(!shard.is_address_monitored(1, ip6(202)));
+    assert_accounting(&shard);
+
+    shard.advance_time(970);
+    assert_eq!(shard.key_count(), 0);
+    assert!(!shard.is_address_monitored(1, ip6(202)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn evicted_closed_lease_does_not_resurrect_on_redelivered_open() {
+    let o_a = owner(b"agent-a", 1, b"", b"");
+    let o_b = owner(b"agent-b", 2, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(203), 8080);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr = AddrKey::new(1, ip6(204));
+    let addr_ev = EventKey::Address(addr);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 900,
+        ..ShardConfig::default()
+    });
+    assert_eq!(shard.memory_stats().sidecars_bytes, 0);
+    shard.advance_time(0);
+
+    // Socket: A opens (0, TTL 600), closes at 10, B (20..30) evicts A inside horizon.
+    shard
+        .apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 600, false),
+        )
+        .unwrap();
+    shard
+        .apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Close, sock_ev, 1, 0, 10, 600, true),
+        )
+        .unwrap();
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::Open, sock_ev, 2, 20, 20, 10, false),
+        )
+        .unwrap();
+    assert_eq!(shard.stats().history_evicted, 1);
+    assert_accounting(&shard);
+
+    // Redelivering A's original OPEN(0, TTL 600) must not resurrect A or evict B.
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 600, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 1);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 5), None);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 25), Some(2));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 500), None);
+    assert_accounting(&shard);
+
+    // Address: A opens (0, TTL 600), closes at 10, B (20..30) evicts A inside horizon.
+    shard
+        .apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 11, 0, 0, 600, false),
+        )
+        .unwrap();
+    shard
+        .apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrClose, addr_ev, 11, 0, 10, 600, true),
+        )
+        .unwrap();
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 12, 20, 20, 10, false),
+        )
+        .unwrap();
+    assert_eq!(shard.stats().history_evicted, 2);
+    shard.advance_time(31);
+    assert!(!shard.is_address_monitored(1, ip6(204)));
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 11, 0, 0, 600, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 2);
+    assert!(!shard.is_address_monitored(1, ip6(204)));
+    assert_accounting(&shard);
+
+    // Tombstones retire at horizon expiry and remaining keys clean up.
+    shard.advance_time(910);
+    assert_accounting(&shard);
+    shard.advance_time(930);
+    assert_eq!(shard.key_count(), 0);
+    assert!(!shard.is_address_monitored(1, ip6(204)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn single_owner_late_validity_shrink_counts_late_conflict() {
+    let mut shard = OwnershipShard::new(ShardConfig {
+        late_cutoff_secs: Some(150),
+        ..ShardConfig::default()
+    });
+    let a = owner(b"agent-single", 1, b"", b"");
+    let k1 = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(205), 80));
+    let k2 = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(206), 80));
+    let k3 = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(207), 80));
+
+    // Single-owner insertion and renewal extension do not count as late conflicts.
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Open, k1, 1, 0, 0, 600, false))
+        .unwrap();
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Renew, k1, 1, 0, 100, 700, false))
+        .unwrap();
+    assert_eq!(shard.stats().late_conflicts, 0);
+
+    // Closing strictly after the cutoff does not count.
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Close, k1, 1, 0, 200, 600, true))
+        .unwrap();
+    assert_eq!(shard.stats().late_conflicts, 0);
+
+    // Earlier close shrinking validity before the cutoff counts even with one owner.
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Close, k1, 1, 0, 100, 600, true))
+        .unwrap();
+    assert_eq!(shard.stats().late_conflicts, 1);
+
+    // Omission snapshot shrinking single owner's validity before the cutoff counts.
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Open, k2, 2, 0, 0, 600, false))
+        .unwrap();
+    assert!(shard.begin_snapshot(b"agent-single", 100));
+    assert_eq!(shard.complete_snapshot(b"agent-single"), 1);
+    assert_eq!(shard.stats().late_conflicts, 2);
+
+    // Omission snapshot after the cutoff does not count.
+    shard
+        .apply_event(&a, &socket_ev(LeaseOp::Open, k3, 3, 0, 0, 600, false))
+        .unwrap();
+    assert!(shard.begin_snapshot(b"agent-single", 200));
+    assert_eq!(shard.complete_snapshot(b"agent-single"), 1);
+    assert_eq!(shard.stats().late_conflicts, 2);
+}

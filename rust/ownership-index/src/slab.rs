@@ -240,8 +240,8 @@ impl<K: Eq + Hash + Copy, V> PeakMap<K, V> {
     }
 
     pub(crate) fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
-        if !self.map.contains_key(&key) {
-            self.map.insert(key, value());
+        if let std::collections::hash_map::Entry::Vacant(e) = self.map.entry(key) {
+            e.insert(value());
             self.observe();
         }
         self.map.get_mut(&key).expect("entry was just ensured")
