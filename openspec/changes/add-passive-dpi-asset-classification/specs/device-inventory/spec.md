@@ -13,7 +13,7 @@ Allowed `device_class` labels SHALL include IT/IoT classes (`printer`, `ip_camer
 - **THEN** persistence retains the bounded highest-priority / most-recent entries without unbounded JSONB growth
 
 ### Requirement: Shared rule-pack fusion in core enrichment
-`ServiceRadar.Inventory.DeviceEnrichmentRules` SHALL load the same versioned YAML rule-pack format used by `serviceradar-netprobe` (plus operator overrides under `/var/lib/serviceradar/rules/device-enrichment/*.yaml`) under bounded `YAMLDocument.decode/2` limits, fusing passive DPI observations with `MacVendor` IEEE OUI, active SNMP `sysDescr`/`sysObjectID`, mDNS, and Recog evidence using deterministic `(-priority, rule_id)` ordering.
+`ServiceRadar.Inventory.DeviceEnrichmentRules` SHALL load the same versioned JSON classification rule pack used by `serviceradar-netprobe` under bounded byte-size and nesting limits, rejecting a pack whose computed SHA-256 does not match its declared `sha256` digest. The existing YAML device-enrichment rules (including operator overrides under `/var/lib/serviceradar/rules/device-enrichment/*.yaml`) SHALL remain a separate input decoded under bounded `YAMLDocument.decode/2` limits. Core SHALL fuse passive DPI observations with `MacVendor` IEEE OUI, active SNMP `sysDescr`/`sysObjectID`, mDNS, and Recog evidence using deterministic `(-priority, rule_id)` ordering.
 
 #### Scenario: Core fusion combines passive DHCP and active SNMP evidence
 - **WHEN** a device carries both a passive `dhcp` classification signal and an active SNMP `sysObjectID` match

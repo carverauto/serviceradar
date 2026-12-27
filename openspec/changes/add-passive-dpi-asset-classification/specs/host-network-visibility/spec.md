@@ -2,7 +2,7 @@
 
 ### Requirement: Bounded single-NIC passive tapping and resource invariants
 `serviceradar-netprobe` MUST inspect traffic on default-route interfaces solely through non-blocking TC `TC_ACT_OK` tapping (via #3884 `netprobe_tc_packet_tap`) with eBPF early-exit, an atomic per-flow copy budget, a fixed per-CPU perf ring, and bounded per-CPU poll fairness.
-Non-IP frames (except ARP/NDP census traffic and L2 PROFINET DCP `0x8892` when explicitly enabled for the interface), non-TCP/UDP packets, and zero-payload packets MUST exit in eBPF with zero copy. The atomic per-flow `redirect_budget` MUST default to at most 16 packets per flow (adaptively scaling down to 1 under CPU pressure), `TAP_SNAPLEN` MUST be at most 2048 bytes, and the per-CPU perf ring MUST remain fixed at 128 KiB per CPU with silent non-blocking drops counted per CPU. Userspace readers MUST drain a bounded number of frames per CPU per poll quantum in round-robin order before re-checking shutdown flags.
+Non-IP frames, non-TCP/UDP packets, and zero-payload packets MUST exit in eBPF with zero copy, except ARP/NDP frames handled by the existing census path and L2 PROFINET DCP `0x8892` frames when `profinet_dcp` is explicitly enabled for the interface; these exemptions apply to the entire early-exit predicate. The atomic per-flow `redirect_budget` MUST default to at most 16 packets per flow (adaptively scaling down to 1 under CPU pressure), `TAP_SNAPLEN` MUST be at most 2048 bytes, and the per-CPU perf ring MUST remain fixed at 128 KiB per CPU with silent non-blocking drops counted per CPU. Userspace readers MUST drain a bounded number of frames per CPU per poll quantum in round-robin order before re-checking shutdown flags.
 
 #### Scenario: Default-route host never delays or drops forwarded traffic
 - **WHEN** `serviceradar-netprobe` runs passive classification on a single-NIC host carrying the default route
@@ -40,13 +40,18 @@ Dissectors MUST NOT classify flows solely by port number. Each dissector MUST ha
 - **THEN** no Modbus, IPP, JetDirect, or RTSP classification event is emitted
 
 ### Requirement: Phase 1 IT and IoT passive dissectors
-`serviceradar-netprobe` SHALL provide independently toggleable passive dissectors for DHCPv4/DHCPv6 (Options 55/ORO, 60/16 Vendor Class, 12/39 Hostname, 61 Client ID), SSDP/UPnP (`SERVER`, `ST`/`NT`, `USN` type token), NetBIOS/NBNS (role suffixes), LLMNR (reusing `mdns.rs` jump limits), IPP/JetDirect (binary IPP or `@PJL`), RTSP/ONVIF WS-Discovery (`Server`, `Types`, allowlisted `onvif://` `hardware`/`name` scopes), SIP/SDP (`Server`/`User-Agent`, media presence), and passive SNMP (`sysDescr`/`sysObjectID` via bounded non-recursive BER decoding).
+`serviceradar-netprobe` SHALL provide independently toggleable passive dissectors for DHCPv4/DHCPv6 (option presence/order, Options 55/ORO, DUID type and Option 16 enterprise number; Options 60/16 Vendor Class data, 12/39 Hostname/FQDN, and 61 Client ID only on opt-in), SSDP/UPnP (`SERVER`, `ST`/`NT`, `USN` type token), NetBIOS/NBNS (role suffixes), LLMNR (reusing `mdns.rs` jump limits), IPP/JetDirect (binary IPP or `@PJL`), RTSP/ONVIF WS-Discovery (`Server`, `Types`, allowlisted `onvif://` `hardware`/`name` scopes), SIP/SDP (`Server`/`User-Agent`, media presence), and passive SNMP (`sysDescr`/`sysObjectID` via bounded non-recursive BER decoding).
 Community strings, SIP URIs, phone numbers, credentials, and non-allowlisted scopes MUST NOT be retained or emitted.
+Identifying free-text fields (DHCP Option 12/39 hostnames and FQDNs, Option 60/16 vendor-class strings, Option 61 client IDs, NBNS names, LLMNR QNAMEs, SSDP `USN` UUIDs, OT serial numbers, OPC UA full URLs, and PROFINET NameOfStation) MUST NOT be parsed, matched, cached, or emitted unless the corresponding `VisibilityProfile.dpi.capture.*` flag is `true` (default `false`); classification MUST otherwise rely on permitted non-identifying protocol and option-code signals.
 
-#### Scenario: DHCP Option 55 and Option 60 classify without leaking raw values
-- **WHEN** a DHCPv4 Discover packet carrying Option 55 and an Option 60 vendor class string for a synthetic printer is observed under a default `VisibilityProfile`
-- **THEN** `netprobe` matches the Option 55 and Option 60 signals locally against the rule pack and emits the normalized `device_class`, `vendor_name`, rule ID, and `evidence_sources`
-- **AND** raw Option 60 and Option 12 values are omitted from the wire unless the corresponding `VisibilityProfile.dpi.capture.*` flag is enabled
+#### Scenario: Default profile classifies DHCP from option codes without parsing identifying strings
+- **WHEN** a DHCPv4 Discover packet carrying Option 55, an Option 60 vendor class string, and an Option 12 hostname for a synthetic printer is observed under a default `VisibilityProfile`
+- **THEN** `netprobe` matches the Option 55 parameter request list and option order locally against the rule pack and emits the normalized `device_class`, rule ID, and `evidence_sources`
+- **AND** the Option 60 and Option 12 values are skipped without being parsed, matched, cached, or emitted
+
+#### Scenario: Opted-in vendor class contributes evidence
+- **WHEN** the same DHCPv4 Discover is observed under a `VisibilityProfile` with the Option 60 `dpi.capture.*` flag set to `true`
+- **THEN** `netprobe` MAY match the Option 60 string against the rule pack and emit it, while Option 12 stays skipped unless its own flag is enabled
 
 #### Scenario: Passive SNMP extracts sysObjectID and drops community string
 - **WHEN** an SNMPv2c GetResponse carrying `sysDescr` and `sysObjectID` is observed on an enabled mirror interface
@@ -67,7 +72,7 @@ All dissectors MUST be implemented solely from open specifications; external pub
 - **THEN** L2 EtherType `0x8892` frames exit in eBPF with zero copy
 
 ### Requirement: Versioned multi-signal classification rule pack and fusion engine
-`serviceradar-netprobe` SHALL fuse signals from DHCP, SSDP, NBNS, LLMNR, IPP/JetDirect, RTSP/ONVIF, SIP/SDP, passive SNMP, OT dissectors, mDNS, p0f, TLS JA4/JA4S, SSH HASSH, Recog, Satori, and observed L7/OT protocols (delegating IEEE OUI lookup solely to core `MacVendor`) inside a bounded LRU host-signal cache using a versioned, declarative classification rule pack (`schema_version`, `pack_version`, `sha256` digest).
+`serviceradar-netprobe` SHALL fuse signals from DHCP, SSDP, NBNS, LLMNR, IPP/JetDirect, RTSP/ONVIF, SIP/SDP, passive SNMP, OT dissectors, mDNS, p0f, TLS JA4/JA4S, SSH HASSH, Recog, Satori, and observed L7/OT protocols (delegating IEEE OUI lookup solely to core `MacVendor`) inside a bounded LRU host-signal cache using a versioned, declarative JSON classification rule pack (`schema_version`, `pack_version`, SHA-256 `sha256` digest) that carries no OUI table.
 Signals MUST be grouped into independent evidence families so repeated packets from one protocol cannot inflate confidence. Hardware/self-identifying families MUST outrank generic stack/OUI signals, conflicting high-weight families MUST preserve disagreement metadata and cap confidence, and conflicting models for the same MAC MUST omit `model` rather than pick arbitrarily. `PingAck` MUST report the loaded rule-pack version and digest.
 
 #### Scenario: Repeated packets from one protocol do not inflate confidence
@@ -75,8 +80,12 @@ Signals MUST be grouped into independent evidence families so repeated packets f
 - **THEN** the host's classification confidence reflects a single `l7_protocol` evidence family observation
 
 #### Scenario: Conflicting evidence families cap confidence and record disagreement
-- **WHEN** a host presents a strong `ot_identity` signal indicating a PLC and a conflicting `tcp_p0f` signal indicating a generic Linux server
-- **THEN** `ot_identity` wins the classification, both signals remain in `evidence_sources`, disagreement is flagged, and confidence is capped per the rule-pack disagreement policy
+- **WHEN** a host presents a high-weight `ot_identity` signal indicating a PLC and a conflicting high-weight `snmp` `sysObjectID` signal indicating a network switch
+- **THEN** both signals remain in `evidence_sources`, disagreement is flagged, and confidence is capped per the rule-pack disagreement policy
+
+#### Scenario: Generic stack evidence does not cap a self-identifying classification
+- **WHEN** a host presents a high-weight `ot_identity` signal indicating a PLC and a `tcp_p0f` signal indicating a Linux network stack
+- **THEN** `ot_identity` wins the classification without a disagreement cap
 
 ### Requirement: Visibility Profile controls for passive classification budgets
 `VisibilityProfile` MUST expose explicit, `AshPaperTrail`-audited controls for passive classification dissectors, `max_events_per_sec`, `cpu_budget_pct`, `sample_interval_ms`, `allow_passive_host_creation`, and per-field `dpi.capture.*` opt-ins, enforced at runtime without requiring sidecar restart when disabling dissectors or lowering budgets.

@@ -5,7 +5,7 @@ The Inventory view and Device Details Network Visibility card (`visibility_compo
 The `@dpi_protocols` display catalog MUST cover all enabled Phase 1 and Phase 2 protocols.
 
 #### Scenario: Device Details displays classification evidence and disagreement
-- **WHEN** an operator views a device classified by `ot_identity` with a conflicting `tcp_p0f` observation
+- **WHEN** an operator views a device whose high-weight `ot_identity` evidence conflicts with high-weight `snmp` evidence
 - **THEN** the Network Visibility card shows the winning `device_class`, Purdue level, firmware version, confidence, observed protocol badges, and both evidence entries with a visible disagreement indicator
 
 ### Requirement: Visibility Profiles expose passive classification controls
