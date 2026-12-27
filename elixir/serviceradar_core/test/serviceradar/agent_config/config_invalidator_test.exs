@@ -381,7 +381,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
       start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
     end
 
-    {_pid, server} =
+    {pid, server} =
       start_invalidator(parent,
         cache: fn type, partition, agents ->
           send(parent, {:cache_partition, type, partition, agents})
@@ -399,7 +399,25 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     Phoenix.PubSub.broadcast(
       ServiceRadar.PubSub,
       "agent:registrations",
+      {:agent_disconnected, "agent-01"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
       {:agent_disconnected_in_partition, "agent-01", "part-a"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_unregistered, "agent-01"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_status_changed, "agent-01", :disconnected}
     )
 
     Phoenix.PubSub.broadcast(
@@ -415,6 +433,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     assert_receive {:scope_pushed, :snmp, {:partition, "part-b", :all_online}}
     assert_receive {:telemetry, _, %{status: :ok}}
     refute_received {:scope_pushed, :snmp, :all_online}
+    assert Process.alive?(pid)
   end
 
   defp fire_when_scheduled(server) do
