@@ -81,5 +81,4 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
   defp stringify(value), do: value
 
   defp value(map, key) when is_map(map), do: Map.get(map, key) || Map.get(map, to_string(key))
-  defp value(_map, _key), do: nil
 end
