@@ -189,6 +189,21 @@ defmodule ServiceRadar.PrefixTags.ManualIntegrationTest do
              Store.lookup("10.230.1.43", "manual")
   end
 
+  test "list returns the tags of a source in prefix order" do
+    created_ids =
+      for prefix <- ["2001:db8::/32", "203.0.113.0/24", "192.0.2.0/24"] do
+        assert {:ok, tag} =
+                 Manual.create(%{prefix: prefix, tags: ["site:list-order"]}, actor: @manager)
+
+        tag.id
+      end
+
+    assert {:ok, tags} = Manual.list(actor: @manager)
+
+    listed = for tag <- tags, tag.id in created_ids, do: tag.prefix
+    assert listed == ["192.0.2.0/24", "203.0.113.0/24", "2001:db8::/32"]
+  end
+
   defp snapshot_count(snapshot_id) do
     assert {:ok, snapshot} = Snapshot.by_id(%{id: snapshot_id}, actor: @system)
     snapshot.record_count
