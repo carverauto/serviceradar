@@ -181,6 +181,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
          :ok <- validate_non_list_fields(parts.entity, parts.filters),
+         :ok <- reject_unsupported_lists(parts.filters),
          :ok <-
            validate_downsample(
              parts.entity,
@@ -228,43 +229,57 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp token_key(token), do: token |> String.trim_leading("!") |> String.split(":", parts: 2) |> hd() |> String.downcase()
 
-  @doc "Splits an SRQL query into tokens on whitespace outside double quotes."
+  @doc """
+  Splits an SRQL query into tokens on whitespace outside double quotes. A list that
+  follows a field's colon is one token up to its closing delimiter, and inside it
+  single quotes group text as well.
+  """
   @spec tokenize(String.t()) :: [String.t()]
   def tokenize(""), do: []
 
   def tokenize(query) when is_binary(query) do
-    {tokens_rev, current, _in_quotes, _escaped} =
+    {tokens_rev, current, _quote, _depth, _escaped} =
       query
       |> String.graphemes()
-      |> Enum.reduce({[], "", false, false}, fn ch, {tokens_rev, current, in_quotes, escaped} ->
-        cond do
-          escaped ->
-            {tokens_rev, current <> ch, in_quotes, false}
-
-          ch == "\\" ->
-            {tokens_rev, current <> ch, in_quotes, true}
-
-          ch == "\"" ->
-            {tokens_rev, current <> ch, not in_quotes, false}
-
-          String.match?(ch, ~r/\s/) and not in_quotes ->
-            {updated_tokens, updated_current, updated_quotes} =
-              push_token(tokens_rev, current, in_quotes)
-
-            {updated_tokens, updated_current, updated_quotes, false}
-
-          true ->
-            {tokens_rev, current <> ch, in_quotes, false}
-        end
-      end)
+      |> Enum.reduce({[], "", nil, 0, false}, &tokenize_char/2)
 
     tokens_rev
     |> finalize_tokens(current)
     |> Enum.reverse()
   end
 
-  defp push_token(tokens_rev, "", in_quotes), do: {tokens_rev, "", in_quotes}
-  defp push_token(tokens_rev, current, in_quotes), do: {[current | tokens_rev], "", in_quotes}
+  defp tokenize_char(ch, {tokens_rev, current, quote, depth, true}),
+    do: {tokens_rev, current <> ch, quote, depth, false}
+
+  defp tokenize_char("\\", {tokens_rev, current, quote, depth, false}),
+    do: {tokens_rev, current <> "\\", quote, depth, true}
+
+  defp tokenize_char(ch, {tokens_rev, current, quote, depth, false}) when is_binary(quote),
+    do: {tokens_rev, current <> ch, if(ch == quote, do: nil, else: quote), depth, false}
+
+  defp tokenize_char(ch, {tokens_rev, current, nil, depth, false}) do
+    cond do
+      ch == "\"" or (ch == "'" and depth > 0) ->
+        {tokens_rev, current <> ch, ch, depth, false}
+
+      ch in ["(", "["] and (depth > 0 or list_start?(current)) ->
+        {tokens_rev, current <> ch, nil, depth + 1, false}
+
+      ch in [")", "]"] and depth > 0 ->
+        {tokens_rev, current <> ch, nil, depth - 1, false}
+
+      depth == 0 and String.match?(ch, ~r/\s/) ->
+        {push_token(tokens_rev, current), "", nil, 0, false}
+
+      true ->
+        {tokens_rev, current <> ch, nil, depth, false}
+    end
+  end
+
+  defp list_start?(current), do: String.match?(current, ~r/^!?[^\s:]+:$/)
+
+  defp push_token(tokens_rev, ""), do: tokens_rev
+  defp push_token(tokens_rev, current), do: [current | tokens_rev]
   defp finalize_tokens(tokens_rev, ""), do: tokens_rev
   defp finalize_tokens(tokens_rev, current), do: [current | tokens_rev]
 
@@ -941,15 +956,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       [field, value] ->
         {field, negated} = parse_filter_field(field)
         raw_value = String.trim(value)
-        list? = list_syntax?(raw_value)
+        list = list_kind(raw_value)
 
-        case parse_filter_value(negated, raw_value, String.downcase(field)) do
+        case parse_filter_value(negated, raw_value, list, String.downcase(field)) do
           {:ok, op, final_value} ->
             filter = %{
               "field" => String.downcase(field),
               "op" => op,
               "value" => final_value,
-              "list?" => list?
+              "list" => list
             }
 
             {:ok, %{acc | filters: acc.filters ++ [filter]}}
@@ -963,9 +978,21 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp list_syntax?(value) when is_binary(value) do
-    (String.starts_with?(value, "(") and String.ends_with?(value, ")")) or
-      (String.starts_with?(value, "[") and String.ends_with?(value, "]"))
+  defp list_kind(value) do
+    cond do
+      String.starts_with?(value, "(") and String.ends_with?(value, ")") and byte_size(value) > 1 ->
+        inner = binary_part(value, 1, byte_size(value) - 2)
+
+        if String.contains?(inner, "'") or String.match?(inner, ~r/[\s%]|(^|,)"?[<>]/),
+          do: :unsupported,
+          else: :editable
+
+      String.starts_with?(value, ["(", "["]) ->
+        :unsupported
+
+      true ->
+        nil
+    end
   end
 
   defp unwrap_contains_like("%" <> rest) do
@@ -989,12 +1016,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp parse_filter_value(negated, raw_value, field) do
+  defp parse_filter_value(negated, raw_value, list, field) do
     value = maybe_unquote(raw_value)
 
     cond do
-      list_syntax?(raw_value) ->
-        parse_list_value(negated, raw_value)
+      list != nil ->
+        op = if negated, do: "not_equals", else: "equals"
+        {:ok, op, String.slice(raw_value, 1..-2//1)}
 
       String.starts_with?(value, ">=") ->
         if negated,
@@ -1029,23 +1057,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       true ->
         op = if negated, do: "not_equals", else: "equals"
         {:ok, op, String.replace(value, "\\ ", " ")}
-    end
-  end
-
-  # List items keep their quotes here, and `build/1` writes a list of one back as a
-  # single value. A quoted item with whitespace would be quoted twice, and one with a
-  # wildcard or comparison sign would stop being compared as it is, so the query is
-  # left to the text editor.
-  defp parse_list_value(negated, raw_value) do
-    inner =
-      raw_value
-      |> String.slice(1..-2//1)
-      |> String.replace("\\ ", " ")
-
-    if String.contains?(inner, ["\"", "'"]) and String.match?(inner, ~r/[\s%<>]/) do
-      {:error, :unsupported_list}
-    else
-      {:ok, if(negated, do: "not_equals", else: "equals"), inner}
     end
   end
 
@@ -1189,10 +1200,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     invalid? =
       Enum.any?(filters, fn filter ->
-        Map.get(filter, "list?", false) and Map.get(filter, "field") in non_list_fields
+        Map.get(filter, "list") != nil and Map.get(filter, "field") in non_list_fields
       end)
 
     if invalid?, do: {:error, :invalid_filter}, else: :ok
+  end
+
+  defp reject_unsupported_lists(filters) do
+    if Enum.any?(filters, &(Map.get(&1, "list") == :unsupported)),
+      do: {:error, :unsupported_list},
+      else: :ok
   end
 
   defp normalize_filters(entity, filters) when is_list(filters) do

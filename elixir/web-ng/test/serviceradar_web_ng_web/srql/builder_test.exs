@@ -72,46 +72,43 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert {:ok, ^parsed} = Builder.parse(rebuilt)
   end
 
-  test "a list is editable only when the builder writes back the same values" do
-    for prefix <- ["", "!"] do
-      for {list, written} <- [
-            {~S|(Example)|, ~S|Example|},
-            {~S|[Example]|, ~S|Example|},
-            {~S|("Example")|, ~S|"Example"|},
-            {~S|["Example"]|, ~S|"Example"|},
-            {~S|('Example')|, ~S|'Example'|},
-            {~S|['Example']|, ~S|'Example'|},
-            {~S|(Example,Other)|, ~S|(Example,Other)|},
-            {~S|[Example,Other]|, ~S|(Example,Other)|},
-            {~S|("Example","Other")|, ~S|("Example","Other")|},
-            {~S|['Example','Other']|, ~S|('Example','Other')|}
-          ] do
-        query = "in:devices #{prefix}vendor_name:#{list}"
-        assert {:ok, state} = Builder.parse(query), query
+  test "a list is editable only in the form the builder writes back" do
+    for {query, written} <- [
+          {~S|in:devices vendor_name:(Example,Other)|,
+           ~S|in:devices vendor_name:(Example,Other) sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("Example","Other")|,
+           ~S|in:devices vendor_name:("Example","Other") sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:(Example)|, ~S|in:devices vendor_name:Example sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:("Example")|, ~S|in:devices vendor_name:"Example" sort:last_seen:desc limit:100|},
+          {~S|in:devices !vendor_name:(Example,Other)|,
+           ~S|in:devices !vendor_name:(Example,Other) sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:O'Brien limit:10|, ~S|in:devices vendor_name:O'Brien sort:last_seen:desc limit:10|}
+        ] do
+      assert {:ok, state} = Builder.parse(query), query
+      assert Builder.build(state) == written
+    end
 
-        assert Builder.build(state) ==
-                 "in:devices #{prefix}vendor_name:#{written} sort:last_seen:desc limit:100"
-      end
-
-      for list <- [
-            ~S|("Lab A")|,
-            ~S|["Lab A"]|,
-            ~S|('Lab A')|,
-            ~S|['Lab A']|,
-            ~S|("Lab A","Lab B")|,
-            ~S|("80%")|,
-            ~S|['80%']|,
-            ~S|('80%')|,
-            ~S|["80%"]|,
-            ~S|("<unknown>")|,
-            ~S|['<unknown>']|,
-            ~S|(">9000")|,
-            ~S|['>9000']|,
-            ~S|("80%","Other")|
-          ] do
-        query = "in:devices #{prefix}vendor_name:#{list}"
-        assert {:error, _} = Builder.parse(query), query
-      end
+    for query <- [
+          ~S|in:devices vendor_name:("Lab A")|,
+          ~S|in:devices vendor_name:("80%")|,
+          ~S|in:devices vendor_name:("<unknown>")|,
+          ~S|in:devices vendor_name:(">9000")|,
+          ~S|in:devices vendor_name:(80%)|,
+          ~S|in:devices vendor_name:(<unknown>)|,
+          ~S|in:devices vendor_name:('Example')|,
+          ~S|in:devices vendor_name:('Lab limit:10')|,
+          ~S|in:devices vendor_name:[Example]|,
+          ~S|in:devices vendor_name:[80%]|,
+          ~S|in:devices vendor_name:[<unknown>]|,
+          ~S|in:devices vendor_name:["Lab A"]|,
+          ~S|in:devices !vendor_name:("Lab A")|,
+          ~S|in:devices !vendor_name:(80%)|,
+          ~S|in:devices !vendor_name:('Example')|,
+          ~S|in:devices !vendor_name:[Example]|,
+          ~S|in:devices vendor_name:(Example limit:10|,
+          ~S|in:devices vendor_name:('Lab limit:10)|
+        ] do
+      assert Builder.parse(query) == {:error, :unsupported_list}, query
     end
   end
 
