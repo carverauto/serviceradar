@@ -159,6 +159,14 @@ pub(super) fn feed_md5_component(hasher: &mut Md5, first: &mut bool, name: &str,
     hasher.update(value.as_bytes());
 }
 
+pub(crate) struct Series {
+    prefix: Md5,
+    first: bool,
+    interface: Option<i32>,
+    tags: wire::StackStr<128>,
+    hex: [u8; 32],
+}
+
 /// Computes `TimeseriesSeriesKey` MD5 from a pre-hashed metric prefix plus
 /// the merged metric/point tag map (point attributes already override metric
 /// tags), excluding volatile keys and values that trim to empty.
@@ -169,7 +177,18 @@ pub(super) fn finalize_series_key<'a>(
     merged_tags: &[(&'a str, &'a str)],
     tags: &mut [(&'a str, &'a str); MAX_STACK_TAGS],
     out_hex: &mut [u8; 32],
+    json: &str,
+    slot: &mut Option<Series>,
 ) {
+    if let Some(previous) = slot.as_ref()
+        && previous.prefix == prefix_hasher
+        && previous.first == prefix_first
+        && previous.interface == if_index
+        && previous.tags.as_str() == json
+    {
+        *out_hex = previous.hex;
+        return;
+    }
     let mut hasher = prefix_hasher;
     let mut first = prefix_first;
 
@@ -223,13 +242,39 @@ pub(super) fn finalize_series_key<'a>(
 
     let digest = hasher.finalize();
     encode_hex_lower(&digest, out_hex);
+    let mut key = wire::StackStr::new();
+    if key.push_str(json) {
+        *slot = Some(Series {
+            prefix: prefix_hasher, first: prefix_first, interface: if_index,
+            tags: key, hex: *out_hex,
+        });
+    }
 }
 
 pub(super) fn write_merged_tags_json(merged_tags: &[(&str, &str)], dst: &mut String) {
     dst.clear();
     dst.push('{');
-    for (i, &(k, v)) in merged_tags.iter().enumerate() {
-        if i > 0 {
+    append_tags(merged_tags, dst);
+}
+
+pub(super) fn point_json(base: &TagSet<'_>, merged: &TagSet<'_>, prefix: &mut usize, dst: &mut String) {
+    let tags = merged.as_slice();
+    let base = base.as_slice();
+    if !tags.starts_with(base) {
+        *prefix = 0;
+        return write_merged_tags_json(tags, dst);
+    }
+    if *prefix == 0 {
+        write_merged_tags_json(base, dst);
+        *prefix = dst.len() - 1;
+    }
+    dst.truncate(*prefix);
+    append_tags(&tags[base.len()..], dst);
+}
+
+fn append_tags(tags: &[(&str, &str)], dst: &mut String) {
+    for &(k, v) in tags {
+        if dst.len() > 1 {
             dst.push(',');
         }
         wire::push_json_str(dst, k);

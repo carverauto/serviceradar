@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use serviceradar_telemetry_proto::{
-    StateFamily, StateInput, TraceSummaryRefreshRequest, block_for_key, state_input,
+    StateFamily, TraceSummaryRefreshRequest, state_input,
 };
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -315,22 +315,15 @@ pub(super) fn emit_trace_summary_refresh(
     if fits && !wire::mark_state_input_seen(key_str, outputs) {
         return;
     }
-    outputs.state_inputs.push(StateInput {
-        family: StateFamily::TraceSummaryRefresh as i32,
-        contract_version: 1,
-        idempotency_key: key_str.to_owned(),
-        block: u32::from(block_for_key(key_str)),
-        source_stream: msg.stream.to_owned(),
-        source_sequence: msg.stream_seq,
-        source_subject: msg.subject.to_owned(),
-        received_at_ns: msg.received_at_us.saturating_mul(1_000),
-        payload: Some(state_input::Payload::TraceSummaryRefreshRequest(
-            TraceSummaryRefreshRequest {
-                window_start_ns: start_ns,
-                window_end_ns: end_ns,
-                trace_ids: Vec::new(),
-                reason: "ingest".to_owned(),
-            },
-        )),
-    });
+    let mut input = TransformOutputs::observation(
+        &mut outputs.trace_pool, msg, key_str, StateFamily::TraceSummaryRefresh,
+        || state_input::Payload::TraceSummaryRefreshRequest(TraceSummaryRefreshRequest {
+            reason: "ingest".to_owned(),
+            ..Default::default()
+        }),
+    );
+    let Some(state_input::Payload::TraceSummaryRefreshRequest(req)) = &mut input.payload else { unreachable!() };
+    req.window_start_ns = start_ns;
+    req.window_end_ns = end_ns;
+    outputs.state_inputs.push(input);
 }

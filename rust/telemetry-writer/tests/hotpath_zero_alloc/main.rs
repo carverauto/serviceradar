@@ -191,8 +191,8 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         .map(|i| build_metric_batch_payload(100, i as u64 * 100_000_000))
         .collect();
     let metrics_payload = &metric_batches[0];
-    let traces_payload = build_otel_trace_payload();
-    let flows_payload = build_flow_message_payload();
+    let traces: Vec<_> = (0..=HOTPATH_ITERATIONS as u64).map(build_otel_trace_payload).collect();
+    let flows: Vec<_> = (0..=HOTPATH_ITERATIONS as u64).map(build_flow_message_payload).collect();
     let binary = [
         (
             DatasetId::Logs,
@@ -257,7 +257,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             DatasetId::OtelTraces,
             MessageView {
                 subject: "otel.traces.raw",
-                payload: &traces_payload,
+                payload: &traces[0],
                 nats_msg_id: Some("00000000-0000-4000-8000-000000000004"),
                 stream: "OTEL_TRACES",
                 stream_seq: 4,
@@ -275,7 +275,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             DatasetId::Flows,
             MessageView {
                 subject: "flows.raw.netflow",
-                payload: &flows_payload,
+                payload: &flows[0],
                 nats_msg_id: Some("00000000-0000-4000-8000-000000000005"),
                 stream: "FLOWS",
                 stream_seq: 5,
@@ -337,6 +337,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     "metric_name=system.cpu.utilization|device_id=00000000-0000-4000-8000-000000000001");
                 assert!(outputs.candidates.iter().all(|c| c.metric_violation_increment == 1));
             }
+            DatasetId::OtelTraces | DatasetId::Flows => {
+                assert_eq!((outputs.pending_seen_keys.len(), outputs.state_inputs.len()), (2, 2));
+                assert!(outputs.candidates.is_empty());
+            }
             _ => assert!(outputs.candidates.is_empty()),
         }
     };
@@ -357,8 +361,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         })
         .collect();
     let now = Instant::now();
-
-    // Warm-up pass across StarRocks CSV and CNPG PGCOPY sinks + coalescer handoff.
     for (idx, (dataset, msg)) in messages.iter().enumerate() {
         outputs.prepare_summaries(&csv_coalescers);
         let sr_out = dispatch_dataset(
@@ -409,10 +411,11 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             for (idx, (dataset, msg)) in messages.iter().enumerate() {
                 let msg_idx = (iter * 8 + idx) as u32;
                 let msg = &MessageView {
-                    payload: if *dataset == DatasetId::Metrics {
-                        &metric_batches[iter]
-                    } else {
-                        msg.payload
+                    payload: match dataset {
+                        DatasetId::Metrics => &metric_batches[iter],
+                        DatasetId::OtelTraces => &traces[iter + 1],
+                        DatasetId::Flows => &flows[iter + 1],
+                        _ => msg.payload,
                     },
                     stream_seq: u64::from(msg_idx) + 1,
                     received_at_us: SYNTHETIC_TS_MICROS + i64::from(msg_idx),

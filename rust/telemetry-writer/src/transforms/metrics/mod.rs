@@ -16,6 +16,7 @@
 //! `serviceradar.metric.v1.MetricBatch` protobuf envelopes.
 
 mod series_key;
+pub(crate) use series_key::Series;
 mod projection;
 mod state_and_rules;
 #[cfg(test)]
@@ -219,7 +220,7 @@ fn emit_metrics(
             }));
     let mut metric_sink = wire::find_sink(sinks, TableId::TimeseriesMetrics);
     let mut metric_idx: usize = 0;
-
+    let mut series_slot = 0;
     while let Some((tag, wt)) = batch.next_tag()? {
         if tag != 20 || wt != wire::WIRE_LEN_DELIM {
             batch.skip(wt)?;
@@ -291,6 +292,7 @@ fn emit_metrics(
             feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
         }
         let matching = rule_snap.as_ref().filter(|snap| snap.value.index.may_match_metric(metric_name));
+        let mut tag_prefix = 0;
         let mut shared_metadata = false;
         let (mut identity, mut dimensions, mut metadata_span) = (None, None, None);
         let mut mr2 = wire::WireReader::new(m_bytes);
@@ -421,18 +423,16 @@ fn emit_metrics(
                 feed_md5_component(&mut hasher, &mut first, "target_device_ip", target);
             }
             let mut series_key_hex = [0u8; 32];
+            series_key::point_json(&metric_tags, &merged, &mut tag_prefix, &mut arena.scratch_str);
             finalize_series_key(
-                hasher,
-                first,
-                producer_index,
-                merged.as_slice(),
-                &mut sorted_tags,
-                &mut series_key_hex,
+                hasher, first, producer_index,
+                merged.as_slice(), &mut sorted_tags,
+                &mut series_key_hex, &arena.scratch_str,
+                &mut arena.metric_series[series_slot],
             );
+            series_slot = (series_slot + 1) % arena.metric_series.len();
             // SAFETY: hex digits are strictly ASCII.
             let series_key = unsafe { std::str::from_utf8_unchecked(&series_key_hex[..]) };
-
-            write_merged_tags_json(merged.as_slice(), &mut arena.scratch_str);
 
             if let Some(sink) = metric_sink.as_deref_mut() {
                 sink.begin_row(env.ctx.msg_idx);

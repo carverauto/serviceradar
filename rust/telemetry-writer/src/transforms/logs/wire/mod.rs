@@ -407,26 +407,18 @@ pub(crate) fn emit_service_catalog_observation(
     if !mark_state_input_seen(key_str, outputs) {
         return;
     }
-    let block = u32::from(crate::transforms::logs::block_for_key_u8(key_str));
-    outputs
-        .state_inputs
-        .push(serviceradar_telemetry_proto::StateInput {
-            family: serviceradar_telemetry_proto::StateFamily::ServiceCatalog as i32,
-            contract_version: 1,
-            idempotency_key: key_str.to_owned(),
-            block,
-            source_stream: msg.stream.to_owned(),
-            source_sequence: msg.stream_seq,
-            source_subject: msg.subject.to_owned(),
-            received_at_ns: msg.received_at_us.saturating_mul(1_000),
-            payload: Some(
-                serviceradar_telemetry_proto::state_input::Payload::ServiceCatalogObservation(
-                    serviceradar_telemetry_proto::ServiceCatalogObservation {
-                        signal: signal.to_owned(),
-                        service_names: vec![service_name.to_owned()],
-                        seen_at_ns: msg.received_at_us.saturating_mul(1_000),
-                    },
-                ),
-            ),
-        });
+    use serviceradar_telemetry_proto::{ServiceCatalogObservation, StateFamily, state_input::Payload};
+    let mut input = crate::transforms::TransformOutputs::observation(
+        &mut outputs.catalog_pool, msg, key_str, StateFamily::ServiceCatalog,
+        || Payload::ServiceCatalogObservation(ServiceCatalogObservation {
+            signal: String::with_capacity(16),
+            service_names: vec![String::with_capacity(256)],
+            ..Default::default()
+        }),
+    );
+    let Some(Payload::ServiceCatalogObservation(obs)) = &mut input.payload else { unreachable!() };
+    signal.clone_into(&mut obs.signal);
+    service_name.clone_into(&mut obs.service_names[0]);
+    obs.seen_at_ns = input.received_at_ns;
+    outputs.state_inputs.push(input);
 }

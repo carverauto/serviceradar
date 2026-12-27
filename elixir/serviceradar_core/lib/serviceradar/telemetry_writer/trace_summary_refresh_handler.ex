@@ -19,13 +19,6 @@ defmodule ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler do
   def max_catchup_span_seconds, do: @max_catchup_span_seconds
 
   @doc """
-  Delegates to `RefreshTraceSummariesWorker.upsert_sql/0` so the disjoint-
-  interval SQL (#7825) remains defined in exactly one place.
-  """
-  @spec upsert_sql() :: String.t()
-  def upsert_sql, do: RefreshTraceSummariesWorker.upsert_sql()
-
-  @doc """
   Normalizes one `TraceSummaryRefreshRequest` payload map into UTC `DateTime`
   bounds clamped to the one-hour catch-up limit.
   """

@@ -198,14 +198,7 @@ impl CoreWorker {
                 );
                 self.tracker.add_table_loads(msg_idx, loads);
                 if !self.outputs.is_empty() {
-                    let mut taken = std::mem::take(&mut self.outputs);
-                    let (cand_acks, deferred_acks, state_acks) =
-                        self.queue_outputs(msg_idx, loads, &mut taken, now);
-                    self.tracker
-                        .add_candidate_acks(msg_idx, cand_acks.saturating_add(deferred_acks));
-                    self.tracker.add_state_acks(msg_idx, state_acks);
-                    self.outputs = taken;
-                    self.outputs.clear();
+                    self.queue_outputs(msg_idx, loads);
                     self.advance_publications(io, self.drain_deadline).await;
                 }
                 self.tracker.seal(msg_idx);

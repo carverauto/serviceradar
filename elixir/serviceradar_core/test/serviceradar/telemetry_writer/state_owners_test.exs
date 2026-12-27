@@ -33,6 +33,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
   @digest String.duplicate("ab", 32)
   @semantic_digest String.duplicate("cd", 32)
 
+  defmodule Projector do
+    def publish(_, attempt, _) do
+      send(self(), {:published, attempt})
+      :ok
+    end
+
+    def committed(_, attempt, _), do: send(self(), {:committed, attempt})
+  end
+
   describe "EdgeLedgerOwner" do
     test "refuses invalid sequence, event id, record digest and semantic digest; passes distinct digests" do
       parent = self()
@@ -93,17 +102,22 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert {:ok, result} =
                EdgeLedgerOwner.apply_batch(
-                 [input(event: conflicted), input(event: uuid(11), contract: "serviceradar.sweep.observation")],
+                 [input(event: uuid(11), contract: "serviceradar.mapper.devices.batch"), input(event: conflicted)],
                  project_fn: fn _, _ ->
                    attempt = Process.get(:fake_repo_transactions)
-                   {:after_commit, fn -> send(parent, {:committed, attempt}) end}
+                   EdgeLedgerOwner.DefaultAdapters.run_projector(
+                     Projector, FakeRepo, %{network_scope_id: @scope, event_id: uuid(11)},
+                     attempt, %{primary?: true, gateway_id: "example"}
+                   )
                  end,
                  repo: FakeRepo,
                  slot_ledger_batch_fn: slot_fn,
                  dlq_fn: fn _envelope -> :ok end
                )
 
-      assert_received {:attempt, [^conflicted, _]}
+      assert_received {:attempt, [_, ^conflicted]}
+      assert_received {:published, 2}
+      refute_received {:published, _}
       assert_received {:attempt, [second]}
       assert_received {:committed, 2}
       refute_received {:committed, _}

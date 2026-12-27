@@ -147,9 +147,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
   A refusal inside the transaction (slot/ledger digest conflict or projector
   refusal) rolls the whole transaction back; the batch is then re-committed
-  without the refused records, so a refused record never leaves slot or ledger
-  rows behind and its redelivery is projected again rather than treated as a
-  replay.
+  without the refused records. Publication and cleanup follow a successful commit.
 
   ## Options
 
@@ -158,8 +156,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
       where `outcomes` maps `{scope, event_id}` to `:inserted | :replay | {:conflict, term()}`
       (default `EdgeLedgerOwner.SlotLedger.claim/2`).
     * `:project_fn` - `fn entry, ledger_outcome -> :ok | {:settled, term()} | {:refused, term()} | {:error, term()} end`
-      invoked inside the transaction for `:state_bearing` contracts when
-      `ledger_outcome == :inserted` (defaults to `DefaultAdapters.project/3`,
+      invoked for state-bearing inserts and retryable replays (defaults to `DefaultAdapters.project/3`,
       dispatching via `ServiceRadar.Edge.ContractCatalog`).
     * `:dlq_fn` - `fn dlq_envelope -> :ok | {:error, term()} end` invoked for
       refused DLQ-eligible records (defaults to `DefaultAdapters.publish_dlq/1`,
@@ -217,8 +214,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
     case result do
       {:ok, summary} ->
-        Enum.each(Enum.reverse(summary.callbacks), fn callback -> callback.() end)
-        {:ok, Map.drop(summary, [:callbacks, :refused]), refused}
+        summary = DefaultAdapters.complete(summary)
+        {:ok, Map.drop(summary, [:callbacks, :refused]), refused ++ summary.refused}
 
       {:error, {:refused, new_refused}} ->
         refused_raw = MapSet.new(new_refused, fn {raw, _reason} -> raw end)
@@ -359,7 +356,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     {:ok, %{acc | refused: [{entry.raw, {:slot_or_ledger_conflict, reason}} | acc.refused]}}
   end
 
-  defp apply_entry_outcome(%{contract: @recovery_contract, classification: :state_bearing} = entry, :replay, project_fn, acc) do
+  defp apply_entry_outcome(%{classification: :state_bearing, contract: contract} = entry, :replay, project_fn, acc)
+       when contract not in ["serviceradar.sweep.observation", "serviceradar.sweep.unleased_results"] do
     project_entry(entry, :replay, project_fn, %{acc | replayed: acc.replayed + 1})
   end
 
@@ -379,7 +377,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     case project_fn.(entry, outcome) do
       {:after_commit, callback} ->
         {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1,
-                       callbacks: [callback | acc.callbacks]}}
+                       callbacks: [{entry.raw, callback} | acc.callbacks]}}
 
       {:defer, reason} ->
         {:ok, %{acc | committed: acc.committed + 1, deferred: [{entry.raw, reason} | acc.deferred]}}

@@ -87,94 +87,19 @@ pub(super) async fn publish_once_with_timeout(
 }
 
 impl CoreWorker {
-    /// Enqueues immediate outputs (inline candidates, state inputs, republishes)
-    /// and stashes oversized `deferred_candidates` for post-commit release (R23).
-    /// Returns `(inline_and_republish_count, deferred_count, state_input_count)`.
-    pub(super) fn queue_outputs(
-        &mut self,
-        msg_idx: u32,
-        table_loads: u32,
-        outputs: &mut crate::transforms::TransformOutputs,
-        now: Instant,
-    ) -> (u32, u32, u32) {
-        let mut cand_acks = 0u32;
-        for candidate in outputs.candidates.drain(..) {
-            self.pending_pubs
-                .push(candidate_to_pending(msg_idx, &candidate, now));
-            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
-                outputs.candidate_pool.push(candidate);
-            }
-            cand_acks = cand_acks.saturating_add(1);
+    pub(super) fn queue_outputs(&mut self, msg_idx: u32, table_loads: u32) {
+        let out = &mut self.outputs;
+        out.state_inputs.retain(|input| StateFamily::try_from(input.family).is_ok());
+        if table_loads == 0 && !out.deferred_candidates.is_empty() {
+            warn!(msg_idx, "dropping deferred reference-only candidates without table loads");
+            out.deferred_candidates.clear();
         }
-        let mut state_acks = 0u32;
-        for input in &outputs.state_inputs {
-            let Ok(family) = StateFamily::try_from(input.family) else {
-                warn!(
-                    family = input.family,
-                    "state input with unknown family dropped"
-                );
-                continue;
-            };
-            let subject = state_input_subject(family, input.block as u8);
-            self.pending_pubs.push(PendingPublish {
-                msg_idx,
-                kind: if family == StateFamily::EdgeRecordLedger {
-                    PubKind::Ledger { waiting_store: table_loads > 0 }
-                } else {
-                    PubKind::StateInput
-                },
-                subject: subject.clone(),
-                headers: msg_id_headers(&input.idempotency_key),
-                payload: prost_encode_bytes(input),
-                order_key: Some(format!("state:{subject}")),
-                attempts: 0,
-                next_attempt_at: now,
-                backoff: INITIAL_PUBLISH_BACKOFF,
-            });
-            state_acks = state_acks.saturating_add(1);
-        }
-        outputs.recycle_inputs();
-        let seen_keys = std::mem::take(&mut outputs.pending_seen_keys);
-        self.pending_pubs
-            .register_state_tracking(msg_idx, state_acks, seen_keys);
-
-        for republish in outputs.republishes.drain(..) {
-            let mut headers = HeaderMap::new();
-            for (k, v) in &republish.headers {
-                headers.insert(k.as_str(), v.as_str());
-            }
-            self.pending_pubs.push(PendingPublish {
-                msg_idx,
-                kind: PubKind::Republish,
-                subject: republish.subject,
-                headers,
-                payload: republish.payload,
-                order_key: None,
-                attempts: 0,
-                next_attempt_at: now,
-                backoff: INITIAL_PUBLISH_BACKOFF,
-            });
-            cand_acks = cand_acks.saturating_add(1);
-        }
-
-        let mut deferred_acks = 0u32;
-        if !outputs.deferred_candidates.is_empty() {
-            let deferred = &outputs.deferred_candidates;
-            if table_loads > 0 {
-                deferred_acks = deferred.len() as u32;
-                self.pending_pubs
-                    .stash_deferred_candidates(msg_idx, deferred);
-            } else {
-                warn!(
-                    msg_idx,
-                    count = deferred.len(),
-                    "dropping deferred reference-only candidates without table loads"
-                );
-            }
-            outputs.candidate_pool.truncate(outputs.candidate_pool.capacity().saturating_sub(deferred.len()));
-            outputs.candidate_pool.append(&mut outputs.deferred_candidates);
-        }
-        (cand_acks, deferred_acks, state_acks)
+        let states = out.state_inputs.len() as u32;
+        self.tracker.add_candidate_acks(msg_idx,
+            (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32);
+        self.tracker.add_state_acks(msg_idx, states);
+        self.pending_pubs.register_state_tracking(msg_idx, states, std::mem::take(&mut out.pending_seen_keys));
+        self.pending_pubs.source = Some((msg_idx, table_loads > 0));
     }
 
     pub(super) fn notify(
@@ -227,6 +152,78 @@ impl CoreWorker {
         for msg_idx in report.acked_state_inputs {
             self.tracker.complete_state_ack(msg_idx);
         }
+        self.pending_pubs.fill(&mut self.outputs, now);
         self.pending_pubs.spawn_due(&io.js, Instant::now(), deadline);
+    }
+}
+
+impl PendingPublishQueue {
+    fn fill(&mut self, outputs: &mut crate::transforms::TransformOutputs, now: Instant) {
+        let Some((msg_idx, waiting_store)) = self.source else { return };
+        let n = self.headroom().min(outputs.candidates.len());
+        for candidate in outputs.candidates.drain(..n) {
+            self.push(candidate_to_pending(msg_idx, &candidate, now));
+            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
+                outputs.candidate_pool.push(candidate);
+            }
+        }
+        let n = self.headroom().min(outputs.republishes.len());
+        for republish in outputs.republishes.drain(..n) {
+            let mut headers = HeaderMap::new();
+            for (k, v) in &republish.headers {
+                headers.insert(k.as_str(), v.as_str());
+            }
+            self.push(PendingPublish {
+                msg_idx,
+                kind: PubKind::Republish,
+                subject: republish.subject,
+                headers,
+                payload: republish.payload,
+                order_key: None,
+                attempts: 0,
+                next_attempt_at: now,
+                backoff: INITIAL_PUBLISH_BACKOFF,
+            });
+        }
+
+        let n = self.headroom().min(outputs.state_inputs.len());
+        for input in &outputs.state_inputs[..n] {
+            let family = StateFamily::try_from(input.family).expect("validated state family");
+            let subject = state_input_subject(family, input.block as u8);
+            self.push(PendingPublish {
+                msg_idx,
+                kind: if family == StateFamily::EdgeRecordLedger {
+                    PubKind::Ledger { waiting_store }
+                } else {
+                    PubKind::StateInput
+                },
+                subject: subject.clone(),
+                headers: msg_id_headers(&input.idempotency_key),
+                payload: prost_encode_bytes(input),
+                order_key: Some(format!("state:{subject}")),
+                attempts: 0,
+                next_attempt_at: now,
+                backoff: INITIAL_PUBLISH_BACKOFF,
+            });
+        }
+        outputs.recycle_inputs(n);
+        let n = self.headroom().min(outputs.deferred_candidates.len());
+        let deferred = &outputs.deferred_candidates[..n];
+        if waiting_store {
+            self.stash_deferred_candidates(msg_idx, deferred);
+        } else {
+            for candidate in deferred {
+                self.push(candidate_to_pending(msg_idx, candidate, now));
+            }
+        }
+        for candidate in outputs.deferred_candidates.drain(..n) {
+            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
+                outputs.candidate_pool.push(candidate);
+            }
+        }
+        if outputs.is_empty() {
+            self.source = None;
+            outputs.clear();
+        }
     }
 }

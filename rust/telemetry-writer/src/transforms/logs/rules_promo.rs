@@ -33,11 +33,6 @@ use crate::transforms::{MessageView, TransformContext, TransformOutputs};
 
 use super::wire;
 
-#[inline]
-pub(crate) fn block_for_key_u8(key: &str) -> u8 {
-    block_for_key(key)
-}
-
 /// Maps a rule-index match to its candidate kind: a recovery match is
 /// published as `RecoveryMatch`, never as a firing `Match`.
 #[inline]

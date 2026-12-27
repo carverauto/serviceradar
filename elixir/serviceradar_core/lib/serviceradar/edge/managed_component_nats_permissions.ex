@@ -88,6 +88,13 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
               action <- ["INFO", "CREATE", "UPDATE"],
               do: "#{api}.STREAM.#{action}.#{stream}"
 
+        requests =
+          if stream == "flows" do
+            Enum.map(apis, &"#{&1}.STREAM.INFO.events") ++ requests
+          else
+            requests
+          end
+
         %{publish: subjects ++ requests ++ ["$JS.ACK.>", "_INBOX.>"], subscribe: ["_INBOX.>"]}
     end
   end

@@ -410,28 +410,19 @@ pub(super) fn emit_interfaces(
             if !wire::mark_state_input_seen(key_str, outputs) {
                 continue;
             }
-            outputs.state_inputs.push(StateInput {
-                family: StateFamily::NetflowInterfaceCache as i32,
-                contract_version: 1,
-                idempotency_key: key_str.to_owned(),
-                block: u32::from(block_for_key(key_str)),
-                source_stream: msg.stream.to_owned(),
-                source_sequence: msg.stream_seq,
-                source_subject: msg.subject.to_owned(),
-                received_at_ns: msg.received_at_us.saturating_mul(1_000),
-                payload: Some(state_input::Payload::NetflowInterfaceCacheEntry(
-                    NetflowInterfaceCacheEntry {
-                        exporter_ip: exporter_ip.to_owned(),
-                        if_index: if_idx,
-                        interface_name: String::new(),
-                        interface_alias: String::new(),
-                        device_uid: String::new(),
-                        partition: partition.to_owned(),
-                        observed_at_ns: time_us.saturating_mul(1_000),
-                        metadata_json: "{}".to_owned(),
-                    },
-                )),
-            });
+            let mut input = TransformOutputs::observation(
+                &mut outputs.interface_pool, msg, key_str, StateFamily::NetflowInterfaceCache,
+                || state_input::Payload::NetflowInterfaceCacheEntry(NetflowInterfaceCacheEntry {
+                    metadata_json: "{}".to_owned(),
+                    ..Default::default()
+                }),
+            );
+            let Some(state_input::Payload::NetflowInterfaceCacheEntry(obs)) = &mut input.payload else { unreachable!() };
+            exporter_ip.clone_into(&mut obs.exporter_ip);
+            partition.clone_into(&mut obs.partition);
+            obs.if_index = if_idx;
+            obs.observed_at_ns = time_us.saturating_mul(1_000);
+            outputs.state_inputs.push(input);
         }
     }
 }

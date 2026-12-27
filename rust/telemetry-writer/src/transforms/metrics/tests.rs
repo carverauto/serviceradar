@@ -483,3 +483,18 @@ fn metric_candidates_distinguish_gateways_for_the_same_point() {
         assert_ne!(a.candidate_id, b.candidate_id);
     }
 }
+
+#[test]
+fn series_identity_tracks_changed_point_tags_across_batches() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = ndjson_sinks();
+    for tag in ["one", "two", "one"] {
+        let data = batch(&[], &[("host", tag)]);
+        transform(&msg("metrics.test", &data), &ctx, &mut arena, &mut sinks, &mut TransformOutputs::default()).unwrap();
+    }
+    let values = rows(&sinks, TableId::TimeseriesMetrics);
+    assert_ne!(values[0]["series_key"], values[1]["series_key"]);
+    assert_eq!(values[0]["series_key"], values[2]["series_key"]);
+}

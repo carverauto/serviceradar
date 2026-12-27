@@ -212,6 +212,8 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
 
     bmp_allow = signed_publish_allow(grants[bmp])
     flow_allow = signed_publish_allow(grants[flow])
+    assert "$JS.edge_00000000000040008000000000000123.API.STREAM.INFO.events" in flow_allow
+    refute "$JS.edge_00000000000040008000000000000123.API.STREAM.UPDATE.events" in flow_allow
 
     for subject <- [
           "arancini.updates.v4_192_0_2_1.64496.1_1",

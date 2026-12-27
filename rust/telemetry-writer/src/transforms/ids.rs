@@ -226,7 +226,7 @@ const MD5_K: [u32; 64] = [
 ];
 
 /// Streaming RFC 1321 MD5 hasher using fixed stack storage.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Md5 {
     state: [u32; 4],
     count_bytes: u64,

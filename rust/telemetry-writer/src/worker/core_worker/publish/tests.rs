@@ -168,3 +168,36 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
     queue.record_acked(addon, &mut ReapReport::default());
     assert!(!queue.waiting_on_dependencies(&ledger));
 }
+
+#[test]
+fn large_fanout_resumes_in_order_across_store_commit() {
+    let mut queue = PendingPublishQueue::with_limits(
+        1, 2, Duration::from_secs(1), Duration::from_secs(1),
+    );
+    let mut outputs = crate::transforms::TransformOutputs::with_capacity(8);
+    for i in 0..7 {
+        let candidate = synthetic_candidate("rule", "group", 1, 8 + i);
+        if i < 3 {
+            outputs.candidates.push(candidate);
+        } else {
+            outputs.deferred_candidates.push(candidate);
+        }
+    }
+    queue.source = Some((42, true));
+    let now = Instant::now();
+    let mut report = ReapReport::default();
+    for vp in 8..15 {
+        queue.fill(&mut outputs, now);
+        assert!(queue.queued.len() <= 2);
+        if vp == 11 {
+            assert_eq!(queue.deferred_count(), 2);
+            queue.release_deferred_publications(42, now);
+        }
+        let item = queue.queued.pop_front().unwrap();
+        assert_eq!(item.subject, format!("alerts.candidates.v1.b001.v{vp:04}"));
+        assert_eq!(item.kind, PubKind::Candidate);
+        queue.record_acked(item, &mut report);
+    }
+    assert_eq!(report.acked_candidates, vec![42; 7]);
+    assert!(queue.is_empty());
+}

@@ -13,6 +13,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Edge.WireDecode
   alias ServiceRadar.NATS.JetStreamPublish
+  alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
 
   @dlq_default_class "bulk"
   @dlq_default_partition "p00"
@@ -128,33 +129,66 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
     end
   end
 
-  defp run_projector(projector, repo, record, decoded, context) do
+  def run_projector(projector, repo, record, decoded, context) do
     _ = Code.ensure_loaded?(projector)
+    publish? = function_exported?(projector, :publish, 3)
+    committed? = function_exported?(projector, :committed, 3)
 
-    with :ok <- maybe_publish(projector, repo, record, decoded, context) do
-      result = maybe_project(projector, repo, record, decoded, context)
+    result =
+      if publish? and not context.primary? do
+        :ok
+      else
+        maybe_project(projector, repo, record, decoded, context)
+      end
 
-      case result do
-        success when success == :ok or is_tuple(success) and elem(success, 0) == :settled ->
-          if context.primary? and function_exported?(projector, :committed, 3) do
-            {:after_commit, fn -> projector.committed(record, decoded, context) end}
-          else
-            success
+    case result do
+      success when success == :ok or is_tuple(success) and elem(success, 0) == :settled ->
+        if publish? or (context.primary? and committed?) do
+          {:after_commit, fn -> publish_and_commit(projector, repo, record, decoded, context) end}
+        else
+          success
+        end
+
+      {:defer, state} = deferred when state in [:pending, :blocked] -> deferred
+      {:refused, _} = refused -> refused
+      {:error, _} = error -> error
+      other -> {:error, {:unexpected_projector_result, other}}
+    end
+  end
+
+  defp publish_and_commit(projector, repo, record, decoded, context) do
+    key = record.network_scope_id <> record.event_id
+
+    if context.primary? or not IdempotencyCache.seen?(:edge_projection, key) do
+      case maybe_publish(projector, repo, record, decoded, context) do
+        result when result == :ok or is_tuple(result) and elem(result, 0) == :settled ->
+          if function_exported?(projector, :committed, 3) do
+            projector.committed(record, decoded, %{context | primary?: true})
           end
 
-        {:defer, state} = deferred when state in [:pending, :blocked] ->
-          deferred
+          IdempotencyCache.record(:edge_projection, key)
 
-        {:refused, _} = refused ->
-          refused
-
-        {:error, _} = error ->
-          error
-
-        other ->
-          {:error, {:unexpected_projector_result, other}}
+        {:refused, _} = refused -> refused
+        {:error, _} = error -> error
+        other -> {:error, {:unexpected_projector_result, other}}
       end
     end
+  end
+
+  def complete(summary) do
+    Enum.reduce(Enum.reverse(summary.callbacks), summary, fn {raw, callback}, acc ->
+      case invoke(callback) do
+        {:refused, reason} -> %{acc | refused: [{raw, reason} | acc.refused]}
+        {:error, reason} -> %{acc | deferred: [{raw, reason} | acc.deferred]}
+        _ -> acc
+      end
+    end)
+  end
+
+  defp invoke(callback) do
+    callback.()
+  rescue
+    error -> {:error, {:projector_exception, Exception.message(error)}}
   end
 
   defp maybe_publish(projector, repo, record, decoded, context) do

@@ -209,14 +209,15 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
 }
 
 /// Synthetic `ExportTraceServiceRequest` with one valid span.
-pub fn build_otel_trace_payload() -> Vec<u8> {
+pub fn build_otel_trace_payload(i: u64) -> Vec<u8> {
+    let timestamp = SYNTHETIC_TS_NANOS + i * 60_000_000_000;
     let mut span = Vec::new();
     encode_bytes_field(1, &SYNTHETIC_TRACE_ID, &mut span);
     encode_bytes_field(2, &SYNTHETIC_SPAN_ID, &mut span);
     encode_str_field(5, "GET /api/v1/health", &mut span);
     encode_varint_field(6, 2, &mut span); // SPAN_KIND_SERVER
-    encode_fixed64_field(7, SYNTHETIC_TS_NANOS, &mut span);
-    encode_fixed64_field(8, SYNTHETIC_TS_NANOS + 12_500_000, &mut span);
+    encode_fixed64_field(7, timestamp, &mut span);
+    encode_fixed64_field(8, timestamp + 12_500_000, &mut span);
     encode_bytes_field(9, &encode_kv_string("http.method", "GET"), &mut span);
     encode_bytes_field(
         9,
@@ -230,7 +231,7 @@ pub fn build_otel_trace_payload() -> Vec<u8> {
     let mut resource = Vec::new();
     encode_bytes_field(
         1,
-        &encode_kv_string("service.name", "edge-api.example.com"),
+        &encode_kv_string("service.name", &format!("edge-{i:04}.example.com")),
         &mut resource,
     );
 
@@ -244,7 +245,7 @@ pub fn build_otel_trace_payload() -> Vec<u8> {
 }
 
 /// Synthetic NetFlow `FlowMessage` protobuf payload (RFC 5737 + RFC 7042).
-pub fn build_flow_message_payload() -> Vec<u8> {
+pub fn build_flow_message_payload(i: u64) -> Vec<u8> {
     let mut flow = Vec::new();
     encode_varint_field(1, 3, &mut flow); // type = NETFLOW_V9
     encode_varint_field(3, 1, &mut flow); // sampling_rate
@@ -255,8 +256,8 @@ pub fn build_flow_message_payload() -> Vec<u8> {
     encode_bytes_field(11, &[203, 0, 113, 30], &mut flow); // sampler_address
     encode_varint_field(14, 64496, &mut flow); // src_as
     encode_varint_field(15, 64497, &mut flow); // dst_as
-    encode_varint_field(18, 1, &mut flow); // in_if
-    encode_varint_field(19, 2, &mut flow); // out_if
+    encode_varint_field(18, 1 + i * 2, &mut flow); // in_if
+    encode_varint_field(19, 2 + i * 2, &mut flow); // out_if
     encode_varint_field(20, 6, &mut flow); // proto = TCP
     encode_varint_field(21, 51420, &mut flow); // src_port
     encode_varint_field(22, 443, &mut flow); // dst_port

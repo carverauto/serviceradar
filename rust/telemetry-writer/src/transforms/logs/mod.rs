@@ -26,7 +26,7 @@ pub(crate) mod tests;
 pub(crate) mod wire;
 
 pub(crate) use rules_promo::{
-    block_for_key_u8, candidate_kind, mark_state_input_seen,
+    candidate_kind, mark_state_input_seen,
 };
 
 use crate::arena::{ScratchArena, TableRowSink};

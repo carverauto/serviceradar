@@ -83,6 +83,7 @@ pub(in crate::worker::core_worker) struct PendingPublishQueue {
     in_flight_keys: HashSet<String>,
     msg_states: HashMap<u32, MsgPubState>,
     max_concurrent: usize,
+    pub(super) source: Option<(u32, bool)>,
     max_pending: usize,
     max_backoff: Duration,
     attempt_timeout: Duration,
@@ -105,6 +106,7 @@ impl PendingPublishQueue {
         attempt_timeout: Duration,
     ) -> Self {
         Self {
+            source: None,
             queued: VecDeque::new(),
             in_flight: Vec::new(),
             in_flight_keys: HashSet::new(),
@@ -122,12 +124,16 @@ impl PendingPublishQueue {
 
     #[inline]
     pub(in crate::worker::core_worker) fn is_empty(&self) -> bool {
-        self.queued.is_empty() && self.in_flight.is_empty()
+        self.source.is_none() && self.queued.is_empty() && self.in_flight.is_empty()
     }
 
     #[inline]
     pub(in crate::worker::core_worker) fn is_saturated(&self) -> bool {
-        self.queued.len() + self.in_flight.len() >= self.max_pending
+        self.source.is_some() || self.headroom() == 0
+    }
+
+    pub(super) fn headroom(&self) -> usize {
+        self.max_pending - self.queued.len() - self.in_flight.len()
     }
 
     pub(in crate::worker::core_worker) fn next_wake_at(&self) -> Option<Instant> {
@@ -141,6 +147,7 @@ impl PendingPublishQueue {
 
 
     pub(in crate::worker::core_worker) fn push(&mut self, item: PendingPublish) {
+        assert!(self.headroom() > 0);
         self.queued.push_back(item);
     }
 
@@ -181,6 +188,9 @@ impl PendingPublishQueue {
         msg_idx: u32,
         now: Instant,
     ) {
+        if self.source == Some((msg_idx, true)) {
+            self.source = Some((msg_idx, false));
+        }
         for item in &mut self.queued {
             if item.msg_idx == msg_idx {
                 item.kind = match item.kind {
@@ -194,6 +204,9 @@ impl PendingPublishQueue {
     }
 
     pub(in crate::worker::core_worker) fn cancel_message(&mut self, msg_idx: u32) {
+        if self.source.is_some_and(|(id, _)| id == msg_idx) {
+            self.source = None;
+        }
         self.msg_states.remove(&msg_idx);
         self.queued.retain(|p| p.msg_idx != msg_idx);
         self.in_flight.retain(|p| {
@@ -259,6 +272,7 @@ impl PendingPublishQueue {
         }
         item.next_attempt_at = now + item.backoff;
         item.backoff = (item.backoff * 2).min(self.max_backoff);
+        assert!(self.headroom() > 0);
         self.queued.push_front(item);
     }
 

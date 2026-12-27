@@ -40,6 +40,7 @@ impl super::CoreWorker {
         self.abort_in_flight_loads();
         self.pending_loads.clear();
         self.pending_pubs.abort_in_flight();
+        self.outputs.clear();
         self.pending_pubs = super::PendingPublishQueue::new(self.publish_backoff_max);
         self.dlq_tasks = tokio::task::JoinSet::new();
         self.notifications = tokio::task::JoinSet::new();

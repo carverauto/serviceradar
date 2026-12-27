@@ -116,6 +116,9 @@ pub struct TransformOutputs {
     promotion_docs: [String; 4],
     alert_pool: Vec<StateInput>,
     fact_pool: Vec<StateInput>,
+    catalog_pool: Vec<StateInput>,
+    trace_pool: Vec<StateInput>,
+    interface_pool: Vec<StateInput>,
     host_pool: Vec<StateInput>,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
@@ -142,6 +145,9 @@ impl TransformOutputs {
             promotion_docs: Default::default(),
             alert_pool: Vec::new(),
             fact_pool: Vec::new(),
+            catalog_pool: Vec::new(),
+            trace_pool: Vec::new(),
+            interface_pool: Vec::new(),
             host_pool: Vec::new(),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
@@ -150,12 +156,40 @@ impl TransformOutputs {
         }
     }
 
-    pub(crate) fn recycle_inputs(&mut self) {
+    fn observation(
+        pool: &mut Vec<StateInput>,
+        msg: &MessageView<'_>,
+        key: &str,
+        family: serviceradar_telemetry_proto::StateFamily,
+        payload: impl FnOnce() -> serviceradar_telemetry_proto::state_input::Payload,
+    ) -> StateInput {
+        let mut input = pool.pop().unwrap_or_else(|| StateInput {
+            contract_version: 1,
+            family: family as i32,
+            idempotency_key: String::with_capacity(256),
+            source_stream: String::with_capacity(32),
+            source_subject: String::with_capacity(64),
+            payload: Some(payload()),
+            ..Default::default()
+        });
+        key.clone_into(&mut input.idempotency_key);
+        input.block = u32::from(serviceradar_telemetry_proto::block_for_key(key));
+        msg.stream.clone_into(&mut input.source_stream);
+        msg.subject.clone_into(&mut input.source_subject);
+        input.source_sequence = msg.stream_seq;
+        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+        input
+    }
+
+    pub(crate) fn recycle_inputs(&mut self, count: usize) {
         use serviceradar_telemetry_proto::state_input::Payload;
-        for input in self.state_inputs.drain(..) {
+        for input in self.state_inputs.drain(..count) {
             match &input.payload {
                 Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
                 Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
+                Some(Payload::ServiceCatalogObservation(_)) => self.catalog_pool.push(input),
+                Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
+                Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
                 Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
                 _ => {}
             }
@@ -177,7 +211,7 @@ impl TransformOutputs {
         self.candidate_pool.truncate(self.candidate_pool.capacity().saturating_sub(used));
         self.candidate_pool.append(&mut self.candidates);
         self.candidate_pool.append(&mut self.deferred_candidates);
-        self.recycle_inputs();
+        self.recycle_inputs(self.state_inputs.len());
         self.republishes.clear();
         self.unstored_records = 0;
         self.event_count = 0;

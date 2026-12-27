@@ -461,3 +461,25 @@ async fn kv_block_lease_acquire_renew_handoff_and_fencing() {
     assert_eq!(current.fencing_token, lease_b.fencing_token);
     assert!(!current.handoff_requested);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_membership_is_removed_and_fences_survive_expiration() {
+    let Some(nats) = start_nats().await else { return };
+    let store = nats.js.create_key_value(kv::Config {
+        bucket: "telemetry_block_leases".into(),
+        max_age: Duration::from_secs(1),
+        history: 1,
+        ..Default::default()
+    }).await.unwrap();
+    let client = KvBlockLeaseClient::bind(&nats.js, LeaseConfig::new("writer")).await.unwrap();
+    let first = client.acquire(1).await.unwrap();
+    client.active_replicas("old").await.unwrap();
+    assert!(store.get("presence.old").await.unwrap().is_some());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while store.get("presence.old").await.unwrap().is_some() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(client.active_replicas("new").await.unwrap(), vec!["new"]);
+    assert!(client.acquire(1).await.unwrap().fencing_token > first.fencing_token);
+}

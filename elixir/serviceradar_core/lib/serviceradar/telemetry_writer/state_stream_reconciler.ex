@@ -246,7 +246,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   end
 
   defp ensure_leases(request_fun, bucket, replicas) do
-    ensure_stream(request_fun, %{
+    config = %{
       name: "KV_#{bucket}",
       subjects: ["$KV.#{bucket}.>"],
       storage: "file",
@@ -255,7 +255,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       max_msgs_per_subject: 1,
       allow_direct: true,
       num_replicas: replicas
-    })
+    }
+
+    config = if bucket == "telemetry_block_leases", do: Map.put(config, :max_age, 60_000_000_000), else: config
+    ensure_stream(request_fun, config)
   end
 
   defp ensure_stream(request_fun, %{name: name} = config) do

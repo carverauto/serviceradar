@@ -62,10 +62,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
     end
   end
 
-  @doc "Maps a `StateFamily` enum integer to its family atom."
-  @spec family_from_enum(integer()) :: {:ok, family()} | {:error, term()}
-  def family_from_enum(value) when is_integer(value), do: Decoder.normalize_family(value)
-
   @doc """
   Decodes a `StateInput` from either a map or protobuf wire bytes, including the
   oneof payload message.
