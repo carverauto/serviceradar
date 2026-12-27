@@ -147,12 +147,17 @@ mod linux {
         ) -> Result<Self> {
             let shutdown = Arc::new(AtomicBool::new(false));
             let configs = consumer_configs_for_interfaces(interfaces);
-            let mut threads = Vec::with_capacity(configs.len());
-            let mut streams = Vec::with_capacity(configs.len());
+            let mut consumers = Self {
+                shutdown,
+                threads: Vec::with_capacity(configs.len()),
+                streams: Vec::with_capacity(configs.len()),
+            };
+            let mut ready_receivers = Vec::with_capacity(configs.len());
 
             for config in configs {
                 let (tx, rx) = bounded(CHANNEL_CAPACITY);
-                let shutdown_worker = Arc::clone(&shutdown);
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+                let shutdown_worker = Arc::clone(&consumers.shutdown);
                 let xsk_registry_worker = Arc::clone(&xsk_registry);
                 let thread_config = config.clone();
                 let thread_name = format!(
@@ -162,25 +167,38 @@ mod linux {
                 let thread = thread::Builder::new()
                     .name(thread_name)
                     .spawn(move || {
-                        if let Err(err) =
-                            run_consumer(thread_config, tx, shutdown_worker, xsk_registry_worker)
-                        {
+                        if let Err(err) = run_consumer(
+                            thread_config,
+                            tx,
+                            shutdown_worker,
+                            xsk_registry_worker,
+                            ready_tx,
+                        ) {
                             log::warn!("AF_XDP consumer exited: {err:#}");
                         }
                     })
                     .context("failed to spawn AF_XDP consumer thread")?;
-                streams.push(AfXdpStream {
-                    config,
+                consumers.streams.push(AfXdpStream {
+                    config: config.clone(),
                     receiver: rx,
                 });
-                threads.push(thread);
+                consumers.threads.push(thread);
+                ready_receivers.push((config, ready_rx));
             }
 
-            Ok(Self {
-                shutdown,
-                threads,
-                streams,
-            })
+            for (config, ready_rx) in ready_receivers {
+                match ready_rx.recv() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return Err(err),
+                    Err(_) => bail!(
+                        "AF_XDP consumer for {} queue {} exited before initialization",
+                        config.interface,
+                        config.queue_id
+                    ),
+                }
+            }
+
+            Ok(consumers)
         }
 
         pub fn streams(&self) -> &[AfXdpStream] {
@@ -208,24 +226,18 @@ mod linux {
         tx: Sender<AfXdpPacket>,
         shutdown: Arc<AtomicBool>,
         xsk_registry: Arc<dyn XskSocketRegistry>,
+        ready: std::sync::mpsc::Sender<Result<()>>,
     ) -> Result<()> {
-        if let Some(core) = config.preferred_core {
-            pin_current_thread(core).with_context(|| {
-                format!(
-                    "failed to pin {} queue {} AF_XDP thread to CPU {core}",
-                    config.interface, config.queue_id
-                )
-            })?;
-        }
-
-        let mut source =
-            AfXdpSocketSource::bind(config.ifindex, config.queue_id).with_context(|| {
-                format!(
-                    "failed to initialize AF_XDP socket for {} queue {}",
-                    config.interface, config.queue_id
-                )
-            })?;
-        register_xsk_socket(xsk_registry.as_ref(), &config, source.socket_fd())?;
+        let mut source = match initialize_consumer(&config, xsk_registry.as_ref()) {
+            Ok(source) => {
+                let _ = ready.send(Ok(()));
+                source
+            }
+            Err(err) => {
+                let _ = ready.send(Err(err));
+                return Ok(());
+            }
+        };
         let mut backoff = BackoffState::default();
 
         while !shutdown.load(Ordering::Relaxed) {
@@ -240,6 +252,30 @@ mod linux {
         }
 
         Ok(())
+    }
+
+    fn initialize_consumer(
+        config: &AfXdpConsumerConfig,
+        xsk_registry: &dyn XskSocketRegistry,
+    ) -> Result<AfXdpSocketSource> {
+        if let Some(core) = config.preferred_core {
+            pin_current_thread(core).with_context(|| {
+                format!(
+                    "failed to pin {} queue {} AF_XDP thread to CPU {core}",
+                    config.interface, config.queue_id
+                )
+            })?;
+        }
+
+        let source =
+            AfXdpSocketSource::bind(config.ifindex, config.queue_id).with_context(|| {
+                format!(
+                    "failed to initialize AF_XDP socket for {} queue {}",
+                    config.interface, config.queue_id
+                )
+            })?;
+        register_xsk_socket(xsk_registry, config, source.socket_fd())?;
+        Ok(source)
     }
 
     trait PacketSource {
@@ -986,7 +1022,7 @@ mod linux {
         use crossbeam_channel::bounded;
 
         use super::{
-            AfXdpConsumerConfig, AfXdpInterface, BUSY_POLL_SPIN, BackoffState,
+            AfXdpConsumerConfig, AfXdpConsumers, AfXdpInterface, BUSY_POLL_SPIN, BackoffState,
             DEFAULT_REDIRECT_BUDGET, IDLE_SLEEP, IDLE_SLEEP_AFTER, PacketSource, PollOutcome,
             XskSocketRegistry, consumer_configs_for_interfaces, first_cpu_from_affinity_mask,
             parse_interface_irqs, poll_once, register_xsk_socket,
@@ -1015,6 +1051,25 @@ mod linux {
                     .push((queue_id, socket_fd));
                 Ok(())
             }
+        }
+
+        #[test]
+        fn start_fails_when_a_consumer_socket_cannot_bind() {
+            let missing = AfXdpInterface {
+                name: "missing-nic0".to_owned(),
+                ifindex: u32::MAX,
+                queue_count: NonZeroU32::new(1).unwrap(),
+                preferred_cores: vec![None],
+            };
+
+            let err = match AfXdpConsumers::start_resolved(&[missing]) {
+                Ok(_) => panic!("a consumer that never bound must not be reported as started"),
+                Err(err) => err,
+            };
+            assert!(
+                format!("{err:#}").contains("missing-nic0 queue 0"),
+                "unexpected error: {err:#}"
+            );
         }
 
         #[test]

@@ -2,13 +2,16 @@ use anyhow::{Context, Result};
 use aya::{
     Ebpf,
     maps::{HashMap as AyaHashMap, ProgramArray},
-    programs::{KProbe, SchedClassifier, TcAttachType, TracePoint, Xdp, XdpFlags, tc},
+    programs::{
+        KProbe, SchedClassifier, TcAttachType, TracePoint, Xdp, XdpFlags, tc,
+        tc::SchedClassifierLinkId,
+    },
 };
 use nix::libc;
 use tokio::sync::broadcast;
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::CStr,
     io, mem,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -329,15 +332,15 @@ fn start_capture(
     };
     let tap_active = packet_tap_consumers.is_some();
 
-    // Set up and attach dedicated mirror AF_XDP/XDP BEFORE populating
-    // interface_allowlist or starting sampling/classifier threads. In mixed
-    // mode, a mirror failure disables only the mirror path (leaving the
-    // healthy default-route TC tap running without rollback).
+    // Set up and attach dedicated mirror AF_XDP/XDP, then the TC classifiers,
+    // BEFORE populating interface_allowlist or starting sampling/classifier
+    // threads, so the allowlist, sampler and classifier only ever see the final
+    // active interface set. In mixed mode, a mirror failure disables only the
+    // mirror path (leaving the healthy default-route TC tap running).
     let has_tap = !tap_interfaces.is_empty();
-    let (active_af_xdp_interfaces, mut af_xdp_consumers) = if !af_xdp_interfaces.is_empty() {
+    let (mut active_af_xdp_interfaces, mut af_xdp_consumers) = if !af_xdp_interfaces.is_empty() {
         let mirror_setup = isolate_mirror_setup(has_tap, &af_xdp_names, || {
-            let consumers = start_mirror_af_xdp(ebpf, &af_xdp_interfaces, &af_xdp_names)?;
-            Ok(consumers)
+            start_mirror_af_xdp(ebpf, &af_xdp_interfaces, &af_xdp_names)
         });
         match mirror_setup {
             Ok(Some(consumers)) => (af_xdp_interfaces.clone(), Some(consumers)),
@@ -353,17 +356,42 @@ fn start_capture(
     } else {
         (Vec::new(), None)
     };
-    let mut active_af_xdp_names = interface_names(&active_af_xdp_interfaces);
-    let active_mirror_entries = build_allowlist_entries(&[], &active_af_xdp_interfaces, false);
+
+    // Load tail-call targets and populate tc_tail_calls BEFORE attaching the
+    // TC classifiers so every ingress/egress packet reaches p0f (and, when
+    // tap_active, the TC packet tap).
+    let tc_setup = setup_tc_tail_calls(ebpf, tap_active).and_then(|()| {
+        attach_capture_tc_programs(
+            ebpf,
+            &tap_names,
+            &interface_names(&active_af_xdp_interfaces),
+            has_tap,
+        )
+    });
+    match tc_setup {
+        Ok(true) => {}
+        Ok(false) => {
+            af_xdp_consumers = None;
+            unload_xdp_program(ebpf);
+            active_af_xdp_interfaces.clear();
+        }
+        Err(err) => {
+            unload_xdp_program(ebpf);
+            return Err(err);
+        }
+    }
+    let active_af_xdp_names = interface_names(&active_af_xdp_interfaces);
 
     let allowlist_entries =
         build_allowlist_entries(&tap_interfaces, &active_af_xdp_interfaces, tap_active);
-    let interface_allowlist = Arc::new(Mutex::new(populate_interface_allowlist(
-        ebpf,
-        &allowlist_entries,
-    )?));
+    let interface_allowlist = match populate_interface_allowlist(ebpf, &allowlist_entries) {
+        Ok(map) => Arc::new(Mutex::new(map)),
+        Err(err) => {
+            unload_xdp_program(ebpf);
+            return Err(err);
+        }
+    };
     let sampler_allowlist = Arc::clone(&interface_allowlist);
-    let mirror_allowlist = Arc::clone(&interface_allowlist);
     let sampler_entries = allowlist_entries.clone();
 
     let started = (|ebpf: &mut Ebpf| -> Result<_> {
@@ -393,36 +421,6 @@ fn start_capture(
         } else {
             (None, Some(dpi_events))
         };
-
-        // Load tail-call targets and populate tc_tail_calls BEFORE attaching
-        // the TC classifiers so every ingress/egress packet reaches p0f (and,
-        // when tap_active, the TC packet tap).
-        setup_tc_tail_calls(ebpf, tap_active)?;
-        if !tap_names.is_empty() {
-            attach_tc_programs(ebpf, &tap_names)?;
-        }
-        if !active_af_xdp_names.is_empty() {
-            let mirror_tc = isolate_mirror_setup(has_tap, &active_af_xdp_names, || {
-                attach_tc_programs(ebpf, &active_af_xdp_names)
-            });
-            match mirror_tc {
-                Ok(Some(())) => {}
-                Ok(None) => {
-                    remove_allowlist_entries(
-                        &mut mirror_allowlist
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                        &active_mirror_entries,
-                    );
-                    unload_xdp_program(ebpf);
-                    active_af_xdp_names.clear();
-                }
-                Err(err) => {
-                    unload_xdp_program(ebpf);
-                    return Err(err);
-                }
-            }
-        }
 
         // XDP redirect is strictly limited to non-default-route interfaces.
         if !active_af_xdp_names.is_empty() {
@@ -524,6 +522,31 @@ where
         }
         Err(err) => Err(err),
     }
+}
+
+// Loads each TC classifier exactly once, then attaches it to the default-route
+// tap interfaces and the dedicated mirror interfaces as separate groups. A tap
+// attach failure is fatal; a mirror attach failure in mixed mode detaches only
+// the mirror links and returns Ok(false) so the tap keeps running.
+fn attach_capture_tc_programs<P: TcProgramSet>(
+    programs: &mut P,
+    tap_names: &[String],
+    mirror_names: &[String],
+    has_tap: bool,
+) -> Result<bool> {
+    for (name, _) in NETPROBE_TC_PROGRAMS {
+        programs.load(name)?;
+    }
+    if !tap_names.is_empty() {
+        attach_tc_programs(programs, tap_names)?;
+    }
+    if mirror_names.is_empty() {
+        return Ok(true);
+    }
+    let mirror = isolate_mirror_setup(has_tap, mirror_names, || {
+        attach_tc_programs(programs, mirror_names)
+    })?;
+    Ok(mirror.is_some())
 }
 
 fn start_mirror_af_xdp(
@@ -917,21 +940,89 @@ fn unload_xdp_program(ebpf: &mut Ebpf) {
     }
 }
 
-fn attach_tc_programs(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
-    for interface in interfaces {
+trait TcProgramSet {
+    type Link;
+    fn prepare_interface(&mut self, interface: &str) -> Result<()>;
+    fn load(&mut self, name: &str) -> Result<()>;
+    fn attach(
+        &mut self,
+        name: &str,
+        interface: &str,
+        attach_type: TcAttachType,
+    ) -> Result<Self::Link>;
+    fn detach(&mut self, name: &str, link: Self::Link);
+}
+
+impl TcProgramSet for Ebpf {
+    type Link = SchedClassifierLinkId;
+
+    fn prepare_interface(&mut self, interface: &str) -> Result<()> {
         ensure_clsact(interface)?;
         // Full-capture mode attaches TWO classifiers, and neither replaces a
         // previous copy of itself. Without this the leak is two filters per
         // restart rather than one.
         detach_stale_tc_programs(interface);
+        Ok(())
+    }
+
+    fn load(&mut self, name: &str) -> Result<()> {
+        tc_program(self, name)?
+            .load()
+            .with_context(|| format!("failed to load TC program {name}"))
+    }
+
+    fn attach(
+        &mut self,
+        name: &str,
+        interface: &str,
+        attach_type: TcAttachType,
+    ) -> Result<Self::Link> {
+        tc_program(self, name)?
+            .attach(interface, attach_type)
+            .with_context(|| format!("failed to attach {name} to {interface}"))
+    }
+
+    fn detach(&mut self, name: &str, link: Self::Link) {
+        if let Err(err) =
+            tc_program(self, name).and_then(|program| program.detach(link).map_err(Into::into))
+        {
+            log::warn!("failed to detach {name} during mirror rollback: {err:#}");
+        }
+    }
+}
+
+fn tc_program<'a>(ebpf: &'a mut Ebpf, name: &str) -> Result<&'a mut SchedClassifier> {
+    Ok(ebpf
+        .program_mut(name)
+        .ok_or_else(|| anyhow::anyhow!("{name} program is missing from netprobe eBPF object"))?
+        .try_into()?)
+}
+
+// Attaches the already-loaded TC classifiers to `interfaces`. On failure every
+// link created by this call is detached, so a failed group leaves nothing
+// behind while links of other groups stay attached.
+fn attach_tc_programs<P: TcProgramSet>(programs: &mut P, interfaces: &[String]) -> Result<()> {
+    for interface in interfaces {
+        programs.prepare_interface(interface)?;
     }
 
     // Iterating the same list the detach sweep uses, rather than naming the two
     // classifiers again here. Naming them twice is how the sweep fell behind in
     // the first place: egress was added to the attach path and not to the
     // cleanup, so it leaked on every restart while ingress did not.
+    let mut links = Vec::new();
     for (name, attach_type) in NETPROBE_TC_PROGRAMS {
-        attach_tc_program(ebpf, name, interfaces, attach_type)?;
+        for interface in interfaces {
+            match programs.attach(name, interface, attach_type) {
+                Ok(link) => links.push((name, link)),
+                Err(err) => {
+                    for (name, link) in links {
+                        programs.detach(name, link);
+                    }
+                    return Err(err);
+                }
+            }
+        }
     }
 
     Ok(())
@@ -1011,6 +1102,22 @@ fn ipv4_default_route_ifindexes_netlink() -> io::Result<Vec<u32>> {
 }
 
 fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
+    let mut routes = DefaultRoutes::default();
+    netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
+        collect_default_route(msg_type, payload, &mut routes)
+    })?;
+    let mut ifindexes = routes.ifindexes;
+    if !routes.nexthop_ids.is_empty() {
+        let mut nexthops = HashMap::new();
+        netlink_dump(&build_nexthop_dump_request(2), |msg_type, payload| {
+            collect_nexthop(msg_type, payload, &mut nexthops)
+        })?;
+        ifindexes.extend(resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops)?);
+    }
+    Ok(ifindexes)
+}
+
+fn netlink_dump<F: FnMut(u16, &[u8])>(request: &[u8], mut on_message: F) -> io::Result<()> {
     // SAFETY: creating a NETLINK_ROUTE socket takes only scalar constants.
     let raw_fd = unsafe {
         libc::socket(
@@ -1043,7 +1150,6 @@ fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
         return Err(io::Error::last_os_error());
     }
 
-    let request = build_ipv4_route_dump_request(1);
     let mut kernel_addr: libc::sockaddr_nl = unsafe { mem::zeroed() };
     kernel_addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
     // SAFETY: `request` and `kernel_addr` are valid initialized buffers.
@@ -1063,11 +1169,10 @@ fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
     if sent as usize != request.len() {
         return Err(io::Error::new(
             io::ErrorKind::WriteZero,
-            "short write sending RTM_GETROUTE request",
+            "short write sending netlink dump request",
         ));
     }
 
-    let mut ifindexes = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         // SAFETY: `buf` is valid writable memory of length `buf.len()`.
@@ -1082,45 +1187,63 @@ fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "netlink route dump ended before NLMSG_DONE",
+                "netlink dump ended before NLMSG_DONE",
             ));
         }
-        let (batch, done) = parse_ipv4_default_route_messages(&buf[..n as usize])?;
-        ifindexes.extend(batch);
-        if done {
-            return Ok(ifindexes);
+        if parse_netlink_dump(&buf[..n as usize], &mut on_message)? {
+            return Ok(());
         }
     }
 }
 
 const NLMSG_HDRLEN: usize = 16;
 const RTMSG_LEN: usize = 12;
+const NHMSG_LEN: usize = 8;
 const RTATTR_HDRLEN: usize = 4;
 const RTNH_LEN: usize = 8;
+const NEXTHOP_GRP_LEN: usize = 8;
+// Linux UAPI values from linux/rtnetlink.h and linux/nexthop.h.
+const RTA_NH_ID: u16 = 30;
+const RTM_NEWNEXTHOP: u16 = 104;
+const RTM_GETNEXTHOP: u16 = 106;
+const NHA_ID: u16 = 1;
+const NHA_GROUP: u16 = 2;
+const NHA_OIF: u16 = 5;
 
 fn netlink_align(len: usize) -> usize {
     (len + 3) & !3
 }
 
-fn build_ipv4_route_dump_request(seq: u32) -> [u8; NLMSG_HDRLEN + RTMSG_LEN] {
-    let mut msg = [0u8; NLMSG_HDRLEN + RTMSG_LEN];
-    let total_len = msg.len() as u32;
+fn build_netlink_dump_request(nlmsg_type: u16, seq: u32, family_header: &[u8]) -> Vec<u8> {
+    let mut msg = vec![0u8; NLMSG_HDRLEN];
+    let total_len = (NLMSG_HDRLEN + family_header.len()) as u32;
     let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
     msg[0..4].copy_from_slice(&total_len.to_ne_bytes());
-    msg[4..6].copy_from_slice(&libc::RTM_GETROUTE.to_ne_bytes());
+    msg[4..6].copy_from_slice(&nlmsg_type.to_ne_bytes());
     msg[6..8].copy_from_slice(&flags.to_ne_bytes());
     msg[8..12].copy_from_slice(&seq.to_ne_bytes());
     // nlmsg_pid = 0 (kernel).
-    // rtmsg: rtm_family = AF_INET, rtm_table = RT_TABLE_UNSPEC (all tables).
-    msg[NLMSG_HDRLEN] = libc::AF_INET as u8;
-    msg[NLMSG_HDRLEN + 4] = libc::RT_TABLE_UNSPEC;
+    msg.extend_from_slice(family_header);
     msg
 }
 
-fn parse_ipv4_default_route_messages(stream: &[u8]) -> io::Result<(Vec<u32>, bool)> {
-    let mut ifindexes = Vec::new();
+fn build_ipv4_route_dump_request(seq: u32) -> Vec<u8> {
+    // rtmsg: rtm_family = AF_INET, rtm_table = RT_TABLE_UNSPEC (all tables).
+    let mut rtmsg = [0u8; RTMSG_LEN];
+    rtmsg[0] = libc::AF_INET as u8;
+    rtmsg[4] = libc::RT_TABLE_UNSPEC;
+    build_netlink_dump_request(libc::RTM_GETROUTE, seq, &rtmsg)
+}
+
+fn build_nexthop_dump_request(seq: u32) -> Vec<u8> {
+    // nhmsg: nh_family = AF_UNSPEC so groups and every family are dumped.
+    build_netlink_dump_request(RTM_GETNEXTHOP, seq, &[0u8; NHMSG_LEN])
+}
+
+// Feeds every message in `stream` to `on_message`; returns true once
+// NLMSG_DONE completes the dump successfully.
+fn parse_netlink_dump<F: FnMut(u16, &[u8])>(stream: &[u8], mut on_message: F) -> io::Result<bool> {
     let mut offset = 0usize;
-    let mut done = false;
 
     while offset + NLMSG_HDRLEN <= stream.len() {
         let nlmsg_len =
@@ -1139,7 +1262,7 @@ fn parse_ipv4_default_route_messages(stream: &[u8]) -> io::Result<(Vec<u32>, boo
         if nlmsg_len < NLMSG_HDRLEN || offset + nlmsg_len > stream.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "truncated netlink route message",
+                "truncated netlink message",
             ));
         }
         if (nlmsg_flags & libc::NLM_F_DUMP_INTR as u16) != 0 {
@@ -1149,25 +1272,24 @@ fn parse_ipv4_default_route_messages(stream: &[u8]) -> io::Result<(Vec<u32>, boo
         let payload = &stream[offset + NLMSG_HDRLEN..offset + nlmsg_len];
         match i32::from(nlmsg_type) {
             libc::NLMSG_DONE => {
-                done = true;
-                break;
+                // A dump that fails part-way ends with a negative status in
+                // NLMSG_DONE; the routes before it are an incomplete set.
+                if let Some(status) = read_u32(payload).map(|status| status as i32)
+                    && status != 0
+                {
+                    return Err(io::Error::from_raw_os_error(-status));
+                }
+                return Ok(true);
             }
             libc::NLMSG_ERROR => {
-                if payload.len() < 4 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated NLMSG_ERROR payload",
-                    ));
-                }
-                let errno = i32::from_ne_bytes(payload[0..4].try_into().expect("4-byte slice"));
+                let errno = read_u32(payload).map(|errno| errno as i32).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "truncated NLMSG_ERROR payload")
+                })?;
                 if errno != 0 {
                     return Err(io::Error::from_raw_os_error(-errno));
                 }
             }
-            t if t == i32::from(libc::RTM_NEWROUTE) => {
-                parse_ipv4_default_route_payload(payload, &mut ifindexes);
-            }
-            _ => {}
+            _ => on_message(nlmsg_type, payload),
         }
 
         let step = netlink_align(nlmsg_len);
@@ -1177,23 +1299,10 @@ fn parse_ipv4_default_route_messages(stream: &[u8]) -> io::Result<(Vec<u32>, boo
         offset += step;
     }
 
-    Ok((ifindexes, done))
+    Ok(false)
 }
 
-fn parse_ipv4_default_route_payload(payload: &[u8], out: &mut Vec<u32>) {
-    if payload.len() < RTMSG_LEN {
-        return;
-    }
-    let rtm_family = payload[0];
-    let rtm_dst_len = payload[1];
-    let rtm_type = payload[7];
-    // Include default routes across ALL routing tables (main, custom < 255 in
-    // rtm_table, and extended policy tables >= 255 carried in RTA_TABLE).
-    if rtm_family != libc::AF_INET as u8 || rtm_dst_len != 0 || rtm_type != libc::RTN_UNICAST {
-        return;
-    }
-
-    let attrs = &payload[RTMSG_LEN..];
+fn for_each_rtattr<F: FnMut(u16, &[u8])>(attrs: &[u8], mut on_attr: F) {
     let mut offset = 0usize;
     while offset + RTATTR_HDRLEN <= attrs.len() {
         let rta_len =
@@ -1207,30 +1316,54 @@ fn parse_ipv4_default_route_payload(payload: &[u8], out: &mut Vec<u32>) {
         if rta_len < RTATTR_HDRLEN || offset + rta_len > attrs.len() {
             break;
         }
-        let value = &attrs[offset + RTATTR_HDRLEN..offset + rta_len];
-        match rta_type {
-            libc::RTA_OIF => {
-                if value.len() >= 4 {
-                    let ifindex = u32::from_ne_bytes(value[0..4].try_into().expect("4-byte slice"));
-                    if ifindex > 0 {
-                        out.push(ifindex);
-                    }
-                }
-            }
-            libc::RTA_MULTIPATH => {
-                parse_multipath_ifindexes(value, out);
-            }
-            // Intentionally do not filter on RTA_TABLE: policy-routed default
-            // routes in non-main tables must still be kept off XDP redirect.
-            libc::RTA_TABLE => {}
-            _ => {}
-        }
+        on_attr(rta_type, &attrs[offset + RTATTR_HDRLEN..offset + rta_len]);
         let step = netlink_align(rta_len);
         if step == 0 || offset.saturating_add(step) > attrs.len() {
             break;
         }
         offset += step;
     }
+}
+
+fn read_u32(value: &[u8]) -> Option<u32> {
+    Some(u32::from_ne_bytes(value.get(0..4)?.try_into().ok()?))
+}
+
+#[derive(Debug, Default)]
+struct DefaultRoutes {
+    ifindexes: Vec<u32>,
+    nexthop_ids: Vec<u32>,
+}
+
+fn collect_default_route(msg_type: u16, payload: &[u8], out: &mut DefaultRoutes) {
+    if msg_type != libc::RTM_NEWROUTE || payload.len() < RTMSG_LEN {
+        return;
+    }
+    let rtm_family = payload[0];
+    let rtm_dst_len = payload[1];
+    let rtm_type = payload[7];
+    // Include default routes across ALL routing tables (main, custom < 255 in
+    // rtm_table, and extended policy tables >= 255 carried in RTA_TABLE).
+    if rtm_family != libc::AF_INET as u8 || rtm_dst_len != 0 || rtm_type != libc::RTN_UNICAST {
+        return;
+    }
+
+    for_each_rtattr(&payload[RTMSG_LEN..], |rta_type, value| match rta_type {
+        libc::RTA_OIF => {
+            if let Some(ifindex) = read_u32(value).filter(|ifindex| *ifindex > 0) {
+                out.ifindexes.push(ifindex);
+            }
+        }
+        libc::RTA_MULTIPATH => parse_multipath_ifindexes(value, &mut out.ifindexes),
+        // Nexthop objects carry no inline OIF when nexthop_compat_mode is off;
+        // they are resolved through RTM_GETNEXTHOP.
+        RTA_NH_ID => {
+            if let Some(id) = read_u32(value) {
+                out.nexthop_ids.push(id);
+            }
+        }
+        _ => {}
+    });
 }
 
 fn parse_multipath_ifindexes(value: &[u8], out: &mut Vec<u32>) {
@@ -1256,6 +1389,61 @@ fn parse_multipath_ifindexes(value: &[u8], out: &mut Vec<u32>) {
         }
         offset += step;
     }
+}
+
+#[derive(Debug, Default)]
+struct NexthopObject {
+    oif: Option<u32>,
+    group: Vec<u32>,
+}
+
+fn collect_nexthop(msg_type: u16, payload: &[u8], out: &mut HashMap<u32, NexthopObject>) {
+    if msg_type != RTM_NEWNEXTHOP || payload.len() < NHMSG_LEN {
+        return;
+    }
+    let mut id = None;
+    let mut nexthop = NexthopObject::default();
+    for_each_rtattr(&payload[NHMSG_LEN..], |rta_type, value| match rta_type {
+        NHA_ID => id = read_u32(value),
+        NHA_OIF => nexthop.oif = read_u32(value).filter(|ifindex| *ifindex > 0),
+        NHA_GROUP => nexthop.group.extend(
+            value
+                .as_chunks::<NEXTHOP_GRP_LEN>()
+                .0
+                .iter()
+                .filter_map(|grp| read_u32(grp)),
+        ),
+        _ => {}
+    });
+    if let Some(id) = id {
+        out.insert(id, nexthop);
+    }
+}
+
+// Expands nexthop ids (and nested groups) into output interfaces. An id absent
+// from the dump is an error so the caller falls back instead of silently
+// leaving that default-route interface unprotected.
+fn resolve_nexthop_ifindexes(
+    ids: &[u32],
+    nexthops: &HashMap<u32, NexthopObject>,
+) -> io::Result<Vec<u32>> {
+    let mut ifindexes = Vec::new();
+    let mut visited = HashSet::new();
+    let mut pending = ids.to_vec();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let nexthop = nexthops.get(&id).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("default route nexthop object {id} is missing from the nexthop dump"),
+            )
+        })?;
+        ifindexes.extend(nexthop.oif);
+        pending.extend(&nexthop.group);
+    }
+    Ok(ifindexes)
 }
 
 fn sysfs_lower_devices(interface: &str) -> Vec<String> {
@@ -2216,29 +2404,6 @@ mod loaded_tcp_tests {
     }
 }
 
-fn attach_tc_program(
-    ebpf: &mut Ebpf,
-    name: &str,
-    interfaces: &[String],
-    attach_type: TcAttachType,
-) -> Result<()> {
-    let program: &mut SchedClassifier = ebpf
-        .program_mut(name)
-        .ok_or_else(|| anyhow::anyhow!("{name} program is missing from netprobe eBPF object"))?
-        .try_into()?;
-    program
-        .load()
-        .with_context(|| format!("failed to load TC program {name}"))?;
-
-    for interface in interfaces {
-        program
-            .attach(interface, attach_type)
-            .with_context(|| format!("failed to attach {name} to {interface}"))?;
-    }
-
-    Ok(())
-}
-
 fn ensure_clsact(interface: &str) -> Result<()> {
     match tc::qdisc_add_clsact(interface) {
         Ok(()) => Ok(()),
@@ -2251,12 +2416,37 @@ fn ensure_clsact(interface: &str) -> Result<()> {
 mod mode_tests {
     use std::num::NonZeroU32;
 
+    use std::collections::{HashMap, HashSet};
+
+    use anyhow::Result;
+    use aya::programs::TcAttachType;
+
     use super::{
-        INTERFACE_FLAG_TC_TAP, allowlist_entry_config, build_allowlist_entries,
-        default_route_carriers, isolate_mirror_setup, netlink_align,
-        parse_ipv4_default_route_messages, partition_capture_interfaces,
+        DefaultRoutes, INTERFACE_FLAG_TC_TAP, NHA_GROUP, NHA_ID, NHA_OIF, NexthopObject, RTA_NH_ID,
+        RTM_NEWNEXTHOP, TcProgramSet, allowlist_entry_config, attach_capture_tc_programs,
+        build_allowlist_entries, collect_default_route, collect_nexthop, default_route_carriers,
+        isolate_mirror_setup, netlink_align, parse_netlink_dump, partition_capture_interfaces,
+        resolve_nexthop_ifindexes,
     };
     use crate::af_xdp::AfXdpInterface;
+
+    fn parse_route_dump(stream: &[u8]) -> std::io::Result<(DefaultRoutes, bool)> {
+        let mut routes = DefaultRoutes::default();
+        let done = parse_netlink_dump(stream, |msg_type, payload| {
+            collect_default_route(msg_type, payload, &mut routes)
+        })?;
+        Ok((routes, done))
+    }
+
+    fn parse_nexthop_dump(stream: &[u8]) -> HashMap<u32, NexthopObject> {
+        let mut nexthops = HashMap::new();
+        let done = parse_netlink_dump(stream, |msg_type, payload| {
+            collect_nexthop(msg_type, payload, &mut nexthops)
+        })
+        .unwrap();
+        assert!(done);
+        nexthops
+    }
 
     fn iface(name: &str, ifindex: u32, queues: u32) -> AfXdpInterface {
         AfXdpInterface {
@@ -2438,9 +2628,257 @@ mod mode_tests {
             &0i32.to_ne_bytes(),
         ));
 
-        let (ifindexes, done) = parse_ipv4_default_route_messages(&stream).unwrap();
+        let (routes, done) = parse_route_dump(&stream).unwrap();
         assert!(done);
-        assert_eq!(ifindexes, vec![2, 3, 5]);
+        assert_eq!(routes.ifindexes, vec![2, 3, 5]);
+        assert!(routes.nexthop_ids.is_empty());
+    }
+
+    #[test]
+    fn netlink_parser_rejects_failed_dump_completion_after_valid_route() {
+        let mut stream = encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_UNICAST,
+            &[encode_rtattr(nix::libc::RTA_OIF, &2u32.to_ne_bytes())],
+        );
+        stream.extend_from_slice(&encode_nlmsg(
+            nix::libc::NLMSG_DONE as u16,
+            0,
+            &(-nix::libc::EBUSY).to_ne_bytes(),
+        ));
+
+        let err = parse_route_dump(&stream).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(nix::libc::EBUSY));
+    }
+
+    fn encode_nexthop_msg(attrs: &[Vec<u8>]) -> Vec<u8> {
+        // struct nhmsg { nh_family, nh_scope, nh_protocol, resvd, nh_flags: u32 }
+        let mut payload = vec![0u8; 8];
+        for attr in attrs {
+            payload.extend_from_slice(attr);
+        }
+        encode_nlmsg(RTM_NEWNEXTHOP, 0, &payload)
+    }
+
+    fn encode_nexthop_group(ids: &[u32]) -> Vec<u8> {
+        // struct nexthop_grp { id: u32, weight: u8, weight_high: u8, resvd2: u16 }
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend_from_slice(&id.to_ne_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        out
+    }
+
+    fn nexthop_route_dump(nh_id: u32) -> Vec<u8> {
+        let mut stream = encode_route_msg(
+            nix::libc::AF_INET as u8,
+            0,
+            nix::libc::RT_TABLE_MAIN,
+            nix::libc::RTN_UNICAST,
+            &[encode_rtattr(RTA_NH_ID, &nh_id.to_ne_bytes())],
+        );
+        stream.extend_from_slice(&encode_nlmsg(
+            nix::libc::NLMSG_DONE as u16,
+            0,
+            &0i32.to_ne_bytes(),
+        ));
+        stream
+    }
+
+    fn done_msg() -> Vec<u8> {
+        encode_nlmsg(nix::libc::NLMSG_DONE as u16, 0, &0i32.to_ne_bytes())
+    }
+
+    #[test]
+    fn nexthop_object_default_route_resolves_to_its_output_interface() {
+        let (routes, done) = parse_route_dump(&nexthop_route_dump(10)).unwrap();
+        assert!(done);
+        assert!(routes.ifindexes.is_empty());
+        assert_eq!(routes.nexthop_ids, vec![10]);
+
+        let mut nexthops = encode_nexthop_msg(&[
+            encode_rtattr(NHA_ID, &10u32.to_ne_bytes()),
+            encode_rtattr(NHA_OIF, &7u32.to_ne_bytes()),
+        ]);
+        nexthops.extend_from_slice(&done_msg());
+        let nexthops = parse_nexthop_dump(&nexthops);
+
+        assert_eq!(
+            resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops).unwrap(),
+            vec![7]
+        );
+    }
+
+    #[test]
+    fn nexthop_group_default_route_resolves_every_ecmp_member() {
+        let (routes, _) = parse_route_dump(&nexthop_route_dump(20)).unwrap();
+
+        let mut stream = encode_nexthop_msg(&[
+            encode_rtattr(NHA_ID, &20u32.to_ne_bytes()),
+            encode_rtattr(NHA_GROUP, &encode_nexthop_group(&[21, 22, 20])),
+        ]);
+        for (id, oif) in [(21u32, 2u32), (22, 3)] {
+            stream.extend_from_slice(&encode_nexthop_msg(&[
+                encode_rtattr(NHA_ID, &id.to_ne_bytes()),
+                encode_rtattr(NHA_OIF, &oif.to_ne_bytes()),
+            ]));
+        }
+        stream.extend_from_slice(&done_msg());
+        let nexthops = parse_nexthop_dump(&stream);
+
+        let ifindexes: HashSet<u32> = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops)
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(ifindexes, HashSet::from([2, 3]));
+
+        let missing = resolve_nexthop_ifindexes(&[99], &nexthops).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[derive(Default)]
+    struct FakeTcPrograms {
+        loaded: HashSet<String>,
+        load_calls: Vec<String>,
+        attached: HashMap<u32, (String, String)>,
+        next_link: u32,
+        fail_attach: Option<(&'static str, &'static str)>,
+    }
+
+    impl TcProgramSet for FakeTcPrograms {
+        type Link = u32;
+
+        fn prepare_interface(&mut self, _interface: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn load(&mut self, name: &str) -> Result<()> {
+            self.load_calls.push(name.to_owned());
+            // Aya refuses to load a program that already has an fd.
+            if !self.loaded.insert(name.to_owned()) {
+                anyhow::bail!("{name} AlreadyLoaded");
+            }
+            Ok(())
+        }
+
+        fn attach(
+            &mut self,
+            name: &str,
+            interface: &str,
+            _attach_type: TcAttachType,
+        ) -> Result<u32> {
+            anyhow::ensure!(self.loaded.contains(name), "{name} NotLoaded");
+            if self.fail_attach == Some((name, interface)) {
+                anyhow::bail!("simulated attach failure of {name} on {interface}");
+            }
+            self.next_link += 1;
+            self.attached
+                .insert(self.next_link, (name.to_owned(), interface.to_owned()));
+            Ok(self.next_link)
+        }
+
+        fn detach(&mut self, _name: &str, link: u32) {
+            self.attached.remove(&link);
+        }
+    }
+
+    impl FakeTcPrograms {
+        fn attached_interfaces(&self) -> Vec<(String, String)> {
+            let mut out: Vec<_> = self.attached.values().cloned().collect();
+            out.sort();
+            out
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut out: Vec<_> = list
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn tc_programs_load_once_and_attach_to_tap_and_mirror_groups() {
+        let mut programs = FakeTcPrograms::default();
+        let mirror_active = attach_capture_tc_programs(
+            &mut programs,
+            &names(&["eth-default0"]),
+            &names(&["eth-mirror1"]),
+            true,
+        )
+        .unwrap();
+
+        assert!(mirror_active);
+        assert_eq!(
+            programs.load_calls,
+            names(&["netprobe_tc_ingress", "netprobe_tc_egress"])
+        );
+        assert_eq!(
+            programs.attached_interfaces(),
+            pairs(&[
+                ("netprobe_tc_egress", "eth-default0"),
+                ("netprobe_tc_egress", "eth-mirror1"),
+                ("netprobe_tc_ingress", "eth-default0"),
+                ("netprobe_tc_ingress", "eth-mirror1"),
+            ])
+        );
+    }
+
+    #[test]
+    fn mirror_tc_attach_failure_detaches_only_mirror_links_in_mixed_mode() {
+        let mut programs = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_egress", "eth-mirror1")),
+            ..FakeTcPrograms::default()
+        };
+        let mirror_active = attach_capture_tc_programs(
+            &mut programs,
+            &names(&["eth-default0"]),
+            &names(&["eth-mirror1"]),
+            true,
+        )
+        .unwrap();
+
+        assert!(!mirror_active);
+        assert_eq!(
+            programs.attached_interfaces(),
+            pairs(&[
+                ("netprobe_tc_egress", "eth-default0"),
+                ("netprobe_tc_ingress", "eth-default0"),
+            ])
+        );
+
+        let mut mirror_only = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_egress", "eth-mirror1")),
+            ..FakeTcPrograms::default()
+        };
+        assert!(
+            attach_capture_tc_programs(&mut mirror_only, &[], &names(&["eth-mirror1"]), false)
+                .is_err()
+        );
+        assert!(mirror_only.attached.is_empty());
+
+        let mut tap_failure = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_ingress", "eth-default0")),
+            ..FakeTcPrograms::default()
+        };
+        assert!(
+            attach_capture_tc_programs(
+                &mut tap_failure,
+                &names(&["eth-default0"]),
+                &names(&["eth-mirror1"]),
+                true,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2450,11 +2888,11 @@ mod mode_tests {
             0,
             &(-nix::libc::EACCES).to_ne_bytes(),
         );
-        let err = parse_ipv4_default_route_messages(&err_msg).unwrap_err();
+        let err = parse_route_dump(&err_msg).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(nix::libc::EACCES));
 
         let truncated = vec![20u8, 0, 0, 0, 24, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
-        assert!(parse_ipv4_default_route_messages(&truncated).is_err());
+        assert!(parse_route_dump(&truncated).is_err());
     }
 
     #[test]
