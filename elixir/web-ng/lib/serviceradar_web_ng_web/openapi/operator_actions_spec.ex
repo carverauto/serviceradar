@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   @moduledoc false
 
+  alias ServiceRadarWebNG.AlertActions
+
   def paths do
     %{
       "/api/v1/devices/{uid}/endpoint-inventory/query" => %{
@@ -350,11 +352,21 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
             "type" => "array",
             "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
           },
-          "duration" => %{"type" => "string", "enum" => ["15m", "1h", "4h", "24h", "custom"]},
+          "duration" => %{
+            "type" => "string",
+            "enum" => Enum.map(AlertActions.snooze_options(), & &1.value) ++ [AlertActions.custom_snooze_value()]
+          },
           "custom_minutes" => %{
-            "description" => "Required when duration is custom. Minutes as an integer or a decimal string.",
+            "description" =>
+              "Required with, and accepted only with, duration #{AlertActions.custom_snooze_value()}: " <>
+                "#{AlertActions.min_custom_snooze_minutes()}..#{AlertActions.max_custom_snooze_minutes()} minutes, " <>
+                "as an integer or a decimal string.",
             "oneOf" => [
-              %{"type" => "integer", "minimum" => 5, "maximum" => 10_080},
+              %{
+                "type" => "integer",
+                "minimum" => AlertActions.min_custom_snooze_minutes(),
+                "maximum" => AlertActions.max_custom_snooze_minutes()
+              },
               %{"type" => "string", "pattern" => "^[0-9]+$"}
             ]
           },
@@ -411,6 +423,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       "NetperfProfileUpdateRequest" => netperf_profile_request(),
       "NetperfRunRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["sender_agent_id", "responder_agent_id", "target_address"],
         "properties" => %{
           "sender_agent_id" => %{"type" => "string"},
@@ -437,6 +450,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   defp netperf_policy_request do
     %{
       "type" => "object",
+      "additionalProperties" => false,
       "properties" => %{
         "name" => %{"type" => "string"},
         "description" => %{"type" => "string", "nullable" => true},
@@ -455,6 +469,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   defp netperf_responder_request do
     %{
       "type" => "object",
+      "additionalProperties" => false,
       "properties" => %{
         "name" => %{"type" => "string"},
         "enabled" => %{"type" => "boolean"},
@@ -470,6 +485,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   defp netperf_profile_request do
     %{
       "type" => "object",
+      "additionalProperties" => false,
       "properties" => %{
         "name" => %{"type" => "string"},
         "description" => %{"type" => "string", "nullable" => true},

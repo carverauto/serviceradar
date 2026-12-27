@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
+  @custom_snooze_value AlertActions.custom_snooze_value()
+
   plug RequireJsonObjectBody
 
   @doc "POST /api/v1/alerts/bulk/acknowledge and /api/mobile/v1/alerts/bulk/acknowledge"
@@ -105,11 +107,17 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
 
   defp extract_note(:unsnooze, _params), do: {:ok, nil}
 
-  defp extract_note(_action, %{"note" => note}) when is_binary(note) or is_nil(note), do: {:ok, note}
+  defp extract_note(_action, %{"note" => note}) when is_binary(note), do: {:ok, note}
 
   defp extract_note(_action, %{"note" => _}), do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
 
   defp extract_note(_action, _params), do: {:ok, nil}
+
+  defp build_action_opts(:snooze, %{"duration" => duration, "custom_minutes" => _}, _note)
+       when duration != @custom_snooze_value do
+    message = "custom_minutes is accepted only with duration #{@custom_snooze_value}"
+    {:error, {:invalid_request, "invalid_duration", message}}
+  end
 
   defp build_action_opts(:snooze, params, note) do
     case AlertActions.snooze_seconds(Map.take(params, ["duration", "custom_minutes"])) do

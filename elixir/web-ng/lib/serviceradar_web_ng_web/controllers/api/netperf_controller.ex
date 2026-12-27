@@ -312,8 +312,22 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   # --- Parameter Parsers ------------------------------------------------------
 
+  @policy_keys ~w(name description enabled mode profile_id spoke_selector responder_ids)
+  @responder_keys ~w(agent_uid name enabled advertise_address listen_port udp_enabled max_concurrent_sessions
+                     max_total_bandwidth_bps)
+  @profile_keys ~w(name description protocol direction bandwidth_bps duration_sec omit_sec parallel packet_length
+                   interval_seconds)
+
+  defp reject_unknown_keys(params, allowed) do
+    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) |> Enum.sort() do
+      [] -> :ok
+      unknown -> {:error, :invalid_request, "Unknown request fields: #{Enum.join(unknown, ", ")}"}
+    end
+  end
+
   defp parse_policy_params(params, partial?) do
-    with {:ok, name} <- parse_required_string(params, "name", partial?),
+    with :ok <- reject_unknown_keys(params, @policy_keys),
+         {:ok, name} <- parse_required_string(params, "name", partial?),
          {:ok, description} <- parse_optional_string(params, "description"),
          {:ok, enabled} <- parse_optional_bool(params, "enabled"),
          {:ok, mode} <- parse_policy_mode(params, partial?),
@@ -342,7 +356,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   defp parse_responder_params(params, partial?) do
-    with {:ok, agent_uid} <- parse_required_string(params, "agent_uid", partial?),
+    with :ok <- reject_unknown_keys(params, @responder_keys),
+         {:ok, agent_uid} <- parse_required_string(params, "agent_uid", partial?),
          {:ok, name} <- parse_required_string(params, "name", partial?),
          {:ok, enabled} <- parse_optional_bool(params, "enabled"),
          {:ok, advertise_address} <- parse_optional_string(params, "advertise_address"),
@@ -370,7 +385,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   defp parse_profile_params(params, partial?) do
-    with {:ok, name} <- parse_required_string(params, "name", partial?),
+    with :ok <- reject_unknown_keys(params, @profile_keys),
+         {:ok, name} <- parse_required_string(params, "name", partial?),
          {:ok, description} <- parse_optional_string(params, "description"),
          {:ok, protocol} <- parse_profile_protocol(params),
          {:ok, direction} <- parse_profile_direction(params),
@@ -406,7 +422,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   @run_integer_keys ~w(target_port bandwidth_bps duration_sec omit_sec parallel packet_length)
 
   defp parse_run_request(params) do
-    with {:ok, scalar_params} <- parse_scalar_run_params(params),
+    with :ok <- reject_unknown_keys(params, @run_required_keys ++ @run_optional_string_keys ++ @run_integer_keys),
+         {:ok, scalar_params} <- parse_scalar_run_params(params),
          merged = NetperfService.default_run_params() |> Map.merge(scalar_params) |> default_omit_sec(scalar_params),
          {:ok, run_params} <- NetperfService.build_run_params(merged) do
       {:ok, scalar_params["sender_agent_id"], run_params}

@@ -173,6 +173,20 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     # 3. Policy create / update / disable / enable + responder link sync
     policy_name = "API Policy #{System.unique_integer([:positive])}"
 
+    misspelled_selector =
+      conn
+      |> post(~p"/api/admin/netperf/policies", %{
+        "name" => policy_name,
+        "enabled" => true,
+        "profile_id" => profile_id,
+        "responder_ids" => [responder_id],
+        "spoke_selecter" => %{"partition_id" => "default"}
+      })
+      |> json_response(400)
+
+    assert misspelled_selector["error"] == "invalid_request"
+    assert misspelled_selector["message"] =~ "spoke_selecter"
+
     policy_create =
       conn
       |> post(~p"/api/admin/netperf/policies", %{

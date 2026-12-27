@@ -133,6 +133,26 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            })
            |> json_response(400)
            |> Map.get("error") == "invalid_duration"
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/snooze", %{
+             "alert_ids" => [Ecto.UUID.generate()],
+             "duration" => "15m",
+             "custom_minutes" => %{"x" => 1}
+           })
+           |> json_response(400)
+           |> Map.get("error") == "invalid_duration"
+
+    for action <- ["acknowledge", "snooze"] do
+      assert conn
+             |> post("/api/v1/alerts/bulk/#{action}", %{
+               "alert_ids" => [Ecto.UUID.generate()],
+               "duration" => "15m",
+               "note" => nil
+             })
+             |> json_response(400)
+             |> Map.get("error") == "invalid_note"
+    end
   end
 
   test "rejects the undocumented ids alias, invalid UUIDs, unsnooze note, query params, non-JSON/non-object bodies, and non-string note",

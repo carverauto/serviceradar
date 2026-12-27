@@ -998,7 +998,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # User-bound operator actions (P0 Batch 1: reject static API keys and read-only scopes)
   scope "/api/v1", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_key_auth, :configuration_api, :large_json_body])
+    pipe_through([:api_key_auth, :configuration_api])
 
     post("/devices/:uid/endpoint-inventory/query", EndpointInventoryCommandController, :query)
     post("/endpoint-inventory/cohort-query", EndpointInventoryCommandController, :cohort_query)

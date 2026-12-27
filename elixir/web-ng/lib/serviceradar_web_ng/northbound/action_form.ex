@@ -339,65 +339,36 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
         {:ok, nil}
 
       type == "boolean" ->
-        cast_boolean_value(raw)
+        {:ok, raw in [true, "true", "on", "1", 1]}
 
       type == "integer" ->
-        cast_integer_value(raw)
+        raw |> to_string() |> Integer.parse() |> parse_numeric_value(:invalid_integer)
 
       type == "number" ->
-        cast_number_value(raw)
+        raw |> to_string() |> Float.parse() |> parse_numeric_value(:invalid_number)
 
       type in ["object", "array"] ->
         cast_json_form_value(raw, type)
 
       true ->
-        cast_string_value(raw)
+        {:ok, to_string(raw)}
     end
   end
-
-  defp cast_boolean_value(raw) when raw in [true, "true", "on", "1", 1], do: {:ok, true}
-  defp cast_boolean_value(raw) when raw in [false, "false", "off", "0", 0], do: {:ok, false}
-  defp cast_boolean_value(_raw), do: {:error, :invalid_boolean}
-
-  defp cast_integer_value(raw) when is_integer(raw), do: {:ok, raw}
-
-  defp cast_integer_value(raw) when is_binary(raw) do
-    raw |> String.trim() |> Integer.parse() |> parse_numeric_value(:invalid_integer)
-  end
-
-  defp cast_integer_value(_raw), do: {:error, :invalid_integer}
-
-  defp cast_number_value(raw) when is_number(raw), do: {:ok, raw}
-
-  defp cast_number_value(raw) when is_binary(raw) do
-    raw |> String.trim() |> Float.parse() |> parse_numeric_value(:invalid_number)
-  end
-
-  defp cast_number_value(_raw), do: {:error, :invalid_number}
-
-  defp cast_string_value(raw) when is_binary(raw) or is_number(raw) or is_boolean(raw) do
-    {:ok, to_string(raw)}
-  end
-
-  defp cast_string_value(_raw), do: {:error, :invalid_string}
 
   defp parse_numeric_value({value, ""}, _error), do: {:ok, value}
   defp parse_numeric_value({_value, _rest}, error), do: {:error, error}
   defp parse_numeric_value(:error, error), do: {:error, error}
 
-  defp cast_json_form_value(value, "object") when is_map(value), do: {:ok, value}
-  defp cast_json_form_value(value, "array") when is_list(value), do: {:ok, value}
+  defp cast_json_form_value(value, _type) when is_map(value) or is_list(value), do: {:ok, value}
 
-  defp cast_json_form_value(value, type) when is_binary(value) do
-    case Jason.decode(value) do
+  defp cast_json_form_value(value, type) do
+    case Jason.decode(to_string(value)) do
       {:ok, decoded} when type == "object" and is_map(decoded) -> {:ok, decoded}
       {:ok, decoded} when type == "array" and is_list(decoded) -> {:ok, decoded}
       {:ok, _decoded} -> {:error, :invalid_json_type}
       {:error, _error} -> {:error, :invalid_json}
     end
   end
-
-  defp cast_json_form_value(_value, _type), do: {:error, :invalid_json_type}
 
   defp normalize_schema(%{} = schema), do: schema
   defp normalize_schema(_schema), do: %{}
