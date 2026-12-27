@@ -334,7 +334,6 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     );
     assert_eq!(jr_a["timestamp"], jr_a["created_at"]);
     assert_eq!(jr_a["observed_timestamp"], jr_a["created_at"]);
-
     let malformed = run(&msg("logs.syslog", b"hi"), &mut ndjson_sinks());
     assert!(matches!(malformed, TransformOutcome::DeadLetter { .. }));
     let mut record = Vec::new();
@@ -344,12 +343,13 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
         ("logs.otel", None),
         ("logs.custom", None),
         ("events.otlp.logs", None),
+        ("collectorlogs", None),
         ("logs.v1.b005.custom", None),
         ("logs.normalized.syslog", Some("otlp-normalized-v1")),
     ] {
         let mut m = msg(subject, &req);
         m.log_schema = schema;
-        m.content_type = (subject.ends_with(".custom") || subject == "events.otlp.logs").then_some("application/x-protobuf");
+        m.content_type = (subject != "logs.otel" && schema.is_none()).then_some("application/x-protobuf");
         let mut sinks_a = ndjson_sinks();
         let mut sinks_b = ndjson_sinks();
         assert_eq!(run(&m, &mut sinks_a), TransformOutcome::Stored);

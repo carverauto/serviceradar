@@ -412,7 +412,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
 
   defp ordered_specs(streams, opts) do
-    subjects = Keyword.get_lazy(opts, :otlp_log_subjects, &ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured/0)
+    subjects =
+      opts
+      |> Keyword.get_lazy(:otlp_subjects, &ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured/0)
+      |> ServiceRadar.TelemetryWriter.OtlpLogSubjects.filters()
     for source <- streams,
         source.name in @ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
@@ -455,17 +458,19 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       case prefix do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
         family when family in ["logs", "events"] ->
-          for name <- subjects,
-              [head, root | rest] = String.split(name, "."),
+          for name <- Map.get(subjects, family, []),
               not Regex.match?(~r/^(logs|events)\.v1\.b[0-9]{3}\./, name),
-              (head == family and length(rest) >= 2 and root not in roots) or
-                (family == "logs" and head not in ["logs", "events"]),
+              extra_filter?(String.split(name, "."), family, roots),
               do: name
         _ -> []
       end
 
     ["#{prefix}.*", "#{prefix}.*.*"] ++ deep ++ extra
   end
+
+  defp extra_filter?([head, root, _, _ | _], head, roots), do: root not in roots
+  defp extra_filter?([head, _ | _], head, _), do: false
+  defp extra_filter?(_, _, _), do: true
 
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]

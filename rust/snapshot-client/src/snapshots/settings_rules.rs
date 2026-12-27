@@ -12,6 +12,8 @@ pub struct TelemetryWriterSettingsSnapshot {
     #[serde(default)]
     pub otlp_log_subjects: Vec<String>,
     #[serde(default)]
+    pub otlp_prefixes: Vec<String>,
+    #[serde(default)]
     pub flush_rows: BTreeMap<String, usize>,
     #[serde(default)]
     pub flush_bytes: BTreeMap<String, usize>,

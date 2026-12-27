@@ -61,14 +61,15 @@ impl CoreWorker {
                 &long
             }
         } else { raw };
-        let routed = if self.bindings[bi].binding.dataset == DatasetId::Logs
-            || (subject.starts_with("events.") && self.snapshots.settings.load().is_some_and(|s| {
-                s.value.otlp_log_subjects.iter().any(|name| name == subject)
-            }))
-        {
-            DatasetId::Logs
+        let binding = self.bindings[bi].binding.dataset;
+        let routed = if matches!(binding, DatasetId::Logs | DatasetId::Events) {
+            let settings = self.snapshots.settings.load();
+            match logical_dataset(subject, settings.as_ref().map(|s| &s.value)) {
+                DatasetId::Default if binding == DatasetId::Logs => DatasetId::Logs,
+                dataset => dataset,
+            }
         } else {
-            logical_dataset(subject)
+            logical_dataset(subject, None)
         };
         let dataset = if self.active.contains(&routed) {
             routed

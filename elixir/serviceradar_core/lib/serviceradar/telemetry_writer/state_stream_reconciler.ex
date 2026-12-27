@@ -179,7 +179,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          {:ok, request_fun} <- resolve_request_fun(state),
          {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(),
          :ok <- reconcile_settings(request_fun, Settings.get_settings(),
-           otlp_log_subjects: subjects,
+           otlp_subjects: subjects,
            profile: state.profile,
            replicas: state.replicas,
            snmp_traps_max_bytes: state.snmp_traps_max_bytes
@@ -230,8 +230,17 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
   defp ensure_ordered_subjects(request_fun, specs) do
     specs
-    |> Enum.filter(&(&1.block == 0 and match?([_, _], &1.filter_subject)))
-    |> Enum.group_by(& &1.stream, fn %{filter_subject: [subject, _]} -> "#{subject}.v1.>" end)
+    |> Enum.flat_map(fn
+      %{block: 0, stream: stream, filter_subject: [subject, _]} ->
+        [{stream, "#{subject}.v1.>"}]
+
+      %{block: 0, family: family, stream: stream, filter_subject: filters} when family in ["logs", "events"] ->
+        for name <- filters, not String.contains?(name, ["*", ">"]), do: {stream, name}
+
+      _ ->
+        []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Enum.reduce_while(:ok, fn {stream, extra}, :ok ->
       case extend_subjects(request_fun, stream, extra) do
         :ok -> {:cont, :ok}

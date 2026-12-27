@@ -98,13 +98,13 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
     end
   end
 
-  defp valid_subject_name?(value) when is_binary(value) do
+  def valid_subject_name?(value) when is_binary(value) do
     value != "" and
       not String.contains?(value, ["*", ">", "$", " ", "\n", "\r"]) and
       Enum.all?(String.split(value, "."), &valid_subject_token?/1)
   end
 
-  defp valid_subject_name?(_value), do: false
+  def valid_subject_name?(_value), do: false
 
   defp valid_subject_token?(token), do: Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, token)
 

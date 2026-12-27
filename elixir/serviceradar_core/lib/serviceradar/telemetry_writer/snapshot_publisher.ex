@@ -295,7 +295,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   def encode_settings_snapshot(%{} = settings, subjects) do
     settings
     |> Settings.to_snapshot_map()
-    |> Map.put("otlp_log_subjects", subjects)
+    |> Map.put("otlp_log_subjects", subjects.logs)
+    |> Map.put("otlp_prefixes", subjects.prefixes)
     |> Jason.encode!()
   end
 

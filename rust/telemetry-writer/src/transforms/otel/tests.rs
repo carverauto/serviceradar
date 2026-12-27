@@ -77,6 +77,13 @@ fn derived_metrics_normalize_ids_use_metadata_timestamp_and_fill_not_null_column
         &mut point,
     );
     let payload = derived_batch(&point);
+    for subject in ["events.otlp.metrics.derived", "edge.example.metrics.derived"] {
+        let mut sinks = ndjson_sinks();
+        let mut out = TransformOutputs::default();
+        let result = run_with(transform_metrics, &msg(subject, &payload), false, &mut sinks, &mut out);
+        assert_eq!(result, TransformOutcome::Stored);
+        assert_eq!(rows(&sinks, TableId::OtelMetrics)[0]["trace_id"], "0123456789abcdef0123456789abcdef");
+    }
     let m = msg("otel.metrics.derived.spans", &payload);
 
     let mut sinks = ndjson_sinks();

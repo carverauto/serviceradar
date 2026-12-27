@@ -214,12 +214,31 @@ pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
 
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
     if let Some((prefix, tail)) = partition(subject) {
-        return logical_dataset(&format!("{prefix}.{tail}"));
+        return logical_dataset(&format!("{prefix}.{tail}"), None);
     }
-    logical_dataset(subject)
+    logical_dataset(subject, None)
 }
 
-pub(super) fn logical_dataset(subject: &str) -> DatasetId {
+pub(super) fn logical_dataset(
+    subject: &str,
+    settings: Option<&snapshot_client::TelemetryWriterSettingsSnapshot>,
+) -> DatasetId {
+    let direct = |prefix: &str| {
+        prefix == "events.otlp" || settings.is_some_and(|s| s.otlp_prefixes.iter().any(|p| p == prefix))
+    };
+    if subject.strip_suffix(".traces.raw").is_some_and(direct) {
+        return DatasetId::OtelTraces;
+    }
+    if subject.strip_suffix(".metrics.raw")
+        .or_else(|| subject.strip_suffix(".metrics.derived"))
+        .is_some_and(direct)
+    {
+        return DatasetId::OtelMetrics;
+    }
+    if settings.is_some_and(|s| s.otlp_log_subjects.iter().any(|name| name == subject)) {
+        return DatasetId::Logs;
+    }
+
     let is = |token: &str| subject == token || has_child(subject, token);
     let starts = |prefix: &str| subject.starts_with(prefix);
 
@@ -380,6 +399,25 @@ mod tests {
         let mqtt = active_bindings(&[DatasetId::AxisMqtt]);
         assert_eq!(mqtt.len(), 1);
         assert_eq!(mqtt[0].stream, "MQTT_EVENTS");
+    }
+
+    #[test]
+    fn direct_leaf_collector_signals_route_only_for_authorized_prefixes() {
+        let settings = serde_json::from_str(
+            r#"{"otlp_prefixes":["events.example","edge.example"],"otlp_log_subjects":["collectorlogs"]}"#,
+        ).unwrap();
+        assert_eq!(logical_dataset("collectorlogs", Some(&settings)), DatasetId::Logs);
+        for prefix in ["events.otlp", "events.example", "edge.example"] {
+            for (suffix, expected) in [
+                ("traces.raw", DatasetId::OtelTraces),
+                ("metrics.raw", DatasetId::OtelMetrics),
+                ("metrics.derived", DatasetId::OtelMetrics),
+            ] {
+                let subject = format!("{prefix}.{suffix}");
+                assert_eq!(logical_dataset(&subject, Some(&settings)), expected, "{subject}");
+            }
+        }
+        assert_eq!(logical_dataset("events.other.metrics.raw", Some(&settings)), DatasetId::Events);
     }
 
     #[test]
