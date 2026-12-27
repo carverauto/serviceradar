@@ -247,6 +247,7 @@ class _RecordingHarness {
   List<Map<String, Object?>>? clips;
   String? nativePlaylistUrl;
   Duration? overlayDetectionOffset;
+  bool emptyTimeline = false;
 
   /// Emits a native PiP event the way the iOS plugin does: HLS playback
   /// events describe the native item, i.e. the playlist last sent to it.
@@ -270,10 +271,12 @@ class _RecordingHarness {
     List<Map<String, Object?>>? clips,
     Duration? overlayDetectionOffset,
     CameraSemanticSearchHit? initialSearchHit,
+    bool emptyTimeline = false,
   }) async {
     final h = _RecordingHarness._()
       ..clips = clips
-      ..overlayDetectionOffset = overlayDetectionOffset;
+      ..overlayDetectionOffset = overlayDetectionOffset
+      ..emptyTimeline = emptyTimeline;
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -395,14 +398,15 @@ class _RecordingHarness {
               .microsecondsSinceEpoch,
           'to_us': _fixedNow.microsecondsSinceEpoch,
           'blocks': [
-            {
-              'id': 'blk-1',
-              'recording_block_id': 'rb-1',
-              'camera_source_id': _camId,
-              'timeline_start_us': blockStart.microsecondsSinceEpoch,
-              'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-              'playable?': true,
-            },
+            if (!emptyTimeline)
+              {
+                'id': 'blk-1',
+                'recording_block_id': 'rb-1',
+                'camera_source_id': _camId,
+                'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                'playable?': true,
+              },
           ],
           'gaps': [],
           'buckets': [],
@@ -4533,6 +4537,112 @@ void main() {
           (enter.arguments as Map)['playlistUrl'],
           replacement.uri.toString(),
         );
+      },
+    );
+
+    testWidgets(
+      'a queued inline seek that dequeues while the app is backgrounded is applied when the app returns',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.position, const Duration(seconds: 15));
+
+        final forwardGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        player.seekGate = null;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+
+        _dispatchBackgroundLifecycle(tester);
+        await tester.pump();
+        forwardGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(player.seekRequests, [const Duration(seconds: 25)]);
+
+        _dispatchForegroundLifecycle(tester);
+        await tester.pump();
+        await tester.pump();
+        expect(player.seekRequests, [
+          const Duration(seconds: 25),
+          const Duration(seconds: 15),
+        ]);
+        expect(player.position, const Duration(seconds: 15));
+        expect(h.hlsFactory.created, [same(player)]);
+      },
+    );
+
+    testWidgets(
+      'previous and next taps with no playable blocks keep an active iOS PiP session bound to the playing recording',
+      (tester) async {
+        final clipStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final hit = CameraSemanticSearchHit(
+          cameraSourceId: _camId,
+          cameraDisplayName: 'North gate',
+          visualFrameId: 'frame-synthetic-hit',
+          clipStartUs: clipStart.microsecondsSinceEpoch,
+          clipEndUs: clipStart
+              .add(const Duration(seconds: 6))
+              .microsecondsSinceEpoch,
+          bestTimelineTsUs: clipStart
+              .add(const Duration(seconds: 1))
+              .microsecondsSinceEpoch,
+          score: 0.9,
+          objectClass: 'person',
+          bbox: const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8),
+        );
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          initialSearchHit: hit,
+          emptyTimeline: true,
+        );
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_prev_block_button')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_next_block_button')),
+        );
+        await tester.pump();
+        expect(h.playbackRequests, 1);
+
+        await h.emitNativeEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 4000,
+          'isPlaying': true,
+          'playIntent': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks.last, const Duration(seconds: 4));
+        expect(player.isPlaying, isTrue);
+        expect(h.hlsFactory.created, [same(player)]);
       },
     );
 

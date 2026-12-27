@@ -1132,8 +1132,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           !identical(_hlsPlayer, player) ||
           _isActiveRecordingFailed ||
           _renewingTicket ||
-          player.hasError ||
-          _isInlineHlsDeferred) {
+          player.hasError) {
+        return false;
+      }
+      if (_isInlineHlsDeferred) {
+        _pendingDartHlsPosition = _seekTarget;
+        _deferInlineHlsResume();
         return false;
       }
       await player.seekTo(target);
@@ -1183,6 +1187,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _stepPrevious() async {
+    if (_recordingsController.playableBlocks.isEmpty) return;
     final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepPreviousBlock();
     if (!mounted ||
@@ -1202,6 +1207,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _stepNext() async {
+    if (_recordingsController.playableBlocks.isEmpty) return;
     final transitionGen = _beginRecordingTransition();
     final window = await _recordingsController.stepNextBlock();
     if (!mounted ||

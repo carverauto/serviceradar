@@ -890,13 +890,7 @@ class CameraRecordingsController extends ChangeNotifier {
           overlayDetections: List.unmodifiable(seedDetections),
         ),
       );
-      unawaited(
-        _loadOverlaysForActiveWindow(
-          window,
-          gen: gen,
-          seedDetections: seedDetections,
-        ),
-      );
+      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
       return window;
     } on CameraApiException catch (error) {
       if (!_isPlaybackCurrent(gen)) return null;
@@ -934,7 +928,6 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<void> _loadOverlaysForActiveWindow(
     CameraPlaybackWindow window, {
     required int gen,
-    List<CameraOverlayDetection> seedDetections = const [],
   }) async {
     try {
       final result = await api.fetchTimelineOverlays(
@@ -950,11 +943,6 @@ class CameraRecordingsController extends ChangeNotifier {
       }
       if (result.detections.isNotEmpty) {
         _setState(_state.copyWith(overlayDetections: result.detections));
-      } else if (seedDetections.isNotEmpty ||
-          _state.overlayDetections.isNotEmpty) {
-        _setState(
-          _state.copyWith(overlayDetections: List.unmodifiable(seedDetections)),
-        );
       }
     } on Object {
       // Overlay failures never block or interrupt playback.
@@ -1088,13 +1076,7 @@ class CameraRecordingsController extends ChangeNotifier {
           overlayDetections: List.unmodifiable(_playbackSeedDetections),
         ),
       );
-      unawaited(
-        _loadOverlaysForActiveWindow(
-          window,
-          gen: gen,
-          seedDetections: _playbackSeedDetections,
-        ),
-      );
+      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
       return window;
     } on Object {
       // Silent renewal never replaces active playback state with an error.
