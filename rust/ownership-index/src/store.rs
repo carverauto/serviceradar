@@ -761,9 +761,10 @@ pub struct OwnershipShard {
     intervals: ChunkSlab<IntervalNode, SLAB_SHIFT>,
     wide_times: PeakMap<u32, (i64, i64)>,
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon socket
-    /// intervals, with the newest `last_seen` whose owner or remote was applied
-    /// under that cap; retired when the interval closes or is freed.
-    omission_caps: PeakMap<u32, (i64, i64)>,
+    /// intervals, with the newest `last_seen` whose owner and whose remote were
+    /// each applied under that cap; retired when the interval closes or is
+    /// freed.
+    omission_caps: PeakMap<u32, (i64, i64, i64)>,
     /// Sparse earliest omitting snapshot time for expired-but-in-horizon
     /// address leases, retired when the lease closes, is evicted, or expires.
     addr_omission_caps: PeakMap<AddrLeaseId, i64>,
@@ -1029,14 +1030,21 @@ impl OwnershipShard {
     /// exceed the byte budget.
     pub fn begin_snapshot(&mut self, agent_id: &[u8], snapshot_time: i64) -> bool {
         let agent = self.owners.find_agent(agent_id);
+        let cutoff = self.evidence_cutoff(self.prune_cutoff());
+        let mut needs_slot = snapshot_time >= cutoff;
+        if let Some(times) = agent.and_then(|a| self.snapshot_watermarks.get_mut(&a)) {
+            times.retain(|&t| t >= cutoff);
+            needs_slot &= times.binary_search(&snapshot_time).is_err();
+        }
         let session_growth = match agent {
             Some(agent_idx) if self.snapshots.contains_key(&agent_idx) => 0,
             _ => self.snapshots.insert_growth_bytes(),
         };
+        let slot = usize::from(needs_slot);
         let watermark_growth = match agent.and_then(|a| self.snapshot_watermarks.get(&a)) {
-            Some(times) => vec_growth_bytes::<i64>(times.len(), times.capacity(), 1),
+            Some(times) => vec_growth_bytes::<i64>(times.len(), times.capacity(), slot),
             None => {
-                self.snapshot_watermarks.insert_growth_bytes() + vec_growth_bytes::<i64>(0, 0, 1)
+                self.snapshot_watermarks.insert_growth_bytes() + vec_growth_bytes::<i64>(0, 0, slot)
             }
         };
         let growth = self.owners.agent_growth(agent_id) + session_growth + watermark_growth;
@@ -1048,7 +1056,7 @@ impl OwnershipShard {
             .snapshot_watermarks
             .get_or_insert_with(agent_idx, Vec::new);
         let before = times.capacity();
-        times.reserve(1);
+        times.reserve(slot);
         self.entry_bytes += (times.capacity() - before) * size_of::<i64>();
         let replaced = self.snapshots.insert(
             agent_idx,
@@ -1165,7 +1173,9 @@ impl OwnershipShard {
         let cutoff = self.evidence_cutoff(self.prune_cutoff());
         if let Some(times) = self.snapshot_watermarks.get_mut(&agent_idx) {
             times.retain(|&t| t >= cutoff);
-            if let Err(pos) = times.binary_search(&snapshot_time) {
+            if snapshot_time >= cutoff
+                && let Err(pos) = times.binary_search(&snapshot_time)
+            {
                 times.insert(pos, snapshot_time);
             }
         }
@@ -1352,10 +1362,12 @@ impl OwnershipShard {
         let agent_idx = existing.agent_idx;
         let mark =
             !ev.closed && ev.op == LeaseOp::Snapshot && self.snapshots.contains_key(&agent_idx);
-        let (cap, enriched_at) = self
+        let (cap, owner_at, remote_at) = self
             .omission_caps
             .get(&idx)
-            .map_or((None, None), |&(cap, at)| (Some(cap), Some(at)));
+            .map_or((None, None, None), |&(cap, owner_at, remote_at)| {
+                (Some(cap), Some(owner_at), Some(remote_at))
+            });
         if ev.closed {
             if node.is_closed() {
                 self.stats.duplicate_closes += 1;
@@ -1378,17 +1390,17 @@ impl OwnershipShard {
         } else {
             old_finish.max(effective_finish)
         };
-        let fresh = !ev.closed
-            && effective_finish >= old_finish
-            && enriched_at.is_none_or(|at| ev.last_seen >= at);
+        let fresh = !ev.closed && effective_finish >= old_finish;
+        let owner_fresh = fresh && owner_at.is_none_or(|at| ev.last_seen >= at);
+        let remote_fresh = fresh && remote_at.is_none_or(|at| ev.last_seen >= at);
         let reactivate =
             was_expired && !close_now && self.wheel.last_now.is_none_or(|now| new_finish > now);
-        let enrichment = if fresh && ev.op == LeaseOp::Open {
+        let enrichment = if owner_fresh && ev.op == LeaseOp::Open {
             Some(self.lookup_owner(owner, partition, cache.as_deref_mut())?)
         } else {
             None
         };
-        let new_remote = if fresh {
+        let new_remote = if remote_fresh {
             ev.remote
                 .filter(|r| node.remote == EMPTY || self.remotes.get(node.remote) != *r)
         } else {
@@ -1435,7 +1447,7 @@ impl OwnershipShard {
             node.set_closed();
             if finish <= old_finish {
                 self.omission_caps.remove(&idx);
-            } else if let Some((c, _)) = self.omission_caps.get_mut(&idx) {
+            } else if let Some((c, _, _)) = self.omission_caps.get_mut(&idx) {
                 *c = (*c).min(finish);
             } else if !was_closed {
                 self.record_omission_cap(idx, finish);
@@ -1448,11 +1460,13 @@ impl OwnershipShard {
                 self.stats.snapshot_omitted_closed += 1;
             }
             node.set_closed();
-            if fresh
-                && (ev.op == LeaseOp::Open || ev.remote.is_some())
-                && let Some((_, at)) = self.omission_caps.get_mut(&idx)
-            {
-                *at = ev.last_seen;
+            if let Some((_, owner_at, remote_at)) = self.omission_caps.get_mut(&idx) {
+                if owner_fresh && ev.op == LeaseOp::Open {
+                    *owner_at = ev.last_seen;
+                }
+                if remote_fresh && ev.remote.is_some() {
+                    *remote_at = ev.last_seen;
+                }
             }
         } else if new_finish > old_finish {
             self.note_late_conflict(key_ref, node.owner_id(), old_finish, new_finish, false);
@@ -1670,10 +1684,14 @@ impl OwnershipShard {
         self.set_key_head(kr, idx);
         if let Some(snapshot_time) = omitted_at
             && self.record_omission_cap(idx, snapshot_time)
-            && (ev.op == LeaseOp::Open || ev.remote.is_some())
-            && let Some((_, at)) = self.omission_caps.get_mut(&idx)
+            && let Some((_, owner_at, remote_at)) = self.omission_caps.get_mut(&idx)
         {
-            *at = ev.last_seen;
+            if ev.op == LeaseOp::Open {
+                *owner_at = ev.last_seen;
+            }
+            if ev.remote.is_some() {
+                *remote_at = ev.last_seen;
+            }
         }
 
         let now_active = self.recompute_has_active(kr);
@@ -2693,11 +2711,11 @@ impl OwnershipShard {
             .unwrap_or_else(|| -self.config.horizon_secs)
     }
 
-    /// Apply the earliest in-horizon completed snapshot of the agent after a
-    /// fresh lease was last seen, which therefore omitted it: the snapshot
-    /// time is returned as the lease's omission cap, and a lease still valid
-    /// at the snapshot is closed there. A lease the refusal floor refuses is
-    /// left unchanged.
+    /// Apply the earliest in-horizon completed snapshot of the agent at or
+    /// after a fresh lease was first seen, which therefore omitted it: a lease
+    /// valid through the snapshot ends there, and an open lease keeps the
+    /// snapshot time as its omission cap. A non-close lease the refusal floor
+    /// refuses is left unchanged.
     fn omitted_by_snapshot(
         &self,
         agent_id: &[u8],
@@ -2705,20 +2723,24 @@ impl OwnershipShard {
         closed: bool,
         finish: i64,
     ) -> (bool, i64, Option<i64>) {
-        if closed || self.snapshot_watermarks.len() == 0 || self.stale_open_refused(ev.first_seen) {
+        if self.snapshot_watermarks.len() == 0
+            || (!closed && self.stale_open_refused(ev.first_seen))
+        {
             return (closed, finish, None);
         }
         let after = ev
-            .last_seen
-            .max(self.evidence_cutoff(self.prune_cutoff()).saturating_sub(1));
+            .first_seen
+            .max(self.evidence_cutoff(self.prune_cutoff()))
+            .saturating_sub(1);
         let omitted_at = self
             .owners
             .find_agent(agent_id)
             .and_then(|a| self.snapshot_watermarks.get(&a))
             .and_then(|times| times.get(times.partition_point(|&t| t <= after)).copied());
         match omitted_at {
-            Some(t) if t < finish => (true, t, Some(t)),
-            _ => (false, finish, omitted_at),
+            Some(t) if t <= finish => (true, t, (!closed).then_some(t)),
+            Some(t) if !closed => (false, finish, Some(t)),
+            _ => (closed, finish, None),
         }
     }
 
@@ -2780,7 +2802,7 @@ impl OwnershipShard {
         }
         self.omission_caps
             .get(&idx)
-            .map_or(finish, |&(cap, _)| cap.max(finish))
+            .map_or(finish, |&(cap, _, _)| cap.max(finish))
     }
 
     /// Count a `late_conflict` when validity changes over `[start, end)` at or
@@ -2845,7 +2867,7 @@ impl OwnershipShard {
     /// lease. When the byte budget refuses the cap, the lease is closed in
     /// place at its current finish instead, and `false` is returned.
     fn record_omission_cap(&mut self, idx: u32, snapshot_time: i64) -> bool {
-        if let Some((cap, _)) = self.omission_caps.get_mut(&idx) {
+        if let Some((cap, _, _)) = self.omission_caps.get_mut(&idx) {
             if snapshot_time < *cap {
                 *cap = snapshot_time;
             }
@@ -2857,7 +2879,8 @@ impl OwnershipShard {
             self.raise_refusal_floor(snapshot_time.saturating_add(self.config.horizon_secs));
             return false;
         }
-        self.omission_caps.insert(idx, (snapshot_time, i64::MIN));
+        self.omission_caps
+            .insert(idx, (snapshot_time, i64::MIN, i64::MIN));
         true
     }
 
