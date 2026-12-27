@@ -326,7 +326,7 @@ pub struct PacketTapMeta {
 // Raw TCP-SYN observation emitted to userspace. The p0f signature STRING is
 // built in userspace (rust/netprobe/src/p0f_encode.rs) from these fields — the
 // eBPF only parses the SYN, keeping the program cheap for the verifier. The
-// explicit reserved fields give a deterministic #[repr(C)] layout (104 bytes,
+// explicit reserved fields give a deterministic #[repr(C)] layout (112 bytes,
 // no implicit padding) that the userspace parser mirrors byte-for-byte.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -347,7 +347,11 @@ pub struct TcpSynSignatureRecord {
     pub observed_ns: u64,    // @24
     pub flow_key: FlowKey,   // @32..72
     pub options_layout: [u8; TCP_MAX_OPTIONS_LAYOUT], // @72..104
+    pub isn: u32,            // @104 TCP sequence number: identifies the connection
+    pub reserved3: u32,      // @108
 }
+
+const _: () = assert!(size_of::<TcpSynSignatureRecord>() == 112);
 
 // Passive L2 device observation: the (MAC, IP) binding seen on the wire, plus
 // enough context for userspace to decide how much to trust it. 48 bytes,
@@ -632,14 +636,17 @@ fn xdp_redirect_to_af_xdp(ctx: &XdpContext) -> u32 {
     // SAFETY: ingress_ifindex/rx_queue_index are scalar xdp_md metadata valid for
     // the XDP context lifetime. Deny-by-default for interfaces not in the allowlist.
     let interface_index = unsafe { (*ctx.ctx).ingress_ifindex };
-    if interface_config(interface_index).is_none() {
+    let Some(config) = interface_config(interface_index) else {
+        return xdp_action::XDP_PASS;
+    };
+    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
+    if queue_id >= config.xsk_queue_count {
         return xdp_action::XDP_PASS;
     }
     // SAFETY: the value is copied out immediately and not retained.
     let Some(slot_base) = (unsafe { XSK_SLOT_BASES.get(&interface_index) }).copied() else {
         return xdp_action::XDP_PASS;
     };
-    let queue_id = unsafe { (*ctx.ctx).rx_queue_index };
     XSK_SOCKETS
         .redirect(
             slot_base.wrapping_add(queue_id),
@@ -2228,6 +2235,9 @@ fn emit_tcp_syn_header_from_tc(
     let Some(window_size) = load_be_u16(ctx, tcp_offset + 14) else {
         return;
     };
+    let Some(isn) = load_bytes::<4>(ctx, tcp_offset + 4).map(u32::from_be_bytes) else {
+        return;
+    };
     let Some(mut entry) = TCP_SYN_SIGNATURES.reserve::<TcpSynSignatureRecord>(0) else {
         return;
     };
@@ -2269,6 +2279,8 @@ fn emit_tcp_syn_header_from_tc(
         );
         addr_of_mut!((*record).source_endpoint).write(source_endpoint);
         addr_of_mut!((*record).options_layout).write([0; TCP_MAX_OPTIONS_LAYOUT]);
+        addr_of_mut!((*record).isn).write(isn);
+        addr_of_mut!((*record).reserved3).write(0);
 
         parse_tcp_options_from_tc(
             ctx,

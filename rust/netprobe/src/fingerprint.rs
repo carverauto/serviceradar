@@ -58,7 +58,7 @@ pub(crate) const FLOW_ENDPOINT_B: u8 = 2;
 // rust/netprobe/ebpf/src/lib.rs). Userspace decodes it then builds the p0f
 // signature string itself via crate::p0f_encode.
 #[allow(dead_code)]
-const TCP_SYN_RING_RECORD_LEN: usize = 104;
+const TCP_SYN_RING_RECORD_LEN: usize = 112;
 
 #[cfg(target_os = "linux")]
 const P0F_RING_MAX_RECORDS_PER_POLL: usize = 64;
@@ -153,6 +153,8 @@ struct AccumulatedFingerprint {
     hassh: Option<hassh::HasshPair>,
     recog_matches: Vec<RecogObservation>,
     last_observed_ns: u64,
+    evidence_observed_ns: u64,
+    connection_isn: Option<u32>,
     version: u64,
     published_version: u64,
     published_syn: Option<PublishedSyn>,
@@ -177,6 +179,7 @@ impl AccumulatedFingerprint {
 
 #[derive(Clone, Debug)]
 struct PublishedSyn {
+    isn: u32,
     source_ip: IpAddr,
     interface_name: String,
     p0f_signature: String,
@@ -258,6 +261,7 @@ impl FingerprintAccumulator {
         let Some(entry) = inner.entry_mut(key, observed_ns) else {
             return;
         };
+        entry.evidence_observed_ns = entry.evidence_observed_ns.max(observed_ns);
         let mut changed = false;
         if let Some(ja4) = ja4
             && entry.ja4.as_ref() != Some(&ja4)
@@ -303,11 +307,41 @@ impl FingerprintAccumulator {
         let Some(entry) = inner.entry_mut(key, observed_ns) else {
             return;
         };
+        entry.connection_isn = Some(syn.isn);
         entry.published_syn = Some(syn);
         entry.published_version = version;
         if entry.version != version {
             inner.pending_enrichment.insert(key);
         }
+    }
+
+    /// Starts a new connection on `key` when a SYN with a different initial
+    /// sequence number arrives: evidence observed before that SYN belongs to
+    /// an earlier connection and is dropped, as is the earlier published SYN.
+    /// A retransmitted SYN (same sequence number) changes nothing, and
+    /// evidence observed after the SYN is kept for payload processed first.
+    fn begin_connection(&self, key: EndpointKey, isn: u32, syn_observed_ns: u64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("fingerprint accumulator lock poisoned");
+        let inner = &mut *guard;
+        let Some(entry) = inner.flows.get_mut(&key) else {
+            return;
+        };
+        if entry.connection_isn == Some(isn) {
+            return;
+        }
+        entry.connection_isn = Some(isn);
+        if entry.evidence_observed_ns < syn_observed_ns {
+            entry.ja4 = None;
+            entry.hassh = None;
+            entry.recog_matches.clear();
+        }
+        entry.published_syn = None;
+        entry.version = entry.version.wrapping_add(1);
+        entry.published_version = entry.version;
+        inner.pending_enrichment.remove(&key);
     }
 
     /// Drains pending enrichments, and the evidence dropped since the last
@@ -855,6 +889,7 @@ pub struct TcpSynRingRecord {
     pub observed_ns: u64,
     pub flow_key: FlowKey,
     pub options_layout: [u8; 32],
+    pub isn: u32,
 }
 
 impl TcpSynRingRecord {
@@ -925,6 +960,7 @@ impl P0fSignatureEngine {
         };
         let source_ip = source_ip_from_flow_key(&record.flow_key, record.source_endpoint)?;
         Some(PublishedSyn {
+            isn: record.isn,
             source_ip,
             interface_name: interface_name.to_owned(),
             p0f_signature,
@@ -940,8 +976,9 @@ impl P0fSignatureEngine {
         accumulator: &FingerprintAccumulator,
         policy_for: impl Fn(IpAddr) -> FingerprintPolicy,
     ) -> Option<FingerprintPublication> {
-        let syn = self.published_syn(interface_name, record)?;
         let key = (record.ifindex, record.flow_key, record.source_endpoint);
+        accumulator.begin_connection(key, record.isn, record.observed_ns);
+        let syn = self.published_syn(interface_name, record)?;
         let (accumulated, version) = accumulator.snapshot(&key, record.observed_ns);
         let policy = policy_for(syn.source_ip);
         let event = syn.event(
@@ -1179,7 +1216,7 @@ fn send_fingerprint_event(
     }
 }
 
-// Decode a TcpSynSignatureRecord (eBPF #[repr(C)], 104 bytes) from raw ring
+// Decode a TcpSynSignatureRecord (eBPF #[repr(C)], 112 bytes) from raw ring
 // bytes. Field offsets mirror the explicit-padding layout in
 // rust/netprobe/ebpf/src/lib.rs; keep them in sync.
 #[allow(dead_code)]
@@ -1205,6 +1242,7 @@ fn parse_tcp_syn_ring_record(bytes: &[u8]) -> Option<TcpSynRingRecord> {
     let flow_key = parse_flow_key(bytes.get(32..72)?)?;
     let mut options_layout = [0u8; 32];
     options_layout.copy_from_slice(bytes.get(72..104)?);
+    let isn = u32::from_ne_bytes(bytes.get(104..108)?.try_into().ok()?);
 
     Some(TcpSynRingRecord {
         version,
@@ -1221,6 +1259,7 @@ fn parse_tcp_syn_ring_record(bytes: &[u8]) -> Option<TcpSynRingRecord> {
         observed_ns,
         flow_key,
         options_layout,
+        isn,
     })
 }
 
@@ -1353,6 +1392,9 @@ mod p0f_ring_tests {
 
     // Interface index the synthetic SYN records and payloads are observed on.
     const TAP_IFINDEX: u32 = 2;
+    // Initial sequence numbers of two successive connections on one tuple.
+    const FIRST_ISN: u32 = 0x1000_0001;
+    const SECOND_ISN: u32 = 0x2000_0002;
 
     // p0f quirk bits mirrored from the eBPF TCP_SYN_QUIRK_* constants.
     const QUIRK_DF: u32 = 1 << 1;
@@ -1579,8 +1621,8 @@ mod p0f_ring_tests {
 
         use super::{
             CLIENT_IP, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B, FingerprintAccumulator,
-            P0fSignatureEngine, SEC_NS, SERVER_IP, TAP_IFINDEX, WALL_NOW_NS, license_clean,
-            ssh_kexinit_payload, tls_client_hello_payload, wall_clock_record,
+            P0fSignatureEngine, SEC_NS, SECOND_ISN, SERVER_IP, TAP_IFINDEX, WALL_NOW_NS,
+            license_clean, ssh_kexinit_payload, tls_client_hello_payload, wall_clock_record,
         };
         use crate::fingerprint::{publish_pending_enrichments, publish_syn_record};
         use crate::proto::netprobe::{
@@ -1782,7 +1824,7 @@ mod p0f_ring_tests {
                 client.flow_key,
                 FLOW_ENDPOINT_B,
                 &tls_client_hello_payload(),
-                WALL_NOW_NS - 2 * SEC_NS,
+                WALL_NOW_NS,
             );
             assert!(harness.syn(&server));
             assert!(harness.syn(&client));
@@ -1792,6 +1834,66 @@ mod p0f_ring_tests {
             let client_event = events.iter().find(|event| event.ip == CLIENT_IP).unwrap();
             assert!(license_clean(server_event).ja4.is_empty());
             assert!(!license_clean(client_event).ja4.is_empty());
+        }
+
+        #[test]
+        fn reconnect_on_the_same_tuple_starts_from_fresh_evidence() {
+            let mut harness = Harness::new(vec![client_binding(true, true, 60_000)]);
+            let first = wall_clock_record(FLOW_ENDPOINT_B, 20 * SEC_NS);
+            assert!(harness.syn(&first));
+            assert_eq!(harness.drain().len(), 1);
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 19 * SEC_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            assert_eq!(harness.drain().len(), 1);
+
+            let retransmitted = wall_clock_record(FLOW_ENDPOINT_B, 18 * SEC_NS);
+            assert!(!harness.syn(&retransmitted));
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &ssh_kexinit_payload(),
+                WALL_NOW_NS - 17 * SEC_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            assert_eq!(harness.drain().len(), 1);
+
+            let mut sampled_out = wall_clock_record(FLOW_ENDPOINT_B, 10 * SEC_NS);
+            sampled_out.isn = SECOND_ISN;
+            assert!(!harness.syn(&sampled_out));
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 9 * SEC_NS,
+            );
+            assert_eq!(harness.enrichments(), 0);
+            assert!(harness.drain().is_empty());
+
+            let mut harness = Harness::new(Vec::new());
+            assert!(harness.syn(&first));
+            harness.accumulator.observe_dpi_payload(
+                TAP_IFINDEX,
+                first.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS - 19 * SEC_NS,
+            );
+            assert_eq!(harness.enrichments(), 1);
+            harness.drain();
+            let mut reconnect = wall_clock_record(FLOW_ENDPOINT_B, 10 * SEC_NS);
+            reconnect.isn = SECOND_ISN;
+            assert!(harness.syn(&reconnect));
+            let events = harness.drain();
+            assert_eq!(events.len(), 1);
+            assert!(license_clean(&events[0]).ja4.is_empty());
         }
 
         #[test]
@@ -2196,7 +2298,7 @@ mod p0f_ring_tests {
         );
     }
 
-    // Builds a TcpSynSignatureRecord (eBPF #[repr(C)], 104 bytes, explicit
+    // Builds a TcpSynSignatureRecord (eBPF #[repr(C)], 112 bytes, explicit
     // padding) whose raw SYN fields encode to LINUX_P0F_SIGNATURE. Offsets mirror
     // parse_tcp_syn_ring_record / the eBPF struct layout.
     fn tcp_syn_record_bytes(source_endpoint: u8) -> Vec<u8> {
@@ -2216,6 +2318,7 @@ mod p0f_ring_tests {
         write_flow_key(&mut bytes[32..72], fixture_flow_key(443, 51_234));
         // options_layout: mss(2),sok(4),ts(8),nop(1),ws(3)
         bytes[72..77].copy_from_slice(&[2, 4, 8, 1, 3]);
+        bytes[104..108].copy_from_slice(&FIRST_ISN.to_ne_bytes()); // isn
         bytes
     }
 

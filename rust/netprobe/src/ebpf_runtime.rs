@@ -8,7 +8,7 @@ use nix::libc;
 use tokio::sync::broadcast;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     io,
     path::Path,
     sync::{
@@ -854,19 +854,24 @@ fn attach_tc_programs(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
     Ok(())
 }
 
-// Returns true if `interface` carries the host's IPv4 or IPv6 default route.
-// Used to refuse attaching the consuming AF_XDP/XDP redirect to the host's
-// primary/management NIC (which would black-hole connectivity).
+// Returns true if `interface` carries the host's IPv4 or IPv6 default route,
+// directly or as a lower device (VLAN parent, bond slave, ...) of an interface
+// that does. Used to refuse attaching the consuming AF_XDP/XDP redirect to the
+// host's primary/management path (which would black-hole connectivity).
 fn is_default_route_interface(interface: &str) -> bool {
+    default_route_carriers(default_route_interfaces(), sysfs_lower_devices).contains(interface)
+}
+
+fn default_route_interfaces() -> HashSet<String> {
+    let mut interfaces = HashSet::new();
     // IPv4: /proc/net/route rows with Destination 00000000 are the default route.
     if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
         for line in contents.lines().skip(1) {
             let mut fields = line.split_whitespace();
             if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
                 && dest == "00000000"
-                && iface == interface
             {
-                return true;
+                interfaces.insert(iface.to_owned());
             }
         }
     }
@@ -874,16 +879,41 @@ fn is_default_route_interface(interface: &str) -> bool {
     if let Ok(contents) = std::fs::read_to_string("/proc/net/ipv6_route") {
         for line in contents.lines() {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() >= 10 {
-                let dest_prefix_len = fields[1];
-                let iface = fields[9];
-                if dest_prefix_len == "00" && iface == interface {
-                    return true;
-                }
+            if fields.len() >= 10 && fields[1] == "00" {
+                interfaces.insert(fields[9].to_owned());
             }
         }
     }
-    false
+    interfaces
+}
+
+fn sysfs_lower_devices(interface: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(Path::new("/sys/class/net").join(interface)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            name.strip_prefix("lower_").map(str::to_owned)
+        })
+        .collect()
+}
+
+fn default_route_carriers<F>(
+    default_route_interfaces: HashSet<String>,
+    lower_devices: F,
+) -> HashSet<String>
+where
+    F: Fn(&str) -> Vec<String>,
+{
+    let mut carriers = HashSet::new();
+    let mut pending: Vec<String> = default_route_interfaces.into_iter().collect();
+    while let Some(interface) = pending.pop() {
+        if carriers.insert(interface.clone()) {
+            pending.extend(lower_devices(&interface));
+        }
+    }
+    carriers
 }
 
 fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
@@ -1852,7 +1882,7 @@ mod mode_tests {
 
     use super::{
         INTERFACE_FLAG_TC_TAP, allowlist_entry_config, build_allowlist_entries,
-        partition_capture_interfaces,
+        default_route_carriers, partition_capture_interfaces,
     };
     use crate::af_xdp::AfXdpInterface;
 
@@ -1863,6 +1893,30 @@ mod mode_tests {
             queue_count: NonZeroU32::new(queues).unwrap(),
             preferred_cores: vec![None; queues as usize],
         }
+    }
+
+    #[test]
+    fn lower_devices_of_a_default_route_interface_carry_the_default_route() {
+        let lower = |name: &str| -> Vec<String> {
+            match name {
+                "vlan100" => vec!["bond0".to_owned()],
+                "bond0" => vec!["eth0".to_owned(), "eth1".to_owned()],
+                "eth1" => vec!["bond0".to_owned()],
+                _ => Vec::new(),
+            }
+        };
+        let carriers = default_route_carriers(["vlan100".to_owned()].into(), lower);
+
+        for name in ["vlan100", "bond0", "eth0", "eth1"] {
+            assert!(carriers.contains(name), "{name} must stay off XDP redirect");
+        }
+        assert!(!carriers.contains("eth-mirror1"));
+
+        let interfaces = vec![iface("eth0", 2, 1), iface("eth-mirror1", 3, 4)];
+        let (tap, af_xdp) =
+            partition_capture_interfaces(&interfaces, |name| carriers.contains(name));
+        assert_eq!(tap, vec![interfaces[0].clone()]);
+        assert_eq!(af_xdp, vec![interfaces[1].clone()]);
     }
 
     #[test]

@@ -14,12 +14,14 @@ Programs:
 - `netprobe_tc_egress`: TC egress classifier with the same canonical flow-table
   behavior for reverse-direction traffic; it also always returns `TC_ACT_OK`.
 - `netprobe_xdp_ingress`: XDP program attached only to dedicated or mirror
-  capture interfaces, never to an interface carrying the host default route.
-  It redirects every frame of an allowlisted interface into the AF_XDP socket
-  registered in `xsk_sockets` at that interface's `xsk_slot_bases` entry plus
-  the frame's `rx_queue_index`, so queues of different interfaces never share a
-  slot. Frames from other interfaces, or without a registered socket, pass to
-  the kernel stack.
+  capture interfaces, never to an interface carrying the host default route or
+  to any lower device (VLAN parent, bond slave) beneath one. It redirects
+  frames of an allowlisted interface whose `rx_queue_index` is below that
+  interface's `xsk_queue_count` into the AF_XDP socket registered in
+  `xsk_sockets` at the interface's `xsk_slot_bases` entry plus that queue, so
+  queues of different interfaces never share a slot. Frames from other
+  interfaces or queues, or without a registered socket, pass to the kernel
+  stack.
 - `netprobe_tc_packet_tap`: tail-call target (slot 1 of `tc_tail_calls`) for
   default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
   `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
