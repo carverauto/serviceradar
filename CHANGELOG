@@ -1,4 +1,54 @@
-# Unreleased
+# ServiceRadar v1.15.1
+
+This patch release eliminates the top PostgreSQL lock contention and query
+bottlenecks observed on v1.15.0, fixes StarRocks partitioned trace summary
+probe timeouts, raises Erlang/OTP to 29.2 and Ash/AshJsonApi past recent
+security advisories, adds mobile camera detections and semantic video search,
+hardens packaging/credential/Ansible security boundaries, and cuts end-to-end
+release and CI wall time.
+
+## Highlights since v1.15.0
+
+- **PostgreSQL and StarRocks production performance:** Eliminate steady-state
+  `FOR NO KEY UPDATE` row lock contention on `platform.ocsf_devices` via
+  unlocked pre-filtering and 500-device chunking in `Availability.record_evidence/2`,
+  fix `ORDER BY id` shadowing `id::text` in `ExposurePublicationPrepareWorker`
+  with a materialized page CTE and `LEFT JOIN`s, eliminate `ExposureReadiness`
+  correlated SubPlan loops, add concurrent partial indexes for egress scope and
+  exposure readiness, split `DeviceLookup.do_lookup_devices_by_ips_sql/3` so
+  PostgreSQL always uses partial IP indexes, and skip the redundant 30s
+  StarRocks `any_ingested?` pre-probe on the partitioned trace layout (#7956).
+- **Mobile cameras and semantic video search:** Add mobile object detections,
+  bounding boxes, and semantic video search (#7925).
+- **Security and runtime upgrades:** Raise Erlang/OTP to 29.2 (#7952), Ash to
+  3.43.0 (fixing six advisories) and `ash_json_api` to 1.9.0 (EEF-CVE-2026-154051;
+  #7953), restore CIDR keyset pagination after the Ash 3.43.0 upgrade (#7958),
+  keep stored credential payloads out of version history and restrict access
+  (#7914), require credential permissions to move Ansible tokens and guard
+  device merges against active Ansible holds (#7926), close connections after
+  refused request bodies (#7923), redact raw `key` values after NUL replacement
+  (#7921), validate Ansible Git catalog URLs/refs and read only regular files
+  (#7915, #7929), and take Armis device links only from integration sources
+  (#7920).
+- **Inventory and merge reliability:** Fence metrics inventory writes against
+  device identity changes (#7896), repair stranded inventory rows after device
+  merges (#7910), and prevent activation timeouts for large source inventory
+  snapshots (#7919).
+- **Release and CI pipeline performance:** Cut release build/publish wall time
+  via global proto toolchain cleanup, parallel OCI verification/signing and
+  Harbor promotion (#7939, #7946), refresh the schema baseline through
+  `20261226200000` (#7949), tighten workflow path scopes to stop cross-subsystem
+  triggers (#7957), and short-circuit BuildBuddy PR workflows for already-merged
+  commits (#7963).
+
+## Upgrade notes
+
+- **Egress scope and exposure readiness indexes:** A concurrent PostgreSQL
+  migration (`20261227043000_add_egress_and_exposure_readiness_indexes`) adds
+  partial indexes `ocsf_devices_internet_egress_tag_idx` on
+  `platform.ocsf_devices` and `exposure_snapshot_generations_recovery_idx` on
+  `platform.exposure_snapshot_generations` using `CREATE INDEX CONCURRENTLY IF
+  NOT EXISTS` (safe for live upgrades with no write lock; #7956).
 
 ## Linux package upgrades
 
