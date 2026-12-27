@@ -56,8 +56,14 @@ defmodule ServiceRadar.Observability.RuleIndexNif do
         promotion_rules: [%{rule_id: "preview", match: clause}]
       })
 
+    with {:ok, index} <- compile_index(snapshot) do
+      matching_logs(index, rows)
+    end
+  end
+
+  defp matching_logs(index, rows) do
     Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, matches} ->
-      with {:ok, json} <- preview_match(snapshot, "log", Jason.encode!(row)),
+      with {:ok, json} <- match_log(index, Jason.encode!(row)),
            {:ok, %{"promotions" => promotions}} <- Jason.decode(json) do
         {:cont, {:ok, if(promotions == [], do: matches, else: [row | matches])}}
       else

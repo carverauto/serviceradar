@@ -351,7 +351,9 @@ async fn balance_workers(total: u16, disjoint: bool) {
     for block in 0..total {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: if block == 0 { "logs.>".into() } else { format!("logs.v1.b{block:03}.>") },
+            filter_subjects: if block == 0 {
+                vec!["logs.custom.region.example".into(), "logs.v1.b000.>".into()]
+            } else { vec![format!("logs.v1.b{block:03}.>")] },
             ack_policy: consumer::AckPolicy::Explicit,
             ..Default::default()
         }).await.unwrap();
@@ -392,11 +394,12 @@ async fn balance_workers(total: u16, disjoint: bool) {
         }).to_string()).await;
     }
     while workers.iter().map(|worker| worker.pool.health_state().totals().messages_acked).sum::<u64>()
-        < u64::from(total) * 2 - 1 {
+        < u64::from(total) {
         assert!(Instant::now() < deadline, "each replica must consume its block");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     for worker in &workers {
+        assert_eq!(worker.pool.health_state().totals().messages_acked, share);
         assert_eq!(worker.pool.health_state().totals().rows_stored, share);
     }
     if disjoint {
@@ -433,7 +436,9 @@ async fn renews_during_initial_ordered_binding() {
     for block in 0..128 {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: if block == 0 { "logs.>".into() } else { format!("logs.v1.b{block:03}.>") },
+            filter_subjects: if block == 0 {
+                vec!["logs.custom.region.example".into(), "logs.v1.b000.>".into()]
+            } else { vec![format!("logs.v1.b{block:03}.>")] },
             ..Default::default()
         }).await.unwrap();
     }
@@ -441,16 +446,25 @@ async fn renews_during_initial_ordered_binding() {
     nats.client.flush().await.unwrap();
     let worker = launch(seeded_pool(cfg, DatasetId::Logs), stream, String::new());
     tokio::time::timeout(Duration::from_secs(20), async {
+        let mut writes = 0;
+        let mut acquired_last = false;
         let mut first = false;
         let mut renewed = false;
         while let Some(request) = requests.next().await {
             let subject = request.subject.as_str();
+            if subject == key {
+                writes += 1;
+            }
+            if subject == key.replace("block.000", "block.127") {
+                acquired_last = true;
+                assert!(writes >= 2, "first block must renew during acquisition");
+            }
             if subject == "$JS.API.CONSUMER.INFO.events.serviceradar-event-writer-logs-b000" {
                 first = true;
             } else if first && subject == key {
                 renewed = true;
             } else if subject == "$JS.API.CONSUMER.INFO.events.serviceradar-event-writer-logs-b127" {
-                assert!(renewed);
+                assert!(acquired_last && renewed);
                 while !worker.pool.health_state().is_ready() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }

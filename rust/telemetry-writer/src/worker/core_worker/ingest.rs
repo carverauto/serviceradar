@@ -53,14 +53,7 @@ impl CoreWorker {
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
         let long;
         let raw = message.subject.as_str();
-        let subject = if let Some((owner, prefix, tail)) = partition(raw) {
-            if block != Some(owner) {
-                self.held.insert((bi, handle.consumer_sequence), HeldSource {
-                    message: pulled.message.message, dataset: self.bindings[bi].binding.dataset,
-                });
-                self.bindings[bi].pending_acks.push(pulled.handle);
-                return;
-            }
+        let subject = if let Some((prefix, tail)) = partition(raw) {
             if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
                 logical.as_str()
             } else {

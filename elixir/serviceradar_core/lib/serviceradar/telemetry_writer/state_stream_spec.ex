@@ -418,14 +418,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
-      prefix = String.replace_suffix(source.subject, ".>", "")
-      partitioned = "#{prefix}.v1.#{token}.>"
+      prefix = if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
+      tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
+      partitioned = "#{prefix}.v1.#{token}.#{tail}"
 
       filters =
         cond do
           spec.block != 0 -> partitioned
           prefix == source.subject -> [source.subject, partitioned]
-          true -> source.subject
+          true -> [partitioned | legacy_filters(prefix, source.subject)]
         end
 
       %{spec |
@@ -435,6 +436,37 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         filter_subject: filters
       }
     end
+  end
+
+  defp legacy_filters(prefix, subject) do
+    roots =
+      case prefix do
+        "logs" -> ~w(auth internal normalized otel snmp syslog)
+        "events" -> ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
+        "metrics" -> ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
+        "mqtt.events" -> ~w(axis)
+        _ -> []
+      end
+
+    deep = Enum.map(roots, &"#{prefix}.#{&1}.*.>")
+
+    extra =
+      case prefix do
+        "arancini.updates" -> ["arancini.updates.*.*.*"]
+        "logs" ->
+          for value <- [subject, System.get_env("OTEL_LOGS_SUBJECT"), System.get_env("NATS_LOGS_SUBJECT")],
+              is_binary(value),
+              name = String.trim(value),
+              ["logs", root, _, _ | _] <- [String.split(name, ".")],
+              root not in roots,
+              not String.contains?(name, ["*", ">"]),
+              not Regex.match?(~r/^logs\.v1\.b[0-9]{3}\./, name),
+              uniq: true,
+              do: name
+        _ -> []
+      end
+
+    ["#{prefix}.*", "#{prefix}.*.*"] ++ deep ++ extra
   end
 
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."

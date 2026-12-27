@@ -70,21 +70,8 @@ impl RuleGuard {
     }
 }
 
-/// Extracts an optional guard embedded in a JDM rule document's metadata.
-///
-/// Checks top-level `"serviceradar_guard"`, top-level `"guard"`, and
-/// `"metadata"."guard"`. Unknown/malformed optional guard fields return `None`
-/// so a rule still runs safely through `zen-engine`.
 pub(crate) fn extract_guard_from_jdm(raw_json: &Value) -> Option<RuleGuard> {
-    let obj = raw_json.as_object()?;
-    let candidate = obj
-        .get("serviceradar_guard")
-        .or_else(|| obj.get("guard"))
-        .or_else(|| {
-            obj.get("metadata")
-                .and_then(Value::as_object)
-                .and_then(|m| m.get("guard"))
-        })?;
+    let candidate = raw_json.get("serviceradar_guard")?;
     serde_json::from_value(candidate.clone()).ok()
 }
 

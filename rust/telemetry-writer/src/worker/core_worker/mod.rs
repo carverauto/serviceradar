@@ -275,7 +275,7 @@ impl CoreWorker {
             } else {
                 let mut rx = self.shutdown_rx.clone();
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = tokio::time::sleep(self.leases.maintenance_wait().min(Duration::from_millis(100))) => {}
                     _ = rx.changed() => {}
                 }
                 false
@@ -446,7 +446,7 @@ impl CoreWorker {
         let bindings_ok = if nats_ok && !self.shutting_down() {
             let leases_ok = !self.has_eligible_ordered_binding()
                 || self.leases.ensure_assigned(&io.js, &self.metrics).await;
-            self.bind_eligible(io).await && leases_ok
+            leases_ok && !self.leases.maintenance_wait().is_zero() && self.bind_eligible(io).await
         } else {
             false
         };

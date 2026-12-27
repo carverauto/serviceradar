@@ -1,5 +1,5 @@
 defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.TelemetryWriter.StateConsumer
   alias ServiceRadar.TelemetryWriter.StateOwners.BlockLease
@@ -177,6 +177,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         end
       end
 
+      previous = System.get_env("OTEL_LOGS_SUBJECT")
+      System.put_env("OTEL_LOGS_SUBJECT", "logs.custom.region.example")
+      on_exit(fn ->
+        if previous, do: System.put_env("OTEL_LOGS_SUBJECT", previous), else: System.delete_env("OTEL_LOGS_SUBJECT")
+      end)
+
       assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)
       st = Agent.get(streams, & &1)
       health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
@@ -212,12 +218,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
           ] do
         key = "#{stream}.serviceradar-event-writer-#{family}-b000"
         assert st.durables[key]["max_ack_pending"] == 1_024
-        assert st.durables[key]["filter_subject"] == subject
         prefix = String.replace_suffix(subject, ".>", "")
+        tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
+        filters = st.durables[key]["filter_subjects"]
+        assert "#{prefix}.v1.b000.#{tail}" in filters
+        refute subject in filters
         for block <- 1..127 do
           token = String.pad_leading(Integer.to_string(block), 3, "0")
           durable = st.durables["#{stream}.serviceradar-event-writer-#{family}-b#{token}"]
-          assert durable["filter_subject"] == "#{prefix}.v1.b#{token}.>"
+          assert durable["filter_subject"] == "#{prefix}.v1.b#{token}.#{tail}"
         end
       end
 
@@ -228,11 +237,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end
 
       for {subject, expected} <- [{"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
-                                  {"logs.v1.b017.example", [0, 17]}, {"logs.v1.b127.example", [0, 127]}] do
+                                  {"logs.v1.b017.example", [17]}, {"logs.v1.b127.example", [127]}] do
         matches = for block <- 0..127,
                       token = String.pad_leading(Integer.to_string(block), 3, "0"),
                       config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
-                      String.starts_with?(subject, String.trim_trailing(config["filter_subject"], ">")),
+                      filter <- config["filter_subjects"] || [config["filter_subject"]],
+                      matches?(String.split(filter, "."), String.split(subject, ".")),
                       do: block
         assert matches == expected
       end
@@ -255,6 +265,11 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "STATE_V1" in Agent.get(streams, & &1.updates)
     end
   end
+
+  defp matches?([">"], [_ | _]), do: true
+  defp matches?([head | rest], [token | tail]) when head == "*" or head == token, do: matches?(rest, tail)
+  defp matches?([], []), do: true
+  defp matches?(_, _), do: false
 
   defp start_conditional_kv do
     start_supervised!({Agent, fn -> %{seq: 0, entries: %{}} end}, id: make_ref())

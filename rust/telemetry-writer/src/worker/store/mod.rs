@@ -233,7 +233,7 @@ impl StarRocksStore {
     pub async fn probe_shared(&self) -> bool {
         if let Some(gate) = &self.trace_gate {
             let probe = async {
-                let mut store = gate.lock().await;
+                let Ok(mut store) = gate.try_lock() else { return true };
                 let Ok(client) = store.connect().await else { return false };
                 matches!(client.try_shared_lock(7_203_950_116).await, Ok(Some(_)))
             };

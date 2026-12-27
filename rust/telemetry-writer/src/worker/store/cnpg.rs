@@ -235,6 +235,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trace_load_does_not_block_readiness_or_mask_fe_failure() {
+        let fe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", fe.local_addr().unwrap());
+        let config = super::super::StreamLoadConfig::new(&url, "telemetry", "writer", "");
+        let mut store = super::super::StarRocksStore::new(config).unwrap();
+        store.trace_gate = Some(tokio::sync::Mutex::new(Box::new(CnpgStore::new(cfg()).unwrap())));
+        let _load = store.trace_gate.as_ref().unwrap().lock().await;
+        assert!(store.probe_shared().await);
+        drop(fe);
+        assert!(!store.probe_shared().await);
+    }
+
+    #[tokio::test]
     async fn dsn_quotes_values_and_ignores_server_name_without_tls() {
         let dsn = build_dsn(&cfg()).await.expect("dsn");
         assert!(dsn.contains("host='127.0.0.1'"), "{dsn}");

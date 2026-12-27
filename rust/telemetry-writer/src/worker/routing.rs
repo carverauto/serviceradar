@@ -198,7 +198,7 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
     format!("{}-b{:03}", durable_name(base, consumer), block_id)
 }
 
-pub(super) fn partition(subject: &str) -> Option<(u16, &str, &str)> {
+pub(super) fn partition(subject: &str) -> Option<(&str, &str)> {
     let (prefix, rest) = subject.split_once(".v1.b")?;
     if !matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
         | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
@@ -209,11 +209,11 @@ pub(super) fn partition(subject: &str) -> Option<(u16, &str, &str)> {
         return None;
     }
     let id = block.parse::<u16>().ok()?;
-    (id < 128).then_some((id, prefix, tail))
+    (id < 128).then_some((prefix, tail))
 }
 
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
-    if let Some((_, prefix, tail)) = partition(subject) {
+    if let Some((prefix, tail)) = partition(subject) {
         return logical_dataset(&format!("{prefix}.{tail}"));
     }
     logical_dataset(subject)
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn subjects_route_like_the_event_writer_pipeline() {
-        assert_eq!(partition("logs.v1.b017.example"), Some((17, "logs", "example")));
+        assert_eq!(partition("logs.v1.b017.example"), Some(("logs", "example")));
         assert_eq!(partition("logs.custom.v1.b017.example"), None);
         let cases = [
             ("events.syslog.processed", DatasetId::Default),

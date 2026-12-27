@@ -1,0 +1,77 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::tables::DatasetId;
+use crate::worker::routing::BINDINGS;
+
+#[test]
+fn lease_manager_partitions_blocks_and_enforces_monotonic_fences() {
+    let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
+    cfg.worker_count = 2;
+    cfg.ordered_block_ids = vec![0, 1, 2, 3];
+    let mut w0 = LeaseManager::new(0, &cfg);
+    let w1 = LeaseManager::new(1, &cfg);
+    assert_eq!(w0.assigned_blocks(), &[0, 2]);
+    assert_eq!(w1.assigned_blocks(), &[1, 3]);
+    assert!(w0.verify_fence(0, 10));
+    assert!(!w0.verify_fence(0, 9));
+    assert!(w0.verify_fence(0, 11));
+}
+
+#[test]
+fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
+    let logs = *BINDINGS
+        .iter()
+        .find(|b| b.dataset == DatasetId::Logs)
+        .expect("LOGS binding");
+    let b0 = BindingState::new(
+        logs,
+        "serviceradar-event-writer-logs-b000".to_owned(),
+        Some(0),
+    );
+    let b2 = BindingState::new(
+        logs,
+        "serviceradar-event-writer-logs-b002".to_owned(),
+        Some(2),
+    );
+    let mut bindings = vec![b0, b2];
+    let mut held = HashMap::new();
+    held.insert(
+        0,
+        BlockLease {
+            block_id: 0,
+            owner_id: "tw-0:core-0".to_owned(),
+            fencing_token: 3,
+            revision: 3,
+            returned: Default::default(),
+            expires_at_unix_ms: u64::MAX,
+        },
+    );
+    held.insert(
+        2,
+        BlockLease {
+            block_id: 2,
+            owner_id: "tw-0:core-0".to_owned(),
+            fencing_token: 4,
+            revision: 4,
+            returned: Default::default(),
+            expires_at_unix_ms: u64::MAX,
+        },
+    );
+    revoke_blocks(&mut held, &[0], &mut bindings, Instant::now());
+    assert!(!held.contains_key(&0));
+    assert!(held.contains_key(&2));
+    assert!(bindings[0].session.is_none());
+}

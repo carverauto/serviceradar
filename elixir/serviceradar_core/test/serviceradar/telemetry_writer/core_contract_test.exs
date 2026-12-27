@@ -59,12 +59,18 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   test "promotion preview applies attribute equality through the published snapshot" do
+    nif = ServiceRadar.Observability.RuleIndexNif
+    Code.ensure_loaded!(nif)
+    compile = {nif, :compile_index, 1}
+    :erlang.trace_pattern(compile, true, [:call_count])
+    on_exit(fn -> :erlang.trace_pattern(compile, false, [:call_count]) end)
     log = %{"attributes" => %{"zone" => "west"}}
     assert {:ok, %{"results" => [^log]}} =
              ServiceRadar.Observability.RuleIndexNif.preview_logs(
                %{"attribute_equals" => %{"zone" => "west"}},
                [%{"attributes" => %{"zone" => "east"}}, log]
              )
+    assert {:call_count, 1} = :erlang.trace_info(compile, :call_count)
   end
 
   describe "Settings snapshot" do

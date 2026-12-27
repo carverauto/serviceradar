@@ -68,6 +68,15 @@ fn composite_guards_evaluate_on_json_and_zen_variables() {
 }
 
 #[test]
+fn unrelated_jdm_fields_do_not_install_guards() {
+    let mut jdm: Value = serde_json::from_str(PASSTHROUGH_JDM).unwrap();
+    jdm["guard"] = json!({"op": "exists", "field": "absent"});
+    jdm["metadata"] = json!({"guard": {"op": "exists", "field": "absent"}});
+    let set = RuleSet::compile(&[("plain", jdm.to_string().as_str())]).unwrap();
+    assert_eq!(set.plan()[0].guard, None);
+}
+
+#[test]
 fn a_composite_guard_embedded_in_jdm_metadata_is_honoured() {
     let mut jdm: Value = serde_json::from_str(NETFLOW_TO_OCSF_JDM).unwrap();
     jdm.as_object_mut().unwrap().insert(

@@ -25,6 +25,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_nats::jetstream::Context;
+use futures::{stream, StreamExt};
 use jetstream_pull::{
     BlockLease, BlockLeaseClient, FencingGuard, KvBlockLeaseClient, LeaseConfig, PullError,
 };
@@ -85,6 +86,7 @@ pub(super) struct LeaseManager {
     replica: String,
     mask: u128,
     draining: Vec<u16>,
+    acquiring: Vec<u16>,
     bucket: String,
     ttl: Duration,
     renew_interval: Duration,
@@ -114,6 +116,7 @@ impl LeaseManager {
             replica: hex::encode(config.replica_id.as_bytes()),
             mask,
             draining: Vec::new(),
+            acquiring: Vec::new(),
             owner_id: format!("{}:core-{worker_id}", config.replica_id),
             bucket: config.lease_bucket.clone(),
             ttl: config.lease_ttl,
@@ -251,37 +254,52 @@ impl LeaseManager {
             self.publish_metric(metrics);
             return true;
         }
-        let due = self
-            .last_acquire_attempt
-            .is_none_or(|t| t.elapsed() >= ACQUIRE_RETRY_INTERVAL.min(self.renew_interval));
-        if !due {
-            self.publish_metric(metrics);
-            return self.acquisition_ok;
-        }
-        if !self.ensure_bound(js).await {
-            self.publish_metric(metrics);
-            return false;
-        }
-        self.acquisition_ok = true;
-        self.last_acquire_attempt = Some(Instant::now());
-        let Some(client) = &self.client else { return false };
-        let active = match client.active_replicas(&self.replica, self.mask).await {
-            Ok(active) => active,
-            Err(err) => {
-                warn!(error = %err, "lease membership refresh failed");
-                self.acquisition_ok = false;
+        if self.acquiring.is_empty() {
+            if self.last_acquire_attempt.is_some_and(|t|
+                t.elapsed() < ACQUIRE_RETRY_INTERVAL.min(self.renew_interval))
+            {
+                return self.acquisition_ok;
+            }
+            if !self.ensure_bound(js).await {
                 return false;
             }
-        };
-        let blocks = self.balance(&active);
-        for block_id in blocks {
-            if self.held.contains_key(&block_id) {
-                continue;
-            }
-            let Some(client) = self.client.as_ref() else {
-                break;
+            let Some(client) = &self.client else { return false };
+            let wait = self.remaining().unwrap_or(self.ttl).min(self.ttl / 2);
+            let membership = client.active_replicas(&self.replica, self.mask);
+            let active = match tokio::time::timeout(wait, membership).await {
+                Ok(Ok(active)) => active,
+                err => {
+                    self.last_acquire_attempt = Some(Instant::now());
+                    warn!(?err, "lease membership refresh failed");
+                    self.acquisition_ok = false;
+                    return false;
+                }
             };
-            match client.acquire(block_id).await {
+            self.acquisition_ok = true;
+            self.acquiring = self.balance(&active);
+            self.acquiring.retain(|id| !self.held.contains_key(id));
+            self.acquiring.reverse();
+        }
+        let Some(client) = &self.client else { return false };
+        if !self.held.is_empty() && self.maintenance_wait().is_zero() {
+            return false;
+        }
+        let wait = self.remaining().unwrap_or(self.ttl);
+        let deadline = Instant::now() + wait.min(self.ttl / 2);
+        let start = self.acquiring.len().saturating_sub(16);
+        let mut requests = stream::iter(self.acquiring.drain(start..).rev())
+            .map(|id| async move { (id, client.acquire(id).await) })
+            .buffer_unordered(16);
+        loop {
+            let (block_id, result) = match tokio::time::timeout_at(deadline.into(), requests.next()).await {
+                Ok(Some(next)) => next,
+                Ok(None) => break,
+                Err(_) => {
+                    self.acquisition_ok = false;
+                    break;
+                }
+            };
+            match result {
                 Ok(lease) => {
                     if let Err(err) = self
                         .fencing
@@ -311,8 +329,14 @@ impl LeaseManager {
                 }
             }
         }
+        drop(requests);
         self.publish_metric(metrics);
-        self.acquisition_ok
+        if self.acquiring.is_empty() {
+            self.last_acquire_attempt = Some(Instant::now());
+            self.acquisition_ok
+        } else {
+            false
+        }
     }
 
     /// Renews all held leases when `renew_interval` has elapsed; unbinds
@@ -330,10 +354,16 @@ impl LeaseManager {
         let Some(client) = self.client.as_ref() else {
             return;
         };
-        let snapshot: Vec<(u16, BlockLease)> =
-            self.held.iter().map(|(&id, l)| (id, l.clone())).collect();
-        for (block_id, lease) in snapshot {
-            match client.renew(&lease).await {
+        let deadline = Instant::now() + self.remaining().unwrap_or_default();
+        let mut snapshot: Vec<_> = self.held.values().cloned().collect();
+        snapshot.sort_unstable_by_key(|lease| lease.expires_at_unix_ms);
+        let mut renewals = stream::iter(snapshot)
+            .map(|lease| async move { (lease.block_id, client.renew(&lease).await) })
+            .buffer_unordered(16);
+        while let Ok(Some((block_id, result))) =
+            tokio::time::timeout_at(deadline.into(), renewals.next()).await
+        {
+            match result {
                 Ok(renewed) => {
                     if let Err(err) = self
                         .fencing
@@ -351,6 +381,8 @@ impl LeaseManager {
                 }
             }
         }
+        drop(renewals);
+        self.prune_expired(bindings, metrics);
         self.publish_metric(metrics);
     }
 
@@ -426,68 +458,4 @@ fn unix_now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tables::DatasetId;
-    use crate::worker::routing::BINDINGS;
-
-    #[test]
-    fn lease_manager_partitions_blocks_and_enforces_monotonic_fences() {
-        let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
-        cfg.worker_count = 2;
-        cfg.ordered_block_ids = vec![0, 1, 2, 3];
-        let mut w0 = LeaseManager::new(0, &cfg);
-        let w1 = LeaseManager::new(1, &cfg);
-        assert_eq!(w0.assigned_blocks(), &[0, 2]);
-        assert_eq!(w1.assigned_blocks(), &[1, 3]);
-        assert!(w0.verify_fence(0, 10));
-        assert!(!w0.verify_fence(0, 9));
-        assert!(w0.verify_fence(0, 11));
-    }
-
-    #[test]
-    fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
-        let logs = *BINDINGS
-            .iter()
-            .find(|b| b.dataset == DatasetId::Logs)
-            .expect("LOGS binding");
-        let b0 = BindingState::new(
-            logs,
-            "serviceradar-event-writer-logs-b000".to_owned(),
-            Some(0),
-        );
-        let b2 = BindingState::new(
-            logs,
-            "serviceradar-event-writer-logs-b002".to_owned(),
-            Some(2),
-        );
-        let mut bindings = vec![b0, b2];
-        let mut held = HashMap::new();
-        held.insert(
-            0,
-            BlockLease {
-                block_id: 0,
-                owner_id: "tw-0:core-0".to_owned(),
-                fencing_token: 3,
-                revision: 3,
-                returned: Default::default(),
-                expires_at_unix_ms: u64::MAX,
-            },
-        );
-        held.insert(
-            2,
-            BlockLease {
-                block_id: 2,
-                owner_id: "tw-0:core-0".to_owned(),
-                fencing_token: 4,
-                revision: 4,
-                returned: Default::default(),
-                expires_at_unix_ms: u64::MAX,
-            },
-        );
-        revoke_blocks(&mut held, &[0], &mut bindings, Instant::now());
-        assert!(!held.contains_key(&0));
-        assert!(held.contains_key(&2));
-        assert!(bindings[0].session.is_none());
-    }
-}
+mod tests;

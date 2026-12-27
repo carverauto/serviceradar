@@ -36,6 +36,10 @@ impl CoreWorker {
         }
         let Some(client) = &leases.client else { return };
         for index in (0..leases.draining.len()).rev() {
+            let wait = leases.maintenance_wait();
+            if wait.is_zero() {
+                break;
+            }
             let id = leases.draining[index];
             let busy = self.bindings.iter().enumerate().any(|(bi, b)| {
                 b.lease_block_id == Some(id) && (!b.pending_acks.is_empty()
@@ -52,10 +56,11 @@ impl CoreWorker {
             for binding in self.bindings.iter_mut().filter(|b| b.lease_block_id == Some(id)) {
                 binding.unbind(Instant::now());
             }
-            if let Some(lease) = leases.held.remove(&id)
-                && let Err(err) = client.release_handoff(&lease, Default::default()).await
-            {
-                warn!(block_id = id, error = %err, "block lease handoff failed");
+            if let Some(lease) = leases.held.remove(&id) {
+                let release = client.release_handoff(&lease, Default::default());
+                if !matches!(tokio::time::timeout(wait, release).await, Ok(Ok(()))) {
+                    warn!(block_id = id, "block lease handoff failed");
+                }
             }
         }
         leases.publish_metric(&self.metrics);

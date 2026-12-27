@@ -223,7 +223,11 @@ impl CoreWorker {
                 return false;
             }
             attempts += 1;
-            if !self.try_bind(io, bi).await {
+            let wait = self.leases.remaining().unwrap_or(Duration::from_secs(5)).min(Duration::from_secs(5));
+            if self.leases.maintenance_wait().is_zero() {
+                return false;
+            }
+            if !matches!(tokio::time::timeout(wait, self.try_bind(io, bi)).await, Ok(true)) {
                 all_bound = false;
             }
         }
