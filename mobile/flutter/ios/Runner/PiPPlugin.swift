@@ -539,26 +539,19 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         for (k, v) in extra {
             payload[k] = v
         }
-        for (k, v) in currentHlsPlaybackPayload(reportPlayIntent: false) {
+        for (k, v) in currentHlsPlaybackPayload() {
             payload[k] = v
         }
         channel.invokeMethod("onPipEvent", arguments: payload)
     }
 
-    private func currentHlsPlaybackPayload(reportPlayIntent: Bool = true) -> [String: Any] {
+    private func currentHlsPlaybackPayload() -> [String: Any] {
         guard currentMode == "hls", let player = hlsPlayer else {
             return [:]
         }
         let seconds = CMTimeGetSeconds(player.currentTime())
         let positionMs = seconds.isFinite && seconds >= 0 ? Int(seconds * 1000.0) : 0
-        let currentItem = player.currentItem.map(ObjectIdentifier.init)
-        let awaitingRenewal =
-            reportPlayIntent
-            && hlsResumeOnReplace
-            && currentItem != nil
-            && (currentItem == hlsFailureReportedItem || currentItem == hlsEndedItem)
-        let isPlaying =
-            awaitingRenewal ? hlsPlayIntent : player.timeControlStatus != .paused && player.rate > 0
+        let isPlaying = player.timeControlStatus != .paused && player.rate > 0
         var payload: [String: Any] = [
             "positionMs": positionMs,
             "isPlaying": isPlaying,

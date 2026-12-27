@@ -2850,7 +2850,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(hlsFactory.created, hasLength(1));
-        final player = hlsFactory.created.first;
+        final player = hlsFactory.created.first
+          ..totalDuration = const Duration(minutes: 10);
         expect(player.isPlaying, isTrue);
 
         // Start iOS PiP (floating native overlay, inPipWindow: false).
@@ -2864,6 +2865,7 @@ void main() {
         });
         // Dart video_player pauses while native AVPlayer drives iOS PiP.
         expect(player.isPlaying, isFalse);
+        final playsBeforeRestore = player.playCount;
 
         final gate = Completer<void>();
         h.playbackGate = gate;
@@ -2900,11 +2902,15 @@ void main() {
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9, seconds: 5).inMilliseconds,
           'isPlaying': false,
+          'playIntent': false,
         });
         await tester.pump();
         await tester.pump();
+        expect(hlsFactory.created, [same(player)]);
+        expect(player.disposed, isFalse);
         expect(player.seeks.last, const Duration(minutes: 9, seconds: 5));
         expect(player.isPlaying, isFalse);
+        expect(player.playCount, playsBeforeRestore);
       },
     );
 
@@ -3040,11 +3046,16 @@ void main() {
           'inPipWindow': false,
           'positionMs': const Duration(seconds: 96).inMilliseconds,
           'isPlaying': false,
+          'playIntent': false,
         });
         await tester.pump();
         await tester.pump();
         expect(nativePipIndicator, findsNothing);
         expect(inlineVideo, findsOneWidget);
+        expect(h.hlsFactory.created, [same(player)]);
+        expect(player.seeks.last, const Duration(seconds: 96));
+        expect(player.isPlaying, isFalse);
+        expect(transportPlaying(), isFalse);
       },
     );
 
@@ -4158,7 +4169,7 @@ void main() {
         await tester.pump();
         expect(player.seekRequests, [
           const Duration(seconds: 25),
-          const Duration(seconds: 5),
+          const Duration(seconds: 15),
         ]);
 
         forwardGate.complete();
@@ -4177,11 +4188,44 @@ void main() {
         backGate.complete();
         await tester.pump();
         await tester.pump();
-        expect(player.position, const Duration(seconds: 5));
+        expect(player.position, const Duration(seconds: 15));
         await tester.tap(pipButton);
         await tester.pump();
         final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
-        expect((enter.arguments as Map)['positionMs'], 5000);
+        expect((enter.arguments as Map)['positionMs'], 15000);
+      },
+    );
+
+    testWidgets(
+      'a rejected inline seek fails the recording without an unhandled error',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        expect(pipButton, findsOneWidget);
+
+        final seekGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        expect(pipButton, findsNothing);
+
+        seekGate.completeError(StateError('seek rejected'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+        expect(player.position, const Duration(seconds: 15));
       },
     );
 
@@ -4311,6 +4355,11 @@ void main() {
         expect(replacement.isInitialized, isTrue);
         expect(replacement.isPlaying, isFalse);
         expect(replacement.playCount, 0);
+        expect(
+          h.playbackBodies.last['from_us'],
+          (h.playbackBodies.first['from_us']! as int) +
+              const Duration(seconds: 25).inMicroseconds,
+        );
       },
     );
 

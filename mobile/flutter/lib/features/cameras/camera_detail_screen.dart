@@ -100,6 +100,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _nativeHlsPlayIntent = false;
   CameraHlsPlayer? _seekingPlayer;
   int _pendingSeeks = 0;
+  Duration _seekTarget = Duration.zero;
   bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -1053,7 +1054,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     try {
       final position = _isNativeExternalPipActive
           ? _nativeHlsPosition
-          : _pendingDartHlsPosition ?? _hlsPlayer?.position ?? Duration.zero;
+          : _pendingDartHlsPosition ??
+                (_isSeekPending ? _seekTarget : _hlsPlayer?.position) ??
+                Duration.zero;
       final resumeUs = active.fromUs + position.inMicroseconds;
       final resumeUtc = DateTime.fromMicrosecondsSinceEpoch(
         resumeUs,
@@ -1101,21 +1104,32 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
     if (player == null || _dartHlsControlsLocked) return;
+    final base = _isSeekPending ? _seekTarget : player.position;
+    var target = base + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    if (player.duration > Duration.zero && target > player.duration) {
+      target = player.duration;
+    }
     if (!identical(_seekingPlayer, player)) {
       _seekingPlayer = player;
       _pendingSeeks = 0;
     }
     _pendingSeeks++;
+    _seekTarget = target;
     _notifyDetailChanged();
+    var failed = false;
     try {
-      await player.seekTo(player.position + delta);
+      await player.seekTo(target);
+    } on Object {
+      failed = true;
     } finally {
       if (identical(_seekingPlayer, player) && --_pendingSeeks == 0) {
         _seekingPlayer = null;
       }
     }
     if (!mounted) return;
-    if (_hlsPlayer != player || _isSeekPending) {
+    if (failed) _handleHlsFailure(player);
+    if (failed || _hlsPlayer != player || _isSeekPending) {
       _notifyDetailChanged();
       return;
     }
