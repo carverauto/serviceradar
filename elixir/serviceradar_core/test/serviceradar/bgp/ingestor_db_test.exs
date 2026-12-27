@@ -166,9 +166,9 @@ defmodule ServiceRadar.BGP.IngestorDbTest do
                FROM platform.bgp_routing_info
                WHERE timestamp = $1
                  AND source_protocol = 'netflow'
-                 AND as_path = ANY($2)
+                 AND as_path IN ($2::bigint[], $3::bigint[])
                """,
-               [~U[2026-02-15 12:37:00Z], [[64_512, 64_530], [64_512, 64_531]]]
+               [~U[2026-02-15 12:37:00Z], [64_512, 64_530], [64_512, 64_531]]
              )
 
     assert count == 2
@@ -205,15 +205,15 @@ defmodule ServiceRadar.BGP.IngestorDbTest do
 
     assert conflict_id == first_id
 
-    idempotent = %{
-      observation
-      | timestamp: ~U[2026-02-15 12:39:15Z],
+    idempotent =
+      Map.merge(observation, %{
+        timestamp: ~U[2026-02-15 12:39:15Z],
         src_ip: "192.0.2.61",
         dst_ip: "203.0.113.61",
         bytes: 400,
         packets: 4,
         idempotency_key: "bgp:seq:FLOWS:4001"
-    }
+      })
 
     assert {:ok, idempotent_id} = Ingestor.upsert_observation(idempotent)
     assert {:ok, redelivered_id} = Ingestor.upsert_observation(idempotent)

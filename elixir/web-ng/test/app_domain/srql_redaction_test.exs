@@ -228,7 +228,7 @@ defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
     SQL.query!(
       Repo,
       "INSERT INTO logs (timestamp, id, severity_text, body, service_name, attributes) VALUES ($1, $2, 'INFO', $3, 'example', $4)",
-      [DateTime.utc_now(), Ecto.UUID.dump!(id), raw_body, attrs]
+      [DateTime.utc_now(), Ecto.UUID.dump!(id), raw_body, Jason.encode!(attrs)]
     )
 
     user = admin_user_fixture()
@@ -243,7 +243,9 @@ defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
              })
 
     assert public_row["body"] == "login failed password=[REDACTED]"
-    assert public_row["attributes"]["account_pin"] == "[REDACTED]"
+    assert is_binary(public_row["attributes"])
+    refute String.contains?(public_row["attributes"], "0000")
+    assert Jason.decode!(public_row["attributes"]) == %{"account_pin" => "[REDACTED]", "service" => "svc-a"}
 
     for form_params <- [
           %{"body_contains_enabled" => true, "body_contains" => "example-pass-01"},
@@ -260,8 +262,9 @@ defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
       assert socket.assigns.preview_state == :done
       assert %{match_count: 1, sample_logs: [sample]} = socket.assigns.preview_result
       assert sample["body"] == "login failed password=[REDACTED]"
-      assert sample["attributes"]["account_pin"] == "[REDACTED]"
-      assert sample["attributes"]["service"] == "svc-a"
+      assert is_binary(sample["attributes"])
+      refute String.contains?(sample["attributes"], "0000")
+      assert Jason.decode!(sample["attributes"]) == %{"account_pin" => "[REDACTED]", "service" => "svc-a"}
     end
 
     # preview_match fails closed if the redaction policy cannot be loaded.
