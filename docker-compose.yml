@@ -833,6 +833,8 @@ services:
       - ELIXIR_ERL_OPTIONS=${ELIXIR_ERL_OPTIONS:-+fnu}
       - SPIFFE_CERT_DIR=/etc/serviceradar/certs
       - RELEASE_COOKIE_FILE=/etc/serviceradar/admin/release-cookie
+      # Verifies the artifact download tokens that core signs with the same secret.
+      - PLUGIN_STORAGE_SIGNING_SECRET_FILE=/etc/serviceradar/admin/plugin-storage-signing-secret
       - RELEASE_NODE=serviceradar_agent_gateway@agent-gateway
       - RELEASE_DISTRIBUTION=sname
       # The durable edge-record publisher always runs, so the gateway always needs

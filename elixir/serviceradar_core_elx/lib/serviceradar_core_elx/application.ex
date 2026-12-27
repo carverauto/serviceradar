@@ -25,6 +25,7 @@ defmodule ServiceRadarCoreElx.Application do
 
   use Application
 
+  alias ServiceRadar.Plugins.StorageToken
   alias ServiceRadar.Repo
   alias ServiceRadar.Telemetry.OtelSetup
 
@@ -39,6 +40,8 @@ defmodule ServiceRadarCoreElx.Application do
       instrumentations: [:ecto, :oban],
       ecto_repo: Repo
     )
+
+    StorageToken.warn_if_signing_secret_missing()
 
     # Core-ELX doesn't start duplicate children - serviceradar_core handles everything
     # when cluster_enabled=true is set in runtime.exs

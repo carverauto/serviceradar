@@ -64,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
 
       with {:ok, package} <- Plugins.get_package(id, scope: scope),
            {:ok, package} <- ensure_object_key(package, scope),
-           {token, expires_at} <-
+           {:ok, {token, expires_at}} <-
              Storage.sign_token(:upload, package.id, package.wasm_object_key, ttl) do
         json(conn, %{
           upload_url: Storage.upload_url(package.id),
@@ -84,10 +84,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
 
       with {:ok, package} <- Plugins.get_package(id, scope: scope),
            {:ok, package} <- ensure_object_key(package, scope),
-           true <- package.wasm_object_key not in [nil, ""] do
-        {token, expires_at} =
-          Storage.sign_token(:download, package.id, package.wasm_object_key, ttl)
-
+           true <- package.wasm_object_key not in [nil, ""],
+           {:ok, {token, expires_at}} <-
+             Storage.sign_token(:download, package.id, package.wasm_object_key, ttl) do
         json(conn, %{
           download_url: Storage.download_url(package.id),
           download_token: token,
@@ -99,6 +98,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
           conn
           |> put_status(:conflict)
           |> json(%{error: "missing_wasm_object_key"})
+
+        {:error, error} ->
+          {:error, error}
       end
     end
   end
@@ -353,9 +355,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
       signature: params["signature"],
       source_type: normalize_source_type(params["source_type"]),
       source_repo_url: params["source_repo_url"],
-      source_commit: params["source_commit"],
-      gpg_key_id: params["gpg_key_id"],
-      gpg_verified_at: parse_datetime(params["gpg_verified_at"])
+      source_commit: params["source_commit"]
     }
   end
 
@@ -440,19 +440,6 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
   defp normalize_source_type("upload"), do: :upload
   defp normalize_source_type("github"), do: :github
   defp normalize_source_type(_), do: :invalid
-
-  defp parse_datetime(nil), do: nil
-  defp parse_datetime(""), do: nil
-
-  defp parse_datetime(value) when is_binary(value) do
-    case DateTime.from_iso8601(String.trim(value)) do
-      {:ok, dt, _offset} -> dt
-      _ -> nil
-    end
-  end
-
-  defp parse_datetime(%DateTime{} = dt), do: dt
-  defp parse_datetime(_), do: nil
 
   defp format_datetime(nil), do: nil
   defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)

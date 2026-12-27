@@ -277,6 +277,11 @@ defmodule ServiceRadarWebNGWeb.Plugins.Components do
   def format_error(:target_package_not_approved), do: "target plugin version is not approved"
   def format_error(:plugin_id_mismatch), do: "target package is for a different plugin"
   def format_error(:already_on_target_version), do: "assignment is already on that version"
+  def format_error(:object_damaged), do: "the stored package is damaged; import or upload it again"
+
+  def format_error(:object_incomplete),
+    do: "the stored package could not be read completely; try again, and import or upload it again if this keeps failing"
+
   def format_error(error) when is_atom(error), do: Atom.to_string(error)
   def format_error(%Invalid{} = error), do: Exception.message(error)
 

@@ -81,17 +81,84 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
          {:ok, release_tag} <- require_value(release_tag, "Release tag is required"),
          {:ok, release} <- fetch_release(repo, release_tag),
          {:ok, index} <- fetch_release_index(repo, release, attrs) do
-      plugins =
-        index
-        |> index_entries()
-        |> Enum.map(&summarize_entry(repo, release, &1))
-        |> Enum.reject(&is_nil/1)
-
-      {:ok, plugins}
+      {:ok, listed_entries(repo, release, index)}
     end
   end
 
   def list_release_plugins(_attrs, _release_tag), do: {:error, "Plugin import settings are invalid"}
+
+  @doc """
+  Splits listed release entries, in listing order, into the entries offered for
+  import and the entries left out. Each release index is decided on its own: an
+  entry is offered when it has a plugin id, a version, a bundle digest and a
+  complete artifact location, and no earlier offered entry of the same index
+  has its plugin id and version. Each left-out entry is a map with
+  `"plugin_id"`, `"version"` and `"reason"`. A plugin id and version offered by
+  more than one release is offered once, from the first listed release; its
+  repeats in later releases are neither offered nor left out.
+  """
+  @spec release_candidates([map()]) :: {[map()], [map()]}
+  def release_candidates(listed) do
+    %{candidates: candidates, left_out: left_out} = release_selection(listed)
+    {candidates, left_out}
+  end
+
+  @doc """
+  `release_candidates/1` as a map, plus `:repeats`: the entries a later release
+  would have offered for a plugin id and version an earlier release already
+  offers, in listing order.
+  """
+  @spec release_selection([map()]) :: %{candidates: [map()], left_out: [map()], repeats: [map()]}
+  def release_selection(listed) do
+    by_release = Enum.group_by(listed, & &1.release_tag)
+
+    {candidates, left_out, repeats, _offered} =
+      listed
+      |> Enum.map(& &1.release_tag)
+      |> Enum.uniq()
+      |> Enum.reduce({[], [], [], MapSet.new()}, fn release_tag, {candidates, left_out, repeats, offered} ->
+        {index_candidates, index_left_out} = select_index_entries(Map.fetch!(by_release, release_tag))
+
+        {index_repeats, first_offers} =
+          Enum.split_with(index_candidates, &MapSet.member?(offered, {&1.plugin_id, &1.version}))
+
+        {candidates ++ first_offers, left_out ++ index_left_out, repeats ++ index_repeats,
+         MapSet.union(offered, MapSet.new(first_offers, &{&1.plugin_id, &1.version}))}
+      end)
+
+    %{candidates: candidates, left_out: left_out, repeats: repeats}
+  end
+
+  defp select_index_entries(index_entries) do
+    {candidates, left_out, _seen} =
+      Enum.reduce(index_entries, {[], [], MapSet.new()}, fn entry, {candidates, left_out, seen} ->
+        key = {entry.plugin_id, entry.version}
+
+        case left_out_reason(entry, MapSet.member?(seen, key)) do
+          nil ->
+            {[entry | candidates], left_out, MapSet.put(seen, key)}
+
+          reason ->
+            {candidates, [%{"plugin_id" => entry.plugin_id, "version" => entry.version, "reason" => reason} | left_out],
+             seen}
+        end
+      end)
+
+    {Enum.reverse(candidates), Enum.reverse(left_out)}
+  end
+
+  defp left_out_reason(entry, seen?) do
+    source = artifact_source(entry.index_entry)
+
+    cond do
+      entry.plugin_id in [nil, ""] -> "the release index lists an entry without a plugin id"
+      entry.version in [nil, ""] -> "the release index lists an entry without a version"
+      entry.bundle_digest in [nil, ""] -> "the release index lists no bundle digest"
+      match?({:unavailable, _reason}, source) -> elem(source, 1)
+      seen? -> "the release index lists this plugin id and version more than once"
+      true -> nil
+    end
+  end
 
   @doc """
   Discovers Wasm plugins for unattended sync.
@@ -117,7 +184,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
     else
       case FirstPartyReleaseClient.resolve_catalog(
              release_tag,
-             fn tag -> list_release_plugins(attrs, tag) end,
+             &list_release_plugins(attrs, &1),
              fn -> list_recent_plugins(attrs, limit) end
            ) do
         {:ok, plugins, :exact} -> {:ok, plugins, release_tag}
@@ -131,6 +198,9 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
 
   @spec import(map()) :: {:ok, map()} | {:error, term()}
   def import(attrs) when is_map(attrs) do
+    index_name = index_asset_name(attrs)
+    attrs = Map.put(attrs, :index_asset_name, index_name)
+
     with {:ok, repo} <- import_repo(attrs),
          {:ok, release_tag} <- require_value(fetch_value(attrs, [:release_tag, "release_tag"]), "Release tag is required"),
          {:ok, requested_plugin_id} <- optional_string(fetch_value(attrs, [:plugin_id, "plugin_id"])),
@@ -167,7 +237,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
          source_oci_ref: entry_value(entry, "oci_ref"),
          source_oci_digest: fetched.oci_digest || entry_value(entry, "oci_digest"),
          source_bundle_digest: normalize_digest(Storage.sha256(fetched.bundle)),
-         source_metadata: source_metadata(repo, release, entry, fetched, now),
+         source_metadata: source_metadata(repo, release, entry, fetched, index_name, now),
          imported_at: now,
          verification_status: "verified"
        }}
@@ -178,38 +248,33 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
 
   defp release_plugins(repo, release, attrs) do
     with {:ok, index} <- fetch_release_index(repo, release, attrs) do
-      entries =
-        index
-        |> index_entries()
-        |> Enum.map(&summarize_entry(repo, release, &1))
-        |> Enum.reject(&is_nil/1)
-
-      {:ok, entries}
+      {:ok, listed_entries(repo, release, index)}
     end
   end
 
-  defp summarize_entry(repo, release, entry) do
-    plugin_id = entry_value(entry, "plugin_id")
-    version = entry_value(entry, "version")
+  defp listed_entries(repo, release, index) do
+    index
+    |> Map.get("plugins", Map.get(index, :plugins, []))
+    |> List.wrap()
+    |> Enum.map(&listed_entry(repo, release, if(is_map(&1), do: &1, else: %{})))
+  end
 
-    if plugin_id in [nil, ""] or version in [nil, ""] do
-      nil
-    else
-      %{
-        plugin_id: plugin_id,
-        name: entry_value(entry, "name") || plugin_id,
-        version: version,
-        release_tag: normalize_string(Map.get(release, "tag_name")),
-        release_url: normalize_string(Map.get(release, "html_url")),
-        repo_url: repo.repo_url,
-        oci_ref: entry_value(entry, "oci_ref"),
-        oci_digest: entry_value(entry, "oci_digest"),
-        bundle_digest: entry_value(entry, "bundle_digest"),
-        import_ready?: import_ready_entry?(entry),
-        release: release_metadata(release),
-        index_entry: entry
-      }
-    end
+  defp listed_entry(repo, release, entry) do
+    plugin_id = entry_value(entry, "plugin_id")
+
+    %{
+      plugin_id: plugin_id,
+      name: entry_value(entry, "name") || plugin_id,
+      version: entry_value(entry, "version"),
+      release_tag: normalize_string(Map.get(release, "tag_name")),
+      release_url: normalize_string(Map.get(release, "html_url")),
+      repo_url: repo.repo_url,
+      oci_ref: entry_value(entry, "oci_ref"),
+      oci_digest: entry_value(entry, "oci_digest"),
+      bundle_digest: entry_value(entry, "bundle_digest"),
+      release: release_metadata(release),
+      index_entry: entry
+    }
   end
 
   defp release_metadata(release) when is_map(release) do
@@ -220,25 +285,21 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
     }
   end
 
-  # Mirrors fetch_artifact/2, which tries bundle_url BEFORE oci_ref. Requiring
-  # oci_ref here meant a third-party repository could never produce an
-  # import-ready entry: the release-asset path documented in wasm-plugins.md
-  # publishes bundle_url and upload_signature_url and has no OCI reference at
-  # all, so its entries were fetchable but permanently filtered out, reported as
-  # "scanned N releases, but no import-ready plugin entries were found".
-  #
-  # upload_signature_url is required for the direct path rather than optional,
-  # because fetch_direct_artifact/2 fails without it - treating such an entry as
-  # ready would move the failure from discovery to import, where it reads as a
-  # broken bundle instead of an incomplete index.
-  defp import_ready_entry?(entry) do
-    entry_value(entry, "bundle_digest") not in [nil, ""] and
-      (direct_artifact_entry?(entry) or entry_value(entry, "oci_ref") not in [nil, ""])
-  end
-
-  defp direct_artifact_entry?(entry) do
-    entry_value(entry, "bundle_url") not in [nil, ""] and
-      entry_value(entry, "upload_signature_url") not in [nil, ""]
+  @doc """
+  The artifact source an import fetches a release entry from. An entry with a
+  `bundle_url` is fetched directly and needs its `upload_signature_url`, even
+  when it also lists an `oci_ref`; otherwise an `oci_ref` is fetched from the
+  registry. Anything else is `{:unavailable, reason}`.
+  """
+  @spec artifact_source(map()) ::
+          {:direct, String.t(), String.t()} | {:oci, String.t()} | {:unavailable, String.t()}
+  def artifact_source(entry) do
+    case {entry_value(entry, "bundle_url"), entry_value(entry, "upload_signature_url"), entry_value(entry, "oci_ref")} do
+      {nil, _signature_url, nil} -> {:unavailable, "the release index lists no complete artifact location"}
+      {nil, _signature_url, oci_ref} -> {:oci, oci_ref}
+      {_bundle_url, nil, _oci_ref} -> {:unavailable, "the release index lists no complete artifact location"}
+      {bundle_url, signature_url, _oci_ref} -> {:direct, bundle_url, signature_url}
+    end
   end
 
   defp fetch_release_index(repo, release, attrs) do
@@ -266,28 +327,25 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
   defp fetch_release_and_entry(repo, release_tag, requested_plugin_id, requested_version, attrs) do
     with {:ok, release} <- fetch_release(repo, release_tag),
          {:ok, index} <- fetch_release_index(repo, release, attrs),
-         {:ok, entry} <- find_entry(index, requested_plugin_id, requested_version) do
+         {:ok, entry} <- find_entry(repo, release, index, requested_plugin_id, requested_version) do
       {:ok, release, entry}
     end
   end
 
-  defp find_entry(index, nil, nil) do
-    case index_entries(index) do
-      [entry] -> {:ok, entry}
+  defp find_entry(repo, release, index, nil, nil) do
+    case listed_entries(repo, release, index) do
+      [entry] -> {:ok, entry.index_entry}
       [] -> {:error, :plugin_not_found}
       _entries -> {:error, :plugin_selection_required}
     end
   end
 
-  defp find_entry(index, plugin_id, version) do
-    entry =
-      Enum.find(index_entries(index), fn entry ->
-        matching_entry?(entry, plugin_id, version)
-      end)
+  defp find_entry(repo, release, index, plugin_id, version) do
+    {candidates, _left_out} = repo |> listed_entries(release, index) |> release_candidates()
 
-    case entry do
+    case Enum.find(candidates, &matching_entry?(&1.index_entry, plugin_id, version)) do
       nil -> {:error, :plugin_not_found}
-      entry -> {:ok, entry}
+      candidate -> {:ok, candidate.index_entry}
     end
   end
 
@@ -298,23 +356,17 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
   end
 
   defp fetch_artifact(repo, entry) do
-    cond do
-      is_binary(entry_value(entry, "bundle_url")) ->
-        fetch_direct_artifact(repo, entry)
-
-      is_binary(entry_value(entry, "oci_ref")) ->
-        fetch_oci_artifact(repo, entry)
-
-      true ->
-        {:error, :artifact_reference_required}
+    case artifact_source(entry) do
+      {:direct, bundle_url, signature_url} -> fetch_direct_artifact(repo, entry, bundle_url, signature_url)
+      {:oci, oci_ref} -> fetch_oci_artifact(repo, entry, oci_ref)
+      {:unavailable, _reason} -> {:error, :artifact_reference_required}
     end
   end
 
-  defp fetch_direct_artifact(repo, entry) do
-    with {:ok, bundle_url} <- validate_provider_asset_url(repo, entry_value(entry, "bundle_url")),
+  defp fetch_direct_artifact(repo, entry, bundle_url, upload_signature_url) do
+    with {:ok, bundle_url} <- validate_provider_asset_url(repo, bundle_url),
          {:ok, bundle} <- fetch_url_binary(repo, bundle_url),
-         {:ok, upload_signature_url} <-
-           validate_provider_asset_url(repo, entry_value(entry, "upload_signature_url")),
+         {:ok, upload_signature_url} <- validate_provider_asset_url(repo, upload_signature_url),
          {:ok, upload_signature} <- fetch_url_binary(repo, upload_signature_url) do
       {:ok,
        %{
@@ -326,14 +378,14 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
     end
   end
 
-  defp fetch_oci_artifact(repo, entry) do
-    with {:ok, ref} <- parse_oci_ref(entry_value(entry, "oci_ref")),
+  defp fetch_oci_artifact(repo, entry, oci_ref) do
+    with {:ok, ref} <- parse_oci_ref(oci_ref),
          :ok <- validate_oci_registry(ref.registry),
          {:ok, manifest, manifest_digest} <- fetch_oci_manifest(repo, ref),
          {:ok, bundle_layer} <- find_layer(manifest, @bundle_media_type),
          {:ok, signature_layer} <- find_layer(manifest, @upload_signature_media_type),
          :ok <- verify_declared_digest(entry_value(entry, "oci_digest"), manifest_digest),
-         {:ok, receipt} <- verify_cosign_signature(repo, entry_value(entry, "oci_ref"), manifest_digest),
+         {:ok, receipt} <- verify_cosign_signature(repo, oci_ref, manifest_digest),
          {:ok, bundle} <- fetch_oci_blob(repo, ref, bundle_layer["digest"]),
          {:ok, upload_signature} <- fetch_oci_blob(repo, ref, signature_layer["digest"]) do
       {:ok,
@@ -606,7 +658,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
     end
   end
 
-  defp source_metadata(repo, release, entry, fetched, now) do
+  defp source_metadata(repo, release, entry, fetched, index_name, now) do
     %{
       "source" => "first_party_github_release",
       "repo_url" => repo.repo_url,
@@ -618,7 +670,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
       "bundle_digest" => normalize_digest(Storage.sha256(fetched.bundle)),
       "cosign_verified" => Map.get(fetched, :cosign_verified?, false),
       "transparency_receipt" => Map.get(fetched, :transparency_receipt),
-      "import_index_asset_name" => @default_index_asset_name,
+      "import_index_asset_name" => index_name,
       "verified_at" => DateTime.to_iso8601(now)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
@@ -660,13 +712,6 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
   defp clamp_recent_release_limit(limit) when is_integer(limit) and limit > 0, do: min(limit, @max_recent_release_scan)
 
   defp clamp_recent_release_limit(limit), do: limit
-
-  defp index_entries(index) when is_map(index) do
-    index
-    |> Map.get("plugins", Map.get(index, :plugins, []))
-    |> List.wrap()
-    |> Enum.filter(&is_map/1)
-  end
 
   defp entry_value(entry, key) do
     atom_value =

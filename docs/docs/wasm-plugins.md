@@ -911,9 +911,9 @@ result with `plugin status --id <package-id>`, which reports the approval state
 and, once approved, the capabilities that were actually granted -- an
 administrator can approve a narrower set than the manifest requested.
 
-A direct upload needs no signing key. `allow_unsigned_uploads` is on by default,
-and the control on an uploaded package is the staged review with its
-requested-versus-approved capability diff.
+With `allow_unsigned_uploads` enabled by default, publishers can upload
+unsigned Wasm. The server still needs a [token signing secret](#token-signing-secret).
+During staged review, administrators compare requested and approved capabilities.
 
 **Token scope.** `auth login --scope plugin.publish` mints a token that can reach
 the plugin publish endpoints and nothing else; a token minted for
@@ -1123,9 +1123,13 @@ error is recorded on the repository row and written to the audit log at high
 severity.
 
 Background sync runs hourly, and once at startup when the deployed release tag
-has not been synced yet. Wasm and native add-on background sync both skip GitHub
-for the built-in repository when the deployed release tag was already imported
-cleanly and every package from that release is still present. Native add-on sync
+has not been synced yet. For the built-in Wasm repository, background sync
+skips GitHub only if the last run succeeded for the exact deployed tag,
+recorded a complete, nonempty list of packages with bundle digests, and no
+entry needs importing now. A fallback scan cannot qualify for this skip.
+
+Native add-on sync skips GitHub for the built-in repository when the deployed
+release tag was imported cleanly and every package is still present. It
 also re-runs while a package from that release is still awaiting the automatic
 approval it qualifies for. A failed background sync retries twice, after 2 and
 then 10 minutes. If the final attempt also fails, the next hourly sync is still
@@ -1137,9 +1141,21 @@ for other native sources.
 
 Background catalog sync prefers the deployed release tag. If GitHub returns 404
 for that tag, it falls back to recent releases and can import packages from those
-releases. Without a configured tag, it also scans recent releases. An interactive
-Plugins UI import stays on the selected tag: a missing release reports an error
-and imports nothing instead of substituting another release's catalog.
+releases. Without a configured tag, it also scans recent releases. If you
+select a specific tag in the Plugins UI and that release is missing, the
+import reports an error and imports nothing.
+
+In the Wasm catalog, **All releases** groups recent releases into one row per
+plugin ID and version. **Import All** uses the pending entries shown when you
+start the import. If a release index becomes unavailable during the scan, the
+summary counts the missing requested entries as failures.
+
+Scheduled sync and **Import All** keep reviewed packages and staged packages
+from other repositories when the same ID and version have different contents.
+To replace a staged package from another repository, select the release and
+choose **Import** on its row. When the same repository republishes identical
+Wasm and bundle bytes, an import updates the release details without changing
+the review decision, even if the OCI manifest digest changed.
 
 A recent-release scan, used by the Wasm plugin and native add-on catalogs,
 skips draft releases. A draft is mutable and its assets never resolve. The scan
@@ -1169,36 +1185,66 @@ are reported in error-level logs.
 
 ### GitHub imports and verification
 
-For GitHub-sourced plugins, the control plane fetches `plugin.yaml`, `plugin.wasm`, and an optional config schema. Commit verification is captured from GitHub. If `PLUGIN_REQUIRE_GPG_FOR_GITHUB=true`, unsigned or unverified commits are rejected during import.
+For GitHub imports, the control plane fetches `plugin.yaml`, `plugin.wasm`, and
+an optional config schema. It records GitHub's commit verification. For catalog
+imports, it checks the bundle signature against the selected repository's
+current signing key. Disabling the repository blocks imports even from an
+already open catalog page.
+
+The package creation API ignores `gpg_key_id`, `gpg_verified_at`,
+`verification_status`, and `verification_error` supplied by clients. The review
+page shows **Verified** only for GitHub or first-party packages with a
+verification timestamp. Direct uploads show **Not verified**, even if the
+admin API returns legacy GPG fields.
+
+Uploading identical Wasm preserves verification. Uploading different bytes to
+a staged GitHub or first-party package clears verification and sets
+`verification_status` to `replaced_by_upload`. If the Wasm, its release bundle
+or its verification changes while you review a package, the page asks you to
+review it again before approval and keeps the values you submitted.
+
+Uploading the original bytes again does not restore verification. While the
+package is staged, choose **Import** on its catalog row or import the GitHub
+reference again from the Plugins page. Scheduled sync and **Import All** keep
+the replacement and exclude it from pending imports, even when another
+release or repository offers the same plugin ID and version.
 
 ## Deployment and Storage Configuration
 
-Wasm packages are served by the web-ng API and stored using a configurable backend. For production, store plugin blobs on persistent storage and back them up with normal platform operations. Plugin blob authorization is token-gated, with bearer tokens carried in request headers or POST bodies rather than embedded in request URLs.
+Wasm packages are served by the web-ng API and stored in the NATS JetStream object store. Plugin blob authorization is token-gated, with bearer tokens carried in request headers or POST bodies rather than embedded in request URLs.
 
-### Filesystem backend (default)
+### Token signing secret
 
-- Storage path: `/var/lib/serviceradar/plugin-packages`
-- Configure web-ng with:
-  - `PLUGIN_STORAGE_BACKEND=filesystem`
-  - `PLUGIN_STORAGE_PATH=/var/lib/serviceradar/plugin-packages`
-  - `PLUGIN_STORAGE_SIGNING_SECRET` (shared with core for signed plugin blob tokens)
-- Docker: mount a volume to `/var/lib/serviceradar/plugin-packages` in the `web-ng` container.
-- Kubernetes: mount a PVC at `/var/lib/serviceradar/plugin-packages` for the `web-ng` deployment.
+Configure web-ng, core and the agent gateway with the same nonblank
+`PLUGIN_STORAGE_SIGNING_SECRET`, directly or via
+`PLUGIN_STORAGE_SIGNING_SECRET_FILE`. This secret signs tokens for plugins,
+native add-ons and agent artifacts. A service missing the secret cannot issue
+or accept these tokens. It logs a startup warning (on the gateway, only when
+edge listeners are enabled).
+
+Without the secret, web-ng hides the package upload and download links.
+Requests to the package `upload-url` and `download-url` endpoints return
+HTTP 503 with `signing_secret_not_configured`.
+
+### Package storage
+
+web-ng stores every plugin blob in the JetStream object store, so NATS
+JetStream must be available to web-ng. `PLUGIN_STORAGE_BACKEND` accepts
+`filesystem` (the default) and `jetstream`, and both select the JetStream
+object store. `PLUGIN_STORAGE_PATH` does not place blobs on a filesystem, and
+a volume mounted at that path in the `web-ng` container holds no plugin blobs.
+Back up the JetStream data with normal platform operations.
 
 For core plugin blob delivery, set:
 
 - `PLUGIN_STORAGE_PUBLIC_URL` — base URL for web-ng (your deployment's web-ng endpoint)
 - `AGENT_PLUGIN_STORAGE_PUBLIC_URL` — optional agent-facing override minted into agent download URLs ahead of `PLUGIN_STORAGE_PUBLIC_URL`; use it when agents reach artifacts through a different address (for example the in-cluster gateway service when the load balancer has no hairpin NAT)
-- `PLUGIN_STORAGE_SIGNING_SECRET` — must match web-ng
 - `PLUGIN_STORAGE_DOWNLOAD_TTL_SECONDS` — default `86400`
 
 Agents receive a plain plugin blob endpoint plus a separate short-lived token, so plugin config never contains a tokenized URL.
 
-### JetStream object store
+### JetStream object store settings
 
-To store plugin blobs in NATS JetStream instead, set:
-
-- `PLUGIN_STORAGE_BACKEND=jetstream`
 - `PLUGIN_STORAGE_BUCKET=serviceradar_plugins`
 - `PLUGIN_STORAGE_JS_MAX_BUCKET_BYTES` (default `2147483648`, 2 GiB)
 - `PLUGIN_STORAGE_JS_MAX_CHUNK_BYTES`
@@ -1206,14 +1252,18 @@ To store plugin blobs in NATS JetStream instead, set:
 - `PLUGIN_STORAGE_JS_STORAGE` (`file` or `memory`)
 - `PLUGIN_STORAGE_JS_TTL_SECONDS`
 
-This backend requires NATS JetStream to be available to web-ng.
+Allow space for both versions during a replacement. If JetStream refuses the
+write, the API returns HTTP 503 with `storage_unavailable`. The previous blob
+remains readable until JetStream stores the new blob and its metadata.
 
 The bucket is discard-new: once it reaches `PLUGIN_STORAGE_JS_MAX_BUCKET_BYTES` it refuses new uploads instead of evicting plugin blobs. An unset or blank value uses the default; a non-positive or non-integer value fails boot. web-ng applies the cap to an existing unlimited bucket on first use only when the stored bytes fit strictly below it. Otherwise the bucket's `max_bytes` is left unchanged and the configured, stored and current values are logged; reads and writes of the existing bucket keep working. Raise the value before the next start to converge such a bucket.
 
 ### GitHub access and verification policy
 
 - `GITHUB_TOKEN` or `GH_TOKEN` for private repos
-- `PLUGIN_REQUIRE_GPG_FOR_GITHUB=true` to reject unverified commits
+- `PLUGIN_REQUIRE_GPG_FOR_GITHUB=true` requires a verified commit from a trusted
+  signer at import and approval. A GitHub package that loses verification
+  [after an upload](#github-imports-and-verification) cannot be approved.
 - `PLUGIN_ALLOW_UNSIGNED_UPLOADS=false` to require signatures for uploads
 
 ### AlienVault OTX Threat Intel

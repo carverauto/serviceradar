@@ -72,6 +72,7 @@ defmodule ServiceRadarAgentGateway.Application do
 
   alias ServiceRadar.Edge.PublisherSupervisor
   alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.Plugins.StorageToken
   alias ServiceRadar.Security.PeerCertificatePolicySupervisor
   alias ServiceRadar.Telemetry.OtelSetup
   alias ServiceRadarAgentGateway.JetStreamPublisher
@@ -214,6 +215,7 @@ defmodule ServiceRadarAgentGateway.Application do
       Logger.info("Agent Gateway gRPC server listening on port #{grpc_port}")
 
       Logger.info("Agent Gateway artifact server listening on port #{artifact_server_opts[:port]}")
+      StorageToken.warn_if_signing_secret_missing()
 
       [
         # gRPC server that receives status pushes from Go agents

@@ -124,6 +124,23 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLiveRenderTest do
     assert html =~ "Etc/UTC"
   end
 
+  test "package review shows a verification only for a source the server verifies" do
+    imported = %{package_fixture() | gpg_key_id: "example-key"}
+    uploaded = %{imported | source_type: :upload}
+
+    imported_html = imported |> assigns_fixture() |> ShowLive.render() |> rendered_to_string()
+    uploaded_html = uploaded |> assigns_fixture() |> ShowLive.render() |> rendered_to_string()
+
+    verified_at_id = "admin-plugin-package-#{imported.id}-gpg-verified-at"
+
+    assert imported_html =~ verified_at_id
+    assert imported_html =~ "example-key"
+
+    refute uploaded_html =~ verified_at_id
+    refute uploaded_html =~ "example-key"
+    assert uploaded_html =~ "Not verified"
+  end
+
   test "package review highlights target page access as sensitive" do
     manifest = Map.put(@manifest, "capabilities", ["get_config", "get_target_page"])
     package = %{package_fixture() | manifest: manifest, status: :staged, approved_at: nil}
