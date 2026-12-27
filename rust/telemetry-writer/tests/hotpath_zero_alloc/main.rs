@@ -164,12 +164,12 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let mut outputs = TransformOutputs::with_capacity(256);
     let logs_payload = build_otlp_logs_payload(
         "syslog.example.com",
-        "accepted connection from 192.0.2.10",
+        "accepted connection from 192.0.2.10 \"example\"\npath\\name",
         "192.0.2.10",
     );
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
-        &"accepted connection from 198.51.100.20 ".repeat(40),
+        &"accepted connection from 198.51.100.20 \"example\"\n".repeat(40),
         "198.51.100.20",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");
@@ -288,7 +288,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     ];
     let event = MessageView {
         subject: "events.ocsf.example",
-        payload: br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection"}"#,
+        payload: br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection","device":{"note":"\"example\"\n\uD83D\uDE80"}}"#,
         ..binary[0].1
     };
     let availability = MessageView {

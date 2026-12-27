@@ -98,6 +98,24 @@ fn enabled_extra_attribute_keys_are_masked_recursively() {
 }
 
 #[test]
+fn dotted_policy_key_masks_the_same_field_in_attributes_and_log_text() {
+    let policy = RedactionPolicy::with_extra_keys(["account.pin"]);
+    let mut rows = vec![json!({
+        "attributes": {"account.pin": "4321", "pin": "public"},
+        "body": r#"{"account.pin":"4321"}"#,
+        "message": r#"account.pin=4321 {"Account..Pin", "4321"} pin=public"#,
+        "detail": r#"{\"account.pin\":\"4321\"}"#
+    })];
+    policy.redact_results_for_entity(&Entity::Logs, &mut rows);
+    assert_eq!(rows[0], json!({
+        "attributes": {"account.pin": "[REDACTED]", "pin": "public"},
+        "body": r#"{"account.pin":"[REDACTED]"}"#,
+        "message": r#"account.pin=[REDACTED] {"Account..Pin", "[REDACTED]"} pin=public"#,
+        "detail": r#"{\"account.pin\":\"[REDACTED]\"}"#
+    }));
+}
+
+#[test]
 fn extra_attribute_keys_apply_to_text_and_string_values() {
     let policy = RedactionPolicy::with_extra_keys(["account_pin"]);
     assert_eq!(

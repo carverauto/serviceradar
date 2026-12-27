@@ -51,25 +51,6 @@ pub(super) fn normalize_key(key: &str) -> Option<String> {
     has_alphanumeric.then_some(out)
 }
 
-/// Normalizes a key token scanned from text (`[A-Za-z0-9_-]+`).
-pub(super) fn normalize_token(token: &[u8]) -> Option<String> {
-    if !token.iter().any(u8::is_ascii_alphanumeric) {
-        return None;
-    }
-    Some(
-        token
-            .iter()
-            .map(|&b| {
-                if b == b'-' {
-                    '_'
-                } else {
-                    b.to_ascii_lowercase() as char
-                }
-            })
-            .collect(),
-    )
-}
-
 /// Case-insensitive substring test without allocating.
 pub(super) fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()

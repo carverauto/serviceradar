@@ -1,4 +1,3 @@
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -39,120 +38,180 @@ impl RuleRecord {
     pub fn load(&mut self, encode: impl FnOnce(&mut String)) -> bool {
         self.json.clear();
         encode(&mut self.json);
-        let mut decoder = serde_json::Deserializer::from_str(&self.json);
-        let seed = Update(&mut self.value, &mut self.slots, 0, &mut self.indexes);
-        seed.deserialize(&mut decoder).is_ok() && decoder.end().is_ok()
+        let mut decoder = Decoder {
+            rest: &self.json,
+            slots: &mut self.slots,
+            order: &mut self.indexes,
+        };
+        decoder.read(&mut self.value, 0, 0).is_some() && decoder.peek().is_none()
     }
 }
 
-struct Update<'a>(&'a mut Value, &'a mut Slots, usize, &'a mut Vec<usize>);
-
-impl<'de> DeserializeSeed<'de> for Update<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        d.deserialize_any(self)
-    }
+struct Decoder<'a> {
+    rest: &'a str,
+    slots: &'a mut Slots,
+    order: &'a mut Vec<usize>,
 }
 
-impl<'de> Visitor<'de> for Update<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a rule record field")
+impl Decoder<'_> {
+    fn peek(&mut self) -> Option<u8> {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\n', '\r']);
+        self.rest.as_bytes().first().copied()
     }
 
-    fn visit_str<E>(self, s: &str) -> Result<(), E> {
-        self.1.reuse(self.0, Value::is_string, || Value::String(String::new()));
-        if let Value::String(text) = self.0 {
-            s.clone_into(text);
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() != Some(byte) {
+            return false;
         }
-        Ok(())
+        self.rest = &self.rest[1..];
+        true
     }
 
-    fn visit_bool<E>(self, b: bool) -> Result<(), E> {
-        Slots::recycle(&mut self.1.spare, self.0.take());
-        *self.0 = b.into();
-        Ok(())
-    }
-
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Slots::recycle(&mut self.1.spare, self.0.take());
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, n: u64) -> Result<(), E> {
-        Slots::recycle(&mut self.1.spare, self.0.take());
-        *self.0 = n.into();
-        Ok(())
-    }
-
-    fn visit_i64<E>(self, n: i64) -> Result<(), E> {
-        Slots::recycle(&mut self.1.spare, self.0.take());
-        *self.0 = n.into();
-        Ok(())
-    }
-
-    fn visit_f64<E>(self, n: f64) -> Result<(), E> {
-        Slots::recycle(&mut self.1.spare, self.0.take());
-        *self.0 = n.into();
-        Ok(())
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        self.1.reuse(self.0, Value::is_object, || Value::Object(Default::default()));
-        let fields = self.0.as_object_mut().unwrap();
-        let mut end = self.2;
-        while let Some(key) = map.next_key::<&str>()? {
-            if end == self.1.keys.len() {
-                self.1.keys.push(String::with_capacity(64));
-                self.1.spare.reserve(self.1.keys.len());
-                self.1.spare_keys.reserve(self.1.keys.len());
-                self.1.removed.reserve(64);
+    fn read(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
+        match self.peek()? {
+            b'"' => {
+                self.slots.reuse(value, Value::is_string, || Value::String(String::new()));
+                let Value::String(text) = value else { unreachable!() };
+                read_string(&mut self.rest, text)
             }
-            key.clone_into(&mut self.1.keys[end]);
+            b'{' | b'[' if depth >= 127 => None,
+            b'{' => self.object(value, base, depth + 1),
+            b'[' => self.array(value, base, depth + 1),
+            b'n' | b'f' | b't' | b'-' | b'0'..=b'9' => {
+                let mut scalar = serde_json::Deserializer::from_str(self.rest).into_iter::<Value>();
+                let next = scalar.next()?.ok()?;
+                self.rest = &self.rest[scalar.byte_offset()..];
+                Slots::recycle(&mut self.slots.spare, std::mem::replace(value, next));
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    fn object(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
+        self.rest = &self.rest[1..];
+        self.slots.reuse(value, Value::is_object, || Value::Object(Default::default()));
+        let fields = value.as_object_mut()?;
+        let mut end = base;
+        while !self.take(b'}') {
+            if end != base && !self.take(b',') {
+                return None;
+            }
+            self.peek()?;
+            if end == self.slots.keys.len() {
+                self.slots.keys.push(String::with_capacity(64));
+                self.slots.spare.reserve(self.slots.keys.len());
+                self.slots.spare_keys.reserve(self.slots.keys.len());
+                self.slots.removed.reserve(64);
+            }
+            let key = &mut self.slots.keys[end];
+            read_string(&mut self.rest, key)?;
             end += 1;
-            if !fields.contains_key(key) {
-                let mut owned = self.1.spare_keys.pop().unwrap_or_default();
-                key.clone_into(&mut owned);
+            if !fields.contains_key(key.as_str()) {
+                let mut owned = self.slots.spare_keys.pop().unwrap_or_default();
+                owned.clone_from(key);
                 fields.insert(owned, Value::Null);
             }
-            map.next_value_seed(Update(fields.get_mut(key).unwrap(), self.1, end, self.3))?;
+            let field = fields.get_mut(key.as_str())?;
+            if !self.take(b':') {
+                return None;
+            }
+            self.read(field, end, depth)?;
         }
-        let keys = &self.1.keys[self.2..end];
-        let order = self.3;
+        let keys = &self.slots.keys[base..end];
+        let order = &mut *self.order;
         order.clear();
         order.extend(0..keys.len());
         order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
         while let Some(key) = fields.keys().find(|key| {
             order.binary_search_by(|&i| keys[i].cmp(key)).is_err()
         }) {
-            key.clone_into(&mut self.1.removed);
-            let (name, field) = fields.remove_entry(self.1.removed.as_str()).unwrap();
-            self.1.spare_keys.push(name);
-            Slots::recycle(&mut self.1.spare, field);
+            key.clone_into(&mut self.slots.removed);
+            let (name, field) = fields.remove_entry(self.slots.removed.as_str()).unwrap();
+            self.slots.spare_keys.push(name);
+            Slots::recycle(&mut self.slots.spare, field);
         }
-        Ok(())
+        Some(())
     }
 
-    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
-        self.1.reuse(self.0, Value::is_array, || Value::Array(Vec::new()));
-        let items = self.0.as_array_mut().unwrap();
+    fn array(&mut self, value: &mut Value, base: usize, depth: usize) -> Option<()> {
+        self.rest = &self.rest[1..];
+        self.slots.reuse(value, Value::is_array, || Value::Array(Vec::new()));
+        let items = value.as_array_mut()?;
         let mut i = 0;
-        loop {
-            let mut next = Value::Null;
-            let slot = items.get_mut(i).unwrap_or(&mut next);
-            if seq.next_element_seed(Update(slot, self.1, self.2, self.3))?.is_none() {
-                while items.len() > i {
-                    Slots::recycle(&mut self.1.spare, items.pop().unwrap());
-                }
-                return Ok(());
+        while !self.take(b']') {
+            if i > 0 && !self.take(b',') {
+                return None;
             }
             if i == items.len() {
-                items.push(next);
+                items.push(Value::Null);
             }
+            self.read(&mut items[i], base, depth)?;
             i += 1;
         }
+        for old in items.drain(i..) {
+            Slots::recycle(&mut self.slots.spare, old);
+        }
+        Some(())
+    }
+}
+
+fn hex_unit(rest: &mut &str) -> Option<u16> {
+    let digits = rest.get(..4)?;
+    if !digits.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    *rest = &rest[4..];
+    u16::from_str_radix(digits, 16).ok()
+}
+
+fn read_string(rest: &mut &str, dst: &mut String) -> Option<()> {
+    *rest = rest.strip_prefix('"')?;
+    dst.clear();
+    loop {
+        let n = rest.bytes().position(|b| matches!(b, b'"' | b'\\' | 0..=31))?;
+        dst.push_str(&rest[..n]);
+        let delimiter = rest.as_bytes()[n];
+        *rest = &rest[n + 1..];
+        match delimiter {
+            b'"' => return Some(()),
+            b'\\' => {}
+            _ => return None,
+        }
+        let escape = *rest.as_bytes().first()?;
+        *rest = rest.get(1..)?;
+        dst.push(match escape {
+            b'"' | b'\\' | b'/' => escape as char,
+            b'b' => '\x08',
+            b'f' => '\x0c',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let first = hex_unit(rest)?;
+                if (0xd800..=0xdbff).contains(&first) {
+                    *rest = rest.strip_prefix("\\u")?;
+                    char::decode_utf16([first, hex_unit(rest)?]).next()?.ok()?
+                } else {
+                    char::from_u32(u32::from(first))?
+                }
+            }
+            _ => return None,
+        });
+    }
+}
+
+#[test]
+fn escaped_keys_and_values_decode_without_changing_candidate_json() {
+    let mut record = RuleRecord::default();
+    let json = r#"{"a\"b": ["\"line\"\n\\\t\u00e9\uD83D\uDE80",true,null,-1.25e2]}"#;
+    for _ in 0..2 {
+        assert!(record.load(|s| s.push_str(json)));
+        assert_eq!(record.json, json);
+        assert_eq!(record.value["a\"b"], serde_json::json!(["\"line\"\n\\\té🚀", true, null, -125.0]));
+    }
+    for invalid in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#, r#""\q""#, "[1,]", "{}x"] {
+        assert!(!record.load(|s| s.push_str(invalid)));
     }
 }
 

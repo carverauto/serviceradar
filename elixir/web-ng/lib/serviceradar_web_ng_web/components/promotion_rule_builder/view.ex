@@ -285,7 +285,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.View do
               </div>
 
               <div :if={@preview_result.sample_logs == []} class="text-sm text-warning">
-                No logs would match this rule. Consider adjusting your conditions.
+                No sampled logs from the last hour match this rule.
               </div>
             </div>
 

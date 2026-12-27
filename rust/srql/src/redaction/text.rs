@@ -1,4 +1,4 @@
-use super::keys::{KeyMatcher, contains_ignore_case, normalize_token};
+use super::keys::{KeyMatcher, contains_ignore_case, normalize_key};
 use super::values::{match_byte_list, match_value, skip_ws};
 use std::borrow::Cow;
 
@@ -145,12 +145,16 @@ fn match_separator(bytes: &[u8], i: usize) -> Option<usize> {
     None
 }
 
+fn is_key_byte(b: u8) -> bool {
+    is_token_byte(b) || b == b'.'
+}
+
 fn match_sensitive_token(bytes: &[u8], start: usize, matcher: KeyMatcher<'_>) -> Option<usize> {
     let mut end = start;
-    while end < bytes.len() && is_token_byte(bytes[end]) {
+    while end < bytes.len() && is_key_byte(bytes[end]) {
         end += 1;
     }
-    let normalized = normalize_token(&bytes[start..end])?;
+    let normalized = normalize_key(std::str::from_utf8(&bytes[start..end]).ok()?)?;
     matcher.matches(&normalized).then_some(end)
 }
 
@@ -160,7 +164,7 @@ fn match_assignment(
     replacement: &str,
     matcher: KeyMatcher<'_>,
 ) -> Option<(usize, usize)> {
-    if start > 0 && is_token_byte(bytes[start - 1]) {
+    if start > 0 && is_key_byte(bytes[start - 1]) {
         return None;
     }
     let mut pos = skip_key_quote(bytes, start);

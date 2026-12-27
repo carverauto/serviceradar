@@ -114,7 +114,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     ); // tags
-    encode_bytes_field(30, &encode_string_map_entry("label", "metric_name"), &mut metric);
+    encode_bytes_field(30, &encode_string_map_entry("label", "metric_name \"example\"\n"), &mut metric);
     encode_bytes_field(31, &encode_string_map_entry("region", "example"), &mut metric);
     for i in 0..point_count {
         let mut pt = Vec::new();
