@@ -512,5 +512,4 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
 
   defp trim_string(value) when is_binary(value), do: String.trim(value)
   defp trim_string(_), do: ""
-
 end

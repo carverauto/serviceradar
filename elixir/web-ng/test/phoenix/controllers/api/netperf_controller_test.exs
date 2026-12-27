@@ -227,15 +227,16 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     policy_id = policy_create["data"]["id"]
     assert policy_create["data"]["responder_ids"] == [responder_id]
 
-    for body <- [
-          %{"responder_ids" => [""]},
-          %{"responder_ids" => [String.replace(responder_id, "-", "")]},
-          %{"profile_id" => String.replace(profile_id, "-", "")},
-          %{"spoke_selector" => nil},
-          %{"spoke_partition_id" => nil, "spoke_selector" => "default"},
-          %{},
-          %{"enable" => false}
-        ] ++ Enum.map(unrestricting_selectors, &%{"spoke_selector" => &1}) do
+    for body <-
+          [
+            %{"responder_ids" => [""]},
+            %{"responder_ids" => [String.replace(responder_id, "-", "")]},
+            %{"profile_id" => String.replace(profile_id, "-", "")},
+            %{"spoke_selector" => nil},
+            %{"spoke_partition_id" => nil, "spoke_selector" => "default"},
+            %{},
+            %{"enable" => false}
+          ] ++ Enum.map(unrestricting_selectors, &%{"spoke_selector" => &1}) do
       assert conn
              |> patch(~p"/api/admin/netperf/policies/#{policy_id}", body)
              |> json_response(400)
