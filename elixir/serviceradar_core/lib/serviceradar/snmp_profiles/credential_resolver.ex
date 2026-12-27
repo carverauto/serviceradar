@@ -576,8 +576,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   The uid of the device a polling host belongs to: the device whose uid it is,
   the device holding it as a confirmed IP alias, or the device whose IP,
   hostname or name it is, preferred in that field order. The lowest uid breaks
-  a tie between devices sharing the IP; a hostname or name, compared without
-  case, attributes only when exactly one live device carries it. `{:error, :device_not_found}` when none
+  a tie between devices sharing the IP; a hostname (compared without case) or
+  a name attributes only when exactly one live device carries it. `{:error, :device_not_found}` when none
   does or the name is ambiguous; any other error is a failed read.
   """
   @spec device_uid_for_host(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
@@ -977,11 +977,9 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   defp read_device_for_host_field(field, host, actor) when field in [:hostname, :name] do
-    name = String.downcase(host)
-
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
-    |> filter_name_field(field, name)
+    |> filter_name_field(field, host)
     |> Ash.Query.limit(2)
     |> Ash.read(actor: actor)
     |> case do
@@ -995,11 +993,10 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     end
   end
 
-  defp filter_name_field(query, :hostname, name),
-    do: Ash.Query.filter(query, string_downcase(hostname) == ^name)
+  defp filter_name_field(query, :hostname, host),
+    do: Ash.Query.filter(query, string_downcase(hostname) == ^String.downcase(host))
 
-  defp filter_name_field(query, :name, name),
-    do: Ash.Query.filter(query, string_downcase(name) == ^name)
+  defp filter_name_field(query, :name, host), do: Ash.Query.filter(query, name == ^host)
 
   defp lookup_device_uid_by_ip_alias(host, actor) do
     query =

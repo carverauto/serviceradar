@@ -425,6 +425,50 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "device invalidation includes pollers of an explicit target naming the device in another case" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+      uid = "sr:scope-case-#{unique}"
+
+      device =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: uid,
+            ip: "192.0.2.18",
+            hostname: "Scope-Case-#{unique}.Example.COM",
+            agent_id: "agent-case-reporter-#{unique}",
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      pollers = ["agent-case-poller-a-#{unique}", "agent-case-poller-b-#{unique}"]
+      explicit = scope_profile(actor, "case explicit #{unique}", pollers, nil)
+
+      SNMPTarget
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "SyntheticCaseTarget",
+          host: String.downcase(device.hostname),
+          snmp_profile_id: explicit.id,
+          version: :v2c
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      affected = SNMPCompiler.affected_agents_for_device(uid)
+
+      assert is_list(affected)
+      assert Enum.all?(pollers, &(&1 in affected))
+    end
+
+    @tag :integration
     test "returns disabled config when no profile exists" do
       actor = SystemActor.system(:test)
 
@@ -1866,6 +1910,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert Enum.map(config_a["targets"], & &1["host"]) == [device.ip]
       assert config_c["targets"] == []
+
+      {:ok, _} =
+        profile
+        |> Ash.Changeset.for_update(
+          :update,
+          %{agent_ids: ["agent-cap-offline-#{unique}", agent_c]},
+          actor: actor
+        )
+        |> Ash.update(actor: actor)
+
+      {:ok, pinned_c} = SNMPCompiler.compile(partition, agent_c, actor: actor)
+
+      assert pinned_c["targets"] == []
     end
 
     @tag :integration
@@ -2091,7 +2148,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           candidate = "agent-sibling-a-#{unique}-#{i}"
           pool = Enum.sort([candidate, agent_b])
 
-          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == agent_b,
+          if SNMPCompiler.target_owner_agent("host:" <> management_ip, nil, pool) == candidate,
             do: candidate
         end)
 
@@ -2108,6 +2165,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           hostname: "sibling-compiled-#{unique}.example.com",
           ip: "198.51.100.111",
           management_device_id: management.uid,
+          agent_id: agent_b,
           tags: %{"sibling_group" => tag_val}
         })
 
@@ -2125,6 +2183,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           hostname: "sibling-other-#{unique}.example.com",
           ip: "198.51.100.112",
           management_device_id: management.uid,
+          agent_id: agent_a,
           vendor_name: vendor
         })
 
@@ -2148,6 +2207,76 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert [%{"host" => ^management_ip, "community" => "override-community"}] =
                config_b["targets"]
+    end
+
+    @tag :integration
+    test "an explicit target's credential rule decides its endpoint over a replaced query target",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-explicitrule-a-#{unique}"
+      agent_b = "agent-explicitrule-b-#{unique}"
+      management_vendor = "Example Explicit Mgmt Vendor #{unique}"
+      child_vendor = "Example Explicit Child Vendor #{unique}"
+      tag_val = "dedup-explicitrule-#{unique}"
+      management_ip = "192.0.2.82"
+      secret_a = create_snmp_secret("ExplicitRule A #{unique}", "explicit-a-community", actor)
+      secret_b = create_snmp_secret("ExplicitRule B #{unique}", "explicit-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:explicitrule-mgmt-#{unique}",
+          hostname: "explicitrule-mgmt-#{unique}.example.com",
+          ip: management_ip,
+          vendor_name: management_vendor
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:explicitrule-child-#{unique}",
+          hostname: "explicitrule-child-#{unique}.example.com",
+          ip: "198.51.100.121",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: child_vendor,
+          tags: %{"explicitrule_group" => tag_val}
+        })
+
+      create_agent_snmp_rule!(
+        actor,
+        "ExplicitRule mgmt #{unique}",
+        agent_a,
+        management_vendor,
+        secret_a
+      )
+
+      create_agent_snmp_rule!(
+        actor,
+        "ExplicitRule child #{unique}",
+        agent_b,
+        child_vendor,
+        secret_b
+      )
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "ExplicitRule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.explicitrule_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      target = explicit_target(profile, "ExplicitRule#{unique}", management_ip, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      target_id = target.id
+
+      assert [%{"id" => ^target_id, "community" => "explicit-a-community"}] =
+               config_a["targets"]
+
+      assert config_b["targets"] == []
     end
 
     @tag :integration

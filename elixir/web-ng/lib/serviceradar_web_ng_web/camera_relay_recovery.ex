@@ -111,8 +111,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
        when registration in [:agent_registered, :agent_disconnected, :agent_unregistered], do: {:halt, socket}
 
   defp handle_info({registration, _agent, _detail}, socket, _page)
-       when registration in [:agent_connected_in_partition, :agent_disconnected_in_partition, :agent_status_changed],
-       do: {:halt, socket}
+       when registration in [:agent_connected_in_partition, :agent_disconnected_in_partition], do: {:halt, socket}
 
   defp handle_info(_message, socket, _page), do: {:cont, socket}
 
