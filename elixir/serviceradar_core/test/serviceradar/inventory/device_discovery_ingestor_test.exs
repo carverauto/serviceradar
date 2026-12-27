@@ -1577,9 +1577,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert awx["proxmox_node"] == "pve-02"
     end
 
-    for key <- ["ansible_host", "ansible_ssh_host"] do
-      test "sanitize_awx_payload drops an inline YAML comment from #{key}" do
-        variables = "---\n#{unquote(key)}: 192.0.2.10 # management\nproxmox_node: pve-02\n"
+    for key <- ["ansible_host", "ansible_ssh_host"],
+        {style, scalar} <- [
+          {"plain", "192.0.2.10 # management"},
+          {"double-quoted", ~s("192.0.2.10" # management)},
+          {"double-quoted bare", ~s("192.0.2.10")},
+          {"single-quoted", "'192.0.2.10' # management"},
+          {"single-quoted bare", "'192.0.2.10'"}
+        ] do
+      test "sanitize_awx_payload reads a #{style} YAML #{key}" do
+        variables = "---\n#{unquote(key)}: #{unquote(scalar)}\nproxmox_node: pve-02\n"
 
         payload = %{
           "device_discovery" => [

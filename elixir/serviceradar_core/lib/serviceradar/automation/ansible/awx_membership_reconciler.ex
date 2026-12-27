@@ -843,15 +843,22 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
         if String.starts_with?(line, prefix) do
           line
           |> String.replace_prefix(prefix, "")
-          |> String.split("#", parts: 2)
-          |> List.first()
           |> String.trim()
-          |> String.trim("\"'")
+          |> yaml_scalar()
           |> bounded_string(@max_ansible_host_bytes)
         end
       end)
     end)
   end
+
+  defp yaml_scalar(<<mark, rest::binary>>) when mark in [?", ?'] do
+    case String.split(rest, <<mark>>, parts: 2) do
+      [value, _tail] -> value
+      _ -> nil
+    end
+  end
+
+  defp yaml_scalar(value), do: value |> String.split("#", parts: 2) |> List.first()
 
   defp validate_unique_controllers(aggregates) do
     controllers = Enum.map(aggregates, & &1.controller_id)
