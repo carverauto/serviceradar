@@ -173,13 +173,15 @@ impl NetprobeEbpfRuntime {
 
         // A capture failure on a host whose default route is one of the capture
         // interfaces must never take down kprobe flow attribution.
+        let default_route_carriers = DefaultRouteCarriers::discover();
         let default_route_capture = config
             .capture_interfaces
             .iter()
-            .any(|interface| is_default_route_interface(interface));
+            .any(|interface| default_route_carriers.contains(interface));
         match start_capture(
             &mut ebpf,
             config,
+            &default_route_carriers,
             metrics,
             fingerprint_events.clone(),
             dpi_events.clone(),
@@ -253,6 +255,7 @@ struct CaptureRuntimes {
 fn start_capture(
     ebpf: &mut Ebpf,
     config: &Config,
+    default_route_carriers: &DefaultRouteCarriers,
     metrics: Metrics,
     fingerprint_events: broadcast::Sender<FingerprintEvent>,
     dpi_events: broadcast::Sender<DpiEvent>,
@@ -267,7 +270,7 @@ fn start_capture(
     let interfaces = af_xdp::resolve_interfaces(&config.capture_interfaces)
         .context("failed to resolve capture interfaces")?;
     let (tap_interfaces, af_xdp_interfaces) =
-        partition_capture_interfaces(&interfaces, is_default_route_interface);
+        partition_capture_interfaces(&interfaces, |name| default_route_carriers.contains(name));
     let tap_names = interface_names(&tap_interfaces);
     let af_xdp_names = interface_names(&af_xdp_interfaces);
 
@@ -1028,62 +1031,87 @@ fn attach_tc_programs<P: TcProgramSet>(programs: &mut P, interfaces: &[String]) 
     Ok(())
 }
 
-// Returns true if `interface` carries the host's IPv4 or IPv6 default route,
-// directly or as a lower device (VLAN parent, bond slave, ...) of an interface
-// that does. Used to refuse attaching the consuming AF_XDP/XDP redirect to the
-// host's primary/management path (which would black-hole connectivity).
-fn is_default_route_interface(interface: &str) -> bool {
-    DefaultRouteCarriers::discover().contains(interface)
-}
-
-// Default-route carriers, or Unknown when IPv4 default routes could not be
-// enumerated completely. Unknown treats every interface as a carrier so an
-// incomplete view never selects the consuming XDP redirect.
+// Interfaces carrying the host's IPv4 or IPv6 default route, directly or as a
+// lower device (VLAN parent, bond slave, ...) of an interface that does. Used
+// to refuse attaching the consuming AF_XDP/XDP redirect to the host's
+// primary/management path (which would black-hole connectivity). When IPv4
+// default routes cannot be enumerated completely, the known carriers are kept
+// but every interface is treated as a carrier so no XDP redirect is selected.
 #[derive(Debug)]
-enum DefaultRouteCarriers {
-    Known(HashSet<String>),
-    Unknown,
+struct DefaultRouteCarriers {
+    carriers: HashSet<String>,
+    complete: bool,
 }
 
 impl DefaultRouteCarriers {
     fn discover() -> Self {
-        let ipv4 = ipv4_default_route_ifindexes_netlink().map(|ifindexes| {
-            ifindexes
-                .into_iter()
-                .filter_map(ifindex_to_name)
-                .collect::<HashSet<_>>()
-        });
-        Self::from_discovery(ipv4, ipv6_default_route_interfaces(), sysfs_lower_devices)
+        let (ifindexes, status) = ipv4_default_route_ifindexes_netlink();
+        let ipv4 = ifindexes.into_iter().filter_map(ifindex_to_name).collect();
+        Self::from_discovery(
+            ipv4,
+            status,
+            ipv4_default_route_interfaces_proc,
+            ipv6_default_route_interfaces(),
+            sysfs_lower_devices,
+        )
     }
 
-    fn from_discovery<F>(
-        ipv4: io::Result<HashSet<String>>,
+    fn from_discovery<P, F>(
+        mut interfaces: HashSet<String>,
+        ipv4_status: io::Result<()>,
+        proc_fallback: P,
         ipv6: HashSet<String>,
         lower_devices: F,
     ) -> Self
     where
+        P: FnOnce() -> HashSet<String>,
         F: Fn(&str) -> Vec<String>,
     {
-        match ipv4 {
-            Ok(mut interfaces) => {
-                interfaces.extend(ipv6);
-                Self::Known(default_route_carriers(interfaces, lower_devices))
-            }
+        let complete = match ipv4_status {
+            Ok(()) => true,
             Err(err) => {
                 log::warn!(
-                    "netlink IPv4 default-route enumeration failed ({err}); treating every capture interface as a default-route interface (TC tap only, no XDP redirect)"
+                    "netlink IPv4 default-route enumeration failed ({err}); falling back to /proc/net/route and treating every capture interface as a default-route interface (TC tap only, no XDP redirect)"
                 );
-                Self::Unknown
+                interfaces.extend(proc_fallback());
+                false
             }
+        };
+        interfaces.extend(ipv6);
+        Self {
+            carriers: default_route_carriers(interfaces, lower_devices),
+            complete,
         }
     }
 
     fn contains(&self, interface: &str) -> bool {
-        match self {
-            Self::Known(carriers) => carriers.contains(interface),
-            Self::Unknown => true,
+        !self.complete || self.carriers.contains(interface)
+    }
+
+    fn ensure_none_of(&self, interfaces: &[String]) -> Result<()> {
+        if let Some(interface) = interfaces.iter().find(|name| self.contains(name)) {
+            anyhow::bail!(
+                "refusing to attach the netprobe AF_XDP/XDP redirect to '{interface}': it carries the host default route (or default routes could not be fully enumerated) and the redirect would black-hole host connectivity. Configure a dedicated or mirror capture interface instead."
+            );
+        }
+        Ok(())
+    }
+}
+
+fn ipv4_default_route_interfaces_proc() -> HashSet<String> {
+    let mut interfaces = HashSet::new();
+    // IPv4 fallback: /proc/net/route rows with Destination 00000000 are default.
+    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
+        for line in contents.lines().skip(1) {
+            let mut fields = line.split_whitespace();
+            if let (Some(iface), Some(dest)) = (fields.next(), fields.next())
+                && dest == "00000000"
+            {
+                interfaces.insert(iface.to_owned());
+            }
         }
     }
+    interfaces
 }
 
 fn ipv6_default_route_interfaces() -> HashSet<String> {
@@ -1114,21 +1142,25 @@ fn ifindex_to_name(ifindex: u32) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn ipv4_default_route_ifindexes_netlink() -> io::Result<Vec<u32>> {
-    for attempt in 0..2 {
-        match dump_ipv4_default_route_ifindexes_once() {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted && attempt == 0 => continue,
-            result => return result,
+// Returns every default-route ifindex discovered, plus whether discovery
+// completed. On failure the ifindexes found before it are still returned.
+fn ipv4_default_route_ifindexes_netlink() -> (Vec<u32>, io::Result<()>) {
+    let (ifindexes, status) = dump_ipv4_default_route_ifindexes_once();
+    match status {
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+            dump_ipv4_default_route_ifindexes_once()
         }
+        status => (ifindexes, status),
     }
-    Err(io::Error::from(io::ErrorKind::Interrupted))
 }
 
-fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
+fn dump_ipv4_default_route_ifindexes_once() -> (Vec<u32>, io::Result<()>) {
     let mut routes = DefaultRoutes::default();
-    netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
+    if let Err(err) = netlink_dump(&build_ipv4_route_dump_request(1), |msg_type, payload| {
         collect_default_route(msg_type, payload, &mut routes)
-    })?;
+    }) {
+        return (routes.ifindexes, Err(err));
+    }
     default_route_ifindexes(routes, || {
         let mut nexthops = HashMap::new();
         netlink_dump(&build_nexthop_dump_request(2), |msg_type, payload| {
@@ -1138,18 +1170,23 @@ fn dump_ipv4_default_route_ifindexes_once() -> io::Result<Vec<u32>> {
     })
 }
 
-// Combines inline route interfaces with resolved nexthop objects. Any failure
-// to dump or resolve a referenced nexthop fails the whole discovery.
-fn default_route_ifindexes<F>(routes: DefaultRoutes, dump_nexthops: F) -> io::Result<Vec<u32>>
+// Combines inline route interfaces with resolved nexthop objects. A failure to
+// dump or resolve a referenced nexthop marks discovery incomplete while the
+// inline interfaces are retained.
+fn default_route_ifindexes<F>(routes: DefaultRoutes, dump_nexthops: F) -> (Vec<u32>, io::Result<()>)
 where
     F: FnOnce() -> io::Result<HashMap<u32, NexthopObject>>,
 {
     let mut ifindexes = routes.ifindexes;
     if !routes.nexthop_ids.is_empty() {
-        let nexthops = dump_nexthops()?;
-        ifindexes.extend(resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops)?);
+        match dump_nexthops()
+            .and_then(|nexthops| resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops))
+        {
+            Ok(resolved) => ifindexes.extend(resolved),
+            Err(err) => return (ifindexes, Err(err)),
+        }
     }
-    Ok(ifindexes)
+    (ifindexes, Ok(()))
 }
 
 fn netlink_dump<F: FnMut(u16, &[u8])>(request: &[u8], mut on_message: F) -> io::Result<()> {
@@ -1516,13 +1553,7 @@ fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
     // Attaching it to the host's primary/default-route NIC therefore black-holes
     // host connectivity (SSH, the agent's own gateway traffic, etc.). Refuse it;
     // only dedicated or mirror/SPAN interfaces should use XDP redirect.
-    for interface in interfaces {
-        if is_default_route_interface(interface) {
-            anyhow::bail!(
-                "refusing to attach the netprobe AF_XDP/XDP redirect to '{interface}': it carries the host default route and the redirect would black-hole host connectivity. Configure a dedicated or mirror capture interface instead."
-            );
-        }
-    }
+    DefaultRouteCarriers::discover().ensure_none_of(interfaces)?;
     let program: &mut Xdp = ebpf
         .program_mut("netprobe_xdp_ingress")
         .ok_or_else(|| {
@@ -2782,7 +2813,7 @@ mod mode_tests {
     }
 
     #[test]
-    fn unresolvable_nexthop_fails_discovery_even_with_known_inline_routes() {
+    fn unresolvable_nexthop_marks_discovery_incomplete_and_keeps_inline_routes() {
         let mut stream = encode_route_msg(
             nix::libc::AF_INET as u8,
             0,
@@ -2796,14 +2827,18 @@ mod mode_tests {
         stream.extend_from_slice(&nexthop_route_dump(10));
         let routes = || parse_route_dump(&stream).unwrap().0;
 
-        let dump_failed = default_route_ifindexes(routes(), || {
+        let (retained, status) = default_route_ifindexes(routes(), || {
             Err(std::io::Error::from_raw_os_error(nix::libc::EOPNOTSUPP))
-        })
-        .unwrap_err();
-        assert_eq!(dump_failed.raw_os_error(), Some(nix::libc::EOPNOTSUPP));
+        });
+        assert_eq!(retained, vec![5]);
+        assert_eq!(
+            status.unwrap_err().raw_os_error(),
+            Some(nix::libc::EOPNOTSUPP)
+        );
 
-        let missing = default_route_ifindexes(routes(), || Ok(HashMap::new())).unwrap_err();
-        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let (retained, status) = default_route_ifindexes(routes(), || Ok(HashMap::new()));
+        assert_eq!(retained, vec![5]);
+        assert_eq!(status.unwrap_err().kind(), std::io::ErrorKind::NotFound);
 
         let mut nexthops = HashMap::new();
         nexthops.insert(
@@ -2813,34 +2848,69 @@ mod mode_tests {
                 group: Vec::new(),
             },
         );
-        let mut resolved = default_route_ifindexes(routes(), || Ok(nexthops)).unwrap();
+        let (mut resolved, status) = default_route_ifindexes(routes(), || Ok(nexthops));
+        status.unwrap();
         resolved.sort_unstable();
         assert_eq!(resolved, vec![5, 7]);
     }
 
-    #[test]
-    fn incomplete_default_route_discovery_selects_tc_tap_for_every_interface() {
-        let interfaces = vec![iface("eth-default0", 2, 1), iface("eth-mirror1", 3, 4)];
-        let no_lower = |_: &str| Vec::new();
+    fn no_lower(_: &str) -> Vec<String> {
+        Vec::new()
+    }
 
-        let unknown = DefaultRouteCarriers::from_discovery(
+    fn proc_unused() -> HashSet<String> {
+        panic!("/proc/net/route must only be read when netlink discovery fails")
+    }
+
+    #[test]
+    fn incomplete_default_route_discovery_keeps_carriers_and_selects_tc_tap_everywhere() {
+        let interfaces = vec![
+            iface("eth-policy0", 2, 1),
+            iface("eth-mirror1", 3, 4),
+            iface("eth-mirror2", 4, 4),
+        ];
+
+        let incomplete = DefaultRouteCarriers::from_discovery(
+            HashSet::from(["eth-policy0".to_owned()]),
             Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            || HashSet::from(["eth-main0".to_owned()]),
             HashSet::new(),
             no_lower,
+        );
+        assert!(!incomplete.complete);
+        assert_eq!(
+            incomplete.carriers,
+            HashSet::from(["eth-policy0".to_owned(), "eth-main0".to_owned()])
         );
         let (tap, af_xdp) =
-            partition_capture_interfaces(&interfaces, |name| unknown.contains(name));
+            partition_capture_interfaces(&interfaces, |name| incomplete.contains(name));
         assert_eq!(tap, interfaces);
         assert!(af_xdp.is_empty());
+        assert!(
+            incomplete
+                .ensure_none_of(&["eth-mirror1".to_owned(), "eth-mirror2".to_owned()])
+                .is_err()
+        );
 
         let known = DefaultRouteCarriers::from_discovery(
-            Ok(HashSet::from(["eth-default0".to_owned()])),
+            HashSet::from(["eth-policy0".to_owned()]),
+            Ok(()),
+            proc_unused,
             HashSet::new(),
             no_lower,
         );
+        assert!(known.complete);
         let (tap, af_xdp) = partition_capture_interfaces(&interfaces, |name| known.contains(name));
         assert_eq!(tap, vec![interfaces[0].clone()]);
-        assert_eq!(af_xdp, vec![interfaces[1].clone()]);
+        assert_eq!(af_xdp, interfaces[1..].to_vec());
+        known
+            .ensure_none_of(&["eth-mirror1".to_owned(), "eth-mirror2".to_owned()])
+            .unwrap();
+        assert!(
+            known
+                .ensure_none_of(&["eth-mirror1".to_owned(), "eth-policy0".to_owned()])
+                .is_err()
+        );
     }
 
     #[derive(Default)]

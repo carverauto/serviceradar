@@ -309,9 +309,13 @@ mod tests {
 
     use anyhow::Result;
 
-    use super::{
-        PACKET_TAP_META_LEN, PACKET_TAP_VERSION, PacketTapMeta, TAP_SNAPLEN, parse_tap_record,
-    };
+    use super::{PacketTapMeta, parse_tap_record};
+
+    // eBPF producer wire contract (rust/netprobe/ebpf/src/lib.rs): PacketTapMeta
+    // is 16 bytes, PACKET_TAP_VERSION is 1 and TAP_SNAPLEN is 2048.
+    const WIRE_META_LEN: usize = 16;
+    const WIRE_VERSION: u16 = 1;
+    const WIRE_SNAPLEN: usize = 2048;
     use crate::af_xdp::AfXdpPacket;
     use crate::af_xdp_classifier::{
         AfXdpClassifier, FlowTableEntry, FlowTableKey, FlowTableWriter,
@@ -325,7 +329,7 @@ mod tests {
         captured_len: u32,
         payload: &[u8],
     ) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PACKET_TAP_META_LEN + payload.len());
+        let mut out = Vec::with_capacity(WIRE_META_LEN + payload.len());
         out.extend_from_slice(&version.to_ne_bytes());
         out.extend_from_slice(&0u16.to_ne_bytes());
         out.extend_from_slice(&ifindex.to_ne_bytes());
@@ -403,12 +407,12 @@ mod tests {
 
     #[test]
     fn parse_tap_record_validates_abi_and_bounds() {
-        let valid = encode_tap_sample(PACKET_TAP_VERSION, 2, 1500, 4, &[1, 2, 3, 4, 9, 9]);
+        let valid = encode_tap_sample(WIRE_VERSION, 2, 1500, 4, &[1, 2, 3, 4, 9, 9]);
         let (meta, bytes) = parse_tap_record(&valid).expect("valid truncated sample");
         assert_eq!(
             meta,
             PacketTapMeta {
-                version: PACKET_TAP_VERSION,
+                version: WIRE_VERSION,
                 ifindex: 2,
                 original_len: 1500,
                 captured_len: 4,
@@ -416,33 +420,44 @@ mod tests {
         );
         assert_eq!(bytes, &[1, 2, 3, 4]);
 
+        let full = encode_tap_sample(
+            WIRE_VERSION,
+            2,
+            9000,
+            WIRE_SNAPLEN as u32,
+            &vec![7u8; WIRE_SNAPLEN],
+        );
+        let (meta, bytes) = parse_tap_record(&full).expect("full-snaplen sample");
+        assert_eq!(meta.captured_len as usize, WIRE_SNAPLEN);
+        assert_eq!(bytes.len(), WIRE_SNAPLEN);
+
         let cases = [
-            ("short header", vec![0u8; PACKET_TAP_META_LEN - 1]),
+            ("short header", vec![0u8; WIRE_META_LEN - 1]),
             (
                 "version mismatch",
-                encode_tap_sample(PACKET_TAP_VERSION + 1, 2, 4, 4, &[1, 2, 3, 4]),
+                encode_tap_sample(WIRE_VERSION + 1, 2, 4, 4, &[1, 2, 3, 4]),
             ),
             (
                 "zero captured_len",
-                encode_tap_sample(PACKET_TAP_VERSION, 2, 64, 0, &[]),
+                encode_tap_sample(WIRE_VERSION, 2, 64, 0, &[]),
             ),
             (
                 "captured exceeds snaplen",
                 encode_tap_sample(
-                    PACKET_TAP_VERSION,
+                    WIRE_VERSION,
                     2,
-                    (TAP_SNAPLEN + 1) as u32,
-                    (TAP_SNAPLEN + 1) as u32,
-                    &vec![0u8; TAP_SNAPLEN + 1],
+                    (WIRE_SNAPLEN + 1) as u32,
+                    (WIRE_SNAPLEN + 1) as u32,
+                    &vec![0u8; WIRE_SNAPLEN + 1],
                 ),
             ),
             (
                 "captured exceeds original",
-                encode_tap_sample(PACKET_TAP_VERSION, 2, 3, 4, &[1, 2, 3, 4]),
+                encode_tap_sample(WIRE_VERSION, 2, 3, 4, &[1, 2, 3, 4]),
             ),
             (
                 "sample shorter than captured_len",
-                encode_tap_sample(PACKET_TAP_VERSION, 2, 10, 10, &[1, 2, 3]),
+                encode_tap_sample(WIRE_VERSION, 2, 10, 10, &[1, 2, 3]),
             ),
         ];
         for (label, raw) in cases {
@@ -457,7 +472,7 @@ mod tests {
     fn tapped_sample_flows_into_dpi_classifier_and_flow_table() {
         let frame = eth_ipv4_tcp_http();
         let raw = encode_tap_sample(
-            PACKET_TAP_VERSION,
+            WIRE_VERSION,
             2,
             frame.len() as u32,
             frame.len() as u32,

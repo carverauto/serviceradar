@@ -1434,10 +1434,14 @@ fn signal_name(signal: FingerprintSignal) -> &'static str {
 mod p0f_ring_tests {
     use super::{
         AF_INET, DpiPayloadContext, EVENT_VERSION, FLOW_ENDPOINT_A, FLOW_ENDPOINT_B,
-        FingerprintAccumulator, P0fSignatureEngine, TCP_SYN_RING_RECORD_LEN,
-        parse_tcp_syn_ring_record, source_ip_from_flow_key,
+        FingerprintAccumulator, P0fSignatureEngine, parse_tcp_syn_ring_record,
+        source_ip_from_flow_key,
     };
     use crate::af_xdp_classifier::FlowKey;
+
+    // eBPF producer wire contract: size_of::<TcpSynSignatureRecord>() == 112
+    // (rust/netprobe/ebpf/src/lib.rs).
+    const WIRE_TCP_SYN_RECORD_LEN: usize = 112;
     use crate::proto::netprobe::fingerprint_event;
     use crate::recog::RecogService;
     use crate::runtime_config::FingerprintPolicy;
@@ -1475,8 +1479,8 @@ mod p0f_ring_tests {
 
     #[test]
     fn rejects_wrong_length_tcp_syn_ring_record() {
-        assert!(parse_tcp_syn_ring_record(&[0; TCP_SYN_RING_RECORD_LEN - 1]).is_none());
-        assert!(parse_tcp_syn_ring_record(&[0; TCP_SYN_RING_RECORD_LEN + 1]).is_none());
+        assert!(parse_tcp_syn_ring_record(&[0; WIRE_TCP_SYN_RECORD_LEN - 1]).is_none());
+        assert!(parse_tcp_syn_ring_record(&[0; WIRE_TCP_SYN_RECORD_LEN + 1]).is_none());
     }
 
     #[test]
@@ -2422,7 +2426,7 @@ mod p0f_ring_tests {
     // padding) whose raw SYN fields encode to LINUX_P0F_SIGNATURE. Offsets mirror
     // parse_tcp_syn_ring_record / the eBPF struct layout.
     fn tcp_syn_record_bytes(source_endpoint: u8) -> Vec<u8> {
-        let mut bytes = vec![0u8; TCP_SYN_RING_RECORD_LEN];
+        let mut bytes = vec![0u8; WIRE_TCP_SYN_RECORD_LEN];
         bytes[0..2].copy_from_slice(&EVENT_VERSION.to_ne_bytes()); // version
         bytes[2..4].copy_from_slice(&4u16.to_ne_bytes()); // ip_version
         bytes[4] = 64; // ttl
