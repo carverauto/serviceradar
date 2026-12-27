@@ -12,8 +12,6 @@ use super::MATCH_KEYS;
 #[derive(Debug, Default)]
 pub(crate) struct CompiledPredicates {
     pub(crate) body_contains: Option<CompiledContains>,
-    pub(crate) body_regex: Option<Regex>,
-    pub(crate) attribute_regex: Vec<(String, Regex)>,
 }
 
 /// Fast ASCII case-insensitive substring check with Unicode regex fallback.
@@ -76,58 +74,6 @@ impl CompiledPredicates {
             })?);
         }
 
-        match match_clause.get("body_regex") {
-            None | Some(Value::Null) => {}
-            Some(Value::String(pattern)) => {
-                let re = Regex::new(pattern).map_err(|source| {
-                    crate::model::IndexError::InvalidRegex {
-                        rule_id: rule_id.to_owned(),
-                        field: "body_regex".to_owned(),
-                        pattern: pattern.to_owned(),
-                        source,
-                    }
-                })?;
-                out.body_regex = Some(re);
-            }
-            Some(_) => {
-                return Err(crate::model::IndexError::InvalidMatchClause {
-                    rule_id: rule_id.to_owned(),
-                    reason: "body_regex must be a string".to_owned(),
-                });
-            }
-        }
-
-        let attribute_regex = match match_clause.get("attribute_regex") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(map)) => Some(map),
-            Some(_) => {
-                return Err(crate::model::IndexError::InvalidMatchClause {
-                    rule_id: rule_id.to_owned(),
-                    reason: "attribute_regex must be an object".to_owned(),
-                });
-            }
-        };
-        if let Some(map) = attribute_regex {
-            for (key, value) in map {
-                let pattern =
-                    value
-                        .as_str()
-                        .ok_or_else(|| crate::model::IndexError::InvalidMatchClause {
-                            rule_id: rule_id.to_owned(),
-                            reason: format!("attribute_regex.{key} must be a string"),
-                        })?;
-                let re = Regex::new(pattern).map_err(|source| {
-                    crate::model::IndexError::InvalidRegex {
-                        rule_id: rule_id.to_owned(),
-                        field: format!("attribute_regex.{key}"),
-                        pattern: pattern.to_owned(),
-                        source,
-                    }
-                })?;
-                out.attribute_regex.push((key.clone(), re));
-            }
-        }
-
         Ok(out)
     }
 
@@ -152,25 +98,6 @@ impl CompiledPredicates {
             }
         }
 
-        if let Some(re) = &self.body_regex {
-            let text = body.and_then(Node::as_str).unwrap_or("");
-            if !re.is_match(text) {
-                return false;
-            }
-        }
-
-        true
-    }
-
-    pub(crate) fn matches_attr_regex(&self, attrs: Node<'_>) -> bool {
-        for (key, re) in &self.attribute_regex {
-            let Some(val) = get_nested_value(attrs, key).and_then(Node::as_str) else {
-                return false;
-            };
-            if !re.is_match(val) {
-                return false;
-            }
-        }
         true
     }
 }
@@ -193,39 +120,6 @@ pub fn unknown_match_keys(match_clause: &Map<String, Value>) -> Vec<String> {
 
     out.sort();
     out
-}
-
-pub(crate) fn match_attr_regex_uncompiled(
-    attrs: Node<'_>,
-    match_clause: &Map<String, Value>,
-) -> bool {
-    match_regex_fields(match_clause, |key| get_nested_value(attrs, key))
-}
-
-pub(super) fn match_regex_fields<'a>(
-    match_clause: &Map<String, Value>,
-    get: impl Fn(&str) -> Option<Node<'a>>,
-) -> bool {
-    let map = match match_clause.get("attribute_regex") {
-        None | Some(Value::Null) => return true,
-        Some(Value::Object(map)) => map,
-        Some(_) => return false,
-    };
-    for (key, value) in map {
-        let Some(pattern) = value.as_str() else {
-            return false;
-        };
-        let Ok(re) = Regex::new(pattern) else {
-            return false;
-        };
-        let Some(actual) = get(key).and_then(Node::as_str) else {
-            return false;
-        };
-        if !re.is_match(actual) {
-            return false;
-        }
-    }
-    true
 }
 
 pub(crate) fn match_subject_prefix(
@@ -283,7 +177,7 @@ pub(crate) fn match_severity_values(
 }
 
 pub(crate) fn match_body_value(body: Option<Node<'_>>, match_clause: &Map<String, Value>) -> bool {
-    let contains_ok = match match_clause.get("body_contains") {
+    match match_clause.get("body_contains") {
         None | Some(Value::Null) => true,
         Some(Value::String(needle)) => {
             let text = body.and_then(Node::as_str).unwrap_or("");
@@ -293,18 +187,6 @@ pub(crate) fn match_body_value(body: Option<Node<'_>>, match_clause: &Map<String
                 text.to_lowercase().contains(&needle.to_lowercase())
             }
         }
-        Some(_) => false,
-    };
-
-    if !contains_ok {
-        return false;
-    }
-
-    match match_clause.get("body_regex") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(pattern)) => Regex::new(pattern)
-            .ok()
-            .is_some_and(|re| re.is_match(body.and_then(Node::as_str).unwrap_or(""))),
         Some(_) => false,
     }
 }
@@ -336,7 +218,19 @@ pub(crate) fn match_value(actual: Option<Node<'_>>, expected: &Value) -> bool {
                 a.chars().flat_map(char::to_lowercase).eq(e.chars().flat_map(char::to_lowercase))
             }
         }
-        (Some(Value::Number(a)), Value::Number(e)) => a.as_f64() == e.as_f64(),
+        (Some(Value::Number(a)), Value::Number(e)) => {
+            let integer = |n: &serde_json::Number| {
+                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+            };
+            match (integer(a), integer(e)) {
+                (Some(x), Some(y)) => x == y,
+                (None, None) => a == e,
+                (Some(n), None) | (None, Some(n)) => {
+                    let f = if a.is_f64() { a } else { e };
+                    f.as_f64().is_some_and(|v| v.fract() == 0.0 && v as i128 == n)
+                }
+            }
+        }
         (Some(Value::Bool(a)), Value::Bool(e)) => a == e,
         (None | Some(Value::Null), Value::Null) => true,
         (Some(a), e) => a == e,
@@ -394,8 +288,7 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
             "attribute_equals"
             | "resource_attribute_equals"
             | "tag_equals"
-            | "metadata_equals"
-            | "attribute_regex" => {
+            | "metadata_equals" => {
                 if let Some(map) = v.as_object() {
                     for attr_key in map.keys() {
                         out.insert(match k.as_str() {
@@ -418,7 +311,7 @@ fn collect_match_fields(match_clause: &Map<String, Value>, out: &mut BTreeSet<St
             "severity_number_min" | "severity_number_max" => {
                 out.insert("severity_number".to_owned());
             }
-            "body_contains" | "body_regex" => {
+            "body_contains" => {
                 out.insert("body".to_owned());
             }
             _ => {

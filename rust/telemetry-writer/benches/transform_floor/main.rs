@@ -83,6 +83,8 @@ fn bench_case(
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: SYNTHETIC_TS_MICROS,
     };
     let ctx = TransformContext {

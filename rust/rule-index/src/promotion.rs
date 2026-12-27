@@ -3,7 +3,7 @@
 
 use crate::Node;
 use crate::matcher::{
-    CompiledPredicates, get_nested_value, match_attr_regex_uncompiled, match_body_value, match_map,
+    CompiledPredicates, get_nested_value, match_body_value, match_map,
     match_service_name_value, match_severity_values, match_subject_prefix, match_value,
 };
 use crate::model::{OCSF_SEVERITY_HIGH, PromotionRule, extract_ingest_subject};
@@ -14,8 +14,7 @@ use serde_json::{Map, Value};
 /// Mirrors `LogPromotion.rule_matches?/2`:
 /// `always == true`, or all of `subject_prefix`, `service_name`,
 /// `severity_number_min`/`max`/`text`, `body_contains`, `event_type`,
-/// `attribute_equals`, and `resource_attribute_equals`, plus the Rust index's
-/// `body_regex` and `attribute_regex` extensions.
+/// `attribute_equals`, and `resource_attribute_equals`.
 pub fn rule_matches_promotion(log: &Value, rule: &PromotionRule) -> bool {
     if rule.match_clause.get("always").and_then(Value::as_bool) == Some(true) {
         return true;
@@ -46,10 +45,6 @@ pub(crate) fn promotion_match_clause_matches_with(
         Some(c) => c.matches_body(obj.get("body"), match_clause),
         None => match_body_value(obj.get("body"), match_clause),
     };
-    let attr_regex_ok = match compiled {
-        Some(c) => c.matches_attr_regex(attrs),
-        None => match_attr_regex_uncompiled(attrs, match_clause),
-    };
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("service_name"), match_clause)
@@ -65,7 +60,6 @@ pub(crate) fn promotion_match_clause_matches_with(
             resource_attrs,
             match_clause.get("resource_attribute_equals"),
         )
-        && attr_regex_ok
 }
 
 fn match_event_type(attrs: Node<'_>, match_clause: &Map<String, Value>) -> bool {

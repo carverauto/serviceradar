@@ -114,6 +114,8 @@ pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: 1_750_000_000_000_000,
     }
 }
@@ -460,8 +462,7 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
             "priority": 50,
             "signal": "log",
             "match": {
-                "attribute_equals": {"body":"matched"},
-                "attribute_regex": {"service_name":"^inner$"},
+                "attribute_equals": {"body":"matched","service_name":"inner"},
                 "service_name": "svc-a",
                 "body_contains": "authentication failed"
             },

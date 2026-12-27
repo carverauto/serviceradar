@@ -14,8 +14,6 @@
 
 //! Per-record zero-allocation OTLP `LogRecord` decoder and sink writer.
 
-use std::ops::Range;
-
 use snapshot_client::{DeviceAttributionSnapshot, RuleSetSnapshot as ClientRuleSetSnapshot};
 
 use crate::arena::TableRowSink;
@@ -66,15 +64,6 @@ pub(super) struct LogSinks<'a> {
 }
 
 #[inline]
-fn append_json(
-    dst: &mut String,
-    f: impl FnOnce(&mut String) -> Result<(), wire::WireError>,
-) -> Result<Range<usize>, wire::WireError> {
-    let start = dst.len();
-    f(dst)?;
-    Ok(start..dst.len())
-}
-
 pub(super) fn process_otlp_log_record(
     lr_bytes: &[u8],
     env: &LogEnv<'_>,
@@ -231,9 +220,10 @@ pub(super) fn process_otlp_log_record(
         None => None,
     };
     let scope_range = scope.resource_end..scope.scope_end;
-    let attrs_range = append_json(s, |d| {
-        wire::write_kv_fields_json(lr_bytes, 6, skip_prefix, extra, d).map(drop)
-    })?;
+    let start = s.len();
+    wire::write_kv_fields_json(lr_bytes, 6, skip_prefix, extra, s)?;
+    super::helpers::put_ingest(s, start, msg, &mut out.outputs.rule_records[1].value)?;
+    let attrs_range = start..s.len();
     let res_range = 0..scope.resource_end;
     let body = body_range.clone().map(|r| &s[r]);
 
@@ -302,23 +292,7 @@ pub(super) fn process_otlp_log_record(
             }
         }
         dst.push_str(",\"attributes\":");
-        if attrs.contains("serviceradar.ingest") {
-            if !scratch.value.decode(attrs) {
-                out.outputs.rule_records[slot] = scratch;
-                return Err(wire::WireError::new("invalid log attributes"));
-            }
-            let attributes = scratch.value.root();
-            dst.push('{');
-            attributes.for_each_field(|key, value| {
-                if key != "serviceradar.ingest" {
-                    crate::transforms::candidates::node_field(dst, key, value);
-                }
-            });
-            append_ingest(dst, attributes.get("serviceradar.ingest"), msg.subject);
-        } else {
-            dst.push_str(&attrs[..attrs.len() - 1]);
-            append_ingest(dst, None, msg.subject);
-        }
+        dst.push_str(attrs);
         dst.push_str(",\"resource_attributes\":");
         dst.push_str(resource);
         dst.push('}');
@@ -346,23 +320,4 @@ pub(super) fn process_otlp_log_record(
         result?;
     }
     Ok(())
-}
-
-fn append_ingest(dst: &mut String, ingest: Option<serviceradar_rule_index::Node<'_>>, subject: &str) {
-    if let Some(value) = ingest
-        && (!value.is_object() || value.get("subject").is_some())
-    {
-        crate::transforms::candidates::node_field(dst, "serviceradar.ingest", value);
-    } else {
-        if !dst.ends_with('{') {
-            dst.push(',');
-        }
-        dst.push_str(r#""serviceradar.ingest":{"#);
-        if let Some(obj) = ingest {
-            obj.for_each_field(|key, value| crate::transforms::candidates::node_field(dst, key, value));
-        }
-        crate::transforms::candidates::string_field(dst, "subject", subject);
-        dst.push('}');
-    }
-    dst.push('}');
 }

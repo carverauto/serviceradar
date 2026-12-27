@@ -139,6 +139,7 @@ defmodule ServiceRadar.TelemetryWriter.LegacyOracleTest do
         attributes: attributes(%{
           "source_ip" => p["source_ip"],
           "host.name" => p["host_name"],
+          "serviceradar.ingest.subject" => "forged",
           "serviceradar.column.source_ip" => if(p["trace_id_hex"], do: p["source_ip"]),
           "serviceradar.column.service_name" => if(p["trace_id_hex"], do: p["service_name"])
         })
@@ -149,16 +150,15 @@ defmodule ServiceRadar.TelemetryWriter.LegacyOracleTest do
       bytes = OT.Collector.Logs.V1.ExportLogsServiceRequest.encode(%OT.Collector.Logs.V1.ExportLogsServiceRequest{resource_logs: [logs]})
       [row] = P.Logs.parse_message(wire(sample, bytes))
       differences = if name == "logs_snmp_traps_zstd", do: ["source"], else: []
-      compare(strip_transport(row), sample, "logs", differences)
+      compare(row, sample, "logs", differences)
     end
   end
 
-  defp strip_transport(row), do: update_in(row.attributes, &Map.delete(&1, "serviceradar.ingest"))
 
   test "JSON log promotion inputs retain the unredacted body", %{samples: samples} do
     for name <- ~w(logs_json_unredacted_d10_and_promotion promotion_without_alert) do
       sample = Map.fetch!(samples, name)
-      compare(strip_transport(P.Logs.parse_message(wire(sample))), sample, "logs")
+      compare(P.Logs.parse_message(wire(sample)), sample, "logs")
     end
   end
 

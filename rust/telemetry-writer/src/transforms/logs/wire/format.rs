@@ -34,7 +34,16 @@ pub(crate) fn format_msg_identity<'a>(
     use sha2::{Digest, Sha256};
     let mut render = |args: std::fmt::Arguments<'_>| {
         if out.write_fmt(args).is_err() {
-            let digest = Sha256::digest(args.to_string().as_bytes());
+            struct IdentityHash(Sha256);
+            impl std::fmt::Write for IdentityHash {
+                fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                    self.0.update(text.as_bytes());
+                    Ok(())
+                }
+            }
+            let mut hash = IdentityHash(Sha256::new());
+            hash.write_fmt(args).unwrap();
+            let digest = hash.0.finalize();
             out.clear();
             let mut hex = [0; 64];
             encode_hex_lower(&digest, &mut hex);

@@ -396,6 +396,8 @@ pub fn build_msg<'a>(case: &'a OracleCase, payload: &'a [u8], stream_seq: u64) -
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: case.published_at_us.unwrap_or(SYNTHETIC_TS_MICROS),
     }
 }

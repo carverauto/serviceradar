@@ -467,10 +467,10 @@ fn registry_readiness_gates_on_enabled_datasets_only() {
 fn malformed_rule_update_keeps_the_compiled_log_matcher() {
     let reg = SnapshotRegistry::new();
     let name = SnapshotName::RuleSet;
-    let good = br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_regex":"alert"}}]}"#;
+    let good = br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_contains":"alert"}}]}"#;
     reg.apply_snapshot_bytes(&manifest_for(name, 1, good), good).unwrap();
     for bad in [
-        br#"{"log_rules":[{"rule_id":"bad","signal":"log","match":{"body_regex":"["}}]}"#.as_slice(),
+        br#"{"log_rules":[{"rule_id":"bad","signal":"log","match":[]}]}"#.as_slice(),
         br#"{"log_rules":[null]}"#.as_slice(),
         br#"{"promotion_rules":[false]}"#.as_slice(),
     ] {

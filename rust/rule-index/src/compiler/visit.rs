@@ -13,7 +13,7 @@ impl CompiledStatefulRule {
         is_always_true(clause) || match signal {
             Signal::Event => event_matches_with(raw, clause, predicates),
             Signal::Log => log_matches_with(raw, clause, predicates),
-            Signal::Metric => metric_matches_with(raw, clause, predicates),
+            Signal::Metric => metric_matches(raw, clause),
         }
     }
 }

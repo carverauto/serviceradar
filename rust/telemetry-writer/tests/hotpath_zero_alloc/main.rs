@@ -162,6 +162,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let mut csv_sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
     let mut pg_sinks = prealloc_sinks(SinkFormat::CnpgBinaryCopy);
     let mut outputs = TransformOutputs::with_capacity(256);
+    let long_id = "example".repeat(48);
     let logs_payload = build_otlp_logs_payload(
         "SÝSLOG.example.com",
         "accepted connection from 192.0.2.10 \"example\"\npath\\name",
@@ -197,6 +198,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 leaf_source: None,
                 late_admission_grant: None,
                 edge_transport_provenance: None,
+                reply_to: None, ruleset_id: None,
                 received_at_us: SYNTHETIC_TS_MICROS,
             },
         ),
@@ -222,6 +224,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 }),
                 late_admission_grant: None,
                 edge_transport_provenance: None,
+                reply_to: None, ruleset_id: None,
                 received_at_us: SYNTHETIC_TS_MICROS,
             },
         ),
@@ -242,6 +245,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 leaf_source: None,
                 late_admission_grant: None,
                 edge_transport_provenance: None,
+                reply_to: None, ruleset_id: None,
                 received_at_us: SYNTHETIC_TS_MICROS,
             },
         ),
@@ -262,6 +266,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 leaf_source: None,
                 late_admission_grant: None,
                 edge_transport_provenance: None,
+                reply_to: None, ruleset_id: None,
                 received_at_us: SYNTHETIC_TS_MICROS,
             },
         ),
@@ -282,6 +287,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 leaf_source: None,
                 late_admission_grant: None,
                 edge_transport_provenance: None,
+                reply_to: None, ruleset_id: None,
                 received_at_us: SYNTHETIC_TS_MICROS,
             },
         ),
@@ -314,7 +320,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 if dataset == DatasetId::Logs {
                     let payload = &outputs.candidates[0].inline_payload_json;
                     assert!(payload.contains(r#""subject":"logs.normalized.syslog""#));
-                    assert!(payload.contains(r#""origin":"example""#));
+                    assert!(!payload.contains("origin") && !payload.contains("forged"));
                     assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
                         Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(req)) if req.severity_id == 1)));
                 } else {
@@ -414,18 +420,12 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     },
                     stream_seq: u64::from(msg_idx) + 1,
                     received_at_us: SYNTHETIC_TS_MICROS + i64::from(msg_idx),
-                    nats_msg_id: None,
+                    nats_msg_id: (*dataset == DatasetId::Logs).then_some(long_id.as_str()),
                     ..*msg
                 };
                 let outcome = dispatch_dataset(
-                    *dataset,
-                    msg,
-                    &sr_ctx,
-                    &mut arena,
-                    &mut csv_sinks,
-                    &mut outputs,
-                )
-                .unwrap();
+                    *dataset, msg, &sr_ctx, &mut arena, &mut csv_sinks, &mut outputs,
+                ).unwrap();
                 check_matches(*dataset, &mut outputs);
                 black_box(&outcome);
                 let sr_n =

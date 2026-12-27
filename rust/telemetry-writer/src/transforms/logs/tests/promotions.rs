@@ -25,6 +25,9 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     for (state, kind) in [("unhealthy", CandidateKind::Match), ("healthy", CandidateKind::RecoveryMatch)] {
         let attrs = serde_json::json!({
+            "serviceradar.ingest.subject":"forged","serviceradar.ingest":"forged",
+            "serviceradar":{"ingest":{"subject":"forged"},"keep":"example"},
+            "serviceradar.ingestion":"kept",
             "health.entity_type":"core","health.entity_id":"check-a","health.new_state":state,
             "event_type":"waf.finding","waf":{"client_ip":"192.0.2.1"},"waf.client_ip":"192.0.2.2","waf.rule_id":"example",
             "waf.request_path":"/example","waf.request_id":"req-example"
@@ -35,7 +38,14 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
         let mut record = Vec::new();
         pb::bytes(5, &pb::any_str("change"), &mut record);
         for (k, v) in attrs.as_object().unwrap() {
-            if k == "waf" {
+            if k == "serviceradar" {
+                let mut fields = Vec::new();
+                pb::bytes(1, &pb::kv_str("ingest", "forged"), &mut fields);
+                pb::bytes(1, &pb::kv_str("keep", "example"), &mut fields);
+                let mut any = Vec::new();
+                pb::bytes(6, &fields, &mut any);
+                pb::bytes(6, &pb::kv(k, &any), &mut record);
+            } else if k == "waf" {
                 let mut fields = Vec::new();
                 pb::bytes(1, &pb::kv_str("client_ip", "192.0.2.1"), &mut fields);
                 let mut any = Vec::new();
@@ -51,7 +61,13 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             let mut out = TransformOutputs::default();
             assert_eq!(transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out)
                 .unwrap(), TransformOutcome::Stored);
+            let attrs = &rows(&sinks, TableId::Logs)[0]["attributes"];
+            assert_eq!(attrs["serviceradar.ingest"]["subject"], m.subject);
+            assert!(attrs.get("serviceradar.ingest.subject").is_none());
+            assert_eq!(attrs["serviceradar"], serde_json::json!({"keep":"example"}));
+            assert_eq!(attrs["serviceradar.ingestion"], "kept");
             let stored = &rows(&sinks, TableId::Events)[0];
+            assert_eq!(&stored["unmapped"]["log_attributes"], attrs);
             assert_eq!(stored["log_provider"], "policy");
             assert_eq!(stored["type_uid"], 100802);
             assert_eq!(stored["src_endpoint"]["ip"], "192.0.2.2");
@@ -85,4 +101,23 @@ fn long_source_identities_preserve_the_entire_message_id() {
     m.nats_msg_id = Some(&id);
     assert_eq!(wire::format_msg_identity(&m, &mut buf),
         Some("sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"));
+}
+
+#[test]
+fn normalized_transport_fields_are_recorded_from_delivery() {
+    let mut record = Vec::new();
+    pb::bytes(5, &pb::any_str("example"), &mut record);
+    let payload = swapped_order_request(&record);
+    let mut m = msg("logs.normalized.syslog", &payload);
+    m.log_schema = Some("otlp-normalized-v1");
+    m.ruleset_id = Some("example-rules");
+    m.reply_to = Some("example.reply");
+    let mut sinks = ndjson_sinks();
+    assert_eq!(run(&m, &mut sinks), TransformOutcome::Stored);
+    let row = &rows(&sinks, TableId::Logs)[0];
+    assert_eq!(row["attributes"]["serviceradar.ingest"], serde_json::json!({
+        "subject": "logs.normalized.syslog", "source_kind": "syslog",
+        "received_at": "2025-06-15T15:06:40.000000Z",
+        "reply_to": "example.reply", "ruleset_id": "example-rules"
+    }));
 }

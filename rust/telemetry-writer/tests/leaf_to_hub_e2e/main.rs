@@ -336,6 +336,8 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
             leaf_source: Some(leaf_src),
             late_admission_grant: None,
             edge_transport_provenance: None,
+            reply_to: None,
+            ruleset_id: None,
             received_at_us: SYNTHETIC_TS_MICROS + 999_000_000,
         };
         let ctx = TransformContext {

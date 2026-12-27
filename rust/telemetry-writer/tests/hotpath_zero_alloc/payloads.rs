@@ -56,6 +56,7 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
     encode_bytes_field(6, &encode_kv_string("region", "example"), &mut log_rec);
     if service == "SÝSLOG.example.com" {
         for (key, value) in [
+            ("serviceradar.ingest.subject", "forged"),
             ("event_type", "waf.finding"),
             ("waf.client_ip", "192.0.2.2"),
             ("waf.request_id", "req-example"),
@@ -291,7 +292,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
                   "condition":{"threshold":0,"comparison":"GT"}},"group_by":["metric_name","device_id"]}
     ],"promotion_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000014",
-         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"accepted connection"},
+         "match":{"subject_prefix":"logs.normalized.","severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"accepted connection"},
          "event":{"alert":true,"metadata":{"category":"example"}}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();

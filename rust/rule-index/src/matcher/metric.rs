@@ -3,19 +3,10 @@
 use crate::Node;
 use serde_json::{Map, Value};
 
-use super::CompiledPredicates;
-use super::predicates::{match_regex_fields, match_map, match_value};
+use super::predicates::{match_map, match_value};
 
-pub fn metric_matches(metric: &Value, match_clause: &Map<String, Value>) -> bool {
-    metric_matches_with(metric.into(), match_clause, None)
-}
-
-pub(crate) fn metric_matches_with(
-    metric: Node<'_>,
-    match_clause: &Map<String, Value>,
-    compiled: Option<&CompiledPredicates>,
-) -> bool {
-    let Some(obj) = metric.as_object() else {
+pub fn metric_matches<'a>(metric: impl Into<Node<'a>>, match_clause: &Map<String, Value>) -> bool {
+    let Some(obj) = metric.into().as_object() else {
         return false;
     };
 
@@ -53,15 +44,6 @@ pub(crate) fn metric_matches_with(
         if !fields.iter().all(|(key, value)| match_value(metric_field(obj, key), value)) {
             return false;
         }
-    }
-    if let Some(predicates) = compiled {
-        if !predicates.attribute_regex.iter().all(|(key, re)| {
-            metric_field(obj, key).and_then(Node::as_str).is_some_and(|s| re.is_match(s))
-        }) {
-            return false;
-        }
-    } else if !match_regex_fields(match_clause, |key| metric_field(obj, key)) {
-        return false;
     }
     if let Some(expected) = match_clause.get("resource_attribute_equals").filter(|v| !v.is_null()) {
         let Some(fields) = expected.as_object() else { return false };

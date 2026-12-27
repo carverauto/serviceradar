@@ -81,6 +81,8 @@ fn run_with_store(transform: Transform, subject: &str, payload: &[u8], outputs: 
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: 1_750_000_000_000_000,
     };
     let mut sinks = make_sinks();
@@ -256,6 +258,8 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
         leaf_source: Some(leaf),
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: 1_750_000_000_000_000,
     };
 

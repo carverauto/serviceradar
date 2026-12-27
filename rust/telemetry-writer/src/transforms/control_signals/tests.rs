@@ -44,6 +44,8 @@ fn base_msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: 1_750_000_000_000_000,
     }
 }

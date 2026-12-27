@@ -188,8 +188,12 @@ pub(super) fn transform_json_log(
         msg.payload,
     );
 
-    let attrs_json =
-        serde_json::to_string(&Value::Object(attrs.clone())).unwrap_or_else(|_| "{}".to_owned());
+    let mut attrs_json = serde_json::to_string(&attrs).unwrap();
+    if super::helpers::put_ingest(&mut attrs_json, 0, msg, &mut outputs.rule_records[1].value).is_err() {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_json_log".into(), detail: "invalid log attributes".into(),
+        });
+    }
     let res_json = serde_json::to_string(&Value::Object(resource_attrs.clone()))
         .unwrap_or_else(|_| "{}".to_owned());
     let scope_json =
@@ -251,7 +255,7 @@ pub(super) fn transform_json_log(
             span_id.as_deref(),
             None,
             (&attrs_json, &res_json),
-            Value::Object(attrs),
+            serde_json::from_str(&attrs_json).unwrap(),
             Value::Object(resource_attrs),
         )
     {

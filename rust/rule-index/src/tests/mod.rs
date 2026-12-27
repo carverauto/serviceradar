@@ -401,7 +401,7 @@ fn log_matching_and_promotion_alert_policy_match_log_promotion() {
         "service_name": "auth",
         "severity_number": 9,
         "body": "ok",
-        "attributes": {"serviceradar.ingest.subject": "logs.app.auth"}
+        "attributes": {"serviceradar.ingest": {"subject": "logs.app.auth"}}
     });
     let out2 = idx.match_log(&RecordView::from_log(&log_info));
     assert!(out2.candidates.is_empty());
@@ -412,7 +412,7 @@ fn log_matching_and_promotion_alert_policy_match_log_promotion() {
     // Case 3: explicit alert: false suppresses even at Fatal severity.
     let log_health = json!({
         "severity_number": 21,
-        "attributes": {"serviceradar.ingest.subject": "logs.internal.health"}
+        "attributes": {"serviceradar.ingest": {"subject": "logs.internal.health"}}
     });
     let out3 = idx.match_log(&RecordView::from_log(&log_health));
     assert_eq!(out3.promotions[0].rule_id, "p-off");
@@ -421,7 +421,11 @@ fn log_matching_and_promotion_alert_policy_match_log_promotion() {
     // Case 4: explicit alert: true creates alert even at Info severity.
     let log_explicit = json!({
         "severity_number": 9,
-        "attributes": {"serviceradar.ingest.subject": "logs.explicit"}
+        "attributes": {
+            "serviceradar.ingest": {"subject": "logs.explicit"},
+            "serviceradar.ingest.subject": "logs.internal.health",
+            "serviceradar": {"ingest": {"subject": "logs.internal.health"}}
+        }
     });
     let out4 = idx.match_log(&RecordView::from_log(&log_explicit));
     assert_eq!(out4.promotions[0].rule_id, "p-on");
@@ -431,7 +435,7 @@ fn log_matching_and_promotion_alert_policy_match_log_promotion() {
     // Case 5: map alert config passes through verbatim.
     let log_map = json!({
         "severity_number": 9,
-        "attributes": {"serviceradar.ingest.subject": "logs.mapped"}
+        "attributes": {"serviceradar.ingest": {"subject": "logs.mapped"}}
     });
     let out5 = idx.match_log(&RecordView::from_log(&log_map));
     assert_eq!(out5.promotions[0].rule_id, "p-map");
@@ -465,19 +469,6 @@ fn missing_severity_number_still_matches_floor_rules() {
         idx.match_event(&RecordView::from_event(&low_sev))
             .is_empty()
     );
-}
-
-#[test]
-fn invalid_regex_fails_compilation() {
-    let bad = log_rule("bad-re", json!({"body_regex": "[unclosed"}), &[]);
-    let err = CompiledRuleIndex::compile(RuleSetSnapshot {
-        version: 1,
-        log_rules: vec![bad],
-        ..Default::default()
-    })
-    .err()
-    .expect("invalid regex must fail compilation");
-    assert!(matches!(err, IndexError::InvalidRegex { rule_id, .. } if rule_id == "bad-re"));
 }
 
 #[test]

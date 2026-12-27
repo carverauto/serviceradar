@@ -121,23 +121,12 @@ pub(super) fn evaluate_log_rules(
     span_id: Option<&str>,
     device_uid: Option<&str>,
     original: (&str, &str),
-    mut attrs: Value,
+    attrs: Value,
     resource_attrs: Value,
 ) -> Result<(), RowError> {
     let mut log_id_buf = [0u8; 36];
     crate::transforms::ids::format_uuid_bytes_lower(log_uuid, &mut log_id_buf);
     let log_id = std::str::from_utf8(&log_id_buf).unwrap_or("");
-
-    // Ensure `attributes.serviceradar.ingest.subject` is visible to rule-index.
-    if let Value::Object(ref mut m) = attrs {
-        let ingest = m
-            .entry("serviceradar.ingest".to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(im) = ingest {
-            im.entry("subject".to_owned())
-                .or_insert_with(|| Value::String(msg.subject.to_owned()));
-        }
-    }
 
     let mut rec = Map::new();
     rec.insert("id".to_owned(), Value::String(log_id.to_owned()));

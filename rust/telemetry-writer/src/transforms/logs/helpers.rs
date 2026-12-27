@@ -386,3 +386,61 @@ pub(super) fn normalize_hex_span_id(s: &str) -> Option<String> {
         None
     }
 }
+
+pub(super) fn put_ingest(
+    dst: &mut String,
+    start: usize,
+    msg: &crate::transforms::MessageView<'_>,
+    scratch: &mut serviceradar_rule_index::RecordArena,
+) -> Result<(), wire::WireError> {
+    use crate::transforms::candidates::{node_field, string_field};
+
+    if dst[start..].contains(r#""serviceradar"#) {
+        if !scratch.decode(&dst[start..]) {
+            return Err(wire::WireError::new("invalid log attributes"));
+        }
+        dst.truncate(start);
+        dst.push('{');
+        scratch.root().for_each_field(|key, value| {
+            if key == "serviceradar" && value.is_object() {
+                if !dst.ends_with('{') {
+                    dst.push(',');
+                }
+                dst.push_str(r#""serviceradar":{"#);
+                value.for_each_field(|name, field| {
+                    if name != "ingest" && !name.starts_with("ingest.") {
+                        node_field(dst, name, field);
+                    }
+                });
+                dst.push('}');
+            } else if key != "serviceradar.ingest" && !key.starts_with("serviceradar.ingest.") {
+                node_field(dst, key, value);
+            }
+        });
+    } else {
+        dst.pop();
+    }
+    if !dst.ends_with('{') {
+        dst.push(',');
+    }
+    dst.push_str(r#""serviceradar.ingest":{"#);
+    string_field(dst, "subject", msg.subject);
+    if let Some(reply) = msg.reply_to {
+        string_field(dst, "reply_to", reply);
+    }
+    let mut time = crate::arena::datetime_bytes(msg.received_at_us);
+    time[10] = b'T';
+    dst.push_str(r#","received_at":""#);
+    dst.push_str(std::str::from_utf8(&time).unwrap());
+    dst.push_str("Z\"");
+    if let Some(kind) = source_kind(msg.subject).filter(|_| msg.subject.trim().starts_with("logs.")) {
+        string_field(dst, "source_kind", kind);
+    }
+    if msg.subject.starts_with(super::NORMALIZED_SUBJECT_PREFIX)
+        && let Some(id) = msg.ruleset_id.filter(|v| !v.is_empty())
+    {
+        string_field(dst, "ruleset_id", id);
+    }
+    dst.push_str("}}");
+    Ok(())
+}

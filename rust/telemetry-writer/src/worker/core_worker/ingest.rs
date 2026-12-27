@@ -101,6 +101,8 @@ impl CoreWorker {
                 }),
                 late_admission_grant: header(headers, "Sr-Edge-Late-Admission-Grant"),
                 edge_transport_provenance: header(headers, "Sr-Edge-Transport-Provenance"),
+                reply_to: Some(handle.reply.as_str()),
+                ruleset_id: header(headers, "Sr-Ruleset-Id"),
                 received_at_us,
             };
             if view.leaf_source.is_some() {

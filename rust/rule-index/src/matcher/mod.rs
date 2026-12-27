@@ -9,11 +9,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-pub(crate) use self::metric::metric_matches_with;
 pub use self::metric::{metric_condition_result, metric_matches};
 pub use self::predicates::unknown_match_keys;
 pub(crate) use self::predicates::{
-    CompiledPredicates, collect_read_fields, get_nested_value, match_attr_regex_uncompiled,
+    CompiledPredicates, collect_read_fields, get_nested_value,
     match_body_value, match_map, match_service_name_value, match_severity_values,
     match_subject_prefix, match_value,
 };
@@ -44,9 +43,6 @@ const MATCH_KEYS: &[&str] = &[
     "condition",
     "metric_condition",
     "threshold_condition",
-    // Compiled regex extensions supported by the Rust index.
-    "body_regex",
-    "attribute_regex",
 ];
 
 pub fn rule_matches_log(log: &Value, rule: &StatefulRule) -> bool {
@@ -152,10 +148,6 @@ pub(crate) fn log_matches_with(
         Some(c) => c.matches_body(obj.get("body"), match_clause),
         None => match_body_value(obj.get("body"), match_clause),
     };
-    let attr_regex_ok = match compiled {
-        Some(c) => c.matches_attr_regex(attrs),
-        None => match_attr_regex_uncompiled(attrs, match_clause),
-    };
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("service_name"), match_clause)
@@ -170,7 +162,6 @@ pub(crate) fn log_matches_with(
             resource_attrs,
             match_clause.get("resource_attribute_equals"),
         )
-        && attr_regex_ok
 }
 
 pub fn event_matches<'a>(event: impl Into<Node<'a>>, match_clause: &Map<String, Value>) -> bool {
@@ -193,10 +184,6 @@ pub(crate) fn event_matches_with(
         Some(c) => c.matches_body(obj.get("message"), match_clause),
         None => match_body_value(obj.get("message"), match_clause),
     };
-    let attr_regex_ok = match compiled {
-        Some(c) => c.matches_attr_regex(attrs),
-        None => match_attr_regex_uncompiled(attrs, match_clause),
-    };
 
     match_subject_prefix(subject, match_clause)
         && match_service_name_value(obj.get("log_provider"), match_clause)
@@ -207,7 +194,6 @@ pub(crate) fn event_matches_with(
             resource_attrs,
             match_clause.get("resource_attribute_equals"),
         )
-        && attr_regex_ok
 }
 
 pub(crate) fn is_always_true(match_clause: &Map<String, Value>) -> bool {

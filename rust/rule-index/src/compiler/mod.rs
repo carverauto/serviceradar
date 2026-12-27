@@ -10,7 +10,7 @@ use self::buckets::LookupBuckets;
 use crate::matcher::{
     CompiledPredicates, anomaly_open_rule, build_group, collect_read_fields, event_matches_with,
     is_always_true, log_matches_with, match_subject_prefix, metric_condition_result,
-    metric_matches_with,
+    metric_matches,
 };
 use crate::model::{
     CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, RecordView,

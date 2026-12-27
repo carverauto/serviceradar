@@ -66,6 +66,8 @@ pub struct MessageView<'a> {
     pub late_admission_grant: Option<&'a str>,
     /// Borrowed `Sr-Edge-Transport-Provenance` header (edge records only).
     pub edge_transport_provenance: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    pub ruleset_id: Option<&'a str>,
     pub received_at_us: i64,
 }
 

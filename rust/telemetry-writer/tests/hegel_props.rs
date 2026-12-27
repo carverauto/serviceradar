@@ -380,6 +380,8 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
+        reply_to: None,
+        ruleset_id: None,
         received_at_us: 1_767_225_600_000_000,
     };
     let ctx = TransformContext {

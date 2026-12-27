@@ -141,8 +141,6 @@ pub enum IndexError {
         #[source]
         source: regex::Error,
     },
-    #[error("invalid match clause in rule {rule_id}: {reason}")]
-    InvalidMatchClause { rule_id: String, reason: String },
 }
 
 /// Zero-copy view over a log, event, or metric record with pre-extracted hot fields.
@@ -356,12 +354,7 @@ fn get_nested_str<'a>(map: Node<'a>, path: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn extract_ingest_subject(attrs: Node<'_>) -> Option<&str> {
-    get_nested_str(attrs, "serviceradar.ingest.subject").or_else(|| {
-        attrs
-            .get("serviceradar.ingest")
-            .and_then(Node::as_object)
-            .and_then(|nested| get_str(nested, "subject"))
-    })
+    get_str(attrs.get("serviceradar.ingest")?.as_object()?, "subject")
 }
 
 fn extract_event_type_from_attrs(attrs: Node<'_>) -> Option<&str> {

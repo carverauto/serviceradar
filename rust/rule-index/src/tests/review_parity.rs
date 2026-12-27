@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use super::{event_rule, log_rule, promo_rule};
 use crate::{
-    CompiledRuleIndex, IndexError, RecordView, RuleSetSnapshot, build_group, event_candidate,
-    log_matches, rule_matches_log, rule_matches_promotion,
+    CompiledRuleIndex, RecordView, RuleSetSnapshot, build_group, event_candidate,
+    rule_matches_log, rule_matches_promotion,
 };
 
 fn log_index(rules: Vec<crate::StatefulRule>) -> CompiledRuleIndex {
@@ -99,46 +99,6 @@ fn mixed_array_event_anchors_match_the_linear_scan() {
 }
 
 #[test]
-fn malformed_regex_predicates_fail_compilation_and_never_match_linearly() {
-    for (id, clause) in [
-        ("num-body-regex", json!({"body_regex": 123})),
-        ("arr-body-regex", json!({"body_regex": ["a"]})),
-        ("str-attr-regex", json!({"attribute_regex": "abc"})),
-        ("arr-attr-regex", json!({"attribute_regex": ["abc"]})),
-    ] {
-        let rule = log_rule(id, clause.clone(), &[]);
-        let err = CompiledRuleIndex::compile(RuleSetSnapshot {
-            version: 1,
-            log_rules: vec![rule],
-            ..Default::default()
-        })
-        .err()
-        .unwrap_or_else(|| panic!("{id} compiled"));
-        assert!(
-            matches!(&err, IndexError::InvalidMatchClause { rule_id, .. } if rule_id == id),
-            "{id}: {err:?}"
-        );
-
-        let log = json!({"body": "abc", "attributes": {"k": "abc"}});
-        assert!(
-            !log_matches(&log, clause.as_object().unwrap()),
-            "{id} matched linearly"
-        );
-    }
-
-    let null_regexes = log_rule(
-        "null-regexes",
-        json!({"body_regex": null, "attribute_regex": null, "service_name": "auth"}),
-        &[],
-    );
-    let idx = log_index(vec![null_regexes]);
-    assert_eq!(
-        indexed_log_ids(&idx, &json!({"service_name": "auth"})),
-        vec!["null-regexes"]
-    );
-}
-
-#[test]
 fn group_fallback_fields_skip_null_and_structured_values() {
     let record = json!({
         "service_name": null,
@@ -163,36 +123,6 @@ fn group_fallback_fields_skip_null_and_structured_values() {
     let primary = json!({"service_name": "auth", "log_provider": "edge-proxy"});
     let (group_key, _) = build_group(&["service_name".to_owned()], &primary).unwrap();
     assert_eq!(group_key, "service_name=auth");
-}
-
-#[test]
-fn promotion_rules_enforce_attribute_regex() {
-    let rule = promo_rule(
-        "p-admin",
-        10,
-        json!({"attribute_regex": {"http.path": "^/admin"}}),
-        json!({}),
-    );
-    let idx = CompiledRuleIndex::compile(RuleSetSnapshot {
-        version: 1,
-        promotion_rules: vec![rule.clone()],
-        ..Default::default()
-    })
-    .unwrap();
-
-    for (log, expected) in [
-        (
-            json!({"attributes": {"http": {"path": "/admin/users"}}}),
-            true,
-        ),
-        (json!({"attributes": {"http.path": "/admin"}}), true),
-        (json!({"attributes": {"http": {"path": "/public"}}}), false),
-        (json!({"attributes": {}}), false),
-    ] {
-        assert_eq!(rule_matches_promotion(&log, &rule), expected, "{log}");
-        let promoted = idx.match_log(&RecordView::from_log(&log)).promotions;
-        assert_eq!(!promoted.is_empty(), expected, "{log}");
-    }
 }
 
 #[test]
@@ -232,5 +162,26 @@ fn preview_matches_service_names_without_case_sensitive_filtering() {
     for (name, count) in [("Billing", 1), ("billing-api", 0)] {
         let log = json!({"service_name":name});
         assert_eq!(index.match_log(&RecordView::from_log(&log)).promotions.len(), count);
+    }
+}
+
+#[test]
+fn adjacent_integer_attributes_stay_distinct_in_routing_and_preview() {
+    for expected in [1_i128 << 53, -(1_i128 << 53), i128::from(u64::MAX) - 1] {
+        let clause = json!({"attribute_equals":{"sequence": expected}});
+        let rule = promo_rule("sequence", 1, clause.clone(), json!({}));
+        let index = CompiledRuleIndex::compile(RuleSetSnapshot {
+            version: 1,
+            log_rules: vec![log_rule("sequence-log", clause, &[])],
+            promotion_rules: vec![rule.clone()],
+            ..Default::default()
+        }).unwrap();
+        for (value, matches) in [(expected, true), (expected + expected.signum(), false)] {
+            let log = json!({"attributes":{"sequence":value}});
+            let result = index.match_log(&RecordView::from_log(&log));
+            assert_eq!(!result.candidates.is_empty(), matches);
+            assert_eq!(!result.promotions.is_empty(), matches);
+            assert_eq!(rule_matches_promotion(&log, &rule), matches);
+        }
     }
 }

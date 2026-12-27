@@ -120,7 +120,7 @@ fn bench_match_1000_rules(c: &mut Criterion) {
         "service_name": "svc-3",
         "severity_number": 17,
         "body": "synthetic error message",
-        "attributes": {"serviceradar.ingest.subject": "logs.app23.worker"}
+        "attributes": {"serviceradar.ingest": {"subject": "logs.app23.worker"}}
     });
     let log_view = RecordView::from_log(&log);
 
