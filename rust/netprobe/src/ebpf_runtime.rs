@@ -383,26 +383,37 @@ fn start_capture(
     // Load tail-call targets and populate tc_tail_calls BEFORE attaching the
     // TC classifiers so every ingress/egress packet reaches p0f (and, when
     // tap_active, the TC packet tap).
+    let (carrier_tap_names, conservative_tap_names): (Vec<String>, Vec<String>) = tap_names
+        .iter()
+        .cloned()
+        .partition(|name| default_route_carriers.is_confirmed_carrier(name));
     let tc_setup = setup_tc_tail_calls(ebpf, tap_active).and_then(|()| {
         attach_capture_tc_programs(
             ebpf,
-            &tap_names,
+            &carrier_tap_names,
+            &conservative_tap_names,
             &interface_names(&active_af_xdp_interfaces),
-            has_tap,
         )
     });
     match tc_setup {
-        Ok(true) => {}
-        Ok(false) => {
-            af_xdp_consumers = None;
-            unload_xdp_program(ebpf);
-            active_af_xdp_interfaces.clear();
+        Ok((conservative_active, mirror_active)) => {
+            if !conservative_active {
+                tap_interfaces.retain(|interface| {
+                    default_route_carriers.is_confirmed_carrier(&interface.name)
+                });
+            }
+            if !mirror_active {
+                af_xdp_consumers = None;
+                unload_xdp_program(ebpf);
+                active_af_xdp_interfaces.clear();
+            }
         }
         Err(err) => {
             unload_xdp_program(ebpf);
             return Err(err);
         }
     }
+    let tap_names = interface_names(&tap_interfaces);
     let active_af_xdp_names = interface_names(&active_af_xdp_interfaces);
 
     let allowlist_entries =
@@ -577,7 +588,7 @@ where
         Ok(value) => Ok(Some(value)),
         Err(err) if has_tap_interfaces => {
             log::warn!(
-                "netprobe AF_XDP/XDP mirror capture disabled on {}: {err:#}; default-route interface capture is unaffected",
+                "netprobe mirror capture disabled on {}: {err:#}; default-route interface capture is unaffected",
                 mirror_names.join(",")
             );
             Ok(None)
@@ -586,29 +597,38 @@ where
     }
 }
 
-// Loads each TC classifier exactly once, then attaches it to the default-route
-// tap interfaces and the dedicated mirror interfaces as separate groups. A tap
-// attach failure is fatal; a mirror attach failure in mixed mode detaches only
-// the mirror links and returns Ok(false) so the tap keeps running.
+// Loads each TC classifier exactly once, then attaches it to three groups in
+// order: confirmed default-route carriers, interfaces kept on the TC tap only
+// because discovery was incomplete, and dedicated mirrors. A carrier attach
+// failure is fatal. A later group's failure detaches only that group's links
+// and is reported as inactive while an earlier tap group remains attached;
+// with no surviving tap it is fatal. Returns (conservative tap active, mirrors
+// active).
 fn attach_capture_tc_programs<P: TcProgramSet>(
     programs: &mut P,
-    tap_names: &[String],
+    carrier_names: &[String],
+    conservative_names: &[String],
     mirror_names: &[String],
-    has_tap: bool,
-) -> Result<bool> {
+) -> Result<(bool, bool)> {
     for (name, _) in NETPROBE_TC_PROGRAMS {
         programs.load(name)?;
     }
-    if !tap_names.is_empty() {
-        attach_tc_programs(programs, tap_names)?;
+    if !carrier_names.is_empty() {
+        attach_tc_programs(programs, carrier_names)?;
     }
-    if mirror_names.is_empty() {
-        return Ok(true);
-    }
-    let mirror = isolate_mirror_setup(has_tap, mirror_names, || {
-        attach_tc_programs(programs, mirror_names)
-    })?;
-    Ok(mirror.is_some())
+    let conservative_active = conservative_names.is_empty()
+        || isolate_mirror_setup(!carrier_names.is_empty(), conservative_names, || {
+            attach_tc_programs(programs, conservative_names)
+        })?
+        .is_some();
+    let has_tap =
+        !carrier_names.is_empty() || (conservative_active && !conservative_names.is_empty());
+    let mirror_active = mirror_names.is_empty()
+        || isolate_mirror_setup(has_tap, mirror_names, || {
+            attach_tc_programs(programs, mirror_names)
+        })?
+        .is_some();
+    Ok((conservative_active, mirror_active))
 }
 
 struct MirrorBinding<C> {
@@ -1183,6 +1203,11 @@ fn attach_tc_programs<P: TcProgramSet>(programs: &mut P, interfaces: &[String]) 
 struct DefaultRouteCarriers {
     carriers: HashSet<String>,
     complete: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub fn confirmed_default_route_carriers() -> HashSet<String> {
+    DefaultRouteCarriers::discover().carriers
 }
 
 impl DefaultRouteCarriers {
@@ -3388,14 +3413,15 @@ mod mode_tests {
     #[test]
     fn tc_programs_load_once_and_attach_to_tap_and_mirror_groups() {
         let mut programs = FakeTcPrograms::default();
-        let mirror_active = attach_capture_tc_programs(
+        let (conservative_active, mirror_active) = attach_capture_tc_programs(
             &mut programs,
             &names(&["eth-default0"]),
+            &[],
             &names(&["eth-mirror1"]),
-            true,
         )
         .unwrap();
 
+        assert!(conservative_active);
         assert!(mirror_active);
         assert_eq!(
             programs.load_calls,
@@ -3418,11 +3444,11 @@ mod mode_tests {
             fail_attach: Some(("netprobe_tc_egress", "eth-mirror1")),
             ..FakeTcPrograms::default()
         };
-        let mirror_active = attach_capture_tc_programs(
+        let (_, mirror_active) = attach_capture_tc_programs(
             &mut programs,
             &names(&["eth-default0"]),
+            &[],
             &names(&["eth-mirror1"]),
-            true,
         )
         .unwrap();
 
@@ -3440,7 +3466,7 @@ mod mode_tests {
             ..FakeTcPrograms::default()
         };
         assert!(
-            attach_capture_tc_programs(&mut mirror_only, &[], &names(&["eth-mirror1"]), false)
+            attach_capture_tc_programs(&mut mirror_only, &[], &[], &names(&["eth-mirror1"]))
                 .is_err()
         );
         assert!(mirror_only.attached.is_empty());
@@ -3453,10 +3479,46 @@ mod mode_tests {
             attach_capture_tc_programs(
                 &mut tap_failure,
                 &names(&["eth-default0"]),
+                &[],
                 &names(&["eth-mirror1"]),
-                true,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn conservative_tc_attach_failure_is_isolated_only_behind_a_confirmed_carrier() {
+        let mut programs = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_egress", "eth-mirror1")),
+            ..FakeTcPrograms::default()
+        };
+        let (conservative_active, mirror_active) = attach_capture_tc_programs(
+            &mut programs,
+            &names(&["eth-default0"]),
+            &names(&["eth-mirror1"]),
+            &names(&["eth-mirror2"]),
+        )
+        .unwrap();
+
+        assert!(!conservative_active);
+        assert!(mirror_active);
+        assert_eq!(
+            programs.attached_interfaces(),
+            pairs(&[
+                ("netprobe_tc_egress", "eth-default0"),
+                ("netprobe_tc_egress", "eth-mirror2"),
+                ("netprobe_tc_ingress", "eth-default0"),
+                ("netprobe_tc_ingress", "eth-mirror2"),
+            ])
+        );
+
+        let mut no_carrier = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_egress", "eth-mirror1")),
+            ..FakeTcPrograms::default()
+        };
+        assert!(
+            attach_capture_tc_programs(&mut no_carrier, &[], &names(&["eth-mirror1"]), &[])
+                .is_err()
         );
     }
 

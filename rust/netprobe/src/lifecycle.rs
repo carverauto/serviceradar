@@ -17,9 +17,13 @@ pub trait StartupOps {
 
     fn assert_phase1_capabilities(&mut self) -> Result<()>;
     fn prepare_bpf_pin_directory(&mut self, path: &Path) -> Result<()>;
+    /// Opens one descriptor per allowlisted interface. An interface for which
+    /// `is_confirmed_carrier` is false may be skipped when it fails to open and
+    /// a confirmed carrier opened.
     fn open_capture_handles(
         &mut self,
         config: &Config,
+        is_confirmed_carrier: &dyn Fn(&str) -> bool,
     ) -> Result<PreOpenedCaptures<Self::Captures>>;
     /// Consumes the pre-open token, so the descriptors cannot be opened after
     /// the capabilities that open them are gone.
@@ -71,8 +75,12 @@ impl StartupOps for SystemStartupOps {
     fn open_capture_handles(
         &mut self,
         config: &Config,
+        is_confirmed_carrier: &dyn Fn(&str) -> bool,
     ) -> Result<PreOpenedCaptures<Self::Captures>> {
-        Ok(PreOpenedCaptures::new(CaptureHandles::open(config)?))
+        Ok(PreOpenedCaptures::new(CaptureHandles::open_isolating(
+            config,
+            is_confirmed_carrier,
+        )?))
     }
 
     fn drop_privileges(
@@ -101,7 +109,7 @@ where
         ops.prepare_bpf_pin_directory(&PathBuf::from(DEFAULT_BPF_PIN_DIR))?;
     }
 
-    let opened = ops.open_capture_handles(config)?;
+    let opened = ops.open_capture_handles(config, &|_| false)?;
     ops.drop_privileges(opened, drop_user, allow_root)
 }
 
@@ -110,6 +118,7 @@ pub fn prepare_ebpf_privileged_resources<O>(
     ops: &mut O,
     config: &Config,
     skip_cap_check: bool,
+    is_confirmed_carrier: &dyn Fn(&str) -> bool,
 ) -> Result<PreOpenedCaptures<O::Captures>>
 where
     O: StartupOps,
@@ -122,7 +131,7 @@ where
     // Opened here, in the privileged phase, and carried to the drop below.
     // The eBPF path used to skip this entirely, which left the capture
     // descriptors unopened on the branch a production host actually takes.
-    ops.open_capture_handles(config)
+    ops.open_capture_handles(config, is_confirmed_carrier)
 }
 
 #[cfg(target_os = "linux")]
@@ -193,6 +202,7 @@ mod tests {
         fn open_capture_handles(
             &mut self,
             _config: &Config,
+            _is_confirmed_carrier: &dyn Fn(&str) -> bool,
         ) -> Result<PreOpenedCaptures<Self::Captures>> {
             self.calls.push("open_captures");
             Ok(PreOpenedCaptures::new(2))
