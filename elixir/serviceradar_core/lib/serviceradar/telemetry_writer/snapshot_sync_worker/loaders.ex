@@ -75,7 +75,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
 
       q = query_fun || (&default_query/2)
 
-      {settings_result, settings_struct} = load_settings(settings_loader)
+      {settings_result, settings_struct} = load_settings(settings_loader, q)
       revision = if settings_struct, do: settings_struct.version
 
       results = %{
@@ -98,17 +98,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
 
   defdelegate axis_event_rules(), to: EnrichmentLoaders
 
-  defp load_settings(loader) do
-    case loader.() do
-      {:ok, %Settings{} = settings} ->
-        {{:ok, SnapshotPublisher.encode_settings_snapshot(settings)}, settings}
-
-      {:ok, nil} ->
-        defaults = Settings.defaults()
-        {{:ok, SnapshotPublisher.encode_settings_snapshot(defaults)}, defaults}
-
-      {:error, reason} ->
-        {{:error, reason}, nil}
+  defp load_settings(loader, query) do
+    with {:ok, value} <- loader.(),
+         {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(query) do
+      settings = value || Settings.defaults()
+      {{:ok, SnapshotPublisher.encode_settings_snapshot(settings, subjects)}, settings}
+    else
+      {:error, reason} -> {{:error, reason}, nil}
     end
   rescue
     error -> {{:error, error}, nil}

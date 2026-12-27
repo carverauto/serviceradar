@@ -532,6 +532,8 @@ services:
       # Set TELEMETRY_WRITER_ENABLED=true when running the telemetry-writer profile
       # so core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
       # state consumers alongside the Rust writer container.
+      - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
+      - AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT=${AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT:-${OTEL_LOGS_SUBJECT:-logs.otel}}
       - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-false}
       - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
       - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
@@ -901,6 +903,7 @@ services:
     environment:
       - CONFIG_SOURCE=file
       - CONFIG_PATH=/etc/serviceradar/log-collector.toml
+      - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     cap_add:
       - NET_BIND_SERVICE

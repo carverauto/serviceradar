@@ -266,7 +266,7 @@ pub(super) fn logical_dataset(subject: &str) -> DatasetId {
         DatasetId::OtelTraces
     } else if starts("metrics.") {
         DatasetId::Metrics
-    } else if starts("logs.") {
+    } else if starts("logs.") || subject == "events.otlp.logs" {
         DatasetId::Logs
     } else if starts("events.flow.attribution") {
         DatasetId::FlowAttributionUpdates
@@ -390,6 +390,7 @@ mod tests {
             ("events.syslog.processed", DatasetId::Default),
             ("events.flow.attribution", DatasetId::FlowAttributionUpdates),
             ("events.ocsf.processed", DatasetId::Events),
+            ("events.otlp.logs", DatasetId::Logs),
             ("logs.otel.processed", DatasetId::Logs),
             ("logs.custom.region.example", DatasetId::Logs),
             ("logs.v1.b017.custom.region.example", DatasetId::Logs),

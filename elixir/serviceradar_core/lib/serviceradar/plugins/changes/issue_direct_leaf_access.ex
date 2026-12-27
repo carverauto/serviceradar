@@ -13,8 +13,11 @@ defmodule ServiceRadar.Plugins.Changes.IssueDirectLeafAccess do
 
   @impl true
   def change(changeset, _opts, context) do
+    changeset = reconcile_logs_scope(changeset, context)
     assignment =
-      Map.put(changeset.data, :params, Ash.Changeset.get_attribute(changeset, :params) || %{})
+      changeset.data
+      |> Map.put(:params, Ash.Changeset.get_attribute(changeset, :params) || %{})
+      |> Map.put(:direct_subject_scope, Ash.Changeset.get_attribute(changeset, :direct_subject_scope))
 
     opts = [
       validity_days: Ash.Changeset.get_argument(changeset, :validity_days) || 30,
@@ -33,6 +36,22 @@ defmodule ServiceRadar.Plugins.Changes.IssueDirectLeafAccess do
         |> pending(reason)
         |> clear_identity_material()
         |> revoke_previous_identity(assignment, "direct leaf identity reissue failed")
+    end
+  end
+
+  defp reconcile_logs_scope(changeset, context) do
+    case changeset.data do
+      %{params: %{"output" => %{"backend" => "jetstream"}, "nats" => %{"subject" => "otel"} = nats} = params,
+        direct_subject_scope: scope}
+      when not is_map_key(nats, "logs_subject") ->
+        legacy = put_in(params, ["nats", "logs_subject"], "otel.logs")
+
+        if ServiceRadar.Edge.DirectLeafScope.build(legacy) == {:ok, scope},
+          do: ServiceRadar.Plugins.Changes.SetDirectLeafAccess.change(changeset, [], context),
+          else: changeset
+
+      _ ->
+        changeset
     end
   end
 

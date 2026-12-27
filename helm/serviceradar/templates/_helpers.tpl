@@ -2633,3 +2633,11 @@ dnsConfig:
           value: {{ $extraFlowSubjects | uniq | join "," | quote }}
         {{- end }}
 {{- end -}}
+
+{{- define "serviceradar.otelLogsSubject" -}}
+{{- $name := default "logs.otel" (default dict (default dict .Values.logCollector).otlp).logsSubject -}}
+{{- if or (hasPrefix "logs.normalized." $name) (not (regexMatch "^logs[.][a-zA-Z0-9_-]+([.][a-zA-Z0-9_-]+)*$" $name)) -}}
+{{- fail "logCollector.otlp.logsSubject must be a concrete logs subject" -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}

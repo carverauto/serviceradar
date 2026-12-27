@@ -101,8 +101,12 @@ fn owner_of(config: &jetstream::stream::Config) -> Option<&str> {
 
 #[test]
 fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
-    for (logs_subject, expected) in [(None, "logs.otel"), (Some("logs.custom".to_owned()), "logs.custom")] {
-        let config = NATSConfig { logs_subject, ..NATSConfig::default() };
+    for (subject, logs_subject, expected) in [
+        ("otel", None, "logs.otel"),
+        ("events.otlp", None, "events.otlp.logs"),
+        ("events.otlp", Some("logs.custom".to_owned()), "logs.custom"),
+    ] {
+        let config = NATSConfig { subject: subject.into(), logs_subject, ..NATSConfig::default() };
         let created = create_stream_config(&config);
         assert!(created.subjects.iter().any(|s| s == expected));
         let mut existing = created;

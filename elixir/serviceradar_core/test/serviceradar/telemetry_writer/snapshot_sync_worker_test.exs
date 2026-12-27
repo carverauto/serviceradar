@@ -33,6 +33,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
         )
 
       assert settings.version == 4
+      assert "logs.collector.only.example" in decode_ok(results["settings"])["otlp_log_subjects"]
 
       assert Enum.all?(
                SnapshotPublisher.snapshot_names(),
@@ -339,6 +340,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
   defp fake_snapshot_query(sql, jdm) do
     cond do
+      sql =~ "FROM platform.addon_assignments" ->
+        {:ok, %{rows: [["events.otlp", "logs.collector.only.example"]]}}
+
       sql =~ "FROM platform.stateful_alert_rules" ->
         {:ok,
          %{

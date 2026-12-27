@@ -412,6 +412,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
 
   defp ordered_specs(streams, opts) do
+    subjects = Keyword.get_lazy(opts, :otlp_log_subjects, &ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured/0)
     for source <- streams,
         source.name in @ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
@@ -426,7 +427,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         cond do
           spec.block != 0 -> partitioned
           prefix == source.subject -> [source.subject, partitioned]
-          true -> [partitioned | legacy_filters(prefix, [source.subject])]
+          true -> [partitioned | legacy_filters(prefix, subjects)]
         end
 
       %{spec |
@@ -436,19 +437,6 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         filter_subject: filters
       }
     end
-  end
-
-  def otlp_log_subjects, do: otlp_log_subjects(for s <- ServiceRadar.EventWriter.Config.load().streams, s.name == "LOGS", do: s.subject)
-
-  defp otlp_log_subjects(extra) do
-    names = ~w(OTEL_LOGS_SUBJECT NATS_LOGS_SUBJECT AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT)
-    for value <- extra ++ Enum.map(names, &System.get_env/1),
-        is_binary(value),
-        name = String.trim(value),
-        String.starts_with?(name, "logs."),
-        not String.contains?(name, ["*", ">"]),
-        uniq: true,
-        do: name
   end
 
   defp legacy_filters(prefix, subjects) do
@@ -466,11 +454,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     extra =
       case prefix do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
-        "logs" ->
-          for name <- otlp_log_subjects(subjects),
-              ["logs", root, _, _ | _] <- [String.split(name, ".")],
-              root not in roots,
-              not Regex.match?(~r/^logs\.v1\.b[0-9]{3}\./, name),
+        family when family in ["logs", "events"] ->
+          for name <- subjects,
+              [head, root | rest] = String.split(name, "."),
+              not Regex.match?(~r/^(logs|events)\.v1\.b[0-9]{3}\./, name),
+              (head == family and length(rest) >= 2 and root not in roots) or
+                (family == "logs" and head not in ["logs", "events"]),
               do: name
         _ -> []
       end

@@ -343,12 +343,13 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     for (subject, schema) in [
         ("logs.otel", None),
         ("logs.custom", None),
+        ("events.otlp.logs", None),
         ("logs.v1.b005.custom", None),
         ("logs.normalized.syslog", Some("otlp-normalized-v1")),
     ] {
         let mut m = msg(subject, &req);
         m.log_schema = schema;
-        m.content_type = subject.ends_with(".custom").then_some("application/x-protobuf");
+        m.content_type = (subject.ends_with(".custom") || subject == "events.otlp.logs").then_some("application/x-protobuf");
         let mut sinks_a = ndjson_sinks();
         let mut sinks_b = ndjson_sinks();
         assert_eq!(run(&m, &mut sinks_a), TransformOutcome::Stored);

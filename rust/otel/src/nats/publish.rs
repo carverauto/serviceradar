@@ -279,7 +279,7 @@ impl TelemetryOutput for NATSOutput {
                 device_ids.len(),
             );
             self.publish_chunk(
-                logs_subject,
+                logs_subject.as_ref(),
                 payload,
                 "logs",
                 Some(build_headers(ctx.identity.as_deref(), &device_ids)),

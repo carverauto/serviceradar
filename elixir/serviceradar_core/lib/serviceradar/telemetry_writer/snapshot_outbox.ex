@@ -7,9 +7,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotOutbox do
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
 
   def enqueue(settings) do
-    payload = SnapshotPublisher.encode_settings_snapshot(settings)
-
-    with {:ok, event} <- SnapshotPublisher.outbox_event("settings", settings.version, payload),
+    with {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(),
+         payload = SnapshotPublisher.encode_settings_snapshot(settings, subjects),
+         {:ok, event} <- SnapshotPublisher.outbox_event("settings", settings.version, payload),
          {:ok, _} <- Repo.insert(new(Map.take(event, [:snapshot_name, :version, :sha256])), prefix: "platform") do
       :ok
     end

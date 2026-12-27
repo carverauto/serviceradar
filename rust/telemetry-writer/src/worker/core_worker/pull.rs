@@ -421,21 +421,8 @@ impl CoreWorker {
                 if grant_msgs == 0 || grant_bytes == 0 {
                     return processed > 0;
                 }
-                let end = session.next_heartbeat().map_or(deadline, |at| at.min(deadline));
-                if Instant::now() >= end { return processed > 0; }
-                let mut session = self.bindings[bi].session.take().expect("bound session");
-                let result = {
-                    let pull = session.pull(grant_msgs, grant_bytes);
-                    tokio::pin!(pull);
-                    match pull.as_mut().now_or_never() {
-                        Some(result) => Some(result),
-                        None => super::acks::broker_wait(
-                            &mut self.bindings, &mut self.shutdown_rx, false, end, pull,
-                        ).await,
-                    }
-                };
+                let result = self.issue_pull(bi, grant_msgs, grant_bytes).await;
                 let state = &mut self.bindings[bi];
-                state.session = Some(session);
                 let Some(result) = result else { return processed > 0 };
                 match result {
                     Ok(None) => return processed > 0,
@@ -476,6 +463,28 @@ impl CoreWorker {
                 }
             }
         }
+    }
+
+    async fn issue_pull(
+        &mut self, bi: usize, grant_msgs: usize, grant_bytes: usize,
+    ) -> Option<jetstream_pull::Result<Option<jetstream_pull::EffectivePull>>> {
+        let wait = self.leases.maintenance_wait().min(Duration::from_secs(2));
+        let end = Instant::now() + wait;
+        let end = self.bindings[bi].session.as_ref()?.next_heartbeat().map_or(end, |at| at.min(end));
+        if Instant::now() >= end { return None; }
+        let mut session = self.bindings[bi].session.take().expect("bound session");
+        let result = {
+            let pull = session.pull(grant_msgs, grant_bytes);
+            tokio::pin!(pull);
+            match pull.as_mut().now_or_never() {
+                Some(result) => Some(result),
+                None => super::acks::broker_wait(
+                    &mut self.bindings, &mut self.shutdown_rx, false, end, pull,
+                ).await,
+            }
+        };
+        self.bindings[bi].session = Some(session);
+        result
     }
 
     /// Cancels every open pull so nothing new arrives while draining.

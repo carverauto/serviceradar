@@ -132,8 +132,12 @@ where
 }
 
 impl NATSConfig {
-    fn effective_logs_subject(&self) -> &str {
-        self.logs_subject.as_deref().unwrap_or("logs.otel")
+    fn effective_logs_subject(&self) -> std::borrow::Cow<'_, str> {
+        match self.logs_subject.as_deref() {
+            Some(name) => name.into(),
+            None if self.subject == "otel" => "logs.otel".into(),
+            None => format!("{}.logs", self.subject).into(),
+        }
     }
 
     /// Applies the `SERVICERADAR_JS_<STREAM>_MAX_BYTES` and

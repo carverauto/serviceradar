@@ -2139,6 +2139,7 @@ logCollector:
   # true`). The OTLP/HTTP listener (4318) reuses the same certificate unless
   # otlp.http.tlsEnabled=false (plaintext, for TLS-terminating gateways).
   otlp:
+    logsSubject: logs.otel
     # Collector-side OTLP/HTTP (4318) listener settings rendered into
     # otel.toml ([server.http]). Independent from service.http below, which
     # only controls whether the Service exposes the 4318 port.

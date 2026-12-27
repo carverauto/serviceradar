@@ -18,9 +18,7 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
   @spec build(map()) :: {:ok, scope()} | {:error, atom()}
   def build(params) when is_map(params) do
     with nats when is_map(nats) <- map_value(params, :nats),
-         {:ok, subject} <- valid_subject(nats, :subject, @default_subject),
-         {:ok, logs_subject} <-
-           valid_subject(nats, :logs_subject, "#{subject}.logs"),
+         {:ok, subject, logs_subject} <- subjects(map_value(nats, :subject), map_value(nats, :logs_subject)),
          {:ok, stream} <- valid_stream(nats) do
       {:ok,
        %{
@@ -70,8 +68,18 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
 
   defp match_tokens?(_subject, _pattern), do: false
 
-  defp valid_subject(nats, key, default) do
-    value = map_value(nats, key) || default
+  def subjects(prefix, explicit) do
+    with {:ok, subject} <- valid_subject(prefix, @default_subject),
+         {:ok, logs} <- valid_subject(explicit, default_logs_subject(subject)) do
+      {:ok, subject, logs}
+    end
+  end
+
+  defp default_logs_subject("otel"), do: "logs.otel"
+  defp default_logs_subject(subject), do: "#{subject}.logs"
+
+  defp valid_subject(input, default) do
+    value = input || default
 
     if valid_subject_name?(value) do
       {:ok, value}

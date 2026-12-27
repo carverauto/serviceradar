@@ -290,10 +290,12 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
 
   @doc "Encodes `Settings` into JSON matching `TelemetryWriterSettingsSnapshot`."
   @spec encode_settings_snapshot(Settings.t() | map()) :: binary()
-  def encode_settings_snapshot(%{} = settings) do
+  def encode_settings_snapshot(settings), do: encode_settings_snapshot(settings, ServiceRadar.TelemetryWriter.OtlpLogSubjects.configured())
+
+  def encode_settings_snapshot(%{} = settings, subjects) do
     settings
     |> Settings.to_snapshot_map()
-    |> Map.put("otlp_log_subjects", ServiceRadar.TelemetryWriter.StateStreamSpec.otlp_log_subjects())
+    |> Map.put("otlp_log_subjects", subjects)
     |> Jason.encode!()
   end
 

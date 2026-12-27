@@ -33,8 +33,11 @@ defmodule ServiceRadar.Edge.DirectLeafScopeTest do
   end
 
   test "uses the configured base subject for the derived logs subject" do
-    assert {:ok, scope} = DirectLeafScope.build(%{"nats" => %{"subject" => "edge.telemetry"}})
-    assert Enum.at(scope["publish"], 2) == "edge.telemetry.logs"
+    for {prefix, expected} <- [{"otel", "logs.otel"}, {"events.otlp", "events.otlp.logs"},
+                               {"edge.telemetry", "edge.telemetry.logs"}] do
+      assert {:ok, scope} = DirectLeafScope.build(%{"nats" => %{"subject" => prefix}})
+      assert Enum.at(scope["publish"], 2) == expected
+    end
   end
 
   test "rejects wildcard, reserved, and malformed subjects" do

@@ -116,7 +116,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
-         ordered = StateStreamSpec.ordered_specs(pull_opts),
+         ordered = StateStreamSpec.ordered_specs(Keyword.merge(opts, pull_opts)),
          :ok <- ensure_ordered_subjects(request_fun, ordered) do
       ensure_durables(request_fun, ordered)
     end
@@ -177,7 +177,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp run_reconcile(state) do
     with true <- ClusterStatus.coordinator?(),
          {:ok, request_fun} <- resolve_request_fun(state),
+         {:ok, subjects} <- ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(),
          :ok <- reconcile_settings(request_fun, Settings.get_settings(),
+           otlp_log_subjects: subjects,
            profile: state.profile,
            replicas: state.replicas,
            snmp_traps_max_bytes: state.snmp_traps_max_bytes

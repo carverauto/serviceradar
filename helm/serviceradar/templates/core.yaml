@@ -528,6 +528,10 @@ spec:
         # EventWriter consumes NATS JetStream and persists records (incl. edge
         # anomaly verdicts on signals.analytics.predictions.*) into CNPG. Default on
         # so anomaly findings/alerts surface without per-deployment extraEnv.
+        - name: OTEL_LOGS_SUBJECT
+          value: {{ include "serviceradar.otelLogsSubject" . | quote }}
+        - name: AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT
+          value: {{ include "serviceradar.otelLogsSubject" . | quote }}
         - name: EVENT_WRITER_ENABLED
           value: {{ include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" | quote }}
         {{- if include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" }}

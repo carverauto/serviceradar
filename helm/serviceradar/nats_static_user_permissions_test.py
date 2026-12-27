@@ -213,6 +213,13 @@ class BmpSessionPermissionsTest(unittest.TestCase):
 
 
 class NormalizedLogSubjectTest(unittest.TestCase):
+    def test_custom_otlp_log_grant_is_exact(self):
+        subject = "logs.collector.only.example"
+        users = render_static_users({"logCollector.otlp.logsSubject": subject})
+        collector = next(u for u in users if u["user"].startswith(LOG_COLLECTOR + ","))
+        self.assertTrue(may_publish(collector, subject))
+        self.assertFalse(may_publish(collector, "logs.collector.only.other"))
+
     def test_only_the_log_collector_may_publish_normalized_logs(self):
         for rendering, values in RENDERINGS.items():
             with self.subTest(rendering=rendering):

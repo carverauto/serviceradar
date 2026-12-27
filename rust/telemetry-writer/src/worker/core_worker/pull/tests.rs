@@ -278,3 +278,63 @@ fn staggered_idle_expirations_fund_a_large_delivery() {
         assert!(grant(&caps, 1).1 > 0);
     }
 }
+
+#[tokio::test]
+async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_turn() {
+    use crate::worker::{WorkerPool, WriterConfig};
+    use async_nats::jetstream;
+    use futures::StreamExt;
+
+    let nats = crate::test_nats::start_nats().await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.ordered_block_ids = vec![0];
+    let pool = WorkerPool::new(cfg.clone());
+    let mut worker = super::CoreWorker::new(
+        0, cfg, pool.snapshots(), pool.epochs(), pool.cutover_gate(),
+        pool.health_state(), pool.shutdown_signal(),
+    );
+    let stream = nats.js.create_stream(jetstream::stream::Config {
+        name: "RECOVERY".into(),
+        subjects: vec!["example.logs".into()],
+        ..Default::default()
+    }).await.unwrap();
+    stream.create_consumer(jetstream::consumer::pull::Config {
+        durable_name: Some("ordered".into()),
+        ack_wait: Duration::from_millis(150),
+        ..Default::default()
+    }).await.unwrap();
+    nats.js.publish("example.logs", "held".into()).await.unwrap().await.unwrap();
+    let bind = |js| jetstream_pull::BindOnlyConsumer::new(
+        js, "RECOVERY", "ordered", Default::default(),
+    ).unwrap().into_session_with_retry(true);
+    let mut first = bind(nats.js.clone()).await.unwrap();
+    first.pull(1, 1 << 20).await.unwrap().unwrap();
+    let delivery = first.next_message().await.unwrap().unwrap();
+    drop(first);
+
+    let client = nats.client.clone();
+    let mut requests = client.subscribe("SLOW.>").await.unwrap();
+    client.flush().await.unwrap();
+    let proxy = tokio::spawn(async move {
+        while let Some(req) = requests.next().await {
+            let tail = req.subject.as_str().strip_prefix("SLOW.").unwrap();
+            if tail.starts_with("CONSUMER.INFO.") {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            client.publish_with_reply(format!("$JS.API.{tail}"), req.reply.unwrap(), req.payload)
+                .await.unwrap();
+        }
+    });
+    let slow = jetstream::with_prefix(nats.client.clone(), "SLOW");
+    let session = tokio::time::timeout(Duration::from_secs(3), bind(slow)).await.unwrap().unwrap();
+    worker.bindings[0].session = Some(session);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let start = Instant::now();
+    worker.issue_pull(0, 1, 1 << 20).await.expect("recovery cancelled").unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(50));
+    let msg = worker.bindings[0].session.as_mut().unwrap()
+        .next_message_timeout(Duration::from_secs(2)).await.unwrap().unwrap();
+    assert_eq!(msg.handle.stream_sequence, delivery.handle.stream_sequence);
+    proxy.abort();
+}

@@ -181,8 +181,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       end
 
       for {key, value} <- [
-            {"OTEL_LOGS_SUBJECT", "logs.collector.only.example"},
-            {"NATS_LOGS_SUBJECT", "logs.export.custom.example"},
+            {"OTEL_LOGS_SUBJECT", "logs.deployed.custom.example"},
             {"AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", "logs.custom.region.example"}
           ] do
         previous = System.get_env(key)
@@ -190,14 +189,16 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         on_exit(fn -> if previous, do: System.put_env(key, previous), else: System.delete_env(key) end)
       end
 
-      assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)
+      query = fn _, [] -> {:ok, %{rows: [["events.otlp", "logs.collector.only.example"]]}} end
+      assert {:ok, subjects} = ServiceRadar.TelemetryWriter.OtlpLogSubjects.load(query)
+      assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact, otlp_log_subjects: subjects)
       snapshot =
         ServiceRadar.TelemetryWriter.Settings.defaults()
-        |> ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_settings_snapshot()
+        |> ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_settings_snapshot(subjects)
         |> Jason.decode!()
 
-      assert "logs.export.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.collector.only.example" in snapshot["otlp_log_subjects"]
+      assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
       health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
@@ -251,7 +252,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert "#{subject}.v1.>" in st.streams["events"]["config"]["subjects"]
       end
 
-      for {subject, expected} <- [{"logs.export.custom.example", [0]}, {"logs.collector.only.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
+      for {subject, expected} <- [{"logs.collector.only.example", [0]}, {"logs.deployed.custom.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
                                   {"logs.v1.b017.example", [17]}, {"logs.v1.b127.example", [127]}] do
         matches = for block <- 0..127,
                       token = String.pad_leading(Integer.to_string(block), 3, "0"),
@@ -273,6 +274,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert :ok =
                StateStreamReconciler.reconcile_with(request,
                  profile: :compact,
+                 otlp_log_subjects: subjects,
                  max_bytes: 512_000_000
                )
 

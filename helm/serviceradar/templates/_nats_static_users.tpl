@@ -419,7 +419,7 @@ _INBOX.media-worker
       - "logs.syslog"
       - "logs.normalized.>"
       - "otel.>"
-      - "logs.otel"
+      - {{ include "serviceradar.otelLogsSubject" . | quote }}
       - "rum.beacons.>"
       - "metrics.rum.>"
       - "config.rum.policy.snapshot"
@@ -441,7 +441,7 @@ _INBOX.media-worker
     allow: ["$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-otel,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
-    allow: ["otel.>", "logs.otel", "rum.beacons.>", "metrics.rum.>", "config.rum.policy.snapshot", "$JS.API.>"]
+    allow: ["otel.>", {{ include "serviceradar.otelLogsSubject" . | quote }}, "rum.beacons.>", "metrics.rum.>", "config.rum.policy.snapshot", "$JS.API.>"]
   subscribe:
     allow: ["config.rum.policy.updates", "$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-trapd,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"

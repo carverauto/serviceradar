@@ -9,6 +9,25 @@ templates:
 release:
   namespace: serviceradar-test
 tests:
+  - it: shares the deployed collector log subject with Core and its relay
+    template: templates/core.yaml
+    set:
+      logCollector.otlp.logsSubject: logs.collector.only.example
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_LOGS_SUBJECT
+            value: logs.collector.only.example
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT
+            value: logs.collector.only.example
+
   - it: rejects application credentials using the dedicated writer login
     template: templates/telemetry-writer.yaml
     set:

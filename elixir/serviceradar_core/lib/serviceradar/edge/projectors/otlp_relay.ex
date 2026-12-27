@@ -285,6 +285,8 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
     ]
   end
 
+  def logs_subject, do: subjects([])[:logs]
+
   defp subjects(opts) do
     config =
       :serviceradar_core

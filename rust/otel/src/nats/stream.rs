@@ -99,7 +99,7 @@ fn required_subjects(config: &NATSConfig) -> Vec<String> {
         format!("{}.traces.>", config.subject),
         format!("{}.metrics.>", config.subject),
         "rum.beacons.>".to_string(),
-        config.effective_logs_subject().to_owned(),
+        config.effective_logs_subject().into_owned(),
     ]
 }
 

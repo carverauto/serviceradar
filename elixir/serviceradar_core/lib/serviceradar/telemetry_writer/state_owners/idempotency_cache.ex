@@ -30,13 +30,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache do
     now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
     case :ets.lookup(table, {family, idempotency_key}) do
-      [{_key, expires_at_ms}] when expires_at_ms > now_ms ->
-        true
-
-      [{key, _expired_at_ms}] ->
-        :ets.delete(table, key)
-        false
-
+      [{_key, expires_at_ms, _order}] -> expires_at_ms > now_ms
       [] ->
         false
     end
@@ -53,70 +47,71 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache do
     max_entries = Keyword.get(opts, :max_entries, @default_max_entries)
     now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
-    maybe_trim(table, max_entries, now_ms)
-    :ets.insert(table, {{family, idempotency_key}, now_ms + ttl_ms})
-    :ok
-  rescue
-    ArgumentError -> :ok
+    call(table, {:record, {family, idempotency_key}, now_ms + ttl_ms, max_entries}, :ok)
   end
 
   @doc "Deletes expired entries from `table` and returns the count removed."
   @spec prune(atom(), integer()) :: non_neg_integer()
   def prune(table \\ @table, now_ms \\ System.monotonic_time(:millisecond)) do
-    :ets.select_delete(table, [{{:_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}])
-  rescue
-    ArgumentError -> 0
+    call(table, {:prune, now_ms}, 0)
+  end
+
+  defp call(table, request, fallback) do
+    case :ets.info(table, :owner) do
+      :undefined -> fallback
+      owner -> GenServer.call(owner, request)
+    end
+  catch
+    :exit, _ -> fallback
   end
 
   @impl true
   def init(opts) do
     table = Keyword.get(opts, :table, @table)
-    prune_interval_ms = Keyword.get(opts, :prune_interval_ms, @default_prune_interval_ms)
-
-    if :ets.whereis(table) == :undefined do
-      :ets.new(table, [
-        :set,
-        :public,
-        :named_table,
-        read_concurrency: true,
-        write_concurrency: true
-      ])
-    end
-
-    if prune_interval_ms > 0, do: Process.send_after(self(), :prune, prune_interval_ms)
-    {:ok, %{table: table, prune_interval_ms: prune_interval_ms}}
+    interval = Keyword.get(opts, :prune_interval_ms, @default_prune_interval_ms)
+    :ets.new(table, [:set, :protected, :named_table, read_concurrency: true])
+    order = :ets.new(:eviction_order, [:private, :ordered_set])
+    if interval > 0, do: Process.send_after(self(), :prune, interval)
+    {:ok, %{table: table, order: order, interval: interval}}
   end
 
   @impl true
-  def handle_info(:prune, %{table: table, prune_interval_ms: interval} = state) do
-    prune(table)
+  def handle_call({:record, key, expiry, capacity}, _, %{table: table, order: order} = state) do
+    case :ets.lookup(table, key) do
+      [{_, _, old}] -> :ets.delete(order, old)
+      [] -> :ok
+    end
+
+    id = System.unique_integer([:monotonic])
+    :ets.insert(order, {id, key})
+    :ets.insert(table, {key, expiry, id})
+
+    if :ets.info(table, :size) > capacity do
+      [{_, oldest}] = :ets.take(order, :ets.first(order))
+      :ets.delete(table, oldest)
+    end
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:prune, now}, _, state), do: {:reply, expire(state, now), state}
+
+  @impl true
+  def handle_info(:prune, %{interval: interval} = state) do
+    expire(state, System.monotonic_time(:millisecond))
     if interval > 0, do: Process.send_after(self(), :prune, interval)
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp maybe_trim(table, max_entries, now_ms) do
-    case :ets.info(table, :size) do
-      size when is_integer(size) and size >= max_entries ->
-        prune(table, now_ms)
-        evict_if_still_full(table, max_entries)
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp evict_if_still_full(table, max_entries) do
-    case :ets.info(table, :size) do
-      size when is_integer(size) and size >= max_entries ->
-        case :ets.first(table) do
-          :"$end_of_table" -> :ok
-          key -> :ets.delete(table, key)
-        end
-
-      _ ->
-        :ok
+  defp expire(%{table: table, order: order}, now) do
+    expired = :ets.select(table, [{{:_, :"$1", :"$2"}, [{:"=<", :"$1", now}], [:"$2"]}])
+    for id <- expired, reduce: 0 do
+      count ->
+        [{_, key}] = :ets.take(order, id)
+        :ets.delete(table, key)
+        count + 1
     end
   end
 end

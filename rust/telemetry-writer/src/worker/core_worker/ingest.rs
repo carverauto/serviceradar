@@ -61,7 +61,15 @@ impl CoreWorker {
                 &long
             }
         } else { raw };
-        let routed = logical_dataset(subject);
+        let routed = if self.bindings[bi].binding.dataset == DatasetId::Logs
+            || (subject.starts_with("events.") && self.snapshots.settings.load().is_some_and(|s| {
+                s.value.otlp_log_subjects.iter().any(|name| name == subject)
+            }))
+        {
+            DatasetId::Logs
+        } else {
+            logical_dataset(subject)
+        };
         let dataset = if self.active.contains(&routed) {
             routed
         } else {

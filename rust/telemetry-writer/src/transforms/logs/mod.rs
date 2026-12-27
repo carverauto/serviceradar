@@ -83,13 +83,14 @@ pub fn transform(
             _ => name.strip_prefix("logs."),
         }
     }
-    let configured = tail(subject).is_some_and(|suffix| {
-        suffix == "otel"
-            || msg.content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
-            || ctx.snapshots.settings.load().is_some_and(|settings| {
-                settings.value.otlp_log_subjects.iter().any(|s| tail(s) == Some(suffix))
+    let suffix = tail(subject);
+    let configured = suffix == Some("otel")
+        || msg.content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
+        || ctx.snapshots.settings.load().is_some_and(|settings| {
+            settings.value.otlp_log_subjects.iter().any(|s| {
+                s == subject || (suffix.is_some() && tail(s) == suffix)
             })
-    });
+        });
     if !configured {
         return Ok(TransformOutcome::DeadLetter {
             reason: "non_json_log_payload".to_owned(),
