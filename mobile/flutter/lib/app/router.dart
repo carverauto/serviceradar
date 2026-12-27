@@ -180,7 +180,8 @@ final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
 /// The active session for camera playback, kept while App Lock is engaged so
 /// an open camera and its PiP survive a lock; requests stay gated by the lock.
 /// Sign-out, an installation change, or a session that ends while unlocked
-/// clears it.
+/// clears it, and a session for another account (a new fleet cache scope)
+/// replaces it.
 final cameraSessionProvider =
     NotifierProvider<CameraSessionNotifier, ActiveApiSession?>(
       CameraSessionNotifier.new,
@@ -195,7 +196,12 @@ class CameraSessionNotifier extends Notifier<ActiveApiSession?> {
       if (next.isLoading) return;
       final session = next.value;
       if (session != null) {
-        if (state?.baseUri != session.baseUri) state = session;
+        final retained = state;
+        if (retained == null ||
+            retained.baseUri != session.baseUri ||
+            retained.fleetCacheScope != session.fleetCacheScope) {
+          state = session;
+        }
       } else if (!ref.read(appLockStateProvider).isLocked) {
         state = null;
       }
@@ -924,6 +930,7 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
 
     if (camera != null) {
       return CameraDetailScreen(
+        key: ObjectKey(s),
         camera: camera,
         api: cameraApi,
         snapshotQueue: snapshotQueue,
@@ -940,6 +947,7 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
       );
     }
     return CameraDetailRouteLoader(
+      key: ObjectKey(s),
       cameraId: widget.cameraId,
       api: cameraApi,
       snapshotQueue: snapshotQueue,

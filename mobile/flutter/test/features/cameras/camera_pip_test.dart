@@ -969,7 +969,7 @@ void main() {
 
   group('CameraDetailScreen + AppLockGate PiP integration', () {
     testWidgets(
-      'the production camera route keeps its screen through App Lock and unlock, and sign-out disposes it',
+      'the production camera route keeps its screen through App Lock and unlock, an account switch replaces it, and sign-out disposes it',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -1038,6 +1038,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         final screen = find.byType(CameraDetailScreen, skipOffstage: false);
         final original = tester.state(screen);
+        final originalApi = container.read(cameraApiProvider);
+        final originalQueue = container.read(cameraSnapshotQueueProvider);
+        expect(originalApi, isNotNull);
+        expect(originalQueue, isNotNull);
 
         container.read(appLockStateProvider.notifier).lock();
         await tester.pump();
@@ -1057,11 +1061,32 @@ void main() {
         expect(original.mounted, isTrue);
         expect(tester.state(screen), same(original));
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+        expect(container.read(cameraApiProvider), same(originalApi));
+        expect(
+          container.read(cameraSnapshotQueueProvider),
+          same(originalQueue),
+        );
+
+        await InstallationStore(store)
+            .rotateFleetCacheScope('inst-synthetic-pip');
+        container.invalidate(activeApiSessionProvider);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final switchedApi = container.read(cameraApiProvider);
+        expect(switchedApi, isNotNull);
+        expect(switchedApi, isNot(same(originalApi)));
+        expect(
+          container.read(cameraSnapshotQueueProvider),
+          isNot(same(originalQueue)),
+        );
+        expect(original.mounted, isFalse);
+        final switched = tester.state(screen);
+        expect(switched, isNot(same(original)));
 
         container.read(signOutGenerationProvider.notifier).bump();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(original.mounted, isFalse);
+        expect(switched.mounted, isFalse);
       },
     );
 
