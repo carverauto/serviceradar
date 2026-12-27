@@ -30,7 +30,9 @@ fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_buck
     let res = translate_pg(
         r#"in:devices ip:"192.0.2.0/24" vendor:"Acme" stats:"count() as n by network,availability_changed_at""#,
     );
-    assert!(res.sql.contains("pg_input_is_valid"), "{}", res.sql);
+    assert!(!res.sql.contains("pg_input_is_valid"), "{}", res.sql);
+    assert!(res.sql.contains("split_part(ip, ',', 1)"), "{}", res.sql);
+    assert!(res.sql.contains("~ '\\A"), "{}", res.sql);
     assert!(res.sql.contains("<<= $1::text::cidr"), "{}", res.sql);
     assert!(res.sql.contains("vendor_name = $2"), "{}", res.sql);
     assert!(res.sql.contains("network(set_masklen("), "{}", res.sql);
@@ -38,7 +40,7 @@ fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_buck
     assert!(res.sql.contains("64)))"), "{}", res.sql);
     assert!(
         res.sql
-            .contains("availability_changed_at AT TIME ZONE 'UTC'"),
+            .contains("date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC'"),
         "{}",
         res.sql
     );
