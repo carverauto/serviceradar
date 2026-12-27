@@ -13,10 +13,6 @@ use std::sync::Arc;
 /// One module for each name, because `mib-rs` knows modules by name only.
 pub(crate) type Closure = BTreeMap<Arc<str>, ModuleId>;
 
-/// The modules that write an old name, and that name, when neither their pack nor the standard
-/// modules have the module that replaced it. Another vendor can still have brought that.
-pub(crate) type Replaced = BTreeSet<(ModuleId, String)>;
-
 /// The module that a name stands for. There is none when `mib-rs` brings the module itself,
 /// or when an old name stands only for the module that replaced it.
 type Meaning = Option<ModuleId>;
@@ -25,8 +21,6 @@ type Meaning = Option<ModuleId>;
 #[derive(Clone, Default)]
 struct Found {
     meanings: Vec<(Arc<str>, Meaning)>,
-    /// Only the old module is here, and not the one that replaced it.
-    replaced: bool,
     /// The modules are in an unrelated pack.
     foreign: bool,
 }
@@ -53,7 +47,7 @@ pub(crate) fn closure(
     library: &mut Library,
     pack: usize,
     findings: &mut Vec<Finding>,
-) -> Result<(Closure, Replaced), CompileError> {
+) -> Result<Closure, CompileError> {
     let own: Vec<ModuleId> = library.modules_of(pack).collect();
     let mut decided: BTreeMap<Arc<str>, Meaning> = own
         .iter()
@@ -62,7 +56,6 @@ pub(crate) fn closure(
     let mut pending: BTreeSet<_> = own.iter().map(|&id| turn(library, pack, id)).collect();
     let mut found: HashMap<(usize, String), Found> = HashMap::new();
     let mut same_text = Vec::new();
-    let mut replaced = Replaced::new();
     while let Some((.., writer)) = pending.pop_first() {
         for wanted in names_in(library, writer) {
             let found = look_up(library, &mut found, writer, &wanted)?.clone();
@@ -71,9 +64,6 @@ pub(crate) fn closure(
                 let reason = format!("no pack has the module {}", wanted.module);
                 let kind = FindingKind::MissingImport;
                 findings.push(finding(library, kind, writer, &wanted, reason));
-            }
-            if found.replaced {
-                replaced.insert((writer, wanted.module.clone()));
             }
             for (module, meaning) in &found.meanings {
                 let used = match decided.get(module) {
@@ -125,8 +115,7 @@ pub(crate) fn closure(
         }
     }
     let modules = decided.into_iter();
-    let closure = modules.filter_map(|(name, id)| Some((name, id?))).collect();
-    Ok((closure, replaced))
+    Ok(modules.filter_map(|(name, id)| Some((name, id?))).collect())
 }
 
 /// The place of a module in the order in which modules decide what names mean.
@@ -196,12 +185,10 @@ fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, Compile
         || names.iter().any(|name| is_base_module(name))
     {
         // Another pack still decides about the replacement when only the old module is here.
-        let all = meanings.len();
         meanings.retain(|(other, meaning): &(Arc<str>, Meaning)| {
             meaning.is_some() || **other == *name || is_base_module(other)
         });
         return Ok(Found {
-            replaced: meanings.len() < all,
             meanings,
             foreign: false,
         });
@@ -222,7 +209,6 @@ fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, Compile
             }
             return Ok(Found {
                 meanings,
-                replaced: false,
                 foreign: true,
             });
         }

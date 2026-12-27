@@ -4,9 +4,7 @@
 use crate::CompileError;
 use crate::limits::{MAX_NAME_BYTES, MAX_REPEATED};
 use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
-use mib_rs::compile::{
-    base_module_import_alias, definitions_that_count, lower, normalize_timestamp, parser,
-};
+use mib_rs::compile::{definitions_that_count, lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,8 +27,6 @@ pub(crate) struct ParsedModule {
     pub imports: Vec<ModuleName>,
     /// Other modules that are named only inside OIDs, as in `Module.name`.
     pub qualifiers: Vec<ModuleName>,
-    /// What is wanted from modules by an old name, which stands for two modules.
-    pub from_old_names: Vec<OldName>,
     /// Lines of every definition, by name.
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
     /// The names of `definitions` that only types have.
@@ -54,16 +50,6 @@ impl ParsedModule {
 pub(crate) struct ModuleName {
     pub module: String,
     pub line: usize,
-}
-
-/// A symbol that a module takes from another one by an old name.
-#[derive(Debug)]
-pub(crate) struct OldName {
-    pub module: String,
-    pub symbol: String,
-    pub line: usize,
-    /// In an import, not as `Module.name` inside an OID.
-    pub imported: bool,
 }
 
 /// The modules of a file, and what the parser said about text outside a module.
@@ -233,7 +219,6 @@ fn summarize(
 
     let counts = definitions_that_count(&module.definitions);
     let qualifiers = qualifiers(document, module, &counts);
-    let from_old_names = from_old_names(document, module, &counts);
     let with_oid = module.definitions.iter().zip(counts);
     let with_oid = with_oid
         .filter(|(definition, counts)| *counts && !definition.is_type())
@@ -263,7 +248,6 @@ fn summarize(
         span,
         imports: imports.collect(),
         qualifiers,
-        from_old_names,
         definitions,
         types: &types - &other_names,
         with_oid,
@@ -294,38 +278,6 @@ fn qualifiers(document: &SourceDocument, module: &ir::Module, counts: &[bool]) -
         }
     }
     qualifiers
-}
-
-fn from_old_names(document: &SourceDocument, module: &ir::Module, counts: &[bool]) -> Vec<OldName> {
-    let old_name = |module: &str, symbol: &str, range, imported| {
-        base_module_import_alias(module).map(|_| OldName {
-            module: module.to_string(),
-            symbol: symbol.to_string(),
-            line: line_of(document, range),
-            imported,
-        })
-    };
-    let imports = module.imports.iter();
-    let imports = imports.filter_map(|it| old_name(&it.module, &it.symbol, it.range, true));
-    let definitions = module.definitions.iter().zip(counts);
-    let oids = definitions.filter_map(|(definition, counts)| definition.oid().filter(|_| *counts));
-    let steps = oids.flat_map(|oid| oid.components.iter().enumerate());
-    let qualified = steps.filter_map(|(step, component)| match component {
-        OidComponent::QualifiedName {
-            module,
-            name,
-            range,
-        } => old_name(module, name, *range, false),
-        // Only the first step goes by name when it has a number too.
-        OidComponent::QualifiedNamedNumber {
-            module,
-            name,
-            range,
-            ..
-        } if step == 0 => old_name(module, name, *range, false),
-        _ => None,
-    });
-    imports.chain(qualified).collect()
 }
 
 fn has_label(oid: &OidAssignment) -> bool {

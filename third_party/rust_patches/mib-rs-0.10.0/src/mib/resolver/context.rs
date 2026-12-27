@@ -13,7 +13,7 @@ use crate::types::{
     DiagCode, Diagnostic, DiagnosticConfig, Language, ResolutionDomain, ResolverStrictness,
 };
 
-use super::super::mib::Mib;
+use super::super::mib::{Mib, ReplacedSymbol};
 use super::super::types::*;
 
 /// Reason an imported or referenced symbol could not be resolved.
@@ -288,6 +288,25 @@ impl ResolverContext {
         let alias = super::imports::base_module_import_alias(name);
         let alias = alias.filter(|_| self.strictness.allow_constrained_fallbacks());
         [Some(name), alias].into_iter().flatten()
+    }
+
+    /// Records a symbol that an old module name led to in the module that replaced it.
+    pub fn record_replaced_symbol(
+        &mut self,
+        module: IrModuleId,
+        [old_module, new_module]: [&str; 2],
+        name: &str,
+        range: SourceRange,
+    ) {
+        if let Some(&module) = self.module_to_resolved.get(&module) {
+            self.mib.replaced_symbols.push(ReplacedSymbol {
+                module,
+                old_module: old_module.to_string(),
+                new_module: new_module.to_string(),
+                name: name.to_string(),
+                range,
+            });
+        }
     }
 
     /// The modules that a written module name can mean, in the order to try them.

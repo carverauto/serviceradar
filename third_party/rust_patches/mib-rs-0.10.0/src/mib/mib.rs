@@ -46,6 +46,22 @@ pub struct OidLabel {
     pub range: Option<SourceRange>,
 }
 
+/// A symbol that is written with an old module name, is not in that module, and was found
+/// in the module that replaced it.
+#[derive(Debug, Clone)]
+pub struct ReplacedSymbol {
+    /// The module that imports the symbol, or uses it in an OID.
+    pub module: ModuleId,
+    /// The old module name as written.
+    pub old_module: String,
+    /// The module that has the symbol.
+    pub new_module: String,
+    /// The symbol.
+    pub name: String,
+    /// Where it is written.
+    pub range: SourceRange,
+}
+
 /// Top-level container for all resolved MIB data.
 ///
 /// Holds the OID tree, all entity arenas, lookup indices, and diagnostics
@@ -79,6 +95,7 @@ pub struct Mib {
     pub(crate) capabilities_by_name: HashMap<String, Vec<CapabilityId>>,
 
     pub(crate) oid_labels: Vec<OidLabel>,
+    pub(crate) replaced_symbols: Vec<ReplacedSymbol>,
     pub(crate) node_count: usize,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) unresolved: Vec<UnresolvedRef>,
@@ -106,6 +123,7 @@ impl Mib {
             compliances_by_name: HashMap::new(),
             capabilities_by_name: HashMap::new(),
             oid_labels: Vec::new(),
+            replaced_symbols: Vec::new(),
             node_count: 0,
             diagnostics: Vec::new(),
             unresolved: Vec::new(),
@@ -1091,6 +1109,11 @@ impl Mib {
     /// also when the OID of that definition does not resolve.
     pub fn oid_labels(&self) -> &[OidLabel] {
         &self.oid_labels
+    }
+
+    /// Return the symbols that imports and OIDs take from the module that replaced an old one.
+    pub fn replaced_symbols(&self) -> &[ReplacedSymbol] {
+        &self.replaced_symbols
     }
 
     // --- Diagnostics ---

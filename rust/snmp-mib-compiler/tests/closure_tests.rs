@@ -210,34 +210,121 @@ fn another_vendor_does_not_decide_about_names_that_need_no_import() {
     assert_eq!(files, ["other/1.mib"], "{copies:?}");
 }
 
-/// Only another vendor has the module that replaced RFC-1213, and MIDDLE-MIB brings it. A
-/// symbol that the old module has does not come from there.
+/// Only another vendor has the module that replaced RFC-1213, and MIDDLE-MIB brings it. The
+/// report tells which symbols come from there.
 #[test]
 fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
-    let acme = |imports: &str, oid: &str| {
-        format!(
-            "ACME-MIB DEFINITIONS ::= BEGIN IMPORTS {imports};\n\
-             a OBJECT IDENTIFIER ::= {{ {oid} }}\nEND\n"
-        )
+    let old = "older OBJECT IDENTIFIER ::= { enterprises 99001 }";
+    let new = "newer OBJECT IDENTIFIER ::= { enterprises 99002 }";
+    let imported = |imports: &str, name: &str| {
+        let import = format!("IMPORTS {imports};");
+        (import, format!("a OBJECT IDENTIFIER ::= {{ {name} 6 }}"))
     };
-    let enterprises = "enterprises FROM RFC1155-SMI";
-    for (text, number, line) in [
+    let qualified = |body: &str| {
+        let import = "IMPORTS enterprises FROM RFC1155-SMI;".to_string();
+        (import, body.to_string())
+    };
+    let newer = "a OBJECT IDENTIFIER ::= { RFC-1213.newer 6 }";
+    // The modules, the number that `a` is below, and the lines that are reported.
+    let cases = [
+        // Each symbol goes by itself.
         (
-            acme("older, newer FROM RFC-1213", "newer 6"),
-            99002,
-            Some(1),
+            old,
+            new,
+            imported("older,\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![2],
         ),
-        (acme("older FROM RFC-1213", "older 6"), 99001, None),
-        (acme(enterprises, "RFC-1213.newer 6"), 99002, Some(2)),
-        (acme(enterprises, "RFC-1213.older 6"), 99001, None),
-    ] {
+        (
+            old,
+            new,
+            imported("older FROM RFC-1213", "older"),
+            Some(99001),
+            vec![],
+        ),
+        // The first import that has the symbol counts, and only once.
+        (
+            old,
+            new,
+            imported("newer FROM RFC-1213\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![1],
+        ),
+        (
+            old,
+            new,
+            imported("newer FROM RFC-1213\nnewer FROM RFC1213-MIB", "newer"),
+            Some(99002),
+            vec![1],
+        ),
+        (
+            old,
+            new,
+            imported("newer FROM RFC1213-MIB\nnewer FROM RFC-1213", "newer"),
+            Some(99002),
+            vec![],
+        ),
+        // The name of the module stands in front of the symbol.
+        (old, new, qualified(newer), Some(99002), vec![2]),
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { RFC-1213.older 6 }"),
+            Some(99001),
+            vec![],
+        ),
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { RFC-1213.newer(7) 6 }"),
+            Some(99002),
+            vec![2],
+        ),
+        // Behind another step, the number decides and not the name.
+        (
+            old,
+            new,
+            qualified("a OBJECT IDENTIFIER ::= { enterprises RFC-1213.newer(99003) 6 }"),
+            Some(99003),
+            vec![],
+        ),
+        // The symbol is a label of the new module.
+        (
+            old,
+            "other OBJECT IDENTIFIER ::= { enterprises newer(99002) 1 }",
+            qualified(newer),
+            Some(99002),
+            vec![2],
+        ),
+        // The old module has the symbol, but it has no OID there.
+        (
+            "newer OBJECT IDENTIFIER ::= { missing 1 }",
+            new,
+            qualified(newer),
+            None,
+            vec![],
+        ),
+        // Only the last `a` counts, but the label of the first one is used.
+        (
+            old,
+            new,
+            qualified(
+                "a OBJECT IDENTIFIER ::= { RFC-1213.newer label(7) 1 }\n\
+                 a OBJECT IDENTIFIER ::= { enterprises 99004 6 }",
+            ),
+            Some(99004),
+            vec![2],
+        ),
+    ];
+    for (old, new, (imports, body), number, lines) in cases {
+        let acme = format!("ACME-MIB DEFINITIONS ::= BEGIN {imports}\n{body}\nEND\n");
         let compiled = compile(&[
             (
                 "other",
                 "vendor",
                 [
-                    node("RFC1213-MIB", "newer", "enterprises 99002"),
-                    reader("FOREIGN-MIB", "foreign", "newer", "RFC1213-MIB"),
+                    module_text("RFC1213-MIB", new),
+                    reader("FOREIGN-MIB", "foreign", "enterprises", "RFC1213-MIB"),
                     String::new(),
                 ],
             ),
@@ -245,23 +332,23 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
                 "acme",
                 "vendor",
                 [
-                    node("RFC-1213", "older", "enterprises 99001"),
-                    text.clone(),
+                    module_text("RFC-1213", old),
+                    acme.clone(),
                     reader("MIDDLE-MIB", "middle", "foreign", "FOREIGN-MIB"),
                 ],
             ),
         ]);
-        assert_eq!(
-            compiled.name(&enterprise(&[number, 6])),
-            "ACME-MIB::a",
-            "{text}"
-        );
+        if let Some(number) = number {
+            let name = compiled.name(&enterprise(&[number, 6]));
+            assert_eq!(name, "ACME-MIB::a", "{acme}");
+        }
         let findings = compiled.findings("import_from_other_pack");
-        let about_acme = findings.iter().filter(|it| it.0 == "acme/1.mib");
-        let reasons: Vec<&str> = about_acme.map(|it| it.3).collect();
         let taken =
             "newer is not in it and is taken from RFC1213-MIB in pack other, file other/0.mib";
-        assert_eq!(reasons, Vec::from_iter(line.map(|_| taken)), "{text}");
+        let taken = findings.iter().filter(|it| it.3 == taken);
+        let expected = lines.iter().map(|&line| ("acme/1.mib", line, "RFC-1213"));
+        let reported: Vec<_> = taken.map(|it| (it.0, it.1, it.2)).collect();
+        assert_eq!(reported, Vec::from_iter(expected), "{acme} {findings:?}");
     }
 }
 

@@ -90,6 +90,9 @@ pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
     let mut labels = HashSet::new();
     for (position, (od, steps)) in oid_defs.iter().zip(&all).enumerate() {
         name_labels(ctx, &names, &mut labels, position, od, steps);
+        if !od.is_superseded() || oid_steps::has_label(ctx, od) {
+            names.record_replaced(ctx, od, steps);
+        }
         if od.is_superseded() {
             continue;
         }

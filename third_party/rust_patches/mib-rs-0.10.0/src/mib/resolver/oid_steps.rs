@@ -87,6 +87,16 @@ pub(super) fn components<'a>(ctx: &'a ResolverContext, od: &OidDef) -> &'a [OidC
     definition.oid().map_or(&[], |oid| &oid.components)
 }
 
+/// Whether an OID writes a label. A label counts also when another definition has the name.
+pub(super) fn has_label(ctx: &ResolverContext, od: &OidDef) -> bool {
+    components(ctx, od).iter().any(|component| {
+        matches!(
+            component,
+            OidComponent::NamedNumber { .. } | OidComponent::QualifiedNamedNumber { .. }
+        )
+    })
+}
+
 impl Names {
     pub fn new(ctx: &ResolverContext, oid_defs: &[OidDef]) -> Self {
         let mut names = Self {
@@ -227,17 +237,51 @@ impl Names {
 
     /// What `module.name` means: a definition or a label of that module.
     fn qualified(&self, ctx: &ResolverContext, module: &str, name: &str) -> Option<Target> {
-        ctx.module_versions(module).into_iter().find_map(|version| {
-            if let Some(position) = get(&self.definitions, version, name) {
-                return Some(Target::Definition(position));
+        let mut versions = ctx.module_versions(module).into_iter();
+        versions.find_map(|version| self.in_module(ctx, version, name))
+    }
+
+    fn in_module(&self, ctx: &ResolverContext, module: IrModuleId, name: &str) -> Option<Target> {
+        if let Some(position) = get(&self.definitions, module, name) {
+            return Some(Target::Definition(position));
+        }
+        if ctx.snmpv2_smi == Some(module)
+            && let Some(number) = ROOTS.iter().position(|root| *root == name)
+        {
+            return Some(Target::Root(number as u32));
+        }
+        self.label(module, name)
+    }
+
+    /// Records the names of an OID that an old module name led to in the module that replaced
+    /// it. Only a name that decides a node counts, up to the first step that has none.
+    pub fn record_replaced(&self, ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
+        let reached = components(ctx, od).iter().take(steps.nodes.len() + 1);
+        let reached: Vec<_> = reached.cloned().enumerate().collect();
+        for (step, component) in reached {
+            let (of, name, range) = match &component {
+                OidComponent::QualifiedName {
+                    module,
+                    name,
+                    range,
+                } => (module, name, *range),
+                OidComponent::QualifiedNamedNumber {
+                    module,
+                    name,
+                    range,
+                    ..
+                } if step == 0 => (module, name, *range),
+                _ => continue,
+            };
+            let versions = ctx.module_versions(of).into_iter();
+            let mut versions = versions.filter(|it| self.in_module(ctx, *it, name).is_some());
+            let version = versions
+                .next()
+                .map(|it| ctx.modules[it.index()].name.clone());
+            if let Some(version) = version.filter(|version| version != of) {
+                ctx.record_replaced_symbol(od.ir_mod, [of, &version], name, range);
             }
-            if ctx.snmpv2_smi == Some(version)
-                && let Some(number) = ROOTS.iter().position(|root| *root == name)
-            {
-                return Some(Target::Root(number as u32));
-            }
-            self.label(version, name)
-        })
+        }
     }
 
     pub fn component(

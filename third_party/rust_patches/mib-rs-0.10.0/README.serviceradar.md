@@ -72,13 +72,15 @@ The date that is read once has no test, because it changes only the time a compi
 | A module without an END reaches to the header of the next module or to the end of the file, also when an EXPORTS list or MACRO body never ends. | `src/lexer/mod.rs`, `src/parser/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources, can be imported, and can stand in front of a name in an OID, also when the imports come after it. | `src/scan.rs`, `src/parser/mod.rs` |
 
-Four changes are not fixes: `parser::names_longer_than` finds names that the compiler
+Five changes are not fixes: `parser::names_longer_than` finds names that the compiler
 refuses (`src/parser/mod.rs`); the home directory comes from the standard library, so
 the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, and the choice between definitions of one name,
 `definitions_that_count`, so that the compiler follows the same rules
-(`src/lib.rs`, `src/mib/resolver/`); and `Mib::oid_labels` lists every label
+(`src/lib.rs`, `src/mib/resolver/`); `Mib::replaced_symbols` lists the symbols that an
+import or an OID with an old module name takes from the module that replaced it, so that the
+compiler can say when another vendor brought that (`src/mib/`); and `Mib::oid_labels` lists every label
 `name(number)` of an OID and the roots `iso`, `ccitt` and `joint-iso-ccitt`, because a
 node keeps only one name and the compiler ranks all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
 
