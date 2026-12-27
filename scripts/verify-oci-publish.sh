@@ -340,7 +340,7 @@ verify_one_spec() {
   local spec="$2"
   local log_file="${verify_work_dir}/${idx}.log"
   local status_file="${verify_work_dir}/${idx}.status"
-  local ref kind tag subject digest verified_list=""
+  local ref kind tag subject digest current verified_list=""
 
   IFS="|" read -r ref kind <<<"${spec}"
   # The status is written only when every check passed, and a missing one is a failure. Do not
@@ -370,8 +370,14 @@ verify_one_spec() {
       check_config "${pinned}" "${ref}"
       check_signature_accessory "${ref}" "${pinned}"
       check_legacy_signature_tag "${ref}" "${pinned}"
-      # Resolves the tag again: one that moved during the checks must have a verified signature too.
-      check_cosign_verify "${ref}" "${subject}"
+      check_cosign_verify "${ref}" "${pinned}"
+      # A tag that moved during the checks must have a verified signature on its new digest too.
+      if [[ "${kind}" != native ]]; then
+        current="$(oci_registry_digest "${subject}")"
+        if [[ "${current}" != "${digest}" ]]; then
+          check_cosign_verify "${ref}" "${ref}@${current}"
+        fi
+      fi
       verified_list="${verified_list}|${digest}|"
     done
     printf '0\n' >"${status_file}"
@@ -393,7 +399,9 @@ done
 
 verify_failed=0
 for idx in "${!IMAGE_SPECS[@]}"; do
-  if [[ -f "${verify_work_dir}/${idx}.status" ]]; then
+  status=""
+  read -r status 2>/dev/null <"${verify_work_dir}/${idx}.status" || true
+  if [[ "${status}" == 0 ]]; then
     cat "${verify_work_dir}/${idx}.log"
   else
     verify_failed=1
