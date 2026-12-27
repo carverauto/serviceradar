@@ -110,6 +110,7 @@ impl NetprobeEbpfRuntime {
         external_flow_matcher: SharedExternalFlowMatcher,
         fingerprint_gate: Arc<std::sync::Mutex<FingerprintEventGate>>,
         dpi_gate: Arc<DpiEventGate>,
+        default_route_carriers: DefaultRouteCarriers,
     ) -> Result<Self> {
         let kernel = ensure_supported_kernel()?;
         log::info!(
@@ -173,7 +174,6 @@ impl NetprobeEbpfRuntime {
 
         // A capture failure on a host whose default route is one of the capture
         // interfaces must never take down kprobe flow attribution.
-        let default_route_carriers = DefaultRouteCarriers::discover();
         let mut default_route_capture = false;
         match start_capture(
             &mut ebpf,
@@ -263,7 +263,7 @@ fn start_capture(
     fingerprint_gate: Arc<std::sync::Mutex<FingerprintEventGate>>,
     dpi_gate: Arc<DpiEventGate>,
 ) -> Result<CaptureRuntimes> {
-    let default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
+    let mut default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
     *default_route_capture |= config
         .capture_interfaces
         .iter()
@@ -326,11 +326,13 @@ fn start_capture(
         MirrorBinding {
             mirrors: Vec::new(),
             promoted: Vec::new(),
+            confirmed: HashSet::new(),
             bound: Ok(None),
         }
     } else {
         start_mirror_af_xdp(ebpf, &candidate_mirrors)
     };
+    default_route_carriers.carriers.extend(binding.confirmed);
     tap_interfaces.extend(binding.promoted);
     *default_route_capture |= !tap_interfaces.is_empty();
     let has_tap = !tap_interfaces.is_empty();
@@ -634,6 +636,7 @@ fn attach_capture_tc_programs<P: TcProgramSet>(
 struct MirrorBinding<C> {
     mirrors: Vec<af_xdp::AfXdpInterface>,
     promoted: Vec<af_xdp::AfXdpInterface>,
+    confirmed: HashSet<String>,
     bound: Result<Option<(C, DefaultRouteCarriers)>>,
 }
 
@@ -642,7 +645,8 @@ struct MirrorBinding<C> {
 // (every mirror, when discovery is incomplete) are moved to `promoted`; after a
 // successful bind the remaining mirrors are bound again, so the returned
 // carriers are no older than the final binding. A bind error is kept only for
-// mirrors that were not promoted.
+// mirrors that were not promoted. `confirmed` collects every confirmed carrier
+// any of these discoveries found.
 fn bind_mirrors_rechecking_routes<C, S, D>(
     candidates: &[af_xdp::AfXdpInterface],
     mut start: S,
@@ -654,9 +658,11 @@ where
 {
     let mut mirrors = candidates.to_vec();
     let mut promoted = Vec::new();
+    let mut confirmed = HashSet::new();
     while !mirrors.is_empty() {
         let started = start(&mirrors);
         let carriers = discover();
+        confirmed.extend(carriers.carriers.iter().cloned());
         let (protected, remaining) =
             partition_capture_interfaces(&mirrors, |name| carriers.contains(name));
         let consumers = match started {
@@ -664,6 +670,7 @@ where
                 return MirrorBinding {
                     mirrors,
                     promoted,
+                    confirmed,
                     bound: Ok(Some((consumers, carriers))),
                 };
             }
@@ -678,6 +685,7 @@ where
                 return MirrorBinding {
                     mirrors: remaining,
                     promoted,
+                    confirmed,
                     bound,
                 };
             }
@@ -693,6 +701,7 @@ where
     MirrorBinding {
         mirrors,
         promoted,
+        confirmed,
         bound: Ok(None),
     }
 }
@@ -1200,17 +1209,25 @@ fn attach_tc_programs<P: TcProgramSet>(programs: &mut P, interfaces: &[String]) 
 // default routes cannot be enumerated completely, the known carriers are kept
 // but every interface is treated as a carrier so no XDP redirect is selected.
 #[derive(Debug)]
-struct DefaultRouteCarriers {
+pub struct DefaultRouteCarriers {
     carriers: HashSet<String>,
     complete: bool,
 }
 
-#[cfg(target_os = "linux")]
-pub fn confirmed_default_route_carriers() -> HashSet<String> {
-    DefaultRouteCarriers::discover().carriers
-}
-
 impl DefaultRouteCarriers {
+    /// Discovers the default-route carriers among `interfaces`; with no
+    /// capture interfaces there is nothing to protect and no routes are read.
+    pub fn discover_for(interfaces: &[String]) -> Self {
+        if interfaces.is_empty() {
+            Self {
+                carriers: HashSet::new(),
+                complete: true,
+            }
+        } else {
+            Self::discover()
+        }
+    }
+
     fn discover() -> Self {
         let (ifindexes, status) = ipv4_default_route_ifindexes_netlink();
         let ipv4 = ifindexes.into_iter().filter_map(ifindex_to_name).collect();
@@ -1261,7 +1278,7 @@ impl DefaultRouteCarriers {
         !self.complete || self.is_confirmed_carrier(interface)
     }
 
-    fn is_confirmed_carrier(&self, interface: &str) -> bool {
+    pub fn is_confirmed_carrier(&self, interface: &str) -> bool {
         self.carriers.contains(interface)
     }
 
@@ -3318,6 +3335,48 @@ mod mode_tests {
             }
         };
         assert!(resolve_capture_interfaces(&names, &carriers, carrier_vanished).is_err());
+    }
+
+    #[test]
+    fn carrier_confirmed_during_binding_survives_a_conservative_tc_failure() {
+        let candidates = vec![iface("eth-mirror1", 3, 4), iface("eth-mirror2", 4, 4)];
+        let mut discoveries =
+            VecDeque::from([known_carriers(&["eth-mirror1"]), incomplete_carriers()]);
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |_mirrors| -> anyhow::Result<()> { Ok(()) },
+            || discoveries.pop_front().unwrap(),
+        );
+        assert_eq!(binding.promoted, candidates);
+        assert!(binding.mirrors.is_empty());
+
+        let mut carriers = known_carriers(&["eth0"]);
+        carriers.carriers.extend(binding.confirmed);
+        let taps = names(&["eth0", "eth-mirror1", "eth-mirror2"]);
+        let (carrier_taps, conservative_taps): (Vec<String>, Vec<String>) = taps
+            .into_iter()
+            .partition(|name| carriers.is_confirmed_carrier(name));
+        assert_eq!(carrier_taps, names(&["eth0", "eth-mirror1"]));
+        assert_eq!(conservative_taps, names(&["eth-mirror2"]));
+
+        let mut programs = FakeTcPrograms {
+            fail_attach: Some(("netprobe_tc_ingress", "eth-mirror2")),
+            ..FakeTcPrograms::default()
+        };
+        let (conservative_active, _) =
+            attach_capture_tc_programs(&mut programs, &carrier_taps, &conservative_taps, &[])
+                .unwrap();
+        assert!(!conservative_active);
+        assert_eq!(
+            programs.attached_interfaces(),
+            pairs(&[
+                ("netprobe_tc_egress", "eth-mirror1"),
+                ("netprobe_tc_egress", "eth0"),
+                ("netprobe_tc_ingress", "eth-mirror1"),
+                ("netprobe_tc_ingress", "eth0"),
+            ])
+        );
     }
 
     #[test]

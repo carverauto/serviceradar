@@ -27,7 +27,7 @@
 //! already allowlisted, so a compromise after the drop cannot open a capture
 //! socket for anything else.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serviceradar_afpacket::Socket;
 use thiserror::Error;
 
@@ -221,9 +221,10 @@ where
 }
 
 /// [`open_allowlisted_interfaces`], except that an interface which is not a
-/// confirmed default-route carrier and fails to open is skipped with a warning
-/// when at least one confirmed carrier opened. Without an opened carrier, or
-/// when a carrier itself fails, the first failure is returned.
+/// confirmed default-route carrier and no longer exists is skipped with a
+/// warning when at least one confirmed carrier opened. Any other open failure,
+/// a carrier failure, or a missing interface without an opened carrier is
+/// returned.
 pub fn open_allowlisted_interfaces_isolating<O, F>(
     config: &Config,
     opener: &O,
@@ -239,16 +240,26 @@ where
     let mut failures = Vec::new();
     for interface in &config.capture_interfaces {
         config.validate_interface(interface)?;
-        match opener
-            .open(interface)
-            .with_context(|| format!("failed to open capture interface {interface}"))
-        {
+        match opener.open(interface) {
             Ok(handle) => handles.push(CaptureHandle {
                 interface: interface.clone(),
                 handle: Some(handle),
             }),
-            Err(err) if is_confirmed_carrier(interface) => return Err(err),
-            Err(err) => failures.push((interface.clone(), err)),
+            Err(err)
+                if !is_confirmed_carrier(interface)
+                    && matches!(
+                        err.downcast_ref::<serviceradar_afpacket::Error>(),
+                        Some(serviceradar_afpacket::Error::UnknownInterface(_))
+                    ) =>
+            {
+                failures.push((
+                    interface.clone(),
+                    err.context(format!("failed to open capture interface {interface}")),
+                ));
+            }
+            Err(err) => {
+                return Err(err.context(format!("failed to open capture interface {interface}")));
+            }
         }
     }
 
@@ -319,7 +330,30 @@ mod tests {
         type Handle = FakeHandle;
 
         fn open(&self, interface: &str) -> Result<Self::Handle> {
-            anyhow::ensure!(interface != self.missing, "no such device");
+            if interface == self.missing {
+                return Err(
+                    serviceradar_afpacket::Error::UnknownInterface(interface.to_string()).into(),
+                );
+            }
+            Ok(FakeHandle(interface.to_string()))
+        }
+    }
+
+    struct FailingSocketOpener {
+        failing: &'static str,
+    }
+
+    impl CaptureOpener for FailingSocketOpener {
+        type Handle = FakeHandle;
+
+        fn open(&self, interface: &str) -> Result<Self::Handle> {
+            if interface == self.failing {
+                return Err(serviceradar_afpacket::Error::Open {
+                    interface: interface.to_string(),
+                    source: std::io::Error::from_raw_os_error(24),
+                }
+                .into());
+            }
             Ok(FakeHandle(interface.to_string()))
         }
     }
@@ -345,6 +379,14 @@ mod tests {
         let carrier_missing = VanishingOpener { missing: "eth0" };
         assert!(
             open_allowlisted_interfaces_isolating(&config, &carrier_missing, |name| name == "eth0")
+                .is_err()
+        );
+
+        let socket_failure = FailingSocketOpener {
+            failing: "eth-mirror1",
+        };
+        assert!(
+            open_allowlisted_interfaces_isolating(&config, &socket_failure, |name| name == "eth0")
                 .is_err()
         );
     }

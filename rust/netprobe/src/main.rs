@@ -262,12 +262,14 @@ async fn main() -> Result<()> {
                     .ebpf_object
                     .as_deref()
                     .expect("checked ebpf_object is present");
-                let default_route_carriers = ebpf_runtime::confirmed_default_route_carriers();
+                let default_route_carriers = ebpf_runtime::DefaultRouteCarriers::discover_for(
+                    &capture_config.capture_interfaces,
+                );
                 let opened_captures = prepare_ebpf_privileged_resources(
                     &mut startup_ops,
                     &capture_config,
                     args.skip_cap_check,
-                    &|interface| default_route_carriers.contains(interface),
+                    &|interface| default_route_carriers.is_confirmed_carrier(interface),
                 )?;
                 let runtime = ebpf_runtime::NetprobeEbpfRuntime::start(
                     ebpf_object,
@@ -284,6 +286,7 @@ async fn main() -> Result<()> {
                     external_flow_matcher.clone(),
                     Arc::clone(&_fingerprint_gate),
                     Arc::clone(&_dpi_gate),
+                    default_route_carriers,
                 )
                 .context("failed to start eBPF/AF_XDP visibility runtime")?;
                 _capture_handles = Some(drop_runtime_privileges(
