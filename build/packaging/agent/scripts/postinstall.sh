@@ -48,15 +48,18 @@ shared_write_access() {
 # Without a mode argument, group and others lose write access while the directory is
 # locked, and what they had is saved. restore_saved_modes gives it back, children
 # first; it also runs when the script stops early. The scanner add-on's unit sets 2770
-# on the endpoint-inventory directories. Its setgid bit is not touched here.
+# on the endpoint-inventory directories. Its setgid bit is not touched here. A mode
+# that could not be given back stays saved, so that the EXIT trap tries again.
 saved_modes=""
 restore_saved_modes() {
-    restore_status=0
+    pending_modes=""
     for entry in $saved_modes; do
-        in_dir "${entry#*:}" chmod "${entry%%:*}" || restore_status=1
+        if ! in_dir "${entry#*:}" chmod "${entry%%:*}"; then
+            pending_modes="$pending_modes $entry"
+        fi
     done
-    saved_modes=""
-    return "$restore_status"
+    saved_modes="$pending_modes"
+    [ -z "$saved_modes" ]
 }
 trap 'restore_saved_modes || exit 1' EXIT
 trap 'exit 1' HUP INT TERM

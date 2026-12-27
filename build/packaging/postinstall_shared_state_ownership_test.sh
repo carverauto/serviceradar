@@ -637,7 +637,8 @@ run_agent_postinstall
 [[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:775" ]]
 [[ "$(stat -c '%u:%g:%a' "$checkers_dir/sweep")" == "$service_owner:770" ]]
 
-# A restoration that fails does not stop the others, and the script then fails.
+# A restoration that fails once does not stop the others, the script then fails, and
+# on its way out it gives that mode back too.
 prepare_fixture
 failing_spool="$test_root/var/lib/serviceradar/endpoint-inventory/spool"
 mkdir -p "$profile_dir" "$failing_spool"
@@ -645,7 +646,8 @@ chmod 2770 "$profile_dir" "$failing_spool"
 real_chmod_command="$(command -v chmod)"
 cat > "$test_root/bin/chmod" <<EOF
 #!/bin/sh
-if [ "\$*" = "g+w ." ] && [ "\$PWD" = "$failing_spool" ]; then
+if [ "\$*" = "g+w ." ] && [ "\$PWD" = "$failing_spool" ] && [ ! -e "$test_root/failed-once" ]; then
+    : > "$test_root/failed-once"
     exit 1
 fi
 exec "$real_chmod_command" "\$@"
@@ -655,4 +657,6 @@ if run_agent_postinstall > "$test_root/install.log" 2>&1; then
     echo "postinstall succeeded although a mode could not be given back" >&2
     exit 1
 fi
+[[ -e "$test_root/failed-once" ]]
 [[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+[[ "$(stat -c '%a' "$failing_spool")" == 2770 ]]
