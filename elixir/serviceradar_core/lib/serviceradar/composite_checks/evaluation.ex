@@ -308,6 +308,11 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
 
   The authoring preview calls this directly, which is what guarantees preview
   and production cannot disagree.
+
+  `uids` determines which live devices to load. Pass `:targets` as a list of
+  `{key, uid}` pairs to evaluate several addresses from one read of a device's
+  data. Only pairs whose UID was loaded produce rows. With this option,
+  `:validation_coverage` is keyed by `key`, and each row returns it as `:target`.
   """
   @spec evaluate_devices(struct(), [struct()], [struct()], [String.t()], keyword()) ::
           {:ok, [map()]}
@@ -321,14 +326,15 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
     # Unconditional: this load is also the liveness filter. A uid that was
     # deleted or merged away since it was selected is absent here and gets no
     # row, so it is neither written nor reported as a transition.
-    metadata = load_live_devices(uids)
-    uids = Enum.filter(uids, &Map.has_key?(metadata, &1))
-    availability = load_availability(inputs, uids)
+    metadata = load_live_devices(Enum.uniq(uids))
+    targets = Keyword.get(opts, :targets, Enum.map(uids, &{&1, &1}))
+    targets = Enum.filter(targets, fn {_key, uid} -> Map.has_key?(metadata, uid) end)
+    availability = load_availability(inputs, targets |> Enum.map(&elem(&1, 1)) |> Enum.uniq())
 
     rows =
-      Enum.map(uids, fn uid ->
+      Enum.map(targets, fn {key, uid} ->
         resolutions = resolve_inputs(inputs, uid, availability, metadata, now)
-        resolutions = validation_resolutions(resolutions, inputs, uid, opts)
+        resolutions = validation_resolutions(resolutions, inputs, key, opts)
         values = Map.new(resolutions, fn {key, resolution} -> {key, resolution.value} end)
 
         {verdict, status, matched_rule_id} =
@@ -338,19 +344,21 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
             decide(check, uid, values, rules)
           end
 
-        %{
+        row = %{
           device_uid: uid,
           verdict: verdict,
           status: status,
           matched_rule_id: matched_rule_id,
           inputs: snapshot(resolutions)
         }
+
+        if Keyword.has_key?(opts, :targets), do: Map.put(row, :target, key), else: row
       end)
 
     {:ok, rows}
   end
 
-  defp validation_resolutions(resolutions, inputs, uid, opts) do
+  defp validation_resolutions(resolutions, inputs, key, opts) do
     case Keyword.fetch(opts, :validation_coverage) do
       :error ->
         resolutions
@@ -359,7 +367,7 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
         inputs
         |> Enum.filter(&(&1.kind == :vantage_point))
         |> Enum.reduce(resolutions, fn input, acc ->
-          meta = get_in(coverage, [uid, input.config["agent_id"]]) || %{}
+          meta = get_in(coverage, [key, input.config["agent_id"]]) || %{}
           Map.put(acc, input.key, validation_observation(meta))
         end)
     end
