@@ -343,7 +343,10 @@ verify_one_spec() {
   local ref kind tag subject digest verified_list=""
 
   IFS="|" read -r ref kind <<<"${spec}"
-  if (
+  # The status is written only when every check passed, and a missing one is a failure. Do not
+  # run this subshell as a condition: `if (...)` turns errexit off inside it, `set -e` included,
+  # and a failed check then counts as verified.
+  (
     set -euo pipefail
     for tag in "${TAGS[@]}"; do
       if [[ "${kind}" == native ]]; then
@@ -367,14 +370,12 @@ verify_one_spec() {
       check_config "${pinned}" "${ref}"
       check_signature_accessory "${ref}" "${pinned}"
       check_legacy_signature_tag "${ref}" "${pinned}"
-      check_cosign_verify "${ref}" "${pinned}"
+      # Resolves the tag again: one that moved during the checks must have a verified signature too.
+      check_cosign_verify "${ref}" "${subject}"
       verified_list="${verified_list}|${digest}|"
     done
-  ) >"${log_file}" 2>&1; then
     printf '0\n' >"${status_file}"
-  else
-    printf '1\n' >"${status_file}"
-  fi
+  ) >"${log_file}" 2>&1
 }
 
 pids=()
@@ -382,19 +383,22 @@ for idx in "${!IMAGE_SPECS[@]}"; do
   verify_one_spec "${idx}" "${IMAGE_SPECS[$idx]}" &
   pids+=("$!")
   if (( ${#pids[@]} >= verify_concurrency )); then
-    wait "${pids[0]}"
+    wait "${pids[0]}" || true
     pids=("${pids[@]:1}")
   fi
 done
 for pid in "${pids[@]}"; do
-  wait "${pid}"
+  wait "${pid}" || true
 done
 
 verify_failed=0
 for idx in "${!IMAGE_SPECS[@]}"; do
-  [[ -f "${verify_work_dir}/${idx}.log" ]] && cat "${verify_work_dir}/${idx}.log"
-  if [[ "$(cat "${verify_work_dir}/${idx}.status" 2>/dev/null || echo 1)" != "0" ]]; then
+  if [[ -f "${verify_work_dir}/${idx}.status" ]]; then
+    cat "${verify_work_dir}/${idx}.log"
+  else
     verify_failed=1
+    cat "${verify_work_dir}/${idx}.log" >&2 || true
+    echo "error: verification failed for ${IMAGE_SPECS[$idx]%%|*}" >&2
   fi
 done
 if [[ "${verify_failed}" -ne 0 ]]; then
