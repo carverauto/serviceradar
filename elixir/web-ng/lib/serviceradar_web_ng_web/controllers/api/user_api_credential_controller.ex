@@ -57,18 +57,13 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@api_credentials_permission]),
          :ok <- require_sudo(conn),
          {:ok, name} <- parse_name(params["name"]),
-         {:ok, scopes} <- parse_scopes(Map.fetch(params, "scopes")),
+         {:ok, scope_opts} <- parse_scopes(Map.fetch(params, "scopes")),
          {:ok, description} <- parse_description(params["description"]) do
       user = refreshed_scope.user
       idp = IdP.from_conn(conn)
 
       create_fn = fn ->
-        Credentials.create_client(user.id,
-          name: name,
-          description: description,
-          scopes: scopes,
-          actor: user
-        )
+        Credentials.create_client(user.id, [name: name, description: description, actor: user] ++ scope_opts)
       end
 
       case BrowserApproval.client_credentials(user, idp, create_fn) do
@@ -386,7 +381,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
 
   defp parse_name(_), do: {:error, "name", "is required"}
 
-  defp parse_scopes(:error), do: {:ok, ["read"]}
+  defp parse_scopes(:error), do: {:ok, []}
 
   defp parse_scopes({:ok, scopes}) when is_list(scopes) do
     if Enum.all?(scopes, &(is_binary(&1) and String.trim(&1) != "")) do
@@ -400,7 +395,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
           {:error, "scopes", "at least one scope is required"}
 
         Enum.all?(cleaned, &OauthScopes.valid_name?/1) ->
-          {:ok, cleaned}
+          {:ok, [scopes: cleaned]}
 
         true ->
           {:error, "scopes", "contains unsupported scope(s); allowed: #{Enum.join(OauthScopes.names(), ", ")}"}

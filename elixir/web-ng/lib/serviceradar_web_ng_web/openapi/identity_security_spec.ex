@@ -752,13 +752,14 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
 
   defp op(summary, tag, opts) do
     status = Keyword.get(opts, :status, "200")
-    response = Keyword.get(opts, :response, "AnyObject")
+    response = Keyword.fetch!(opts, :response)
     errors = Map.new(Keyword.get(opts, :errors, %{}), fn {code, desc} -> {code, %{"description" => desc}} end)
 
     base = %{
       "summary" => summary,
       "tags" => [tag],
-      "security" => Keyword.get(opts, :security, user_bound_security()),
+      "security" => Keyword.fetch!(opts, :security),
+      "description" => Keyword.fetch!(opts, :description),
       "responses" =>
         Map.merge(
           %{
@@ -772,12 +773,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           errors
         )
     }
-
-    base =
-      case Keyword.get(opts, :description) do
-        nil -> base
-        desc -> Map.put(base, "description", desc)
-      end
 
     base =
       case Keyword.get(opts, :parameters) do
