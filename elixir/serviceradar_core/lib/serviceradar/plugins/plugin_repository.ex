@@ -133,7 +133,7 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
       change NormalizeRepoUrl
       change RejectBuiltinRepository
-      change {CredentialDestinationUnchanged, fields: [:credential_secret_id, :repo_url]}
+      change {CredentialDestinationUnchanged, @credential_rule}
 
       validate {CredentialDestinationAuthorized, @credential_rule}
       validate RepositoryCredentialKind, only_when_valid?: true

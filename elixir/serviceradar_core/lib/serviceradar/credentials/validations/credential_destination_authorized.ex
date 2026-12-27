@@ -76,6 +76,16 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   defp refusal?(error), do: match?(%{message: @message}, error)
 
+  @doc "The reference and destination attributes named by the rule's options."
+  @spec fields(keyword()) :: [atom()]
+  def fields(opts) do
+    destination = opts |> Keyword.get(:destination, []) |> Enum.map(&attribute/1)
+    List.wrap(Keyword.fetch!(opts, :reference)) ++ destination
+  end
+
+  defp attribute({name, _normalizer}), do: name
+  defp attribute(name), do: name
+
   @doc "The error for a change that needs the permission."
   @spec refusal(atom()) :: {:error, keyword()}
   def refusal(attribute), do: {:error, field: attribute, message: @message}
@@ -114,11 +124,7 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
 
   defp submitted_destination(changeset, destination) do
     Enum.reduce(destination, changeset.data, fn entry, holder ->
-      attribute =
-        case entry do
-          {name, _normalizer} -> name
-          name -> name
-        end
+      attribute = attribute(entry)
 
       case CredentialReference.changed(changeset, attribute) do
         {:changed, value} -> Map.put(holder, attribute, value)

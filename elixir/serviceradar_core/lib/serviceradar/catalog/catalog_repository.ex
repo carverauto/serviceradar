@@ -60,17 +60,6 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     :auto_reconcile
   ]
 
-  # Where a stored token is sent, and where a push made with it writes.
-  # `index_asset_name` only names a file to read from a release of the repository.
-  @credential_destination [
-    :repo_url,
-    :provider_type,
-    :mode,
-    :branch,
-    :base_path,
-    :push_strategy
-  ]
-
   defmodule NormalizeAndValidateSource do
     @moduledoc false
     use Change
@@ -364,6 +353,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     end
   end
 
+  # Where a stored token is sent, and where a push made with it writes.
+  # `index_asset_name` only names a file to read from a release of the repository.
   @credential_rule [
     reference: :credential_secret_id,
     destination: [
@@ -678,8 +669,7 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       change RejectBuiltinRepository
       change NormalizeAndValidateSource
 
-      change {CredentialDestinationUnchanged,
-              fields: [:credential_secret_id | @credential_destination]}
+      change {CredentialDestinationUnchanged, @credential_rule}
 
       validate {CredentialDestinationAuthorized, @credential_rule}
     end

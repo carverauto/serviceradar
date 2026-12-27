@@ -10,7 +10,9 @@ defmodule ServiceRadar.Credentials.Changes.CredentialDestinationUnchanged do
 
   ## Options
 
-    * `:fields` - the credential reference and destination attributes
+  The `:reference` and `:destination` options of the resource's
+  `CredentialDestinationAuthorized` rule, so that both guard the same
+  attributes.
   """
 
   use Ash.Resource.Change
@@ -34,7 +36,7 @@ defmodule ServiceRadar.Credentials.Changes.CredentialDestinationUnchanged do
       changeset
     else
       opts
-      |> Keyword.fetch!(:fields)
+      |> CredentialDestinationAuthorized.fields()
       |> Enum.reduce(changeset, &require_field(&2, &1))
     end
   end
