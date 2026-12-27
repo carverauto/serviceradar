@@ -824,22 +824,24 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp device_metadata(device, envelope, payload) do
     location = map_value(device, ["location"])
     envelope_metadata = map_value(envelope, ["metadata"]) || %{}
+    inherited = with_inherited_source(envelope, payload)
+    source = string_value(inherited, ["source"])
 
     base =
       device
       |> map_value(["metadata"])
       |> Kernel.||(%{})
       |> stringify_map()
-      |> enrich_awx_proxmox_metadata(device, with_inherited_source(envelope, payload))
+      |> enrich_awx_proxmox_metadata(device, inherited)
       |> Normalize.strip_retired_awx_ids()
       |> maybe_put_awx_memberships()
 
     base
     |> drop_blank("integration_id")
-    |> maybe_put_new("integration_type", string_value(envelope, ["source"]) || "plugin")
+    |> maybe_put_new("integration_type", source || "plugin")
     |> maybe_put_new("integration_id", integration_id(device, envelope))
     |> maybe_put("plugin_discovery_schema", @schema)
-    |> maybe_put("plugin_discovery_source", string_value(envelope, ["source"]))
+    |> maybe_put("plugin_discovery_source", source)
     |> maybe_put("plugin_inventory_snapshot", Map.get(envelope_metadata, "snapshot_complete"))
     |> maybe_put("collection_id", string_value(envelope, ["collection_id", "collectionId"]))
     |> maybe_put("reference_hash", string_value(envelope, ["reference_hash", "referenceHash"]))
@@ -1885,13 +1887,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
       cond do
         name == "mac_addresses" ->
-          case Enum.filter(List.wrap(value), &admitted_mac?(&1, admitted)) do
+          case admitted_atomic_macs(value, admitted) do
             [] -> acc
             kept -> Map.put(acc, key, kept)
           end
 
         name == "proxmox_hwaddr" ->
-          if admitted_mac?(value, admitted), do: Map.put(acc, key, value), else: acc
+          case admitted_atomic_macs(value, admitted) do
+            [] -> acc
+            kept -> Map.put(acc, key, Enum.join(kept, ","))
+          end
 
         String.starts_with?(name, "proxmox_net") ->
           if Enum.all?(mac_texts(value), &admitted_mac?(&1, admitted)),
@@ -1903,6 +1908,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       end
     end)
   end
+
+  defp admitted_atomic_macs(value, admitted),
+    do: value |> atomic_macs() |> Enum.filter(&admitted_mac?(&1, admitted))
+
+  defp atomic_macs(value) when is_binary(value), do: String.split(value, ~r/[\s,;]+/, trim: true)
+  defp atomic_macs(value) when is_list(value), do: Enum.flat_map(value, &atomic_macs/1)
+  defp atomic_macs(_value), do: []
 
   defp admitted_mac?(value, admitted) when is_binary(value) do
     macs = SourceCorroboration.hardware_macs([value])

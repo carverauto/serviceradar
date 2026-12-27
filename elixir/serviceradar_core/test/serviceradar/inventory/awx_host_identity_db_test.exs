@@ -924,6 +924,66 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert meta["mac_addresses"] == [String.upcase(String.replace(universal, ":", ""))]
     end
 
+    test "an admitted AWX host keeps only the admissible MAC of a mixed MAC field",
+         %{actor: actor, suffix: suffix} do
+      controller = "ctrl-mixedmac-#{suffix}"
+      scoped_id = "awx:v2:#{controller}:host:1"
+      mixed = "00:00:5E:00:53:14,02:00:5E:00:53:15"
+
+      payload =
+        awx_batch_payload([
+          %{
+            "integration_id" => scoped_id,
+            "mac_addresses" => ["00:00:5E:00:53:14"],
+            "awx" => %{
+              "controller_id" => controller,
+              "inventory_id" => 3,
+              "host_id" => 1,
+              "mac_addresses" => [mixed],
+              "proxmox_hwaddr" => mixed
+            }
+          }
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      meta = device_metadata(integration_owner(scoped_id))
+
+      for block <- [meta["awx"], meta["awx_memberships"]["#{controller}:3:1"]] do
+        assert block["mac_addresses"] == ["00:00:5E:00:53:14"]
+        assert block["proxmox_hwaddr"] == "00:00:5E:00:53:14"
+      end
+
+      assert meta["mac_addresses"] == ["00005E005314"]
+    end
+
+    test "an envelope without a source records AWX observations under the payload's source",
+         %{actor: actor, suffix: suffix} do
+      scoped_id = "awx:v2:ctrl-inherit-#{suffix}:host:1"
+
+      payload = %{
+        "status" => "OK",
+        "source" => "awx",
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "devices" => [
+              %{
+                "device_id" => scoped_id,
+                "hostname" => "inherit-#{suffix}",
+                "type" => "host",
+                "metadata" => %{"integration_id" => scoped_id}
+              }
+            ]
+          }
+        ]
+      }
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert device_metadata(integration_owner(scoped_id))["integration_type"] == "awx"
+    end
+
     test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
          %{actor: actor, suffix: suffix} do
       shared_mac = mac(suffix, 24)
