@@ -1925,9 +1925,9 @@ fn map_estimates_cover_real_allocation_through_deletion_churn() {
         let mut keys = Vec::with_capacity(64);
         let base = live_bytes();
         let mut map: PeakMap<u64, u64> = PeakMap::new();
-        let mut next = attempt << 32;
         let mut removed_any = false;
-        for step in 0..60 {
+        for step in 0..60u64 {
+            let next = (attempt << 32) + step;
             if step >= 28 {
                 let victim = keys.swap_remove(rand() as usize % keys.len());
                 let before = live_bytes();
@@ -1940,7 +1940,6 @@ fn map_estimates_cover_real_allocation_through_deletion_churn() {
             map.insert(next, next);
             let real = live_bytes() - before;
             keys.push(next);
-            next += 1;
             assert!(
                 real <= projected as isize,
                 "attempt {attempt} step {step}: grew {real} bytes, projected {projected}"
@@ -2182,4 +2181,206 @@ fn single_owner_late_validity_shrink_counts_late_conflict() {
     assert!(shard.begin_snapshot(b"agent-single", 200));
     assert_eq!(shard.complete_snapshot(b"agent-single"), 1);
     assert_eq!(shard.stats().late_conflicts, 2);
+}
+
+#[test]
+fn close_ranked_below_retained_history_blocks_its_redelivered_open() {
+    // Oracle: an explicit close is terminal regardless of arrival order
+    // (design.md). With history_cap = 1, A's close ranks below the retained B
+    // and is dropped; A's later OPEN must not then outrank and evict B.
+    let o_a = owner(b"agent-a", 1, b"", b"");
+    let o_b = owner(b"agent-b", 2, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(208), 8080);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr = AddrKey::new(1, ip6(209));
+    let addr_ev = EventKey::Address(addr);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 900,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::Open, sock_ev, 2, 20, 20, 10, false),
+        )
+        .unwrap();
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 10, 600, true)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().history_evicted, 1);
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 600, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 1);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 25), Some(2));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 100), None);
+    assert_accounting(&shard);
+
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 12, 20, 20, 10, false),
+        )
+        .unwrap();
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrClose, addr_ev, 11, 0, 10, 600, true)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().history_evicted, 2);
+    shard.advance_time(31);
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 11, 0, 0, 600, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 2);
+    assert!(!shard.is_address_monitored(1, ip6(209)));
+    assert_accounting(&shard);
+
+    shard.advance_time(1000);
+    assert_eq!(shard.key_count(), 0);
+    assert!(!shard.is_address_monitored(1, ip6(209)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn omitted_lease_evicted_by_history_cap_keeps_its_omission_boundary() {
+    // Oracle: a renewal observed before an omitting snapshot stays closed
+    // (design.md). Evicting the omitted lease under history_cap = 1 must not
+    // let that renewal return as a fresh lease that displaces B.
+    let o_a = owner(b"agent-a", 1, b"", b"");
+    let o_b = owner(b"agent-b", 2, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(210), 8080);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr = AddrKey::new(1, ip6(211));
+    let addr_ev = EventKey::Address(addr);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 900,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+
+    shard
+        .apply_event(&o_a, &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false))
+        .unwrap();
+    shard
+        .apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 11, 0, 0, 60, false),
+        )
+        .unwrap();
+    shard.advance_time(61);
+    assert!(shard.begin_snapshot(b"agent-a", 70));
+    assert_eq!(shard.complete_snapshot(b"agent-a"), 0);
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::Open, sock_ev, 2, 75, 75, 10, false),
+        )
+        .unwrap();
+    shard
+        .apply_event(
+            &o_b,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 12, 75, 75, 10, false),
+        )
+        .unwrap();
+    assert_eq!(shard.stats().history_evicted, 2);
+    shard.advance_time(86);
+
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 50, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        shard.apply_event(
+            &o_a,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 11, 0, 50, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 2);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 80), Some(2));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 100), None);
+    assert!(!shard.is_address_monitored(1, ip6(211)));
+    assert_accounting(&shard);
+
+    shard.advance_time(1000);
+    assert_eq!(shard.key_count(), 0);
+    assert!(!shard.is_address_monitored(1, ip6(211)));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn refused_omission_cap_closes_the_omitted_lease_in_place() {
+    // Oracle: the configured byte ceiling, set to exactly what the shard uses
+    // once the snapshot begins, so no omission cap fits. The renewal observed
+    // before the snapshot must still not reactivate either lease.
+    let o = owner(b"agent-full", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(212), 443);
+    let sock_ev = EventKey::Endpoint(sock);
+    let addr_ev = EventKey::Address(AddrKey::new(1, ip6(213)));
+    let prepare = |shard: &mut OwnershipShard| {
+        shard.advance_time(0);
+        assert_eq!(
+            shard.apply_event(&o, &socket_ev(LeaseOp::Open, sock_ev, 1, 0, 0, 60, false)),
+            Ok(true)
+        );
+        assert_eq!(
+            shard.apply_event(
+                &o,
+                &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 0, 60, false)
+            ),
+            Ok(true)
+        );
+        shard.advance_time(61);
+        assert!(shard.begin_snapshot(b"agent-full", 70));
+    };
+    let mut probe = OwnershipShard::new(budget_config(usize::MAX));
+    prepare(&mut probe);
+    let need = probe.memory_stats().total_allocated_bytes();
+
+    let mut shard = OwnershipShard::new(budget_config(need));
+    prepare(&mut shard);
+    let refusals = shard.stats().budget_refusals_bound;
+    assert_eq!(shard.complete_snapshot(b"agent-full"), 0);
+    assert_eq!(shard.stats().budget_refusals_bound, refusals + 2);
+    assert_eq!(shard.memory_stats().total_allocated_bytes(), need);
+
+    assert_eq!(
+        shard.apply_event(&o, &socket_ev(LeaseOp::Renew, sock_ev, 1, 0, 50, 60, false)),
+        Ok(true)
+    );
+    assert_eq!(
+        shard.apply_event(
+            &o,
+            &socket_ev(LeaseOp::AddrOpen, addr_ev, 2, 0, 50, 60, false)
+        ),
+        Ok(true)
+    );
+    assert_eq!(shard.stats().stale_reopens_ignored, 2);
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 30), Some(1));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), None);
+    assert!(!shard.is_address_monitored(1, ip6(212)));
+    assert!(!shard.is_address_monitored(1, ip6(213)));
+    assert_accounting(&shard);
 }
