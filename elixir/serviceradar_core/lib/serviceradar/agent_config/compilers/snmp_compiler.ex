@@ -1602,7 +1602,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   defp read_host_devices(hosts, actor) do
     read_endpoint_devices(
-      Ash.Query.filter(Device, ip in ^hosts or string_downcase(hostname) in ^hosts),
+      Ash.Query.filter(
+        Device,
+        string_downcase(ip) in ^hosts or string_downcase(hostname) in ^hosts
+      ),
       actor
     )
   end
@@ -1704,7 +1707,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       DeviceAliasState
       |> Ash.Query.for_read(:read, %{}, actor: actor)
       |> Ash.Query.filter(
-        alias_type == :ip and alias_value in ^hosts and
+        alias_type == :ip and string_downcase(alias_value) in ^hosts and
           state in [:detected, :confirmed, :updated]
       )
       |> Ash.Query.select([:device_id])

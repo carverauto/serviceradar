@@ -1962,6 +1962,31 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "a query device stored with an uppercase IPv6 address keeps its rule-scoped owner",
+         %{actor: actor, unique: unique, template: template} do
+      assert_rule_owner_for_mixed_case_host(
+        actor,
+        "v6ip-#{unique}",
+        template,
+        "2001:DB8::1",
+        %{ip: "2001:DB8::1"}
+      )
+    end
+
+    @tag :integration
+    test "a query device polled on a mixed-case IPv6 alias keeps its rule-scoped owner",
+         %{actor: actor, unique: unique, template: template} do
+      assert_rule_owner_for_mixed_case_host(
+        actor,
+        "v6alias-#{unique}",
+        template,
+        "2001:DB8::2",
+        %{ip: "203.0.113.78"},
+        "2001:DB8::2"
+      )
+    end
+
+    @tag :integration
     test "an online agent without the snmp capability never owns targets",
          %{actor: actor, unique: unique, partition: partition, template: template} do
       agent_a = "agent-cap-a-#{unique}"
@@ -3474,6 +3499,73 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         actor: actor
       )
       |> Ash.create!(actor: actor)
+    end
+
+    defp assert_rule_owner_for_mixed_case_host(
+           actor,
+           label,
+           template,
+           polled_host,
+           device_attrs,
+           alias_value \\ nil
+         ) do
+      {agent_b, agent_a} =
+        hash_ordered_agents("agent-#{label}", "host:" <> String.downcase(polled_host))
+
+      vendor = "Example Mixed Case Vendor #{label}"
+      tag_val = "dedup-#{label}"
+      secret = create_snmp_secret("Mixed Case #{label}", "#{label}-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(
+          actor,
+          Map.merge(
+            %{
+              uid: "sr:#{label}",
+              hostname: "#{label}.example.com",
+              vendor_name: vendor,
+              tags: %{"mixedcase_group" => tag_val}
+            },
+            device_attrs
+          )
+        )
+
+      if alias_value do
+        {:ok, alias_state} =
+          DeviceAliasState.create_detected(
+            %{
+              device_id: device.uid,
+              partition: "default",
+              alias_type: :ip,
+              alias_value: alias_value,
+              metadata: %{}
+            },
+            actor: actor
+          )
+
+        {:ok, _confirmed} =
+          DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+      end
+
+      create_agent_snmp_rule!(actor, "Mixed Case rule #{label}", agent_a, vendor, secret)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Mixed Case Pinned #{label}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.mixedcase_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      community = "#{label}-community"
+      assert [%{"host" => ^polled_host, "community" => ^community}] = config_a["targets"]
+      assert config_b["targets"] == []
     end
 
     defp hash_ordered_agents(prefix, key) do
