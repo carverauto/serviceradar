@@ -98,6 +98,10 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
     |> Enum.map(& &1.id)
   end
 
+  defp stored_token(repository) do
+    RepositoryCredentials.fetch_token(reload(repository), actor: SystemActor.system(:test))
+  end
+
   defp reload(repository) do
     {:ok, reloaded} = PluginRepository.get_by_id(repository.id, actor: SystemActor.system(:test))
     reloaded
@@ -234,6 +238,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                )
 
       assert repository.credential_secret_id
+      assert {:ok, ^token} = stored_token(repository)
 
       # A plain read of the repository must not carry the token in any field.
       {:ok, reloaded} =
@@ -291,8 +296,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert repository.credential_secret_id != first_secret_id
 
-      assert {:ok, "ghp_second"} =
-               RepositoryCredentials.fetch_token(repository, actor: SystemActor.system(:test))
+      assert {:ok, "ghp_second"} = stored_token(repository)
 
       {:ok, retired} =
         NetworkCredentialSecret
@@ -312,6 +316,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(repository, actor: SystemActor.system(:test))
 
       assert is_nil(cleared.credential_secret_id)
+      assert {:ok, nil} = stored_token(repository)
 
       # The resource has no destroy action -- credentials retire through the
       # rotation state machine -- so "removed" means disabled, not absent. What
@@ -334,6 +339,8 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert {:ok, %{credential_secret_id: nil}} =
                RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert {:ok, nil} = stored_token(repository)
 
       {:ok, retired} =
         NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
@@ -364,6 +371,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert {:ok, %{credential_secret_id: nil}} =
                RepositoryCredentials.clear_token(repository, actor: repo_admin())
 
+      assert {:ok, nil} = stored_token(repository)
       assert catalog.credential_secret_id == secret_id
       assert {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: system)
       assert secret.rotation_state == :active
@@ -380,11 +388,14 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert {:ok, %{credential_secret_id: nil}} =
                RepositoryCredentials.clear_token(first, actor: repo_admin())
 
+      assert {:ok, nil} = stored_token(first)
+      assert {:ok, "ghp_shared"} = stored_token(second)
       assert rotation_state(secret_id) == :active
 
       assert {:ok, %{credential_secret_id: nil}} =
                RepositoryCredentials.clear_token(second, actor: repo_admin())
 
+      assert {:ok, nil} = stored_token(second)
       assert rotation_state(secret_id) == :disabled
     end
 
@@ -403,6 +414,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(repository, actor: repo_admin())
 
       assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
       assert rotation_state(secret_id) == :active
     end
 
@@ -424,6 +436,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert replaced.credential_secret_id != previous_id
       assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert {:ok, "ghp_next"} = stored_token(repository)
       assert rotation_state(previous_id) == :active
     end
 
@@ -444,6 +457,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(with_first, actor: repo_admin())
 
       assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
       assert rotation_state(second_id) == :disabled
       assert rotation_state(first_id) == :active
     end
@@ -465,6 +479,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.put_token(with_first, "ghp_third", actor: system)
 
       assert reload(repository).credential_secret_id == with_third.credential_secret_id
+      assert {:ok, "ghp_third"} = stored_token(repository)
       assert rotation_state(second_id) == :disabled
       assert rotation_state(first_id) == :active
     end
@@ -504,6 +519,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(repository, actor: repo_admin())
 
       assert reload(repository).credential_secret_id == nil
+      assert {:ok, nil} = stored_token(repository)
       assert rotation_state(secret_id) == :disabled
     end
 
@@ -520,6 +536,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert replaced.credential_secret_id != previous_id
       assert reload(repository).credential_secret_id == replaced.credential_secret_id
+      assert {:ok, "ghp_next"} = stored_token(repository)
       assert rotation_state(previous_id) == :disabled
     end
   end

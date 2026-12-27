@@ -43,6 +43,10 @@ defmodule ServiceRadar.Plugins.PluginRepositoryCredentialRetirementDbTest do
     |> Enum.map(& &1.id)
   end
 
+  defp stored_token(repository) do
+    RepositoryCredentials.fetch_token(reload(repository), actor: SystemActor.system(:test))
+  end
+
   defp reload(repository) do
     {:ok, reloaded} = PluginRepository.get_by_id(repository.id, actor: SystemActor.system(:test))
     reloaded
@@ -103,6 +107,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryCredentialRetirementDbTest do
       stored = reload(repository)
       assert stored.repo_url == repository.repo_url
       assert stored.credential_secret_id == previous_id
+      assert {:ok, "ghp_kept"} = stored_token(repository)
       assert repository_secret_ids(repository) == [previous_id]
 
       assert {:ok, saved} =
@@ -112,6 +117,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryCredentialRetirementDbTest do
       assert stored.repo_url == moved
       assert stored.credential_secret_id == saved.credential_secret_id
       assert saved.credential_secret_id != previous_id
+      assert {:ok, "ghp_new"} = stored_token(repository)
       assert rotation_state(previous_id) == :disabled
     end
 
@@ -130,6 +136,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryCredentialRetirementDbTest do
 
       assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
       assert reload(repository).credential_secret_id == secret_id
+      assert {:ok, "ghp_kept"} = stored_token(repository)
       assert rotation_state(secret_id) == :active
     end
 
@@ -150,6 +157,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryCredentialRetirementDbTest do
 
       assert {:error, {:credential_usage_unavailable, :horizon_integrations}} = result
       assert reload(repository).credential_secret_id == previous_id
+      assert {:ok, "ghp_kept"} = stored_token(repository)
       assert rotation_state(previous_id) == :active
       assert repository_secret_ids(repository) == [previous_id]
     end
