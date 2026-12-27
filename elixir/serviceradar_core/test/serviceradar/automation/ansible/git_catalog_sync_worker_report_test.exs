@@ -217,6 +217,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
 
     assert failure_reason(base, "fatal: Invalid proxy URL 'svc:#{token}#1': #{socks_only}") ==
              "fatal: Invalid proxy URL '<proxy>': #{socks_only}"
+
+    # Git can truncate the diagnostic before the closing quote, after an embedded apostrophe.
+    assert failure_reason(base, "fatal: Unsupported proxy syntax in 'svc:ex'ample#{token}") ==
+             "fatal: Unsupported proxy syntax in '<proxy>'"
   end
 
   test "a cache directory that cannot be created is recorded without its path", %{tmp_dir: tmp} do

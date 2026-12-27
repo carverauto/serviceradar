@@ -24,7 +24,7 @@
 - A failed Git catalog sync now records every `fatal:` and `error:` line
   that fits the summary, replaces credentials in addresses and proxy
   values, and reports a cache directory that cannot be created. Matching
-  stored playbooks to repository links reads only their paths.
+  stored playbooks to repository links reads only their IDs and paths.
 
 # ServiceRadar v1.15.0
 
