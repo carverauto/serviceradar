@@ -278,20 +278,6 @@
       }
     },
     {
-      "id": "mdns-service-homekit-iot",
-      "enabled": true,
-      "family": "mdns",
-      "priority": 640,
-      "confidence": 72,
-      "match": {
-        "mdns_services_contains": ["_hap._tcp", "_hap._udp"]
-      },
-      "set": {
-        "asset_class": "iot_sensor",
-        "role": "iot_accessory"
-      }
-    },
-    {
       "id": "recog-banner-openssh",
       "enabled": true,
       "family": "l7_banner",

@@ -1,8 +1,10 @@
 //! Bounded passive SIP/SDP dissector (`udp,tcp/5060,5061`).
 //!
-//! Extracts only `Server`/`User-Agent` product tokens and SDP media presence
-//! flags; never reads `From`, `To`, `Contact`, `Call-ID`, and drops SIP/tel
-//! URIs and phone numbers from retained banners.
+//! Extracts only `User-Agent` product tokens from directly sent requests and
+//! SDP media presence flags; never reads `From`, `To`, `Contact`, `Call-ID`,
+//! and drops SIP/tel URIs, extensions, and phone numbers from retained banners.
+//! Response `Server` banners are not attributed: a proxy relaying a response
+//! keeps the originating endpoint's `Server` header.
 
 use std::fmt;
 
@@ -40,12 +42,12 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         return None;
     }
 
-    let relayed_or_unverifiable =
-        is_request && (find_header_end(slice).is_none() || via_entries(headers) > 1);
-    let banner = if relayed_or_unverifiable {
-        None
+    let direct_request =
+        is_request && find_header_end(slice).is_some() && via_entries(headers) <= 1;
+    let banner = if direct_request {
+        banner_from(headers, "user-agent")
     } else {
-        banner_from(headers, "server").or_else(|| banner_from(headers, "user-agent"))
+        None
     };
     let (has_audio, has_video) = scan_sdp_media(slice);
 
@@ -168,6 +170,17 @@ fn is_product_token(token: &str) -> bool {
         && is_part(name)
         && version.is_none_or(is_part)
         && token.bytes().filter(u8::is_ascii_digit).count() < MIN_PHONE_DIGITS
+        && !is_extension_token(token)
+}
+
+fn is_extension_token(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    ["extension", "ext", "tel", "dn", "x"].iter().any(|prefix| {
+        lower.strip_prefix(prefix).is_some_and(|rest| {
+            let digits = rest.strip_prefix(['.', '_', '-']).unwrap_or(rest);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+    })
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -216,42 +229,63 @@ m=video 4002 RTP/AVP 96\r\n";
         }
     }
 
+    fn agent_banner(user_agent: &str) -> Option<String> {
+        let raw =
+            format!("REGISTER sip:pbx.example.com SIP/2.0\r\nUser-Agent: {user_agent}\r\n\r\n");
+        parse_sip(raw.as_bytes())
+            .expect("SIP request parses")
+            .banner
+    }
+
     #[test]
-    fn strips_sip_uris_and_phone_numbers_from_server_and_user_agent() {
-        let server = b"SIP/2.0 200 OK\r\n\
-Server: ExamplePBX 20.1 <sip:100@pbx.example.com> tel:+15550100123\r\n\r\n";
-        let obs = parse_sip(server).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX"));
+    fn strips_sip_uris_extensions_and_phone_numbers_from_user_agent() {
+        let cases = [
+            (
+                "ExamplePBX 20.1 <sip:100@pbx.example.com> tel:+15550100123",
+                Some("ExamplePBX"),
+            ),
+            (
+                "ExamplePhone +1 555 0100 123 user@pbx.example.com T54W 96.86.0.70",
+                Some("ExamplePhone T54W"),
+            ),
+            ("sip:200@pbx.example.com 555-0142", None),
+            (
+                "ExamplePBX https://example.com/contact 555.010.1234 ext=5550101234 2.4.1",
+                Some("ExamplePBX"),
+            ),
+            (
+                "ExamplePhone urn:example:alice 555.010 1234 T54W 2.4",
+                Some("ExamplePhone T54W"),
+            ),
+            (
+                "ExamplePhone ext=1234 x;tel=0142 (desk) [lab] T54W/2.4",
+                Some("ExamplePhone T54W/2.4"),
+            ),
+            ("ExamplePhone 555 - 0100", Some("ExamplePhone")),
+            ("ExamplePhone x1234 T54W", Some("ExamplePhone T54W")),
+            (
+                "ExamplePBX ext.1234 EXT-0142 Extension_77 tel5 DN.4",
+                Some("ExamplePBX"),
+            ),
+        ];
+        for (user_agent, expected) in cases {
+            assert_eq!(
+                agent_banner(user_agent).as_deref(),
+                expected,
+                "{user_agent}"
+            );
+        }
+    }
 
-        let agent = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
-User-Agent: ExamplePhone +1 555 0100 123 user@pbx.example.com T54W 96.86.0.70\r\n\r\n";
-        let obs = parse_sip(agent).expect("SIP request parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
-
-        let only_identity = b"SIP/2.0 200 OK\r\n\
-Server: sip:200@pbx.example.com 555-0142\r\n\
-User-Agent: ExamplePhone\r\n\r\n";
-        let obs = parse_sip(only_identity).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
-
-        let separated = b"SIP/2.0 200 OK\r\n\
-Server: ExamplePBX https://example.com/contact 555.010.1234 ext=5550101234 2.4.1\r\n\r\n";
-        let obs = parse_sip(separated).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX"));
-
-        let urn_and_split_number = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
-User-Agent: ExamplePhone urn:example:alice 555.010 1234 T54W 2.4\r\n\r\n";
-        let obs = parse_sip(urn_and_split_number).expect("SIP request parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
-
-        let extension = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
-User-Agent: ExamplePhone ext=1234 x;tel=0142 (desk) [lab] T54W/2.4\r\n\r\n";
-        let obs = parse_sip(extension).expect("SIP request parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W/2.4"));
-
-        let punctuated = b"SIP/2.0 200 OK\r\nServer: ExamplePhone 555 - 0100\r\n\r\n";
-        let obs = parse_sip(punctuated).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
+    #[test]
+    fn response_server_banners_are_never_attributed() {
+        let relayed = b"SIP/2.0 200 OK\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+Server: Yealink SIP-T54W\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        let obs = parse_sip(relayed).expect("SIP response parses");
+        assert!(obs.is_response);
+        assert_eq!(obs.banner, None);
     }
 
     #[test]
@@ -285,37 +319,25 @@ User-Agent: Yealink SIP-T54W\r\n\r\n";
             parse_sip(direct).unwrap().banner.as_deref(),
             Some("Yealink SIP-T54W")
         );
-
-        let response = b"SIP/2.0 200 OK\r\n\
-Via: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy\r\n\
-Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
-Server: ExamplePBX\r\n\r\n";
-        assert_eq!(
-            parse_sip(response).unwrap().banner.as_deref(),
-            Some("ExamplePBX")
-        );
     }
 
     #[test]
     fn words_inside_comments_never_become_product_tokens() {
-        let compatible = b"SIP/2.0 200 OK\r\n\
-User-Agent: ExampleSoftphone (compatible with Yealink devices)\r\n\r\n";
         assert_eq!(
-            parse_sip(compatible).unwrap().banner.as_deref(),
+            agent_banner("ExampleSoftphone (compatible with Yealink devices)").as_deref(),
             Some("ExampleSoftphone")
         );
 
-        let nested_and_folded = b"SIP/2.0 200 OK\r\n\
-Server: ExamplePBX/2.4 (build (Yealink\r\n\
+        let nested_and_folded = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
+User-Agent: ExamplePBX/2.4 (build (Yealink\r\n\
 \x20bridge) Polycom) ExampleEdge\r\n\r\n";
         assert_eq!(
             parse_sip(nested_and_folded).unwrap().banner.as_deref(),
             Some("ExamplePBX/2.4 ExampleEdge")
         );
 
-        let unclosed = b"SIP/2.0 200 OK\r\nServer: ExamplePBX (Yealink Polycom\r\n\r\n";
         assert_eq!(
-            parse_sip(unclosed).unwrap().banner.as_deref(),
+            agent_banner("ExamplePBX (Yealink Polycom").as_deref(),
             Some("ExamplePBX")
         );
     }

@@ -32,7 +32,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2";
+    "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -576,14 +576,22 @@ struct FamilyState {
     hints: FamilyHints,
 }
 
+const MAX_FAMILY_HINTS: usize = 8;
+
 #[derive(Default)]
 struct FamilyHints {
     models: BTreeSet<String>,
     firmware_version: Option<String>,
+    matched_rules: BTreeSet<usize>,
 }
 
 impl FamilyHints {
-    fn merge_from(&mut self, signals: &HostSignals) {
+    fn merge_from(&mut self, signals: &HostSignals, matched_rules: &[usize]) {
+        for &index in matched_rules {
+            if self.matched_rules.len() < MAX_FAMILY_HINTS {
+                self.matched_rules.insert(index);
+            }
+        }
         for model in signals
             .mdns_model
             .iter()
@@ -591,7 +599,7 @@ impl FamilyHints {
             .chain(signals.ipp_model_hint.iter())
         {
             let trimmed = model.trim();
-            if !trimmed.is_empty() && self.models.len() < 8 {
+            if !trimmed.is_empty() && self.models.len() < MAX_FAMILY_HINTS {
                 self.models.insert(trimmed.to_owned());
             }
         }
@@ -624,9 +632,11 @@ impl HostSignalCache {
         }
     }
 
-    /// Record `signals` for one family. `rule_index` is the position of the
-    /// strongest matching rule in the pack (lower is stronger); a family slot
-    /// keeps its stronger evidence when weaker traffic of that family arrives.
+    /// Record `signals` for one family. `matched_rules` lists, in ascending
+    /// pack order, every enabled rule of that family matching the signals; the
+    /// first is the strongest (lower is stronger). A family slot keeps its
+    /// stronger evidence when weaker matched traffic of that family arrives,
+    /// and folds in unmatched same-family hints such as split announcements.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -634,10 +644,11 @@ impl HostSignalCache {
         anchor: AnchorKey,
         family: EvidenceFamily,
         signals: HostSignals,
-        rule_index: Option<usize>,
+        matched_rules: &[usize],
         observed_at_unix_nano: i64,
         capture_flags: CaptureFlags,
     ) {
+        let rule_index = matched_rules.first().copied();
         let host = self
             .hosts
             .touch((interface_index, anchor), observed_at_unix_nano);
@@ -660,17 +671,25 @@ impl HostSignalCache {
         // One slot per orthogonal family: repeated traffic never duplicates
         // entries or inflates confidence, and never downgrades stronger evidence.
         match host.families.get_mut(&family) {
+            Some(existing) if existing.rule_index == rule_index => {
+                existing.observed_at_unix_nano = observed_at_unix_nano;
+                existing.hints.merge_from(&signals, matched_rules);
+            }
+            Some(existing) if rule_index.is_none() => {
+                existing.hints.merge_from(&signals, matched_rules);
+            }
             Some(existing)
                 if existing
                     .rule_index
-                    .is_some_and(|held| rule_index.is_none_or(|new| new > held)) => {}
-            Some(existing) if existing.rule_index == rule_index => {
-                existing.observed_at_unix_nano = observed_at_unix_nano;
-                existing.hints.merge_from(&signals);
-            }
-            _ => {
-                let mut hints = FamilyHints::default();
-                hints.merge_from(&signals);
+                    .is_some_and(|held| rule_index.is_some_and(|new| new > held)) => {}
+            previous => {
+                let mut hints = match previous {
+                    Some(unmatched) if unmatched.rule_index.is_none() => {
+                        std::mem::take(&mut unmatched.hints)
+                    }
+                    _ => FamilyHints::default(),
+                };
+                hints.merge_from(&signals, matched_rules);
                 host.families.insert(
                     family,
                     FamilyState {
@@ -733,16 +752,22 @@ impl ClassifierEngine {
         signals: HostSignals,
         observed_at_unix_nano: i64,
     ) -> Option<AssetClassificationObservation> {
-        let rule_index =
-            self.pack.rules.iter().position(|rule| {
+        let matched_rules: Vec<usize> = self
+            .pack
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
                 rule.enabled && rule.family == family && rule_matches(rule, &signals)
-            });
+            })
+            .map(|(index, _)| index)
+            .collect();
         self.cache.record(
             interface_index,
             anchor,
             family,
             signals,
-            rule_index,
+            &matched_rules,
             observed_at_unix_nano,
             self.capture_flags,
         );
@@ -815,7 +840,10 @@ impl ClassifierEngine {
             .collect();
         let all_models = distinct_models(
             host.families.values().map(|state| &state.hints),
-            family_matches.iter().map(|(rule, _)| *rule),
+            host.families
+                .values()
+                .flat_map(|state| state.hints.matched_rules.iter())
+                .filter_map(|&index| self.pack.rules.get(index)),
         );
         let model = if all_models.len() > 1 {
             None
@@ -1116,7 +1144,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2"
+            "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51"
         );
     }
 
@@ -1189,7 +1217,7 @@ mod tests {
             .unwrap();
 
         assert!(obs.disagreement);
-        assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
+        assert!(obs.confidence <= 65);
         assert_eq!(obs.model, None);
         assert_eq!(obs.evidence_sources.len(), 2);
         assert!(obs.evidence_sources.iter().any(|e| e.disagreement));
@@ -1319,6 +1347,69 @@ mod tests {
             .expect("both rules match");
         assert_eq!(corroborated.matched_rule_ids.len(), 2);
         assert_eq!(corroborated.confidence, 100);
+    }
+
+    #[test]
+    fn same_family_rules_naming_different_models_omit_model() {
+        let raw = r#"{"schema_version":1,"pack_version":"test","rules":[
+            {"id":"ipp-model-a","family":"ipp_jetdirect","priority":10,"confidence":80,
+             "match":{"protocols_contains":["ipp"]},
+             "set":{"asset_class":"printer","model":"Model-A"}},
+            {"id":"ipp-model-b","family":"ipp_jetdirect","priority":5,"confidence":70,
+             "match":{"protocols_contains":["ipp"]},
+             "set":{"asset_class":"printer","model":"Model-B"}}
+        ]}"#;
+        let pack = Arc::new(RulePack::parse(raw, String::new()).expect("valid pack"));
+        let mut engine =
+            ClassifierEngine::new(pack, 4, Duration::from_secs(60), CaptureFlags::default());
+        let obs = engine
+            .observe(
+                1,
+                AnchorKey::Ip("192.0.2.93".parse().unwrap()),
+                EvidenceFamily::IppJetdirect,
+                HostSignals {
+                    protocol: Some("ipp".to_owned()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .expect("printer rule matches");
+        assert_eq!(obs.matched_rule_ids, vec!["ipp-model-a"]);
+        assert_eq!(obs.model, None);
+    }
+
+    #[test]
+    fn split_mdns_service_and_model_announcements_combine_in_either_order() {
+        let ptr = || HostSignals {
+            protocol: Some("mdns".to_owned()),
+            mdns_services: vec!["_ipp._tcp".to_owned()],
+            ..Default::default()
+        };
+        let txt = || HostSignals {
+            protocol: Some("mdns".to_owned()),
+            mdns_model: Some("ExampleLaser 4000".to_owned()),
+            ..Default::default()
+        };
+        for ptr_first in [true, false] {
+            let mut engine = test_engine(CaptureFlags::default());
+            let anchor = AnchorKey::Ip("192.0.2.94".parse().unwrap());
+            let order = if ptr_first {
+                [ptr(), txt()]
+            } else {
+                [txt(), ptr()]
+            };
+            let mut last = None;
+            for (tick, signals) in order.into_iter().enumerate() {
+                last = engine.observe(1, anchor, EvidenceFamily::Mdns, signals, tick as i64 + 1);
+            }
+            let obs = last.expect("printer service classified");
+            assert_eq!(obs.asset_class, "printer", "ptr_first={ptr_first}");
+            assert_eq!(
+                obs.model.as_deref(),
+                Some("ExampleLaser 4000"),
+                "ptr_first={ptr_first}"
+            );
+        }
     }
 
     #[test]
@@ -1482,7 +1573,7 @@ mod tests {
         assert_eq!(obs.asset_class, "ip_camera");
         assert_eq!(obs.vendor_name, None);
         assert!(obs.disagreement);
-        assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
+        assert!(obs.confidence <= 65);
     }
 
     #[test]
@@ -1743,7 +1834,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "091e8791ba92de297cab1b68a9a331af32bea4636d0f7b95a6a15589ef8172b2"
+            "bbffb2f94ff9502a6107bea3198e25211a6969c52a87c1e66450bf8584611a51"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);
