@@ -1,22 +1,15 @@
 defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   @moduledoc """
-  Every read the notification settings surface performs, in one module.
+  Scoped reads shared by notification settings and the JSON API.
 
-  Three properties are deliberate.
+  The LiveView loads bounded lists only after connecting. Never load the entire
+  Delivery Log into socket assigns. Routing previews and API version history
+  need complete inputs, so their reads bypass the corresponding list limits.
+  Use the tagged read results when a failure must be distinguished from an
+  empty list.
 
-  **Everything is scoped and bounded.** Each read runs with the viewer's scope,
-  so the Ash policies on the notification resources - not this module - decide
-  what comes back, and each read carries an explicit limit. The Delivery Log in
-  particular is unbounded in the database and must never be loaded whole into
-  socket assigns; the limit here is what makes the stream honest.
-
-  **Nothing is read in a disconnected mount.** The LiveView calls these only once
-  `connected?/1` is true; this module simply never runs on its own.
-
-  **A failed read degrades to empty, not to a crash.** A settings page that
-  500s because one of five tabs could not read is worse than a page that renders
-  the other four and says so, and the caller distinguishes the two by the
-  `{:ok, _}` / `{:error, _}` return.
+  Both callers must check `notifications.providers.manage` before reading
+  provider history because the AshPaperTrail resource has no authorizer.
   """
 
   alias ServiceRadar.Notifications.NotificationChannel
@@ -80,16 +73,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   `ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions`. Newest-first
   is what makes the bound useful: a provider with more than
   #{@provider_version_limit} audited changes shows its most recent versions
-  rather than its first ones, which are the versions a rollback would target.
-
-  Note that the AshPaperTrail version resource carries no authorizer of its own,
-  so unlike every other read here the row filtering is NOT done by an Ash policy:
-  the caller's `notifications.providers.manage` check in
-  `ServiceRadarWebNGWeb.Settings.NotificationsLive.Access` is what gates this. The
-  content is provider configuration rather than credential material - a
-  definition that named a credential outside `secrets.*` would not have validated
-  - but the gate is the LiveView's, and a future caller must not assume the
-  resource will refuse on its own.
+  rather than its first ones.
   """
   @spec list_provider_versions(term(), term()) :: [struct()]
   def list_provider_versions(scope, provider_id) do
@@ -99,6 +83,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
     |> Ash.Query.sort(version_inserted_at: :desc, id: :desc)
     |> Ash.Query.limit(@provider_version_limit)
     |> read(scope)
+  end
+
+  @doc """
+  Every audit row of a provider, newest first and unbounded, so a definition
+  change older than the LiveView's window still folds into the history. Read
+  errors are returned rather than shown as an empty history.
+  """
+  @spec read_provider_history(term(), term()) :: {:ok, [struct()]} | {:error, term()}
+  def read_provider_history(scope, provider_id) do
+    ProviderVersion
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(version_source_id == ^provider_id)
+    |> Ash.Query.sort(version_inserted_at: :desc, id: :desc)
+    |> Ash.read(scope: scope)
   end
 
   @doc """
@@ -117,6 +115,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
     |> Ash.Query.sort(priority: :asc, id: :asc)
     |> Ash.Query.limit(@route_limit)
     |> read(scope)
+  end
+
+  @doc """
+  Every route, in evaluation order, without the presentation limit. A routing
+  preview evaluates these, because a candidate omitted here would be one the
+  dispatcher still evaluates.
+  """
+  @spec read_routes(term()) :: {:ok, [struct()]} | {:error, term()}
+  def read_routes(scope) do
+    NotificationRoute
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.sort(priority: :asc, id: :asc)
+    |> Ash.read(scope: scope)
   end
 
   @doc "Escalation policies with their ordered steps and each step's channel set."
@@ -170,12 +181,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   """
   @spec list_deliveries(term(), map(), DateTime.t()) :: [struct()]
   def list_deliveries(scope, filters, now) do
+    scope |> read_deliveries(filters, now) |> or_empty()
+  end
+
+  @doc "`list_deliveries/3` with the read error returned instead of an empty page."
+  @spec read_deliveries(term(), map(), DateTime.t()) :: {:ok, [struct()]} | {:error, term()}
+  def read_deliveries(scope, filters, now) do
     NotificationDelivery
     |> Ash.Query.for_read(:read)
     |> apply_delivery_filters(filters, now)
     |> Ash.Query.sort(inserted_at: :desc, id: :desc)
     |> Ash.Query.limit(@delivery_limit)
-    |> read(scope)
+    |> Ash.read(scope: scope)
   end
 
   @doc "The page size the Delivery Log stream is bounded to."
@@ -191,32 +208,52 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   """
   @spec failover_chain(term(), struct()) :: %{origin: struct() | nil, successors: [struct()]}
   def failover_chain(scope, delivery) do
-    %{
-      origin: fetch_delivery(scope, delivery.originating_delivery_id),
-      successors: successors(scope, delivery.id)
-    }
+    case read_failover_chain(scope, delivery) do
+      {:ok, chain} -> chain
+      {:error, _reason} -> %{origin: nil, successors: []}
+    end
+  end
+
+  @doc "`failover_chain/2` with a read error returned instead of an empty chain."
+  @spec read_failover_chain(term(), struct()) ::
+          {:ok, %{origin: struct() | nil, successors: [struct()]}} | {:error, term()}
+  def read_failover_chain(scope, delivery) do
+    with {:ok, origin} <- read_delivery(scope, delivery.originating_delivery_id),
+         {:ok, successors} <- read_successors(scope, delivery.id) do
+      {:ok, %{origin: origin, successors: successors}}
+    end
   end
 
   @doc "One delivery by id, or `nil`."
   @spec fetch_delivery(term(), term()) :: struct() | nil
-  def fetch_delivery(_scope, nil), do: nil
-
   def fetch_delivery(scope, id) do
+    case read_delivery(scope, id) do
+      {:ok, delivery} -> delivery
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp read_delivery(_scope, nil), do: {:ok, nil}
+
+  defp read_delivery(scope, id) do
     NotificationDelivery
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(id == ^id)
     |> Ash.Query.limit(1)
-    |> read(scope)
-    |> List.first()
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, rows} -> {:ok, List.first(rows)}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  defp successors(scope, id) do
+  defp read_successors(scope, id) do
     NotificationDelivery
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(originating_delivery_id == ^id)
     |> Ash.Query.sort(inserted_at: :asc)
     |> Ash.Query.limit(20)
-    |> read(scope)
+    |> Ash.read(scope: scope)
   end
 
   @doc """
@@ -235,15 +272,29 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
           saturated?: boolean()
         }
   def suppression_summary(scope, since) do
-    rows =
-      NotificationDelivery
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(state == :suppressed)
-      |> filter_since(since)
-      |> Ash.Query.sort(last_evaluated_at: :desc, id: :desc)
-      |> Ash.Query.limit(@suppression_sample)
-      |> read(scope)
+    case read_suppression_summary(scope, since) do
+      {:ok, summary} -> summary
+      {:error, _reason} -> summarize_suppressed([])
+    end
+  end
 
+  @doc "`suppression_summary/2` with the read error returned instead of an empty tally."
+  @spec read_suppression_summary(term(), DateTime.t() | nil) :: {:ok, map()} | {:error, term()}
+  def read_suppression_summary(scope, since) do
+    NotificationDelivery
+    |> Ash.Query.for_read(:countable)
+    |> Ash.Query.filter(state == :suppressed)
+    |> filter_since(since)
+    |> Ash.Query.sort(last_evaluated_at: :desc, id: :desc)
+    |> Ash.Query.limit(@suppression_sample)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, rows} -> {:ok, summarize_suppressed(rows)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp summarize_suppressed(rows) do
     %{
       counts: tally_reasons(rows),
       silences: tally_silences(rows),
@@ -293,7 +344,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
     query
     |> filter_since(DeliveryFilters.since(filters, now))
     |> maybe(filters[:alert_id], fn query, value ->
-      Ash.Query.filter(query, alert_id == ^value)
+      Ash.Query.filter(query, alert_id == ^value or exists(members, alert_id == ^value))
     end)
     |> maybe(filters[:channel_id], fn query, value ->
       Ash.Query.filter(query, channel_id == ^value)
@@ -332,10 +383,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
 
   # --- read ------------------------------------------------------------------
 
-  defp read(query, scope) do
-    case Ash.read(query, scope: scope) do
-      {:ok, records} -> records
-      {:error, _reason} -> []
-    end
-  end
+  defp read(query, scope), do: query |> Ash.read(scope: scope) |> or_empty()
+
+  defp or_empty({:ok, records}), do: records
+  defp or_empty({:error, _reason}), do: []
 end

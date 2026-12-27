@@ -131,6 +131,44 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsEditorsTest do
       assert html =~ "Could not save the channel"
       assert length(NotificationsFixtures.read_all(NotificationChannel)) == before
     end
+
+    test "refuses a channel its transport would always reject, and does not enable one", %{
+      conn: conn,
+      provider: provider
+    } do
+      {:ok, lv, _html} = live(conn, ~p"/settings/notifications/channels")
+
+      before = length(NotificationsFixtures.read_all(NotificationChannel))
+
+      html =
+        render_click(lv, "save_channel", %{
+          "channel" => %{
+            "name" => "Basic without credentials",
+            "provider_id" => to_string(provider.id),
+            "execution_route" => "control_plane",
+            "max_attempts" => "3"
+          },
+          "config" => %{"url" => "https://hooks.example.com/basic", "auth_mode" => "basic"}
+        })
+
+      assert html =~ "Could not save the channel"
+      assert html =~ "username"
+      assert length(NotificationsFixtures.read_all(NotificationChannel)) == before
+
+      private =
+        NotificationsFixtures.channel_fixture(%{
+          provider: provider,
+          enabled: false,
+          config: %{"url" => "https://10.20.30.40/hook"}
+        })
+
+      render_click(lv, "enable_channel", %{"id" => to_string(private.id)})
+
+      assert %{enabled: false} =
+               NotificationChannel
+               |> NotificationsFixtures.read_all()
+               |> Enum.find(&(&1.id == private.id))
+    end
   end
 
   describe "channel edit" do

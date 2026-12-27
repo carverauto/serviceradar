@@ -11,16 +11,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   Wasm toolchain**. Everything here is in service of the moment an operator
   pastes a document and presses save.
 
-  ## The validator is the only source of error text
+  ## Document validation and destination checks
 
   `ServiceRadar.Notifications.Declarative.Definition.parse/1` returns EVERY
   problem a document has, each carrying the path it is at
   (`request.headers.authorization`, `config_schema.properties.api_key`) and a
-  sentence that says what to do about it. Nothing in this module invents,
-  summarises, or collapses those messages, and there is deliberately no generic
-  "invalid document" branch: an operator writing a provider sees only what the
-  validator tells them, and a notification provider is exercised for the first
-  time during an incident.
+  sentence that says what to do about it. Preview preserves those messages.
+  Building a create or replacement changeset also calls `validate_literal_url/1`,
+  which can resolve DNS and add a destination policy error even after a
+  successful preview. Rollback uses the same replacement changeset.
 
   ## The preview substitutes placeholders, never values
 
@@ -61,14 +60,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   `ServiceRadar.Notifications.ProviderSeeder` managed fields, so an upload over a
   managed row diverges its `template_fingerprint` and the next release's
   reconciliation leaves the operator's document alone.
-
-  ## Purity
-
-  Pure. No database, no clock, no network, no `String.to_atom/1`, no `raw/1`
-  content. Its tests run `async: true`.
   """
 
+  alias Palisade.OutboundURLPolicy
   alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.Template.Syntax
   alias ServiceRadar.Notifications.Transports.Declarative
 
@@ -97,6 +93,42 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   @doc "The document size cap, in bytes."
   @spec max_document_bytes() :: pos_integer()
   def max_document_bytes, do: @max_document_bytes
+
+  @doc """
+  Applies the outbound URL policy to the literal parts of `request.url`.
+
+  A templated authority must still be https. A literal authority is checked as
+  written, with templated path segments replaced by a placeholder, so an upload
+  or rollback cannot install a definition aimed at a refused host.
+  """
+  @spec validate_literal_url(Definition.t()) :: :ok | {:error, [map()]}
+  def validate_literal_url(%Definition{request: %{url: url}}) when is_binary(url) do
+    trimmed = String.trim(url)
+
+    case Regex.run(~r{^([a-zA-Z][a-zA-Z0-9+.-]*)://([^/?#]+)(.*)$}, trimmed) do
+      [_full, scheme, authority, _rest] ->
+        cond do
+          not String.contains?(authority, "{{") ->
+            target = if String.contains?(trimmed, "{{"), do: "#{scheme}://#{authority}/placeholder", else: trimmed
+            literal_url_verdict(OutboundURLPolicy.validate_https_public_url(target))
+
+          String.downcase(scheme) == "https" ->
+            :ok
+
+          true ->
+            literal_url_verdict({:error, :disallowed_scheme})
+        end
+
+      nil ->
+        if String.starts_with?(trimmed, "{{"), do: :ok, else: literal_url_verdict({:error, :invalid_url})
+    end
+  end
+
+  defp literal_url_verdict({:ok, _uri}), do: :ok
+
+  defp literal_url_verdict({:error, reason}) do
+    {:error, [%{path: "request.url", message: "refused by outbound URL policy (#{reason})"}]}
+  end
 
   @doc "An empty upload form."
   @spec blank_form() :: form()
@@ -228,6 +260,47 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   @spec update_attrs(Definition.t(), term()) :: map()
   def update_attrs(%Definition{} = definition, current_version) do
     shared_attrs(definition, next_version(current_version))
+  end
+
+  @doc """
+  The update that replaces `provider`'s definition with `definition`.
+
+  It only applies while the row still carries the `definition_version` it was
+  read with, so two writers racing from the same version cannot both store a
+  different document under the next version number: the loser gets a stale
+  record error.
+  """
+  @spec replace_changeset(struct(), Definition.t(), term()) :: Ash.Changeset.t()
+  def replace_changeset(provider, %Definition{} = definition, scope) do
+    provider
+    |> Ash.Changeset.for_update(:update, update_attrs(definition, provider.definition_version), scope: scope)
+    |> Ash.Changeset.filter(definition_version: provider.definition_version)
+    |> refuse_literal_url(definition)
+  end
+
+  @doc """
+  The create that installs `definition` as a new `:declarative` provider.
+
+  Like `replace_changeset/3`, it carries `validate_literal_url/1`'s verdict, so no
+  writer can store a definition aimed at a refused literal host.
+  """
+  @spec create_changeset(Definition.t(), term()) :: Ash.Changeset.t()
+  def create_changeset(%Definition{} = definition, scope) do
+    NotificationProvider
+    |> Ash.Changeset.for_create(:create, create_attrs(definition), scope: scope)
+    |> refuse_literal_url(definition)
+  end
+
+  defp refuse_literal_url(changeset, definition) do
+    case validate_literal_url(definition) do
+      :ok ->
+        changeset
+
+      {:error, errors} ->
+        Enum.reduce(errors, changeset, fn %{path: path, message: message}, acc ->
+          Ash.Changeset.add_error(acc, field: :definition, message: "#{path} #{message}")
+        end)
+    end
   end
 
   @doc "The version number an upload over `current_version` produces."

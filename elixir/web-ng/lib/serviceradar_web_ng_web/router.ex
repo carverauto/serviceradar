@@ -1233,6 +1233,98 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/user/docs-search-credentials/:id", UserApiCredentialController, :delete_docs_search)
   end
 
+  scope "/api/admin/notifications", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api])
+
+    get("/channels", NotificationChannelController, :index)
+    post("/channels/test-send", NotificationChannelController, :test_send_unsaved)
+    get("/channels/:id", NotificationChannelController, :show)
+    post("/channels", NotificationChannelController, :create)
+    patch("/channels/:id", NotificationChannelController, :update)
+    post("/channels/:id/enable", NotificationChannelController, :enable)
+    post("/channels/:id/disable", NotificationChannelController, :disable)
+    post("/channels/:id/test-send", NotificationChannelController, :test_send)
+    delete("/channels/:id", NotificationChannelController, :delete)
+
+    get("/silences", NotificationSilenceController, :index)
+    get("/silences/:id", NotificationSilenceController, :show)
+    post("/silences", NotificationSilenceController, :create)
+    patch("/silences/:id", NotificationSilenceController, :update)
+    post("/silences/:id/cancel", NotificationSilenceController, :cancel)
+    delete("/silences/:id", NotificationSilenceController, :delete)
+
+    get("/providers", NotificationProviderController, :index)
+    post("/providers/upload", NotificationProviderController, :upload)
+    get("/providers/:id", NotificationProviderController, :show)
+    post("/providers/:id/enable", NotificationProviderController, :enable)
+    post("/providers/:id/disable", NotificationProviderController, :disable)
+    get("/providers/:id/versions", NotificationProviderController, :versions)
+    post("/providers/:id/rollback", NotificationProviderController, :rollback)
+
+    get("/routes", NotificationRouteController, :index)
+    post("/routes/reorder", NotificationRouteController, :reorder)
+    post("/routes/preview", NotificationRouteController, :preview)
+    get("/routes/:id", NotificationRouteController, :show)
+    post("/routes", NotificationRouteController, :create)
+    patch("/routes/:id", NotificationRouteController, :update)
+    post("/routes/:id/enable", NotificationRouteController, :enable)
+    post("/routes/:id/disable", NotificationRouteController, :disable)
+    delete("/routes/:id", NotificationRouteController, :delete)
+
+    get("/escalation-policies", NotificationEscalationController, :index_policies)
+    get("/escalation-policies/:id", NotificationEscalationController, :show_policy)
+    post("/escalation-policies", NotificationEscalationController, :create_policy)
+    patch("/escalation-policies/:id", NotificationEscalationController, :update_policy)
+    post("/escalation-policies/:id/enable", NotificationEscalationController, :enable_policy)
+    post("/escalation-policies/:id/disable", NotificationEscalationController, :disable_policy)
+    delete("/escalation-policies/:id", NotificationEscalationController, :delete_policy)
+
+    post(
+      "/escalation-policies/:policy_id/steps/reorder",
+      NotificationEscalationController,
+      :reorder_steps
+    )
+
+    post(
+      "/escalation-policies/:policy_id/steps",
+      NotificationEscalationController,
+      :create_step
+    )
+
+    patch(
+      "/escalation-policies/:policy_id/steps/:id",
+      NotificationEscalationController,
+      :update_step
+    )
+
+    delete(
+      "/escalation-policies/:policy_id/steps/:id",
+      NotificationEscalationController,
+      :delete_step
+    )
+
+    get(
+      "/escalation-policies/:policy_id/steps/:step_id/channels",
+      NotificationEscalationController,
+      :index_step_channels
+    )
+
+    post(
+      "/escalation-policies/:policy_id/steps/:step_id/channels",
+      NotificationEscalationController,
+      :attach_channel
+    )
+
+    delete(
+      "/escalation-policies/:policy_id/steps/:step_id/channels/:channel_id",
+      NotificationEscalationController,
+      :detach_channel
+    )
+
+    get("/deliveries", NotificationDeliveryController, :index)
+    get("/deliveries/:id", NotificationDeliveryController, :show)
+  end
+
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
     pipe_through(:api_key_auth)
 

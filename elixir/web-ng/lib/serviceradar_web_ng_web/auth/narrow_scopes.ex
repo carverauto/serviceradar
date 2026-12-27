@@ -126,6 +126,54 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/enable$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/disable$}}
     ],
+    # The notifications admin API (/api/admin/notifications/**) is reachable by a
+    # browser session or user API key (read for GET, write or admin to mutate) and
+    # by a CLI token granted this scope, which an administrator must first add to
+    # AuthorizationSettings.cli_allowed_scopes. The mobile and mcp grants are
+    # deliberately not admitted: mobile is confined to /api/mobile/** and mcp
+    # tools reach notifications through the shared services behind /mcp. Every
+    # route still requires the caller's own notifications RBAC permission.
+    "notifications.manage" => [
+      {"GET", ~r{\A/api/admin/notifications/channels\z}},
+      {"POST", ~r{\A/api/admin/notifications/channels\z}},
+      {"POST", ~r{\A/api/admin/notifications/channels/test-send\z}},
+      {"GET", ~r{\A/api/admin/notifications/channels/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/notifications/channels/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/notifications/channels/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/notifications/channels/#{@uuid_segment}/(enable|disable|test-send)\z}},
+      {"GET", ~r{\A/api/admin/notifications/silences\z}},
+      {"POST", ~r{\A/api/admin/notifications/silences\z}},
+      {"GET", ~r{\A/api/admin/notifications/silences/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/notifications/silences/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/notifications/silences/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/notifications/silences/#{@uuid_segment}/cancel\z}},
+      {"GET", ~r{\A/api/admin/notifications/providers\z}},
+      {"POST", ~r{\A/api/admin/notifications/providers/upload\z}},
+      {"GET", ~r{\A/api/admin/notifications/providers/#{@uuid_segment}(/versions)?\z}},
+      {"POST", ~r{\A/api/admin/notifications/providers/#{@uuid_segment}/(enable|disable|rollback)\z}},
+      {"GET", ~r{\A/api/admin/notifications/routes\z}},
+      {"POST", ~r{\A/api/admin/notifications/routes\z}},
+      {"POST", ~r{\A/api/admin/notifications/routes/(reorder|preview)\z}},
+      {"GET", ~r{\A/api/admin/notifications/routes/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/notifications/routes/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/notifications/routes/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/notifications/routes/#{@uuid_segment}/(enable|disable)\z}},
+      {"GET", ~r{\A/api/admin/notifications/escalation-policies\z}},
+      {"POST", ~r{\A/api/admin/notifications/escalation-policies\z}},
+      {"GET", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/(enable|disable)\z}},
+      {"POST", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps(/reorder)?\z}},
+      {"PATCH", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps/#{@uuid_segment}/channels\z}},
+      {"POST", ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps/#{@uuid_segment}/channels\z}},
+      {"DELETE",
+       ~r{\A/api/admin/notifications/escalation-policies/#{@uuid_segment}/steps/#{@uuid_segment}/channels/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/admin/notifications/deliveries\z}},
+      {"GET", ~r{\A/api/admin/notifications/deliveries/#{@uuid_segment}\z}}
+    ],
     # The iOS and Android apps, signed in as a user through /oauth/authorize.
     # Lists each route an app calls, so a stolen phone token never reaches
     # administration however privileged its user is.

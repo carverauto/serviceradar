@@ -54,6 +54,43 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafetyTest do
     refute EdgeRouteSafety.warns?([["edge-1", "cp-1"]], channels)
   end
 
+  test "a disabled control-plane channel, direct or as the fallback, does not clear the warning" do
+    channels =
+      index([
+        channel("edge-1", %{execution_route: :edge_agent, partition_id: "site-a", fallback_channel_id: "cp-off"}),
+        channel("cp-off", %{enabled: false}),
+        channel("cp-step-off", %{enabled: false})
+      ])
+
+    assert %{kind: :edge_only} = EdgeRouteSafety.evaluate([["edge-1"], ["cp-step-off"]], channels)
+    assert Enum.map(EdgeRouteSafety.reachable_channels([["edge-1"], ["cp-step-off"]], channels), & &1.id) == ["edge-1"]
+
+    assert %{level: :warning, badge: "Failover disabled"} =
+             EdgeRouteSafety.channel_advisory(channels["edge-1"], channels)
+
+    enabled = Map.put(channels, "cp-off", channel("cp-off", %{}))
+    refute EdgeRouteSafety.warns?([["edge-1"]], enabled)
+    assert %{level: :ok} = EdgeRouteSafety.channel_advisory(enabled["edge-1"], enabled)
+  end
+
+  test "a control-plane channel whose provider is not active, direct or as the fallback, does not clear the warning" do
+    channels =
+      index([
+        channel("edge-1", %{execution_route: :edge_agent, partition_id: "site-a", fallback_channel_id: "cp-off"}),
+        channel("cp-off", %{provider_status: :disabled}),
+        channel("cp-step-off", %{provider_status: "deprecated"})
+      ])
+
+    assert %{kind: :edge_only} = EdgeRouteSafety.evaluate([["edge-1"], ["cp-step-off"]], channels)
+
+    assert %{level: :warning, badge: "Failover disabled"} =
+             EdgeRouteSafety.channel_advisory(channels["edge-1"], channels)
+
+    active = Map.put(channels, "cp-off", channel("cp-off", %{provider_status: :active}))
+    refute EdgeRouteSafety.warns?([["edge-1"]], active)
+    assert %{level: :ok} = EdgeRouteSafety.channel_advisory(active["edge-1"], active)
+  end
+
   test "a control-plane fallback one hop away clears the warning" do
     channels =
       index([

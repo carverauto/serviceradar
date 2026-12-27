@@ -64,16 +64,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   alias ServiceRadar.OutboundMail
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ChannelWrite
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Components
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Contracts
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.DeliveryFilters
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.LadderLock
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Predicate
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.RoutePreview
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend
   alias ServiceRadarWebNGWeb.Settings.Shell
 
@@ -357,7 +361,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
          partition_id: channel.partition_id,
          agent_uid: channel.agent_uid,
          fail_closed: channel.fail_closed,
-         fallback_channel_id: channel.fallback_channel_id
+         fallback_channel_id: channel.fallback_channel_id,
+         provider_status: EdgeRouteSafety.provider_status(channel)
        }}
     end)
   end
@@ -471,6 +476,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
          |> assign(:channel_form, nil)
          |> assign(:test_result, nil)
          |> do_load_tab("channels")}
+
+      {:error, _rejection, message} ->
+        {:noreply, put_flash(socket, :error, "Could not save the channel: #{message}")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not save the channel: #{error_message(reason)}")}
@@ -831,7 +839,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     with_declarative_provider(socket, id, fn provider ->
       panel = version_panel(socket, provider)
 
-      case ProviderVersions.find(panel.entries, integer_or_nil(version)) do
+      case panel.entries |> ProviderVersions.supersedable() |> ProviderVersions.find(integer_or_nil(version)) do
         nil ->
           {:noreply, put_flash(socket, :error, "That provider version is not available.")}
 
@@ -1223,15 +1231,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp provider_default(_provider), do: 3
 
   defp save_channel(scope, %{mode: :new}, attrs, provider_id) do
-    NotificationChannel
-    |> Ash.Changeset.for_create(:create, Map.put(attrs, :provider_id, blank_to_nil(provider_id)), scope: scope)
-    |> Ash.create()
+    ChannelWrite.run(scope, fn ->
+      NotificationChannel
+      |> Ash.Changeset.for_create(:create, Map.put(attrs, :provider_id, blank_to_nil(provider_id)), scope: scope)
+      |> Ash.create()
+    end)
   end
 
   defp save_channel(scope, %{record: record}, attrs, _provider_id) when not is_nil(record) do
-    record
-    |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-    |> Ash.update()
+    ChannelWrite.run(scope, fn ->
+      record
+      |> Ash.Changeset.for_update(:update, attrs, scope: scope)
+      |> Ash.update()
+    end)
   end
 
   defp save_channel(_scope, _form, _attrs, _provider_id), do: {:error, :no_channel}
@@ -1240,8 +1252,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     scope = socket.assigns.current_scope
 
     with channel when not is_nil(channel) <- fetch_channel(scope, id),
-         {:ok, _updated} <-
-           channel |> Ash.Changeset.for_update(action, %{}, scope: scope) |> Ash.update() do
+         {:ok, _updated} <- apply_channel_toggle(scope, channel, action) do
       {:noreply,
        socket
        |> put_flash(:info, message)
@@ -1251,9 +1262,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       nil ->
         {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, "Channel unavailable.")}
 
+      {:error, _rejection, rejection_message} ->
+        {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, rejection_message)}
+
       {:error, reason} ->
         {:noreply, socket |> assign(:confirmation, nil) |> put_flash(:error, error_message(reason))}
     end
+  end
+
+  defp apply_channel_toggle(scope, channel, :enable) do
+    ChannelWrite.run(scope, fn -> update_channel_state(scope, channel, :enable) end)
+  end
+
+  defp apply_channel_toggle(scope, channel, :disable), do: update_channel_state(scope, channel, :disable)
+
+  defp update_channel_state(scope, channel, action) do
+    channel |> Ash.Changeset.for_update(action, %{}, scope: scope) |> Ash.update()
   end
 
   defp toggle_provider(socket, id, action, message) do
@@ -1344,8 +1368,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp create_definition(socket, form, definition) do
-    NotificationProvider
-    |> Ash.Changeset.for_create(:create, ProviderUpload.create_attrs(definition), scope: socket.assigns.current_scope)
+    definition
+    |> ProviderUpload.create_changeset(socket.assigns.current_scope)
     |> Ash.create()
     |> case do
       {:ok, provider} ->
@@ -1364,10 +1388,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   end
 
   defp update_definition(socket, form, definition, provider) do
-    attrs = ProviderUpload.update_attrs(definition, provider.definition_version)
-
     provider
-    |> Ash.Changeset.for_update(:update, attrs, scope: socket.assigns.current_scope)
+    |> ProviderUpload.replace_changeset(definition, socket.assigns.current_scope)
     |> Ash.update()
     |> case do
       {:ok, updated} ->
@@ -1390,11 +1412,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     scope = socket.assigns.current_scope
     entries = version_entries(scope, provider)
 
-    with entry when not is_nil(entry) <- ProviderVersions.find(entries, number),
+    with entry when not is_nil(entry) <- entries |> ProviderVersions.supersedable() |> ProviderVersions.find(number),
          {:ok, definition} <- Definition.parse(entry.definition),
-         attrs = ProviderUpload.update_attrs(definition, provider.definition_version),
          {:ok, updated} <-
-           provider |> Ash.Changeset.for_update(:update, attrs, scope: scope) |> Ash.update() do
+           provider |> ProviderUpload.replace_changeset(definition, scope) |> Ash.update() do
       {:noreply,
        socket
        |> put_flash(
@@ -1632,82 +1653,41 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   # marked terminal is the one `Router.match/3` actually halted on.
   defp routing_preview(socket) do
     scope = socket.assigns.current_scope
-    routes = Data.list_routes(scope)
 
-    case recent_alerts(scope, 1) do
-      [alert | _rest] ->
-        decision =
-          NotificationRouter.match(
-            alert_subject(alert),
-            Enum.map(routes, &route_map/1),
-            DateTime.utc_now()
-          )
+    case {Data.read_routes(scope), recent_alerts(scope, 1)} do
+      {{:error, _reason}, _alerts} ->
+        %{description: "Routes could not be read, so no preview is available.", rows: []}
+
+      {{:ok, routes}, [alert | _rest]} ->
+        {_decision, classified} = RoutePreview.evaluate(alert, routes)
 
         %{
           description:
             "Evaluated against the most recent active alert (#{Presentation.truncate(alert_title(alert), 60)}), in the order the routing engine uses.",
-          rows: preview_rows(routes, decision)
+          rows: Enum.map(classified, &preview_row/1)
         }
 
-      [] ->
+      {{:ok, _routes}, []} ->
         %{description: "No active alert is available to preview against.", rows: []}
     end
   end
 
-  defp preview_rows(routes, decision) do
-    matched_ids = MapSet.new(decision.matched, &to_string(&1.route_id))
-    halted = decision.halted_by && to_string(decision.halted_by)
-    considered = decision.considered
+  defp preview_row({route, status}) do
+    {label, variant} = preview_status_display(status)
 
-    routes
-    |> Enum.filter(& &1.enabled)
-    |> Enum.with_index()
-    |> Enum.map(fn {route, index} ->
-      id = to_string(route.id)
-
-      cond do
-        id == halted ->
-          row(
-            route,
-            "Matched - evaluation stops here",
-            "warning",
-            "continue is off on this route"
-          )
-
-        MapSet.member?(matched_ids, id) ->
-          row(route, "Matched", "success", "continue is on, evaluation falls through")
-
-        index < considered ->
-          row(route, "Did not match", "ghost", "")
-
-        true ->
-          row(route, "Not evaluated", "ghost", "an earlier terminal route stopped evaluation")
-      end
-    end)
-  end
-
-  defp row(route, label, variant, note) do
     %{
       name: route.name,
       priority: route.priority,
       status_label: label,
       status_variant: variant,
-      note: note
+      note: RoutePreview.note(status) || ""
     }
   end
 
-  defp route_map(route) do
-    %{
-      id: route.id,
-      enabled: route.enabled,
-      priority: route.priority,
-      continue: route.continue,
-      match_expression: route.match_expression,
-      escalation_policy_id: route.escalation_policy_id,
-      schedule_id: route.schedule_id,
-      dedupe_key_template: route.dedupe_key_template
-    }
-  end
+  defp preview_status_display(:matched_terminal), do: {"Matched - evaluation stops here", "warning"}
+  defp preview_status_display(:matched_continue), do: {"Matched", "success"}
+  defp preview_status_display(:not_matched), do: {"Did not match", "ghost"}
+  defp preview_status_display(:not_evaluated), do: {"Not evaluated", "ghost"}
 
   # --- policy form helpers ---------------------------------------------------
 
@@ -1862,14 +1842,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       resolve_notifies: truthy?(form.params["resolve_notifies"])
     }
 
-    with {:ok, policy} <- save_policy(scope, form, attrs),
-         :ok <- replace_steps(scope, policy, form.steps) do
-      {:noreply,
-       socket
-       |> put_flash(:info, "Escalation policy saved")
-       |> assign(:policy_form, nil)
-       |> do_load_tab("routes")}
-    else
+    fn ->
+      with {:ok, policy} <- save_policy(scope, form, attrs),
+           :ok <- replace_steps(scope, policy, form.steps) do
+        policy
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+    |> Repo.transaction()
+    |> case do
+      {:ok, _policy} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Escalation policy saved")
+         |> assign(:policy_form, nil)
+         |> do_load_tab("routes")}
+
       {:error, reason} ->
         {:noreply, assign(socket, :policy_form, Map.put(form, :error, error_message(reason)))}
     end
@@ -1890,35 +1879,40 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp save_policy(_scope, _form, _attrs), do: {:error, :no_policy}
 
   defp replace_steps(scope, policy, steps) do
-    with :ok <- destroy_steps(scope, policy) do
-      steps
-      |> Enum.with_index(1)
-      |> Enum.reduce_while(:ok, fn {step, number}, :ok ->
-        case create_step(scope, policy, step, number) do
-          :ok -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+    scope
+    |> LadderLock.run(policy.id, fn current ->
+      with :ok <- LadderLock.ensure_monotonic_delays(Enum.map(steps, &integer_or_default(&1["delay_seconds"], 0))),
+           :ok <- destroy_steps(scope, current),
+           :ok <- create_steps(scope, policy, steps) do
+        {:ok, :ok}
+      end
+    end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, _tag, message} -> {:error, message}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp destroy_steps(scope, policy) do
-    NotificationEscalationStep
-    |> Ash.Query.for_read(:for_policy, %{policy_id: policy.id})
-    |> Ash.read(scope: scope)
-    |> case do
-      {:ok, steps} ->
-        Enum.reduce_while(steps, :ok, fn step, :ok ->
-          case Ash.destroy(step, scope: scope) do
-            :ok -> {:cont, :ok}
-            {:ok, _destroyed} -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
+  defp create_steps(scope, policy, steps) do
+    steps
+    |> Enum.with_index(1)
+    |> Enum.reduce_while(:ok, fn {step, number}, :ok ->
+      case create_step(scope, policy, step, number) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp destroy_steps(scope, steps) do
+    Enum.reduce_while(steps, :ok, fn step, :ok ->
+      case Ash.destroy(step, scope: scope) do
+        :ok -> {:cont, :ok}
+        {:ok, _destroyed} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp create_step(scope, policy, step, number) do
@@ -2053,7 +2047,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
           Enum.filter(alerts, fn alert ->
             match?(
               {:ok, true},
-              Evaluator.evaluate(document, NotificationRouter.subject(alert_subject(alert)))
+              Evaluator.evaluate(document, NotificationRouter.subject(alert))
             )
           end)
 
@@ -2080,23 +2074,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
       {:ok, alerts} -> alerts
       {:error, _reason} -> []
     end
-  end
-
-  # The routing subject is a plain string-keyed map, matching what the dispatcher
-  # builds from an alert snapshot.
-  defp alert_subject(alert) do
-    %{
-      "id" => stringify(alert.id),
-      "title" => alert.title,
-      "description" => Map.get(alert, :description),
-      "severity" => stringify(Map.get(alert, :severity)),
-      "status" => stringify(Map.get(alert, :status)),
-      "source_type" => stringify(Map.get(alert, :source_type)),
-      "source_id" => stringify(Map.get(alert, :source_id)),
-      "device_uid" => Map.get(alert, :device_uid),
-      "agent_uid" => Map.get(alert, :agent_uid),
-      "metadata" => Map.get(alert, :metadata) || %{}
-    }
   end
 
   defp alert_title(%{title: title}) when is_binary(title), do: title

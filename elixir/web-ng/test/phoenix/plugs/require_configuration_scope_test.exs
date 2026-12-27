@@ -150,6 +150,51 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
     end
   end
 
+  test "notification consent admits only the notifications admin API, and mobile and mcp grants do not reach it" do
+    id = Ecto.UUID.generate()
+    grant = %{oauth_token_scope: "notifications.manage"}
+
+    notification_routes = [
+      {"GET", "/api/admin/notifications/channels"},
+      {"POST", "/api/admin/notifications/channels"},
+      {"POST", "/api/admin/notifications/channels/test-send"},
+      {"PATCH", "/api/admin/notifications/channels/#{id}"},
+      {"POST", "/api/admin/notifications/channels/#{id}/test-send"},
+      {"DELETE", "/api/admin/notifications/silences/#{id}"},
+      {"POST", "/api/admin/notifications/providers/upload"},
+      {"POST", "/api/admin/notifications/providers/#{id}/rollback"},
+      {"POST", "/api/admin/notifications/routes/reorder"},
+      {"POST", "/api/admin/notifications/routes/preview"},
+      {"POST", "/api/admin/notifications/escalation-policies/#{id}/steps/reorder"},
+      {"DELETE", "/api/admin/notifications/escalation-policies/#{id}/steps/#{id}/channels/#{id}"},
+      {"GET", "/api/admin/notifications/deliveries/#{id}"}
+    ]
+
+    for {method, path} <- notification_routes do
+      refute run(method, grant, path).halted
+      refute run(method, %{oauth_token_scope: "write"}, path).halted
+
+      for scope <- ["edge.manage plugin.publish", "plugins.manage", "mobile", "mcp"] do
+        assert run(method, %{oauth_token_scope: scope}, path).status == 403
+      end
+
+      assert run(method, %{api_key_auth: true}, path).status == 403
+    end
+
+    refute run("GET", %{oauth_token_scope: "read"}, "/api/admin/notifications/channels").halted
+    assert run("POST", %{oauth_token_scope: "read"}, "/api/admin/notifications/channels").status == 403
+
+    for {method, path} <- [
+          {"GET", "/api/admin/ansible-controllers"},
+          {"POST", "/api/admin/plugins"},
+          {"POST", "/api/admin/devices/import"},
+          {"PUT", "/api/admin/notifications/channels/#{id}"},
+          {"GET", "/api/admin/notifications/channels/#{id}/secrets"}
+        ] do
+      assert run(method, grant, path).status == 403
+    end
+  end
+
   test "narrow grants retain their exact route boundary" do
     refute run("POST", %{oauth_token_scope: "plugins.manage"}).halted
 

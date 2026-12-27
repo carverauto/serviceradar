@@ -30,6 +30,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
   warning says so explicitly rather than leaving an operator to infer that the
   fallback they configured is inert.
 
+  A disabled channel, or one whose provider is not active, is not reachable
+  either, as a step channel or as a fallback: the dispatcher withholds a
+  delivery to it.
+
   ## The per-channel advisory
 
   `evaluate/2` answers a question about a *policy*. `channel_advisory/2` answers
@@ -104,9 +108,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
   defp lookup(channels, id) do
     case Map.get(channels, id) do
       nil -> []
-      channel -> [channel]
+      channel -> if disabled?(channel), do: [], else: [channel]
     end
   end
+
+  defp disabled?(channel) do
+    fetch(channel, :enabled) == false or fetch(channel, :provider_status) not in [nil, :active, "active"]
+  end
+
+  @doc """
+  The status of a channel record's loaded provider, for a safety index entry:
+  a delivery to a channel whose provider is not active is withheld, exactly as
+  one to a disabled channel is.
+  """
+  @spec provider_status(map()) :: atom() | String.t() | nil
+  def provider_status(%{provider: %{status: status}}), do: status
+  def provider_status(_channel), do: nil
 
   # A fail_closed channel never fails over, so its fallback is not reachable.
   defp fallback(%{fail_closed: true}, _channels), do: []
@@ -195,7 +212,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
     because `fail_closed` disabled failover or because the configured failover
     egresses from the same site.
   * `:warning` - failover exists but cannot be shown to help: no fallback is
-    set, the fallback is not readable, or the fallback is another site's agent.
+    set, the fallback is not readable or disabled, or the fallback is another
+    site's agent.
   * `:ok` - the fallback egresses from the control plane, which is the
     documented remediation.
   """
@@ -215,7 +233,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
   defp fallback_channel(%{fallback_channel_id: id}, channels) do
     case Map.get(channels, id) do
       nil -> :unknown
-      channel -> normalize(channel)
+      channel -> if disabled?(channel), do: :disabled, else: normalize(channel)
     end
   end
 
@@ -253,6 +271,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety do
       message:
         "This channel egresses from #{site(channel)} and names a failover channel that is not " <>
           "readable here, so whether it restores a control-plane path cannot be verified.",
+      remediation: @channel_remediation
+    }
+  end
+
+  defp advise(channel, :disabled) do
+    %{
+      level: :warning,
+      badge: "Failover disabled",
+      headline: "The failover channel is disabled",
+      message:
+        "This channel egresses from #{site(channel)} and names a failover channel that is " <>
+          "disabled or whose provider is not active, so the dispatcher withholds the " <>
+          "failover instead of delivering it.",
       remediation: @channel_remediation
     }
   end

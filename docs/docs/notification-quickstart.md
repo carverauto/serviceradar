@@ -9,7 +9,8 @@ then explains the pieces you just created. For the full object model,
 suppression reasons, escalation, and the delivery firehose, see
 [How Notifications Work](./notifications.md).
 
-You need an **Admin** role. Channel edit and test-send are admin-only.
+Use the **Admin** role or a custom role with the required
+[notification permissions](./notifications.md#permissions).
 
 ## How it works
 
@@ -128,8 +129,8 @@ RFC1918 are refused on purpose).
 
 8. **Save channel**. Confirm it shows **Enabled**.
 
-The test delivery is flagged `is_test`. It never counts toward an alert and
-never drives escalation.
+For the difference between an editor test and a recorded test of a saved
+channel, see [The Delivery Log](./notifications.md#the-delivery-log).
 
 ### 3. Create a one-step escalation policy
 

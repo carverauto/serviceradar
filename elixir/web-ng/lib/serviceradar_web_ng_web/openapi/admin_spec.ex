@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleRepositorySpec
   alias ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec
+  alias ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec
   alias ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec
 
   @portal_doc_version "v1"
@@ -18,10 +19,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
     |> Map.update!("paths", &Map.merge(&1, AnsibleRepositorySpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, AnsibleAutomationSpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, IdentitySecuritySpec.paths()))
+    |> Map.update!("paths", &Map.merge(&1, NotificationsSpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, OperatorActionsSpec.paths()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleRepositorySpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleAutomationSpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, IdentitySecuritySpec.schemas()))
+    |> update_in(["components", "schemas"], &Map.merge(&1, NotificationsSpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, OperatorActionsSpec.schemas()))
     |> portal_metadata()
   end

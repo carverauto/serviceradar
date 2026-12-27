@@ -29,6 +29,8 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert get_in(body, ["paths", "/api/admin/network-credential-secrets/{id}/rotate", "post"])
       assert get_in(body, ["paths", "/api/admin/ansible-controllers", "post"])
       assert get_in(body, ["paths", "/api/admin/collectors/{id}/download", "post"])
+      assert get_in(body, ["paths", "/api/admin/notifications/channels", "get"])
+      assert get_in(body, ["paths", "/api/admin/notifications/deliveries/{id}", "get"])
       assert get_in(body, ["paths", "/api/admin/jobs", "get"])
       assert get_in(body, ["paths", "/api/admin/jobs/{id}/trigger", "post"])
       assert get_in(body, ["paths", "/api/admin/edge/dead-letters", "get"])
@@ -48,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert get_in(body, ["paths", "/api/v1/user/api-credentials/{id}/revoke", "post"])
       assert get_in(body, ["paths", "/api/admin/users/{id}/password", "post"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "NotificationChannel"])
       assert get_in(body, ["components", "schemas", "CliSessionList"])
       assert get_in(body, ["components", "schemas", "UserPreferences"])
     end
@@ -77,9 +80,11 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert body["x-serviceradar-doc-source"] == "serviceradar-web-ng"
       assert body["x-serviceradar-doc-artifact-path"] == AdminSpec.portal_artifact_path()
       assert get_in(body, ["paths", "/api/admin/users", "get"])
+      assert get_in(body, ["paths", "/api/admin/notifications/providers/upload", "post"])
       assert get_in(body, ["paths", "/api/admin/users/{id}/password", "post"])
       assert get_in(body, ["paths", "/api/v1/user/preferences", "get"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "NotificationDelivery"])
       assert get_in(body, ["components", "schemas", "AdminSetPasswordResult"])
     end
   end

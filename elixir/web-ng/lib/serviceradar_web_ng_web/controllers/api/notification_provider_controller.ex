@@ -1,0 +1,305 @@
+defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
+  @moduledoc """
+  Authenticated HTTP/JSON API for notification providers, declarative uploads,
+  definition version history, and append-only rollbacks.
+  """
+
+  use ServiceRadarWebNGWeb, :controller
+
+  alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadar.Notifications.NotificationChannel
+  alias ServiceRadar.Notifications.NotificationProvider
+  alias ServiceRadarWebNG.ConfigurationRequest
+  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.NotificationsSupport
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions
+
+  action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
+
+  def index(conn, _params) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
+         {:ok, providers} <- list_providers(scope) do
+      definition? = RBAC.can?(scope, Access.providers_manage())
+      json(conn, %{data: Enum.map(providers, &NotificationsSupport.provider_to_json(&1, definition?))})
+    end
+  end
+
+  def show(conn, %{"id" => id}) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
+         {:ok, provider} <- NotificationsSupport.fetch_by_id(NotificationProvider, id, scope) do
+      conn
+      |> ConfigurationRequest.put_etag(provider)
+      |> json(%{data: NotificationsSupport.provider_to_json(provider, RBAC.can?(scope, Access.providers_manage()))})
+    end
+  end
+
+  def enable(conn, %{"id" => id}), do: set_state(conn, id, :activate)
+  def disable(conn, %{"id" => id}), do: set_state(conn, id, :disable)
+
+  def upload(conn, params) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
+         {:ok, document} <- extract_document(params),
+         {:ok, definition} <- parse_definition(document),
+         %Plug.Conn{} = rendered <- persist_definition(conn, scope, definition) do
+      rendered
+    else
+      {:error, :invalid_request, message} ->
+        NotificationsSupport.invalid_request(conn, message)
+
+      {:error, :validation_errors, errors} ->
+        NotificationsSupport.unprocessable(
+          conn,
+          "invalid_definition",
+          Definition.describe_errors(errors),
+          %{errors: errors}
+        )
+
+      other ->
+        other
+    end
+  end
+
+  def versions(conn, %{"id" => id}) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
+         {:ok, provider} <- fetch_declarative_provider(id, scope),
+         {:ok, channels} <- channels_for_provider(scope, provider.id),
+         {:ok, entries} <- provider_history(scope, provider) do
+      json(conn, %{
+        data: %{
+          provider: NotificationsSupport.provider_to_json(provider),
+          versions: Enum.map(entries, &serialize_version_entry/1),
+          channels: Enum.map(channels, &%{id: &1.id, name: &1.name, enabled: &1.enabled})
+        }
+      })
+    else
+      {:error, :not_declarative, message} ->
+        NotificationsSupport.unprocessable(conn, "not_declarative", message)
+
+      other ->
+        other
+    end
+  end
+
+  def rollback(conn, %{"id" => id} = params) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
+         {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
+         {:ok, version_number} <- parse_version(params["version"]),
+         {:ok, provider} <- fetch_declarative_provider(id, scope),
+         {:ok, entry} <- find_version_entry(scope, provider, version_number),
+         {:ok, definition} <- parse_definition(entry.definition),
+         {:ok, updated} <- provider |> replace_definition(definition, scope, mutation_opts) |> reject_definition() do
+      conn
+      |> ConfigurationRequest.put_etag(updated)
+      |> json(%{
+        data: NotificationsSupport.provider_to_json(updated),
+        meta: %{rolled_back_from: entry.number}
+      })
+    else
+      {:error, :invalid_request, message} ->
+        NotificationsSupport.invalid_request(conn, message)
+
+      {:error, :not_declarative, message} ->
+        NotificationsSupport.unprocessable(conn, "not_declarative", message)
+
+      {:error, :version_not_found} ->
+        {:error, :not_found}
+
+      {:error, :validation_errors, errors} ->
+        NotificationsSupport.unprocessable(
+          conn,
+          "invalid_definition",
+          Definition.describe_errors(errors),
+          %{errors: errors}
+        )
+
+      other ->
+        other
+    end
+  end
+
+  # --- queries & mutations ---------------------------------------------------
+
+  defp list_providers(scope) do
+    NotificationProvider
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.sort(display_name: :asc)
+    |> Ash.read(scope: scope)
+  end
+
+  defp set_state(conn, id, action) do
+    with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
+         {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
+         {:ok, provider} <- NotificationsSupport.fetch_by_id(NotificationProvider, id, scope),
+         {:ok, updated} <-
+           provider
+           |> Ash.Changeset.for_update(action, %{}, scope: scope)
+           |> ConfigurationRequest.constrain(mutation_opts)
+           |> Ash.update(scope: scope)
+           |> ConfigurationRequest.normalize_result() do
+      conn
+      |> ConfigurationRequest.put_etag(updated)
+      |> json(%{data: NotificationsSupport.provider_to_json(updated)})
+    end
+  end
+
+  defp fetch_declarative_provider(id, scope) do
+    with {:ok, provider} <- NotificationsSupport.fetch_by_id(NotificationProvider, id, scope) do
+      if provider.provider_type == :declarative do
+        {:ok, provider}
+      else
+        {:error, :not_declarative,
+         "#{provider.display_name} is a #{Presentation.provider_type_label(provider.provider_type)} provider, so it carries no uploaded definition"}
+      end
+    end
+  end
+
+  defp channels_for_provider(scope, provider_id) do
+    NotificationChannel
+    |> Ash.Query.for_read(:by_provider, %{provider_id: provider_id}, scope: scope)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, channels} -> {:ok, channels}
+      {:error, %Ash.Error.Forbidden{}} -> {:ok, []}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp find_version_entry(scope, provider, version_number) do
+    with {:ok, entries} <- provider_history(scope, provider) do
+      case entries |> ProviderVersions.supersedable() |> ProviderVersions.find(version_number) do
+        nil -> {:error, :version_not_found}
+        entry -> {:ok, entry}
+      end
+    end
+  end
+
+  defp provider_history(scope, provider) do
+    with {:ok, rows} <- Data.read_provider_history(scope, provider.id) do
+      {:ok, ProviderVersions.history(rows, provider.definition_version)}
+    end
+  end
+
+  defp replace_definition(provider, definition, scope, mutation_opts) do
+    provider
+    |> ProviderUpload.replace_changeset(definition, scope)
+    |> ConfigurationRequest.constrain(mutation_opts)
+    |> Ash.update(scope: scope)
+    |> ConfigurationRequest.normalize_result()
+  end
+
+  # --- upload parsing & persistence ------------------------------------------
+
+  defp extract_document(%{"document" => document}) when is_binary(document) do
+    cond do
+      String.trim(document) == "" ->
+        {:error, :invalid_request, "document must not be blank"}
+
+      byte_size(document) > ProviderUpload.max_document_bytes() ->
+        {:error, :invalid_request, "document exceeds the #{ProviderUpload.max_document_bytes()} byte limit"}
+
+      true ->
+        {:ok, document}
+    end
+  end
+
+  defp extract_document(_params) do
+    {:error, :invalid_request, "document is required (YAML/JSON string)"}
+  end
+
+  defp parse_definition(document) do
+    case Definition.parse(document) do
+      {:ok, definition} -> {:ok, definition}
+      {:error, errors} -> {:error, :validation_errors, errors}
+    end
+  end
+
+  defp reject_definition({:error, %Ash.Error.Invalid{errors: errors}} = result) do
+    case for(%{field: :definition, message: message} <- errors, do: %{path: "definition", message: message}) do
+      [] -> result
+      rejected -> {:error, :validation_errors, rejected}
+    end
+  end
+
+  defp reject_definition(result), do: result
+
+  defp persist_definition(conn, scope, definition) do
+    case provider_for_key(scope, definition.key) do
+      {:ok, nil} ->
+        create_declarative_provider(conn, scope, definition)
+
+      {:ok, %{provider_type: :declarative} = existing} ->
+        update_declarative_provider(conn, scope, existing, definition)
+
+      {:ok, other_tier} ->
+        NotificationsSupport.unprocessable(
+          conn,
+          "provider_key_conflict",
+          "The key #{other_tier.provider_key} already belongs to a " <>
+            "#{Presentation.provider_type_label(other_tier.provider_type)} provider"
+        )
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp create_declarative_provider(conn, scope, definition) do
+    definition
+    |> ProviderUpload.create_changeset(scope)
+    |> Ash.create(scope: scope)
+    |> reject_definition()
+    |> case do
+      {:ok, provider} ->
+        conn
+        |> put_status(:created)
+        |> ConfigurationRequest.put_etag(provider)
+        |> json(%{data: NotificationsSupport.provider_to_json(provider)})
+
+      error ->
+        error
+    end
+  end
+
+  defp update_declarative_provider(conn, scope, existing, definition) do
+    existing
+    |> replace_definition(definition, scope, [])
+    |> reject_definition()
+    |> case do
+      {:ok, updated} ->
+        conn
+        |> ConfigurationRequest.put_etag(updated)
+        |> json(%{data: NotificationsSupport.provider_to_json(updated)})
+
+      error ->
+        error
+    end
+  end
+
+  defp provider_for_key(scope, key) do
+    NotificationProvider
+    |> Ash.Query.for_read(:by_provider_key, %{provider_key: key}, scope: scope)
+    |> Ash.read_one(scope: scope)
+  end
+
+  defp parse_version(raw) do
+    case NotificationsSupport.parse_optional_integer(raw, "version") do
+      {:ok, value} when is_integer(value) and value > 0 -> {:ok, value}
+      {:ok, _other} -> {:error, :invalid_request, "version must be a positive integer"}
+      {:error, :invalid_request, msg} -> {:error, :invalid_request, msg}
+    end
+  end
+
+  defp serialize_version_entry(entry) do
+    %{
+      version: entry.number,
+      definition: entry.definition,
+      recorded_at: NotificationsSupport.format_datetime(entry.recorded_at),
+      action: entry.action,
+      current: entry.current?
+    }
+  end
+end
