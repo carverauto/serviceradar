@@ -2296,6 +2296,7 @@ void main() {
         final peerFactory = _FakeWebRtcPeerFactory();
         var relayOpens = 0;
         Completer<void>? viewerCloseGate;
+        var viewerCloseRequests = 0;
 
         final client = _FakeHttpClient((req) async {
           final path = req.uri.path;
@@ -2328,6 +2329,7 @@ void main() {
             });
           }
           if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            viewerCloseRequests++;
             await viewerCloseGate?.future;
             return _json(200, {'data': {}});
           }
@@ -2363,6 +2365,16 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(relayOpens, 1);
         expect(peerFactory.created, hasLength(1));
+        final firstPeer = peerFactory.created.single;
+        ShiftCircleButton audioButton() => tester.widget<ShiftCircleButton>(
+          find.byKey(const ValueKey<String>('camera_audio_toggle_button')),
+        );
+        firstPeer.onAudioTrack?.call();
+        await tester.pump();
+        audioButton().onPressed!();
+        await tester.pump();
+        expect(audioButton().icon, Icons.volume_up_rounded);
+        expect(firstPeer.audioMutedCalls.last, isFalse);
 
         viewerCloseGate = Completer<void>();
         await tester.tap(
@@ -2375,6 +2387,11 @@ void main() {
           ),
         );
         await tester.pump();
+        expect(viewerCloseRequests, 1);
+        expect(firstPeer.disposed, isFalse);
+        expect(firstPeer.audioMutedCalls.last, isTrue);
+        expect(audioButton().onPressed, isNull);
+        expect(audioButton().icon, Icons.volume_off_rounded);
 
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
