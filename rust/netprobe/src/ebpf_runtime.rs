@@ -311,17 +311,43 @@ fn start_capture(
 
     // Partition configured interfaces so default-route NICs use the safe
     // TC ingress+egress packet tap (always returning TC_ACT_OK, never XDP
-    // redirect) while dedicated/mirror NICs keep AF_XDP capture. A fresh
-    // discovery taken just before any capture consumer starts is merged with
-    // the startup one, so an interface either reports as a carrier (or any
-    // incomplete discovery) is captured through TC, and the XDP guard checks
-    // the same merged set.
+    // redirect) while dedicated/mirror NICs keep AF_XDP capture. Mirrors are
+    // re-checked against a fresh discovery after their AF_XDP sockets bind and
+    // immediately before XDP attaches; any that now carry a default route are
+    // captured through the TC tap instead.
     let default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
-    let (tap_interfaces, af_xdp_interfaces) =
+    let (mut tap_interfaces, candidate_mirrors) =
         partition_capture_interfaces(&interfaces, |name| default_route_carriers.contains(name));
+    let binding = if candidate_mirrors.is_empty() {
+        MirrorBinding {
+            mirrors: Vec::new(),
+            promoted: Vec::new(),
+            bound: Ok(None),
+        }
+    } else {
+        start_mirror_af_xdp(ebpf, &candidate_mirrors)
+    };
+    tap_interfaces.extend(binding.promoted);
     *default_route_capture |= !tap_interfaces.is_empty();
+    let has_tap = !tap_interfaces.is_empty();
     let tap_names = interface_names(&tap_interfaces);
-    let af_xdp_names = interface_names(&af_xdp_interfaces);
+    let mirror_names = interface_names(&binding.mirrors);
+
+    // In mixed mode, a mirror failure disables only the mirror path, leaving
+    // default-route capture as it is.
+    let (mut active_af_xdp_interfaces, mut af_xdp_consumers) =
+        match isolate_mirror_setup(has_tap, &mirror_names, || binding.bound) {
+            Ok(Some(Some((consumers, _)))) => (binding.mirrors, Some(consumers)),
+            Ok(Some(None)) => (Vec::new(), None),
+            Ok(None) => {
+                unload_xdp_program(ebpf);
+                (Vec::new(), None)
+            }
+            Err(err) => {
+                unload_xdp_program(ebpf);
+                return Err(err);
+            }
+        };
 
     // Start the TC packet tap consumer BEFORE populating interface_allowlist
     // and tc_tail_calls so no sample is emitted without a reader, and so a
@@ -343,36 +369,6 @@ fn start_capture(
         None
     };
     let tap_active = packet_tap_consumers.is_some();
-
-    // Set up and attach dedicated mirror AF_XDP/XDP, then the TC classifiers,
-    // BEFORE populating interface_allowlist or starting sampling/classifier
-    // threads, so the allowlist, sampler and classifier only ever see the final
-    // active interface set. In mixed mode, a mirror failure disables only the
-    // mirror path (leaving the healthy default-route TC tap running).
-    let has_tap = !tap_interfaces.is_empty();
-    let (mut active_af_xdp_interfaces, mut af_xdp_consumers) = if !af_xdp_interfaces.is_empty() {
-        let mirror_setup = isolate_mirror_setup(has_tap, &af_xdp_names, || {
-            start_mirror_af_xdp(
-                ebpf,
-                &af_xdp_interfaces,
-                &af_xdp_names,
-                &default_route_carriers,
-            )
-        });
-        match mirror_setup {
-            Ok(Some(consumers)) => (af_xdp_interfaces.clone(), Some(consumers)),
-            Ok(None) => {
-                unload_xdp_program(ebpf);
-                (Vec::new(), None)
-            }
-            Err(err) => {
-                unload_xdp_program(ebpf);
-                return Err(err);
-            }
-        }
-    } else {
-        (Vec::new(), None)
-    };
 
     // Load tail-call targets and populate tc_tail_calls BEFORE attaching the
     // TC classifiers so every ingress/egress packet reaches p0f (and, when
@@ -532,7 +528,7 @@ where
         Ok(value) => Ok(Some(value)),
         Err(err) if has_tap_interfaces => {
             log::warn!(
-                "netprobe AF_XDP/XDP mirror capture disabled on {}: {err:#}; default-route TC tap remains active",
+                "netprobe AF_XDP/XDP mirror capture disabled on {}: {err:#}; default-route interface capture is unaffected",
                 mirror_names.join(",")
             );
             Ok(None)
@@ -566,19 +562,93 @@ fn attach_capture_tc_programs<P: TcProgramSet>(
     Ok(mirror.is_some())
 }
 
+struct MirrorBinding<C> {
+    mirrors: Vec<af_xdp::AfXdpInterface>,
+    promoted: Vec<af_xdp::AfXdpInterface>,
+    bound: Result<Option<(C, DefaultRouteCarriers)>>,
+}
+
+// Binds consumers for the candidate mirrors, then re-discovers default routes.
+// Mirrors that now carry a default route (every mirror, when discovery is
+// incomplete) are moved to `promoted` and the remaining mirrors are bound
+// again, so the returned carriers are no older than the final binding.
+fn bind_mirrors_rechecking_routes<C, S, D>(
+    candidates: &[af_xdp::AfXdpInterface],
+    mut start: S,
+    mut discover: D,
+) -> MirrorBinding<C>
+where
+    S: FnMut(&[af_xdp::AfXdpInterface]) -> Result<C>,
+    D: FnMut() -> DefaultRouteCarriers,
+{
+    let mut mirrors = candidates.to_vec();
+    let mut promoted = Vec::new();
+    while !mirrors.is_empty() {
+        let consumers = match start(&mirrors) {
+            Ok(consumers) => consumers,
+            Err(err) => {
+                return MirrorBinding {
+                    mirrors,
+                    promoted,
+                    bound: Err(err),
+                };
+            }
+        };
+        let carriers = discover();
+        let (protected, remaining) =
+            partition_capture_interfaces(&mirrors, |name| carriers.contains(name));
+        if protected.is_empty() {
+            return MirrorBinding {
+                mirrors,
+                promoted,
+                bound: Ok(Some((consumers, carriers))),
+            };
+        }
+        drop(consumers);
+        log::warn!(
+            "netprobe default route now uses {}; capturing it through the TC tap instead of AF_XDP/XDP redirect",
+            interface_names(&protected).join(",")
+        );
+        promoted.extend(protected);
+        mirrors = remaining;
+    }
+    MirrorBinding {
+        mirrors,
+        promoted,
+        bound: Ok(None),
+    }
+}
+
 fn start_mirror_af_xdp(
     ebpf: &mut Ebpf,
-    af_xdp_interfaces: &[af_xdp::AfXdpInterface],
-    af_xdp_names: &[String],
-    default_route_carriers: &DefaultRouteCarriers,
-) -> Result<af_xdp::AfXdpConsumers> {
-    populate_xsk_slot_bases(ebpf, af_xdp_interfaces)?;
-    let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
-    let consumers =
-        af_xdp::AfXdpConsumers::start_resolved_with_registry(af_xdp_interfaces, xsk_registry)
-            .context("failed to start AF_XDP interface consumers")?;
-    attach_xdp_program(ebpf, af_xdp_names, default_route_carriers)?;
-    Ok(consumers)
+    candidates: &[af_xdp::AfXdpInterface],
+) -> MirrorBinding<af_xdp::AfXdpConsumers> {
+    let xsk_registry: Arc<dyn af_xdp::XskSocketRegistry> =
+        match af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf) {
+            Ok(registry) => Arc::new(registry),
+            Err(err) => {
+                return MirrorBinding {
+                    mirrors: candidates.to_vec(),
+                    promoted: Vec::new(),
+                    bound: Err(err),
+                };
+            }
+        };
+    let mut binding = bind_mirrors_rechecking_routes(
+        candidates,
+        |mirrors| {
+            populate_xsk_slot_bases(ebpf, mirrors)?;
+            af_xdp::AfXdpConsumers::start_resolved_with_registry(mirrors, Arc::clone(&xsk_registry))
+                .context("failed to start AF_XDP interface consumers")
+        },
+        DefaultRouteCarriers::discover,
+    );
+    if let Ok(Some((_, carriers))) = &binding.bound
+        && let Err(err) = attach_xdp_program(ebpf, &interface_names(&binding.mirrors), carriers)
+    {
+        binding.bound = Err(err);
+    }
+    binding
 }
 
 fn interface_names(interfaces: &[af_xdp::AfXdpInterface]) -> Vec<String> {
@@ -2512,13 +2582,20 @@ mod mode_tests {
     use anyhow::Result;
     use aya::programs::TcAttachType;
 
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
     use super::{
-        DefaultRouteCarriers, DefaultRoutes, INTERFACE_FLAG_TC_TAP, NexthopObject, TcProgramSet,
-        allowlist_entry_config, attach_capture_tc_programs, build_allowlist_entries,
+        DefaultRouteCarriers, DefaultRoutes, NexthopObject, TcProgramSet, allowlist_entry_config,
+        attach_capture_tc_programs, bind_mirrors_rechecking_routes, build_allowlist_entries,
         collect_default_route, collect_nexthop, default_route_carriers, default_route_ifindexes,
         isolate_mirror_setup, netlink_align, parse_netlink_dump, partition_capture_interfaces,
         resolve_nexthop_ifindexes,
     };
+
+    // eBPF ABI (rust/netprobe/ebpf/src/lib.rs): INTERFACE_FLAG_TC_TAP = 1 << 0.
+    const ABI_INTERFACE_FLAG_TC_TAP: u32 = 1;
 
     // Linux UAPI wire values (linux/rtnetlink.h, linux/nexthop.h).
     const UAPI_RTA_NH_ID: u16 = 30;
@@ -2609,8 +2686,11 @@ mod mode_tests {
 
         let active = build_allowlist_entries(&tap, &af_xdp, true);
         assert_eq!(active.len(), 2);
+        let initial_cfg = allowlist_entry_config(&active[0], 16);
+        assert_eq!(initial_cfg.flags, ABI_INTERFACE_FLAG_TC_TAP);
+        assert_eq!(initial_cfg.redirect_budget, 16);
         let tap_cfg = allowlist_entry_config(&active[0], 1);
-        assert_eq!(tap_cfg.flags, INTERFACE_FLAG_TC_TAP);
+        assert_eq!(tap_cfg.flags, ABI_INTERFACE_FLAG_TC_TAP);
         assert_eq!(tap_cfg.redirect_budget, 1);
         assert_eq!(tap_cfg.xsk_queue_count, 1);
 
@@ -2978,6 +3058,114 @@ mod mode_tests {
         assert_eq!(tap, interfaces);
         assert!(af_xdp.is_empty());
         incomplete.ensure_none_of(&mirror_names(&af_xdp)).unwrap();
+    }
+
+    struct FakeConsumers {
+        interfaces: Vec<String>,
+        shut_down: Rc<RefCell<Vec<Vec<String>>>>,
+    }
+
+    impl Drop for FakeConsumers {
+        fn drop(&mut self) {
+            self.shut_down.borrow_mut().push(self.interfaces.clone());
+        }
+    }
+
+    fn incomplete_carriers() -> DefaultRouteCarriers {
+        DefaultRouteCarriers::from_discovery(
+            HashSet::new(),
+            Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+            HashSet::new,
+            HashSet::new(),
+            no_lower,
+        )
+    }
+
+    #[test]
+    fn default_route_appearing_after_bind_promotes_mirror_to_tc_tap() {
+        let candidates = vec![iface("eth-mirror1", 3, 4), iface("eth-mirror2", 4, 4)];
+        let started = RefCell::new(Vec::new());
+        let shut_down = Rc::new(RefCell::new(Vec::new()));
+        let mut discoveries = VecDeque::from([
+            known_carriers(&["eth-policy0", "eth-mirror1"]),
+            known_carriers(&["eth-policy0", "eth-mirror1"]),
+        ]);
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |mirrors| {
+                let names: Vec<String> = mirrors.iter().map(|i| i.name.clone()).collect();
+                started.borrow_mut().push(names.clone());
+                Ok(FakeConsumers {
+                    interfaces: names,
+                    shut_down: Rc::clone(&shut_down),
+                })
+            },
+            || discoveries.pop_front().unwrap(),
+        );
+
+        assert_eq!(binding.promoted, vec![candidates[0].clone()]);
+        assert_eq!(binding.mirrors, vec![candidates[1].clone()]);
+        let (consumers, carriers) = binding.bound.unwrap().unwrap();
+        assert_eq!(consumers.interfaces, vec!["eth-mirror2".to_owned()]);
+        carriers
+            .ensure_none_of(&["eth-mirror2".to_owned()])
+            .unwrap();
+        assert_eq!(
+            *started.borrow(),
+            vec![
+                vec!["eth-mirror1".to_owned(), "eth-mirror2".to_owned()],
+                vec!["eth-mirror2".to_owned()],
+            ]
+        );
+        assert_eq!(
+            *shut_down.borrow(),
+            vec![vec!["eth-mirror1".to_owned(), "eth-mirror2".to_owned()]]
+        );
+        drop(consumers);
+        assert!(discoveries.is_empty());
+    }
+
+    #[test]
+    fn incomplete_discovery_after_bind_promotes_every_mirror_to_tc_tap() {
+        let candidates = vec![iface("eth-mirror1", 3, 4), iface("eth-mirror2", 4, 4)];
+        let shut_down = Rc::new(RefCell::new(Vec::new()));
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |mirrors| {
+                Ok(FakeConsumers {
+                    interfaces: mirrors.iter().map(|i| i.name.clone()).collect(),
+                    shut_down: Rc::clone(&shut_down),
+                })
+            },
+            incomplete_carriers,
+        );
+
+        assert_eq!(binding.promoted, candidates);
+        assert!(binding.mirrors.is_empty());
+        assert!(matches!(binding.bound, Ok(None)));
+        assert_eq!(shut_down.borrow().len(), 1);
+    }
+
+    #[test]
+    fn rebind_failure_after_promotion_keeps_the_promoted_interface() {
+        let candidates = vec![iface("eth-mirror1", 3, 4), iface("eth-mirror2", 4, 4)];
+        let mut attempts = 0;
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |_mirrors| {
+                attempts += 1;
+                anyhow::ensure!(attempts == 1, "simulated AF_XDP bind failure");
+                Ok(())
+            },
+            || known_carriers(&["eth-mirror1"]),
+        );
+
+        assert_eq!(binding.promoted, vec![candidates[0].clone()]);
+        assert_eq!(binding.mirrors, vec![candidates[1].clone()]);
+        assert!(binding.bound.is_err());
     }
 
     #[derive(Default)]
