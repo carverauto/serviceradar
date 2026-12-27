@@ -17,6 +17,9 @@ const RR_TYPE_NBSTAT: u16 = 0x0021;
 const RR_CLASS_IN: u16 = 0x0001;
 const NB_ENTRY_LEN: usize = 6;
 const NODE_STATUS_ENTRY_LEN: usize = 18;
+const NAME_FLAG_DEREGISTERING: u16 = 0x1000;
+const NAME_FLAG_CONFLICT: u16 = 0x0800;
+const NAME_FLAG_ACTIVE: u16 = 0x0400;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum NbnsRole {
@@ -130,7 +133,12 @@ pub fn parse_nbns(payload: &[u8], sender: IpAddr) -> Option<NbnsObservation> {
                     for idx in 0..count {
                         let start = 1 + idx * NODE_STATUS_ENTRY_LEN;
                         let entry = record.rdata.get(start..start + NODE_STATUS_ENTRY_LEN)?;
-                        push_role(&mut roles, entry[15]);
+                        let flags = u16::from_be_bytes([entry[16], entry[17]]);
+                        if flags & NAME_FLAG_ACTIVE != 0
+                            && flags & (NAME_FLAG_DEREGISTERING | NAME_FLAG_CONFLICT) == 0
+                        {
+                            push_role(&mut roles, entry[15]);
+                        }
                     }
                 }
                 _ => {}
@@ -361,8 +369,7 @@ mod tests {
         assert!(parse_nbns(&query, sender()).is_none());
     }
 
-    #[test]
-    fn node_status_response_reports_responder_roles() {
+    fn node_status(flags: u16) -> Vec<u8> {
         let mut pkt = vec![0x12, 0x34, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0];
         pkt.extend_from_slice(&encode_nbns_name("*", 0x00));
         pkt.extend_from_slice(&[0x00, 0x21, 0x00, 0x01, 0, 0, 0, 0]);
@@ -370,14 +377,29 @@ mod tests {
         let mut entry = [b' '; 18];
         entry[..9].copy_from_slice(b"FILESRV01");
         entry[15] = 0x20;
-        entry[16] = 0x04;
-        entry[17] = 0x00;
+        entry[16..18].copy_from_slice(&flags.to_be_bytes());
         rdata.extend_from_slice(&entry);
         pkt.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
         pkt.extend_from_slice(&rdata);
+        pkt
+    }
 
-        let obs = parse_nbns(&pkt, sender()).expect("node status parses");
+    #[test]
+    fn node_status_response_reports_responder_roles() {
+        let obs = parse_nbns(&node_status(0x0400), sender()).expect("node status parses");
         assert_eq!(obs.roles, vec![NbnsRole::FileServer]);
+        let obs = parse_nbns(&node_status(0x6400), sender()).expect("M-node permanent parses");
+        assert_eq!(obs.roles, vec![NbnsRole::FileServer]);
+    }
+
+    #[test]
+    fn node_status_skips_inactive_deregistering_and_conflicting_names() {
+        for flags in [0x0000, 0x1400, 0x0C00, 0x1000, 0x0800] {
+            assert!(
+                parse_nbns(&node_status(flags), sender()).is_none(),
+                "flags {flags:#06x}"
+            );
+        }
     }
 
     #[test]

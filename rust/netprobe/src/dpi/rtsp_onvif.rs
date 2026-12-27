@@ -99,7 +99,11 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
             if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/")
                 && let Some(value) = sanitize_scope_value(value)
             {
-                hardware.add(&value);
+                if value.len() > MAX_TOKEN_LEN {
+                    hardware = ModelState::Conflict;
+                } else {
+                    hardware.add(&value);
+                }
             }
         }
     }
@@ -155,7 +159,7 @@ fn element_body<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
 fn sanitize_scope_value(raw: &str) -> Option<String> {
     let before_query = raw.split(['?', '#']).next().unwrap_or(raw);
     let cleaned = before_query.replace("%20", " ");
-    sanitize_token(&cleaned, MAX_TOKEN_LEN)
+    sanitize_token(&cleaned, usize::MAX)
 }
 
 #[cfg(test)]
@@ -220,6 +224,33 @@ onvif://www.onvif.org/hardware/CAM-B</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
         assert!(onvif.len() < crate::dpi::text_headers::MAX_SNAP_BYTES);
         let obs = parse_rtsp_or_onvif(onvif.as_bytes()).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.hardware, ModelState::Conflict);
+    }
+
+    #[test]
+    fn overlength_hardware_scopes_sharing_a_prefix_are_ambiguous() {
+        let shared = "CAM".repeat(43);
+        let onvif = format!(
+            "<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>\
+<d:Scopes>onvif://www.onvif.org/hardware/{shared}-A onvif://www.onvif.org/hardware/{shared}-B</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
+        );
+        assert_eq!(shared.len() + 2, 131);
+        let obs = parse_rtsp_or_onvif(onvif.as_bytes()).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, ModelState::Conflict);
+
+        let single = format!(
+            "<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>\
+<d:Scopes>onvif://www.onvif.org/hardware/{shared}-A</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
+        );
+        let obs = parse_rtsp_or_onvif(single.as_bytes()).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, ModelState::Conflict);
+
+        let at_limit = "M".repeat(128);
+        let fits = format!(
+            "<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>\
+<d:Scopes>onvif://www.onvif.org/hardware/{at_limit}</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
+        );
+        let obs = parse_rtsp_or_onvif(fits.as_bytes()).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, ModelState::Unique(at_limit));
     }
 
     #[test]

@@ -99,7 +99,8 @@ fn parse_pjl(slice: &[u8]) -> Option<PrinterObservation> {
     }
     let model = lines.next()?.trim();
     let quoted = model.strip_prefix('"')?.strip_suffix('"')?;
-    let model_hint = Some(sanitize_token(quoted, MAX_TOKEN_LEN)?);
+    let model = sanitize_token(quoted, usize::MAX)?;
+    let model_hint = (model.len() <= MAX_TOKEN_LEN).then_some(model);
     Some(PrinterObservation {
         protocol: PrintProtocol::JetDirectPjl,
         model_hint,
@@ -171,6 +172,19 @@ mod tests {
         let mut wrong_type = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec();
         wrong_type.extend_from_slice(&body);
         assert!(parse_ipp_or_jetdirect(&wrong_type, false).is_none());
+    }
+
+    #[test]
+    fn overlength_pjl_model_is_omitted_rather_than_truncated() {
+        let long = format!("@PJL INFO ID\r\n\"{}-A\"\r\n", "ExampleLaser".repeat(11));
+        let obs = parse_ipp_or_jetdirect(long.as_bytes(), false).expect("PJL parses");
+        assert_eq!(obs.protocol, PrintProtocol::JetDirectPjl);
+        assert_eq!(obs.model_hint, None);
+
+        let at_limit = "L".repeat(128);
+        let fits = format!("@PJL INFO ID\r\n\"{at_limit}\"\r\n");
+        let obs = parse_ipp_or_jetdirect(fits.as_bytes(), false).expect("PJL parses");
+        assert_eq!(obs.model_hint.as_deref(), Some(at_limit.as_str()));
     }
 
     #[test]

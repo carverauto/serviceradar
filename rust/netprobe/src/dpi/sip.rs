@@ -165,15 +165,16 @@ fn product_token(token: &str) -> Option<&str> {
     };
     if !name.starts_with(|c: char| c.is_ascii_alphabetic())
         || !is_safe_part(name)
-        || is_extension_token(name)
-        || version.is_some_and(|version| is_extension_prefix(name) && is_number_like(version))
+        || has_embedded_extension(name)
+        || version
+            .is_some_and(|version| ends_with_extension_prefix(name) && is_number_like(version))
     {
         return None;
     }
     match version {
         Some(version)
             if is_safe_part(version)
-                && !is_extension_token(version)
+                && !has_embedded_extension(version)
                 && digit_count(token) < MIN_PHONE_DIGITS =>
         {
             Some(token)
@@ -203,10 +204,22 @@ fn is_number_like(text: &str) -> bool {
 
 const EXTENSION_PREFIXES: [&str; 5] = ["extension", "ext", "tel", "dn", "x"];
 
-fn is_extension_prefix(name: &str) -> bool {
+const SEGMENT_SEPARATORS: [char; 3] = ['-', '_', '.'];
+
+fn ends_with_extension_prefix(name: &str) -> bool {
+    let last = name.rsplit(SEGMENT_SEPARATORS).next().unwrap_or(name);
     EXTENSION_PREFIXES
         .iter()
-        .any(|prefix| name.eq_ignore_ascii_case(prefix))
+        .any(|prefix| last.eq_ignore_ascii_case(prefix))
+}
+
+fn has_embedded_extension(part: &str) -> bool {
+    std::iter::once(0)
+        .chain(
+            part.match_indices(SEGMENT_SEPARATORS)
+                .map(|(idx, _)| idx + 1),
+        )
+        .any(|start| is_extension_token(&part[start..]))
 }
 
 fn is_extension_token(token: &str) -> bool {
@@ -309,6 +322,11 @@ m=video 4002 RTP/AVP 96\r\n";
                 Some("ExamplePhone T54W"),
             ),
             ("ExamplePhone/ext_12-34", Some("ExamplePhone")),
+            ("ExamplePhone-ext.12-34 T54W", Some("T54W")),
+            ("ExamplePhone_x12 Desk.dn-34", None),
+            ("ExamplePhone-ext/12-34 T54W", Some("T54W")),
+            ("ExamplePhone/2.4-ext.12 T54W", Some("ExamplePhone T54W")),
+            ("ExamplePhone-T54W/2.4", Some("ExamplePhone-T54W/2.4")),
             ("ExamplePhone/x1234", Some("ExamplePhone")),
             (
                 "Yealink/2.4.1 ExamplePhone/555-0100-1234",
