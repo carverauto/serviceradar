@@ -133,9 +133,11 @@ If an agent's scan is not dispatched, that agent's `coverage` entry has the
 is `targets_not_in_inventory` when at least one address in the batch is not in
 inventory, and otherwise the dispatch error, for example
 `{:agent_offline, "agent-1"}`. When the run is evaluated, `inputs` repeats that
-reason. Coverage and `inputs` belong to each submitted address: when two
-submitted addresses resolve to one device, each row shows the agents that cover
-that address and their states.
+reason. Coverage, `inputs`, verdict and status belong to each submitted
+address: when two submitted addresses resolve to one device, each row shows the
+agents that cover that address, their states, and a verdict from that evidence
+alone. An address that no agent probed is `not_probed` even when another
+address of the same device passed.
 
 If at least one scan dispatch was attempted and every attempt failed, the run
 is not evaluated: it ends `failed` with these reasons, separated by `; `, in

@@ -5,6 +5,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.CompositeChecks.CompositeCheck
   alias ServiceRadar.CompositeChecks.CompositeCheckInput
   alias ServiceRadar.CompositeChecks.CompositeCheckRule
@@ -322,27 +323,32 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
         end
       end)
 
-    _ = record_batches(run, batches, actor)
-
     cond do
       errors != [] and scan_ids == [] ->
-        finish(run, :failed, errors |> Enum.reverse() |> Enum.join("; "), actor)
-        {:ok, :failed}
+        error = errors |> Enum.reverse() |> Enum.join("; ")
+        record_dispatch(run, batches, %{status: :failed, error: error}, :failed, actor)
 
       scan_ids == [] ->
-        {:ok, run} = fetch_run(run, actor)
         evaluate_and_finish(run, actor)
 
       true ->
-        run
-        |> Ash.Changeset.for_update(
-          :update,
-          %{status: :probing, scan_run_ids: Enum.reverse(scan_ids)},
-          actor: actor
-        )
-        |> Ash.update!()
+        attrs = %{status: :probing, scan_run_ids: Enum.reverse(scan_ids)}
+        record_dispatch(run, batches, attrs, :continue, actor)
+    end
+  end
 
-        {:ok, :continue}
+  defp record_dispatch(run, batches, attrs, result, actor) do
+    [ValidationRun, ValidationRunDevice]
+    |> NotificationQueue.transact(fn ->
+      :ok = record_batches(run, batches, actor)
+
+      run
+      |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+      |> Ash.update()
+    end)
+    |> case do
+      {:ok, _run} -> {:ok, result}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -499,28 +505,25 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     Enum.each(run.devices, fn device ->
       case Map.get(by_uid, device.device_uid) do
+        %{verdict: verdict} = row when verdict != "not_probed" ->
+          persist_official_result(check, device, row, now, actor)
+
+        _ ->
+          :ok
+      end
+
+      case target_result(check, inputs, rules, device, now) do
         nil ->
           :ok
 
-        row ->
-          if row.verdict != "not_probed" do
-            persist_official_result(check, device, row, now, actor)
-          end
-
-          target_inputs =
-            if Map.get(coverage, device.device_uid) == device.coverage do
-              row.inputs
-            else
-              target_inputs(check, inputs, rules, device, now)
-            end
-
+        target ->
           device
           |> Ash.Changeset.for_update(
             :update,
             %{
-              verdict: row.verdict,
-              verdict_status: row.status,
-              inputs: target_inputs,
+              verdict: target.verdict,
+              verdict_status: target.status,
+              inputs: target.inputs,
               evaluated_at: now
             },
             actor: actor
@@ -533,14 +536,14 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
     {:ok, :completed}
   end
 
-  defp target_inputs(check, inputs, rules, device, now) do
-    {:ok, [row]} =
+  defp target_result(check, inputs, rules, device, now) do
+    {:ok, rows} =
       Evaluation.evaluate_devices(check, inputs, rules, [device.device_uid],
         now: now,
         validation_coverage: %{device.device_uid => device.coverage}
       )
 
-    row.inputs
+    List.first(rows)
   end
 
   defp persist_official_result(check, device, row, now, actor) do
@@ -633,8 +636,6 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
   # refusal and not the device's own address.
   defp undispatched_reason({:targets_not_in_inventory, _missing}), do: "targets_not_in_inventory"
   defp undispatched_reason(reason), do: ScanRun.undispatched_error(reason)
-
-  defp record_batches(_run, [], _actor), do: :ok
 
   defp record_batches(run, batches, actor) do
     by_agent_ips =
