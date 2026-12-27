@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ServiceRadar Agent Gateway (Elixir)
 # Standalone release that joins the ERTS cluster for distributed monitoring
 # Receives status pushes from Go agents and forwards to core
@@ -64,20 +65,30 @@ COPY elixir/serviceradar_agent_gateway ./elixir/serviceradar_agent_gateway
 
 WORKDIR /app/elixir/serviceradar_agent_gateway
 
-ENV MIX_ENV=prod
+ENV MIX_ENV=prod \
+    CARGO_TARGET_DIR=/opt/cargo-target
 
 # Install Hex and Rebar
 RUN mix local.hex --force && mix local.rebar --force
 
 # Get and compile dependencies
-RUN mix deps.get --only prod
+RUN --mount=type=cache,id=hex-packages,target=/root/.hex/packages \
+    mix deps.get --only prod
 # The source patch the Bazel build applies in third_party/hex/extensions.bzl.
 COPY third_party/patches/grpc_server /tmp/patches/grpc_server
 RUN patch -p1 -d deps/grpc_server < /tmp/patches/grpc_server/stream_lifetime_limit.patch
-RUN mix deps.compile
+RUN --mount=type=cache,id=cargo-registry,target=/root/.cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/root/.cargo/git \
+    --mount=type=cache,id=cargo-target-agent-gateway,target=/opt/cargo-target \
+    --mount=type=cache,id=rustler-agent-gateway,target=/app/elixir/serviceradar_agent_gateway/_build/prod/rustler_crates \
+    mix deps.compile
 
 # Compile the application
-RUN mix compile
+RUN --mount=type=cache,id=cargo-registry,target=/root/.cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/root/.cargo/git \
+    --mount=type=cache,id=cargo-target-agent-gateway,target=/opt/cargo-target \
+    --mount=type=cache,id=rustler-agent-gateway,target=/app/elixir/serviceradar_agent_gateway/_build/prod/rustler_crates \
+    mix compile
 
 # Build the release
 RUN mix release serviceradar_agent_gateway
