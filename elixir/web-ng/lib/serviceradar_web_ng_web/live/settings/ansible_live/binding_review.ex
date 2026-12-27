@@ -273,7 +273,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp apply_prepared(socket, request, {:ok, %{review: review, review_digest: digest}}, changed?)
        when is_map(review) and is_binary(digest) do
-
     socket
     |> assign(:binding_error, nil)
     |> assign(:binding_review_display, :modal)
