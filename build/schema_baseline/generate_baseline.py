@@ -311,14 +311,19 @@ LANGUAGE sql AS $fn$
         WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
       )
   ),
+  edges AS (
+    SELECT DISTINCT con.conrelid, con.confrelid
+    FROM pg_constraint con
+    JOIN candidates c1 ON c1.oid = con.conrelid
+    JOIN candidates c2 ON c2.oid = con.confrelid
+    WHERE con.contype = 'f' AND con.conrelid <> con.confrelid
+  ),
   depth AS (
     SELECT oid, 0 AS d FROM candidates
-    UNION ALL
-    SELECT con.conrelid, depth.d + 1
+    UNION
+    SELECT edges.conrelid, depth.d + 1
     FROM depth
-    JOIN pg_constraint con
-      ON con.contype = 'f' AND con.confrelid = depth.oid AND con.conrelid <> con.confrelid
-    JOIN candidates ON candidates.oid = con.conrelid
+    JOIN edges ON edges.confrelid = depth.oid
     WHERE depth.d < 32
   )
   SELECT candidates.oid, nspname, relname, max(depth.d)
