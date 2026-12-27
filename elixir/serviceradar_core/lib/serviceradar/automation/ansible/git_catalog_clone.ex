@@ -46,7 +46,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # git quotes an address or prints it with its scheme.
   @address_onward ~r/(?:(?<![A-Za-z0-9])(['"])|(?<![^ \t])[^ \t]*?(?::\/\/|@|\z)).*/s
 
-  @printed_host ~r/(?:<credentials>@|:\/\/)([^\/:?# \t\n'"]+)/
+  # A host in brackets is captured whole and without them, the form a transfer error names.
+  @printed_host ~r/(?:<credentials>@|:\/\/)(?|\[([^\]\/?# \t\n'"]+)\]|([^\/:?# \t\n'"\[]+))/
+
+  # A refused proxy value, which only a quote before the cause ends; on a line git cut, the
+  # rest of the line.
+  @proxy_value ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'(?=: )|.*)/
+  @cut_proxy_value ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'.*/
 
   # The host a transfer error names, which is captured, with its port.
   @tried_host ~r/(?|
@@ -220,10 +226,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     names = repository_name(clone.url) ++ cache_name(clone.dir)
 
     Enum.map_join(lines, "\n", fn {line, printed_bytes} ->
+      cut = printed_bytes >= @cut_line_bytes
+
       names
       |> Enum.reduce(line, fn {path, name}, line -> String.replace(line, path, name) end)
-      |> hide_proxy()
-      |> hide_userinfo(printed_bytes >= @cut_line_bytes)
+      |> hide_proxy(cut)
+      |> hide_userinfo(cut)
     end)
   end
 
@@ -253,17 +261,24 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     [{~r/(?<![^\s'"(=])(?:#{forms})/, "<cache>"}]
   end
 
-  defp real_path(path), do: path |> Path.expand() |> Path.split() |> real_path("/", @max_symlinks)
+  # Each part is taken in the order the file system takes it, so a .. after a link leaves
+  # the link's target.
+  defp real_path(path),
+    do: path |> Path.absname() |> Path.split() |> real_path("/", @max_symlinks)
 
   defp real_path([], resolved, _links), do: resolved
+  defp real_path(["." | rest], resolved, links), do: real_path(rest, resolved, links)
+
+  defp real_path([".." | rest], resolved, links),
+    do: real_path(rest, Path.dirname(resolved), links)
 
   defp real_path([part | rest], resolved, links) do
     path = Path.join(resolved, part)
 
     case File.read_link(path) do
       {:ok, target} when links > 0 ->
-        parts = target |> Path.expand(resolved) |> Path.split()
-        real_path(parts ++ rest, "/", links - 1)
+        from = if Path.type(target) == :absolute, do: "/", else: resolved
+        real_path(Path.split(target) ++ rest, from, links - 1)
 
       _not_a_link ->
         real_path(rest, path, links)
@@ -301,14 +316,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # An accepted address carries no credentials, but git can print one it was redirected
   # or rewritten to, and a proxy value it refuses. A refused value need not hold an @, so
   # it is replaced whole.
-  defp hide_proxy(line) do
-    # Only a quote before the cause ends a proxy value. If Git truncated the
-    # message, redact through the end of the line even if the value contains quotes.
+  defp hide_proxy(line, cut) do
     line
-    |> String.replace(
-      ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'(?=: )|.*)/,
-      "\\1'<proxy>'"
-    )
+    |> String.replace(if(cut, do: @cut_proxy_value, else: @proxy_value), "\\1'<proxy>'")
     |> String.replace(~r/(credential url cannot be parsed: ).+/, "\\1<credentials>")
   end
 

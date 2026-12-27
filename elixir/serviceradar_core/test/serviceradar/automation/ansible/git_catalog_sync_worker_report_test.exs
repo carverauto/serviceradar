@@ -221,6 +221,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
            "#{mirror}: Could not resolve host: mirror.example.invalid"},
           {"#{mirror}: Failed to connect to 3fff:100::7 port 443 after 0 ms: #{refused}",
            "#{mirror}: Failed to connect to <host> after 0 ms: #{refused}"},
+          {"fatal: unable to access 'https://deploy:Secret@[3fff:100::7]/x.git/': " <>
+             "Failed to connect to 3fff:100::7 port 443 after 0 ms: #{refused}",
+           "fatal: unable to access '<credentials>@[3fff:100::7]/x.git/': " <>
+             "Failed to connect to 3fff:100::7 port 443 after 0 ms: #{refused}"},
           {"#{mirror}: #{tls_name} 'deploy'", "#{mirror}: #{tls_name} '<host>'"},
           {"#{mirror}: #{tls_closed} deploy:12", "#{mirror}: #{tls_closed} <host>"},
           {"fatal: unable to access 'https://deploy:12/3@example.invalid/x.git/': " <>
@@ -283,28 +287,50 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     assert failure_reason(base, "fatal: Unsupported proxy syntax in 'svc:ex'ample#{token}") ==
              "fatal: Unsupported proxy syntax in '<proxy>'"
 
-    # Git prints at most 4095 bytes of a line and leaves out the rest, here the @ that ends
-    # the credentials. Spaces at the cut still count.
-    access = "fatal: unable to access 'https://deploy:"
+  end
 
-    for tail <- [String.duplicate("k/", 2027) <> "k", "Sec/ret" <> String.duplicate(" ", 4048)] do
-      cut = access <> tail
-      assert byte_size(cut) == 4095
-      assert failure_reason(base, cut) == "fatal: unable to access '<credentials>"
-    end
+  test "on a line git cut, each value is hidden from its start to the end of the line", %{
+    base: base
+  } do
+    # Git prints at most 4095 bytes of a line and leaves out the rest, which can be the
+    # part that ends a value. Each cut value below holds text that looks like its end.
+    to_limit = &binary_part(&1 <> String.duplicate(&2, 4095), 0, 4095)
+    unresolved = "Could not resolve host: git.example.com"
+    port = "Port number was not a decimal number between 0 and 65535"
+    access = "fatal: unable to access 'https://git.example.com/playbooks.git/'"
+    repository = "fatal: unable to access '<repository>'"
+    deploy = "fatal: unable to access 'https://deploy:"
+    hidden = "fatal: unable to access '<credentials>"
+    proxy = "fatal: Invalid proxy URL"
+    refused = "Unsupported proxy syntax in 'svc:Se': ret"
+    named = "#{repository}: Unsupported proxy syntax in '<proxy>'"
+    parsed = "fatal: credential url cannot be parsed:"
 
-    # A shorter line was printed whole and keeps its cause.
-    whole = access <> String.duplicate("k", 3986) <> "@git.example.com/x.git/': #{unresolved}"
+    # A line a few bytes under the limit was printed whole.
+    whole = deploy <> String.duplicate("k", 3986) <> "@git.example.com/x.git/': #{unresolved}"
     assert byte_size(whole) == 4091
 
-    assert failure_reason(base, whole) ==
-             "fatal: unable to access '<credentials>@git.example.com/x.git/': #{unresolved}"
-
-    # The line git cut is shorter once the repository's address in it is replaced.
+    # The repository's address in a line is replaced, which makes the line shorter.
     url = "https://git.example.com/" <> String.duplicate("team/", 80) <> "site.git"
     moved = "fatal: '#{url}' moved to 'https://deploy:"
-    cut = moved <> String.duplicate("k", 4095 - byte_size(moved))
-    assert failure_reason(base, cut, git_url: url) == "fatal: '<credentials>"
+
+    rows = [
+      {to_limit.(deploy <> "Se': x@y/ret", "k"), hidden, []},
+      {to_limit.(deploy, "k/"), hidden, []},
+      {to_limit.(deploy <> "Sec/ret", " "), hidden, []},
+      {to_limit.(moved, "k"), "fatal: '<credentials>", [git_url: url]},
+      {whole, "#{hidden}@git.example.com/x.git/': #{unresolved}", []},
+      {to_limit.("#{proxy} 'https://svc:Se': ret", "k"), "#{proxy} '<proxy>'", []},
+      {"#{proxy} 'https://svc:Se': ret': #{port}", "#{proxy} '<proxy>': #{port}", []},
+      {to_limit.("#{access}: #{refused}", "k"), named, []},
+      {"#{access}: #{refused}': #{port}", "#{named}: #{port}", []},
+      {to_limit.("#{parsed} https://svc:Se': x@y/ret", "k"), "#{parsed} <credentials>", []},
+      {"#{parsed} https://svc:Se': x@y/ret", "#{parsed} <credentials>", []}
+    ]
+
+    for {output, expected, opts} <- rows do
+      assert failure_reason(base, output, opts) == expected
+    end
   end
 
   test "the repository's address is named when its path holds an @", %{base: base} do
@@ -346,20 +372,32 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     end
 
     # Git runs inside the clone and prints the path with the links in it resolved: the
-    # cache directory's, or the clone's own.
+    # cache directory's, the clone's own, or a link's followed by .. that leaves its target.
     source = new_source!(tmp)
     commit!(source)
 
-    for linked <- ["parent", "clone"] do
-      volume = Path.join([tmp, linked, "volume"])
-      base = Path.join([tmp, linked, "play@books"])
-      File.mkdir_p!(volume)
-      if linked == "parent", do: File.ln_s!(volume, base)
+    linked_caches = [
+      parent: fn dir ->
+        File.mkdir_p!(Path.join(dir, "volume"))
+        File.ln_s!(Path.join(dir, "volume"), Path.join(dir, "play@books"))
+        Path.join(dir, "play@books")
+      end,
+      clone: &Path.join(&1, "play@books"),
+      dotdot: fn dir ->
+        File.mkdir_p!(Path.join([dir, "tree", "deep", "target"]))
+        File.ln_s!(Path.join([dir, "tree", "deep", "target"]), Path.join(dir, "current"))
+        Path.join([dir, "current", "..", "play@books"])
+      end
+    ]
+
+    for {linked, cache_dir} <- linked_caches do
+      dir = Path.join(tmp, "#{linked}")
+      base = cache_dir.(dir)
 
       assert {:ok, _rows, _recorded} = sync_catalog(base, git_runner: git_from(source))
 
-      if linked == "clone" do
-        moved = Path.join(volume, "elsewhere")
+      if linked == :clone do
+        moved = Path.join(dir, "elsewhere")
         File.rename!(Path.join(base, "repo-1"), moved)
         File.ln_s!(moved, Path.join(base, "repo-1"))
       end
