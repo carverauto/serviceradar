@@ -10,9 +10,15 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
 
   defmodule CatalogStub do
     @moduledoc false
-    def viewable_device_actions(scope), do: eligible_device_actions(scope)
+    def list_device_actions(_scope, _opts) do
+      if Application.get_env(:serviceradar_web_ng, :northbound_api_catalog_error) do
+        {:error, :catalog_read_failed}
+      else
+        {:ok, actions()}
+      end
+    end
 
-    def eligible_device_actions(_scope) do
+    defp actions do
       [
         %{
           id: "northbound:00000000-0000-4000-8000-000000000101",
@@ -67,6 +73,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       restore_env(:northbound_catalog_module, prev_cat)
       restore_env(:northbound_invocation_service_module, prev_inv)
       Application.delete_env(:serviceradar_web_ng, :northbound_api_test_pid)
+      Application.delete_env(:serviceradar_web_ng, :northbound_api_catalog_error)
     end)
 
     :ok
@@ -102,6 +109,26 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       |> json_response(403)
 
     assert denied["error"] == "forbidden"
+  end
+
+  test "catalog read failure is reported as unavailable rather than an empty catalog" do
+    Application.put_env(:serviceradar_web_ng, :northbound_api_catalog_error, true)
+    operator = operator_user_fixture()
+    conn = build_conn() |> log_in_api_user(operator) |> put_req_header("content-type", "application/json")
+
+    assert %{"error" => "catalog_unavailable"} =
+             conn |> get(~p"/api/v1/northbound-actions") |> json_response(503)
+
+    assert %{"error" => "catalog_unavailable"} =
+             conn
+             |> post(~p"/api/v1/northbound-actions/launch", %{
+               "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+               "device_uids" => ["sr:dev-1"],
+               "input" => %{"reason" => "maintenance"}
+             })
+             |> json_response(503)
+
+    refute_received {:northbound_launch, _, _}
   end
 
   test "read-only API key can list actions but cannot launch" do

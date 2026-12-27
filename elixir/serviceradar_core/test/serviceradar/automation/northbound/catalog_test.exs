@@ -151,7 +151,8 @@ defmodule ServiceRadar.Automation.Northbound.CatalogTest do
 
     assert Catalog.eligible_device_actions(view_scope) == []
 
-    ids = MapSet.new(Catalog.viewable_device_actions(view_scope), & &1.descriptor_id)
+    assert {:ok, actions} = Catalog.list_device_actions(view_scope, access: :view)
+    ids = MapSet.new(actions, & &1.descriptor_id)
 
     assert MapSet.member?(ids, native_descriptor.id)
     refute MapSet.member?(ids, ansible_descriptor.id)

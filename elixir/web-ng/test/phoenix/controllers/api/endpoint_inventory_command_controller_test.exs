@@ -135,6 +135,18 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
     assert resp["data"]["agent_id"] == agent_id
     assert_received {:ask, ^agent_id, %{mode: "detail", predicate: %{name: "curl", package_manager: "dpkg"}}, _opts}
 
+    for {body, code} <- [
+          {%{"name" => "curl", "versoin" => "8.0"}, "unknown_fields"},
+          {%{"name" => "curl", "mode" => "count", "limit" => 5}, "invalid_limit"}
+        ] do
+      assert conn
+             |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/query", body)
+             |> json_response(400)
+             |> Map.get("error") == code
+    end
+
+    refute_received {:ask, _, _, _}
+
     cohort =
       conn
       |> post(~p"/api/v1/endpoint-inventory/cohort-query", %{
@@ -190,7 +202,8 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
           {%{"agent_ids" => nil}, "missing_agent_ids"},
           {%{"hosts" => nil}, "invalid_hosts"},
           {%{"version" => nil}, "invalid_package_filter"},
-          {%{"limit" => 101}, "invalid_limit"},
+          {%{"limit" => 10}, "unknown_fields"},
+          {%{"agent_id" => agent_id}, "unknown_fields"},
           {%{"timeout_ms" => 20_000}, "invalid_timeout_ms"},
           {%{"timeout_ms" => nil}, "invalid_timeout_ms"},
           {%{"partition_id" => ""}, "invalid_partition_id"}
@@ -272,6 +285,11 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       :endpoint_inventory_scan_stub_result,
       {:error, {:rate_limited, :endpoint_inventory_force_fresh_scan, 42}}
     )
+
+    assert conn
+           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"source" => "dpkg"})
+           |> json_response(400)
+           |> Map.get("error") == "unknown_fields"
 
     for sources <- [[], [""], "dpkg", nil] do
       assert conn

@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNGWeb.Api.RequireJsonObjectBody do
   @moduledoc """
-  Enforces an `application/json` (or `+json`) media type and a JSON object
+  Enforces an `application/json` media type and a JSON object
   request body, storing the validated object map in `conn.assigns[:json_body]`.
   """
 
@@ -32,9 +32,6 @@ defmodule ServiceRadarWebNGWeb.Api.RequireJsonObjectBody do
         case Plug.Conn.Utils.media_type(header) do
           {:ok, "application", "json", _params} ->
             :ok
-
-          {:ok, "application", subtype, _params} ->
-            if(String.ends_with?(subtype, "+json"), do: :ok, else: {:error, :unsupported_media_type})
 
           _ ->
             {:error, :unsupported_media_type}

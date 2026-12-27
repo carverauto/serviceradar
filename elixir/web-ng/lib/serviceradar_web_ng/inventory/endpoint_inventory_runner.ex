@@ -25,6 +25,9 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @scan_ttl_seconds 120
   @max_sources 16
   @uid_pattern ~r/^[A-Za-z0-9][A-Za-z0-9:._-]*$/
+  @device_query_keys ~w(name version source mode limit)
+  @cohort_query_keys ~w(name version source hosts agent_ids partition_id timeout_ms)
+  @scan_keys ~w(sources)
 
   @doc "Dispatches a device-scoped `endpoint_inventory.cache_query` command."
   @spec query_device(map(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -32,6 +35,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, refreshed_scope, actor} <- authorize(scope, @ask_permission),
+         :ok <- reject_unknown_keys(params, @device_query_keys),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, mode} <- parse_mode(Map.get(params, "mode", :absent)),
@@ -60,6 +64,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, _refreshed_scope, actor} <- authorize(scope, @ask_permission),
+         :ok <- reject_unknown_keys(params, @cohort_query_keys),
          {:ok, query} <- package_query(params, "count", source),
          {:ok, agent_ids} <- asked_agents(params),
          {:ok, partition_id} <- parse_partition_id(Map.get(params, "partition_id", :absent)),
@@ -88,6 +93,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     source = Keyword.get(opts, :source, "api")
 
     with {:ok, refreshed_scope, actor} <- authorize(scope, @scan_permission),
+         :ok <- reject_unknown_keys(params, @scan_keys),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, sources} <- parse_sources(Map.get(params, "sources", :absent)),
@@ -110,19 +116,30 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     end
   end
 
-  @doc "Builds a validated package query payload for `endpoint_inventory.*_cache_query`."
+  @doc """
+  Builds a validated package query payload for `endpoint_inventory.*_cache_query`.
+
+  `limit` applies only to `detail` mode and is rejected in any other mode.
+  """
   @spec package_query(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def package_query(params, mode, source \\ "api") when is_map(params) do
     with {:ok, name} <- package_name(Map.get(params, "name", :absent)),
          {:ok, version} <- optional_filter(Map.get(params, "version", :absent)),
          {:ok, package_manager} <- optional_filter(Map.get(params, "source", :absent)),
-         {:ok, limit} <- parse_limit(Map.get(params, "limit", :absent)) do
+         {:ok, limit} <- parse_limit(mode, Map.get(params, "limit", :absent)) do
       predicate =
         [name: name, version: version, package_manager: package_manager]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
         |> Map.new()
 
       {:ok, %{mode: mode, predicate: predicate, limit: limit, metadata: command_metadata(source)}}
+    end
+  end
+
+  defp reject_unknown_keys(params, allowed) do
+    case params |> Map.keys() |> Enum.reject(&(&1 in allowed)) do
+      [] -> :ok
+      unknown -> {:error, {:unknown_fields, Enum.sort(unknown)}}
     end
   end
 
@@ -196,23 +213,25 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   end
 
   defp resolve_device_agent(scope, uid) do
-    case Device.get_by_uid(uid, false, scope: scope) do
-      {:ok, device} ->
-        scan_agent_id = current_scan_agent_id(scope, uid)
-        agent_id = text(scan_agent_id) || text(Map.get(device, :agent_id))
-        partition_id = text(Map.get(device, :partition)) || "default"
+    with {:ok, device} <- fetch_device(scope, uid),
+         {:ok, scan_agent_id} <- current_scan_agent_id(scope, uid) do
+      agent_id = text(scan_agent_id) || text(Map.get(device, :agent_id))
+      partition_id = text(Map.get(device, :partition)) || "default"
 
-        if is_nil(agent_id) do
-          {:error, :no_agent_for_device}
-        else
-          {:ok, %{device: device, agent_id: agent_id, partition_id: partition_id}}
-        end
+      if is_nil(agent_id) do
+        {:error, :no_agent_for_device}
+      else
+        {:ok, %{device: device, agent_id: agent_id, partition_id: partition_id}}
+      end
+    end
+  end
 
-      {:error, %Ash.Error.Forbidden{}} ->
-        {:error, :not_found}
-
-      {:error, _reason} ->
-        {:error, :not_found}
+  defp fetch_device(scope, uid) do
+    case Device.get_by_uid(uid, false, scope: scope, not_found_error?: false) do
+      {:ok, nil} -> {:error, :not_found}
+      {:ok, device} -> {:ok, device}
+      {:error, %Ash.Error.Forbidden{}} -> {:error, :not_found}
+      {:error, reason} -> {:error, {:inventory_lookup_failed, reason}}
     end
   end
 
@@ -222,12 +241,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     |> Ash.Query.limit(1)
     |> Ash.read(scope: scope)
     |> case do
-      {:ok, [scan | _]} -> Map.get(scan, :agent_id)
-      {:ok, %Ash.Page.Keyset{results: [scan | _]}} -> Map.get(scan, :agent_id)
-      _ -> nil
+      {:ok, [scan | _]} -> {:ok, Map.get(scan, :agent_id)}
+      {:ok, []} -> {:ok, nil}
+      {:error, reason} -> {:error, {:inventory_lookup_failed, reason}}
     end
-  rescue
-    _ -> nil
   end
 
   defp validate_uid(uid) when is_binary(uid) do
@@ -246,9 +263,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   defp parse_mode(mode) when mode in ["detail", "count"], do: {:ok, mode}
   defp parse_mode(_), do: {:error, :invalid_mode}
 
-  defp parse_limit(:absent), do: {:ok, @default_limit}
-  defp parse_limit(n) when is_integer(n) and n >= 1 and n <= @max_limit, do: {:ok, n}
-  defp parse_limit(_), do: {:error, :invalid_limit}
+  defp parse_limit("detail", :absent), do: {:ok, @default_limit}
+  defp parse_limit("detail", n) when is_integer(n) and n >= 1 and n <= @max_limit, do: {:ok, n}
+  defp parse_limit(_mode, :absent), do: {:ok, nil}
+  defp parse_limit(_mode, _), do: {:error, :invalid_limit}
 
   defp parse_partition_id(:absent), do: {:ok, "default"}
 

@@ -124,20 +124,23 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
       assert RequireJsonObjectBody.json_body(conn) == Jason.decode!(body)
     end
 
-    # +json media types are allowed and stored in json_body
-    plus_json_conn =
+    charset_conn =
       :post
       |> Plug.Test.conn("/", ~s({"name":"curl"}))
-      |> Plug.Conn.put_req_header("content-type", "application/problem+json; charset=utf-8")
+      |> Plug.Conn.put_req_header("content-type", "application/json; charset=utf-8")
       |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
       |> RequireJsonObjectBody.call([])
 
-    refute plus_json_conn.halted
-    assert RequireJsonObjectBody.json_body(plus_json_conn) == %{"name" => "curl"}
+    refute charset_conn.halted
+    assert RequireJsonObjectBody.json_body(charset_conn) == %{"name" => "curl"}
 
     # Missing content-type or form/multipart bodies are rejected before dispatch
     for conn <- [
           Plug.Test.conn(:post, "/", "{}"),
+          :post
+          |> Plug.Test.conn("/", ~s({"name":"curl"}))
+          |> Plug.Conn.put_req_header("content-type", "application/problem+json")
+          |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason)),
           :post
           |> Plug.Test.conn("/", "name=curl")
           |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")

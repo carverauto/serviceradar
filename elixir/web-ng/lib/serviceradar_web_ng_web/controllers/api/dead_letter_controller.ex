@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   plug RequireJsonObjectBody when action in [:replay, :purge]
 
   @permission "settings.edge.manage"
+  @selector_keys ~w(through_sequence all contract reason)
 
   @doc "GET /api/admin/edge/dead-letters"
   def index(conn, _params) do
@@ -69,7 +70,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   # boundary) is required so messages that arrived after the inspected inventory
   # are never selected.
   defp parse_group(params) do
-    with {:ok, through_sequence} <- parse_through_sequence(Map.get(params, "through_sequence")),
+    with :ok <- reject_unknown_keys(params),
+         {:ok, through_sequence} <- parse_through_sequence(Map.get(params, "through_sequence")),
          {:ok, all?} <- parse_all(Map.get(params, "all", false)),
          {:ok, contract_opt} <- parse_header_filter(params, "contract"),
          {:ok, reason_opt} <- parse_header_filter(params, "reason") do
@@ -88,6 +90,13 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
         true ->
           {:ok, Map.put(filters, :through_sequence, through_sequence)}
       end
+    end
+  end
+
+  defp reject_unknown_keys(params) do
+    case params |> Map.keys() |> Enum.reject(&(&1 in @selector_keys)) do
+      [] -> :ok
+      unknown -> {:error, {:invalid_request, "Unknown selector fields: #{unknown |> Enum.sort() |> Enum.join(", ")}"}}
     end
   end
 

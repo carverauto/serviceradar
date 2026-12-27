@@ -233,17 +233,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
     %{
       "EndpointInventoryQueryRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["name"],
         "properties" => %{
           "name" => %{"type" => "string"},
           "version" => %{"type" => "string"},
           "source" => %{"type" => "string"},
           "mode" => %{"type" => "string", "enum" => ["detail", "count"]},
-          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 100}
+          "limit" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "maximum" => 100,
+            "description" => "Accepted only in detail mode."
+          }
         }
       },
       "EndpointInventoryCohortQueryRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["name"],
         "properties" => %{
           "name" => %{"type" => "string"},
@@ -257,6 +264,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "EndpointInventoryScanRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "properties" => %{
           "sources" => %{
             "description" =>
@@ -376,6 +384,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "DeadLetterActionRequest" => %{
         "type" => "object",
+        "additionalProperties" => false,
         "required" => ["through_sequence"],
         "properties" => %{
           "contract" => %{"type" => "string", "nullable" => true},

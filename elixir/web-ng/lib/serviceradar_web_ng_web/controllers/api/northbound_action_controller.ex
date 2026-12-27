@@ -26,16 +26,18 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
   @doc "GET /api/v1/northbound-actions"
   def index(conn, _params) do
-    case authorize(conn, @view_permission) do
-      {:ok, scope} ->
-        actions = catalog_module().viewable_device_actions(scope)
-        json(conn, %{"data" => Enum.map(actions, &serialize_action/1)})
-
+    with {:ok, scope} <- authorize(conn, @view_permission),
+         {:ok, actions} <- list_actions(scope, access: :view) do
+      json(conn, %{"data" => Enum.map(actions, &serialize_action/1)})
+    else
       {:error, :unauthorized} ->
         send_error(conn, :unauthorized, "unauthorized", "Authentication required")
 
       {:error, :forbidden} ->
         send_error(conn, :forbidden, "forbidden", "Missing northbound.actions.view permission")
+
+      {:error, :catalog_unavailable} ->
+        send_catalog_unavailable(conn)
     end
   end
 
@@ -59,6 +61,9 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
       {:error, :action_not_found} ->
         send_error(conn, :not_found, "action_not_found", "Launchable northbound action not found")
+
+      {:error, :catalog_unavailable} ->
+        send_catalog_unavailable(conn)
 
       {:error, {:invalid_request, code, message}} ->
         send_error(conn, :bad_request, code, message)
@@ -196,14 +201,19 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp find_action(scope, params) do
-    with {:ok, descriptor_id} <- requested_descriptor_id(params) do
-      scope
-      |> catalog_module().eligible_device_actions()
-      |> Enum.find(&(Map.get(&1, :descriptor_id) == descriptor_id))
-      |> case do
+    with {:ok, descriptor_id} <- requested_descriptor_id(params),
+         {:ok, actions} <- list_actions(scope, []) do
+      case Enum.find(actions, &(Map.get(&1, :descriptor_id) == descriptor_id)) do
         nil -> {:error, :action_not_found}
         action -> {:ok, action}
       end
+    end
+  end
+
+  defp list_actions(scope, opts) do
+    case catalog_module().list_device_actions(scope, opts) do
+      {:ok, actions} -> {:ok, actions}
+      {:error, _reason} -> {:error, :catalog_unavailable}
     end
   end
 
@@ -266,6 +276,10 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
       :northbound_invocation_service_module,
       NorthboundInvocationService
     )
+  end
+
+  defp send_catalog_unavailable(conn) do
+    send_error(conn, :service_unavailable, "catalog_unavailable", "Northbound action catalog is unavailable")
   end
 
   defp send_error(conn, status, code, message) do

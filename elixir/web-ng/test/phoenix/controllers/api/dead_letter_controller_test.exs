@@ -135,6 +135,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
           {~p"/api/admin/edge/dead-letters/replay", %{"contract" => "", "through_sequence" => 100}},
           {~p"/api/admin/edge/dead-letters/replay", %{"contract" => "   ", "through_sequence" => 100}},
           {~p"/api/admin/edge/dead-letters/purge", %{"reason" => "", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/purge", %{"contract" => "x", "reas0n" => "y", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"all" => true, "through_sequence" => 100, "limit" => 5}},
           {"/api/admin/edge/dead-letters/purge?all=true&through_sequence=100", %{}}
         ] do
       assert conn |> post(path, body) |> json_response(400) |> Map.get("error") == "invalid_request"

@@ -84,6 +84,14 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
     )
   end
 
+  defp render_error(conn, {:unknown_fields, fields}) do
+    send_error(conn, :bad_request, "unknown_fields", "Unknown request fields: #{Enum.join(fields, ", ")}")
+  end
+
+  defp render_error(conn, {:inventory_lookup_failed, _reason}) do
+    send_error(conn, :service_unavailable, "inventory_lookup_failed", "Device inventory lookup failed")
+  end
+
   defp render_error(conn, :no_agent_for_device) do
     send_error(conn, :unprocessable_entity, "no_agent_for_device", "There is no agent on this host.")
   end
@@ -160,7 +168,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
     do: "hosts must be all or selected; agent_ids requires hosts selected or omitted"
 
   defp validation_message(:invalid_mode), do: "mode must be detail or count"
-  defp validation_message(:invalid_limit), do: "limit must be an integer between 1 and 100"
+  defp validation_message(:invalid_limit), do: "limit must be an integer from 1 to 100, accepted only in detail mode"
   defp validation_message(:invalid_partition_id), do: "partition_id must be a non-blank string"
   defp validation_message(:invalid_timeout_ms), do: "timeout_ms must be an integer between 1000 and 15000"
   defp validation_message(:invalid_sources), do: "sources must be a list of 1 to 16 non-blank strings"

@@ -206,7 +206,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
     socket = put_question(socket, :host, form: to_form(params, as: :software_ask_host), answer: nil, error: nil)
     %{current_scope: scope, device_uid: device_uid} = socket.assigns
 
-    case EndpointInventoryRunner.query_device(scope, device_uid, package_params(params), source: @source) do
+    request = Map.put(package_params(params), "limit", SoftwareData.page_size())
+
+    case EndpointInventoryRunner.query_device(scope, device_uid, request, source: @source) do
       {:ok, %{command_id: command_id}} ->
         expect_answer(command_id, @ask_ttl_seconds)
         put_question(socket, :host, command: command_id)
@@ -241,7 +243,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   defp package_params(params) do
     for {key, value} <- Map.take(params, ~w(name version source)),
         text = text(value),
-        into: %{"limit" => SoftwareData.page_size()},
+        into: %{},
         do: {key, text}
   end
 
