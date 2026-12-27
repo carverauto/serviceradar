@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Invalid
+  alias Ash.Error.Query.NotFound
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.AutomationExecution
@@ -16,6 +18,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
   alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Edge.AgentCommand
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
@@ -178,7 +181,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   test "weekly persistence waits for the device fence before rejecting an active overlap" do
     uid = "sr:weekly-#{Ash.UUID.generate()}"
     Repo.query!("INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [uid])
-    on_exit(fn -> Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid=$1", [uid]) end)
+    on_exit(fn -> TestSupport.delete_device_fixtures!([uid]) end)
 
     parent = self()
     supervisor = start_supervised!(Task.Supervisor)
@@ -344,7 +347,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       leased = claim_launch(attempt, now)
       if phase == :send, do: queue_command(leased)
 
-      assert {:error, {:launch_not_sent, :record_not_found}} =
+      assert {:error,
+              {:launch_not_sent,
+               %Invalid{
+                 errors: [%NotFound{resource: User}]
+               }}} =
                Dispatcher.with_launch_lease(
                  phase,
                  leased.command_id,
@@ -372,7 +379,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       leased = claim_launch(attempt, now)
       if phase == :send, do: queue_command(leased)
 
-      assert {:error, {:launch_not_sent, :record_not_found}} =
+      assert {:error,
+              {:launch_not_sent,
+               %Invalid{
+                 errors: [%NotFound{resource: User}]
+               }}} =
                Dispatcher.with_launch_lease(
                  phase,
                  leased.command_id,

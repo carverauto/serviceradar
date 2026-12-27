@@ -275,7 +275,8 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     binding = %{
       fixture.binding
       | reviewed_launch_snapshot: snapshot,
-        reviewed_launch_snapshot_digest: digest
+        reviewed_launch_snapshot_digest: digest,
+        review_metadata: Map.put(fixture.binding.review_metadata, "awx_snapshot_digest", digest)
     }
 
     member = %{fixture.membership | ansible_host: nil}
