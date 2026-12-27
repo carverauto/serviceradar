@@ -26,14 +26,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     File.ln_s!("playbooks", Path.join(source, "linked"))
     commit!(source)
 
+    lookup = make_ref()
+
     {result, rows, recorded} =
       sync_catalog(base,
         git_runner: git_from(source),
-        stored: ["linked/deploy.yml", "linked-before/old.yml", "playbooks/deploy.yml"]
+        stored: ["linked/deploy.yml", "linked-before/old.yml", "playbooks/deploy.yml"],
+        lookup_ref: lookup
       )
 
     assert result == :ok
-    assert_received :stored_rows_read
+    assert_received {:stored_rows_read, ^lookup}
 
     assert Enum.sort(Map.keys(rows)) ==
              ["first.yml", "linked/deploy.yml", "playbooks/deploy.yml", "site.yml"]
@@ -163,11 +166,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     File.rm_rf!(plays)
     File.write!(plays, "")
 
+    lookup = make_ref()
+
     {result, rows, recorded} =
-      sync_catalog(base, git_runner: &index_on_disk/3, stored: ["plays/site.yml"])
+      sync_catalog(base,
+        git_runner: &index_on_disk/3,
+        stored: ["plays/site.yml"],
+        lookup_ref: lookup
+      )
 
     assert result == :ok
-    assert_received :stored_rows_read
+    assert_received {:stored_rows_read, ^lookup}
     assert Enum.sort(Map.keys(rows)) == ["plays/site.yml", "site.yml"]
     reason = "a symbolic link in the repository"
 
@@ -201,11 +210,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     File.rm_rf!(plays)
     File.write!(plays, "")
 
+    lookup = make_ref()
+
     {result, rows, recorded} =
-      sync_catalog(base, git_runner: &index_on_disk/3, stored: ["plays/site.yml"])
+      sync_catalog(base,
+        git_runner: &index_on_disk/3,
+        stored: ["plays/site.yml"],
+        lookup_ref: lookup
+      )
 
     assert result == :ok
-    refute_received :stored_rows_read
+    refute_received {:stored_rows_read, ^lookup}
     assert Map.keys(rows) == ["site.yml"]
 
     assert recorded.parse_diagnostics == %{
@@ -279,10 +294,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
         ],
         do: git!(repo_dir, ["update-index", "--add", "--cacheinfo", "100644,#{blob}," <> path])
 
-    {result, rows, recorded} = sync_catalog(base, git_runner: &index_on_disk/3)
+    lookup = make_ref()
+
+    {result, rows, recorded} =
+      sync_catalog(base, git_runner: &index_on_disk/3, lookup_ref: lookup)
 
     assert result == :ok
-    refute_received :stored_rows_read
+    refute_received {:stored_rows_read, ^lookup}
     assert Map.keys(rows) == ["site.yml"]
 
     names = [~S("caf\xE9.yml"), ~S("d\xE9p/site.yaml")]
