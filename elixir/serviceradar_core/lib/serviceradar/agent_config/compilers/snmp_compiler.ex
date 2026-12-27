@@ -1355,7 +1355,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     do: {:ok, Map.new(explicit, &{&1.target.id, &1.identity})}
 
   defp target_identities(targets, _ownership, opts, actor) do
-    keyed = Enum.map(targets, &{&1.id, normalize_target_host(&1.host)})
+    keyed = Enum.map(targets, &{&1.id, endpoint_host(&1.host)})
     hosts = for {_id, host} <- keyed, is_binary(host), uniq: true, do: host
 
     with {:ok, identities} <- explicit_identities(hosts, Keyword.get(opts, :partition), actor) do
@@ -1435,7 +1435,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     {affinity, agents} =
       Map.get(decision.split, item_key(item), {decision.affinity, decision.rule_agents})
 
-    eligible = Enum.filter(pool, &(&1 in agents))
+    eligible = if agents == :any, do: pool, else: Enum.filter(pool, &(&1 in agents))
 
     target_owner_agent(
       endpoint_key(item, host),
@@ -1465,7 +1465,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # the device it names is, unless it is the address that device's managed
   # children are polled on.
   defp canonical_target_endpoints(targets, partition, actor) do
-    keyed = Enum.map(targets, &{&1, normalize_target_host(&1.host)})
+    keyed = Enum.map(targets, &{&1, endpoint_host(&1.host)})
     hosts = for {_target, host} <- keyed, is_binary(host), uniq: true, do: host
 
     with {:ok, identities} <- explicit_identities(hosts, partition, actor),
@@ -1492,29 +1492,28 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   # The device each explicit host names, in the precedence
   # `CredentialResolver.device_uid_for_host/2` uses (a confirmed IP alias, then
-  # the device's uid, IP, hostname without case, and name), among the
-  # compiling partition's devices. A host the first matching field gives to
-  # more than one device names none.
+  # the device's uid, IP, hostname, and name), among the compiling partition's
+  # devices. Hosts arrive normalized and match without case, so every spelling
+  # of one host names the same device. A host the first matching field gives
+  # to more than one device names none.
   defp explicit_identities([], _partition, _actor), do: {:ok, %{}}
 
   defp explicit_identities(hosts, partition, actor) do
-    lowered = Enum.map(hosts, &String.downcase/1)
-
     with {:ok, aliases} <-
            explicit_alias_holders(Enum.filter(hosts, &ip_host?/1), partition, actor),
          {:ok, devices} <-
            Device
            |> Ash.Query.filter(
-             uid in ^hosts or ip in ^hosts or string_downcase(hostname) in ^lowered or
-               name in ^hosts
+             string_downcase(uid) in ^hosts or string_downcase(ip) in ^hosts or
+               string_downcase(hostname) in ^hosts or string_downcase(name) in ^hosts
            )
            |> in_partition(partition)
            |> read_identity_candidates(actor) do
       index = %{
-        uid: Enum.group_by(devices, & &1.uid, & &1.uid),
-        ip: Enum.group_by(devices, & &1.ip, & &1.uid),
+        uid: Enum.group_by(devices, &endpoint_host(&1.uid), & &1.uid),
+        ip: Enum.group_by(devices, &endpoint_host(&1.ip), & &1.uid),
         hostname: Enum.group_by(devices, &endpoint_host(&1.hostname), & &1.uid),
-        name: Enum.group_by(devices, & &1.name, & &1.uid)
+        name: Enum.group_by(devices, &endpoint_host(&1.name), & &1.uid)
       }
 
       identities =
@@ -1534,7 +1533,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         alias_holders,
         Map.get(index.uid, host, []),
         Map.get(index.ip, host, []),
-        Map.get(index.hostname, String.downcase(host), []),
+        Map.get(index.hostname, host, []),
         Map.get(index.name, host, [])
       ],
       nil,
@@ -1555,12 +1554,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       DeviceAliasState
       |> Ash.Query.for_read(:read, %{}, actor: actor)
       |> Ash.Query.filter(
-        alias_type == :ip and alias_value in ^ips and state in [:confirmed, :updated]
+        alias_type == :ip and string_downcase(alias_value) in ^ips and
+          state in [:confirmed, :updated]
       )
       |> in_partition(partition)
       |> Ash.Query.select([:alias_value, :device_id])
       |> Page.stream!(actor: actor, allow_stream_with: :full_read)
-      |> Enum.group_by(& &1.alias_value, & &1.device_id)
+      |> Enum.group_by(&String.downcase(&1.alias_value), & &1.device_id)
 
     {:ok, holders}
   rescue
@@ -1835,10 +1835,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
               entry <- surviving ++ replaced,
               decider = Map.get(deciders, emitted_host(entry, host)),
               decider != nil,
-              agents = eligible.(decider),
-              is_list(agents),
               into: %{},
-              do: {entry_key(entry), {decider.agent_id, agents}}
+              do: {entry_key(entry), {decider.agent_id, eligible.(decider)}}
             )
         }
 

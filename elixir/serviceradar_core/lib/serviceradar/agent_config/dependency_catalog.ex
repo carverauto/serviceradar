@@ -324,6 +324,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         NetworkCredentialSecret,
         :snmp,
         SNMPCompiler,
+        action_names: [:create, :complete_rotation, :destroy_permanently],
         secret_fields: [:secret_payload]
       ),
       config_server_entry(

@@ -514,6 +514,10 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       assert config_types.(:destroy, :destroy_permanently, nil, snmp_secret) == [:mapper, :snmp]
       assert config_types.(:create, :create, nil, other_secret) == [:mapper]
 
+      for name <- [:edit_details, :schedule_rotation, :mark_rotation_due, :start_rotation] do
+        assert config_types.(:update, name, snmp_secret, snmp_secret) == [:mapper]
+      end
+
       assert config_types.(:update, :complete_rotation, other_secret, other_secret) ==
                [:mapper]
     end

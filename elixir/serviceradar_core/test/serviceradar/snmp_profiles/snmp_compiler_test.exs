@@ -2536,6 +2536,120 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "an unrestricted target on a split endpoint keeps its own agent's affinity",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-splitany-a-#{unique}"
+      agent_b = "agent-splitany-b-#{unique}"
+      agent_c = "agent-splitany-c-#{unique}"
+      vendor_a = "Example Split Any Vendor A #{unique}"
+      vendor_b = "Example Split Any Vendor B #{unique}"
+      management_ip = "198.51.100.196"
+      management_hostname = "splitany-#{unique}.example.com"
+      third_hostname = "splitany-third-#{unique}.example.com"
+      tag_val = "dedup-splitany-#{unique}"
+
+      secret_a = create_snmp_secret("Split Any A #{unique}", "any-a-community", actor)
+      secret_b = create_snmp_secret("Split Any B #{unique}", "any-b-community", actor)
+
+      {:ok, management} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-#{unique}",
+          hostname: management_hostname,
+          ip: management_ip,
+          vendor_name: vendor_a
+        })
+
+      {:ok, _child} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-child-#{unique}",
+          hostname: "splitany-child-#{unique}.example.com",
+          ip: "198.51.100.195",
+          management_device_id: management.uid,
+          agent_id: agent_b,
+          vendor_name: vendor_b,
+          tags: %{"splitany_group" => tag_val}
+        })
+
+      {:ok, third} =
+        create_dedup_device(actor, %{
+          uid: "sr:splitany-third-#{unique}",
+          hostname: third_hostname,
+          ip: "198.51.100.194",
+          management_device_id: management.uid,
+          agent_id: agent_c
+        })
+
+      DeviceSNMPCredential
+      |> Ash.Changeset.for_create(
+        :create,
+        %{device_id: third.uid, version: :v2c, community: "any-c-community"},
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      create_agent_snmp_rule!(actor, "Split Any A rule #{unique}", agent_a, vendor_a, secret_a)
+      create_agent_snmp_rule!(actor, "Split Any B rule #{unique}", agent_b, vendor_b, secret_b)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Split Any Pinned #{unique}",
+          agent_ids: [agent_a, agent_b, agent_c],
+          community: nil,
+          target_query: ~s(in:devices tags.splitany_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "SplitAnyMgmt#{unique}", management_hostname, %{}, actor)
+      explicit_target(profile, "SplitAnyThird#{unique}", third_hostname, %{}, actor)
+
+      {:ok, config_c} = SNMPCompiler.compile(nil, agent_c, actor: actor)
+
+      assert [%{"host" => ^third_hostname, "community" => "any-c-community"}] =
+               config_c["targets"]
+
+      for agent <- [agent_a, agent_b] do
+        {:ok, config} = SNMPCompiler.compile(nil, agent, actor: actor)
+        refute Enum.any?(config["targets"], &(&1["host"] == third_hostname))
+      end
+    end
+
+    @tag :integration
+    test "explicit targets spelling one host in different case land on one agent",
+         %{actor: actor, unique: unique} do
+      upper_host = "Router-#{unique}"
+      lower_host = String.downcase(upper_host)
+      {agent_b, agent_a} = hash_ordered_agents("agent-casename-#{unique}", "host:" <> lower_host)
+
+      {:ok, _device} =
+        create_dedup_device(actor, %{
+          uid: "sr:casename-#{unique}",
+          name: upper_host,
+          hostname: "casename-dev-#{unique}.example.com",
+          ip: "192.0.2.238",
+          agent_id: agent_a
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Case Name Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.casename_group:"unmatched-#{unique}")
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+      explicit_target(profile, "CaseNameUpper#{unique}", upper_host, %{}, actor)
+      explicit_target(profile, "CaseNameLower#{unique}", lower_host, %{}, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => host}] = config_a["targets"]
+      assert String.downcase(host) == lower_host
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
     test "a query device an explicit address replaces follows it when an endpoint splits",
          %{actor: actor, unique: unique, template: template} do
       vendor_a = "Example Split Replace Vendor A #{unique}"
