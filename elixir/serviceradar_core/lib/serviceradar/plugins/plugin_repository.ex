@@ -42,6 +42,7 @@ defmodule ServiceRadar.Plugins.PluginRepository do
     authorizers: [Ash.Policy.Authorizer],
     notifiers: [ServiceRadar.Plugins.PluginRepositoryNotifier]
 
+  alias ServiceRadar.Credentials.Changes.CredentialDestinationUnchanged
   alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.Changes.NormalizeRepoUrl
   alias ServiceRadar.Plugins.Changes.RejectBuiltinRepository
@@ -128,6 +129,7 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
       change NormalizeRepoUrl
       change RejectBuiltinRepository
+      change {CredentialDestinationUnchanged, fields: [:credential_secret_id, :repo_url]}
 
       validate {CredentialDestinationAuthorized,
                 reference: :credential_secret_id,

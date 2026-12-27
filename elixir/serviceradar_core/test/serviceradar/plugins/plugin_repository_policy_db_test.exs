@@ -371,6 +371,25 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
       assert secret.rotation_state == :active
     end
 
+    test "a secret shared by two plugin repositories is retired when the last one drops it", %{
+      repository: repository
+    } do
+      system = SystemActor.system(:test)
+      {:ok, first} = RepositoryCredentials.put_token(repository, "ghp_shared", actor: system)
+      secret_id = first.credential_secret_id
+      {:ok, second} = create_as(system, %{credential_secret_id: secret_id})
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(first, actor: repo_admin())
+
+      assert rotation_state(secret_id) == :active
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(second, actor: repo_admin())
+
+      assert rotation_state(secret_id) == :disabled
+    end
+
     test "clearing leaves a secret active while a live broker grant uses it", %{
       repository: repository
     } do
@@ -466,6 +485,11 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
         assert {:error, :actor_required} = RepositoryCredentials.clear_token(repository, opts)
       end
+
+      assert {:error, :actor_required} =
+               RepositoryCredentials.put_token(repository, "ghp_refused")
+
+      assert {:error, :actor_required} = RepositoryCredentials.clear_token(repository)
 
       assert reload(repository).credential_secret_id == previous_id
       assert rotation_state(previous_id) == :active

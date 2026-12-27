@@ -30,6 +30,7 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
   alias Ash.Resource.Change
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Catalog.RepoUrl
+  alias ServiceRadar.Credentials.Changes.CredentialDestinationUnchanged
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Policies.Checks.ActorHasPermission
@@ -643,6 +644,9 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       accept @writable_fields
       change RejectBuiltinRepository
       change NormalizeAndValidateSource
+
+      change {CredentialDestinationUnchanged,
+              fields: [:credential_secret_id | @credential_destination]}
 
       validate {CredentialDestinationAuthorized,
                 reference: :credential_secret_id, destination: @credential_destination}

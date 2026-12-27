@@ -84,9 +84,16 @@ defmodule ServiceRadar.Credentials.Changes.GuardCredentialDestroy do
 
   defp reject_control_plane_managed(_secret, _changeset), do: :ok
 
-  defp lock_fresh_secret(secret_id, actor, context) do
-    opts = caller_opts(actor, context)
+  defp lock_fresh_secret(secret_id, actor, context),
+    do: lock_secret(secret_id, caller_opts(actor, context))
 
+  @doc """
+  Reads the secret again inside the current transaction and locks its row, so a
+  usage decision about it holds until the transaction ends.
+  """
+  @spec lock_secret(Ecto.UUID.t(), keyword()) ::
+          {:ok, NetworkCredentialSecret.t()} | {:error, :secret_unavailable}
+  def lock_secret(secret_id, opts) do
     result =
       NetworkCredentialSecret
       |> Ash.Query.for_read(:by_id, %{id: secret_id}, opts)

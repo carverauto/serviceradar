@@ -36,6 +36,7 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.NotificationQueue
+  alias ServiceRadar.Credentials.Changes.GuardCredentialDestroy
   alias ServiceRadar.Credentials.CredentialUsage
   alias ServiceRadar.Credentials.CredentialUsage.Result
   alias ServiceRadar.Credentials.NetworkCredentialSecret
@@ -82,6 +83,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   """
   @spec put_token(PluginRepository.t(), String.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
+  def put_token(repository, token, opts \\ [])
+
   def put_token(%PluginRepository{id: id}, token, opts) when is_list(opts),
     do: save(id, %{}, {:replace, token}, opts)
 
@@ -97,6 +100,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   """
   @spec clear_token(PluginRepository.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
+  def clear_token(repository, opts \\ [])
+
   def clear_token(%PluginRepository{id: id}, opts) when is_list(opts),
     do: save(id, %{}, :clear, opts)
 
@@ -286,15 +291,19 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   # applies.
   defp retire_if_unused(nil), do: :ok
 
+  #
+  # The secret row is locked before the usage check, after the repository row,
+  # so two repositories dropping one shared secret decide one after the other
+  # and the second sees the first's detach.
   defp retire_if_unused(secret_id) do
-    with {:ok, usage} <- CredentialUsage.for_secret(secret_id, actor: @lifecycle_actor) do
-      if Result.unused?(usage), do: disable_secret(secret_id), else: :ok
+    with {:ok, secret} <- GuardCredentialDestroy.lock_secret(secret_id, actor: @lifecycle_actor),
+         {:ok, usage} <- CredentialUsage.for_secret(secret_id, actor: @lifecycle_actor) do
+      if Result.unused?(usage), do: disable_secret(secret), else: :ok
     end
   end
 
-  defp disable_secret(secret_id) do
-    with {:ok, secret} <- NetworkCredentialSecret.get_by_id(secret_id, actor: @lifecycle_actor),
-         {:ok, _secret} <-
+  defp disable_secret(secret) do
+    with {:ok, _secret} <-
            secret
            |> Ash.Changeset.for_update(:disable_rotation, %{}, actor: @lifecycle_actor)
            |> Ash.update(actor: @lifecycle_actor, return_notifications?: true)

@@ -8,6 +8,8 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
 
   import ServiceRadar.CredentialDestinationTestHelpers
 
+  alias Ash.Error.Changes.StaleRecord
+  alias Ash.Error.Invalid
   alias ServiceRadar.Catalog.CatalogRepository
   alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.PluginRepository
@@ -108,6 +110,27 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
         assert {:ok, _} = update(reload(repository), edit, @repository_manager)
         assert reload(repository).name == edit.name
       end
+    end
+  end
+
+  test "a move decided on a copy loaded before a token was bound is not stored" do
+    for resource <- @resources do
+      {:ok, unbound} = create(resource, attrs(resource), @repository_manager)
+      choice = %{credential_secret_id: token!().id}
+      assert {:ok, _bound} = update(unbound, choice, @credential_manager)
+      moved = Map.take(attrs(resource), [:repo_url])
+
+      assert {:error, %Invalid{errors: errors}} = update(unbound, moved, @repository_manager)
+      assert Enum.any?(errors, &match?(%StaleRecord{}, &1))
+
+      stored = reload(unbound)
+      assert stored.repo_url == unbound.repo_url
+      assert stored.credential_secret_id == choice.credential_secret_id
+
+      assert {:ok, _} = update(unbound, moved, @credential_manager)
+      stored = reload(unbound)
+      assert stored.repo_url == moved.repo_url
+      assert stored.credential_secret_id == choice.credential_secret_id
     end
   end
 
