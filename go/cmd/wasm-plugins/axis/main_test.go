@@ -462,3 +462,38 @@ func TestAxisListenerIdentifyRejectsReservedTargetMAC(t *testing.T) {
 		t.Fatalf("valid target MAC must be the camera id, got %q", valid.CameraID)
 	}
 }
+
+func TestAxisMQTTCameraIDFollowsInventoryIdentity(t *testing.T) {
+	withMAC := &fleetCameraState{
+		deviceInfo: map[string]string{"MACAddress": "00:40:8c:12:34:58"},
+		target:     axisTarget{Host: "cam01.example.com", Serial: "TARGET-SERIAL"},
+	}
+	if got := withMAC.cameraIDForMQTT(); got != "00408C123458" {
+		t.Fatalf("fleet MQTT camera id = %q, want the normalized MAC", got)
+	}
+
+	hostnameOnly := &fleetCameraState{
+		deviceInfo: map[string]string{"ProdType": "Network Camera"},
+		target:     axisTarget{Host: "cam01.example.com"},
+	}
+	if got := hostnameOnly.cameraIDForMQTT(); got != "" {
+		t.Fatalf("hostname must not become an MQTT camera id, got %q", got)
+	}
+
+	cfg := Config{MQTTBrokerHost: "broker.example.com"}
+	if needsMQTTClientConfigure(mqttClientStatusData{}, cfg, "") {
+		t.Fatal("a camera without an identity must not be configured with a placeholder client id")
+	}
+	if needsMQTTEventConfigure(mqttEventPublicationConfig{}, cfg, "") {
+		t.Fatal("a camera without an identity must not publish under a placeholder topic")
+	}
+	if !needsMQTTClientConfigure(mqttClientStatusData{}, cfg, "00408C123458") {
+		t.Fatal("an unconfigured camera with an identity must be configured")
+	}
+	if !needsMQTTEventConfigure(mqttEventPublicationConfig{}, cfg, "00408C123458") {
+		t.Fatal("an unconfigured camera with an identity must get an event publication")
+	}
+	if got := effectiveMQTTClientID("00408C123458"); got != "axis-00408C123458" {
+		t.Fatalf("client id = %q", got)
+	}
+}

@@ -24,6 +24,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   alias ServiceRadar.Inventory.Identity.IdentityProjections
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
+  alias ServiceRadar.Inventory.Identity.SourceCorroboration
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.Identity.TlsCertificateFingerprint
   alias ServiceRadar.Inventory.IdentityReconciler
@@ -2822,7 +2823,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   end
 
   # An AWX record never attaches to a Proxmox guest by address (including metadata.awx.ansible_host)
-  # or by (node, VMID); only an overlapping universally administered MAC attaches it.
+  # or by (node, VMID); only an overlapping universally administered unicast MAC attaches it.
   defp classify_guest_candidate_match(cand, g_macs, g_ips, active?) do
     awx? = awx_candidate?(cand)
     g_universal = Mac.universal_macs(MapSet.to_list(g_macs))
@@ -2831,7 +2832,10 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
     mac_match? =
       if awx? do
-        not MapSet.disjoint?(g_universal, cand_universal)
+        not MapSet.disjoint?(
+          SourceCorroboration.hardware_macs(MapSet.to_list(g_macs)),
+          SourceCorroboration.hardware_macs(MapSet.to_list(cand.macs))
+        )
       else
         MapSet.size(g_macs) > 0 and not MapSet.disjoint?(g_macs, cand.macs) and
           not universal_distinct?
@@ -2853,8 +2857,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   end
 
   defp awx_candidate?(cand) do
-    cand.awx != nil or
-      "awx" in cand.discovery_sources or
+    "awx" in cand.discovery_sources or
       Map.get(cand.metadata, "integration_type") == "awx" or
       Map.has_key?(cand.metadata, "awx") or
       Enum.any?(cand.integration_identifiers, &awx_integration_id?/1)

@@ -382,14 +382,7 @@ func (c *fleetCameraState) toEndpointResult(path string, res batchHTTPResult) En
 }
 
 func (c *fleetCameraState) cameraIDForMQTT() string {
-	id := firstNonEmpty(c.deviceInfo, "S.Nbr", "SerialNumber", "Serial")
-	if id != "" {
-		return id
-	}
-	if strings.TrimSpace(c.target.Serial) != "" {
-		return strings.TrimSpace(c.target.Serial)
-	}
-	return strings.TrimSpace(c.target.Host)
+	return axisCameraID(c.deviceInfo, c.target.Host)
 }
 
 func (b *batchHTTPExecutor) pollPage(

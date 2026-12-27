@@ -271,12 +271,8 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		}
 	case axisEventModeMQTTPush:
 		if ctx.Err() == nil && len(details.DeviceInfo) > 0 {
-			camID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
-			if camID == "" {
-				camID = strings.TrimSpace(cfg.Host)
-			}
 			var mqttEndpoints []EndpointResult
-			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, camID)
+			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, axisCameraID(details.DeviceInfo, cfg.Host))
 			details.Endpoints = append(details.Endpoints, mqttEndpoints...)
 			if mqttStatus.State != "" {
 				details.Metadata["mqtt_client_state"] = mqttStatus.State

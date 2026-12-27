@@ -131,19 +131,11 @@ func effectiveMQTTTopicPrefix(cfg Config, cameraID string) string {
 	if site == "" {
 		site = defaultAxisMQTTSiteID
 	}
-	cam := sanitizeMQTTSegment(cameraID)
-	if cam == "" {
-		cam = "unknown"
-	}
-	return defaultAxisMQTTTopicPrefix + "/" + site + "/" + cam
+	return defaultAxisMQTTTopicPrefix + "/" + site + "/" + sanitizeMQTTSegment(cameraID)
 }
 
 func effectiveMQTTClientID(cameraID string) string {
-	cam := sanitizeMQTTSegment(cameraID)
-	if cam == "" {
-		cam = "camera"
-	}
-	return "axis-" + cam
+	return "axis-" + sanitizeMQTTSegment(cameraID)
 }
 
 func sanitizeMQTTSegment(raw string) string {
@@ -343,6 +335,9 @@ func mqttEventConfigReadError(status int, body string) (mqttEventPublicationConf
 }
 
 func needsMQTTClientConfigure(current mqttClientStatusData, cfg Config, cameraID string) bool {
+	if sanitizeMQTTSegment(cameraID) == "" {
+		return false
+	}
 	desiredHost := strings.TrimSpace(cfg.MQTTBrokerHost)
 	desiredPort := effectiveMQTTPort(cfg)
 	desiredProtocol := effectiveMQTTProtocol(cfg)
@@ -402,6 +397,9 @@ func desiredMQTTEventFilters(cfg Config) []string {
 }
 
 func needsMQTTEventConfigure(current mqttEventPublicationConfig, cfg Config, cameraID string) bool {
+	if sanitizeMQTTSegment(cameraID) == "" {
+		return false
+	}
 	desiredPrefix := effectiveMQTTTopicPrefix(cfg, cameraID)
 	if !strings.EqualFold(current.TopicPrefix, "custom") || current.CustomTopicPrefix != desiredPrefix {
 		return true

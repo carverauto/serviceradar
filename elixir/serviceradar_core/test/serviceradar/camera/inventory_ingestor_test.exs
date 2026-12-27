@@ -892,5 +892,69 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     refute id_a == "cam01.example.com"
   end
 
+  test "axis device_enrichment payload applies the axis identity rule, never a hostname" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    enrichment_payload = fn host, identity ->
+      %{
+        "camera_host" => host,
+        "device_enrichment" => %{
+          "identity" => identity,
+          "camera" => %{"vendor" => "AXIS", "model" => "M3045"},
+          "streams" => [
+            %{"id" => "main", "url" => "rtsp://192.0.2.40/axis-media/media.amp"}
+          ],
+          "source" => %{"plugin_id" => "axis-camera"}
+        }
+      }
+    end
+
+    for identity <- [%{}, %{"mac" => "00:00:00:00:00:00"}, %{"mac" => "ff:ff:ff:ff:ff:ff"}] do
+      assert :ok =
+               InventoryIngestor.ingest(
+                 enrichment_payload.("cam01.example.com", identity),
+                 status,
+                 source_upsert: fn attrs, _ ->
+                   flunk("unexpected source upsert: #{inspect(attrs)}")
+                 end,
+                 profile_upsert: fn attrs, _ ->
+                   flunk("unexpected profile upsert: #{inspect(attrs)}")
+                 end,
+                 device_sync: fn _, _, _, _ -> :ok end
+               )
+    end
+
+    parent = self()
+
+    cases = [
+      {"cam01.example.com", %{"serial" => "ACCC8E000001", "mac" => "00:00:5e:00:53:43"},
+       "ACCC8E000001"},
+      {"cam01.example.com", %{"mac" => "00:00:5e:00:53:43"}, "00005E005343"},
+      {"192.0.2.41", %{"mac" => "00:00:00:00:00:00"}, "192.0.2.41"}
+    ]
+
+    for {host, identity, expected} <- cases do
+      assert :ok =
+               InventoryIngestor.ingest(enrichment_payload.(host, identity), status,
+                 source_upsert: fn attrs, _ ->
+                   send(parent, {:axis_enrichment_source, attrs.vendor_camera_id})
+                   {:ok, %{id: Ecto.UUID.generate()}}
+                 end,
+                 profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+                 resolve_device_uid: fn descriptor, _status, _actor ->
+                   "sr:" <> descriptor["camera_id"]
+                 end,
+                 device_sync: fn _, _, _, _ -> :ok end
+               )
+
+      assert_receive {:axis_enrichment_source, ^expected}
+    end
+  end
+
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil
 end

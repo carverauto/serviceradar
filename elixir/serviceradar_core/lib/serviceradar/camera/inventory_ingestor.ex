@@ -1793,18 +1793,14 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     serial = string_value(device_info, ["S.Nbr", "SerialNumber", "Serial"])
 
     mac =
-      device_info
-      |> string_value([
+      string_value(device_info, [
         "MACAddress",
         "root.Network.eth0.MACAddress",
         "Network.HWaddress",
         "root.Network.HWaddress"
       ])
-      |> normalize_mac()
 
-    ip_host = if ip_address?(host), do: host
-
-    camera_id = first_present([serial, mac, ip_host])
+    camera_id = axis_camera_id(serial, mac, host)
 
     if blank?(camera_id) do
       nil
@@ -1824,6 +1820,11 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
           %{"serial" => serial} |> Enum.reject(fn {_key, value} -> blank?(value) end) |> Map.new()
       }
     end
+  end
+
+  defp axis_camera_id(serial, raw_mac, host) do
+    ip_host = if ip_address?(host), do: host
+    first_present([serial, normalize_mac(raw_mac), ip_host])
   end
 
   defp axis_profile_descriptor(stream) when is_map(stream) do
@@ -1864,15 +1865,28 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         value -> String.downcase(value)
       end
 
-    vendor_camera_id =
+    camera_host =
       first_present([
-        string_value(camera, ["camera_id", "cameraId", "id"]),
-        string_value(source, ["camera_id", "cameraId"]),
-        string_value(identity, ["serial"]),
-        string_value(identity, ["mac"]),
         string_value(source, ["camera_host", "cameraHost"]),
         string_value(details, ["camera_host", "cameraHost"])
       ])
+
+    vendor_camera_id =
+      if vendor == "axis" do
+        axis_camera_id(
+          string_value(identity, ["serial"]),
+          string_value(identity, ["mac"]),
+          camera_host
+        )
+      else
+        first_present([
+          string_value(camera, ["camera_id", "cameraId", "id"]),
+          string_value(source, ["camera_id", "cameraId"]),
+          string_value(identity, ["serial"]),
+          string_value(identity, ["mac"]),
+          camera_host
+        ])
+      end
 
     explicit_device_uid =
       first_present([
