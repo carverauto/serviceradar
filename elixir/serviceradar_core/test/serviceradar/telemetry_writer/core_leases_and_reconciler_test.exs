@@ -181,6 +181,42 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert_received {:broker_signal, "+ACK"}
       assert [] = Agent.get(broker, & &1.pending)
     end
+
+    test "bounds concurrent pull tasks and releases slots when a poll task exits abnormally" do
+      parent = self()
+      specs = for i <- 1..6, do: %{durable_name: "durable-#{i}", mode: :shared}
+
+      state = %StateConsumer{
+        durables: specs,
+        max_concurrency: 2,
+        retry_ms: 20,
+        connect_fun: fn ->
+          send(parent, {:started, self()})
+
+          receive do
+            :stop -> :offline
+          end
+        end
+      }
+
+      assert {:noreply, after_poll} = StateConsumer.handle_info(:poll, state)
+      assert map_size(after_poll.polling) == 2
+      assert_receive {:started, pid1}, 250
+      assert_receive {:started, pid2}, 250
+      refute_receive {:started, _}, 50
+
+      [{ref1, crashed_spec} | _] = Map.to_list(after_poll.polling)
+
+      assert {:noreply, recovered} =
+               StateConsumer.handle_info({:DOWN, ref1, :process, pid1, :killed}, after_poll)
+
+      assert map_size(recovered.polling) == 2
+      refute Map.has_key?(recovered.polling, ref1)
+      assert_receive {:started, pid3}, 250
+      assert_receive {:ready, ^crashed_spec}, 250
+
+      for pid <- [pid1, pid2, pid3], do: send(pid, :stop)
+    end
   end
 
   test "shared source broker payload starts unlimited retries at the stream ack wait" do
@@ -375,6 +411,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert consumer["ack_policy"] == "none"
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
+
+      assert st.streams["ALERT_CANDIDATES_V1_S0"]["config"]["subjects"] == [
+               "alerts.candidates.v1.>"
+             ]
+
+      assert st.streams["ALERT_CANDIDATES_V1_S0"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1
       assert st.streams["KV_serviceradar_cutover"]["config"]["allow_direct"] == true
       assert st.cutover_value == "open"

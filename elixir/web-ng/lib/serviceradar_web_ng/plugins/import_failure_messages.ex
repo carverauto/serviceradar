@@ -93,6 +93,11 @@ defmodule ServiceRadarWebNG.Plugins.ImportFailureMessages do
 
   def reason_to_text(:untrusted_oci_registry), do: "plugin registry is not trusted for this source"
 
+  def reason_to_text(:object_damaged), do: "the stored package is damaged; import or upload it again"
+
+  def reason_to_text(:object_incomplete),
+    do: "the stored package could not be read completely; try again, and import or upload it again if this keeps failing"
+
   def reason_to_text(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
     extract_ash_error_text(errors)
   end

@@ -8,7 +8,7 @@ StarRocks; it connects to a cluster you run, and these files are that cluster:
 | File | What it installs |
 | --- | --- |
 | `values.yaml` | the StarRocks operator, chart/operator **1.11.7** |
-| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.1.8** |
+| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.2.1** |
 | `values-cluster-shared-data.yaml` | an overlay on `values-cluster.yaml` for shared-data: compute nodes (CN) with a local cache over an object-storage bucket |
 | `values-cluster-shared-data-dedicated-cache.yaml` | an opt-in overlay on the shared-data overlay for compute nodes whose cache gets its own fast disk (see [Data cache disk](#data-cache-disk)) |
 | `namespace.yaml`, `network-policy.yaml` | the `starrocks` namespace and the ingress policy ServiceRadar needs |
@@ -36,10 +36,11 @@ sysctl for it belongs with that cluster, not here.
 
 These pins are for fresh installs and clusters that have completed the upgrade.
 For an existing 3.5 cluster, follow [the staged upgrade runbook](../../docs/starrocks-upgrade.md):
-3.5.21 -> 4.0.17 -> 4.1.8, compute nodes before frontends, with the leader
-frontend last. A cluster already on 4.1 takes the patch roll in the same
-runbook. Applying the final values to all components at once skips that
-ordering. After reaching 4.1, rollback is supported only to 4.0.6 or later.
+3.5.21 -> 4.0.17 -> 4.1.8 -> 4.2.1, compute nodes before frontends, with the
+leader frontend last. A cluster already on 4.1 hops directly to 4.2.1 using
+the same runbook. Applying the final values to all components at once skips
+that ordering. After reaching 4.2, rollback is supported only to 4.1.9 or
+later.
 
 Both values files set `enable_online_optimize_table = true` in the frontend
 config. StarRocks 4.1.6 made online optimize opt-in, and without it a bucket
@@ -81,13 +82,11 @@ converge that role, so there is nothing to grant by hand:
 | `platform.device_alias_states` | `SELECT (device_id, alias_type, state, alias_value)` |
 | `platform.netflow_exporter_cache` | `SELECT (device_uid, sampler_address, exporter_name)` |
 | `platform.netflow_interface_cache` | `SELECT (sampler_address, if_index, if_name, if_speed_bps)` |
-| `platform.ip_geo_enrichment_cache` | `SELECT (ip, country_iso2, expires_at, location, latitude, longitude)` |
+| `platform.ip_geo_enrichment_cache` | `SELECT (ip, country_iso2, expires_at, location)` |
 | `platform.ip_threat_intel_cache` | `SELECT (ip, matched, expires_at, sources, max_severity)` |
 | `platform.threat_intel_indicators` | `SELECT (indicator, expires_at)` |
-| `platform.ip_threat_intel_sources_catalog` | `SELECT (ip, matched, expires_at, source)` |
-| `platform.threat_intel_indicator_members_catalog` | `SELECT (ip, matched, expires_at, indicator, indicator_family, first_ip_hex, last_ip_hex, indicator_expires_at)` |
 
-Seven of those are views, not tables. A PostgreSQL `text[]` and a `jsonb` both
+Five of those are views, not tables. A PostgreSQL `text[]` and a `jsonb` both
 reach StarRocks 3.5.21 as `UNKNOWN_TYPE`, and a query that names such a column
 is refused at analysis, so CNPG flattens what the device lookups need:
 `device_interface_addresses_catalog` is one row per interface address, and
@@ -104,26 +103,22 @@ a non-tombstoned fleet ordinal (owner name, `site` tag and an agent-managed
 flag already extracted), and `exposure_device_tags_catalog` is one row per tag
 key/value of those devices. Neither exposes the assessment, package, advisory,
 fleet-dictionary, agent or alert tables. Core migration
-`20261026190000_create_flow_threat_catalog_views` creates the two flow threat
-views for the StarRocks 4.1 JDBC catalog: `ip_threat_intel_sources_catalog`
-is one row per cache IP and feed source (the unnested `sources` array), and
-`threat_intel_indicator_members_catalog` is one row per cache IP and containing
-indicator, joined with PostgreSQL's `<<=`, with the indicator text, family and
-fixed-width hex bounds. It also grants `latitude`/`longitude` on
-`ip_geo_enrichment_cache` for `near`.
+`20261227230000_drop_flow_threat_catalog_views` retires the temporary StarRocks
+4.1 threat views (`ip_threat_intel_sources_catalog` and
+`threat_intel_indicator_members_catalog`) and revokes `latitude`/`longitude` on
+`ip_geo_enrichment_cache`: on StarRocks 4.2+, `near*`, `threat_source`, and
+`threat_indicator` execute through `cnpg_platform.native_query(...)` so
+PostgreSQL evaluates its own `geography`, `text[]`, and `cidr` semantics
+directly.
 
 Nothing else is reachable: `CatalogAllowlist` rejects any other table before
-the SQL leaves core. The grants match the columns compiled subqueries read,
-except `location` on `ip_geo_enrichment_cache`, `sources` on
-`ip_threat_intel_cache`, `indicator` on
-`threat_intel_indicator_members_catalog`, `threat_intel_indicators`, and
-`device_inventory_aliases_catalog`. `indicator` is the members view's
-indicator text, granted for readability and not read by SRQL. The cache
-columns and `threat_intel_indicators` stay granted and unread;
-`threat_intel_indicators` is also off the allowlist, because the StarRocks 4.1
-JDBC catalog cannot read geography, `text[]`, or `cidr`. The aliases view stays
-granted and allowlisted but SRQL no longer joins it: web-ng resolves a device's
-event aliases on CNPG and passes them to SRQL as exact keys. Telemetry
+the SQL leaves core, validates every embedded `native_query(...)` SQL statement
+as a single read-only `SELECT` over allowlisted `platform.*` relations, and
+`StarRocks.Query` checks that the FE reports StarRocks `>= 4.2` before
+submitting any `native_query` SQL. The grants match the columns compiled
+subqueries read, except `device_inventory_aliases_catalog`. The aliases view
+stays granted and allowlisted but SRQL no longer joins it: web-ng resolves a
+device's event aliases on CNPG and passes them to SRQL as exact keys. Telemetry
 hypertables and `network_credential_secrets` are never granted.
 
 Core migration `20260918120000_create_starrocks_catalog_reader_role` creates the
@@ -232,7 +227,13 @@ minutes after that (a node restart puts runtime values back to the file):
 | --- | --- | --- |
 | `datacache_mem_size` | `10%` of the node's process limit (on a BE it also caps the page cache) | `20%` |
 | `update_memory_limit_percent` | `30` (primary-key index) | `60` |
-| `lake_metadata_cache_limit` | shared-data CNs only: 8% of the node's process limit, rounded down to 64 MiB, between 128 MiB and 2 GiB (512 MiB at a 6.3 GiB process limit) | 2 GiB |
+| `lake_tablet_metadata_cache_limit_percent` | shared-data CNs on StarRocks 4.2+: `4` (4% of the node's process limit) | `5` |
+| `lake_segment_metadata_cache_limit_percent` | shared-data CNs on StarRocks 4.2+: `4` (4% of the node's process limit) | `10` |
+| `lake_metadata_cache_limit` | shared-data CNs on StarRocks 4.1.x only (removed in 4.2): 8% of the node's process limit, rounded down to 64 MiB, between 128 MiB and 2 GiB (512 MiB at a 6.3 GiB process limit) | 2 GiB |
+
+StarRocks 4.2 removed `lake_metadata_cache_limit` (ignored in `cn.conf`,
+absent from `information_schema.be_configs`) and replaced it with the two
+percentage keys above. Core selects whichever keys `be_configs` exposes.
 
 It writes a key only when the node's live value differs, and only when
 `be_configs` reports the key `MUTABLE` on that node. StarRocks 4.1.8 can
@@ -1064,7 +1065,7 @@ seccomp) or farm01 `serviceradar`.
 | Operator chart | `starrocks/operator` `1.11.7` |
 | Cluster chart | `starrocks/starrocks` `1.11.7` |
 | Operator image | `starrocks/operator:v1.11.7` |
-| FE/BE/CN image | `starrocks/fe-ubuntu:4.1.8`, `starrocks/be-ubuntu:4.1.8`, `starrocks/cn-ubuntu:4.1.8` |
+| FE/BE/CN image | `starrocks/fe-ubuntu:4.2.1`, `starrocks/be-ubuntu:4.2.1`, `starrocks/cn-ubuntu:4.2.1` |
 | CRD | `starrocksclusters.starrocks.com` from operator tag `v1.11.7` |
 | Namespace | `starrocks`, PSS `baseline` (audit/warn `restricted`) |
 | Profile | farm01: 3 FE + 3 BE shared-nothing; carverauto: 3 FE + 3 CN shared-data |

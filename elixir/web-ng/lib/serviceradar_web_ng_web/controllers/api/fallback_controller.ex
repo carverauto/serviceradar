@@ -85,6 +85,35 @@ defmodule ServiceRadarWebNGWeb.Api.FallbackController do
     conn |> put_status(:service_unavailable) |> json(%{error: "agent_tracker_unavailable"})
   end
 
+  # The object store refused a write, or answered with something that is not an
+  # acknowledgement, or the connection exited. The caller may retry.
+  def call(conn, {:error, {kind, _detail}}) when kind in [:jetstream, :invalid_jetstream_ack, :exit] do
+    conn |> put_status(:service_unavailable) |> json(%{error: "storage_unavailable"})
+  end
+
+  def call(conn, {:error, :object_damaged}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{
+      error: "stored_package_damaged",
+      message: "the stored package is damaged; import or upload it again"
+    })
+  end
+
+  def call(conn, {:error, :object_incomplete}) do
+    conn
+    |> put_status(:service_unavailable)
+    |> json(%{
+      error: "stored_package_incomplete",
+      message:
+        "the stored package could not be read completely; try again, and import or upload it again if this keeps failing"
+    })
+  end
+
+  def call(conn, {:error, :signing_secret_not_configured}) do
+    conn |> put_status(:service_unavailable) |> json(%{error: "signing_secret_not_configured"})
+  end
+
   # core-elx refused a camera or remote desktop viewer. The page shows the message.
   def call(conn, {:error, :webrtc_capacity}) do
     render_webrtc_refusal(conn, :webrtc_capacity, "the media server has no free WebRTC port for another viewer")

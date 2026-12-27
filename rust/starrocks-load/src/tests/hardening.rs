@@ -290,8 +290,10 @@ async fn csv_separators_are_hex_encoded_and_crlf_headers_rejected() {
     let opts = LoadOptions {
         columns: Some(vec![
             "ts".to_owned(),
+            "partition".to_owned(),
             "host_name".to_owned(),
             "value".to_owned(),
+            "created_at='2026-01-01 00:00:00'".to_owned(),
         ]),
         ..LoadOptions::default()
     };
@@ -304,7 +306,10 @@ async fn csv_separators_are_hex_encoded_and_crlf_headers_rejected() {
         let headers = &reqs[0].headers;
         assert_eq!(headers["column_separator"], r"\x1f");
         assert_eq!(headers["row_delimiter"], r"\x1e");
-        assert_eq!(headers["columns"], "ts,host_name,value");
+        assert_eq!(
+            headers["columns"],
+            "`ts`,`partition`,`host_name`,`value`,`created_at`='2026-01-01 00:00:00'"
+        );
         assert_eq!(headers["format"], "csv");
         assert!(!headers.contains_key("escape"));
         assert!(!headers.contains_key("enclose"));

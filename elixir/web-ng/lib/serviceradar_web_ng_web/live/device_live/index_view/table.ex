@@ -10,9 +10,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
   import ServiceRadarWebNGWeb.UIComponents
 
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
 
   def render(assigns) do
+    assigns = assign(assigns, :can_run_playbook, RBAC.can?(assigns.current_scope, "ansible.runs.launch"))
+
     ~H"""
     <.ui_panel
       class="flex h-full min-h-[28rem] flex-col"
@@ -107,6 +110,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
                         title={"UID: #{device_uid}"}
                       >
                         {device_display_name(row, trim_non_empty(device_uid) || "—")}
+                      </.link>
+                      <.link
+                        :if={
+                          @can_run_playbook and is_binary(device_uid) and device_uid != "" and
+                            not String.contains?(device_uid, ",")
+                        }
+                        navigate={~p"/ansible/launch?#{%{devices: device_uid}}"}
+                        class="shrink-0 text-sr-muted hover:text-sr-brand"
+                        title="Run playbook"
+                        aria-label={"Run playbook on #{device_display_name(row, device_uid)}"}
+                      >
+                        <.icon name="hero-play-circle" class="size-5" />
                       </.link>
                       <.icon
                         :if={agent_device_row?(row, @agent_device_uids)}

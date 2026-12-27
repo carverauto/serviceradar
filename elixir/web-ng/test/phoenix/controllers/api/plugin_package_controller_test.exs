@@ -30,6 +30,41 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   @missing_upload {400, "import requires a file upload, archive_base64, or files map"}
   @invalid_agent {400, "invalid_agent"}
 
+  defmodule GitHubClient do
+    @moduledoc false
+
+    import Phoenix.ConnTest, only: []
+
+    alias ServiceRadarWebNGWeb.Api.PluginPackageControllerTest
+
+    @sha String.duplicate("c", 40)
+
+    def fetch_body(url, opts), do: get(url, opts)
+
+    def get(url, _opts) do
+      cond do
+        String.contains?(url, "api.github.com/repos/example-org/camera-check/commits/") ->
+          {:ok,
+           %Req.Response{
+             status: 200,
+             body: %{"sha" => @sha, "commit" => %{"verification" => %{"verified" => false, "reason" => "unsigned"}}}
+           }}
+
+        String.contains?(url, "api.github.com/repos/example-org/camera-check") ->
+          {:ok, %Req.Response{status: 200, body: %{"default_branch" => "main"}}}
+
+        String.ends_with?(url, "/#{@sha}/plugin.yaml") ->
+          {:ok, %Req.Response{status: 200, body: Jason.encode!(PluginPackageControllerTest.manifest())}}
+
+        String.ends_with?(url, "/#{@sha}/plugin.wasm") ->
+          {:ok, %Req.Response{status: 200, body: "camera check wasm payload"}}
+
+        true ->
+          {:ok, %Req.Response{status: 404, body: ""}}
+      end
+    end
+  end
+
   @manifest %{
     "id" => "unifi-protect-camera",
     "name" => "UniFi Protect Camera",
@@ -43,6 +78,8 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     },
     "permissions" => %{"allowed_domains" => ["192.168.1.1"]}
   }
+
+  def manifest, do: @manifest
 
   setup do
     original = Application.get_env(:serviceradar_web_ng, :plugin_storage)
@@ -69,12 +106,97 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     :ok
   end
 
+  test "POST /api/admin/plugin-packages stores no caller-supplied verification", %{conn: conn} do
+    _plugin = create_plugin()
+
+    conn =
+      conn
+      |> authorize_publisher()
+      |> post(~p"/api/admin/plugin-packages", %{
+        "plugin_id" => @manifest["id"],
+        "name" => @manifest["name"],
+        "version" => @manifest["version"],
+        "entrypoint" => @manifest["entrypoint"],
+        "outputs" => @manifest["outputs"],
+        "manifest" => @manifest,
+        "source_type" => "upload",
+        "gpg_key_id" => "example-key",
+        "gpg_verified_at" => "2024-01-02T03:04:05Z",
+        "verification_status" => "verified",
+        "verification_error" => "example verification note"
+      })
+
+    assert %{"id" => id, "gpg_key_id" => nil, "gpg_verified_at" => nil} = json_response(conn, 201)
+
+    package = reload_package(id)
+    assert package.source_type == :upload
+    assert package.gpg_key_id == nil
+    assert package.gpg_verified_at == nil
+    assert package.verification_status == nil
+    assert package.verification_error == nil
+  end
+
+  test "POST /api/admin/plugin-packages answers a fixed 503 when the store refuses the GitHub package", %{conn: conn} do
+    original_client = Application.get_env(:serviceradar_web_ng, :github_http_client)
+    original_token = Application.get_env(:serviceradar_web_ng, :github_token)
+    original_policy = Application.get_env(:serviceradar_web_ng, :plugin_verification)
+    Application.put_env(:serviceradar_web_ng, :github_http_client, GitHubClient)
+    Application.put_env(:serviceradar_web_ng, :github_token, "")
+    Application.put_env(:serviceradar_web_ng, :plugin_verification, require_gpg_for_github: false)
+
+    on_exit(fn ->
+      restore_env(:github_http_client, original_client)
+      restore_env(:github_token, original_token)
+      restore_env(:plugin_verification, original_policy)
+    end)
+
+    _plugin = create_plugin()
+    PluginStorageTestClient.reject_next_put()
+
+    conn =
+      conn
+      |> authorize_publisher()
+      |> post(~p"/api/admin/plugin-packages", %{
+        "source_type" => "github",
+        "source_repo_url" => "https://github.com/example-org/camera-check",
+        "source_commit" => ""
+      })
+
+    assert json_response(conn, 503) == %{"error" => "storage_unavailable"}
+
+    assert [] ==
+             PluginPackage
+             |> Ash.Query.for_read(:read)
+             |> Ash.Query.filter(expr(plugin_id == "unifi-protect-camera"))
+             |> Ash.read!(actor: system_actor())
+  end
+
+  test "POST /api/admin/plugin-packages/:id/upload-url answers 503 without a signing secret", %{conn: conn} do
+    _plugin = create_plugin()
+    package = create_package()
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :plugin_storage,
+      :serviceradar_web_ng
+      |> Application.fetch_env!(:plugin_storage)
+      |> Keyword.put(:signing_secret, nil)
+    )
+
+    conn =
+      conn
+      |> authorize_publisher()
+      |> post(~p"/api/admin/plugin-packages/#{package.id}/upload-url", %{})
+
+    assert json_response(conn, 503) == %{"error" => "signing_secret_not_configured"}
+  end
+
   test "PUT /api/plugin-packages/:id/blob updates the package content hash", %{conn: _conn} do
     _plugin = create_plugin()
     package = create_package()
     object_key = Storage.object_key_for(package)
     payload = "updated-wasm-binary"
-    {token, _expires_at} = Storage.sign_token(:upload, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:upload, package.id, object_key, 300)
 
     package =
       package
@@ -96,6 +218,30 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     assert Storage.blob_exists?(object_key)
   end
 
+  test "PUT /api/plugin-packages/:id/blob returns only a fixed error on storage refusal", %{conn: _conn} do
+    _plugin = create_plugin()
+    package = create_package()
+    object_key = Storage.object_key_for(package)
+    payload = "updated-wasm-binary"
+    {:ok, {token, _expires_at}} = Storage.sign_token(:upload, package.id, object_key, 300)
+
+    package =
+      package
+      |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
+      |> Ash.update!(actor: system_actor())
+
+    PluginStorageTestClient.reject_next_put()
+
+    conn =
+      "PUT"
+      |> Plug.Test.conn("/api/plugin-packages/#{package.id}/blob", payload)
+      |> Plug.Conn.put_req_header("content-type", "application/wasm")
+      |> Plug.Conn.put_req_header("x-serviceradar-plugin-token", token)
+      |> ServiceRadarWebNGWeb.Endpoint.call([])
+
+    assert json_response(conn, 503) == %{"error" => "storage_unavailable"}
+  end
+
   # RFC 9112, section 9.6: a server that does not read a body to its end sends
   # `connection: close` and closes the connection after the response.
   test "PUT /api/plugin-packages/:id/blob closes the HTTP/1.1 connection only over the upload limit", %{conn: _conn} do
@@ -106,7 +252,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     _plugin = create_plugin()
     package = create_package()
     object_key = Storage.object_key_for(package)
-    {token, _expires_at} = Storage.sign_token(:upload, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:upload, package.id, object_key, 300)
 
     package
     |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
@@ -153,7 +299,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     object_key = Storage.object_key_for(package)
     original_payload = "original-wasm-binary"
     assert :ok = Storage.put_blob(object_key, original_payload)
-    {token, _expires_at} = Storage.sign_token(:upload, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:upload, package.id, object_key, 300)
 
     approved =
       package
@@ -187,7 +333,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     object_key = Storage.object_key_for(package)
     payload = "downloadable-wasm-binary"
     assert :ok = Storage.put_blob(object_key, payload)
-    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:download, package.id, object_key, 300)
 
     package =
       package
@@ -218,7 +364,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     package = create_package()
     object_key = Storage.object_key_for(package)
     assert :ok = Storage.put_blob(object_key, "other-wasm-binary")
-    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:download, package.id, object_key, 300)
 
     package
     |> Ash.Changeset.for_update(
@@ -255,7 +401,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     object_key = Storage.object_key_for(package)
     payload = "downloadable-wasm-binary"
     assert :ok = Storage.put_blob(object_key, payload)
-    {token, _expires_at} = Storage.sign_token(:download, package.id, object_key, 300)
+    {:ok, {token, _expires_at}} = Storage.sign_token(:download, package.id, object_key, 300)
 
     package =
       package
@@ -391,6 +537,20 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   defp answer(status, body), do: {status, Jason.decode!(body)["error"]}
 
   defp json(size), do: ~s({"value":") <> :binary.copy("a", size - byte_size(~s({"value":""}))) <> ~s("})
+
+  defp authorize_publisher(conn) do
+    {:ok, token, _claims} =
+      Guardian.encode_and_sign(
+        admin_user_fixture(),
+        %{"typ" => "api", "scopes" => ["plugin.publish"]},
+        token_type: "api"
+      )
+
+    put_req_header(conn, "authorization", "Bearer " <> token)
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 
   defp reload_package(id) do
     PluginPackage

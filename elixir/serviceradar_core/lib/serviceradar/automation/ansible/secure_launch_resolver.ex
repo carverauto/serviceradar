@@ -25,6 +25,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
           playbook_name: String.t(),
           target_review: String.t(),
           membership_ids: [String.t()],
+          memberships: [membership_identity()],
           device_uids: [String.t()],
           controller_id: String.t(),
           inventory_id: pos_integer(),
@@ -34,6 +35,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
           check_mode_supported: boolean(),
           binding_version: pos_integer(),
           approval_expires_at: DateTime.t()
+        }
+
+  @type membership_identity :: %{
+          id: String.t(),
+          device_uid: String.t(),
+          awx_host_id: pos_integer(),
+          source_generation: pos_integer()
         }
 
   @doc "Resolves one exact, currently approved launch child without dispatching it."
@@ -71,6 +79,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
          playbook_id: playbook_id,
          playbook_name: value(playbook, :name),
          membership_ids: Enum.map(memberships, &value(&1, :id)),
+         memberships: membership_identities(memberships),
          device_uids: device_uids,
          controller_id: playbook_scope.controller_id,
          inventory_id: inventory_id,
@@ -88,6 +97,21 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
 
   def resolve(_actor, _device_uids, _playbook_id, _opts),
     do: {:error, :invalid_secure_launch_resolution}
+
+  @doc "Projects memberships to the sorted execution identity a review must match."
+  @spec membership_identities([map()]) :: [membership_identity()]
+  def membership_identities(memberships) when is_list(memberships) do
+    memberships
+    |> Enum.map(fn membership ->
+      %{
+        id: value(membership, :id),
+        device_uid: value(membership, :canonical_device_uid),
+        awx_host_id: value(membership, :awx_host_id),
+        source_generation: value(membership, :source_generation)
+      }
+    end)
+    |> Enum.sort_by(& &1.id)
+  end
 
   def target_review(binding, memberships) do
     endpoints =

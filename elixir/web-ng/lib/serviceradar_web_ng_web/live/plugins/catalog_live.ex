@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.RepositoryCredentials
   alias ServiceRadarWebNG.Plugins.Assignments
+  alias ServiceRadarWebNG.Plugins.BulkImport
   alias ServiceRadarWebNG.Plugins.EgressConnectivityCheck
   alias ServiceRadarWebNG.Plugins.FirstPartyImporter
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
@@ -26,6 +27,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Repositories
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Plugins.CatalogView
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @first_party_catalog_page_size 10
@@ -54,22 +56,18 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
        |> assign(:current_path, nil)
        |> assign(:plugins_base_path, "/admin/plugins")
        |> assign(:loaded?, false)
-       |> assign(:catalog_packages, [])
-       |> assign(:first_party_catalog, [])
-       |> assign(:first_party_catalog_all, [])
-       |> assign(:first_party_catalog_page, 1)
-       |> assign(:first_party_catalog_page_size, @first_party_catalog_page_size)
-       |> assign(:first_party_catalog_error, nil)
-       |> assign(:first_party_catalog_warning, nil)
-       |> assign(:first_party_catalog_status, nil)
-       |> assign(:first_party_catalog_loading?, false)
-       |> assign(:first_party_release_options, [])
+       |> empty_loaded_catalog()
+       |> assign(:first_party_catalog_source, nil)
+       |> assign(:first_party_release_request, nil)
        |> assign(:first_party_release_tag, nil)
-       |> assign(:first_party_release_selected?, false)
+       |> assign(:catalog_view, %CatalogView{})
+       |> assign(:first_party_release_options, [])
+       |> assign(:first_party_catalog_page_size, @first_party_catalog_page_size)
+       |> assign(:first_party_catalog_loading?, false)
+       |> assign(:first_party_catalog_load_identity, nil)
        |> assign(:plugin_repositories, [])
        |> assign(:enabled_plugin_repositories, [])
        |> assign(:selected_repository, nil)
-       |> assign(:first_party_repo_url, nil)
        |> assign(:show_repository_modal, false)
        |> assign(:repository_form, default_repository_form())
        |> assign(:repository_errors, [])
@@ -109,13 +107,9 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
   defp load_page(socket) do
     scope = socket.assigns.current_scope
-    socket = assign_catalog_packages(socket, scope)
-    release_options = combined_release_options([], socket.assigns.catalog_packages)
 
     socket
     |> assign(:loaded?, true)
-    |> assign(:first_party_release_options, release_options)
-    |> assign(:first_party_release_tag, selected_first_party_release(release_options, nil))
     |> assign_plugin_repositories(scope)
     |> assign_capacity(scope)
     |> load_first_party_catalog()
@@ -146,14 +140,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
             </.ui_button>
           </:actions>
         </.plugins_nav>
-
-        <% catalog_rows =
-          combined_catalog_rows(
-            @first_party_catalog,
-            repository_packages(@catalog_packages, @selected_repository),
-            @first_party_release_tag
-          ) %>
-        <% import_state = catalog_import_state(catalog_rows) %>
 
         <.ui_panel id="plugin-catalog">
           <:header>
@@ -284,12 +270,12 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                 :if={@can_stage_plugins}
                 variant="primary"
                 size="sm"
-                disabled={@import_running? or import_state.importable == 0}
+                disabled={not @catalog_view.import_all_enabled?}
                 phx-click="import_first_party_catalog"
               >
                 <span :if={@import_running?} class="sr-ui-spinner sr-ui-spinner-xs"></span>
                 <.icon :if={not @import_running?} name="hero-arrow-down-tray" class="size-4" />
-                {import_all_label(@import_running?, import_state)}
+                {@catalog_view.import_all_label}
               </.ui_button>
             </div>
           </:header>
@@ -302,11 +288,35 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
             <span class="sr-ui-spinner sr-ui-spinner-xs"></span> Loading the plugin catalog…
           </div>
 
+          <div
+            :if={@catalog_view.lookup_message}
+            id="plugin-catalog-import-state-error"
+            class="rounded-xl border border-error/30 bg-error/5 p-3 text-xs text-error"
+          >
+            {@catalog_view.lookup_message}
+          </div>
+
           <%= if @first_party_catalog_error do %>
             <div class="rounded-xl border border-error/30 bg-error/5 p-3 text-xs text-error">
               {@first_party_catalog_error}
             </div>
           <% end %>
+
+          <div
+            :if={@catalog_view.left_out_text}
+            id="plugin-catalog-left-out"
+            class="rounded-xl border border-warning/30 bg-warning/5 p-3 text-xs text-warning"
+          >
+            {@catalog_view.left_out_text}
+          </div>
+
+          <div
+            :if={@catalog_view.repeat_notes != []}
+            id="plugin-catalog-repeats"
+            class="rounded-xl border border-sr-line bg-sr-surface p-3 text-xs text-sr-muted"
+          >
+            {Enum.join(@catalog_view.repeat_notes, "; ")}
+          </div>
 
           <div
             :if={@first_party_catalog_warning}
@@ -316,9 +326,9 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
             {@first_party_catalog_warning}
           </div>
 
-          <%= if @first_party_catalog_status do %>
+          <%= if @catalog_view.banner do %>
             <div class="rounded-xl border border-warning/30 bg-warning/5 p-3 text-xs text-sr-muted">
-              {@first_party_catalog_status}
+              {@catalog_view.banner}
             </div>
           <% end %>
 
@@ -352,8 +362,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
           <% end %>
 
           <%= cond do %>
-            <% catalog_rows == [] and is_nil(@first_party_catalog_error) and
-                 not @first_party_catalog_loading? -> %>
+            <% @catalog_view.empty? -> %>
               <div class="rounded-xl border border-dashed border-sr-line bg-sr-surface p-6 text-center">
                 <div class="text-sm font-semibold text-sr-ink">
                   No plugins found for this release
@@ -362,7 +371,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                   Choose another release or sync the first-party catalog.
                 </p>
               </div>
-            <% catalog_rows != [] -> %>
+            <% @catalog_view.rows != [] -> %>
               <div class="sr-ui-table-shell">
                 <table class={ui_table_class(size: "sm")}>
                   <thead>
@@ -377,7 +386,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                   </thead>
                   <tbody>
                     <%= for row <- paginated_items(
-                          catalog_rows,
+                          @catalog_view.rows,
                           @first_party_catalog_page,
                           @first_party_catalog_page_size
                         ) do %>
@@ -389,14 +398,14 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                         <td class="text-xs">{row.version}</td>
                         <td class="text-xs font-mono">{row.release_tag || "-"}</td>
                         <td>
-                          <.ui_badge size="sm" variant={catalog_row_status_variant(row)}>
-                            {catalog_row_status(row)}
+                          <.ui_badge size="sm" variant={row.status_variant}>
+                            {row.status}
                           </.ui_badge>
                         </td>
                         <td class="text-xs text-sr-muted">
                           <.user_time
-                            id={"admin-plugin-catalog-#{dom_id_segment(row.plugin_id)}-#{dom_id_segment(row.version)}-updated-at"}
-                            value={catalog_row_updated_at(row)}
+                            id={row.dom_id}
+                            value={row.updated_at}
                             timezone={@current_scope.user.timezone || "Etc/UTC"}
                             style={:compact}
                           />
@@ -412,7 +421,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                               View
                             </.ui_button>
                             <.ui_button
-                              :if={is_nil(row.package) and @can_stage_plugins and row.import_ready}
+                              :if={@can_stage_plugins and row.importable?}
                               variant="ghost"
                               size="xs"
                               phx-click="import_first_party_plugin"
@@ -432,7 +441,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                   id_prefix="first-party-catalog"
                   event="first_party_catalog_page"
                   page={@first_party_catalog_page}
-                  total_items={length(catalog_rows)}
+                  total_items={length(@catalog_view.rows)}
                   page_size={@first_party_catalog_page_size}
                 />
               </div>
@@ -574,13 +583,9 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
     {:noreply,
      socket
-     |> assign_catalog_packages(scope)
      |> assign_capacity(scope)
      |> assign(:verification_policy, plugin_verification_policy())
-     |> assign_first_party_catalog_view(
-       socket.assigns.first_party_catalog_all,
-       socket.assigns.first_party_release_tag
-     )}
+     |> assign_first_party_catalog_view(socket.assigns.first_party_catalog_all)}
   end
 
   def handle_event("create_change", %{"create" => params}, socket) do
@@ -627,8 +632,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   def handle_event("select_first_party_release", %{"release_tag" => release_tag}, socket) do
     {:noreply,
      socket
-     |> assign(:first_party_release_selected?, true)
-     |> assign_first_party_catalog_view(socket.assigns.first_party_catalog_all, release_tag)}
+     |> assign(:first_party_release_request, release_tag)
+     |> assign_first_party_catalog_view(socket.assigns.first_party_catalog_all)}
   end
 
   # Selecting a repository is a read: anyone who can view plugins may switch the
@@ -650,11 +655,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     {:noreply,
      socket
      |> assign_plugin_repositories(socket.assigns.current_scope, repository_id)
-     |> assign(:first_party_release_selected?, false)
-     |> assign(:first_party_release_tag, nil)
-     |> assign(:first_party_catalog, [])
-     |> assign(:first_party_catalog_all, [])
-     |> assign(:first_party_catalog_page, 1)
      |> load_first_party_catalog()}
   end
 
@@ -710,10 +710,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
          |> assign(:repository_errors, [])
          |> put_flash(:info, "Saved plugin repository #{repository.name}")
          |> assign_plugin_repositories(scope, repository.id)
-         |> assign(:first_party_catalog, [])
-         |> assign(:first_party_catalog_all, [])
-         |> assign(:first_party_release_tag, nil)
-         |> assign(:first_party_release_selected?, false)
          |> load_first_party_catalog()}
 
       {:error, errors} ->
@@ -759,8 +755,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
        socket
        |> put_flash(:info, "Removed plugin repository #{repository.name}")
        |> assign_plugin_repositories(scope)
-       |> assign(:first_party_catalog, [])
-       |> assign(:first_party_catalog_all, [])
        |> load_first_party_catalog()}
     else
       nil -> {:noreply, put_flash(socket, :error, "That repository no longer exists.")}
@@ -789,18 +783,10 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   end
 
   def handle_event("first_party_catalog_page", %{"page" => page}, socket) do
-    catalog_row_count =
-      socket.assigns.first_party_catalog
-      |> combined_catalog_rows(
-        repository_packages(socket.assigns.catalog_packages, socket.assigns.selected_repository),
-        socket.assigns.first_party_release_tag
-      )
-      |> length()
-
     page =
       clamp_page(
         page,
-        catalog_row_count,
+        length(socket.assigns.catalog_view.rows),
         socket.assigns.first_party_catalog_page_size
       )
 
@@ -817,21 +803,38 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
   def handle_event("import_first_party_catalog", _params, socket) do
     scope = socket.assigns.current_scope
-    repo_url = socket.assigns.first_party_repo_url
-    release_tag = socket.assigns.first_party_release_tag
+    release_label = release_flash_label(socket.assigns.first_party_release_tag)
+    release_tag = import_release_tag(socket.assigns.first_party_release_tag)
+    only = socket.assigns.catalog_view.import_all_keys
     limit = first_party_sync_limit()
 
-    {:noreply,
-     socket
-     |> assign(:import_running?, true)
-     |> start_async(:import_first_party_catalog, fn ->
-       Packages.sync_first_party_plugins(
-         scope: scope,
-         repo_url: repo_url,
-         release_tag: release_tag,
-         limit: limit
-       )
-     end)}
+    case displayed_repository_import_attrs(socket) do
+      {:ok, repository, repository_attrs} ->
+        {:noreply,
+         socket
+         |> assign_catalog_source(repository)
+         |> assign(:import_running?, true)
+         |> assign_catalog_view()
+         |> start_async(:import_first_party_catalog, fn ->
+           {release_label,
+            Packages.sync_first_party_plugins(
+              scope: scope,
+              repo_url: repository_attrs["repo_url"],
+              index_asset_name: repository_attrs["index_asset_name"],
+              github_token: repository_attrs["github_token"],
+              trusted_upload_signing_keys: repository_attrs["trusted_upload_signing_keys"],
+              release_tag: release_tag,
+              only: only,
+              limit: limit
+            )}
+         end)}
+
+      {:error, :repository_changed} ->
+        {:noreply, repository_changed(socket)}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "First-party catalog import failed: #{format_import_error(reason)}")}
+    end
   end
 
   def handle_event(
@@ -849,20 +852,52 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
       ) do
     scope = socket.assigns.current_scope
 
-    attrs = %{
-      source_type: :first_party,
-      repo_url: socket.assigns.first_party_repo_url,
-      release_tag: release_tag,
-      plugin_id: plugin_id,
-      version: version
-    }
+    case displayed_repository_import_attrs(socket) do
+      {:ok, repository, repository_attrs} ->
+        attrs =
+          Map.merge(repository_attrs, %{
+            source_type: :first_party,
+            release_tag: release_tag,
+            plugin_id: plugin_id,
+            version: version
+          })
 
-    case Packages.create(attrs, scope: scope) do
+        socket
+        |> assign_catalog_source(repository)
+        |> import_first_party_plugin(attrs, scope)
+
+      {:error, :repository_changed} ->
+        {:noreply, repository_changed(socket)}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "First-party import failed: #{format_import_error(reason)}")}
+    end
+  end
+
+  def handle_event("create_package", %{"create" => _params}, %{assigns: %{can_stage_plugins: false}} = socket) do
+    {:noreply, put_flash(socket, :error, "You don't have permission to stage plugin packages.")}
+  end
+
+  def handle_event("create_package", %{"create" => params}, socket) do
+    create_package(socket, params)
+  end
+
+  defp import_first_party_plugin(socket, attrs, scope) do
+    case Packages.create(attrs, scope: scope, restore: true) do
       {:ok, package} ->
         {:noreply,
          socket
          |> put_flash(:info, "Imported first-party plugin #{package.name} #{package.version}")
          |> push_navigate(to: plugins_show_path(socket.assigns.plugins_base_path, package.id))}
+
+      {:error, :already_reviewed} ->
+        {:noreply, put_flash(socket, :error, "This version was already reviewed and the offered bytes differ.")}
+
+      {:error, :package_no_longer_staged} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "The package was approved or changed in the meantime; reload the page.")
+         |> load_first_party_catalog()}
 
       {:error, reason} ->
         {:noreply,
@@ -872,11 +907,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     end
   end
 
-  def handle_event("create_package", %{"create" => _params}, %{assigns: %{can_stage_plugins: false}} = socket) do
-    {:noreply, put_flash(socket, :error, "You don't have permission to stage plugin packages.")}
-  end
-
-  def handle_event("create_package", %{"create" => params}, socket) do
+  defp create_package(socket, params) do
     scope = socket.assigns.current_scope
     socket = assign(socket, :create_form, params)
 
@@ -896,7 +927,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
                  config_schema: config_schema,
                  display_contract: display_contract
                },
-             {:ok, package} <- Packages.create(attrs, scope: scope) do
+             {:ok, package} <- Packages.create(attrs, scope: scope, restore: true) do
           {:noreply,
            socket
            |> assign(:show_create_modal, false)
@@ -1029,17 +1060,15 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   end
 
   @impl true
-  def handle_async(:import_first_party_catalog, {:ok, result}, socket) do
+  def handle_async(:import_first_party_catalog, {:ok, {release_label, result}}, socket) do
     socket = assign(socket, :import_running?, false)
 
     case result do
       {:ok, summary} ->
-        release_label = release_flash_label(socket.assigns.first_party_release_tag)
-
         {:noreply,
          socket
          |> put_flash(import_summary_flash_kind(summary), import_summary_message(summary, release_label))
-         |> assign_catalog_packages(socket.assigns.current_scope)
+         |> assign_package_state()
          |> load_first_party_catalog()}
 
       {:error, reason} ->
@@ -1054,15 +1083,16 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     {:noreply,
      socket
      |> assign(:import_running?, false)
+     |> assign_catalog_view()
      |> put_flash(:error, "First-party catalog import failed: #{format_import_error(reason)}")}
   end
 
   def handle_async(:load_first_party_catalog, {:ok, result}, socket) do
-    {:noreply, apply_first_party_catalog(socket, result)}
+    {:noreply, socket |> apply_first_party_catalog(result) |> assign_catalog_view()}
   end
 
   def handle_async(:load_first_party_catalog, {:exit, reason}, socket) do
-    {:noreply, apply_first_party_catalog(socket, {:error, reason})}
+    {:noreply, socket |> apply_first_party_catalog({:error, reason}) |> assign_catalog_view()}
   end
 
   defp repository_modal(assigns) do
@@ -1351,106 +1381,188 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     """
   end
 
-  defp assign_catalog_packages(socket, scope) do
-    assign(socket, :catalog_packages, Packages.list(%{}, scope: scope))
+  defp assign_package_state(socket) do
+    scope = socket.assigns.current_scope
+    {candidates, _left_out} = FirstPartyImporter.release_candidates(socket.assigns[:first_party_catalog_all] || [])
+    repo_url = socket.assigns[:selected_repository] && socket.assigns.selected_repository.repo_url
+
+    stored =
+      with {:ok, index} <- BulkImport.index(candidates, scope: scope),
+           {:ok, packages} <- BulkImport.repository_packages(repo_url, scope: scope) do
+        {:ok, %{index: index, repository: packages}}
+      else
+        {:error, _reason} -> {:error, "The import state of the catalog entries could not be loaded; reload the page."}
+      end
+
+    socket
+    |> assign(:catalog_stored, stored)
+    |> assign_catalog_view()
+  end
+
+  defp stored_repository_packages(%{assigns: %{catalog_stored: {:ok, %{repository: packages}}}}), do: packages
+  defp stored_repository_packages(_socket), do: []
+
+  defp assign_catalog_view(socket) do
+    assigns = socket.assigns
+    release_tag = assigns.first_party_release_tag
+
+    selection =
+      assigns.first_party_catalog_all
+      |> filter_first_party_plugins(release_tag)
+      |> FirstPartyImporter.release_selection()
+
+    view =
+      CatalogView.build(%{
+        selection: selection,
+        stored: assigns.catalog_stored,
+        release_tag: release_tag,
+        summary: catalog_view_summary(assigns.first_party_catalog_summary),
+        repository_selected?: not is_nil(assigns.selected_repository),
+        loading?: assigns.first_party_catalog_loading?,
+        load_failed?: not is_nil(assigns.first_party_catalog_error),
+        importing?: assigns.import_running?
+      })
+
+    assign(socket, :catalog_view, view)
+  end
+
+  defp catalog_view_summary(nil), do: nil
+
+  defp catalog_view_summary(summary) do
+    summary
+    |> Map.take([:scanned_releases, :indexed_releases, :index_asset_name])
+    |> Map.put(:loaded, length(summary.plugins))
   end
 
   defp load_first_party_catalog(%{assigns: %{selected_repository: nil}} = socket) do
     socket
     |> assign(:first_party_catalog_loading?, false)
-    |> assign_first_party_catalog_view([], socket.assigns[:first_party_release_tag])
-    |> assign(:first_party_catalog_error, nil)
-    |> assign(:first_party_catalog_warning, nil)
-    |> assign(
-      :first_party_catalog_status,
-      "No enabled plugin repository. Add one, or enable an existing one, to browse a catalog."
-    )
+    |> assign_catalog_view()
   end
 
-  # The repository credentials and the GitHub release index are read in a task,
-  # so a slow or unreachable host cannot stall the page. A newer load replaces
-  # an older one still running, whose result LiveView then discards.
+  # The stored repository and its credentials are read here, and the import
+  # attributes built from them name the load in flight; only the request to the
+  # release host runs in a task, so a slow or unreachable host cannot stall the
+  # page. A newer load replaces an older one still running, whose result
+  # LiveView then discards.
   defp load_first_party_catalog(socket) do
     repository = socket.assigns.selected_repository
     scope = socket.assigns.current_scope
     limit = first_party_sync_limit()
 
-    socket
-    |> assign(:first_party_catalog_loading?, true)
-    |> start_async(:load_first_party_catalog, fn ->
-      repository
-      |> repository_import_attrs(scope)
-      |> FirstPartyImporter.list_recent_plugins_with_summary(limit)
-    end)
-  end
-
-  defp apply_first_party_catalog(socket, result) do
-    socket = assign(socket, :first_party_catalog_loading?, false)
-
-    case result do
-      {:ok, summary} ->
-        requested_release_tag =
-          if socket.assigns[:first_party_release_selected?] do
-            socket.assigns[:first_party_release_tag]
-          end
-
-        socket =
-          assign_first_party_catalog_view(
-            socket,
-            summary.plugins,
-            requested_release_tag
-          )
-
+    case selected_repository_import_attrs(repository, scope) do
+      {:ok, current, attrs} ->
         socket
-        |> assign(:first_party_catalog_error, nil)
-        |> assign(
-          :first_party_catalog_warning,
-          ImportFailureMessages.failed_releases_text(Map.get(summary, :failed_releases, []))
-        )
-        |> assign(
-          :first_party_catalog_status,
-          first_party_catalog_status(summary, socket.assigns.first_party_catalog, summary.plugins)
-        )
+        |> assign_catalog_source(current)
+        |> assign(:first_party_catalog_loading?, true)
+        |> assign(:first_party_catalog_load_identity, source_identity(current))
+        |> start_async(:load_first_party_catalog, fn ->
+          FirstPartyImporter.list_recent_plugins_with_summary(attrs, limit)
+        end)
+        |> assign_catalog_view()
 
       {:error, reason} ->
-        socket
-        |> assign(:first_party_catalog, [])
-        |> assign(:first_party_catalog_all, [])
-        |> assign(:first_party_catalog_page, 1)
-        |> assign(
-          :first_party_release_options,
-          combined_release_options([], socket.assigns.catalog_packages)
-        )
-        |> assign(
-          :first_party_release_tag,
-          selected_first_party_release(
-            combined_release_options([], socket.assigns.catalog_packages),
-            socket.assigns[:first_party_release_tag]
-          )
-        )
-        |> assign(:first_party_catalog_error, format_error(reason))
-        |> assign(:first_party_catalog_warning, nil)
-        |> assign(:first_party_catalog_status, nil)
+        socket = assign_plugin_repositories(socket, scope, repository.id)
+
+        case socket.assigns.selected_repository do
+          %{id: id} when id == repository.id -> show_first_party_catalog_error(socket, reason)
+          _ -> load_first_party_catalog(socket)
+        end
     end
   end
 
-  defp assign_first_party_catalog_view(socket, plugins, requested_release_tag) do
-    packages =
-      repository_packages(
-        socket.assigns[:catalog_packages] || [],
-        socket.assigns[:selected_repository]
-      )
+  defp apply_first_party_catalog(%{assigns: %{selected_repository: nil}} = socket, _result), do: socket
 
-    release_options = combined_release_options(plugins, packages)
-    selected_release_tag = selected_first_party_release(release_options, requested_release_tag)
-    visible_plugins = filter_first_party_plugins(plugins, selected_release_tag)
+  defp apply_first_party_catalog(socket, result) do
+    identity = socket.assigns.first_party_catalog_load_identity
+    socket = assign_plugin_repositories(socket, socket.assigns.current_scope, socket.assigns.selected_repository.id)
+
+    if identity == socket.assigns.first_party_catalog_source do
+      apply_current_first_party_catalog(socket, result)
+    else
+      load_first_party_catalog(socket)
+    end
+  end
+
+  defp assign_catalog_source(socket, repository) do
+    source = source_identity(repository)
+    socket = assign(socket, :selected_repository, repository)
+
+    if source == socket.assigns.first_party_catalog_source do
+      socket
+    else
+      socket
+      |> assign(:first_party_catalog_source, source)
+      |> assign(:first_party_release_request, nil)
+      |> empty_loaded_catalog()
+      |> assign_first_party_catalog_view([])
+    end
+  end
+
+  defp source_identity(nil), do: nil
+
+  defp source_identity(%{id: id, repo_url: repo_url, index_asset_name: index_asset_name}),
+    do: %{"id" => id, "repo_url" => repo_url, "index_asset_name" => index_asset_name}
+
+  defp empty_loaded_catalog(socket) do
+    socket
+    |> assign(:first_party_catalog_all, [])
+    |> assign(:first_party_catalog_summary, nil)
+    |> assign(:first_party_catalog_warning, nil)
+    |> assign(:first_party_catalog_error, nil)
+    |> assign(:first_party_catalog_page, 1)
+    |> assign(:catalog_stored, nil)
+  end
+
+  defp apply_current_first_party_catalog(socket, {:ok, summary}) do
+    source = Map.delete(socket.assigns.first_party_catalog_source, "id")
 
     socket
-    |> assign(:first_party_catalog_all, plugins)
+    |> assign(:first_party_catalog_loading?, false)
+    |> assign(:first_party_catalog_summary, Map.put(summary, :source, source))
+    |> assign(:first_party_catalog_error, nil)
+    |> assign(
+      :first_party_catalog_warning,
+      ImportFailureMessages.failed_releases_text(Map.get(summary, :failed_releases, []))
+    )
+    |> assign_first_party_catalog_view(summary.plugins)
+    |> drop_unoffered_release_request(Map.get(summary, :failed_releases, []))
+  end
+
+  defp apply_current_first_party_catalog(socket, {:error, reason}), do: show_first_party_catalog_error(socket, reason)
+
+  defp show_first_party_catalog_error(socket, reason) do
+    socket
+    |> assign(:first_party_catalog_loading?, false)
+    |> empty_loaded_catalog()
+    |> assign(:first_party_catalog_error, format_error(reason))
+    |> assign_first_party_catalog_view([])
+  end
+
+  defp drop_unoffered_release_request(socket, [_ | _]), do: socket
+
+  defp drop_unoffered_release_request(socket, []) do
+    if socket.assigns.first_party_release_request in socket.assigns.first_party_release_options do
+      socket
+    else
+      assign(socket, :first_party_release_request, nil)
+    end
+  end
+
+  defp assign_first_party_catalog_view(socket, plugins) do
+    socket =
+      socket
+      |> assign(:first_party_catalog_all, plugins)
+      |> assign_package_state()
+
+    release_options = combined_release_options(plugins, stored_repository_packages(socket))
+    selected_release_tag = selected_first_party_release(release_options, socket.assigns.first_party_release_request)
+
+    socket
     |> assign(:first_party_release_options, release_options)
     |> assign(:first_party_release_tag, selected_release_tag)
-    |> assign(:first_party_catalog, visible_plugins)
     |> assign(:first_party_catalog_page, 1)
+    |> assign_catalog_view()
   end
 
   # Every tag the entries actually carry. Filtering these by
@@ -1524,109 +1636,15 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     Enum.filter(plugins, &(&1.release_tag == release_tag))
   end
 
+  defp import_release_tag(@all_releases_tag), do: nil
+  defp import_release_tag(release_tag), do: release_tag
+
   defp release_option_label(@all_releases_tag), do: "All releases"
   defp release_option_label(release_tag), do: release_tag
 
   defp release_flash_label(nil), do: "the selected release"
   defp release_flash_label(@all_releases_tag), do: "all releases"
   defp release_flash_label(release_tag), do: release_tag
-
-  defp first_party_catalog_status(summary, visible_plugins, all_plugins) do
-    cond do
-      visible_plugins != [] ->
-        "Showing #{length(visible_plugins)} first-party plugin entry(s) from #{selected_release_status_label(visible_plugins)}. Loaded #{length(all_plugins)} entry(s) from #{summary.indexed_releases} indexed release(s)."
-
-      summary.indexed_releases == 0 ->
-        "Scanned #{summary.scanned_releases} recent GitHub release(s), but none had #{summary.index_asset_name}. Publish the Wasm plugin import index to a release before importing."
-
-      true ->
-        "Scanned #{summary.indexed_releases} indexed release(s), but no import-ready plugin entries were found."
-    end
-  end
-
-  defp selected_release_status_label(plugins) do
-    case first_party_release_options(plugins) do
-      [release_tag] -> "release #{release_tag}"
-      [_ | _] -> "all releases"
-      [] -> "the selected release"
-    end
-  end
-
-  defp combined_catalog_rows(first_party_plugins, packages, release_tag) do
-    package_by_key = Map.new(packages, &{package_catalog_key(&1), &1})
-
-    first_party_rows =
-      Enum.map(first_party_plugins, fn plugin ->
-        package = Map.get(package_by_key, plugin_catalog_key(plugin))
-
-        %{
-          plugin_id: plugin.plugin_id,
-          name: plugin.name,
-          version: plugin.version,
-          release_tag: plugin.release_tag,
-          package: package,
-          import_ready: Map.get(plugin, :import_ready?, false)
-        }
-      end)
-
-    first_party_keys = MapSet.new(first_party_plugins, &plugin_catalog_key/1)
-
-    package_rows =
-      packages
-      |> Enum.filter(&package_matches_release?(&1, release_tag))
-      |> Enum.reject(&(package_catalog_key(&1) in first_party_keys))
-      |> Enum.map(fn package ->
-        %{
-          plugin_id: package.plugin_id,
-          name: package.name,
-          version: package.version,
-          release_tag: package.source_release_tag,
-          package: package,
-          import_ready: false
-        }
-      end)
-
-    Enum.sort_by(first_party_rows ++ package_rows, &catalog_row_sort_key/1)
-  end
-
-  defp plugin_catalog_key(plugin), do: {plugin.plugin_id, plugin.version, plugin.release_tag}
-
-  defp package_catalog_key(package) do
-    {package.plugin_id, package.version, package.source_release_tag}
-  end
-
-  # Imported packages are shown alongside discovered entries, but only the ones
-  # that came from the repository being browsed. Without this an "All releases"
-  # selection matches every package, so a package imported from the built-in
-  # repository appears inside a third-party repository's catalog.
-  defp repository_packages(packages, nil), do: packages
-
-  defp repository_packages(packages, repository) do
-    Enum.filter(packages, &package_from_repository?(&1, repository))
-  end
-
-  # A package with no recorded origin cannot be attributed to any repository.
-  # It stays visible in the Updates view's package list, which is not scoped.
-  defp package_from_repository?(%{source_repo_url: origin}, _repository) when origin in [nil, ""], do: false
-
-  defp package_from_repository?(package, repository) do
-    normalize_repo_url(package.source_repo_url) == normalize_repo_url(repository.repo_url)
-  end
-
-  defp normalize_repo_url(url) do
-    url
-    |> to_string()
-    |> String.trim()
-    |> String.downcase()
-    |> String.replace_suffix(".git", "")
-    |> String.trim_trailing("/")
-  end
-
-  defp package_matches_release?(_package, nil), do: false
-
-  defp package_matches_release?(_package, @all_releases_tag), do: true
-
-  defp package_matches_release?(package, release_tag), do: package.source_release_tag == release_tag
 
   defp official_release_tag?(release_tag) when is_binary(release_tag) do
     Regex.match?(@official_release_tag_regex, release_tag)
@@ -1644,49 +1662,28 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     end
   end
 
-  defp catalog_row_sort_key(row) do
-    {row.name |> to_string() |> String.downcase(), row.plugin_id, row.version}
-  end
-
-  defp catalog_row_status(%{package: nil, import_ready: true}), do: "import-ready"
-  defp catalog_row_status(%{package: nil}), do: "missing artifact"
-  defp catalog_row_status(%{package: package}), do: package.status
-
-  defp catalog_row_status_variant(%{package: nil, import_ready: true}), do: "success"
-  defp catalog_row_status_variant(%{package: nil}), do: "ghost"
-
-  defp catalog_row_status_variant(%{package: package}), do: package_status_badge_variant(package.status)
-
-  defp catalog_row_updated_at(%{package: nil}), do: nil
-  defp catalog_row_updated_at(%{package: package}), do: package.updated_at || package.inserted_at
-
-  # --- import state ---------------------------------------------------------
-
-  defp catalog_import_state(catalog_rows) do
-    importable = Enum.count(catalog_rows, &(is_nil(&1.package) and &1.import_ready))
-    imported = Enum.count(catalog_rows, &(not is_nil(&1.package)))
-
-    %{importable: importable, imported: imported, total: length(catalog_rows)}
-  end
-
-  defp import_all_label(true, _state), do: "Importing…"
-
-  defp import_all_label(false, %{importable: 0, imported: imported}) when imported > 0 do
-    "All #{imported} imported"
-  end
-
-  defp import_all_label(false, %{importable: 0}), do: "Import All"
-  defp import_all_label(false, %{importable: importable}), do: "Import All (#{importable})"
-
   defp import_summary_message(summary, release_label) do
-    skipped = Map.get(summary, :skipped, 0)
     failed = length(summary.failed)
 
     parts =
-      ["#{summary.imported} imported", "#{skipped} skipped (already imported)"] ++
+      import_outcome_parts(&Map.get(summary, &1, 0)) ++
         if failed > 0, do: ["#{failed} failed (#{import_failure_summary(summary.failed)})"], else: []
 
     "Import finished for #{release_label}: #{Enum.join(parts, ", ")}."
+  end
+
+  defp import_outcome_parts(count) do
+    kept = count.(:kept_replaced)
+    reviewed = count.(:kept_reviewed)
+    other = count.(:kept_other_repository)
+    foreign = count.(:skipped_other_repository)
+    already_imported = count.(:skipped) - kept - reviewed - other - foreign
+
+    ["#{count.(:imported)} imported", "#{already_imported} skipped (already imported)"] ++
+      if(foreign > 0, do: ["#{foreign} already stored under another repository"], else: []) ++
+      if(reviewed > 0, do: ["#{reviewed} kept (already reviewed)"], else: []) ++
+      if(other > 0, do: ["#{other} kept (other repository)"], else: []) ++
+      if kept > 0, do: ["#{kept} kept (replaced by upload)"], else: []
   end
 
   defp import_summary_flash_kind(%{failed: []}), do: :info
@@ -1710,6 +1707,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   defp safe_import_failure_reason(:invalid_signature), do: "signature verification failed"
   defp safe_import_failure_reason(:untrusted_signer), do: "signer is not trusted"
   defp safe_import_failure_reason(:plugin_not_found), do: "release entry was not found"
+  defp safe_import_failure_reason(:not_listed_by_repository), do: "the repository did not list it this time"
 
   defp safe_import_failure_reason(reason) when is_atom(reason) do
     reason
@@ -1719,9 +1717,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
   defp safe_import_failure_reason(reason), do: ImportFailureMessages.reason_to_text(reason)
 
-  # Repository state for the catalog picker. `first_party_repo_url` stays as the
-  # assign name the template already uses, but it now comes from the selected
-  # repository record rather than config.
   defp assign_plugin_repositories(socket, scope, selected_id \\ nil) do
     repositories = Repositories.list(scope: scope)
     enabled = Enum.filter(repositories, & &1.enabled)
@@ -1734,8 +1729,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     socket
     |> assign(:plugin_repositories, repositories)
     |> assign(:enabled_plugin_repositories, enabled)
-    |> assign(:selected_repository, selected)
-    |> assign(:first_party_repo_url, selected && selected.repo_url)
+    |> assign_catalog_source(selected)
   end
 
   defp repository_permission_message, do: "You don't have permission to manage plugin repositories."
@@ -1765,8 +1759,25 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
           first_error_suffix(first)
 
       true ->
-        "Last sync: ok - imported #{Map.get(summary, "imported", 0)}, " <>
-          "skipped #{Map.get(summary, "skipped", 0)}"
+        parts = import_outcome_parts(&summary_count(summary, &1))
+        "Last sync: ok - #{Enum.join(parts, ", ")}" <> incomplete_release_suffix(summary["left_out_entries"])
+    end
+  end
+
+  defp incomplete_release_suffix([%{} = first | _] = entries) do
+    "; #{length(entries)} release entries not imported, so every run looks the release up again" <>
+      left_out_reason(first)
+  end
+
+  defp incomplete_release_suffix(_entries), do: ""
+
+  defp left_out_reason(entry),
+    do: " (first: #{CatalogView.left_out_label(entry)} - #{Map.get(entry, "reason", "unknown reason")})"
+
+  defp summary_count(summary, key) do
+    case Map.get(summary, Atom.to_string(key)) do
+      count when is_integer(count) -> count
+      _other -> 0
     end
   end
 
@@ -1876,10 +1887,26 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     }
   end
 
-  defp repository_import_attrs(repository, scope) do
-    case Repositories.import_attrs(repository, scope: scope) do
-      {:ok, attrs} -> attrs
-      {:error, _reason} -> %{"repo_url" => repository.repo_url}
+  defp displayed_repository_import_attrs(%{assigns: %{selected_repository: nil}}), do: {:error, :repository_not_selected}
+
+  defp displayed_repository_import_attrs(%{assigns: assigns}) do
+    displayed = assigns.first_party_catalog_summary && assigns.first_party_catalog_summary.source
+    Repositories.import_attrs_for_displayed(assigns.selected_repository.id, displayed, scope: assigns.current_scope)
+  end
+
+  defp repository_changed(socket) do
+    socket
+    |> put_flash(
+      :error,
+      "The repository changed since this catalog was loaded; the list was reloaded from its current settings."
+    )
+    |> load_first_party_catalog()
+  end
+
+  defp selected_repository_import_attrs(%{id: id}, scope) do
+    with {:ok, repository} <- Repositories.get_enabled(id, scope: scope),
+         {:ok, attrs} <- Repositories.import_attrs(repository, scope: scope) do
+      {:ok, repository, attrs}
     end
   end
 

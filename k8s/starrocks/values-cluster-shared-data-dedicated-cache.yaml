@@ -40,7 +40,8 @@ starrocksCnSpec:
     heartbeat_service_port = 9050
     brpc_port = 8060
     mem_limit = 70%
-    lake_metadata_cache_limit = 536870912
+    lake_tablet_metadata_cache_limit_percent = 4
+    lake_segment_metadata_cache_limit_percent = 4
     datacache_mem_size = 10%
     update_memory_limit_percent = 30
     storage_root_path = /opt/starrocks/cn/storage

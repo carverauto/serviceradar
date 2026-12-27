@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   Context module for plugin packages and review workflow.
   """
 
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Automation.Northbound.PluginActionSync
   alias ServiceRadar.DataService.Client, as: DataServiceClient
   alias ServiceRadar.Observability.ServiceStateRegistry
@@ -16,18 +17,36 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   alias ServiceRadar.Plugins.SNMPRequirementCatalog
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Observability.ContractRegistry
+  alias ServiceRadarWebNG.Plugins.BulkImport
   alias ServiceRadarWebNG.Plugins.FirstPartyAutoApproval
   alias ServiceRadarWebNG.Plugins.FirstPartyImporter
+  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
   alias ServiceRadarWebNG.Plugins.GitHubImporter
   alias ServiceRadarWebNG.Plugins.Repositories
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.Plugins.UploadSignature
 
+  require Ash.Expr
   require Ash.Query
   require Logger
 
   @default_limit 100
   @max_limit 500
+
+  # Only importers can establish verification. Keep the same fields together
+  # when filtering client input, invalidating verification and guarding approval.
+  @server_verification_fields [
+    :gpg_key_id,
+    :gpg_verified_at,
+    :verification_status,
+    :verification_error
+  ]
+  @ignored_create_fields Enum.flat_map([:wasm_object_key | @server_verification_fields], &[&1, Atom.to_string(&1)])
+  @replaced_by_upload "replaced_by_upload"
+
+  @doc "How many packages `list/2` returns when the filters name no limit."
+  @spec default_list_limit() :: pos_integer()
+  def default_list_limit, do: @default_limit
 
   @spec list(map(), keyword()) :: [PluginPackage.t()]
   def list(filters \\ %{}, opts \\ []) do
@@ -69,11 +88,11 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     scope = Keyword.get(opts, :scope)
     actor = Keyword.get(opts, :actor)
     ash_opts = ash_opts(scope, actor)
+    restore? = Keyword.get(opts, :restore, false) == true
 
     attrs =
       attrs
-      |> Map.delete(:wasm_object_key)
-      |> Map.delete("wasm_object_key")
+      |> Map.drop(@ignored_create_fields)
       |> drop_nil_values()
 
     source_type =
@@ -81,10 +100,10 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
     case source_type do
       :github ->
-        create_from_github(attrs, ash_opts)
+        create_from_github(attrs, ash_opts, restore?)
 
       :first_party ->
-        create_from_first_party(attrs, ash_opts)
+        create_from_first_party(attrs, ash_opts, restore?)
 
       :invalid ->
         {:error, :invalid_source_type}
@@ -96,16 +115,25 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
   def create(_attrs, _opts), do: {:error, :invalid_attributes}
 
-  @spec approve(String.t(), map(), keyword()) :: {:ok, PluginPackage.t()} | {:error, term()}
+  @spec replaced_by_upload?(PluginPackage.t() | map()) :: boolean()
+  def replaced_by_upload?(%{verification_status: @replaced_by_upload}), do: true
+  def replaced_by_upload?(_package), do: false
+
+  @spec approve(String.t() | PluginPackage.t(), map(), keyword()) :: {:ok, PluginPackage.t()} | {:error, term()}
   def approve(id, attrs, opts \\ [])
 
   def approve(id, attrs, opts) when is_binary(id) and is_map(attrs) do
     scope = Keyword.get(opts, :scope)
-    actor = Keyword.get(opts, :actor)
-    ash_opts = ash_opts(scope, actor)
 
-    with {:ok, package} <- get(id, scope: scope),
-         :ok <- enforce_verification_policy(package) do
+    with {:ok, package} <- get(id, scope: scope) do
+      approve(package, attrs, opts)
+    end
+  end
+
+  def approve(%PluginPackage{} = package, attrs, opts) when is_map(attrs) do
+    ash_opts = ash_opts(Keyword.get(opts, :scope), Keyword.get(opts, :actor))
+
+    with :ok <- enforce_verification_policy(package) do
       attrs =
         attrs
         |> apply_manifest_defaults(package.manifest || %{})
@@ -113,7 +141,9 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
       package
       |> Ash.Changeset.for_update(:approve, attrs)
+      |> require_unchanged_artifact(package)
       |> update_resource_with_opts(ash_opts)
+      |> stale_as_conflict()
       |> sync_northbound_actions(:approved)
       |> sync_alert_rules(:approved)
       |> sync_snmp_requirements(:approved)
@@ -122,6 +152,25 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   end
 
   def approve(_id, _attrs, _opts), do: {:error, :invalid_attributes}
+
+  defp require_unchanged_artifact(changeset, %PluginPackage{} = package) do
+    Enum.reduce([:content_hash, :source_bundle_digest | @server_verification_fields], changeset, fn field, changeset ->
+      case Map.get(package, field) do
+        nil -> Ash.Changeset.filter(changeset, Ash.Expr.expr(is_nil(^Ash.Expr.ref(field))))
+        value -> Ash.Changeset.filter(changeset, Ash.Expr.expr(^Ash.Expr.ref(field) == ^value))
+      end
+    end)
+  end
+
+  defp stale_as_conflict({:error, %Ash.Error.Invalid{errors: errors}} = result) do
+    if Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1)) do
+      {:error, :conflict}
+    else
+      result
+    end
+  end
+
+  defp stale_as_conflict(result), do: result
 
   @spec deny(String.t(), map(), keyword()) :: {:ok, PluginPackage.t()} | {:error, term()}
   def deny(id, attrs, opts \\ [])
@@ -253,12 +302,16 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     content_hash = Storage.sha256(payload)
 
     with_locked_staged_package(id, opts, fn package, ash_opts ->
-      store_wasm_blob(package, payload, content_hash, ash_opts)
+      store_wasm_blob(package, payload, content_hash, ash_opts, upload_verification_attrs(package, content_hash))
     end)
   end
 
   def upload_blob(_package, _payload, _opts), do: {:error, :invalid_attributes}
 
+  @doc """
+  Imports the entries of a repository's release that "Import all" imports. With
+  `only: [{plugin_id, version, release_tag}]` it imports just those of them.
+  """
   @spec sync_first_party_plugins(keyword()) :: {:ok, map()} | {:error, term()}
   def sync_first_party_plugins(opts \\ []) do
     repo_url = Keyword.get(opts, :repo_url)
@@ -276,22 +329,13 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
       |> maybe_put(:trusted_upload_signing_keys, Keyword.get(opts, :trusted_upload_signing_keys))
 
     with {:ok, plugins, filter_tag} <-
-           discover_first_party_plugins(source_attrs, limit, release_tag, opts) do
-      existing = existing_import_keys(opts)
-
-      candidates =
-        plugins
-        |> maybe_filter_release_tag(filter_tag)
-        |> Enum.filter(&Map.get(&1, :import_ready?))
-        |> dedupe_first_party_plugin_versions()
-
-      # Idempotence: a catalog entry whose (plugin_id, version, release_tag) is
-      # already imported is skipped, not re-imported (and never duplicated).
-      {already_imported, to_import} =
-        Enum.split_with(
-          candidates,
-          &MapSet.member?(existing, {&1.plugin_id, &1.version, &1.release_tag})
-        )
+           discover_first_party_plugins(source_attrs, limit, release_tag, opts),
+         {candidates, left_out} =
+           plugins |> maybe_filter_release_tag(filter_tag) |> FirstPartyImporter.release_candidates(),
+         {:ok, existing} <- BulkImport.index(candidates, opts) do
+      actions = Enum.group_by(candidates, &BulkImport.action(existing, &1))
+      to_import = actions |> Map.get(:import, []) |> only_listed(Keyword.get(opts, :only))
+      sync_opts = ash_opts(Keyword.get(opts, :scope), Keyword.get(opts, :actor))
 
       results =
         Enum.map(to_import, fn plugin ->
@@ -307,11 +351,29 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
             |> maybe_put(:release, Map.get(plugin, :release))
             |> maybe_put(:index_entry, Map.get(plugin, :index_entry))
 
-          {plugin, create(import_attrs, opts)}
+          {plugin, create_from_first_party(import_attrs, sync_opts, :sync)}
         end)
 
       imported =
         Enum.count(results, fn {_plugin, result} -> match?({:ok, _package}, result) end)
+
+      count = fn action ->
+        length(Map.get(actions, action, [])) + Enum.count(results, fn {_, result} -> result == action end)
+      end
+
+      expected =
+        actions
+        |> Enum.flat_map(fn {action, plugins} -> Enum.map(plugins, &{&1, action}) end)
+        |> Enum.concat(results)
+        |> Enum.filter(fn {_plugin, outcome} -> covered_outcome?(outcome) end)
+        |> Enum.map(fn {plugin, _outcome} -> expected_entry(plugin) end)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      replaced = count.(:kept_replaced)
+      reviewed = count.(:kept_reviewed)
+      other = count.(:kept_other_repository)
+      foreign = count.(:skipped_other_repository)
 
       failed =
         results
@@ -324,57 +386,65 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
             error: reason
           }
         end)
+        |> Enum.concat(unlisted_requested(Keyword.get(opts, :only), candidates))
 
       {:ok,
        %{
          discovered: length(plugins),
-         import_ready: length(results) + length(already_imported),
+         import_ready: length(candidates),
          imported: imported,
-         skipped: length(already_imported),
+         skipped: count.(:already_imported) + replaced + reviewed + other + foreign,
+         kept_replaced: replaced,
+         kept_reviewed: reviewed,
+         kept_other_repository: other,
+         skipped_other_repository: foreign,
+         expected_packages: expected,
+         exact_release: exact_release?(filter_tag),
+         complete_release: exact_release?(filter_tag) and left_out == [],
+         left_out: left_out,
          failed: failed
        }}
     end
   end
 
-  defp discover_first_party_plugins(attrs, limit, release_tag, opts) do
-    if Keyword.get(opts, :allow_release_fallback, false) do
-      FirstPartyImporter.list_plugins_for_sync(attrs, limit: limit, release_tag: release_tag)
-    else
-      result =
-        if is_binary(release_tag) and release_tag != "" do
-          FirstPartyImporter.list_release_plugins(attrs, release_tag)
-        else
-          FirstPartyImporter.list_recent_plugins(attrs, limit)
-        end
+  @covered_outcomes [
+    :already_imported,
+    :kept_replaced,
+    :kept_reviewed,
+    :kept_other_repository,
+    :skipped_other_repository
+  ]
 
-      with {:ok, plugins} <- result do
-        {:ok, plugins, release_tag}
-      end
-    end
+  defp covered_outcome?({:ok, _package}), do: true
+  defp covered_outcome?(outcome), do: outcome in @covered_outcomes
+
+  defp exact_release?(filter_tag), do: is_binary(filter_tag) and filter_tag != ""
+
+  defp expected_entry(plugin) do
+    %{
+      "plugin_id" => plugin.plugin_id,
+      "version" => plugin.version,
+      "release_tag" => plugin.release_tag,
+      "repo_url" => Map.get(plugin, :repo_url),
+      "bundle_digest" => Map.get(plugin, :bundle_digest)
+    }
   end
 
-  # (plugin_id, version, release_tag) keys of already-imported packages, read
-  # with the caller's scope/actor (falling back to an unauthorized read only if
-  # neither is provided).
-  defp existing_import_keys(opts) do
-    scope = Keyword.get(opts, :scope)
-    actor = Keyword.get(opts, :actor)
+  defp discover_first_party_plugins(attrs, limit, release_tag, opts) do
+    cond do
+      Keyword.get(opts, :allow_release_fallback, false) ->
+        FirstPartyImporter.list_plugins_for_sync(attrs, limit: limit, release_tag: release_tag)
 
-    query =
-      PluginPackage
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.limit(@max_limit)
+      is_binary(release_tag) and release_tag != "" ->
+        with {:ok, plugins} <- FirstPartyImporter.list_release_plugins(attrs, release_tag) do
+          {:ok, plugins, release_tag}
+        end
 
-    packages =
-      cond do
-        not is_nil(scope) -> Ash.read!(query, scope: scope)
-        not is_nil(actor) -> Ash.read!(query, actor: actor)
-        true -> Ash.read!(query)
-      end
-
-    MapSet.new(packages, &{&1.plugin_id, &1.version, &1.source_release_tag})
-  rescue
-    _ -> MapSet.new()
+      true ->
+        with {:ok, plugins} <- FirstPartyImporter.list_recent_plugins(attrs, limit) do
+          {:ok, plugins, release_tag}
+        end
+    end
   end
 
   defp maybe_filter_release_tag(plugins, release_tag) when is_binary(release_tag) and release_tag != "" do
@@ -383,19 +453,24 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
   defp maybe_filter_release_tag(plugins, _release_tag), do: plugins
 
-  defp dedupe_first_party_plugin_versions(plugins) do
-    plugins
-    |> Enum.reduce({MapSet.new(), []}, fn plugin, {seen, acc} ->
-      key = {Map.get(plugin, :plugin_id), Map.get(plugin, :version)}
+  defp unlisted_requested(nil, _candidates), do: []
 
-      if MapSet.member?(seen, key) do
-        {seen, acc}
-      else
-        {MapSet.put(seen, key), [plugin | acc]}
-      end
+  defp unlisted_requested(keys, candidates) do
+    listed = MapSet.new(candidates, &{&1.plugin_id, &1.version, &1.release_tag})
+
+    keys
+    |> Enum.uniq()
+    |> Enum.reject(&MapSet.member?(listed, &1))
+    |> Enum.map(fn {plugin_id, version, release_tag} ->
+      %{plugin_id: plugin_id, version: version, release_tag: release_tag, error: :not_listed_by_repository}
     end)
-    |> elem(1)
-    |> Enum.reverse()
+  end
+
+  defp only_listed(plugins, nil), do: plugins
+
+  defp only_listed(plugins, keys) do
+    keys = MapSet.new(keys)
+    Enum.filter(plugins, &MapSet.member?(keys, {&1.plugin_id, &1.version, &1.release_tag}))
   end
 
   @spec upload_blob_file(PluginPackage.t(), String.t(), keyword()) ::
@@ -405,7 +480,7 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   def upload_blob_file(%PluginPackage{id: id}, path, opts) when is_binary(path) do
     with {:ok, content_hash} <- Storage.sha256_file(path) do
       with_locked_staged_package(id, opts, fn package, ash_opts ->
-        store_wasm_blob_file(package, path, content_hash, ash_opts)
+        store_wasm_blob_file(package, path, content_hash, ash_opts, upload_verification_attrs(package, content_hash))
       end)
     end
   end
@@ -513,32 +588,79 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     end
   end
 
-  defp create_from_github(attrs, ash_opts) do
+  defp create_from_github(attrs, ash_opts, restore?) do
     with {:ok, import} <- GitHubImporter.fetch(attrs),
          {:ok, _plugin} <- ensure_plugin(import.manifest_struct, attrs, ash_opts),
-         {:ok, package} <- create_github_package(import, attrs, ash_opts) do
-      store_wasm_blob(package, import.wasm, import.content_hash, ash_opts)
+         attrs = github_package_attrs(import, attrs),
+         {:ok, existing} <- restorable_github_package(attrs, ash_opts, restore?) do
+      in_transaction(fn ->
+        with {:ok, package} <- write_github_package(existing, attrs, ash_opts) do
+          store_wasm_blob(package, import.wasm, import.content_hash, ash_opts)
+        end
+      end)
     end
   end
 
-  defp create_from_first_party(attrs, ash_opts) do
+  defp restorable_github_package(attrs, ash_opts, true),
+    do: read_package_version(attrs.plugin_id, attrs.version, ash_opts)
+
+  defp restorable_github_package(_attrs, _ash_opts, false), do: {:ok, nil}
+
+  defp write_github_package(existing, attrs, ash_opts) do
+    if restore_github_package?(existing) do
+      with {:ok, current} <- lock_for_replacement(existing, ash_opts) do
+        if restore_github_package?(current),
+          do: restore_github_package(current, attrs, ash_opts),
+          else: create_github_package(attrs, ash_opts)
+      end
+    else
+      create_github_package(attrs, ash_opts)
+    end
+  end
+
+  defp restore_github_package(current, attrs, ash_opts) do
+    attrs =
+      attrs
+      |> Map.drop([:plugin_id, "plugin_id", :version, "version"])
+      |> Map.merge(%{verification_status: nil, verification_error: nil})
+
+    current
+    |> Ash.Changeset.for_update(:update, attrs)
+    |> update_queued(ash_opts)
+  end
+
+  defp create_github_package(attrs, ash_opts) do
+    PluginPackage
+    |> Ash.Changeset.for_create(:create, attrs)
+    |> create_queued(ash_opts)
+  end
+
+  defp restore_github_package?(%PluginPackage{source_type: :github} = package), do: replaced_by_upload?(package)
+  defp restore_github_package?(_package), do: false
+
+  defp create_from_first_party(attrs, ash_opts, mode) do
     with {:ok, import} <- FirstPartyImporter.import(attrs),
          {:ok, _plugin} <- ensure_plugin(import.manifest_struct, attrs, ash_opts),
-         {:ok, package, store_blob?} <- create_first_party_package(import, attrs, ash_opts) do
-      if store_blob? do
-        with {:ok, stored} <- store_wasm_blob(package, import.wasm, import.content_hash, ash_opts) do
-          maybe_auto_approve(stored)
-        end
-      else
-        {:ok, package}
+         {:ok, package, stored?} <- create_first_party_package(import, attrs, ash_opts, mode) do
+      cond do
+        stored? -> maybe_auto_approve(package)
+        mode != :sync -> {:ok, package}
+        BulkImport.same_repository?(package.source_repo_url, import.source_repo_url) -> :already_imported
+        true -> :skipped_other_repository
       end
+    else
+      {:error, :replaced_by_upload} when mode == :sync -> :kept_replaced
+      {:error, :already_reviewed} when mode == :sync -> :kept_reviewed
+      {:error, :other_repository} when mode == :sync -> :kept_other_repository
+      error -> error
     end
   end
 
   # A newly stored first-party artifact that stays within the plugin's approved
   # grant is approved by the system (see FirstPartyAutoApproval); any other is
-  # left staged with the reason recorded on it. The import already succeeded,
-  # so nothing here fails it: a failed approval leaves the package staged.
+  # left staged with the reason recorded on it. A failed approval leaves the
+  # package staged and does not fail the import. The one exception: a row that
+  # no longer holds the evaluated artifact fails it with :package_no_longer_staged.
   defp maybe_auto_approve(%PluginPackage{status: :staged} = package) do
     case FirstPartyAutoApproval.evaluate(package) do
       {:approve, prior, approval_attrs} -> auto_approve(package, prior, approval_attrs)
@@ -549,13 +671,13 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   defp maybe_auto_approve(package), do: {:ok, package}
 
   defp auto_approve(package, prior, approval_attrs) do
-    case approve(package.id, approval_attrs,
+    case approve(package, approval_attrs,
            actor: FirstPartyAutoApproval.actor(),
            approved_by: FirstPartyAutoApproval.approved_by()
          ) do
       {:ok, approved} ->
         FirstPartyAutoApproval.audit(approved, prior)
-        record_auto_approval(approved, FirstPartyAutoApproval.approved_record(prior))
+        record_auto_approval(package, FirstPartyAutoApproval.approved_record(prior), approved)
 
       {:error, reason} ->
         Logger.warning(
@@ -565,12 +687,15 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
         case reload_package(package) do
           {:ok, %PluginPackage{status: :approved} = approved} ->
-            FirstPartyAutoApproval.audit(approved, prior)
+            if same_evaluated_artifact?(approved, package) do
+              FirstPartyAutoApproval.audit(approved, prior)
+              record_auto_approval(package, FirstPartyAutoApproval.approved_record(prior, reason), approved)
+            else
+              {:error, :package_no_longer_staged}
+            end
 
-            record_auto_approval(approved, FirstPartyAutoApproval.approved_record(prior, reason))
-
-          {:ok, %PluginPackage{status: :staged} = staged} ->
-            record_auto_approval(staged, FirstPartyAutoApproval.approval_failed_record(prior, reason))
+          {:ok, %PluginPackage{status: :staged}} ->
+            record_auto_approval(package, FirstPartyAutoApproval.approval_failed_record(prior, reason))
 
           other ->
             Logger.warning(
@@ -590,27 +715,50 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     |> Ash.read_one(actor: FirstPartyAutoApproval.actor())
   end
 
-  defp record_auto_approval(%PluginPackage{} = package, record) do
-    metadata = Map.put(package.source_metadata || %{}, FirstPartyAutoApproval.metadata_key(), record)
+  defp record_auto_approval(%PluginPackage{id: id} = evaluated, record, recorded \\ nil) do
+    ash_opts = [actor: FirstPartyAutoApproval.actor()]
 
-    package
-    |> Ash.Changeset.for_update(:update, %{source_metadata: metadata})
-    |> Ash.update(actor: FirstPartyAutoApproval.actor())
+    fn ->
+      with {:ok, current} <- read_locked_package(id, ash_opts) do
+        record_locked_auto_approval(current, evaluated, record, ash_opts)
+      end
+    end
+    |> in_transaction()
     |> case do
       {:ok, updated} ->
         {:ok, updated}
 
-      {:error, error} ->
-        Logger.warning(
-          "Could not record first-party auto-approval decision package_id=#{package.id} " <>
-            "error=#{inspect(error)}"
-        )
+      {:error, :package_no_longer_staged} ->
+        {:error, :package_no_longer_staged}
 
-        {:ok, package}
+      {:error, error} ->
+        Logger.warning("Could not record first-party auto-approval decision package_id=#{id} error=#{inspect(error)}")
+
+        {:ok, recorded || evaluated}
     end
   end
 
-  defp create_github_package(import, attrs, ash_opts) do
+  defp record_locked_auto_approval(%PluginPackage{} = current, evaluated, record, ash_opts) do
+    if same_evaluated_artifact?(current, evaluated) do
+      metadata = Map.put(current.source_metadata || %{}, FirstPartyAutoApproval.metadata_key(), record)
+
+      current
+      |> Ash.Changeset.for_update(:update, %{source_metadata: metadata})
+      |> update_queued(ash_opts)
+    else
+      {:error, :package_no_longer_staged}
+    end
+  end
+
+  defp record_locked_auto_approval(nil, _evaluated, _record, _ash_opts), do: {:error, :package_no_longer_staged}
+
+  defp same_evaluated_artifact?(%PluginPackage{} = current, %PluginPackage{} = evaluated) do
+    current.content_hash == evaluated.content_hash and
+      current.source_bundle_digest == evaluated.source_bundle_digest and
+      replaced_by_upload?(current) == replaced_by_upload?(evaluated)
+  end
+
+  defp github_package_attrs(import, attrs) do
     attrs =
       attrs
       |> Map.drop([:repo_url, "repo_url", :release_tag, "release_tag"])
@@ -627,22 +775,17 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
       |> Map.put(:gpg_key_id, import.gpg_key_id)
       |> Map.put(:content_hash, import.content_hash)
 
-    attrs =
-      attrs
-      |> Map.put_new(:plugin_id, import.manifest_struct.id)
-      |> Map.put_new(:name, import.manifest_struct.name)
-      |> Map.put_new(:version, import.manifest_struct.version)
-      |> Map.put_new(:description, import.manifest_struct.description)
-      |> Map.put_new(:entrypoint, import.manifest_struct.entrypoint)
-      |> Map.put_new(:runtime, import.manifest_struct.runtime)
-      |> Map.put_new(:outputs, import.manifest_struct.outputs)
-
-    PluginPackage
-    |> Ash.Changeset.for_create(:create, attrs)
-    |> create_resource(ash_opts)
+    attrs
+    |> Map.put_new(:plugin_id, import.manifest_struct.id)
+    |> Map.put_new(:name, import.manifest_struct.name)
+    |> Map.put_new(:version, import.manifest_struct.version)
+    |> Map.put_new(:description, import.manifest_struct.description)
+    |> Map.put_new(:entrypoint, import.manifest_struct.entrypoint)
+    |> Map.put_new(:runtime, import.manifest_struct.runtime)
+    |> Map.put_new(:outputs, import.manifest_struct.outputs)
   end
 
-  defp create_first_party_package(import, attrs, ash_opts) do
+  defp create_first_party_package(import, attrs, ash_opts, mode) do
     attrs =
       attrs
       |> Map.drop([
@@ -694,18 +837,27 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
     case read_package_version(import.manifest_struct.id, import.manifest_struct.version, ash_opts) do
       {:ok, nil} ->
-        with {:ok, package} <-
-               PluginPackage
-               |> Ash.Changeset.for_create(:create, attrs)
-               |> create_resource(ash_opts) do
-          {:ok, package, true}
-        end
+        stored =
+          in_transaction(fn ->
+            with {:ok, package} <-
+                   PluginPackage
+                   |> Ash.Changeset.for_create(:create, attrs)
+                   |> create_queued(ash_opts) do
+              store_wasm_blob(package, import.wasm, import.content_hash, ash_opts)
+            end
+          end)
+
+        with {:ok, package} <- stored, do: {:ok, package, true}
 
       {:ok, package} ->
+        same_repo = BulkImport.same_repository?(package.source_repo_url, import.source_repo_url)
+
         if same_first_party_artifact?(package, import) do
-          reconcile_first_party_provenance(package, attrs, ash_opts)
+          if same_repo,
+            do: reconcile_first_party_provenance(package, import, attrs, ash_opts),
+            else: {:ok, package, false}
         else
-          replace_with_first_party_package(package, attrs, ash_opts)
+          replace_with_first_party_package(package, import, attrs, ash_opts, mode)
         end
 
       {:error, error} ->
@@ -713,84 +865,130 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     end
   end
 
-  defp reconcile_first_party_provenance(%PluginPackage{} = package, attrs, ash_opts) do
-    changes = first_party_provenance_changes(package, attrs)
+  defp reconcile_first_party_provenance(%PluginPackage{id: id}, import, attrs, ash_opts) do
+    stored =
+      in_transaction(fn ->
+        with {:ok, current} <- read_locked_package(id, ash_opts) do
+          reconcile_locked_first_party_provenance(current, import, attrs, ash_opts)
+        end
+      end)
 
-    if changes == %{} do
-      {:ok, package, false}
-    else
-      package
-      |> Ash.Changeset.for_update(:update, changes)
-      |> update_resource_with_opts(ash_opts)
-      |> case do
-        {:ok, updated} -> {:ok, updated, false}
-        {:error, error} -> {:error, error}
+    with {:ok, package} <- stored, do: {:ok, package, false}
+  end
+
+  defp reconcile_locked_first_party_provenance(%PluginPackage{} = current, import, attrs, ash_opts) do
+    if same_first_party_artifact?(current, import) and
+         BulkImport.same_repository?(current.source_repo_url, import.source_repo_url) do
+      case first_party_provenance_changes(current, attrs) do
+        changes when map_size(changes) == 0 -> {:ok, current}
+        changes -> current |> Ash.Changeset.for_update(:update, changes) |> update_queued(ash_opts)
       end
+    else
+      {:error, :package_no_longer_staged}
     end
   end
+
+  defp reconcile_locked_first_party_provenance(nil, _import, _attrs, _ash_opts), do: {:error, :package_no_longer_staged}
 
   defp first_party_provenance_changes(%PluginPackage{} = package, attrs) do
-    stored_metadata = package.source_metadata || %{}
-    receipt = get_in(attrs, [:source_metadata, "transparency_receipt"])
+    keys =
+      ~w(release_tag release_name release_url oci_ref oci_digest cosign_verified transparency_receipt import_index_asset_name)
 
-    changes =
-      if package.source_release_tag == Map.get(attrs, :source_release_tag) do
-        %{}
-      else
-        Map.take(attrs, [:source_release_tag])
-      end
+    metadata =
+      (package.source_metadata || %{})
+      |> Map.drop(keys)
+      |> Map.merge(Map.take(attrs.source_metadata, keys))
 
-    if is_map(receipt) and receipt != Map.get(stored_metadata, "transparency_receipt") do
-      Map.put(changes, :source_metadata, Map.put(stored_metadata, "transparency_receipt", receipt))
-    else
-      changes
-    end
+    attrs
+    |> Map.take([:source_release_tag, :source_oci_ref, :source_oci_digest])
+    |> Map.put(:source_metadata, metadata)
+    |> Map.reject(fn {key, value} -> Map.fetch!(package, key) == value end)
   end
 
-  defp replace_with_first_party_package(%PluginPackage{} = package, attrs, ash_opts) do
+  defp replace_with_first_party_package(%PluginPackage{id: id}, import, attrs, ash_opts, mode) do
     attrs = Map.drop(attrs, [:plugin_id, "plugin_id", :version, "version"])
 
-    package
-    |> Ash.Changeset.for_update(:update, attrs)
-    |> update_resource_with_opts(ash_opts)
-    |> case do
-      {:ok, updated} ->
-        case ProducerScheduleCatalog.sync_package(updated, actor_opts(ash_opts)) do
-          :ok -> {:ok, updated, true}
-          {:error, error} -> {:error, error}
+    stored =
+      in_transaction(fn ->
+        with {:ok, current} <- read_locked_package(id, ash_opts) do
+          replace_locked_first_party_package(current, import, attrs, ash_opts, mode)
         end
+      end)
 
-      {:error, error} ->
-        {:error, error}
+    with {:ok, updated} <- stored,
+         :ok <- ProducerScheduleCatalog.sync_package(updated, actor_opts(ash_opts)) do
+      {:ok, updated, true}
     end
   end
 
-  defp store_wasm_blob(package, payload, content_hash, opts) do
+  defp replace_locked_first_party_package(%PluginPackage{} = current, import, attrs, ash_opts, mode) do
+    cond do
+      replaced_by_upload?(current) and mode != true ->
+        {:error, :replaced_by_upload}
+
+      current.status != :staged and replaced_by_upload?(current) ->
+        {:error, :package_no_longer_staged}
+
+      current.status != :staged ->
+        {:error, :already_reviewed}
+
+      mode == :sync and current.source_repo_url not in [nil, ""] and
+          not BulkImport.same_repository?(current.source_repo_url, import.source_repo_url) ->
+        {:error, :other_repository}
+
+      true ->
+        with {:ok, updated} <-
+               current
+               |> Ash.Changeset.for_update(:update, attrs)
+               |> update_queued(ash_opts) do
+          store_wasm_blob(updated, import.wasm, import.content_hash, ash_opts)
+        end
+    end
+  end
+
+  defp replace_locked_first_party_package(nil, _import, _attrs, _ash_opts, _mode), do: {:error, :package_no_longer_staged}
+
+  # The server's verification covers the bytes the importer fetched. It stays on
+  # the package only while an upload stores those same bytes.
+  defp upload_verification_attrs(%PluginPackage{content_hash: content_hash}, content_hash), do: %{}
+
+  defp upload_verification_attrs(%PluginPackage{source_type: source_type}, _content_hash)
+       when source_type in [:github, :first_party] do
+    @server_verification_fields
+    |> Map.new(&{&1, nil})
+    |> Map.put(:verification_status, @replaced_by_upload)
+  end
+
+  defp upload_verification_attrs(%PluginPackage{}, _content_hash) do
+    Map.new(@server_verification_fields, &{&1, nil})
+  end
+
+  defp store_wasm_blob(package, payload, content_hash, opts, extra_attrs \\ %{}) do
     object_key = Storage.object_key_for(package)
 
     with {:ok, updated} <-
            package
-           |> Ash.Changeset.for_update(:update, %{
-             wasm_object_key: object_key,
-             content_hash: content_hash
-           })
-           |> update_resource_with_opts(opts),
+           |> Ash.Changeset.for_update(
+             :update,
+             Map.merge(extra_attrs, %{wasm_object_key: object_key, content_hash: content_hash})
+           )
+           |> update_queued(opts),
          :ok <- Storage.put_blob(object_key, payload) do
       mirror_plugin_artifact(updated, object_key, payload)
       {:ok, updated}
     end
   end
 
-  defp store_wasm_blob_file(package, path, content_hash, opts) do
+  defp store_wasm_blob_file(package, path, content_hash, opts, extra_attrs) do
     object_key = Storage.object_key_for(package)
 
     with {:ok, updated} <-
            package
-           |> Ash.Changeset.for_update(:update, %{
-             wasm_object_key: object_key,
-             content_hash: content_hash
-           })
-           |> update_resource_with_opts(opts),
+           |> Ash.Changeset.for_update(
+             :update,
+             Map.merge(extra_attrs, %{wasm_object_key: object_key, content_hash: content_hash})
+           )
+           |> update_queued(opts),
          :ok <- Storage.put_blob_file(object_key, path) do
       mirror_plugin_artifact_from_storage(updated, object_key)
       {:ok, updated}
@@ -802,29 +1000,66 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
     actor = Keyword.get(opts, :actor)
     ash_opts = ash_opts(scope, actor)
 
-    case Repo.transaction(fn ->
-           result =
-             PluginPackage
-             |> Ash.Query.for_read(:read)
-             |> Ash.Query.filter(id == ^id)
-             |> Ash.Query.lock(:for_update)
-             |> Ash.read_one(ash_opts)
-             |> case do
-               {:ok, %PluginPackage{status: :staged} = package} -> upload.(package, ash_opts)
-               {:ok, %PluginPackage{}} -> {:error, :package_not_staged}
-               {:ok, nil} -> {:error, :not_found}
-               {:error, error} -> {:error, error}
-             end
+    in_transaction(fn ->
+      case read_locked_package(id, ash_opts) do
+        {:ok, %PluginPackage{status: :staged} = package} -> upload.(package, ash_opts)
+        {:ok, %PluginPackage{}} -> {:error, :package_not_staged}
+        {:ok, nil} -> {:error, :not_found}
+        {:error, error} -> {:error, error}
+      end
+    end)
+  end
 
-           case result do
-             {:ok, package} -> package
-             {:error, error} -> Repo.rollback(error)
-           end
-         end) do
-      {:ok, package} -> {:ok, package}
-      {:error, error} -> {:error, error}
+  defp lock_for_replacement(%PluginPackage{id: id}, ash_opts) do
+    case read_locked_package(id, ash_opts) do
+      {:ok, %PluginPackage{status: :staged} = current} ->
+        {:ok, current}
+
+      {:ok, _not_staged} ->
+        {:error, :package_no_longer_staged}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
+
+  defp read_locked_package(id, ash_opts) do
+    PluginPackage
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^id)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one(ash_opts)
+  end
+
+  defp in_transaction(work) do
+    NotificationQueue.with_queue(fn ->
+      Repo.transaction(fn ->
+        case work.() do
+          {:ok, value} -> value
+          {:error, error} -> Repo.rollback(error)
+        end
+      end)
+    end)
+  end
+
+  defp create_queued(changeset, ash_opts) do
+    changeset
+    |> Ash.create(Keyword.put(ash_opts, :return_notifications?, true))
+    |> queue_notifications()
+  end
+
+  defp update_queued(changeset, ash_opts) do
+    changeset
+    |> Ash.update(Keyword.put(ash_opts, :return_notifications?, true))
+    |> queue_notifications()
+  end
+
+  defp queue_notifications({:ok, record, notifications}) do
+    NotificationQueue.notify_after_commit(notifications)
+    {:ok, record}
+  end
+
+  defp queue_notifications(other), do: other
 
   # Mirror the plugin WASM into the datasvc `serviceradar-objects` read bucket so
   # agents (serviceradar_agent_gateway -> datasvc) can fetch it. web-ng only writes
@@ -1197,29 +1432,11 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   defp normalize_signer(_value), do: nil
 
   defp same_first_party_artifact?(%PluginPackage{} = package, import) do
-    same_digest?(package.source_bundle_digest, import.source_bundle_digest) and
-      same_optional_digest?(package.source_oci_digest, import.source_oci_digest)
+    digest = FirstPartyReleaseClient.normalize_digest(import.source_bundle_digest)
+
+    package.content_hash == import.content_hash and not replaced_by_upload?(package) and
+      digest not in [nil, ""] and digest == FirstPartyReleaseClient.normalize_digest(package.source_bundle_digest)
   end
-
-  defp same_optional_digest?(nil, _right), do: true
-  defp same_optional_digest?(_left, nil), do: true
-  defp same_optional_digest?(left, right), do: same_digest?(left, right)
-
-  defp same_digest?(left, right) do
-    normalize_digest(left) == normalize_digest(right) and not is_nil(normalize_digest(left))
-  end
-
-  defp normalize_digest(value) when is_binary(value) do
-    value
-    |> String.trim()
-    |> String.replace_prefix("sha256:", "")
-    |> case do
-      "" -> nil
-      digest -> String.downcase(digest)
-    end
-  end
-
-  defp normalize_digest(_value), do: nil
 
   defp maybe_put(attrs, _key, nil), do: attrs
   defp maybe_put(attrs, _key, value) when value == [], do: attrs

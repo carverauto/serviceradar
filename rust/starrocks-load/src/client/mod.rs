@@ -399,7 +399,12 @@ impl StreamLoadClient {
         if let Some(cols) = &opts.columns
             && !cols.is_empty()
         {
-            headers.push(("columns".to_owned(), cols.join(",")));
+            let formatted = cols
+                .iter()
+                .map(|c| format_column_spec(c))
+                .collect::<Vec<_>>()
+                .join(",");
+            headers.push(("columns".to_owned(), formatted));
         }
         if opts.partial_update {
             headers.push(("partial_update".to_owned(), "true".to_owned()));
@@ -413,6 +418,29 @@ impl StreamLoadClient {
 
         headers
     }
+}
+
+fn format_column_spec(spec: &str) -> String {
+    let trimmed = spec.trim();
+    if let Some((lhs, rhs)) = trimmed.split_once('=') {
+        let lhs = lhs.trim();
+        if is_plain_identifier(lhs) {
+            return format!("`{lhs}`={}", rhs.trim_start());
+        }
+        return trimmed.to_owned();
+    }
+    if is_plain_identifier(trimmed) {
+        format!("`{trimmed}`")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_plain_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn hex_separator(raw: &str) -> String {

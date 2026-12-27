@@ -62,8 +62,12 @@ explorer, the **IOC matches** button adds or removes `threat_matched:true` in
 the query.
 
 Interactive threat-aware flow queries require a bounded time window and
-default to `last_24h`. Longer searches belong on the retrohunt job, not a
-synchronous browser query.
+default to `last_24h`. On StarRocks warehouses, `threat_matched:`,
+`threat_observed_ip:`, and `threat_severity:` read scalar columns of
+`platform.ip_threat_intel_cache` through the plain `cnpg_platform` catalog;
+`threat_source:` and `threat_indicator:` execute through
+`cnpg_platform.native_query(...)` and require StarRocks 4.2 or newer. Longer
+searches belong on the retrohunt job, not a synchronous browser query.
 
 ### Retrohunt
 

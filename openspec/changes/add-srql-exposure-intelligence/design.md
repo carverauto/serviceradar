@@ -12,7 +12,7 @@ What exists today:
 | Network flows | StarRocks `serviceradar.ocsf_network_activity` (the only flow store) | flow id; `device_uid` is the **exporter**, not an endpoint | `in:flows` |
 | Process attribution on flows | same table (`pid`, `comm`, `container_id`, `workload_identity`) | flow id | `in:attributed_flows` |
 | Socket ownership and host peer evidence | leases, an in-memory ownership index and per-process connection summaries (`host_connection_summaries`), as specified by the merged change `stream-flow-attribution-via-ownership-index` (#5753); being implemented | `(partition, proto, ip, port)`; summaries per `(agent, owner, local endpoint, peer endpoint, proto, direction)` | none |
-| IOC matches | CNPG `platform.ip_threat_intel_cache`, populated from IPs seen in flows | ip | `in:threat_intel_matches`, `threat_*` filters on flows (StarRocks reads the matched set from `cnpg_platform.platform.ip_threat_intel_cache`; 4.1 has no `native_query`) |
+| IOC matches | CNPG `platform.ip_threat_intel_cache`, populated from IPs seen in flows | ip | `in:threat_intel_matches`, `threat_*` filters on flows (scalar filters read `cnpg_platform.platform.ip_threat_intel_cache`; `threat_source`/`threat_indicator` use `native_query` on StarRocks 4.2+) |
 | Topology | graph (AGE / Dgraph) | device uid | `in:device_graph`, `in:graph_cypher` |
 | BGP | StarRocks BMP events | peer, prefix | `in:bmp_events` |
 | Small current-state dimensions | CNPG, reachable from StarRocks through the opt-in `cnpg_platform` JDBC catalog, with column-scoped grants to `serviceradar_starrocks_reader` and an allowlist in `CatalogAllowlist` | | used by flow enrichment joins |
@@ -411,11 +411,12 @@ Two new flattened, read-only CNPG views are added. Each gets a column-scoped gra
 These existing grants are reused unchanged:
 
 - `ip_threat_intel_cache (ip, matched, expires_at, max_severity)`, read through the plain
-  catalog relation exactly as the flow threat filters do. StarRocks 4.1 has no JDBC
-  `native_query` (it first ships in 4.2) and cannot read the `sources` `text[]` or the
-  indicator `cidr` columns; the flow `threat_source` and `threat_indicator` filters read
-  the `ip_threat_intel_sources_catalog` and `threat_intel_indicator_members_catalog`
-  views instead;
+  catalog relation for `contacted_threat` and the scalar flow threat filters
+  (`threat_matched`, `threat_observed_ip`, `threat_severity`). The flow `threat_source`,
+  `threat_indicator`, and `near*` filters run via `cnpg_platform.native_query(...)` on
+  StarRocks 4.2+ against `ip_threat_intel_cache (sources)`, `threat_intel_indicators`,
+  and `ip_geo_enrichment_cache (location)`. `contacted_threat` stays on the plain
+  scalar cache read because it needs only matched, unexpired IPs;
 - `netflow_local_cidrs_catalog`.
 
 Never catalog-joined per query: `endpoint_vulnerability_assessments`,

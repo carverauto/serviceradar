@@ -25,7 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.BulkActionsTest do
   test "Ansible launch permission exposes only the canonical playbook launch" do
     html = render_actions(["ansible.runs.launch"])
 
-    assert html =~ "Launch Playbook"
+    assert html =~ "Run playbook"
     assert html =~ ~s(phx-click="launch_ansible_for_selection")
     refute html =~ "Run Action"
     refute html =~ ~s(phx-click="run_action_for_selection")
@@ -36,7 +36,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.BulkActionsTest do
 
     assert html =~ "Run Action"
     assert html =~ ~s(phx-click="run_action_for_selection")
-    refute html =~ "Launch Playbook"
+    refute html =~ "Run playbook"
     refute html =~ ~s(phx-click="launch_ansible_for_selection")
   end
 end

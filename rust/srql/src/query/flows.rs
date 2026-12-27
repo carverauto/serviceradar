@@ -222,66 +222,70 @@ mod tests {
 
     #[test]
     fn flow_endpoint_and_catalog_filters_compile_for_starrocks() {
-        // StarRocks 4.1 has no JDBC pass-through table function and cannot
-        // read PostgreSQL text[], cidr or geography columns, so every catalog
-        // filter reads scalar columns of a plain cache or a `_catalog` view.
-        let live = "WHERE c.matched AND c.expires_at > UTC_TIMESTAMP()";
+        // Scalar cache filters read plain cnpg_platform relations directly so
+        // StarRocks pushes predicates down to PostgreSQL. Filters that depend
+        // on PostgreSQL text[], cidr or geography semantics execute via
+        // TABLE(cnpg_platform.native_query(...)) on StarRocks 4.2+.
+        let plain_live = "WHERE c.matched AND c.expires_at > UTC_TIMESTAMP()";
         let cache = "cnpg_platform.platform.ip_threat_intel_cache c";
-        let sources = "cnpg_platform.platform.ip_threat_intel_sources_catalog c";
-        let members = "cnpg_platform.platform.threat_intel_indicator_members_catalog c";
-        let indicator_live =
-            "AND (c.indicator_expires_at IS NULL OR c.indicator_expires_at > UTC_TIMESTAMP()) AND ";
-        let geo = "IN (SELECT g.ip FROM cnpg_platform.platform.ip_geo_enrichment_cache g \
-                   WHERE (g.expires_at IS NULL OR g.expires_at > UTC_TIMESTAMP()) \
-                   AND g.latitude BETWEEN ";
-        let distance = "st_distance_sphere(g.longitude, g.latitude, 56.78, 12.34) <= 5000)";
-        let threat_cases = [
-            ("threat_matched:true", cache, String::new()),
-            ("threat_matched:false", cache, String::new()),
+        let plain_cases = [
+            ("threat_matched:true", String::new()),
+            ("threat_matched:false", String::new()),
+            (
+                "threat_observed_ip:192.0.2.10",
+                " AND c.ip = '192.0.2.10'".to_string(),
+            ),
+            ("threat_severity:>3", " AND c.max_severity > 3".to_string()),
+        ];
+        let native_threat_cases = [
             (
                 "threat_source:example_feed",
-                sources,
-                " AND c.source IN ('example_feed')".to_string(),
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND c.sources && ARRAY['example_feed']::text[]",
             ),
             (
                 "threat_source:(example_feed,other_feed)",
-                sources,
-                " AND c.source IN ('example_feed', 'other_feed')".to_string(),
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND c.sources && ARRAY['example_feed', 'other_feed']::text[]",
             ),
             (
-                "threat_observed_ip:192.0.2.10",
-                cache,
-                " AND c.ip = '192.0.2.10'".to_string(),
+                "threat_source:\"O'Reilly\\\\feed\"",
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND c.sources && ARRAY['O''Reilly\\feed']::text[]",
             ),
             (
                 "threat_indicator:198.51.100.0/24",
-                members,
-                format!(
-                    " {indicator_live}c.first_ip_hex = 'c6336400' AND c.last_ip_hex = 'c63364ff'"
-                ),
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 JOIN platform.threat_intel_indicators i ON c.ip::inet <<= i.indicator \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND (i.expires_at IS NULL OR i.expires_at > (NOW() AT TIME ZONE 'utc')) \
+                 AND i.indicator = '198.51.100.0/24'::text::cidr",
             ),
             (
                 "threat_indicator:198.51.100.20",
-                members,
-                format!(
-                    " {indicator_live}c.indicator_family = 4 \
-                     AND c.first_ip_hex <= 'c6336414' AND c.last_ip_hex >= 'c6336414'"
-                ),
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 JOIN platform.threat_intel_indicators i ON c.ip::inet <<= i.indicator \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND (i.expires_at IS NULL OR i.expires_at > (NOW() AT TIME ZONE 'utc')) \
+                 AND i.indicator >>= '198.51.100.20'::text::inet",
             ),
             (
                 "threat_indicator:\"2001:db8::/32\"",
-                members,
-                format!(
-                    " {indicator_live}c.first_ip_hex = '20010db8000000000000000000000000' \
-                     AND c.last_ip_hex = '20010db8ffffffffffffffffffffffff'"
-                ),
-            ),
-            (
-                "threat_severity:>3",
-                cache,
-                " AND c.max_severity > 3".to_string(),
+                "SELECT c.ip FROM platform.ip_threat_intel_cache c \
+                 JOIN platform.threat_intel_indicators i ON c.ip::inet <<= i.indicator \
+                 WHERE c.matched AND c.expires_at > (NOW() AT TIME ZONE 'utc') \
+                 AND (i.expires_at IS NULL OR i.expires_at > (NOW() AT TIME ZONE 'utc')) \
+                 AND i.indicator = '2001:db8::/32'::text::cidr",
             ),
         ];
+        let near_inner = "SELECT g.ip FROM platform.ip_geo_enrichment_cache g \
+                          WHERE g.location IS NOT NULL \
+                          AND (g.expires_at IS NULL OR g.expires_at > (NOW() AT TIME ZONE 'utc')) \
+                          AND ST_DWithin(g.location, ST_SetSRID(ST_MakePoint(56.78, 12.34), 4326)::geography, 5000)";
+        let encode = |sql: &str| sql.replace('\\', "\\\\").replace('\'', "''");
         for mode in [Some("starrocks"), Some("starrocks_raw")] {
             for (filter, contract) in [
                 ("ip:192.0.2.10", "src_endpoint_ip"),
@@ -300,11 +304,11 @@ mod tests {
                     "{mode:?} {filter}: {predicate}"
                 );
             }
-            for (filter, relation, condition) in &threat_cases {
+            for (filter, condition) in &plain_cases {
                 let predicate = compile_predicate(filter, mode);
                 assert!(!predicate.contains("TABLE("), "{predicate}");
                 let subquery =
-                    format!("IN (SELECT c.ip FROM {relation} {live}{condition}), FALSE)");
+                    format!("IN (SELECT c.ip FROM {cache} {plain_live}{condition}), FALSE)");
                 for side in ["src_endpoint_ip", "dst_endpoint_ip"] {
                     assert!(
                         predicate.contains(&format!("COALESCE({side} {subquery}")),
@@ -317,6 +321,27 @@ mod tests {
                     "{mode:?} {filter}: {predicate}"
                 );
             }
+            for (filter, inner_sql) in &native_threat_cases {
+                let predicate = compile_predicate(filter, mode);
+                let subquery = format!(
+                    "IN (SELECT ip FROM TABLE(cnpg_platform.native_query('{}'))), FALSE)",
+                    encode(inner_sql)
+                );
+                for side in ["src_endpoint_ip", "dst_endpoint_ip"] {
+                    assert!(
+                        predicate.contains(&format!("COALESCE({side} {subquery}")),
+                        "{mode:?} {filter}: {predicate}"
+                    );
+                }
+                assert!(
+                    !predicate.contains("NOT ("),
+                    "{mode:?} {filter}: {predicate}"
+                );
+            }
+            let near_subquery = format!(
+                "IN (SELECT ip FROM TABLE(cnpg_platform.native_query('{}'))), FALSE)",
+                encode(near_inner)
+            );
             for (filter, sides) in [
                 (
                     "near:12.34,56.78,5km",
@@ -330,13 +355,10 @@ mod tests {
                 ),
             ] {
                 let predicate = compile_predicate(filter, mode);
-                assert!(
-                    predicate.contains(distance),
-                    "{mode:?} {filter}: {predicate}"
-                );
+                assert!(!predicate.contains("st_distance_sphere"), "{predicate}");
                 for side in ["src_endpoint_ip", "dst_endpoint_ip"] {
                     assert_eq!(
-                        predicate.contains(&format!("COALESCE({side} {geo}")),
+                        predicate.contains(&format!("COALESCE({side} {near_subquery}")),
                         sides.contains(&side),
                         "{mode:?} {filter}: {predicate}"
                     );

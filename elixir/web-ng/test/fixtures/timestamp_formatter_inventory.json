@@ -491,7 +491,7 @@
     "path": "lib/serviceradar_web_ng/plugins/first_party_importer.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "e3b1e08aab879af756bd3fcd780094ea89e4a40b2dce5dab36b454ce636a8a82",
+    "fingerprint": "39a6cb63a2890ddc6c7741235996657b73ee3914637a7d436a403d5f69189839",
     "classification": "canonical_machine",
     "reason": null
   },

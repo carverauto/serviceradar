@@ -15,15 +15,14 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.OutboundFeedPolicy
-  alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
+  alias ServiceRadarWebNG.Plugins.BulkImport
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
   alias ServiceRadarWebNG.Plugins.ImportFailureMessages
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Repositories
 
-  require Ash.Query
   require Logger
 
   @default_release_limit 10
@@ -90,27 +89,22 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
 
   @doc """
   True when an unattended sync can skip querying GitHub for `repository`
-  because `release_tag` has already been cleanly imported and all expected
-  packages for that release remain present.
+  because its last run cleanly imported exactly `release_tag` and, for every
+  release entry that run recorded, `BulkImport.action/2` against `index` (the
+  packages stored now) would import nothing. A summary that records no entries,
+  an entry without a bundle digest, entries from the recent-release fallback,
+  or a release whose index lists an entry left out of import
+  (`"complete_release"` not true) never allows the skip.
   """
-  @spec repository_already_synced?(map() | nil, String.t() | nil, non_neg_integer()) :: boolean()
-  def repository_already_synced?(repository, release_tag, package_count)
-      when is_map(repository) and is_binary(release_tag) and is_integer(package_count) do
-    summary = Map.get(repository, :last_sync_summary) || %{}
-    expected_count = summary_count(summary, "imported") + summary_count(summary, "skipped")
-
-    release_tag != "" and
-      package_count >= 0 and
-      Map.get(repository, :builtin) == true and
-      is_nil(Map.get(repository, :last_sync_error)) and
-      summary["status"] == "success" and
-      summary["release_tag"] == release_tag and
-      summary_count(summary, "failed_count") == 0 and
-      expected_count > 0 and
-      package_count >= expected_count
+  @spec repository_already_synced?(map() | nil, String.t() | nil, BulkImport.index()) :: boolean()
+  def repository_already_synced?(repository, release_tag, index) when is_map(index) do
+    case synced_release_entries(repository, release_tag) do
+      {:ok, entries} -> Enum.all?(entries, &(BulkImport.action(index, &1) != :import))
+      :error -> false
+    end
   end
 
-  def repository_already_synced?(_repository, _release_tag, _package_count), do: false
+  def repository_already_synced?(_repository, _release_tag, _index), do: false
 
   @spec enqueue_now(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue_now(opts \\ []) do
@@ -214,13 +208,21 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
     force? = Map.get(args || %{}, "force") == true
     target_release_tag = release_tag(args)
 
-    if not force? and
-         repository_already_synced_for_release?(repository, target_release_tag, actor) do
-      Logger.debug("Skipping Wasm plugin sync for #{repository.repo_url}: release #{target_release_tag} already synced")
+    case not force? and repository_already_synced_for_release?(repository, target_release_tag, actor) do
+      true ->
+        Logger.debug("Skipping Wasm plugin sync for #{repository.repo_url}: release #{target_release_tag} already synced")
 
-      :ok
-    else
-      do_sync_repository(repository, args, target_release_tag, actor)
+        :ok
+
+      false ->
+        do_sync_repository(repository, args, target_release_tag, actor)
+
+      {:error, reason} ->
+        Logger.warning("Wasm plugin sync could not read the stored packages for #{repository.repo_url}",
+          reason: inspect(reason)
+        )
+
+        fail_repository(repository, reason, target_release_tag, actor)
     end
   end
 
@@ -267,11 +269,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
 
           {:error, reason} ->
             Logger.warning("Wasm plugin sync failed for #{repository.repo_url}", reason: inspect(reason))
-            run_summary = error_summary(reason, target_release_tag, repository)
-
-            record_failure(repository, reason, run_summary, actor)
-            publish_sync_failed_event(repository, run_summary)
-            {:error, reason}
+            fail_repository(repository, reason, target_release_tag, actor)
         end
 
       {:error, reason} ->
@@ -280,43 +278,66 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
           reason: inspect(reason)
         )
 
-        run_summary = error_summary(reason, target_release_tag, repository)
-
-        record_failure(repository, reason, run_summary, actor)
-        publish_sync_failed_event(repository, run_summary)
-        {:error, reason}
+        fail_repository(repository, reason, target_release_tag, actor)
     end
+  end
+
+  defp fail_repository(repository, reason, release_tag, actor) do
+    run_summary = error_summary(reason, release_tag, repository)
+
+    record_failure(repository, reason, run_summary, actor)
+    publish_sync_failed_event(repository, run_summary)
+    {:error, reason}
   end
 
   defp repository_already_synced_for_release?(repository, release_tag, actor) do
-    summary = Map.get(repository || %{}, :last_sync_summary) || %{}
-    expected_count = summary_count(summary, "imported") + summary_count(summary, "skipped")
-
-    if repository_already_synced?(repository, release_tag, expected_count) do
-      count = imported_release_package_count(repository.repo_url, release_tag, actor)
-      repository_already_synced?(repository, release_tag, count)
+    with {:ok, entries} <- synced_release_entries(repository, release_tag),
+         {:ok, index} <- BulkImport.index(entries, actor: actor) do
+      repository_already_synced?(repository, release_tag, index)
     else
-      false
+      :error -> false
+      {:error, _reason} = error -> error
     end
   end
 
-  defp imported_release_package_count(repo_url, release_tag, actor) when is_binary(repo_url) and is_binary(release_tag) do
-    PluginPackage
-    |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(
-      source_type == :first_party and source_repo_url == ^repo_url and
-        source_release_tag == ^release_tag
-    )
-    |> Ash.count(actor: actor)
-    |> case do
-      {:ok, count} when is_integer(count) -> count
-      _ -> 0
+  defp synced_release_entries(repository, release_tag)
+       when is_map(repository) and is_binary(release_tag) and release_tag != "" do
+    summary = Map.get(repository, :last_sync_summary) || %{}
+
+    if Map.get(repository, :builtin) == true and
+         is_nil(Map.get(repository, :last_sync_error)) and
+         summary["status"] == "success" and
+         summary["release_tag"] == release_tag and
+         summary["exact_release"] == true and
+         summary["complete_release"] == true and
+         summary_count(summary, "failed_count") == 0 do
+      recorded_entries(summary["expected_packages"])
+    else
+      :error
     end
-  rescue
-    _ -> 0
   end
 
-  defp imported_release_package_count(_repo_url, _release_tag, _actor), do: 0
+  defp synced_release_entries(_repository, _release_tag), do: :error
+
+  defp recorded_entries([_ | _] = packages) do
+    entries = Enum.map(packages, &recorded_entry/1)
+    if Enum.all?(entries, &is_map/1), do: {:ok, entries}, else: :error
+  end
+
+  defp recorded_entries(_packages), do: :error
+
+  defp recorded_entry(%{
+         "plugin_id" => plugin_id,
+         "version" => version,
+         "release_tag" => release_tag,
+         "repo_url" => repo_url,
+         "bundle_digest" => digest
+       })
+       when is_binary(plugin_id) and is_binary(version) and is_binary(digest) and digest != "" do
+    %{plugin_id: plugin_id, version: version, release_tag: release_tag, repo_url: repo_url, bundle_digest: digest}
+  end
+
+  defp recorded_entry(_entry), do: nil
 
   defp summary_count(summary, key) when is_map(summary) do
     case Map.get(summary, key) do
@@ -384,8 +405,16 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
       "discovered" => summary.discovered,
       "imported" => summary.imported,
       "skipped" => summary.skipped,
+      "kept_replaced" => Map.get(summary, :kept_replaced, 0),
+      "kept_reviewed" => Map.get(summary, :kept_reviewed, 0),
+      "kept_other_repository" => Map.get(summary, :kept_other_repository, 0),
+      "skipped_other_repository" => Map.get(summary, :skipped_other_repository, 0),
       "failed_count" => length(summary.failed)
     }
+    |> maybe_put("expected_packages", Map.get(summary, :expected_packages))
+    |> Map.put("exact_release", Map.get(summary, :exact_release) == true)
+    |> Map.put("complete_release", Map.get(summary, :complete_release) == true)
+    |> Map.put("left_out_entries", Map.get(summary, :left_out, []))
     |> maybe_put_first_failure(summary)
     |> put_repository(repository)
   end
