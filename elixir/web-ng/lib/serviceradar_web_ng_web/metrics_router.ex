@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.MetricsRouter do
 
   @prometheus_content_type "text/plain; version=0.0.4; charset=utf-8"
 
+  plug(ServiceRadarWebNGWeb.RefusedRequestBody)
   plug(:match)
   plug(:dispatch)
 
