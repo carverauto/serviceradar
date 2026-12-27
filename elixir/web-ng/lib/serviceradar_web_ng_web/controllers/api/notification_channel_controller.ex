@@ -26,10 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   @save_rejections [:invalid_configuration, :outbound_url_refused]
 
-  @execution_routes %{
-    "control_plane" => :control_plane,
-    "edge_agent" => :edge_agent
-  }
+  @execution_routes Map.new(NotificationProvider.execution_routes(), &{Atom.to_string(&1), &1})
 
   @pre_dispatch_headlines [
     "Configuration is not valid",
@@ -39,23 +36,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     "The test notification could not be rendered"
   ]
 
-  def index(conn, params) do
+  def index(conn, _params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
-         {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
-         {:ok, provider_id} <-
-           NotificationsSupport.parse_optional_uuid(params["provider_id"], "provider_id"),
-         {:ok, execution_route} <-
-           NotificationsSupport.parse_optional_enum(
-             params["execution_route"],
-             @execution_routes,
-             "execution_route"
-           ),
-         {:ok, channels} <- list_channels(scope, enabled, provider_id, execution_route),
+         {:ok, channels} <- list_channels(scope),
          {:ok, index} <- NotificationsSupport.channel_safety_index(scope, channels) do
       json(conn, %{data: Enum.map(channels, &NotificationsSupport.channel_to_json(&1, index))})
-    else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      other -> other
     end
   end
 
@@ -170,27 +155,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   # --- channel queries & mutations -------------------------------------------
 
-  defp list_channels(scope, enabled, provider_id, execution_route) do
+  defp list_channels(scope) do
     NotificationChannel
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> Ash.Query.load([:provider])
-    |> maybe_filter_enabled(enabled)
-    |> maybe_filter_provider(provider_id)
-    |> maybe_filter_route(execution_route)
     |> Ash.Query.sort(name: :asc)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_filter_enabled(query, nil), do: query
-  defp maybe_filter_enabled(query, enabled), do: Ash.Query.filter(query, enabled == ^enabled)
-
-  defp maybe_filter_provider(query, nil), do: query
-
-  defp maybe_filter_provider(query, provider_id), do: Ash.Query.filter(query, provider_id == ^provider_id)
-
-  defp maybe_filter_route(query, nil), do: query
-
-  defp maybe_filter_route(query, execution_route), do: Ash.Query.filter(query, execution_route == ^execution_route)
 
   defp set_enabled(conn, id, action) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_manage()),

@@ -18,39 +18,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions
 
-  require Ash.Query
-
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @statuses %{
-    "draft" => :draft,
-    "active" => :active,
-    "disabled" => :disabled
-  }
-
-  @provider_types %{
-    "native" => :native,
-    "declarative" => :declarative,
-    "wasm_plugin" => :wasm_plugin,
-    "stream" => :stream
-  }
-
-  def index(conn, params) do
+  def index(conn, _params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
-         {:ok, status} <-
-           NotificationsSupport.parse_optional_enum(params["status"], @statuses, "status"),
-         {:ok, provider_type} <-
-           NotificationsSupport.parse_optional_enum(
-             params["provider_type"],
-             @provider_types,
-             "provider_type"
-           ),
-         {:ok, providers} <- list_providers(scope, status, provider_type) do
+         {:ok, providers} <- list_providers(scope) do
       definition? = RBAC.can?(scope, Access.providers_manage())
       json(conn, %{data: Enum.map(providers, &NotificationsSupport.provider_to_json(&1, definition?))})
-    else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      other -> other
     end
   end
 
@@ -149,20 +123,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
 
   # --- queries & mutations ---------------------------------------------------
 
-  defp list_providers(scope, status, provider_type) do
+  defp list_providers(scope) do
     NotificationProvider
     |> Ash.Query.for_read(:read, %{}, scope: scope)
-    |> maybe_filter_status(status)
-    |> maybe_filter_type(provider_type)
     |> Ash.Query.sort(display_name: :asc)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_filter_status(query, nil), do: query
-  defp maybe_filter_status(query, status), do: Ash.Query.filter(query, status == ^status)
-
-  defp maybe_filter_type(query, nil), do: query
-  defp maybe_filter_type(query, type), do: Ash.Query.filter(query, provider_type == ^type)
 
   defp set_state(conn, id, action) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),

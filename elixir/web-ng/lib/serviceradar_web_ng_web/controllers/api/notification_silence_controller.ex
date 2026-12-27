@@ -10,26 +10,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
 
-  require Ash.Query
-
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @states %{
-    "scheduled" => :scheduled,
-    "active" => :active,
-    "expired" => :expired,
-    "cancelled" => :cancelled
-  }
-
-  def index(conn, params) do
+  def index(conn, _params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, state} <-
-           NotificationsSupport.parse_optional_enum(params["state"], @states, "state"),
-         {:ok, silences} <- list_silences(scope, state) do
+         {:ok, silences} <- list_silences(scope) do
       json(conn, %{data: Enum.map(silences, &NotificationsSupport.silence_to_json/1)})
-    else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      other -> other
     end
   end
 
@@ -104,16 +90,12 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
     end
   end
 
-  defp list_silences(scope, state) do
+  defp list_silences(scope) do
     NotificationSilence
     |> Ash.Query.for_read(:read, %{}, scope: scope)
-    |> maybe_filter_state(state)
     |> Ash.Query.sort(starts_at: :desc)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_filter_state(query, nil), do: query
-  defp maybe_filter_state(query, state), do: Ash.Query.filter(query, state == ^state)
 
   defp destroy_silence(silence, scope, mutation_opts) do
     silence

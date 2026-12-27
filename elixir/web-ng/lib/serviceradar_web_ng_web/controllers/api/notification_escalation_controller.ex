@@ -29,17 +29,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   # --- policies --------------------------------------------------------------
 
-  def index_policies(conn, params) do
+  def index_policies(conn, _params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
-         {:ok, policies} <- list_policies(scope, enabled),
+         {:ok, policies} <- list_policies(scope),
          {:ok, index} <- channel_index_for(scope, policies) do
       json(conn, %{
         data: Enum.map(policies, &NotificationsSupport.policy_to_json(&1, index))
       })
-    else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      other -> other
     end
   end
 
@@ -231,7 +227,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   # --- query helpers ---------------------------------------------------------
 
-  defp list_policies(scope, enabled) do
+  defp list_policies(scope) do
     steps_query =
       NotificationEscalationStep
       |> Ash.Query.for_read(:read, %{}, scope: scope)
@@ -240,14 +236,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
     NotificationEscalationPolicy
     |> Ash.Query.for_read(:read, %{}, scope: scope)
-    |> maybe_filter_enabled(enabled)
     |> Ash.Query.load(steps: steps_query)
     |> Ash.Query.sort(name: :asc)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_filter_enabled(query, nil), do: query
-  defp maybe_filter_enabled(query, enabled), do: Ash.Query.filter(query, enabled == ^enabled)
 
   defp fetch_policy_loaded(id, scope) do
     steps_query =

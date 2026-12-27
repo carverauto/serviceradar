@@ -19,19 +19,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  def index(conn, params) do
+  def index(conn, _params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
-         {:ok, policy_id} <-
-           NotificationsSupport.parse_optional_uuid(
-             params["escalation_policy_id"],
-             "escalation_policy_id"
-           ),
-         {:ok, routes} <- list_routes(scope, enabled, policy_id) do
+         {:ok, routes} <- list_routes(scope) do
       json(conn, %{data: Enum.map(routes, &NotificationsSupport.route_to_json/1)})
-    else
-      {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      other -> other
     end
   end
 
@@ -100,10 +91,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
   def reorder(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, ordered_ids} <- parse_route_ids(params),
-         {:ok, routes} <- list_routes(scope, nil, nil),
+         {:ok, routes} <- list_routes(scope),
          {:ok, updates} <- build_reorder_updates(ordered_ids, routes),
          {:ok, _updated} <- apply_reorder(scope, updates),
-         {:ok, reordered} <- list_routes(scope, nil, nil) do
+         {:ok, reordered} <- list_routes(scope) do
       json(conn, %{data: Enum.map(reordered, &NotificationsSupport.route_to_json/1)})
     else
       {:error, :invalid_request, message} ->
@@ -164,22 +155,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   # --- queries & mutations ---------------------------------------------------
 
-  defp list_routes(scope, enabled, policy_id) do
+  defp list_routes(scope) do
     NotificationRoute
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> Ash.Query.load([:escalation_policy, :schedule])
-    |> maybe_filter_enabled(enabled)
-    |> maybe_filter_policy(policy_id)
     |> Ash.Query.sort(priority: :asc, id: :asc)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_filter_enabled(query, nil), do: query
-  defp maybe_filter_enabled(query, enabled), do: Ash.Query.filter(query, enabled == ^enabled)
-
-  defp maybe_filter_policy(query, nil), do: query
-
-  defp maybe_filter_policy(query, policy_id), do: Ash.Query.filter(query, escalation_policy_id == ^policy_id)
 
   defp set_enabled(conn, id, action) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
