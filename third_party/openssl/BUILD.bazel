@@ -114,8 +114,8 @@ filegroup(
     alias(
         name = nif,
         actual = select({
-            "//build/platforms:target_linux_arm64": "@otp_29_2_crypto_arm64//:" + nif + ".so",
-            "//conditions:default": "@otp_29_2_crypto_amd64//:" + nif + ".so",
+            "//build/platforms:target_linux_arm64": "@otp_29_2_1_crypto_arm64//:" + nif + ".so",
+            "//conditions:default": "@otp_29_2_1_crypto_amd64//:" + nif + ".so",
         }),
     )
     for nif in [
