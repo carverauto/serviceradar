@@ -165,15 +165,6 @@ func awxProxmoxRef(variables string) (int, string, string) {
 	return vmid, node, vmtype
 }
 
-// awxHostIsReportable reports whether inventory_sync emits an AWX host.
-//
-// Every host with a valid controller-scoped primary (`awx:v2:<controller>:host:<id>`)
-// is reportable, including DNS-only hosts: core keeps it under that scoped
-// primary across repeated syncs rather than expiring its membership.
-func awxHostIsReportable(controllerID string, host awxHostRow) bool {
-	return awxIntegrationID(controllerID, host.ID) != ""
-}
-
 // macFromNICValue reads a MAC out of one NIC entry, which inventories write
 // either as a mapping or as Proxmox's own comma-separated config string
 // ("virtio=BC:24:11:53:84:67,bridge=vmbr0,tag=10").

@@ -126,6 +126,8 @@ func effectiveMQTTQoS(cfg Config) int {
 	return 0
 }
 
+const axisMQTTMissingIdentityWarning = "camera has no serial, MAC or IP identity; MQTT configuration skipped"
+
 func effectiveMQTTTopicPrefix(cfg Config, cameraID string) string {
 	site := sanitizeMQTTSegment(cfg.MQTTSiteID)
 	if site == "" {
@@ -335,9 +337,6 @@ func mqttEventConfigReadError(status int, body string) (mqttEventPublicationConf
 }
 
 func needsMQTTClientConfigure(current mqttClientStatusData, cfg Config, cameraID string) bool {
-	if sanitizeMQTTSegment(cameraID) == "" {
-		return false
-	}
 	desiredHost := strings.TrimSpace(cfg.MQTTBrokerHost)
 	desiredPort := effectiveMQTTPort(cfg)
 	desiredProtocol := effectiveMQTTProtocol(cfg)
@@ -397,9 +396,6 @@ func desiredMQTTEventFilters(cfg Config) []string {
 }
 
 func needsMQTTEventConfigure(current mqttEventPublicationConfig, cfg Config, cameraID string) bool {
-	if sanitizeMQTTSegment(cameraID) == "" {
-		return false
-	}
 	desiredPrefix := effectiveMQTTTopicPrefix(cfg, cameraID)
 	if !strings.EqualFold(current.TopicPrefix, "custom") || current.CustomTopicPrefix != desiredPrefix {
 		return true
@@ -514,6 +510,10 @@ func reconcileAxisMQTTSingle(
 	endpoints = append(endpoints, statusRes)
 
 	if !cfg.ManageCameraMQTTConfig {
+		return status, endpoints
+	}
+	if sanitizeMQTTSegment(cameraID) == "" {
+		status.Warning = axisMQTTMissingIdentityWarning
 		return status, endpoints
 	}
 

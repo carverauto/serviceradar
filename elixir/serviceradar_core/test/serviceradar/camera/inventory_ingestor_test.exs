@@ -956,5 +956,39 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     end
   end
 
+  test "legacy axis payload skips a placeholder MAC for a valid alternate MAC field" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    payload = %{
+      "metadata" => %{"plugin" => "axis-camera"},
+      "camera_host" => "192.0.2.42",
+      "device_info" => %{
+        "MACAddress" => "00:00:00:00:00:00",
+        "root.Network.eth0.MACAddress" => "00:00:5e:00:53:44"
+      },
+      "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.42/axis-media/media.amp"}]
+    }
+
+    parent = self()
+
+    assert :ok =
+             InventoryIngestor.ingest(payload, status,
+               source_upsert: fn attrs, _ ->
+                 send(parent, {:axis_source, attrs.vendor_camera_id})
+                 {:ok, %{id: Ecto.UUID.generate()}}
+               end,
+               profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+               resolve_device_uid: &preserve_explicit_device_uid/3,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
+
+    assert_receive {:axis_source, "00005E005344"}
+  end
+
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil
 end

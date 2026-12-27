@@ -73,13 +73,12 @@ func axisEventNotification(event sdk.OCSFEvent) map[string]interface{} {
 }
 
 func axisDeviceMAC(deviceInfo map[string]string) string {
-	return axisIdentityMAC(firstNonEmpty(
-		deviceInfo,
-		"MACAddress",
-		"root.Network.eth0.MACAddress",
-		"Network.HWaddress",
-		"root.Network.HWaddress",
-	))
+	for _, key := range []string{"MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"} {
+		if mac := axisIdentityMAC(deviceInfo[key]); mac != "" {
+			return mac
+		}
+	}
+	return ""
 }
 
 // axisIdentityMAC normalizes a MAC to 12 uppercase hex digits, returning "" for

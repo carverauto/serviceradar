@@ -3853,9 +3853,6 @@ func runInventorySyncController(cfg InventorySyncControllerConfig) *sdk.Result {
 				complete = false
 				continue
 			}
-			if !awxHostIsReportable(cfg.ControllerID, host) {
-				continue
-			}
 			discovery.AddDevice(buildDiscoveredHost(cfg, inv, host))
 			totalHosts++
 		}

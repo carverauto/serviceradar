@@ -481,12 +481,6 @@ func TestAxisMQTTCameraIDFollowsInventoryIdentity(t *testing.T) {
 	}
 
 	cfg := Config{MQTTBrokerHost: "broker.example.com"}
-	if needsMQTTClientConfigure(mqttClientStatusData{}, cfg, "") {
-		t.Fatal("a camera without an identity must not be configured with a placeholder client id")
-	}
-	if needsMQTTEventConfigure(mqttEventPublicationConfig{}, cfg, "") {
-		t.Fatal("a camera without an identity must not publish under a placeholder topic")
-	}
 	if !needsMQTTClientConfigure(mqttClientStatusData{}, cfg, "00408C123458") {
 		t.Fatal("an unconfigured camera with an identity must be configured")
 	}
@@ -495,5 +489,20 @@ func TestAxisMQTTCameraIDFollowsInventoryIdentity(t *testing.T) {
 	}
 	if got := effectiveMQTTClientID("00408C123458"); got != "axis-00408C123458" {
 		t.Fatalf("client id = %q", got)
+	}
+}
+
+func TestAxisCameraIDSkipsPlaceholderMACForValidAlternateField(t *testing.T) {
+	info := map[string]string{
+		"MACAddress":                   "00:00:00:00:00:00",
+		"root.Network.eth0.MACAddress": "00:40:8C:12:34:59",
+	}
+	if got := axisCameraID(info, "192.0.2.23"); got != "00408C123459" {
+		t.Fatalf("camera id = %q, want the valid alternate MAC", got)
+	}
+	enrichment := buildEnrichment(ResultDetails{DeviceInfo: info})
+	identity, _ := enrichment["identity"].(map[string]string)
+	if identity["mac"] != "00408C123459" {
+		t.Fatalf("enrichment identity mac = %q, want the valid alternate MAC", identity["mac"])
 	}
 }

@@ -900,7 +900,7 @@ func buildEnrichment(details ResultDetails) map[string]any {
 	if serial := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"); serial != "" {
 		identity["serial"] = serial
 	}
-	if mac := firstNonEmpty(details.DeviceInfo, "MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"); mac != "" {
+	if mac := axisDeviceMAC(details.DeviceInfo); mac != "" {
 		identity["mac"] = mac
 	}
 

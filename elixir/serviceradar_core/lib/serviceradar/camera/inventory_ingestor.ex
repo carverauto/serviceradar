@@ -1792,15 +1792,18 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     streams = list_value(details, ["streams"])
     serial = string_value(device_info, ["S.Nbr", "SerialNumber", "Serial"])
 
-    mac =
-      string_value(device_info, [
-        "MACAddress",
-        "root.Network.eth0.MACAddress",
-        "Network.HWaddress",
-        "root.Network.HWaddress"
-      ])
+    macs =
+      Enum.map(
+        [
+          "MACAddress",
+          "root.Network.eth0.MACAddress",
+          "Network.HWaddress",
+          "root.Network.HWaddress"
+        ],
+        &string_value(device_info, [&1])
+      )
 
-    camera_id = axis_camera_id(serial, mac, host)
+    camera_id = axis_camera_id(serial, macs, host)
 
     if blank?(camera_id) do
       nil
@@ -1822,9 +1825,10 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     end
   end
 
-  defp axis_camera_id(serial, raw_mac, host) do
+  defp axis_camera_id(serial, raw_macs, host) do
     ip_host = if ip_address?(host), do: host
-    first_present([serial, normalize_mac(raw_mac), ip_host])
+    mac = raw_macs |> List.wrap() |> Enum.find_value(&normalize_mac/1)
+    first_present([serial, mac, ip_host])
   end
 
   defp axis_profile_descriptor(stream) when is_map(stream) do

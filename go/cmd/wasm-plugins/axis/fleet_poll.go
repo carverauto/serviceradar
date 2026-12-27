@@ -1022,6 +1022,10 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 
 		if cam.cfg.ManageCameraMQTTConfig {
 			camID := cam.cameraIDForMQTT()
+			if sanitizeMQTTSegment(camID) == "" {
+				cam.mqttStatus.Warning = axisMQTTMissingIdentityWarning
+				continue
+			}
 			if needsMQTTClientConfigure(parsed, cam.cfg, camID) {
 				body, buildErr := buildMQTTConfigureClientBody(cam.cfg, camID)
 				if buildErr != nil {
@@ -1133,7 +1137,8 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 	var evtGetSpecs []batchCallSpec
 	for i, cam := range cameras {
 		if cam.cfg.ManageCameraMQTTConfig && strings.TrimSpace(cam.cfg.MQTTBrokerHost) != "" &&
-			cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" {
+			cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" &&
+			sanitizeMQTTSegment(cam.cameraIDForMQTT()) != "" {
 			evtGetSpecs = append(evtGetSpecs, batchCallSpec{
 				camIdx: i,
 				req: sdk.HTTPRequest{

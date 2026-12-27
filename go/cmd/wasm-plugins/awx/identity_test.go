@@ -29,31 +29,6 @@ func TestAWXIntegrationIDIsControllerScoped(t *testing.T) {
 	}
 }
 
-func TestAWXHostIsReportable(t *testing.T) {
-	cases := map[string]struct {
-		controllerID string
-		hostID       int
-		variables    string
-		want         bool
-	}{
-		"dns only with scoped primary":         {"ctrl-1", 7, `{"ansible_host":"db01.example.org"}`, true},
-		"empty variables with scoped primary":  {"ctrl-1", 8, "", true},
-		"ip ansible_host with scoped primary":  {"ctrl-1", 9, `{"ansible_host":"192.0.2.44"}`, true},
-		"ip ansible_host without controller":   {"", 9, `{"ansible_host":"192.0.2.44"}`, false},
-		"proxmox nic mac without host id":      {"ctrl-1", 0, `{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, false},
-		"blank controller and missing host id": {"", 0, `{"ansible_host":"db01.example.org"}`, false},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			host := awxHostRow{ID: tc.hostID, Variables: tc.variables}
-			if got := awxHostIsReportable(tc.controllerID, host); got != tc.want {
-				t.Fatalf("awxHostIsReportable(%q, %+v) = %v, want %v", tc.controllerID, host, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestAWXHostMACsFromProxmoxConfigString(t *testing.T) {
 	vars := `{"ansible_host":"192.168.2.44",
 	          "proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0,tag=10",
