@@ -116,7 +116,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   def supports?(payload, _status) when is_map(payload) do
     malformed_camera_descriptors_envelope?(payload) or
       payload
-      |> extract_camera_descriptors()
+      |> extract_camera_descriptors_with_refusals()
       |> Enum.any?()
   end
 
@@ -251,7 +251,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp build_ingest_context(payload, status, opts) do
-    descriptors = extract_camera_descriptors(payload)
+    descriptors = extract_camera_descriptors_with_refusals(payload)
 
     %{
       payload: payload,
@@ -323,6 +323,14 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   """
   @spec extract_camera_descriptors(map()) :: [map()]
   def extract_camera_descriptors(payload) when is_map(payload) do
+    payload
+    |> extract_camera_descriptors_with_refusals()
+    |> Enum.reject(&Map.get(&1, @axis_identity_refused, false))
+  end
+
+  def extract_camera_descriptors(_payload), do: []
+
+  defp extract_camera_descriptors_with_refusals(payload) do
     case explicit_camera_descriptors(payload) do
       [] ->
         payload
@@ -334,8 +342,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     end
   end
 
-  def extract_camera_descriptors(_payload), do: []
-
   defp explicit_camera_descriptors(map) do
     map
     |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
@@ -344,7 +350,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   # Axis plugin results that predate the identity rule named a serial-less camera by its host,
-  # even a DNS name. Such an id is replaced by the MAC the descriptor carries, or refused.
+  # even a DNS name. Such an id is replaced by the identity the rule selects from what the
+  # descriptor carries (a device_uid MAC, then an IP literal), or refused.
   defp apply_axis_camera_identity_rule(descriptor) do
     {vendor, camera_id} = source_identity(descriptor)
     metadata = map_value(descriptor, ["metadata"]) || %{}
@@ -355,25 +362,32 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         string_value(metadata, ["camera_host", "cameraHost", "host", "hostname"])
       ])
 
-    if hostname_axis_camera_id?(vendor, camera_id, host) do
-      case descriptor |> string_value(@device_uid_keys) |> normalize_mac() do
+    if host_axis_camera_id?(vendor, camera_id, host) do
+      device_uid = string_value(descriptor, @device_uid_keys)
+
+      mac_evidence =
+        if blank?(device_uid) or same_host?(device_uid, host), do: [], else: [device_uid]
+
+      case axis_camera_id(nil, mac_evidence, host) do
         nil ->
           Map.put(descriptor, @axis_identity_refused, true)
 
-        mac ->
+        id ->
           descriptor
           |> Map.drop(@camera_id_keys ++ @device_uid_keys)
-          |> Map.merge(%{"camera_id" => mac, "device_uid" => mac})
+          |> Map.merge(%{"camera_id" => id, "device_uid" => id})
       end
     else
       descriptor
     end
   end
 
-  defp hostname_axis_camera_id?(vendor, camera_id, host) do
+  defp host_axis_camera_id?(vendor, camera_id, host) do
     String.downcase(vendor || "") == "axis" and not blank?(camera_id) and not blank?(host) and
-      String.downcase(camera_id) == String.downcase(host) and not ip_address?(host)
+      same_host?(camera_id, host)
   end
+
+  defp same_host?(a, b), do: String.downcase(String.trim(a)) == String.downcase(String.trim(b))
 
   defp source_identity(descriptor) do
     {string_value(descriptor, ["vendor"]), string_value(descriptor, @camera_id_keys)}
@@ -1862,10 +1876,29 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp axis_camera_id(serial, raw_macs, host) do
-    ip_host = if ip_address?(host), do: host
     mac = raw_macs |> List.wrap() |> Enum.find_value(&normalize_mac/1)
-    first_present([serial, mac, ip_host])
+    first_present([serial, mac, ip_literal(host)])
   end
+
+  defp ip_literal(host) when is_binary(host) do
+    trimmed = String.trim(host)
+
+    candidate =
+      case Regex.run(~r/^\[([^\]]+)\](?::\d+)?$/, trimmed) do
+        [_, bracketed] ->
+          bracketed
+
+        _ ->
+          case Regex.run(~r/^([^:]+):\d+$/, trimmed) do
+            [_, without_port] -> without_port
+            _ -> trimmed
+          end
+      end
+
+    if ip_address?(candidate), do: candidate
+  end
+
+  defp ip_literal(_host), do: nil
 
   defp axis_profile_descriptor(stream) when is_map(stream) do
     url = string_value(stream, ["url"])

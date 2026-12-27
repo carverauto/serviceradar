@@ -506,3 +506,21 @@ func TestAxisCameraIDSkipsPlaceholderMACForValidAlternateField(t *testing.T) {
 		t.Fatalf("enrichment identity mac = %q, want the valid alternate MAC", identity["mac"])
 	}
 }
+
+func TestAxisCameraIDUsesBareIPOfEndpointWithPort(t *testing.T) {
+	cases := map[string]string{
+		"192.0.2.45:8443":        "192.0.2.45",
+		"[2001:db8::45]:8443":    "2001:db8::45",
+		"2001:db8::46":           "2001:db8::46",
+		"cam01.example.com:8443": "",
+	}
+	for host, want := range cases {
+		if got := axisCameraID(map[string]string{"ProdType": "Network Camera"}, host); got != want {
+			t.Fatalf("axisCameraID(%q) = %q, want %q", host, got, want)
+		}
+	}
+	descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.45:8443", DeviceInfo: map[string]string{"ProdType": "Network Camera"}})
+	if len(descriptors) != 1 || descriptors[0].CameraID != "192.0.2.45" {
+		t.Fatalf("descriptors = %+v, want one keyed by 192.0.2.45", descriptors)
+	}
+}

@@ -1003,14 +1003,14 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       %{status: status}
     end
 
-    defp legacy_axis_descriptor(camera_id, device_uid) do
+    defp legacy_axis_descriptor(camera_id, device_uid, host \\ "cam01.example.com") do
       %{
         "device_uid" => device_uid,
         "vendor" => "axis",
         "camera_id" => camera_id,
         "display_name" => "AXIS M3045",
         "source_url" => "rtsp://192.0.2.43/axis-media/media.amp",
-        "metadata" => %{"camera_host" => "cam01.example.com", "plugin_id" => "axis-camera"},
+        "metadata" => %{"camera_host" => host, "plugin_id" => "axis-camera"},
         "stream_profiles" => [
           %{
             "profile_name" => "main",
@@ -1085,6 +1085,42 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       refute_received {:legacy_axis_source, _, _}
     end
 
+    test "a hostname shaped like a MAC is refused, never taken as hardware identity",
+         %{status: status} do
+      host = "cafe-00000001"
+
+      for payload <- [
+            %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]},
+            %{"details" => %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]}}
+          ] do
+        assert InventoryIngestor.extract_camera_descriptors(payload) == []
+
+        assert {:refused, :missing_camera_identity, %{skipped_count: 1}} =
+                 ingest_recording(payload, status)
+      end
+
+      refute_received {:legacy_axis_source, _, _}
+    end
+
+    test "an IP endpoint with a port is keyed by its bare IP", %{status: status} do
+      host = "192.0.2.45:8443"
+
+      payload = %{"camera_descriptors" => [legacy_axis_descriptor(host, host, host)]}
+
+      assert :ok = ingest_recording(payload, status)
+      assert_receive {:legacy_axis_source, "192.0.2.45", "192.0.2.45"}
+    end
+
+    test "refused descriptors are not returned by extract_camera_descriptors/1" do
+      payload = %{
+        "camera_descriptors" => [
+          legacy_axis_descriptor("cam01.example.com", "cam01.example.com")
+        ]
+      }
+
+      assert InventoryIngestor.extract_camera_descriptors(payload) == []
+    end
+
     test "an explicit camera id that is not the host is kept", %{status: status} do
       payload = %{
         "camera_descriptors" => [legacy_axis_descriptor("ACCC8E000002", "ACCC8E000002")]
@@ -1128,6 +1164,40 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
              )
 
     assert_receive {:axis_source, "ACCC8E000003"}
+  end
+
+  test "legacy axis payload keys a MAC-less camera at an IP endpoint with a port by its IP" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    parent = self()
+
+    for host <- ["192.0.2.45:8443", "[2001:db8::45]:8443"] do
+      payload = %{
+        "metadata" => %{"plugin" => "axis-camera"},
+        "camera_host" => host,
+        "device_info" => %{"ProdType" => "Network Camera"},
+        "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.45/axis-media/media.amp"}]
+      }
+
+      assert :ok =
+               InventoryIngestor.ingest(payload, status,
+                 source_upsert: fn attrs, _ ->
+                   send(parent, {:axis_source, attrs.vendor_camera_id})
+                   {:ok, %{id: Ecto.UUID.generate()}}
+                 end,
+                 profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+                 resolve_device_uid: &preserve_explicit_device_uid/3,
+                 device_sync: fn _, _, _, _ -> :ok end
+               )
+    end
+
+    assert_receive {:axis_source, "192.0.2.45"}
+    assert_receive {:axis_source, "2001:db8::45"}
   end
 
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil

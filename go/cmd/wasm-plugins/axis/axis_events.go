@@ -96,6 +96,10 @@ func axisIdentityMAC(raw string) string {
 
 func ipLiteralHost(host string) string {
 	trimmed := strings.TrimSpace(host)
+	if withoutPort, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = withoutPort
+	}
+	trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
 	if net.ParseIP(trimmed) != nil {
 		return trimmed
 	}
