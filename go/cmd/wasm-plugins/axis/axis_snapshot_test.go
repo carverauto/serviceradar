@@ -251,10 +251,6 @@ func TestAxisSnapshot(t *testing.T) {
 			cameraID:  "192.0.2.45",
 			routes:    stillOnly,
 			wantClass: sdk.CameraSourceFailureNotFound,
-			wantRequests: []string{
-				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
-				wantAxisDeviceInfoPost, wantAxisDeviceInfoGet,
-			},
 		},
 		{
 			name:         "a camera whose name spells a MAC is identified before it is asked",

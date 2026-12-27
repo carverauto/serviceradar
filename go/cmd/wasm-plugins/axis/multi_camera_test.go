@@ -596,13 +596,13 @@ func TestAxisTargetLookupMatchesOnlyTheSuppliedHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeTargets: %v", err)
 	}
-	target, ok := batch.lookup("cam.example.test")
-	if !ok || target.UID != "sr:cam-b" {
-		t.Fatalf("lookup(cam.example.test) = %+v, %v; want sr:cam-b", target, ok)
+	target, matches := batch.lookupAddress("cam.example.test")
+	if matches != 1 || target.UID != "sr:cam-b" {
+		t.Fatalf("lookupAddress(cam.example.test) = %+v, %d; want sr:cam-b", target, matches)
 	}
-	target, ok = batch.lookup("cam.example.test:8443")
-	if !ok || target.UID != "sr:cam-a" {
-		t.Fatalf("lookup(cam.example.test:8443) = %+v, %v; want sr:cam-a", target, ok)
+	target, matches = batch.lookupAddress("cam.example.test:8443")
+	if matches != 1 || target.UID != "sr:cam-a" {
+		t.Fatalf("lookupAddress(cam.example.test:8443) = %+v, %d; want sr:cam-a", target, matches)
 	}
 }
 
@@ -824,8 +824,45 @@ func TestAxisTargetLookupPrefersHardwareIdentityOverAnAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeTargets: %v", err)
 	}
-	target, ok := batch.lookup("00408C123456")
+	target, ok := batch.lookupHardware("00408C123456")
 	if !ok || target.UID != "sr:cam-b" {
 		t.Fatalf("lookup(00408C123456) = %+v, %v; want the camera with that MAC, sr:cam-b", target, ok)
+	}
+}
+
+func TestAxisMultiCameraSourceResolutionProbesHardwareBeforeANameThatSpellsIt(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"00408C123456": {serial: "INVENTED0077", mac: "02:00:5E:40:00:77", model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+			"192.0.2.34":   {mac: "00:40:8C:12:34:56", model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+		},
+	}
+	env := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-a", "host": "00408C123456"},
+		{"uid": "sr:cam-b", "ip": "192.0.2.34"},
+	}, false)
+	env[sdk.CameraSourceResolutionRequestConfigKey] = map[string]any{
+		"schema":            sdk.CameraSourceResolutionRequestSchemaV1,
+		"vendor_camera_id":  "00408C123456",
+		"vendor_profile_id": "default",
+	}
+	rawCfg, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: rawCfg, HTTPHandler: fleet.handle}, func() error {
+		run_check()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	var resolution sdk.CameraSourceResolution
+	if err := json.Unmarshal(capture.ResultJSON, &resolution); err != nil {
+		t.Fatalf("decode resolution: %v", err)
+	}
+	if !strings.Contains(resolution.URL, "@192.0.2.34/") {
+		t.Fatalf("url = %q (failure=%q %q), want the camera reporting MAC 00:40:8C:12:34:56 at 192.0.2.34",
+			resolution.URL, resolution.FailureClass, resolution.FailureDetail)
 	}
 }

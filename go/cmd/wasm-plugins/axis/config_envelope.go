@@ -83,9 +83,8 @@ func (item pluginInputItem) toTarget() axisTarget {
 // assignment carries. Targets are indexed by hardware identity (serial, and MAC
 // and serial normalized without separators; AXIS serial numbers are the
 // camera's MAC without separators) and, separately, by address: the effective
-// HTTP endpoint (host plus any configured http_port), its IP endpoint form,
-// hostname and device UID (case-insensitive). Hardware identity always wins
-// over an address, and an address several targets share names none of them.
+// HTTP endpoint (host plus any configured http_port) and its IP endpoint form
+// (case-insensitive). An address several targets share names none of them.
 type axisTargetBatch struct {
 	Targets []axisTarget
 	byID    map[string]int
@@ -105,7 +104,7 @@ func newAxisTargetBatch(targets []axisTarget, baseCfg Config) axisTargetBatch {
 		}
 		base := axisTargetEndpoint(baseCfg, t)
 		addresses := map[string]struct{}{}
-		for _, candidate := range []string{base, axisEndpointID(base), t.Hostname, t.UID} {
+		for _, candidate := range []string{base, axisEndpointID(base)} {
 			if key := strings.ToLower(strings.TrimSpace(candidate)); key != "" {
 				addresses[key] = struct{}{}
 			}
@@ -175,16 +174,6 @@ func (b axisTargetBatch) lookupAddress(address string) (axisTarget, int) {
 	}
 }
 
-// lookup returns the target identified by vendorCameraID: by hardware
-// identity, and only then by an address exactly one target has.
-func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
-	if target, ok := b.lookupHardware(vendorCameraID); ok {
-		return target, true
-	}
-	target, matches := b.lookupAddress(vendorCameraID)
-	return target, matches == 1
-}
-
 // hardwareNeedle is vendorCameraID normalized for comparison with a camera's
 // reported serial or MAC; an IP endpoint has none.
 func hardwareNeedle(vendorCameraID string) string {
@@ -192,20 +181,6 @@ func hardwareNeedle(vendorCameraID string) string {
 		return ""
 	}
 	return normalizeHexIdentifier(vendorCameraID)
-}
-
-// lookupHost returns the target whose address is host.
-func (b axisTargetBatch) lookupHost(host string) (axisTarget, bool) {
-	needle := strings.TrimSpace(host)
-	if needle == "" {
-		return axisTarget{}, false
-	}
-	for _, t := range b.Targets {
-		if strings.EqualFold(strings.TrimSpace(t.Host), needle) {
-			return t, true
-		}
-	}
-	return axisTarget{}, false
 }
 
 func normalizeHexIdentifier(raw string) string {

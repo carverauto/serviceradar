@@ -92,6 +92,7 @@ func selectAxisTargetAt(ctx context.Context, raw []byte, endpoint string) (conte
 }
 
 func selectAxisTargetBy(ctx context.Context, raw []byte, needle string, addressOnly bool) (context.Context, Config, *axisSourceFailure) {
+	addressOnly = addressOnly || axisEndpointID(needle) != ""
 	cfg, batch, err := decodeTargets(raw)
 	if err != nil {
 		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
@@ -109,10 +110,10 @@ func selectAxisTargetBy(ctx context.Context, raw []byte, needle string, addressO
 }
 
 // locatePagedAxisTarget scans get_target_page pages without loading an entire
-// fleet manifest into Wasm memory at once. A hardware identity match on any
-// page wins at once; an address match is used only once every page has been
-// scanned without a hardware match, and only when one target has it. MAC-less
-// candidates are probed only when nothing matched directly.
+// fleet manifest into Wasm memory at once. An address is matched across every
+// page and used only when exactly one target has it. Any other id is matched
+// by the hardware identity the assignment carries, and otherwise by probing
+// the MAC-less candidates; an address never stands in for hardware identity.
 func locatePagedAxisTarget(
 	ctx context.Context,
 	baseCfg Config,
@@ -150,8 +151,7 @@ func locatePagedAxisTarget(
 			if target, found := batch.lookupHardware(vendorCameraID); found {
 				return resolveLocatedAxisTarget(ctx, baseCfg, target)
 			}
-		}
-		if target, matches := batch.lookupAddress(vendorCameraID); matches != 0 {
+		} else if target, matches := batch.lookupAddress(vendorCameraID); matches != 0 {
 			if matches == 1 && addressMatches == 0 {
 				addressMatch, addressMatches = target, 1
 			} else {
@@ -169,10 +169,10 @@ func locatePagedAxisTarget(
 	if !sawAnyTarget {
 		return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
-	if addressMatches == 1 {
+	if addressOnly && addressMatches == 1 {
 		return resolveLocatedAxisTarget(ctx, baseCfg, addressMatch)
 	}
-	if addressMatches > 1 || addressOnly || len(maclessCandidates) == 0 {
+	if addressOnly || len(maclessCandidates) == 0 {
 		return ctx, baseCfg, notFound
 	}
 	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates, baseCfg), vendorCameraID, false)
@@ -187,9 +187,10 @@ func resolveLocatedAxisTarget(ctx context.Context, baseCfg Config, target axisTa
 }
 
 // locateAxisFleetTarget finds the camera a vendor camera id names inside a
-// fleet assignment by direct identifier lookup, and returns the context
-// and config to contact it with. Only targets the assignment carries no MAC for
-// are probed for their device identity, within the fleet run budget.
+// fleet assignment, and returns the context and config to contact it with. An
+// address is matched only when exactly one target has it. Any other id is
+// matched by the hardware identity the assignment carries, and otherwise only
+// targets it carries no MAC for are probed, within the fleet run budget.
 func locateAxisFleetTarget(
 	ctx context.Context,
 	baseCfg Config,
@@ -208,7 +209,7 @@ func locateAxisFleetTarget(
 		}
 		return ctx, baseCfg, notFound
 	}
-	if target, ok := batch.lookup(vendorCameraID); ok {
+	if target, ok := batch.lookupHardware(vendorCameraID); ok {
 		return resolveLocatedAxisTarget(ctx, baseCfg, target)
 	}
 

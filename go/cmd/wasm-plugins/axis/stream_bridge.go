@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +85,7 @@ func decodeStreamConfig(raw []byte) (StreamConfig, error) {
 
 	relayHost := hostFromRelaySourceURL(stream.Relay.SourceURL)
 	if baseCfg.RuleBindings != nil {
-		target, lookupErr := findStreamTarget(raw, baseCfg, batch, relayHost)
+		target, lookupErr := findStreamTarget(raw, baseCfg, batch, stream.Relay.SourceURL)
 		if lookupErr != nil {
 			return StreamConfig{Relay: stream.Relay}, lookupErr
 		}
@@ -101,34 +104,80 @@ func decodeStreamConfig(raw []byte) (StreamConfig, error) {
 	return stream, nil
 }
 
-func findStreamTarget(raw []byte, baseCfg Config, batch axisTargetBatch, relayHost string) (axisTarget, error) {
-	if relayHost == "" {
+// findStreamTarget returns the one target whose resolved RTSP endpoint (host
+// and rtsp_port) the relay source URL names, inline or across every target
+// page. A relay endpoint several targets share selects none of them.
+func findStreamTarget(raw []byte, baseCfg Config, batch axisTargetBatch, relaySourceURL string) (axisTarget, error) {
+	endpoint := relayRTSPEndpoint(relaySourceURL)
+	if endpoint == "" {
 		return axisTarget{}, errStreamTargetNotFound
 	}
-	if target, ok := batch.lookupHost(relayHost); ok {
-		return target, nil
+	var found axisTarget
+	matches := 0
+	collect := func(targets []axisTarget) {
+		for _, t := range targets {
+			if targetRTSPEndpoint(baseCfg, t) == endpoint {
+				found = t
+				matches++
+			}
+		}
 	}
 	if len(batch.Targets) > 0 {
-		return axisTarget{}, errStreamTargetNotFound
-	}
-	layout := inspectPluginInputsLayout(raw)
-	if !layout.isEnvelope {
-		return axisTarget{}, errStreamTargetNotFound
-	}
-	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
-	pager := newHostTargetPager(layout, pageSize, baseCfg)
-	for {
-		page, ok, err := pager.Next()
-		if err != nil {
-			return axisTarget{}, err
-		}
-		if !ok {
+		collect(batch.Targets)
+	} else {
+		layout := inspectPluginInputsLayout(raw)
+		if !layout.isEnvelope {
 			return axisTarget{}, errStreamTargetNotFound
 		}
-		if target, found := (axisTargetBatch{Targets: page.Targets}).lookupHost(relayHost); found {
-			return target, nil
+		pageSize, _ := effectiveFleetBatchSettings(baseCfg)
+		pager := newHostTargetPager(layout, pageSize, baseCfg)
+		for {
+			page, ok, err := pager.Next()
+			if err != nil {
+				return axisTarget{}, err
+			}
+			if !ok {
+				break
+			}
+			collect(page.Targets)
 		}
 	}
+	if matches != 1 {
+		return axisTarget{}, errStreamTargetNotFound
+	}
+	return found, nil
+}
+
+func relayRTSPEndpoint(sourceURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(sourceURL))
+	if err != nil {
+		return ""
+	}
+	return rtspEndpointKey(parsed.Hostname(), parsed.Port())
+}
+
+func targetRTSPEndpoint(baseCfg Config, t axisTarget) string {
+	cfg, err := resolveTargetConfig(baseCfg, t)
+	if err != nil {
+		cfg = baseCfg
+		cfg.Host = t.Host
+	}
+	port := ""
+	if cfg.RTSPPort > 0 {
+		port = strconv.Itoa(cfg.RTSPPort)
+	}
+	return rtspEndpointKey(stripHostPort(cfg.Host), port)
+}
+
+func rtspEndpointKey(host, port string) string {
+	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if host == "" {
+		return ""
+	}
+	if port == "" {
+		port = strconv.Itoa(defaultAxisRTSPPort)
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func buildAxisStreamSourceURL(cfg StreamConfig) string {
