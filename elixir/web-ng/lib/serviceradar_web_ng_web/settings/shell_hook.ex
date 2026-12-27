@@ -8,6 +8,10 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
   `ServiceRadarWebNGWeb.Settings.Catalog.view_for_path/1` — never a hand-typed
   `current_path`.
 
+  Shared status cards and pending-approval badges require database reads,
+  so the shell loads them only after LiveView connects. Pages with their
+  own metrics suppress the shared strip even during the static render.
+
   It is a strict no-op for any path that does not resolve to a catalog view
   (e.g. non-Settings pages that happen to share the same `live_session`).
   """
@@ -107,9 +111,6 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
     end
   end
 
-  # Compute the CONTEXTUAL status cards for the active view. The result is either
-  # `:suppressed` (page renders its own metrics) or a list of `%{title, value}`
-  # cards resolved from view → parent-group → category.
   defp maybe_load_stats(socket, %{has_own_stats: true}, false),
     do: assign(socket, :settings_stats, :suppressed)
 
