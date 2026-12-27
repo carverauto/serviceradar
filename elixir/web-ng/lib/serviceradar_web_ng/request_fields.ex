@@ -15,4 +15,19 @@ defmodule ServiceRadarWebNG.RequestFields do
   @spec cast_uuid(term()) :: {:ok, Ecto.UUID.t()} | :error
   def cast_uuid(value) when is_binary(value) and byte_size(value) == 36, do: Ecto.UUID.cast(value)
   def cast_uuid(_value), do: :error
+
+  @spec cast_uuid_list([term()]) :: {:ok, [Ecto.UUID.t()]} | :error
+  def cast_uuid_list(values) when is_list(values) do
+    values
+    |> Enum.reduce_while({:ok, []}, fn value, {:ok, acc} ->
+      case cast_uuid(value) do
+        {:ok, uuid} -> {:cont, {:ok, [uuid | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, uuids} -> {:ok, uuids |> Enum.reverse() |> Enum.uniq()}
+      :error -> :error
+    end
+  end
 end

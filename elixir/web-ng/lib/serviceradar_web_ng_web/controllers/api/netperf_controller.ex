@@ -610,19 +610,9 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         {:ok, nil}
 
       {:ok, ids} when is_list(ids) ->
-        ids
-        |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
-          case RequestFields.cast_uuid(id) do
-            {:ok, uuid} ->
-              {:cont, {:ok, [uuid | acc]}}
-
-            :error ->
-              {:halt, {:error, :invalid_request, "responder_ids must be an array of valid 36-character UUID strings"}}
-          end
-        end)
-        |> case do
-          {:ok, uuids} -> {:ok, uuids |> Enum.reverse() |> Enum.uniq()}
-          error -> error
+        case RequestFields.cast_uuid_list(ids) do
+          {:ok, uuids} -> {:ok, uuids}
+          :error -> {:error, :invalid_request, "responder_ids must be an array of valid 36-character UUID strings"}
         end
 
       {:ok, _} ->

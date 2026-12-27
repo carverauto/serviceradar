@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   def handle_event("run_mtr", %{"mtr" => mtr_params}, socket) do
     target = String.trim(mtr_params[Config.payload_target_key()] || "")
     agent_id = mtr_params[Config.payload_agent_id_key()] || ""
-    protocol = Bulk.normalize_protocol(Map.get(mtr_params, Config.payload_protocol_key(), Config.protocol_icmp()))
+    protocol = Map.get(mtr_params, Config.payload_protocol_key())
 
     cond do
       target == "" -> {:noreply, assign(socket, :mtr_error, "Target is required")}
@@ -91,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   end
 
   def handle_event("run_again", %{"target" => target, "agent_id" => agent_id} = params, socket) do
-    protocol = Bulk.normalize_protocol(Map.get(params, Config.payload_protocol_key(), Config.protocol_icmp()))
+    protocol = Map.get(params, Config.payload_protocol_key())
     dispatch_mtr(socket, agent_id, target, protocol, false)
   end
 

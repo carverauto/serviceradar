@@ -81,20 +81,12 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
         {:error, :empty_selection}
 
       raw when is_list(raw) ->
-        raw
-        |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
-          case RequestFields.cast_uuid(id) do
-            {:ok, uuid} ->
-              {:cont, {:ok, [uuid | acc]}}
+        case RequestFields.cast_uuid_list(raw) do
+          {:ok, uuids} ->
+            {:ok, uuids}
 
-            :error ->
-              {:halt,
-               {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must contain valid 36-character UUIDs"}}}
-          end
-        end)
-        |> case do
-          {:ok, uuids} -> {:ok, uuids |> Enum.reverse() |> Enum.uniq()}
-          error -> error
+          :error ->
+            {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must contain valid 36-character UUIDs"}}
         end
 
       _other ->

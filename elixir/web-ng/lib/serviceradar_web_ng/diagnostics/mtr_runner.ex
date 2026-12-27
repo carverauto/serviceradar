@@ -203,7 +203,6 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     if value in MtrOptions.protocols(), do: {:ok, value}, else: {:error, :invalid_protocol}
   end
 
-  defp parse_protocol(value, false) when value in [nil, ""], do: {:ok, MtrOptions.protocol_icmp()}
   defp parse_protocol(value, false), do: {:ok, normalize_protocol(value)}
 
   defp parse_execution_profile(:absent, true), do: {:ok, MtrOptions.execution_profile_fast()}
@@ -212,7 +211,6 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     if value in MtrOptions.execution_profiles(), do: {:ok, value}, else: {:error, :invalid_execution_profile}
   end
 
-  defp parse_execution_profile(value, false) when value in [nil, ""], do: {:ok, MtrOptions.execution_profile_fast()}
   defp parse_execution_profile(value, false), do: {:ok, normalize_execution_profile(value)}
 
   defp parse_bounded_int(:absent, default, _min, _max, true, _err), do: {:ok, default}
