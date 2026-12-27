@@ -1085,6 +1085,7 @@ class CameraRecordingsController extends ChangeNotifier {
           clearCurrentBlockIndex: nextBlockIndex == null,
           currentPosition: Duration.zero,
           clearError: true,
+          overlayDetections: List.unmodifiable(_playbackSeedDetections),
         ),
       );
       unawaited(

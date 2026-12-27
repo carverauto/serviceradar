@@ -1128,7 +1128,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _seekTarget = target;
     _notifyDetailChanged();
     final seek = _seekChain.then((ok) async {
-      if (!ok || !identical(_hlsPlayer, player) || _isActiveRecordingFailed) {
+      if (!ok ||
+          !identical(_hlsPlayer, player) ||
+          _isActiveRecordingFailed ||
+          _renewingTicket ||
+          player.hasError ||
+          _isInlineHlsDeferred) {
         return false;
       }
       await player.seekTo(target);
