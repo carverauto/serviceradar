@@ -130,7 +130,7 @@ defmodule ServiceRadar.Webhooks.Ingress do
         result
       end
     end
-    |> Repo.transaction(timeout: max(remaining(deadline), 1))
+    |> transaction(remaining(deadline))
     |> case do
       {:ok, result} -> result
       {:error, :deadline} -> :unavailable
@@ -139,6 +139,9 @@ defmodule ServiceRadar.Webhooks.Ingress do
     error in [Postgrex.Error, DBConnection.ConnectionError] ->
       if timed_out?(error), do: :unavailable, else: reraise(error, __STACKTRACE__)
   end
+
+  defp transaction(_fun, 0), do: {:error, :deadline}
+  defp transaction(fun, timeout), do: Repo.transaction(fun, timeout: timeout)
 
   defp timed_out?(%Postgrex.Error{postgres: %{code: code}}),
     do: code in [:lock_not_available, :query_canceled]
