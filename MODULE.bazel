@@ -183,12 +183,12 @@ erlang_config_ext = use_extension("@rules_erlang//bzlmod:extensions.bzl", "erlan
 # the constraint it also wins resolution on darwin, and `bazel run` of any Elixir target dies
 # with "Exit 126: cannot execute" -- which reads as a broken target, not a wrong toolchain.
 erlang_config_ext.prebuilt_erlang_from_hex_builds(
-    name = "otp_29_1_3",
+    name = "otp_29_2",
     arch = "amd64",
     exec_compatible_with = ["@platforms//os:linux"],
     os = "ubuntu-24.04",
-    sha256 = "1436e790ad4d3d0e8737c3f81010df48460be8bb981b24395ffdb50eb2bdf322",
-    version = "29.1.3",
+    sha256 = "ae41f072f9a07336cdd921c8f53eb81c12ae8fc6d9140dd6c17703f2b51ca30b",
+    version = "29.2",
 )
 
 # macOS builds OTP from source because there is nothing to download: builds.hex.pm publishes
@@ -201,10 +201,10 @@ erlang_config_ext.prebuilt_erlang_from_hex_builds(
 # Only local `bazel run`/`bazel test` of an Elixir target needs an OTP that runs on the host;
 # every sanctioned workflow goes through --config=ci and executes on Linux executors.
 erlang_config_ext.internal_erlang_from_github_release(
-    name = "otp_29_1_3_darwin",
+    name = "otp_29_2_darwin",
     exec_compatible_with = ["@platforms//os:macos"],
-    sha256 = "44d8ee7f0964537ddb328fe2f6307d3338c3fdd1b2826938d490907771ba70d2",
-    version = "29.1.3",
+    sha256 = "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+    version = "29.2",
 )
 use_repo(erlang_config_ext, "erlang_config")
 
@@ -221,7 +221,7 @@ elixir_config_ext.prebuilt_elixir_from_hex_builds(
 )
 use_repo(elixir_config_ext, "elixir_config")
 
-# The arm64 counterpart is @otp_29_1_3_linux_arm64, declared with the other http_archives below.
+# The arm64 counterpart is @otp_29_2_linux_arm64, declared with the other http_archives below.
 # It is a shipped payload, not a toolchain, so it is deliberately not registered here.
 
 # Linux first: it is the one every action resolves. The darwin pair is only reachable on a
@@ -240,10 +240,10 @@ register_toolchains("//build:mix_payloads")
 register_toolchains("//build/elixir_proto:elixir_proto")
 
 register_toolchains(
-    "@erlang_config//otp_29_1_3:toolchain_major",
-    "@erlang_config//otp_29_1_3:toolchain_major_minor",
-    "@erlang_config//otp_29_1_3_darwin:toolchain_major",
-    "@erlang_config//otp_29_1_3_darwin:toolchain_major_minor",
+    "@erlang_config//otp_29_2:toolchain_major",
+    "@erlang_config//otp_29_2:toolchain_major_minor",
+    "@erlang_config//otp_29_2_darwin:toolchain_major",
+    "@erlang_config//otp_29_2_darwin:toolchain_major_minor",
     "@elixir_config//elixir_1_20_5:toolchain",
 )
 
@@ -251,8 +251,8 @@ register_toolchains(
 # upstream rules_erlang \"external\" toolchains that rely on host OTP).
 toolchain_resolution_overrides = {
     "@rules_erlang//tools:toolchain_type": [
-        "@erlang_config//otp_29_1_3:toolchain_major",
-        "@erlang_config//otp_29_1_3:toolchain_major_minor",
+        "@erlang_config//otp_29_2:toolchain_major",
+        "@erlang_config//otp_29_2:toolchain_major_minor",
     ],
 }
 
@@ -1055,7 +1055,7 @@ http_archive(
 # second registration would be ambiguous rather than selective.
 
 http_archive(
-    name = "otp_29_1_3_linux_arm64",
+    name = "otp_29_2_linux_arm64",
     build_file_content = """
 # `Install` is the archive's only top-level FILE, so its $(location) parent is the OTP root --
 # which a filegroup of 30k files in unspecified order cannot give you.
@@ -1076,26 +1076,26 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """,
-    sha256 = "92f62a6f1404fac2d33fb121eaa5cd1713a1d74c21be238a94c76e9b3db65f6e",
-    strip_prefix = "OTP-29.1.3",
-    urls = ["https://builds.hex.pm/builds/otp/arm64/ubuntu-24.04/OTP-29.1.3.tar.gz"],
+    sha256 = "37cac958c6e82708d08018d0a5915a18b41367c8b8791976ff69a1d91a16371d",
+    strip_prefix = "OTP-29.2",
+    urls = ["https://builds.hex.pm/builds/otp/arm64/ubuntu-24.04/OTP-29.2.tar.gz"],
 )
 
-# Ubuntu 24.04's OTP build uses OpenSSL 3.0. Use the matching OTP 29.1.3
+# Ubuntu 24.04's OTP build uses OpenSSL 3.0. Use the matching OTP 29.2
 # crypto NIFs from the Ubuntu 26.04 archives, whose binaries require at most
 # GLIBC_2.14 on amd64 and GLIBC_2.17 on arm64. The rest of OTP comes from
 # the Ubuntu 24.04 archives above.
 [
     http_archive(
-        name = "otp_29_1_3_crypto_" + arch,
+        name = "otp_29_2_crypto_" + arch,
         build_file_content = 'exports_files(["crypto.so", "crypto_callback.so"])',
         sha256 = sha256,
-        strip_prefix = "OTP-29.1.3/lib/crypto-5.10.1/priv/lib",
-        urls = ["https://builds.hex.pm/builds/otp/{}/ubuntu-26.04/OTP-29.1.3.tar.gz".format(arch)],
+        strip_prefix = "OTP-29.2/lib/crypto-5.11/priv/lib",
+        urls = ["https://builds.hex.pm/builds/otp/{}/ubuntu-26.04/OTP-29.2.tar.gz".format(arch)],
     )
     for arch, sha256 in [
-        ("amd64", "f4f305ec4d80c3840493c690989de783a0a1f88aa976346d8d068cf7d573b1e6"),
-        ("arm64", "dc9f8ff0517a9a6db01fb60361359afbdf7886d7023f321b58f1127be6fa92e4"),
+        ("amd64", "520a060a765e20a846bca867c263fc1c0474914deb1bf64f905a264bf333d9b9"),
+        ("arm64", "d68592129f2782f93fe99cec5a8c2577bd972251380423c4f295f6029949b7f8"),
     ]
 ]
 
