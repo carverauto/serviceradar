@@ -5,6 +5,30 @@
 - Setting a controller's sync token on an update now also sets the deprecated
   `credential_secret_id`, and the reverse.
 
+## Ansible Git catalog
+
+- A failed Git catalog sync now records every `fatal:` and `error:` line
+  that fits the summary, replaces credentials in addresses and proxy
+  values, and reports a cache directory that cannot be created. Matching
+  stored playbooks to repository links reads only their IDs and paths.
+
+## Linux package upgrades
+
+- The NATS post-install scripts prepare `/var/lib/nats`, its `jetstream`
+  directory, `/var/log/nats`, and the two log files before they start or
+  restart the service, and stop if one of them is a symbolic link or a log
+  file is not a regular file. The RPM built from the spec sets mode 750
+  on these three directories and the two log files. It no longer changes
+  permissions recursively. Both installers stop if they cannot set ownership
+  on those five paths. They warn and continue if the recursive ownership
+  change fails, which can happen when a running server removes a file.
+- Netprobe now also refuses to start if `/run/serviceradar` or
+  `/var/lib/serviceradar` itself is a symbolic link, in addition to the
+  `netprobe` directory in each of them. Replace the link with a real
+  directory before restarting the service.
+- The post-install scripts still accept `/var`, `/var/lib`, `/var/log`, and
+  `/etc` themselves as symbolic links.
+
 # ServiceRadar v1.15.1
 
 This patch release eliminates the top PostgreSQL lock contention and query
@@ -66,32 +90,15 @@ release and CI wall time.
   `agent.json`, and collector configuration files. The NATS RPM skips the
   remaining post-install steps if the configuration directory or its
   `certs` directory is a link. Datasvc and sync skip link targets within
-  the configuration tree. `/var`, `/var/lib`, `/var/log`, and `/etc`
-  themselves may still be links.
-- The NATS post-install scripts prepare `/var/lib/nats`, its `jetstream`
-  directory, `/var/log/nats`, and the two log files before they start or
-  restart the service, and stop if one of them is a symbolic link or a log
-  file is not a regular file. The RPM built from the spec sets mode 750
-  on these three directories and the two log files. It no longer changes
-  permissions recursively. Both installers stop if they cannot set ownership
-  on those five paths. They warn and continue if the recursive ownership
-  change fails, which can happen when a running server removes a file.
+  the configuration tree.
 - While an installer holds a shared directory as root, running agents and
   collectors cannot create or rename entries directly in it. An interrupted
   install can leave locked directories owned by root. Replace any rejected
   links with real directories or files and rerun the package installation
   to finish setting ownership.
-- Netprobe refuses to start if `/run/serviceradar`,
-  `/var/lib/serviceradar`, or the `netprobe` directory in either of them
-  is a symbolic link. Replace the link with a real directory before
-  restarting the service.
-
-## Ansible Git catalog
-
-- A failed Git catalog sync now records every `fatal:` and `error:` line
-  that fits the summary, replaces credentials in addresses and proxy
-  values, and reports a cache directory that cannot be created. Matching
-  stored playbooks to repository links reads only their IDs and paths.
+- Netprobe refuses to start if `/run/serviceradar/netprobe` or
+  `/var/lib/serviceradar/netprobe` is a symbolic link. Replace the link
+  with a real directory before restarting the service.
 
 # ServiceRadar v1.15.0
 
