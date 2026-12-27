@@ -264,10 +264,8 @@ fn start_capture(
     dpi_gate: Arc<DpiEventGate>,
 ) -> Result<CaptureRuntimes> {
     let mut default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
-    *default_route_capture |= config
-        .capture_interfaces
-        .iter()
-        .any(|interface| default_route_carriers.contains(interface));
+    *default_route_capture |=
+        default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
     let (interfaces, unresolved_mirrors, mirror_resolution) = resolve_capture_interfaces(
         &config.capture_interfaces,
         &default_route_carriers,
@@ -334,7 +332,8 @@ fn start_capture(
     };
     default_route_carriers.carriers.extend(binding.confirmed);
     tap_interfaces.extend(binding.promoted);
-    *default_route_capture |= !tap_interfaces.is_empty();
+    *default_route_capture |=
+        default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
     let has_tap = !tap_interfaces.is_empty();
     let tap_names = interface_names(&tap_interfaces);
     let mirror_names = interface_names(&binding.mirrors);
@@ -1282,6 +1281,15 @@ impl DefaultRouteCarriers {
         self.carriers.contains(interface)
     }
 
+    // Whether a capture failure may fall back to attribution-only: only a
+    // confirmed default-route carrier qualifies, never the conservative
+    // treatment of every interface when discovery is incomplete.
+    fn confirms_any_carrier(&self, interfaces: &[String]) -> bool {
+        interfaces
+            .iter()
+            .any(|interface| self.is_confirmed_carrier(interface))
+    }
+
     fn ensure_none_of(&self, interfaces: &[String]) -> Result<()> {
         if let Some(interface) = interfaces.iter().find(|name| self.contains(name)) {
             anyhow::bail!(
@@ -1372,15 +1380,17 @@ where
     F: FnOnce() -> io::Result<HashMap<u32, NexthopObject>>,
 {
     let mut ifindexes = routes.ifindexes;
-    if !routes.nexthop_ids.is_empty() {
-        match dump_nexthops()
-            .and_then(|nexthops| resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops))
-        {
-            Ok(resolved) => ifindexes.extend(resolved),
-            Err(err) => return (ifindexes, Err(err)),
-        }
+    if routes.nexthop_ids.is_empty() {
+        return (ifindexes, Ok(()));
     }
-    (ifindexes, Ok(()))
+    match dump_nexthops() {
+        Ok(nexthops) => {
+            let (resolved, status) = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops);
+            ifindexes.extend(resolved);
+            (ifindexes, status)
+        }
+        Err(err) => (ifindexes, Err(err)),
+    }
 }
 
 fn netlink_dump<F: FnMut(u16, &[u8])>(request: &[u8], mut on_message: F) -> io::Result<()> {
@@ -1689,27 +1699,32 @@ fn collect_nexthop(msg_type: u16, payload: &[u8], out: &mut HashMap<u32, Nexthop
 // Expands nexthop ids (and nested groups) into output interfaces. An id absent
 // from the dump is an error so discovery is reported incomplete instead of
 // silently leaving that default-route interface unprotected.
+// Resolves every reachable nexthop object to its output interfaces. A missing
+// object marks the result incomplete without discarding the interfaces the
+// other objects resolved to.
 fn resolve_nexthop_ifindexes(
     ids: &[u32],
     nexthops: &HashMap<u32, NexthopObject>,
-) -> io::Result<Vec<u32>> {
+) -> (Vec<u32>, io::Result<()>) {
     let mut ifindexes = Vec::new();
+    let mut status = Ok(());
     let mut visited = HashSet::new();
     let mut pending = ids.to_vec();
     while let Some(id) = pending.pop() {
         if !visited.insert(id) {
             continue;
         }
-        let nexthop = nexthops.get(&id).ok_or_else(|| {
-            io::Error::new(
+        let Some(nexthop) = nexthops.get(&id) else {
+            status = Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("default route nexthop object {id} is missing from the nexthop dump"),
-            )
-        })?;
+            ));
+            continue;
+        };
         ifindexes.extend(nexthop.oif);
         pending.extend(&nexthop.group);
     }
-    Ok(ifindexes)
+    (ifindexes, status)
 }
 
 fn sysfs_lower_devices(interface: &str) -> Vec<String> {
@@ -2987,10 +3002,9 @@ mod mode_tests {
         nexthops.extend_from_slice(&done_msg());
         let nexthops = parse_nexthop_dump(&nexthops);
 
-        assert_eq!(
-            resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops).unwrap(),
-            vec![7]
-        );
+        let (resolved, status) = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops);
+        status.unwrap();
+        assert_eq!(resolved, vec![7]);
     }
 
     #[test]
@@ -3010,14 +3024,58 @@ mod mode_tests {
         stream.extend_from_slice(&done_msg());
         let nexthops = parse_nexthop_dump(&stream);
 
-        let ifindexes: HashSet<u32> = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops)
-            .unwrap()
-            .into_iter()
-            .collect();
+        let (resolved, status) = resolve_nexthop_ifindexes(&routes.nexthop_ids, &nexthops);
+        status.unwrap();
+        let ifindexes: HashSet<u32> = resolved.into_iter().collect();
         assert_eq!(ifindexes, HashSet::from([2, 3]));
 
-        let missing = resolve_nexthop_ifindexes(&[99], &nexthops).unwrap_err();
-        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let (resolved, status) = resolve_nexthop_ifindexes(&[21, 99], &nexthops);
+        assert_eq!(resolved, vec![2]);
+        assert_eq!(status.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn missing_nexthop_object_keeps_interfaces_of_resolved_objects_as_confirmed_carriers() {
+        let routes = DefaultRoutes {
+            ifindexes: Vec::new(),
+            nexthop_ids: vec![10, 11],
+        };
+        let mut nexthops = HashMap::new();
+        nexthops.insert(
+            10,
+            NexthopObject {
+                oif: Some(7),
+                group: Vec::new(),
+            },
+        );
+        let (resolved, status) = default_route_ifindexes(routes, || Ok(nexthops));
+        assert_eq!(resolved, vec![7]);
+        let status = status.unwrap_err();
+        assert_eq!(status.kind(), std::io::ErrorKind::NotFound);
+
+        let carriers = DefaultRouteCarriers::from_discovery(
+            HashSet::from(["eth-policy1".to_owned()]),
+            Err(status),
+            HashSet::new,
+            HashSet::new(),
+            no_lower,
+        );
+        assert!(carriers.is_confirmed_carrier("eth-policy1"));
+        assert!(!carriers.is_confirmed_carrier("eth-mirror1"));
+        assert!(carriers.contains("eth-mirror1"));
+    }
+
+    #[test]
+    fn incomplete_discovery_alone_never_permits_attribution_only_fallback() {
+        let mirror_only = names(&["eth-mirror1"]);
+        let incomplete = incomplete_carriers();
+        assert!(incomplete.contains("eth-mirror1"));
+        assert!(!incomplete.confirms_any_carrier(&mirror_only));
+
+        let mixed = names(&["eth0", "eth-mirror1"]);
+        let confirmed = known_carriers(&["eth0"]).merge(incomplete_carriers());
+        assert!(confirmed.confirms_any_carrier(&mixed));
+        assert!(!confirmed.confirms_any_carrier(&mirror_only));
     }
 
     #[test]
