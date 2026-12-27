@@ -248,8 +248,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
           },
           ["review_digest", "sites"]
         ),
-      "AnsibleMaintenanceSite" =>
-        object(maintenance_site_properties(), Map.keys(maintenance_site_properties())),
+      "AnsibleMaintenanceSite" => object(maintenance_site_properties(), Map.keys(maintenance_site_properties())),
       "AnsibleMaintenanceApproval" =>
         object(%{"binding_ids" => %{"type" => "array", "items" => uuid()}}, ["binding_ids"]),
       "AnsibleOperationList" => %{"type" => "array", "items" => ref("AnsibleOperation")},

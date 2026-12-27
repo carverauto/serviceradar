@@ -31,8 +31,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
 
   def create_binding(conn, params), do: respond(conn, automation().create_binding(scope(conn), params), :created)
 
-  def prepare_maintenance(conn, params),
-    do: respond(conn, automation().prepare_maintenance(scope(conn), params))
+  def prepare_maintenance(conn, params), do: respond(conn, automation().prepare_maintenance(scope(conn), params))
 
   def approve_maintenance(conn, params),
     do: respond(conn, automation().approve_maintenance(scope(conn), params), :created)
@@ -85,8 +84,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
               :revoke_binding,
               :prepare_maintenance,
               :approve_maintenance
-            ],
-       do: "ansible.controllers.manage"
+            ], do: "ansible.controllers.manage"
 
   defp permission(:bindings), do: "ansible.catalog.view"
   defp permission(_action), do: "ansible.runs.view"

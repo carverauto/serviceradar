@@ -151,8 +151,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationControllerTest do
   test "maintenance review accepts only playbook IDs and the review digest", c do
     for {fun, params} <- [
           {:prepare_maintenance, %{"playbook_ids" => [], "inventory_id" => 8}},
-          {:approve_maintenance,
-           %{"playbook_ids" => [], "expected_review_digest" => "d", "approval_ttl_seconds" => 60}}
+          {:approve_maintenance, %{"playbook_ids" => [], "expected_review_digest" => "d", "approval_ttl_seconds" => 60}}
         ] do
       assert {:error, :unreviewed_request_fields} = apply(AnsibleAutomation, fun, [c.scope, params])
     end

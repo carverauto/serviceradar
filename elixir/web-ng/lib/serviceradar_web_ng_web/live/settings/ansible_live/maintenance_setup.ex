@@ -103,7 +103,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.MaintenanceSetup do
           </p>
           <div :for={site <- @review.sites}>
             <strong>{site.inventory}</strong>
-            · {site.controller} · signs in as <code>{site.account}</code> ({site.credential})
+            · {site.controller} · signs in as <code>{site.account}</code>
+            ({site.credential})
             <details>
               <summary class="cursor-pointer">
                 {length(site.devices)} eligible devices · {site.template}
