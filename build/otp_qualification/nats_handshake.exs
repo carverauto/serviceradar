@@ -9,7 +9,7 @@ defmodule NatsHandshake do
   def run do
     "29" = System.otp_release()
     "1.20.5" = System.version()
-    ~c"17.1.2" = :erlang.system_info(:version)
+    ~c"17.1.3" = :erlang.system_info(:version)
 
     {:ok, _apps} = Application.ensure_all_started(:ssl)
     {:ok, _apps} = Application.ensure_all_started(:gnat)
