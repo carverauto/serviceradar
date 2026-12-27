@@ -1192,12 +1192,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   def sanitize_awx_payload(payload), do: payload
 
   defp sanitize_awx_envelope(envelope, payload) do
-    context = with_inherited_source(envelope, payload)
+    envelope = with_inherited_source(envelope, payload)
 
     Enum.reduce(["devices", "assets"], envelope, fn key, acc ->
       case Map.get(acc, key) do
         list when is_list(list) ->
-          Map.put(acc, key, Enum.map(list, &sanitize_awx_device(&1, context)))
+          Map.put(acc, key, Enum.map(list, &sanitize_awx_device(&1, envelope)))
 
         _ ->
           acc
@@ -1463,12 +1463,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp admit_awx_phase_a(entry, owners, holders, actor) do
     owner_uid = Map.get(owners, {entry.partition, entry.scoped_primary})
-
-    attachment =
-      resolve_awx_attachment(entry, owner_uid, awx_entry_holders(entry, holders), actor)
+    entry_holders = awx_entry_holders(entry, holders)
+    attachment = resolve_awx_attachment(entry, owner_uid, entry_holders, actor)
 
     entry
     |> Map.put(:owner_uid, owner_uid)
+    |> Map.put(:macs_held?, entry_holders != [])
     |> Map.merge(attachment)
     |> classify_awx_entry()
   end
@@ -1617,12 +1617,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
   end
 
-  # An observation reporting no admissible MAC carries no holder evidence, so only the others
-  # choose the MAC-holder attachment.
+  # An observation reporting no admissible MAC, or only MACs no device holds, carries no holder
+  # evidence, so only the others choose the MAC-holder attachment; its MACs still count in Q8.
   defp scoped_group_decision(group) do
     receiver_uids =
       group
-      |> Enum.reject(&(&1.admissible_macs == []))
+      |> Enum.filter(& &1.macs_held?)
       |> Enum.map(& &1.receiver_uid)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()

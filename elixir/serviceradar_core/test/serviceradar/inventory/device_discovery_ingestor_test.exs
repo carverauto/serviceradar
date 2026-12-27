@@ -1119,6 +1119,33 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       refute_received :unexpected_retirement
     end
 
+    test "is fenced when its envelope inherits the AWX source from the payload" do
+      parent = self()
+
+      assert {:settled, :stale_awx_membership_generation,
+              %{
+                controller_id: @controller_id,
+                source_generation: 10,
+                recorded_generation: 20
+              }} =
+               DeviceDiscoveryIngestor.ingest(
+                 %{
+                   "source" => "awx",
+                   "device_discovery" => [Map.delete(versioned_awx_envelope(), "source")]
+                 },
+                 %{},
+                 actor: :actor,
+                 membership_transaction: fn [%{controller_id: @controller_id}], _ingest ->
+                   {:ok, {:superseded, [@superseded]}}
+                 end,
+                 emit_state_events: fn _events -> send(parent, :unexpected_state_events) end,
+                 retire_absent: fn _controller_id -> send(parent, :unexpected_retirement) end
+               )
+
+      refute_received :unexpected_state_events
+      refute_received :unexpected_retirement
+    end
+
     test "refuses when its payload carries another envelope that was not ruled on" do
       other_source = %{
         "schema" => "serviceradar.device_discovery.v1",

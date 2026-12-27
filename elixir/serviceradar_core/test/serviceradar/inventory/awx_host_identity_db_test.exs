@@ -1084,6 +1084,67 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
+    for with_rival? <- [false, true] do
+      test "an unheld-MAC observation follows its host's merge (rival: #{with_rival?})",
+           %{actor: actor, suffix: suffix} do
+        holder_uid =
+          create_device!(actor, %{hostname: "swept-u#{suffix}", discovery_sources: ["sweep"]})
+
+        held_mac = mac(suffix, 27)
+        unseen_mac = mac(suffix, 28)
+        register_mac!(actor, holder_uid, held_mac)
+        {owner_uid, scoped_id} = create_awx_record!(actor, suffix * 10 + 9)
+        rival_id = "awx:v2:ctrl-rival-#{suffix}:host:1"
+
+        observations =
+          [
+            %{"integration_id" => scoped_id, "mac_addresses" => [held_mac]},
+            %{"integration_id" => scoped_id, "mac_addresses" => [unseen_mac]}
+          ] ++
+            if unquote(with_rival?),
+              do: [%{"integration_id" => rival_id, "mac_addresses" => [unseen_mac]}],
+              else: []
+
+        payload = awx_batch_payload(observations)
+
+        assert :ok =
+                 DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+        unseen = String.upcase(String.replace(unseen_mac, ":", ""))
+
+        decisions =
+          Repo.query!(
+            """
+            SELECT device_uids FROM platform.identity_decisions
+            WHERE decision_kind = 'policy_block'
+              AND reason = 'ambiguous_awx_mac_owners'
+              AND subject = $1
+            """,
+            [unseen]
+          ).rows
+
+        mac_owners =
+          Repo.query!(
+            """
+            SELECT device_id FROM platform.device_identifiers
+            WHERE identifier_type = 'mac' AND identifier_value = $1
+            """,
+            [unseen]
+          ).rows
+
+        if unquote(with_rival?) do
+          assert_not_merged(owner_uid, holder_uid)
+          assert [[[_, _]]] = decisions
+          assert mac_owners == []
+        else
+          refute live?(owner_uid)
+          assert integration_owner(scoped_id) == holder_uid
+          assert decisions == []
+          assert mac_owners == [[holder_uid]]
+        end
+      end
+    end
+
     test "a Q8 refusal strips a refused MAC reported in a root Proxmox NIC field",
          %{actor: actor, suffix: suffix} do
       shared_mac = mac(suffix, 24)
