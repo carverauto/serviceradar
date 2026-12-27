@@ -114,11 +114,16 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       parent = self()
       payload = SnapshotPublisher.encode_oui_snapshot(%{"00:1A:2B" => "Example Vendor"})
 
-      {:ok, manifest} =
-        SnapshotPublisher.publish("oui_table", 3, payload,
+      {:ok, manifest, 8} =
+        SnapshotPublisher.publish_with_revision("oui_table", 3, payload,
+          expected_revision: 7,
+          kv_put_cas: fn bucket, key, value, 7 ->
+            send(parent, {:write, :cas, bucket, key, value})
+            {:ok, 8}
+          end,
           published_at_ns: 42,
           kv_put: fn bucket, key, value ->
-            send(parent, {:kv_put, bucket, key, value})
+            send(parent, {:write, :payload, bucket, key, value})
             :ok
           end,
           object_put: fn bucket, object, value ->
@@ -129,8 +134,9 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
 
       digest = Base.encode16(:crypto.hash(:sha256, payload), case: :lower)
       key = "oui_table.v3.#{digest}.payload"
-      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", ^key, ^payload}
-      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", "oui_table", manifest_json}
+      assert_receive {:write, kind, bucket, first, bytes}
+      assert {kind, bucket, first, bytes} == {:payload, "SERVICERADAR_WRITER_SNAPSHOTS", key, payload}
+      assert_receive {:write, :cas, ^bucket, "oui_table", manifest_json}
       assert Jason.decode!(manifest_json) == manifest
     end
 

@@ -56,3 +56,6 @@ mod update_capnp {
 mod arancini {
     include!("../../../elixir/serviceradar_srql/native/srql_nif/src/arancini.rs");
 }
+
+#[cfg(test)]
+mod test_nats;

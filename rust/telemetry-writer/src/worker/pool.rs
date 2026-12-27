@@ -55,6 +55,7 @@ impl WorkerPool {
             snapshots: Arc::clone(&snapshots),
             cutover_gate: Arc::clone(&cutover_gate),
             shutting_down: AtomicBool::new(false),
+            shutdown_deadline: Default::default(),
         });
         let (shutdown_tx, _) = watch::channel(false);
         Self {
@@ -96,6 +97,9 @@ impl WorkerPool {
 
     /// Triggers graceful shutdown across every thread; readiness drops at once.
     pub fn request_shutdown(&self) {
+        self.health_state.shutdown_deadline.get_or_init(|| {
+            std::time::Instant::now() + self.config.shutdown_drain_timeout
+        });
         self.health_state
             .shutting_down
             .store(true, Ordering::Release);
@@ -178,6 +182,8 @@ impl WorkerPool {
     {
         let thread_name = name.to_owned();
         let inner_name = thread_name.clone();
+        let mut stop = self.shutdown_signal();
+        let health = self.health_state();
         let handle = thread::Builder::new()
             .name(thread_name.clone())
             .spawn(move || {
@@ -190,7 +196,21 @@ impl WorkerPool {
                     .enable_all()
                     .build()
                     .with_context(|| format!("failed to build runtime for {inner_name}"))?;
-                LocalSet::new().block_on(&rt, body())
+                let result = LocalSet::new().block_on(&rt, async move {
+                    let task = body();
+                    tokio::pin!(task);
+                    tokio::select! {
+                        result = &mut task => result,
+                        _ = stop.wait_for(|s| *s) => {
+                            let Some(&deadline) = health.shutdown_deadline.get() else {
+                                return Ok(());
+                            };
+                            tokio::time::timeout_at(deadline.into(), task).await.unwrap_or(Ok(()))
+                        }
+                    }
+                });
+                rt.shutdown_background();
+                result
             })
             .with_context(|| format!("failed to spawn thread {thread_name}"))?;
         Ok((thread_name, handle))
@@ -282,6 +302,40 @@ mod tests {
         let cpus = allowed_cpus();
         assert!(!cpus.is_empty());
         assert!(cpus.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn shutdown_interrupts_stalled_worker_and_replica_handshakes() {
+        use std::time::{Duration, Instant};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        let mut cfg = WriterConfig::default_with_nats(url);
+        cfg.worker_count = 1;
+        cfg.shutdown_drain_timeout = Duration::from_millis(250);
+        let pool = Arc::new(WorkerPool::new(cfg));
+        let runner = Arc::clone(&pool);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || tx.send(runner.run()).unwrap());
+        let mut sockets = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while sockets.len() < 2 {
+            assert!(Instant::now() < until, "both NATS handshakes must start");
+            match listener.accept() {
+                Ok((socket, _)) => sockets.push(socket),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        pool.request_shutdown();
+        let deadline = *pool.health_state.shutdown_deadline.get().unwrap();
+        pool.request_shutdown();
+        assert_eq!(pool.health_state.shutdown_deadline.get(), Some(&deadline));
+        rx.recv_timeout(Duration::from_millis(750)).unwrap().unwrap();
+        handle.join().unwrap();
     }
 
     #[test]

@@ -38,8 +38,6 @@ use otlp::{transform_otlp_logs, transform_snmp_traps};
 
 pub(super) const NORMALIZED_SUBJECT_PREFIX: &str = "logs.normalized.";
 pub(super) const SNMP_TRAPS_SUBJECT_PREFIX: &str = "traps.snmp.v1.";
-pub(super) const OTEL_LOGS_SUBJECT: &str = "logs.otel";
-pub(super) const OTEL_LOGS_SUBJECT_PREFIX: &str = "logs.otel.";
 pub(super) const NORMALIZED_LOG_SCHEMA: &str = "otlp-normalized-v1";
 pub(super) const COLLECTOR_COLUMN_PREFIX: &str = "serviceradar.column.";
 
@@ -76,27 +74,17 @@ pub fn transform(
             None,
         );
     }
-    if subject == OTEL_LOGS_SUBJECT || subject.starts_with(OTEL_LOGS_SUBJECT_PREFIX) {
-        if wire::looks_like_json(msg.payload) {
-            return transform_json_log(msg, ctx, arena, sinks, outputs);
-        }
-        return transform_otlp_logs(
-            msg.payload,
-            msg,
-            ctx,
-            &mut arena.scratch_str,
-            sinks,
-            outputs,
-            false,
-            None,
-        );
+    if wire::looks_like_json(msg.payload) {
+        return transform_json_log(msg, ctx, arena, sinks, outputs);
     }
-    // All other `logs.*` subjects are JSON only (Zen rules run on JSON logs only).
-    if !wire::looks_like_json(msg.payload) {
-        return Ok(TransformOutcome::DeadLetter {
-            reason: "non_json_log_payload".to_owned(),
-            detail: format!("subject {subject} requires JSON payload"),
-        });
-    }
-    transform_json_log(msg, ctx, arena, sinks, outputs)
+    transform_otlp_logs(
+        msg.payload,
+        msg,
+        ctx,
+        &mut arena.scratch_str,
+        sinks,
+        outputs,
+        false,
+        None,
+    )
 }

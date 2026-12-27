@@ -93,7 +93,7 @@ impl CoreWorker {
         });
         tokio::select! {
             biased;
-            _ = shutdown.changed() => {}
+            _ = shutdown.wait_for(|s| *s) => {}
             _ = tokio::time::sleep(wait) => {}
             (idx, result) = tokio::task::unconstrained(ready) => match result {
                 Ok(None) => {}
@@ -132,16 +132,19 @@ impl CoreWorker {
             cfg.in_progress_interval = Duration::from_millis(s.progress_interval_ms);
         }
         let snap = self.snapshots.settings.load();
+        let mut wait = s.ack_wait_ms;
         if let Some(entry) = &snap {
             let live = &entry.value;
             if let Some(ms) = live.pull_expires_ms {
                 cfg.expires = Duration::from_millis(ms.max(1));
             }
-            let progress = live.progress_interval_ms.unwrap_or(cfg.in_progress_interval.as_millis() as u64);
-            let wait = live.ack_wait_ms.unwrap_or(s.ack_wait_ms);
-            cfg.in_progress_interval = Duration::from_millis(if wait > 0 {
-                progress.min(wait / 2).max(1)
-            } else { progress.max(1) });
+            if let Some(ms) = live.progress_interval_ms {
+                cfg.in_progress_interval = Duration::from_millis(ms.max(1));
+            }
+            wait = live.ack_wait_ms.unwrap_or(wait);
+        }
+        if wait > 0 {
+            cfg.in_progress_interval = cfg.in_progress_interval.min(Duration::from_millis((wait / 2).max(1)));
         }
         cfg
     }

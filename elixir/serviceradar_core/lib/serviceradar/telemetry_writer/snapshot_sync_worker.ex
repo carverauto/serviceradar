@@ -44,25 +44,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   @spec sync(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def sync(server \\ __MODULE__), do: GenServer.call(server, :sync, 30_000)
 
-  @doc """
-  Builds all 9 canonical D8 snapshot payloads from CNPG.
-
-  Returns `{:ok, %{name => binary}}` when every loader succeeds, or
-  `{:error, reason}` when the repo is unavailable or any loader fails.
-  """
-  @spec load_all_snapshots(keyword()) :: {:ok, %{String.t() => binary()}} | {:error, term()}
-  def load_all_snapshots(opts \\ []) do
-    with {:ok, %{results: results}} <- Loaders.load_all(opts) do
-      errors = for {name, {:error, reason}} <- results, do: {name, reason}
-
-      if errors == [] do
-        {:ok, Map.new(results, fn {name, {:ok, payload}} -> {name, payload} end)}
-      else
-        {:error, {:snapshot_load_failed, Enum.sort(errors)}}
-      end
-    end
-  end
-
   @impl true
   def init(opts) do
     interval_ms = Keyword.get(opts, :interval_ms, @default_interval_ms)

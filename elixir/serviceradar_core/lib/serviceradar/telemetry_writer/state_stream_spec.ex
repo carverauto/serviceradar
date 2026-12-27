@@ -454,7 +454,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       case prefix do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
         "logs" ->
-          for value <- [subject, System.get_env("OTEL_LOGS_SUBJECT"), System.get_env("NATS_LOGS_SUBJECT")],
+          for value <- [
+                subject,
+                System.get_env("OTEL_LOGS_SUBJECT"),
+                System.get_env("NATS_LOGS_SUBJECT"),
+                System.get_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
+              ],
               is_binary(value),
               name = String.trim(value),
               ["logs", root, _, _ | _] <- [String.split(name, ".")],

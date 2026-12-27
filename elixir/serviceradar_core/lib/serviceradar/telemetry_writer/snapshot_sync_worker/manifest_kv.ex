@@ -40,33 +40,16 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV do
     end
   end
 
-  @doc "Writes a manifest JSON string unconditionally or with CAS when `:expected_revision` is set."
-  @spec write_manifest(
-          String.t(),
-          String.t(),
-          binary(),
-          (String.t(), String.t(), binary() -> term()),
-          keyword()
-        ) ::
-          {:ok, pos_integer() | nil} | {:error, term()}
-  def write_manifest(bucket, name, manifest_json, kv_put, opts) do
-    case Keyword.get(opts, :expected_revision) do
-      expected when is_integer(expected) and expected >= 0 ->
-        cas_fun =
-          case Keyword.get(opts, :kv_put_cas) do
-            fun when is_function(fun, 4) -> fun
-            _ -> &default_kv_put_cas/4
-          end
+  @spec write_manifest(String.t(), String.t(), binary(), non_neg_integer(), keyword()) ::
+          {:ok, pos_integer()} | {:error, term()}
+  def write_manifest(bucket, name, manifest_json, expected, opts)
+      when is_integer(expected) and expected >= 0 do
+    cas_fun = Keyword.get(opts, :kv_put_cas, &default_kv_put_cas/4)
 
-        case cas_fun.(bucket, name, manifest_json, expected) do
-          {:ok, rev} when is_integer(rev) and rev > 0 -> {:ok, rev}
-          :ok -> {:ok, nil}
-          {:error, :conflict} -> {:error, {:cas_conflict, :conflict}}
-          {:error, _} = error -> error
-        end
-
-      nil ->
-        with :ok <- kv_put.(bucket, name, manifest_json), do: {:ok, nil}
+    case cas_fun.(bucket, name, manifest_json, expected) do
+      {:ok, rev} when is_integer(rev) and rev > 0 -> {:ok, rev}
+      {:error, :conflict} -> {:error, {:cas_conflict, :conflict}}
+      {:error, _} = error -> error
     end
   end
 

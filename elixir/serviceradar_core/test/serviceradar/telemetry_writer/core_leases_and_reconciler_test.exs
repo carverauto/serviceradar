@@ -177,10 +177,10 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         end
       end
 
-      previous = System.get_env("OTEL_LOGS_SUBJECT")
-      System.put_env("OTEL_LOGS_SUBJECT", "logs.custom.region.example")
+      previous = System.get_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
+      System.put_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", "logs.custom.region.example")
       on_exit(fn ->
-        if previous, do: System.put_env("OTEL_LOGS_SUBJECT", previous), else: System.delete_env("OTEL_LOGS_SUBJECT")
+        if previous, do: System.put_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT", previous), else: System.delete_env("AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT")
       end)
 
       assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)

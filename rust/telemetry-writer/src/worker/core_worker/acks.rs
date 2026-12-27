@@ -23,7 +23,7 @@ use jetstream_pull::AckBatcher;
 use tracing::warn;
 
 use super::ingest::clone_handle;
-use super::{CoreWorker, Io, HEARTBEAT_CHECK_INTERVAL};
+use super::{BindingState, CoreWorker, Io};
 
 impl CoreWorker {
     /// Moves ack-ready handles from the tracker onto their binding's queue.
@@ -45,6 +45,8 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Option<Instant>,
     ) {
+        let draining = deadline.is_some();
+        let mut stop = self.shutdown_rx.clone();
         let deadline = deadline.unwrap_or_else(|| Instant::now() + self.config.shutdown_drain_timeout);
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         self.collect_ack_ready();
@@ -57,7 +59,11 @@ impl CoreWorker {
             }
             let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
             batcher.queue_acks(self.bindings[bi].pending_acks.iter().map(clone_handle));
-            let Ok(flush_res) = tokio::time::timeout_at(deadline.into(), batcher.flush()).await else {
+            let Ok(flush_res) = (tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s), if !draining => return,
+                result = tokio::time::timeout_at(deadline.into(), batcher.flush()) => result,
+            }) else {
                 warn!(consumer = %self.bindings[bi].durable, "batched +ACK flush timed out");
                 return;
             };
@@ -128,9 +134,20 @@ impl CoreWorker {
     }
 }
 
+pub(super) fn heartbeat_interval(bindings: &[BindingState]) -> std::time::Duration {
+    bindings.iter()
+        .filter_map(|b| b.session.as_ref())
+        .map(|s| s.config().in_progress_interval)
+        .fold(std::time::Duration::from_millis(500), std::cmp::min)
+}
+
 impl CoreWorker {
+    pub(super) fn next_heartbeat(&self) -> Instant {
+        self.last_heartbeat + heartbeat_interval(&self.bindings)
+    }
+
     pub(super) async fn heartbeat_if_due(&mut self, deadline: Instant) {
-        if self.last_heartbeat.elapsed() < HEARTBEAT_CHECK_INTERVAL { return; }
+        if Instant::now() < self.next_heartbeat() { return; }
         self.last_heartbeat = Instant::now();
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         for b in &mut self.bindings {

@@ -19,8 +19,32 @@ use bytes::Bytes;
 
 use super::WriterConfig;
 
+pub(super) async fn connect_until_shutdown(
+    config: &WriterConfig,
+    role: &str,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<async_nats::Client> {
+    use std::time::Duration;
+
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|s| *s) => None,
+        client = async {
+            let mut backoff = Duration::from_millis(250);
+            loop {
+                match connect_nats(config, role).await {
+                    Ok(client) => break client,
+                    Err(err) => tracing::warn!(role, error = %format!("{err:#}"), "NATS connect failed; retrying"),
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+            }
+        } => Some(client),
+    }
+}
+
 /// Connects to NATS with the configured TLS, mTLS and credentials.
-pub(super) async fn connect_nats(config: &WriterConfig, role: &str) -> Result<async_nats::Client> {
+async fn connect_nats(config: &WriterConfig, role: &str) -> Result<async_nats::Client> {
     let mut opts =
         async_nats::ConnectOptions::new().name(format!("tw-{}-{role}", config.replica_id));
     if let Some(ca) = &config.nats_ca_file {

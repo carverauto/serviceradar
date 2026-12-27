@@ -58,6 +58,10 @@ rust_binary(
 
 rust_test(
     name = "serviceradar_telemetry_writer_test",
+    data = ["@nats_server_linux_amd64//:nats_server"],
+    env = {
+        "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
+    },
     crate = ":serviceradar_telemetry_writer",
     deps = all_crate_deps(
         cargo_only = True,
@@ -130,7 +134,7 @@ rust_test(
 rust_test(
     name = "fault_injection_test",
     size = "medium",
-    srcs = glob(["tests/fault_injection/**/*.rs"]),
+    srcs = glob(["tests/fault_injection/**/*.rs"]) + ["src/test_nats.rs"],
     crate_root = "tests/fault_injection/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {

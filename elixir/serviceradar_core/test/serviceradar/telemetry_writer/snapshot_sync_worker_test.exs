@@ -307,8 +307,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
                  %{bucket_counts: %{"logs" => 8}},
                  starrocks_enabled?: true,
                  database: "serviceradar",
-                 cores: 8,
                  query_fun: fn
+                   "SHOW BACKENDS" ->
+                     {:ok, %{columns: ["Alive", "CpuCores"], rows: [[true, 16], [false, 1]]}}
+
+                   "SHOW COMPUTE NODES" ->
+                     {:ok, %{columns: ["Alive", "CpuCores"], rows: [[true, 8]]}}
+
                    "SHOW RESOURCE GROUPS ALL" ->
                      {:ok, %{columns: ["Name"], rows: []}}
 
@@ -318,10 +323,14 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
                  end
                )
 
-      assert_receive {:sql, "CREATE RESOURCE GROUP rg_telemetry_writer" <> _}
-
-      assert_receive {:sql,
-                      "ALTER TABLE serviceradar.logs DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"}
+      assert_receive {:sql, create}
+      assert "CREATE RESOURCE GROUP rg_telemetry_writer" <> properties = create
+      assert properties =~ ~s("cpu_weight" = "2")
+      assert_receive {:sql, pin}
+      assert pin == "SET resource_group = 'rg_telemetry_writer'"
+      assert_receive {:sql, alter}
+      assert alter == "ALTER TABLE serviceradar.logs DISTRIBUTED BY HASH(id) DEFAULT BUCKETS 8"
+      assert_receive {:sql, "SET resource_group = 'sr_background'"}
     end
   end
 

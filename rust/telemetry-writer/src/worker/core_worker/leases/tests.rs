@@ -30,8 +30,8 @@ fn lease_manager_partitions_blocks_and_enforces_monotonic_fences() {
     assert!(w0.verify_fence(0, 11));
 }
 
-#[test]
-fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
+#[tokio::test]
+async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
     let logs = *BINDINGS
         .iter()
         .find(|b| b.dataset == DatasetId::Logs)
@@ -47,6 +47,32 @@ fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
         Some(2),
     );
     let mut bindings = vec![b0, b2];
+    let nats = crate::test_nats::start_nats().await;
+    let stream = nats.js.create_stream(async_nats::jetstream::stream::Config {
+        name: logs.stream.to_owned(),
+        subjects: vec!["logs.>".to_owned()],
+        ..Default::default()
+    }).await.unwrap();
+    for state in &mut bindings {
+        let block = state.lease_block_id.unwrap();
+        stream.create_consumer(async_nats::jetstream::consumer::pull::Config {
+            durable_name: Some(state.durable.clone()),
+            filter_subject: format!("logs.v1.b{block:03}.>"),
+            ack_wait: Duration::from_millis(400),
+            ..Default::default()
+        }).await.unwrap();
+        let config = jetstream_pull::PullConfig {
+            in_progress_interval: Duration::from_millis(if block == 0 { 100 } else { 200 }),
+            ..Default::default()
+        };
+        let binder = jetstream_pull::BindOnlyConsumer::new(
+            nats.js.clone(), logs.stream, state.durable.clone(), config,
+        ).unwrap();
+        state.session = Some(binder.into_session_with_retry(true).await.unwrap());
+    }
+    assert!(bindings.iter().all(|b| b.session.is_some()));
+    use super::super::acks::heartbeat_interval;
+    assert_eq!(heartbeat_interval(&bindings), Duration::from_millis(100));
     let mut held = HashMap::new();
     held.insert(
         0,
@@ -74,4 +100,10 @@ fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
     assert!(!held.contains_key(&0));
     assert!(held.contains_key(&2));
     assert!(bindings[0].session.is_none());
+    assert_eq!(heartbeat_interval(&bindings), Duration::from_millis(200));
+    let sibling = bindings[1].session.as_mut().expect("block 2 stays bound");
+    nats.js.publish("logs.v1.b002.example", "ok".into()).await.unwrap().await.unwrap();
+    sibling.pull(1, 1 << 20).await.unwrap().unwrap();
+    let delivery = sibling.next_message().await.unwrap().unwrap();
+    assert_eq!(delivery.message.payload.as_ref(), b"ok");
 }

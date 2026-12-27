@@ -342,6 +342,8 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     let req = swapped_order_request(&record);
     for (subject, schema) in [
         ("logs.otel", None),
+        ("logs.custom", None),
+        ("logs.v1.b005.custom", None),
         ("logs.normalized.syslog", Some("otlp-normalized-v1")),
     ] {
         let mut m = msg(subject, &req);

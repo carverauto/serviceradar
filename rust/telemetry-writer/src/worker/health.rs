@@ -245,6 +245,7 @@ pub struct HealthProbeState {
     pub snapshots: Arc<SnapshotRegistry>,
     pub cutover_gate: Arc<CutoverGate>,
     pub shutting_down: AtomicBool,
+    pub(super) shutdown_deadline: std::sync::OnceLock<std::time::Instant>,
 }
 
 impl HealthProbeState {
@@ -427,6 +428,7 @@ mod tests {
             snapshots: Arc::new(SnapshotRegistry::new()),
             cutover_gate: Arc::new(CutoverGate::new(false)),
             shutting_down: AtomicBool::new(false),
+            shutdown_deadline: Default::default(),
         };
         assert!(state.is_ready());
         let sibling = Arc::new(WorkerMetrics::default());

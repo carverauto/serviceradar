@@ -388,10 +388,8 @@ async fn balance_workers(total: u16, disjoint: bool) {
     for block in 0..total {
         let subject = if block == 0 { "logs.custom.region.example".into() }
             else { format!("logs.v1.b{block:03}.example") };
-        publish_and_ack(&nats.js, &subject, serde_json::json!({
-            "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
-            "severity_number": 9, "body": format!("block {block}")
-        }).to_string()).await;
+        let export = bytes::Bytes::from_static(b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03log");
+        nats.js.publish(subject, export).await.unwrap().await.unwrap();
     }
     while workers.iter().map(|worker| worker.pool.health_state().totals().messages_acked).sum::<u64>()
         < u64::from(total) {

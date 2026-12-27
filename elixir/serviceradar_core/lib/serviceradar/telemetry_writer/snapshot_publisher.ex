@@ -143,27 +143,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     ManifestKV.fetch_manifest(manifest_bucket(opts), name, opts)
   end
 
-  @doc """
-  Publishes payload bytes first, then writes the manifest JSON under the
-  canonical snapshot key in `SERVICERADAR_WRITER_SNAPSHOTS`.
-
-  When `:expected_revision` (integer `>= 0`; `0` for create-only) or
-  `:kv_put_cas` is supplied, the manifest write uses JetStream CAS
-  (`Nats-Expected-Last-Subject-Sequence`).
-  """
-  @spec publish(String.t(), non_neg_integer(), binary(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def publish(name, version, payload, opts \\ []) do
-    case publish_with_revision(name, version, payload, opts) do
-      {:ok, manifest, _revision} -> {:ok, manifest}
-      {:error, _} = error -> error
-    end
-  end
-
-  @doc "Same as `publish/4`, also returning the stored manifest KV sequence when known."
   @spec publish_with_revision(String.t(), non_neg_integer(), binary(), keyword()) ::
-          {:ok, map(), pos_integer() | nil} | {:error, term()}
-  def publish_with_revision(name, version, payload, opts \\ []) do
+          {:ok, map(), pos_integer()} | {:error, term()}
+  def publish_with_revision(name, version, payload, opts) do
+    expected = Keyword.fetch!(opts, :expected_revision)
     kv_put = Keyword.get(opts, :kv_put, &default_kv_put/3)
     object_put = Keyword.get(opts, :object_put, &default_object_put/3)
     bucket = manifest_bucket(opts)
@@ -173,7 +156,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
          prior = Keyword.get(opts, :previous),
          manifest = Map.put(manifest, "previous_storage", prior && prior["storage"]),
          {:ok, manifest_json} <- Jason.encode(manifest),
-         {:ok, revision} <- ManifestKV.write_manifest(bucket, name, manifest_json, kv_put, opts) do
+         {:ok, revision} <- ManifestKV.write_manifest(bucket, name, manifest_json, expected, opts) do
       if prior && prior["previous_storage"] do
         reclaim(name, prior["version"] - 1, prior["previous_storage"], opts)
       end
@@ -231,15 +214,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     end
   end
 
-  @doc "Default NATS JetStream KV get returning `{value, seq}` or `nil` when absent."
-  defdelegate default_kv_get(bucket, key), to: ManifestKV
-
-  @doc "Default NATS JetStream KV put with `Nats-Expected-Last-Subject-Sequence` CAS."
-  defdelegate default_kv_put_cas(bucket, key, payload, expected_revision), to: ManifestKV
-
-  @doc "Default NATS JetStream KV put callback waiting for PubAck."
   @spec default_kv_put(String.t(), String.t(), binary()) :: :ok | {:error, term()}
-  def default_kv_put(bucket, key, payload)
+  defp default_kv_put(bucket, key, payload)
       when is_binary(bucket) and is_binary(key) and is_binary(payload) do
     case JetStreamPublish.publish_acked("$KV.#{bucket}.#{key}", payload,
            timeout: @default_timeout_ms

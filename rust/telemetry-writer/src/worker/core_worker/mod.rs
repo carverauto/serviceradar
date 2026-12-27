@@ -39,7 +39,7 @@ use serviceradar_starrocks_load::AdaptiveAdmission;
 use serviceradar_telemetry_proto::DatasetFlushSettings;
 use snapshot_client::SnapshotRegistry;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::info;
 
 use self::dlq::PendingDlq;
 use self::flush::{Backoff, InFlightLoad, PendingLoad};
@@ -52,7 +52,7 @@ use self::settings::{
 };
 use super::WriterConfig;
 use super::health::{CutoverGate, SnapshotEpochs, WorkerMetrics};
-use super::nats::connect_nats;
+use super::nats::connect_until_shutdown;
 use super::store::{CnpgStore, StarRocksStore, StoreHandle};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::coalescer::{MessageBatchTracker, TableCoalescer};
@@ -60,7 +60,6 @@ use crate::tables::{DatasetId, TableId};
 use crate::transforms::TransformOutputs;
 
 const READINESS_PROBE_INTERVAL: Duration = Duration::from_secs(5);
-const HEARTBEAT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const WORKER_COALESCER_BYTES: usize = 256 * 1024;
 const WORKER_COALESCER_CONTRIBUTIONS: usize = 1024;
 
@@ -236,7 +235,8 @@ impl CoreWorker {
     }
 
     pub(in crate::worker) async fn run(&mut self) -> Result<()> {
-        let Some(client) = self.connect().await else {
+        let role = format!("core-{}", self.worker_id);
+        let Some(client) = connect_until_shutdown(&self.config, &role, &mut self.shutdown_rx).await else {
             return Ok(());
         };
         let store = self.build_store()?;
@@ -274,9 +274,12 @@ impl CoreWorker {
                 self.poll_bindings(&mut io).await
             } else {
                 let mut rx = self.shutdown_rx.clone();
+                let wait = self.leases.maintenance_wait()
+                    .min(Duration::from_millis(100))
+                    .min(self.next_heartbeat().saturating_duration_since(Instant::now()));
                 tokio::select! {
-                    _ = tokio::time::sleep(self.leases.maintenance_wait().min(Duration::from_millis(100))) => {}
-                    _ = rx.changed() => {}
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = rx.wait_for(|s| *s) => break,
                 }
                 false
             };
@@ -317,7 +320,7 @@ impl CoreWorker {
         self.stop_pulls();
         let now = Instant::now();
         let total = self.config.shutdown_drain_timeout;
-        let exit_deadline = now + total;
+        let exit_deadline = *self.health.shutdown_deadline.get_or_init(|| now + total);
         let reserve = (total / 5)
             .clamp(Duration::from_millis(250), Duration::from_secs(3))
             .min(total / 2);
@@ -340,7 +343,7 @@ impl CoreWorker {
             && self.leases.remaining() != Some(Duration::ZERO)
         {
             let now = Instant::now();
-            let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
+            let mut wake = store_deadline.min(self.next_heartbeat());
             if !self.in_flight_loads.is_empty()
                 || !self.pending_pubs.is_empty()
                 || !self.dlq_tasks.is_empty()
@@ -382,29 +385,6 @@ impl CoreWorker {
             self.leases.release_all_with_deadline(exit_deadline, &self.metrics, returned).await;
         }
         exit_deadline
-    }
-
-    async fn connect(&mut self) -> Option<async_nats::Client> {
-        let mut backoff = Duration::from_millis(250);
-        loop {
-            match connect_nats(&self.config, &format!("core-{}", self.worker_id)).await {
-                Ok(client) => return Some(client),
-                Err(err) => warn!(
-                    worker_id = self.worker_id,
-                    error = %format!("{err:#}"),
-                    "worker NATS connect failed; retrying"
-                ),
-            }
-            let mut rx = self.shutdown_rx.clone();
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {}
-                _ = rx.changed() => {}
-            }
-            if self.shutting_down() {
-                return None;
-            }
-            backoff = (backoff * 2).min(Duration::from_secs(10));
-        }
     }
 
     fn build_store(&self) -> Result<StoreHandle> {
@@ -470,7 +450,7 @@ impl CoreWorker {
     fn idle_wait(&self, background: bool) -> Duration {
         let now = Instant::now();
         let mut wait = self.leases.maintenance_wait()
-            .min(HEARTBEAT_CHECK_INTERVAL.saturating_sub(self.last_heartbeat.elapsed()));
+            .min(self.next_heartbeat().saturating_duration_since(now));
         if background || !self.pending_loads.is_empty() || self.bindings.iter().any(|b| !b.pending_acks.is_empty()) {
             wait = wait.min(Duration::from_millis(5));
         }

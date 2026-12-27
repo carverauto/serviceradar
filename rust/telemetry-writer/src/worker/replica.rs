@@ -30,7 +30,7 @@ use tracing::{debug, warn};
 
 use super::health::unix_now_ms;
 use super::health::{CutoverGate, HealthProbeState, SnapshotEpochs, WarehouseMetricsPayload};
-use super::nats::connect_nats;
+use super::nats::connect_until_shutdown;
 use super::{
     METRICS_INGESTION_LANES_SUBJECT, METRICS_WAREHOUSE_SUBJECT, REPLICA_HEALTH_SUBJECT,
     WriterConfig,
@@ -47,12 +47,18 @@ pub(super) struct ReplicaServices {
 
 impl ReplicaServices {
     pub(super) async fn run(mut self) -> Result<()> {
-        let Some(client) = self.connect().await else {
+        let Some(client) = connect_until_shutdown(&self.config, "replica", &mut self.shutdown_rx).await else {
             return Ok(());
         };
-        let exposure = match self.config.stream_load_config() {
-            Some(config) => Some(super::exposure::start(client.clone(), config).await?),
-            None => None,
+        let mut stop = self.shutdown_rx.clone();
+        let exposure = if let Some(config) = self.config.stream_load_config() {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s) => return Ok(()),
+                task = super::exposure::start(client.clone(), config) => Some(task?),
+            }
+        } else {
+            None
         };
         let js = async_nats::jetstream::new(client.clone());
         let watcher = Arc::new(
@@ -79,6 +85,26 @@ impl ReplicaServices {
             })
         };
 
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|s| *s) => {}
+            _ = self.refresh_loop(js, watcher) => {}
+        }
+        if let Some(task) = exposure {
+            task.abort();
+        }
+        watch_task.abort();
+        if let Some(&deadline) = self.health.shutdown_deadline.get() {
+            let _ = tokio::time::timeout_at(deadline.into(), client.flush()).await;
+        }
+        Ok(())
+    }
+
+    async fn refresh_loop(
+        &self,
+        js: async_nats::jetstream::Context,
+        watcher: Arc<NatsSnapshotWatcher>,
+    ) {
         let active: Vec<&'static str> = self
             .config
             .active_datasets()
@@ -96,11 +122,6 @@ impl ReplicaServices {
 
         loop {
             tokio::select! {
-                changed = self.shutdown_rx.changed() => {
-                    if changed.is_err() || *self.shutdown_rx.borrow() {
-                        break;
-                    }
-                }
                 _ = snapshot_tick.tick() => {
                     let due = last_refresh
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
@@ -127,37 +148,6 @@ impl ReplicaServices {
                     self.publish_metrics(&js).await;
                 }
             }
-        }
-        if let Some(task) = exposure {
-            task.abort();
-        }
-        watch_task.abort();
-        let flush_timeout = self
-            .config
-            .shutdown_drain_timeout
-            .min(Duration::from_secs(2));
-        let _ = tokio::time::timeout(flush_timeout, client.flush()).await;
-        Ok(())
-    }
-
-    async fn connect(&mut self) -> Option<async_nats::Client> {
-        let mut backoff = Duration::from_millis(250);
-        loop {
-            match connect_nats(&self.config, "replica").await {
-                Ok(client) => return Some(client),
-                Err(err) => {
-                    warn!(error = %format!("{err:#}"), "replica NATS connect failed; retrying")
-                }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {}
-                changed = self.shutdown_rx.changed() => {
-                    if changed.is_err() || *self.shutdown_rx.borrow() {
-                        return None;
-                    }
-                }
-            }
-            backoff = (backoff * 2).min(Duration::from_secs(10));
         }
     }
 

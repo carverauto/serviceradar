@@ -3,17 +3,19 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
   StarRocks resource group and future-partition bucket-count DDL generators for
   `serviceradar-telemetry-writer` (add-rust-telemetry-writer task 6.7).
 
-  The writer's SQL sessions (load-state probes, version reads) run in the
-  dedicated `rg_telemetry_writer` resource group so heavy background queries
-  cannot starve them. Per-dataset bucket counts from
+  Writer partition tuning runs in the dedicated rg_telemetry_writer
+  SQL resource group. HTTP Stream Loads use the StarRocks load tracker.
+  Per-dataset bucket counts from
   `ServiceRadar.TelemetryWriter.Settings` are applied strictly through
   `DEFAULT BUCKETS n`, so existing partitions are never rewritten.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.MySQL
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.Schema
+  alias ServiceRadar.Analytics.StarRocks.Workload
 
   @resource_group "rg_telemetry_writer"
   @max_buckets 1024
@@ -228,16 +230,6 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
     end
   end
 
-  @doc """
-  Applies future-partition bucket counts using `query_fun` (or the default
-  `ServiceRadar.Analytics.StarRocks.Query.execute/1` adapter when omitted).
-  """
-  @spec apply_bucket_counts(String.t(), map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def apply_bucket_counts(database, bucket_counts)
-      when is_binary(database) and is_map(bucket_counts) do
-    apply_bucket_counts(&default_query_fun/1, database, bucket_counts)
-  end
-
   @spec apply_bucket_counts((String.t() -> {:ok, term()} | {:error, term()}), String.t(), map()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def apply_bucket_counts(query_fun, database, bucket_counts)
@@ -253,9 +245,7 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
   end
 
   @doc """
-  Reconciles `Settings.bucket_counts` (and optionally `rg_telemetry_writer` when
-  `:cores` is given) against the configured StarRocks frontend.
-
+  Reconciles the writer resource group and partition bucket counts.
   Returns `{:ok, :disabled}` without querying StarRocks when StarRocks is not
   enabled.
   """
@@ -264,39 +254,41 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
     enabled? = Keyword.get_lazy(opts, :starrocks_enabled?, &Readers.enabled?/0)
 
     if enabled? do
-      query_fun = Keyword.get(opts, :query_fun, &default_query_fun/1)
       database = Keyword.get_lazy(opts, :database, &Env.database/0)
-      bucket_counts = Map.get(settings, :bucket_counts, Map.get(settings, "bucket_counts")) || %{}
+      counts = Map.get(settings, :bucket_counts, Map.get(settings, "bucket_counts")) || %{}
+      rg_opts = Keyword.get(opts, :resource_group_opts, [])
 
-      with {:ok, rg_status} <- maybe_reconcile_resource_group(query_fun, opts),
-           {:ok, applied} <- maybe_reconcile_buckets(query_fun, database, bucket_counts) do
-        {:ok, %{resource_group: rg_status, bucket_counts_applied: applied}}
+      case Keyword.fetch(opts, :query_fun) do
+        {:ok, query} ->
+          reconcile_session(query, database, counts, rg_opts)
+
+        :error ->
+          DBConnection.run(MySQL, fn conn ->
+            query = &MyXQL.query(conn, &1, [], query_type: :text)
+            reconcile_session(query, database, counts, rg_opts)
+          end)
       end
     else
       {:ok, :disabled}
     end
   end
 
-  defp maybe_reconcile_resource_group(query_fun, opts) do
-    case Keyword.get(opts, :cores) do
-      cores when is_integer(cores) and cores > 0 ->
-        rg_opts = Keyword.get(opts, :resource_group_opts, [])
+  defp reconcile_session(query, database, counts, rg_opts) do
+    pin = fn group -> Workload.pin(query, group, fn run, sql -> run.(sql) end) end
+    original = Workload.resource_group(Workload.current())
 
-        case apply_resource_group(query_fun, cores, rg_opts) do
-          :ok -> {:ok, :applied}
-          {:error, _} = err -> err
+    with {:ok, cores} <- Workload.min_cpu_cores(query),
+         :ok <- apply_resource_group(query, cores, rg_opts),
+         :ok <- pin.(@resource_group) do
+      try do
+        with {:ok, applied} <- apply_bucket_counts(query, database, counts) do
+          {:ok, %{resource_group: :applied, bucket_counts_applied: applied}}
         end
-
-      _ ->
-        {:ok, :skipped}
+      after
+        if pin.(original) != :ok, do: MySQL.repin_sessions()
+      end
     end
   end
-
-  defp maybe_reconcile_buckets(_query_fun, _database, bucket_counts)
-       when map_size(bucket_counts) == 0, do: {:ok, 0}
-
-  defp maybe_reconcile_buckets(query_fun, database, bucket_counts),
-    do: apply_bucket_counts(query_fun, database, bucket_counts)
 
   defp default_query_fun(sql), do: Query.execute(sql)
 
