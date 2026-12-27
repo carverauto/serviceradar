@@ -654,6 +654,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   isStarred: isStarred,
                   onToggleStar: onToggleStar,
                   isAppLocked: () => appLock.isLocked,
+                  waitUntilUnlocked: appLock.waitUntilUnlocked,
                 );
               }
               return CameraDetailRouteLoader(
@@ -668,6 +669,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 isStarred: isStarred,
                 onToggleStar: onToggleStar,
                 isAppLocked: () => appLock.isLocked,
+                waitUntilUnlocked: appLock.waitUntilUnlocked,
               );
             },
           );

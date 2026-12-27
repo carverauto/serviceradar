@@ -44,6 +44,7 @@ class CameraDetailScreen extends StatefulWidget {
     this.onToggleStar,
     this.initialSearchHit,
     this.isAppLocked,
+    this.waitUntilUnlocked,
   });
 
   final CameraSource camera;
@@ -61,6 +62,7 @@ class CameraDetailScreen extends StatefulWidget {
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
   final bool Function()? isAppLocked;
+  final Future<void> Function()? waitUntilUnlocked;
 
   @override
   State<CameraDetailScreen> createState() => _CameraDetailScreenState();
@@ -97,7 +99,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _nativeHlsPlaying = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
-  bool _isInlineHlsResumeDeferred = false;
+  int? _inlineHlsResumeDeferredGeneration;
   int? _dartHlsHeldPausedGeneration;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
@@ -289,10 +291,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
-      if (_isInlineHlsResumeDeferred) {
-        _isInlineHlsResumeDeferred = false;
-        _resumeInlineHls();
-      }
+      _consumeDeferredInlineHls();
       if (_pausedByLifecycle) {
         _pausedByLifecycle = false;
         if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
@@ -435,10 +434,31 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _resumeInlineHls();
   }
 
+  void _deferInlineHlsResume() {
+    _inlineHlsResumeDeferredGeneration = _recordingTransitionGeneration;
+    final waitUntilUnlocked = widget.waitUntilUnlocked;
+    if (waitUntilUnlocked == null || !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(
+      waitUntilUnlocked().then((_) {
+        if (mounted && !_isAppInBackground) _consumeDeferredInlineHls();
+      }),
+    );
+  }
+
+  void _consumeDeferredInlineHls() {
+    if (_inlineHlsResumeDeferredGeneration != _recordingTransitionGeneration) {
+      return;
+    }
+    _inlineHlsResumeDeferredGeneration = null;
+    _resumeInlineHls();
+  }
+
   void _resumeInlineHls() {
     if (!_isRecordingMode) return;
     if (_isInlineHlsDeferred) {
-      _isInlineHlsResumeDeferred = true;
+      _deferInlineHlsResume();
       return;
     }
     final player = _hlsPlayer;
@@ -546,7 +566,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     final uri = _recordingsController.state.playlistUri;
     if (uri == null) {
-      if (_hlsPlayer != null) _disposeHlsPlayer();
+      _disposeHlsPlayer();
     } else if (_isRecordingMode && uri != _activePlaylistUri) {
       unawaited(_attachHlsPlayer(uri));
     }
@@ -816,7 +836,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _pendingDartHlsPosition = resumeAt;
     if (isNewPlaylist) _nativeHlsPosition = Duration.zero;
     if (_isInlineHlsDeferred) {
-      _isInlineHlsResumeDeferred = true;
+      _deferInlineHlsResume();
       return;
     }
     final player = _hlsFactory.create(playlistUri);
@@ -840,7 +860,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
     if (_isActiveRecordingFailed) return;
     if (_isInlineHlsDeferred) {
-      _isInlineHlsResumeDeferred = true;
+      _deferInlineHlsResume();
       return;
     }
     try {
@@ -1716,6 +1736,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.onToggleStar,
     this.initialSearchHit,
     this.isAppLocked,
+    this.waitUntilUnlocked,
   });
 
   final String cameraId;
@@ -1731,6 +1752,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
   final bool Function()? isAppLocked;
+  final Future<void> Function()? waitUntilUnlocked;
 
   @override
   State<CameraDetailRouteLoader> createState() =>
@@ -1840,6 +1862,7 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
           onToggleStar: widget.onToggleStar,
           initialSearchHit: widget.initialSearchHit,
           isAppLocked: widget.isAppLocked,
+          waitUntilUnlocked: widget.waitUntilUnlocked,
         );
       },
     );

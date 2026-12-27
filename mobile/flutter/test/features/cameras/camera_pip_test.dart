@@ -240,6 +240,7 @@ class _RecordingHarness {
     WidgetTester tester, {
     required TargetPlatform platform,
     bool Function()? isAppLocked,
+    Future<void> Function()? waitUntilUnlocked,
   }) async {
     final h = _RecordingHarness._();
     tester.view.physicalSize = const Size(390, 844);
@@ -291,6 +292,7 @@ class _RecordingHarness {
             isMeteredNetwork: () => false,
             now: _fixedNow,
             isAppLocked: isAppLocked,
+            waitUntilUnlocked: waitUntilUnlocked,
           ),
         ),
       ),
@@ -1527,6 +1529,7 @@ void main() {
           tester,
           platform: TargetPlatform.iOS,
           isAppLocked: () => appLock.isLocked,
+          waitUntilUnlocked: appLock.waitUntilUnlocked,
         );
         // Enter recorded HLS playback and start iOS PiP (floating overlay).
         await tester.tap(find.text('Recorded, 10 min'));
@@ -1565,6 +1568,72 @@ void main() {
         expect(player.seeks, isEmpty);
         expect(h.hlsFactory.created, hasLength(1));
         expect(h.playbackRequests, 1);
+
+        // Unlocking completes the deferred handoff once, still paused.
+        expect(await appLock.unlock(), isTrue);
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
+        expect(player.isPlaying, isFalse);
+        expect(h.hlsFactory.created, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'a deferred handoff from a superseded recording never restarts a newly selected recording the operator paused',
+      (tester) async {
+        var locked = false;
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          isAppLocked: () => locked,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        locked = true;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        locked = false;
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final selected = h.hlsFactory.created.last;
+        expect(selected.isPlaying, isTrue);
+        await tester.tap(find.byIcon(Icons.pause_rounded));
+        await tester.pump();
+        expect(selected.isPlaying, isFalse);
+        final playsBefore = selected.playCount;
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(selected.isPlaying, isFalse);
+        expect(selected.playCount, playsBefore);
+        expect(selected.seeks, isEmpty);
       },
     );
 
