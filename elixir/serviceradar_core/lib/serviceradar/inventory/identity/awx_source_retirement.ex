@@ -699,11 +699,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
     retired_hosts = Enum.uniq(hosts_of_values(ids, prefix) ++ plan.metadata_host_ids)
     retired_ids = Enum.map(retired_hosts, &(prefix <> Integer.to_string(&1)))
 
-    expired_tuples =
-      Enum.map(plan.metadata_tuples, fn {inventory_id, host_id} ->
-        "#{ctx.controller_id}:#{inventory_id}:#{host_id}"
-      end)
-
+    expired_tuples = membership_keys(plan, ctx)
     strip(plan.device_id, ctx.controller_id, retired_hosts, retired_ids, expired_tuples, now)
     {:ok, :ids_only, []}
   end
@@ -784,14 +780,17 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
     :ok
   end
 
+  # No identifier row retired: the decision records the metadata the record lost, its retired
+  # hosts or its expired inventory tuples.
   defp decisions(plan, [], effect, ctx) do
     subject =
-      case plan.host_ids do
-        [host_id | _] -> v2_prefix(ctx.controller_id) <> Integer.to_string(host_id)
-        [] -> "awx:" <> ctx.controller_id
+      case {plan.host_ids, membership_keys(plan, ctx)} do
+        {[host_id | _], _keys} -> v2_prefix(ctx.controller_id) <> Integer.to_string(host_id)
+        {[], [key | _]} -> "awx_membership:" <> key
+        {[], []} -> "awx:" <> ctx.controller_id
       end
 
-    [decision(plan, subject, %{"identifier_type" => nil}, effect, ctx)]
+    [decision(plan, subject, %{"identifier_type" => nil, "metadata_only" => true}, effect, ctx)]
   end
 
   defp decisions(plan, ids, effect, ctx) do
@@ -825,12 +824,21 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
           "source_instance" => ctx.controller_id,
           "awx_outcome" => Atom.to_string(plan.outcome),
           "awx_host_ids" => plan.host_ids,
+          "awx_pruned_memberships" => membership_keys(plan, ctx),
           "source_generation" => ctx.observation.source_generation,
           "min_absence_hours" => ctx.min_absence_hours,
           "record_effect" => Atom.to_string(effect),
           "marked_source_retired" => effect == :marked
         })
     }
+  end
+
+  defp membership_keys(plan, ctx) do
+    plan
+    |> Map.get(:metadata_tuples, [])
+    |> Enum.map(fn {inventory_id, host_id} ->
+      "#{ctx.controller_id}:#{inventory_id}:#{host_id}"
+    end)
   end
 
   defp iso8601(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value) <> "Z"

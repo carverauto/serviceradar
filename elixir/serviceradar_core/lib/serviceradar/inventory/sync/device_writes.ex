@@ -1633,19 +1633,27 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     end
   end
 
+  # Each pre-refused claim, beside the record's own claims on that address, which outrank it
+  # whichever address the record's primary became.
   defp awx_refused_conflict_claims(records) do
     Enum.flat_map(records, fn record ->
       record
       |> Map.get(:awx_refused_address_claims, [])
-      |> Enum.map(fn claim ->
-        {%{record | mac: Map.get(claim, :mac), metadata: claim.metadata || %{}},
-         claim.existing_device_uid, claim.ip,
-         [
-           source_type: claim.source_type,
-           source_id: claim.source_id,
-           source_identifier_type: claim.source_identifier_type,
-           source_identifier_value: claim.source_identifier_value
-         ]}
+      |> Enum.flat_map(fn claim ->
+        refused =
+          {%{record | mac: Map.get(claim, :mac), metadata: claim.metadata || %{}},
+           claim.existing_device_uid, claim.ip,
+           [
+             source_type: claim.source_type,
+             source_id: claim.source_id,
+             source_identifier_type: claim.source_identifier_type,
+             source_identifier_value: claim.source_identifier_value
+           ]}
+
+        case claim_for_ip(record, claim.ip) do
+          nil -> [refused]
+          _claim -> [refused, claimed_ip_conflict(record, claim.existing_device_uid, claim.ip)]
+        end
       end)
     end)
   end

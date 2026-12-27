@@ -1372,13 +1372,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     with {:ok, unavailable} <- load_unavailable_receivers(entries),
          {:ok, owners} <- load_awx_scoped_owners(entries),
          {:ok, holders} <- load_awx_mac_holders(entries) do
-      entries =
+      {entries, contested} =
         entries
         |> Enum.map(&Map.put(&1, :unavailable_uids, unavailable))
         |> Enum.map(&admit_awx_phase_a(&1, owners, holders, actor))
         |> unify_scoped_receivers()
         |> refuse_same_batch_mac_conflicts()
-        |> execute_awx_merges(actor)
+
+      {entries, redirects} = execute_awx_merges(entries, actor)
+      entries = Enum.map(entries, &redirect_awx_entry(&1, redirects))
+      record_same_batch_mac_conflicts(contested, entries, redirects)
 
       live = Enum.filter(entries, &(&1.status == :keep))
 
@@ -1649,9 +1652,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   # Q8: if two or more distinct receivers in one partition claim the same previously unseen
   # admissible MAC in one batch, refuse the full MAC set on every competing observation, and on
-  # every observation of a competing scoped host, so the host stays on one receiver. The
-  # decision names each competing observation's receiver as it stands after the refusal, or the
-  # receiver it claimed when the refusal leaves it without one.
+  # every observation of a competing scoped host, so the host stays on one receiver. Returns the
+  # entries and the contested MACs with their claimants.
   defp refuse_same_batch_mac_conflicts(entries) do
     contested =
       entries
@@ -1679,26 +1681,50 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
            else: entry
       end)
 
+    {entries, contested}
+  end
+
+  # The Q8 decision names each competing observation's receiver as it stands once the batch's
+  # merges have run, or the receiver it claimed when the refusal leaves it without one.
+  defp record_same_batch_mac_conflicts(contested, entries, redirects) do
     by_index = Map.new(entries, &{&1.index, &1})
 
     Enum.each(contested, fn {{partition, mac}, claimants} ->
       first_two =
         claimants
-        |> Enum.map(&(Map.fetch!(by_index, &1.index).receiver_key || &1.receiver_key))
+        |> Enum.map(fn claimant ->
+          Map.fetch!(by_index, claimant.index).receiver_key ||
+            merged_uid(claimant.receiver_key, redirects)
+        end)
         |> Enum.uniq()
         |> Enum.sort()
         |> Enum.take(2)
 
       record_ambiguous_mac_owners(first_two, nil, partition, mac)
     end)
+  end
 
-    entries
+  # A receiver the batch merged away lands on its survivor, following chained merges.
+  defp redirect_awx_entry(entry, redirects) do
+    %{
+      entry
+      | owner_uid: merged_uid(entry.owner_uid, redirects),
+        receiver_uid: merged_uid(entry.receiver_uid, redirects),
+        receiver_key: merged_uid(entry.receiver_key, redirects)
+    }
+  end
+
+  defp merged_uid(uid, redirects) do
+    case Map.fetch(redirects, uid) do
+      {:ok, to} -> merged_uid(to, redirects)
+      :error -> uid
+    end
   end
 
   defp host_key(entry), do: {entry.partition, entry.scoped_primary}
 
   defp execute_awx_merges(entries, actor) do
-    {entries, _merged} =
+    {entries, merged} =
       Enum.map_reduce(entries, MapSet.new(), fn
         %{proposed_merge: %{from: from, to: to} = merge} = entry, merged ->
           if MapSet.member?(merged, {from, to}) do
@@ -1716,7 +1742,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
           {entry, merged}
       end)
 
-    entries
+    {entries, Map.new(merged)}
   end
 
   defp find_same_batch_ip_conflicts(entries) do

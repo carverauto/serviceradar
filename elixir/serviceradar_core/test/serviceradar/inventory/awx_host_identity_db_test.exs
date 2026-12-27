@@ -548,6 +548,79 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
+    test "Q6a: an Armis claim on an address AWX was refused outranks the AWX pre-refusal",
+         %{actor: actor, suffix: suffix} do
+      occupied_ip = test_ip()
+      free_ip = test_ip("198.51.100")
+
+      holder_uid =
+        create_device!(actor, %{
+          ip: occupied_ip,
+          hostname: "occupant-#{suffix}",
+          discovery_sources: ["sweep"]
+        })
+
+      for {order, nic} <- [armis_first: 19, awx_first: 20] do
+        hw_mac = mac(suffix, nic)
+        armis_id = "armis-pre-#{suffix}-#{order}"
+        awx_id = "awx:v2:ctrl-pre-#{suffix}-#{order}:host:#{suffix}"
+
+        shared_uid =
+          create_device!(actor, %{
+            hostname: "prerefused-#{suffix}-#{order}",
+            discovery_sources: ["armis", "awx"]
+          })
+
+        register_identifier!(actor, shared_uid, :armis_device_id, armis_id, "armis")
+        register_identifier!(actor, shared_uid, :integration_id, awx_id, "awx")
+        register_mac!(actor, shared_uid, hw_mac)
+
+        armis_update = %{
+          "ip" => occupied_ip,
+          "mac" => hw_mac,
+          "source" => "armis",
+          "metadata" => %{"integration_type" => "armis", "armis_device_id" => armis_id}
+        }
+
+        awx_update = %{
+          "ip" => free_ip,
+          "mac" => hw_mac,
+          "source" => "awx",
+          "metadata" => %{"integration_type" => "awx", "integration_id" => awx_id},
+          awx_refused_address_claims: [
+            %{
+              ip: occupied_ip,
+              existing_device_uid: holder_uid,
+              mac: hw_mac,
+              source_type: "awx",
+              source_id: nil,
+              source_identifier_type: :integration_id,
+              source_identifier_value: awx_id,
+              metadata: %{}
+            }
+          ]
+        }
+
+        updates =
+          if order == :armis_first,
+            do: [armis_update, awx_update],
+            else: [awx_update, armis_update]
+
+        assert :ok = SyncIngestor.ingest_updates(updates, actor: actor)
+
+        assert [["armis", "armis_device_id", ^armis_id]] =
+                 Repo.query!(
+                   """
+                   SELECT source_type, source_identifier_type, source_identifier_value
+                   FROM platform.source_identity_conflicts
+                   WHERE conflict_category = 'active_ip_conflict' AND device_uid = $1
+                     AND current_ip = $2
+                   """,
+                   [shared_uid, occupied_ip]
+                 ).rows
+      end
+    end
+
     test "Q6b: two AWX memberships on one device both stay indexed", %{actor: actor, suffix: suffix} do
       ctrl_a = Ecto.UUID.generate()
       ctrl_b = Ecto.UUID.generate()
@@ -772,6 +845,45 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                """,
                [norm_macs]
              ).rows == []
+    end
+
+    test "Q8: the refusal names the survivor of a merge the same batch made",
+         %{actor: actor, suffix: suffix} do
+      holder_uid =
+        create_device!(actor, %{hostname: "merged-#{suffix}", discovery_sources: ["sweep"]})
+
+      held_mac = mac(suffix, 17)
+      contested_mac = mac(suffix, 18)
+      register_mac!(actor, holder_uid, held_mac)
+
+      {owner_uid, first_id} = create_awx_record!(actor, suffix * 10 + 5)
+      second_id = "awx:v2:ctrl-#{suffix}:host:#{suffix * 10 + 6}"
+      register_identifier!(actor, owner_uid, :integration_id, second_id, "awx")
+      new_id = "awx:v2:ctrl-new-#{suffix}:host:7"
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => first_id, "mac_addresses" => [held_mac]},
+          %{"integration_id" => second_id, "mac_addresses" => [contested_mac]},
+          %{"integration_id" => new_id, "mac_addresses" => [contested_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      refute live?(owner_uid)
+      assert integration_owner(second_id) == holder_uid
+
+      landed = Enum.sort([holder_uid, integration_owner(new_id)])
+
+      assert Repo.query!(
+               """
+               SELECT device_uids FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND subject = $1
+               """,
+               [String.upcase(String.replace(contested_mac, ":", ""))]
+             ).rows == [[landed]]
     end
 
     test "Q8: a refused MAC set discards the owner's proposed merge into a MAC holder",
