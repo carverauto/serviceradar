@@ -534,6 +534,107 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
     end
 
     @tag :integration
+    test "ownership metadata judges stored overrides and device profiles by which secrets are set" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+      complete_uid = Ecto.UUID.generate()
+      incomplete_uid = Ecto.UUID.generate()
+      profiled_uid = Ecto.UUID.generate()
+      hostname = "presence-profiled-#{unique}"
+
+      for {uid, name} <- [
+            {complete_uid, "presence-complete-#{unique}"},
+            {incomplete_uid, "presence-incomplete-#{unique}"},
+            {profiled_uid, hostname}
+          ] do
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: uid,
+            hostname: name,
+            type_id: 10,
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
+      for attrs <- [
+            %{device_id: complete_uid, version: :v2c, community: "private"},
+            %{
+              device_id: incomplete_uid,
+              version: :v3,
+              username: "poller",
+              security_level: :auth_priv,
+              auth_protocol: :sha,
+              auth_password: "auth-secret"
+            }
+          ] do
+        DeviceSNMPCredential
+        |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+        |> Ash.create!(actor: actor)
+      end
+
+      SNMPProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Presence Profile #{unique}",
+          target_query: ~s(in:devices hostname:"#{hostname}"),
+          priority: 100,
+          version: :v3,
+          username: "poller",
+          security_level: :auth_no_priv,
+          auth_protocol: :sha,
+          auth_password: "auth-secret"
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      assert {:ok, overrides} =
+               CredentialResolver.device_override_completeness(
+                 [complete_uid, incomplete_uid, profiled_uid],
+                 actor
+               )
+
+      assert overrides == %{complete_uid => true, incomplete_uid => false}
+
+      assert {:ok, %{^profiled_uid => :complete}} =
+               CredentialResolver.device_profile_states([profiled_uid], actor)
+    end
+
+    @tag :integration
+    test "an internal secret that stores no payload is not usable for ownership" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+
+      create = fn name, attrs ->
+        NetworkCredentialSecret
+        |> Ash.Changeset.for_create(
+          :create,
+          Map.merge(%{name: name, provider: "snmp", credential_kind: :opaque}, attrs),
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
+      stored = create.("Stored payload #{unique}", %{secret_payload: "stored-community"})
+      empty = create.("Empty payload #{unique}", %{})
+
+      assert {:ok, usability} =
+               CredentialResolver.secret_usability(
+                 [%{credential_secret_id: stored.id}, %{credential_secret_id: empty.id}],
+                 actor
+               )
+
+      assert usability == %{to_string(stored.id) => :usable, to_string(empty.id) => :unusable}
+    end
+
+    @tag :integration
     test "a failed default profile read is an error, not a missing credential" do
       actor = SystemActor.system(:test)
 
@@ -620,6 +721,67 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
 
       assert {:ok, %{credential: %{community: "rule-community"}, source: :credential_rule}} =
                CredentialResolver.resolve_for_device(device_uid, actor, agent_id: agent_id)
+    end
+  end
+
+  describe "credential_complete?/1 and record_credential_state/2" do
+    test "validates v2c and v3 completeness and fails closed on unknown security level" do
+      assert CredentialResolver.credential_complete?(%{community: "public"})
+      refute CredentialResolver.credential_complete?(%{version: :v2c, community: ""})
+      refute CredentialResolver.credential_complete?(nil)
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :no_auth_no_priv
+             })
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_no_priv,
+               auth_password: "auth-secret"
+             })
+
+      refute CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_priv,
+               auth_password: "auth-secret"
+             })
+
+      assert CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :auth_priv,
+               auth_password: "auth-secret",
+               priv_password: "priv-secret"
+             })
+
+      refute CredentialResolver.credential_complete?(%{
+               version: :v3,
+               username: "poller",
+               security_level: :unknown_level
+             })
+    end
+
+    test "a missing record references no secret" do
+      assert {:ok, %{}} = CredentialResolver.secret_usability([nil], SystemActor.system(:test))
+      assert CredentialResolver.record_credential_state(nil, %{}) == :absent
+    end
+
+    test "marks unusable or unclassified reusable credentials as :partial so fallback stops without claiming ownership" do
+      record = %{credential_secret_id: "sec-1"}
+
+      assert CredentialResolver.record_credential_state(record, %{"sec-1" => :usable}) ==
+               :complete
+
+      assert CredentialResolver.record_credential_state(record, %{"sec-1" => :unusable}) ==
+               :partial
+
+      refute CredentialResolver.record_credential_complete?(record, %{"sec-1" => :unusable})
+      assert CredentialResolver.record_credential_state(record, %{}) == :partial
+      refute CredentialResolver.record_credential_complete?(record, %{})
     end
   end
 end
