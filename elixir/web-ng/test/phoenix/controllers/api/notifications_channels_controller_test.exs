@@ -317,7 +317,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       assert json_response(keyed_resp, 400)["error"] == "invalid_request"
     end
 
-    test "saved test-send uses the saved configuration, validates SSRF, and requires notifications.test.send", %{
+    test "saved test-send records an auditable test delivery dispatched through the saved channel", %{
       conn: conn,
       admin_write_key: key,
       op_write_key: op_write_key
@@ -327,22 +327,116 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
           config: %{"url" => "https://127.0.0.1/internal"}
         })
 
+      deliveries_before = length(NotificationsFixtures.read_all(NotificationDelivery))
+
       assert conn
              |> ApiHelpers.key_conn(op_write_key)
              |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{})
              |> response(403)
 
-      resp =
+      assert length(NotificationsFixtures.read_all(NotificationDelivery)) == deliveries_before
+
+      body =
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{
           "config" => %{"url" => "https://hooks.example.com/override"},
           "secrets" => %{"auth_token" => "saved-secret-token"}
         })
+        |> json_response(200)
 
-      body = json_response(resp, 422)
-      assert body["error"] == "outbound_url_refused"
+      assert body["outcome"] == %{"result" => "failed", "retry_at" => nil}
+      assert body["data"]["is_test"] == true
+      assert body["data"]["channel_id"] == channel.id
+      assert body["data"]["state"] == "failed"
       refute inspect(body) =~ "saved-secret-token"
+
+      recorded =
+        NotificationDelivery
+        |> NotificationsFixtures.read_all()
+        |> Enum.filter(&(&1.channel_id == channel.id))
+
+      assert [%{is_test: true, state: :failed, id: id}] = recorded
+      assert id == body["data"]["id"]
+    end
+  end
+
+  describe "channel destination and secret validation" do
+    test "refuses private destinations on create, update, and enable", %{conn: conn, admin_write_key: key} do
+      webhook = NotificationsFixtures.provider_fixture("webhook")
+      channels_before = length(NotificationsFixtures.read_all(NotificationChannel))
+
+      created =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "Loopback hook",
+          "provider_id" => webhook.id,
+          "config" => %{"url" => "https://127.0.0.1/hook"}
+        })
+
+      assert json_response(created, 422)["error"] == "outbound_url_refused"
+      assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
+
+      channel = NotificationsFixtures.channel_fixture()
+
+      patched =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> patch(~p"/api/admin/notifications/channels/#{channel.id}", %{
+          "config" => %{"url" => "https://10.0.0.5/hook"}
+        })
+
+      assert json_response(patched, 422)["error"] == "outbound_url_refused"
+
+      disabled =
+        NotificationsFixtures.channel_fixture(%{
+          enabled: false,
+          config: %{"url" => "https://127.0.0.1/hook"}
+        })
+
+      enabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{disabled.id}/enable", %{})
+
+      assert json_response(enabled, 422)["error"] == "outbound_url_refused"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> get(~p"/api/admin/notifications/channels/#{disabled.id}")
+             |> json_response(200)
+             |> get_in(["data", "enabled"]) == false
+    end
+
+    test "rejects non-string secret values and LiveView credential selector keys", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      webhook = NotificationsFixtures.provider_fixture("webhook")
+
+      base = %{
+        "name" => "Typed secret hook",
+        "provider_id" => webhook.id,
+        "config" => %{"url" => "https://hooks.example.com/typed"}
+      }
+
+      nested =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", Map.put(base, "secrets", %{"auth_token" => %{"x" => 1}}))
+
+      assert json_response(nested, 400)["error"] == "invalid_request"
+
+      selector =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(
+          ~p"/api/admin/notifications/channels",
+          put_in(base, ["config", "auth_token__credential"], Ecto.UUID.generate())
+        )
+
+      assert json_response(selector, 400)["error"] == "invalid_request"
     end
   end
 end

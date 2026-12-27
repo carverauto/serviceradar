@@ -70,6 +70,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Data
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.DeliveryFilters
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.LadderLock
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Predicate
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
@@ -1887,35 +1888,38 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
   defp save_policy(_scope, _form, _attrs), do: {:error, :no_policy}
 
   defp replace_steps(scope, policy, steps) do
-    with :ok <- destroy_steps(scope, policy) do
-      steps
-      |> Enum.with_index(1)
-      |> Enum.reduce_while(:ok, fn {step, number}, :ok ->
-        case create_step(scope, policy, step, number) do
-          :ok -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+    scope
+    |> LadderLock.run(policy.id, fn current ->
+      with :ok <- destroy_steps(scope, current),
+           :ok <- create_steps(scope, policy, steps) do
+        {:ok, :ok}
+      end
+    end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp destroy_steps(scope, policy) do
-    NotificationEscalationStep
-    |> Ash.Query.for_read(:for_policy, %{policy_id: policy.id})
-    |> Ash.read(scope: scope)
-    |> case do
-      {:ok, steps} ->
-        Enum.reduce_while(steps, :ok, fn step, :ok ->
-          case Ash.destroy(step, scope: scope) do
-            :ok -> {:cont, :ok}
-            {:ok, _destroyed} -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
+  defp create_steps(scope, policy, steps) do
+    steps
+    |> Enum.with_index(1)
+    |> Enum.reduce_while(:ok, fn {step, number}, :ok ->
+      case create_step(scope, policy, step, number) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp destroy_steps(scope, steps) do
+    Enum.reduce_while(steps, :ok, fn step, :ok ->
+      case Ash.destroy(step, scope: scope) do
+        :ok -> {:cont, :ok}
+        {:ok, _destroyed} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp create_step(scope, policy, step, number) do

@@ -6,9 +6,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Notifications.Dispatcher
   alias ServiceRadar.Notifications.NotificationChannel
+  alias ServiceRadar.Notifications.NotificationDelivery
   alias ServiceRadar.Notifications.NotificationProvider
-  alias ServiceRadar.Notifications.Transports.ChannelCredentials
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
   alias ServiceRadarWebNG.ConfigurationRequest
@@ -72,6 +73,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_manage()),
          {:ok, provider} <- resolve_provider(params),
          {:ok, attrs} <- build_create_attrs(params, provider),
+         :ok <- validate_destination(attrs.config),
          {:ok, channel} <-
            NotificationChannel
            |> Ash.Changeset.for_create(:create, attrs, scope: scope)
@@ -85,6 +87,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
+      {:error, :outbound_url_refused, message} -> url_refused(conn, message)
       {:error, :provider_not_found} -> {:error, :not_found}
       other -> other
     end
@@ -97,6 +100,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
          :ok <- reject_provider_change(params, channel),
          {:ok, attrs} <- build_update_attrs(params, channel.provider),
+         :ok <- validate_destination(Map.get(attrs, :config, channel.config)),
          {:ok, updated} <-
            channel
            |> Ash.Changeset.for_update(:update, attrs, scope: scope)
@@ -112,6 +116,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     else
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
+
+      {:error, :outbound_url_refused, message} ->
+        url_refused(conn, message)
 
       {:error, :provider_immutable} ->
         NotificationsSupport.unprocessable(
@@ -151,16 +158,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   def test_send(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.test_send()),
-         {:ok, channel} <-
-           NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
-         {:ok, config, secrets} <- build_saved_test_payload(channel) do
-      render_test_send(conn, channel.provider, config, secrets)
-    else
-      {:error, :secret_unavailable, message} ->
-        NotificationsSupport.unprocessable(conn, "secret_unavailable", message)
+         {:ok, channel} <- NotificationsSupport.fetch_by_id(NotificationChannel, id, scope),
+         {:ok, delivery} <- record_test_delivery(channel, scope),
+         result = Dispatcher.deliver(delivery.id),
+         {:ok, recorded} <- reload_test_delivery(delivery) do
+      {status, outcome} = saved_test_outcome(result, recorded)
 
-      other ->
-        other
+      conn
+      |> put_status(status)
+      |> json(%{data: NotificationsSupport.delivery_to_json(recorded), outcome: outcome})
     end
   end
 
@@ -194,6 +200,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, channel} <-
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]),
+         :ok <- if(action == :enable, do: validate_destination(channel.config), else: :ok),
          {:ok, updated} <-
            channel
            |> Ash.Changeset.for_update(action, %{}, scope: scope)
@@ -206,8 +213,54 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       conn
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
+    else
+      {:error, :outbound_url_refused, message} -> url_refused(conn, message)
+      other -> other
     end
   end
+
+  defp validate_destination(config) do
+    case TestSend.validate_saved_destination(config || %{}) do
+      :ok -> :ok
+      {:error, message} -> {:error, :outbound_url_refused, message}
+    end
+  end
+
+  defp url_refused(conn, message), do: NotificationsSupport.unprocessable(conn, "outbound_url_refused", message)
+
+  defp record_test_delivery(channel, scope) do
+    NotificationDelivery
+    |> Ash.Changeset.for_create(
+      :record_test_dispatch,
+      %{
+        channel_id: channel.id,
+        alert_snapshot: TestSend.sample_alert(),
+        execution_route: channel.execution_route,
+        agent_uid: channel.agent_uid,
+        max_attempts: 1
+      },
+      scope: scope
+    )
+    |> Ash.create(scope: scope)
+  end
+
+  defp reload_test_delivery(delivery) do
+    actor = SystemActor.system(:notification_channel_api)
+
+    NotificationDelivery
+    |> Ash.Query.for_read(:by_id, %{id: delivery.id}, actor: actor)
+    |> Ash.read_one(actor: actor)
+  end
+
+  defp saved_test_outcome({:retry, at}, _recorded) do
+    {:accepted, %{result: "queued", retry_at: NotificationsSupport.format_datetime(at)}}
+  end
+
+  defp saved_test_outcome(_result, %{state: state}) when state in [:pending, :dispatching] do
+    {:accepted, %{result: to_string(state), retry_at: nil}}
+  end
+
+  defp saved_test_outcome(_result, %{state: state}), do: {:ok, %{result: to_string(state), retry_at: nil}}
 
   defp destroy_channel(channel, scope, mutation_opts) do
     channel
@@ -315,20 +368,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   defp split_channel_config(provider, config_map, secret_refs_map, secrets_map) do
     schema = Contracts.config_schema(provider)
     secret_fields = SecretRefs.secret_ref_fields(schema)
-    select_keys = Enum.map(secret_fields, &SecretRefs.credential_select_key/1)
-    secret_keys = secret_fields ++ select_keys
-
     raw_config = stringify_keys(config_map || %{})
-    {inline_secrets, remaining_config} = Map.split(raw_config, secret_keys)
+    raw_refs = stringify_keys(secret_refs_map || %{})
+    raw_secrets = stringify_keys(secrets_map || %{})
 
-    merged_refs =
-      %{}
-      |> Map.merge(inline_secrets)
-      |> Map.merge(stringify_keys(secret_refs_map || %{}))
-      |> Map.merge(stringify_keys(secrets_map || %{}))
-      |> Map.take(secret_keys)
-
-    with :ok <- NotificationsSupport.validate_config_shapes(schema, remaining_config),
+    with :ok <- NotificationsSupport.validate_secret_values(secret_fields, [raw_config, raw_refs, raw_secrets]),
+         {inline_secrets, remaining_config} = Map.split(raw_config, secret_fields),
+         merged_refs = inline_secrets |> Map.merge(raw_refs) |> Map.merge(raw_secrets) |> Map.take(secret_fields),
+         :ok <- NotificationsSupport.validate_config_shapes(schema, remaining_config),
          :ok <- NotificationsSupport.reject_credential_headers(remaining_config) do
       normalized_config =
         if is_map(config_map) and map_size(schema) > 0 do
@@ -366,16 +413,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     end
   end
 
-  defp build_saved_test_payload(channel) do
-    provider = channel.provider
-    schema = Contracts.config_schema(provider)
-
-    with {:ok, resolved_stored} <- resolve_saved_secrets(channel, provider, schema) do
-      config = stringify_keys(channel.config || %{})
-      {:ok, normalize_test_config(schema, config), expand_secret_field_keys(resolved_stored, schema)}
-    end
-  end
-
   defp extract_raw_test_payload(params, schema) do
     with {:ok, config_map} <- optional_map(params, "config"),
          {:ok, secrets_map} <- optional_map(params, "secrets") do
@@ -383,14 +420,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       raw_config = stringify_keys(config_map || %{})
       explicit_secrets = stringify_keys(secrets_map || %{})
 
-      {inline_secrets, clean_config} = split_test_secrets(raw_config, secret_fields)
+      with :ok <- NotificationsSupport.validate_secret_values(secret_fields, [raw_config, explicit_secrets]) do
+        {inline_secrets, clean_config} = split_test_secrets(raw_config, secret_fields)
 
-      secrets =
-        inline_secrets
-        |> Map.merge(explicit_secrets)
-        |> expand_secret_field_keys(schema)
+        secrets =
+          inline_secrets
+          |> Map.merge(explicit_secrets)
+          |> expand_secret_field_keys(schema)
 
-      {:ok, clean_config, secrets}
+        {:ok, clean_config, secrets}
+      end
     end
   end
 
@@ -399,18 +438,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       ConfigSchema.normalize_params(schema, config)
     else
       config
-    end
-  end
-
-  defp resolve_saved_secrets(channel, provider, schema) do
-    opts = [
-      broker_opts: ChannelCredentials.broker_opts(channel.id),
-      grant_issuer: &ChannelCredentials.issue_grant(&1, channel.id, to_string(provider.provider_key))
-    ]
-
-    case SecretRefs.resolve_runtime_params(schema, channel.secret_refs || %{}, opts) do
-      {:ok, resolved} -> {:ok, resolved}
-      {:error, errors} -> {:error, :secret_unavailable, Enum.join(errors, "; ")}
     end
   end
 
@@ -431,8 +458,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   end
 
   defp split_test_secrets(raw_config, secret_fields) do
-    select_keys = Enum.map(secret_fields, &SecretRefs.credential_select_key/1)
-
     secrets =
       for field <- secret_fields,
           value = NotificationsSupport.blank_to_nil(Map.get(raw_config, field)),
@@ -441,10 +466,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
         {field, value}
       end
 
-    clean_config =
-      raw_config
-      |> Map.drop(select_keys)
-      |> Map.drop(Map.keys(secrets))
+    clean_config = Map.drop(raw_config, Map.keys(secrets))
 
     {secrets, clean_config}
   end

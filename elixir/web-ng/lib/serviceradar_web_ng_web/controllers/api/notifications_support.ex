@@ -19,6 +19,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
 
   require Ash.Query
 
+  @uuid_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
+
   @doc """
   Authenticates and authorizes the current request against `permission`.
 
@@ -48,7 +50,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   def fetch_by_id(resource, id, scope, opts \\ [])
 
   def fetch_by_id(resource, id, scope, opts) when is_binary(id) do
-    case Ecto.UUID.cast(String.trim(id)) do
+    case cast_uuid(id) do
       {:ok, uuid} ->
         query =
           resource
@@ -69,6 +71,11 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   end
 
   def fetch_by_id(_resource, _id, _scope, _opts), do: {:error, :not_found}
+
+  defp cast_uuid(value) do
+    trimmed = String.trim(value)
+    if Regex.match?(@uuid_regex, trimmed), do: Ecto.UUID.cast(trimmed), else: :error
+  end
 
   defp maybe_load(query, nil), do: query
   defp maybe_load(query, []), do: query
@@ -132,7 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     if trimmed == "" do
       {:ok, nil}
     else
-      case Ecto.UUID.cast(trimmed) do
+      case cast_uuid(trimmed) do
         {:ok, uuid} -> {:ok, uuid}
         :error -> {:error, :invalid_request, "#{field} must be a valid UUID"}
       end
@@ -380,14 +387,39 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
 
   defp declared_public_refs(secret_refs, provider) when is_map(secret_refs) do
     secret_fields = provider |> Contracts.config_schema() |> SecretRefs.secret_ref_fields()
-    select_keys = Enum.map(secret_fields, &SecretRefs.credential_select_key/1)
 
     secret_refs
     |> SecretRefs.public_params()
-    |> Map.take(secret_fields ++ select_keys)
+    |> Map.take(secret_fields)
   end
 
   defp declared_public_refs(_secret_refs, _provider), do: %{}
+
+  @doc """
+  Checks the credential values a request supplies for `secret_fields` across
+  `maps`. Each must be a string or null; anything else would otherwise be read
+  as absent and silently keep the stored credential. LiveView credential
+  selector keys are not part of the JSON API.
+  """
+  @spec validate_secret_values([String.t()], [map()]) :: :ok | {:error, :invalid_request, String.t()}
+  def validate_secret_values(secret_fields, maps) when is_list(maps) do
+    Enum.find_value(maps, :ok, fn map ->
+      Enum.find_value(map, fn {key, value} ->
+        key = to_string(key)
+
+        cond do
+          String.ends_with?(key, "__credential") ->
+            {:error, :invalid_request, "#{key} is not accepted; use secret_refs or secrets"}
+
+          key in secret_fields and not (is_binary(value) or is_nil(value)) ->
+            {:error, :invalid_request, "#{key} must be a string secret value or reference"}
+
+          true ->
+            nil
+        end
+      end)
+    end)
+  end
 
   @doc "Serializes a `NotificationProvider`."
   @spec provider_to_json(struct()) :: map()

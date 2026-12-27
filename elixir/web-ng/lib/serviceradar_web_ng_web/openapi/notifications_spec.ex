@@ -33,6 +33,18 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           "secrets" => obj()
         }
       },
+      "NotificationChannelSavedTestSend" =>
+        object(%{
+          "data" => schema_ref("NotificationDelivery"),
+          "outcome" =>
+            object(%{
+              "result" => %{
+                "type" => "string",
+                "enum" => ["sent", "suppressed", "failed", "pending", "dispatching", "queued"]
+              },
+              "retry_at" => %{"type" => "string", "format" => "date-time", "nullable" => true}
+            })
+        }),
       "NotificationChannelTestSendResult" =>
         object(%{
           "status" => %{"type" => "string", "enum" => ["ok", "error"]},
@@ -209,7 +221,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       (@base <> "/channels") => %{
         "get" => op("List notification channels", "NotificationChannel", list: true),
         "post" =>
-          op("Create a notification channel", "NotificationChannel", body: "NotificationChannelCreate", status: "201")
+          op("Create a notification channel", "NotificationChannel",
+            body: "NotificationChannelCreate",
+            status: "201",
+            responses: %{"422" => url_refused_response()}
+          )
       },
       (@base <> "/channels/test-send") => %{
         "post" =>
@@ -219,18 +235,31 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           )
       },
       (@base <> "/channels/{id}") =>
-        item_ops("notification channel", "NotificationChannel", "NotificationChannelUpdate"),
+        "notification channel"
+        |> item_ops("NotificationChannel", "NotificationChannelUpdate")
+        |> put_in(["patch", "responses", "422"], url_refused_response()),
       (@base <> "/channels/{id}/enable") => %{
-        "post" => op("Enable a notification channel", "NotificationChannel", parameters: [id_param()])
+        "post" =>
+          op("Enable a notification channel", "NotificationChannel",
+            parameters: [id_param()],
+            responses: %{"422" => url_refused_response()}
+          )
       },
       (@base <> "/channels/{id}/disable") => %{
         "post" => op("Disable a notification channel", "NotificationChannel", parameters: [id_param()])
       },
       (@base <> "/channels/{id}/test-send") => %{
         "post" =>
-          op("Test-send a saved notification channel", "NotificationChannelTestSendResult",
+          op("Test-send a saved notification channel", nil,
             parameters: [id_param()],
-            description: "Sends through the channel's saved configuration and credentials."
+            description:
+              "Records an auditable test delivery and dispatches it like a real notification: the channel's " <>
+                "execution route, rate limit and saved credentials apply. 202 means the delivery is still " <>
+                "pending, dispatching to an agent, or queued behind the rate limit until retry_at.",
+            responses: %{
+              "200" => saved_test_response("Test delivery settled"),
+              "202" => saved_test_response("Test delivery accepted but not yet settled")
+            }
           )
       }
     }
@@ -470,6 +499,17 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
 
   defp data_wrapper(schema_name, false) do
     %{"type" => "object", "properties" => %{"data" => schema_ref(schema_name)}}
+  end
+
+  defp saved_test_response(desc) do
+    %{
+      "description" => desc,
+      "content" => %{"application/json" => %{"schema" => schema_ref("NotificationChannelSavedTestSend")}}
+    }
+  end
+
+  defp url_refused_response do
+    error_response("A configured URL is refused by the outbound URL policy (outbound_url_refused)")
   end
 
   defp error_response(desc) do

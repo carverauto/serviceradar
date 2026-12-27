@@ -149,6 +149,25 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     end)
   end
 
+  @doc """
+  The outbound URL policy applied when a channel configuration is saved or
+  enabled. Scheme, port and literal loopback, link-local or private hosts are
+  refused here. A host name that cannot be resolved right now is left to the
+  transport, which re-applies the same policy to the resolved address at send.
+  """
+  @spec validate_saved_destination(map()) :: :ok | {:error, String.t()}
+  def validate_saved_destination(config) when is_map(config) do
+    config
+    |> url_values()
+    |> Enum.find_value(:ok, fn {key, url} ->
+      case OutboundURLPolicy.validate_https_public_url(url) do
+        {:ok, _uri} -> nil
+        {:error, :dns_resolution_failed} -> nil
+        {:error, reason} -> {:error, "#{key}: #{url_rejection(reason)}"}
+      end
+    end)
+  end
+
   defp url_values(map) when is_map(map) do
     map
     |> Enum.filter(fn {key, value} ->
@@ -291,9 +310,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     end
   end
 
-  # A synthetic snapshot, clearly labelled. It is never attributed to a real
-  # alert, so nothing here can be mistaken for one in a destination's history.
-  defp sample_alert do
+  @doc """
+  The synthetic alert a test notification renders. It is clearly labelled and
+  never attributed to a real alert, so nothing here can be mistaken for one in a
+  destination's history.
+  """
+  @spec sample_alert() :: map()
+  def sample_alert do
     %{
       "id" => "00000000-0000-0000-0000-000000000000",
       "title" => @subject,

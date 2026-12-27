@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.NotificationsSupport
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.LadderLock
 
   require Ash.Query
 
@@ -130,7 +131,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
          {:ok, step_attrs} <- build_step_attrs(params),
          {:ok, created} <-
-           with_locked_ladder(scope, policy.id, &append_step(scope, policy.id, &1, step_attrs)),
+           LadderLock.run(scope, policy.id, &append_step(scope, policy.id, &1, step_attrs)),
          {:ok, loaded} <- Ash.load(created, [:step_channels], scope: scope) do
       conn
       |> put_status(:created)
@@ -149,7 +150,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
          {:ok, step_attrs} <- build_step_attrs(params),
          {:ok, updated} <-
-           with_locked_ladder(scope, step.policy_id, &change_step(scope, &1, step, step_attrs, mutation_opts)),
+           LadderLock.run(scope, step.policy_id, &change_step(scope, &1, step, step_attrs, mutation_opts)),
          {:ok, loaded} <- Ash.load(updated, [:step_channels], scope: scope) do
       conn
       |> ConfigurationRequest.put_etag(loaded)
@@ -166,7 +167,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, mutation_opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
          {:ok, step} <- fetch_step_for_policy(policy_id, id, scope),
          {:ok, :deleted} <-
-           with_locked_ladder(scope, step.policy_id, &remove_step(scope, &1, step, mutation_opts)) do
+           LadderLock.run(scope, step.policy_id, &remove_step(scope, &1, step, mutation_opts)) do
       send_resp(conn, :no_content, "")
     end
   end
@@ -176,8 +177,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
          {:ok, policy} <-
            NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, policy_id, scope),
          {:ok, ordered_ids} <- parse_ordered_step_ids(params),
-         {:ok, :reordered} <- with_locked_ladder(scope, policy.id, &reorder_ladder(scope, &1, ordered_ids)),
-         {:ok, reordered} <- list_steps_for_policy(scope, policy.id) do
+         {:ok, :reordered} <- LadderLock.run(scope, policy.id, &reorder_ladder(scope, &1, ordered_ids)),
+         {:ok, reordered} <- LadderLock.list_steps(scope, policy.id) do
       json(conn, %{data: Enum.map(reordered, &NotificationsSupport.step_to_json/1)})
     else
       {:error, :invalid_request, message} ->
@@ -263,13 +264,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
       |> Ash.Query.sort(step_number: :asc)
 
     NotificationsSupport.fetch_by_id(NotificationEscalationPolicy, id, scope, load: [steps: steps_query])
-  end
-
-  defp list_steps_for_policy(scope, policy_id) do
-    NotificationEscalationStep
-    |> Ash.Query.for_read(:for_policy, %{policy_id: policy_id}, scope: scope)
-    |> Ash.Query.load([:step_channels])
-    |> Ash.read(scope: scope)
   end
 
   defp list_step_channels(scope, step_id) do
@@ -394,34 +388,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   defp fk_error_match?(_err), do: false
 
   # --- step mutations --------------------------------------------------------
-
-  defp with_locked_ladder(scope, policy_id, fun) do
-    fn ->
-      with {:ok, _policy} <- lock_policy(scope, policy_id),
-           {:ok, steps} <- list_steps_for_policy(scope, policy_id),
-           {:ok, result} <- fun.(steps) do
-        result
-      else
-        {:error, tag, message} -> Repo.rollback({:rejected, tag, message})
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end
-    |> Repo.transaction()
-    |> case do
-      {:ok, result} -> {:ok, result}
-      {:error, {:rejected, tag, message}} -> {:error, tag, message}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp lock_policy(scope, policy_id) do
-    NotificationEscalationPolicy
-    |> Ash.Query.for_read(:read, %{}, scope: scope)
-    |> Ash.Query.filter(id == ^policy_id)
-    |> Ash.Query.lock(:for_update)
-    |> Ash.read_one(scope: scope)
-    |> ConfigurationRequest.require_record()
-  end
 
   defp append_step(scope, policy_id, steps, attrs) do
     attrs =

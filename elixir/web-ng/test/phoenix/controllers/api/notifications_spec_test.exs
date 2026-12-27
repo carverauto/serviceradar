@@ -289,4 +289,41 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
   end
 
   defp pointer_target(_spec, _ref), do: :error
+
+  test "UUID params accept only canonical textual UUIDs" do
+    uuid = "0190c2d4-7b1e-7a3c-9f00-1234567890ab"
+
+    assert {:ok, ^uuid} = NotificationsSupport.parse_optional_uuid(uuid, "alert_id")
+    assert {:ok, ^uuid} = NotificationsSupport.parse_optional_uuid(" #{uuid} ", "alert_id")
+
+    for value <- ["abcdefghijklmnop", "0190c2d47b1e7a3c9f001234567890ab", "not-a-uuid"] do
+      assert {:error, :invalid_request, "alert_id must be a valid UUID"} =
+               NotificationsSupport.parse_optional_uuid(value, "alert_id")
+    end
+  end
+
+  test "secret values must be strings and LiveView credential selectors are refused" do
+    assert :ok = NotificationsSupport.validate_secret_values(["token"], [%{"token" => "s3cret"}, %{"token" => nil}])
+    assert :ok = NotificationsSupport.validate_secret_values(["token"], [%{"other" => %{"nested" => true}}])
+
+    for bad <- [%{}, ["a"], 42, true] do
+      assert {:error, :invalid_request, "token must be a string secret value or reference"} =
+               NotificationsSupport.validate_secret_values(["token"], [%{}, %{"token" => bad}])
+    end
+
+    assert {:error, :invalid_request, message} =
+             NotificationsSupport.validate_secret_values(["token"], [%{"token__credential" => "abc"}])
+
+    assert message =~ "token__credential is not accepted"
+  end
+
+  test "saved destinations refuse non-HTTPS and private URLs" do
+    assert {:error, "url: " <> _} = TestSend.validate_saved_destination(%{"url" => "https://127.0.0.1/hook"})
+    assert {:error, "url: " <> _} = TestSend.validate_saved_destination(%{"url" => "http://hooks.example.com/hook"})
+
+    assert {:error, "webhook_url: " <> _} =
+             TestSend.validate_saved_destination(%{"webhook_url" => "https://10.1.2.3/hook"})
+
+    assert :ok = TestSend.validate_saved_destination(%{"channel" => "#alerts"})
+  end
 end
