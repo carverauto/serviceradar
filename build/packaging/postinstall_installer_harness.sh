@@ -289,16 +289,18 @@ make_open_dirs() {
     done
 }
 
-# A held parent starts as the service account's with mode 775. stat reports that
-# owner as numbers, which neither a token nor a fixed account name equals, so a
-# restoration that names an account instead of the saved owner fails here.
+# check_parent_restored INSTALLER PARENT [MODE]
+# A held parent starts as the service account's with MODE, 775 unless given. stat
+# reports that owner as numbers, which neither a token nor a fixed account name
+# equals, so a restoration that names an account instead of the saved owner fails
+# here.
 check_parent_restored() {
-    local installer="$1" parent="$2" owner
+    local installer="$1" parent="$2" mode="${3:-775}" owner
     owner="$(last_owner "$parent")"
     [[ "$owner" == "$service_uid:$service_gid" ]] ||
         fail "$installer gave $parent back to '${owner:-nobody}', want the saved $service_uid:$service_gid"
-    [[ "$(describe "$parent")" == "$service_uid:$service_gid:775" ]] ||
-        fail "$installer left $parent as $(describe "$parent"), want the saved mode 775"
+    [[ "$(describe "$parent")" == "$service_uid:$service_gid:$mode" ]] ||
+        fail "$installer left $parent as $(describe "$parent"), want the saved mode $mode"
 }
 
 # check_installer INSTALLER OWNER:PATH:MODE...

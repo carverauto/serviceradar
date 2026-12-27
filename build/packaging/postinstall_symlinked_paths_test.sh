@@ -18,33 +18,43 @@ source "${10}"
 # shellcheck source=build/packaging/postinstall_installer_harness.sh
 source "${11}"
 
+# The modes that /etc/serviceradar starts with in the failure cases: open to its group,
+# and closed to others. A stopped installer gives back exactly the mode it found.
+start_modes=(775 750)
+
 # An installer that stops while it holds /etc/serviceradar gives it back.
 check_given_back_when_stopped() {
-    local installer="$1"
-    prepare_recorded_root
-    printf '#!/bin/sh\nexit 1\n' > "$test_root/bin/find"
-    if run_recorded "$installer"; then
-        fail "$installer ignored a failed command"
-    fi
-    check_parent_restored "$installer" "$test_root/etc/serviceradar"
+    local installer="$1" start
+    for start in "${start_modes[@]}"; do
+        prepare_recorded_root
+        chmod "$start" "$test_root/etc/serviceradar"
+        printf '#!/bin/sh\nexit 1\n' > "$test_root/bin/find"
+        if run_recorded "$installer"; then
+            fail "$installer ignored a failed command"
+        fi
+        check_parent_restored "$installer" "$test_root/etc/serviceradar" "$start"
+    done
 }
 
 # A directory below /etc/serviceradar that cannot be taken over stops the
 # installer before anything below that directory changes.
 check_directory_lock_failure() {
-    local installer="$1" tree="$test_root/etc/serviceradar" failing
+    local installer="$1" tree="$test_root/etc/serviceradar" failing start
     for failing in chown chmod; do
-        prepare_recorded_root
-        if fail_command="$failing" fail_operand="$tree/certs" run_recorded "$installer"; then
-            fail "$installer went on after $failing failed on $tree/certs"
-        fi
-        grep -q -x -F "$failing -h $root_token $tree/certs" "$test_root/commands.log" ||
-            grep -q -x -F "$failing 755 $tree/certs" "$test_root/commands.log" ||
-            fail "$installer never tried $failing on $tree/certs"
-        if grep -F -e "$tree/certs/" -e " -R " "$test_root/commands.log" >&2; then
-            fail "$installer changed entries below $tree/certs after $failing failed on it"
-        fi
-        check_parent_restored "$installer" "$tree"
+        for start in "${start_modes[@]}"; do
+            prepare_recorded_root
+            chmod "$start" "$tree"
+            if fail_command="$failing" fail_operand="$tree/certs" run_recorded "$installer"; then
+                fail "$installer went on after $failing failed on $tree/certs"
+            fi
+            grep -q -x -F "$failing -h $root_token $tree/certs" "$test_root/commands.log" ||
+                grep -q -x -F "$failing 755 $tree/certs" "$test_root/commands.log" ||
+                fail "$installer never tried $failing on $tree/certs"
+            if grep -F -e "$tree/certs/" -e " -R " "$test_root/commands.log" >&2; then
+                fail "$installer changed entries below $tree/certs after $failing failed on it"
+            fi
+            check_parent_restored "$installer" "$tree" "$start"
+        done
     done
 }
 
