@@ -167,12 +167,15 @@ jobs:
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
-          bazelisk run -c opt --config=darwin_local --config=cache_only --lockfile_mode=error \
-            //build/ci:wait_for_large_ingestion_gate -- \
-            --repository "${GITHUB_REPOSITORY}" --commit "${RELEASE_COMMIT}" \
-            --base-ref origin/staging --token-env GH_TOKEN \
-            --timeout-seconds 5400 --poll-seconds 15 \
-            --target-url-prefix https://carverauto.buildbuddy.io/invocation/
+          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
+            python3 build/ci/wait_for_large_ingestion_gate.py \
+              --repository "${GITHUB_REPOSITORY}" \
+              --commit "${RELEASE_COMMIT}" \
+              --base-ref origin/staging \
+              --token-env GH_TOKEN \
+              --timeout-seconds 5400 \
+              --poll-seconds 15 \
+              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
 
       - name: Build and validate ARM64 installer inputs
         env:
@@ -329,12 +332,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    needs: [source, macos, windows-msi]
-    # The macOS installer is optional: publish whenever the release source resolved
-    # and the Windows installers built, and attach the macOS installer only when its
-    # job succeeded.
-    if: ${{ !cancelled() && needs.source.result == 'success' && needs.windows-msi.result == 'success' }}
+  # Publishes container images and the OCI Helm chart immediately after `source`
+  # resolves the release tag/commit, running in parallel with the macOS/Windows
+  # installer jobs and package publication so the critical path stays ~15m.
+  publish-images:
+    needs: [source]
     runs-on: serviceradar-signing
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -343,7 +345,7 @@ jobs:
       dry_run: ${{ steps.release.outputs.dry_run }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       draft: ${{ steps.release.outputs.draft }}
-      release_id: ${{ steps.release_assets.outputs.release_id }}
+      release_id: ${{ steps.draft_release.outputs.release_id }}
     environment: release
     env:
       BUILDBUDDY_ORG_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY || secrets.BUILDBUDDY_API_KEY }}
@@ -381,8 +383,10 @@ jobs:
       # workflow-runner volume). --config=ci therefore dies with Permission
       # denied on the repo-contents cache. --config=remote is the same
       # remote_base RBE graph with $HOME caches.
+      # --remote_download_outputs=toplevel materializes top-level executable outputs
+      # and their runfiles without downloading intermediate compilation artifacts.
       # Release builds must consume the committed lockfile without rewriting source.
-      BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=all --lockfile_mode=error
+      BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=toplevel --lockfile_mode=error
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -495,14 +499,15 @@ jobs:
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
-          bazel run ${BAZEL_BUILD_FLAGS} //build/ci:wait_for_large_ingestion_gate -- \
-            --repository "${GITHUB_REPOSITORY}" \
-            --commit "${RELEASE_COMMIT}" \
-            --base-ref origin/staging \
-            --token-env GH_TOKEN \
-            --timeout-seconds 5400 \
-            --poll-seconds 15 \
-            --target-url-prefix https://carverauto.buildbuddy.io/invocation/
+          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
+            python3 build/ci/wait_for_large_ingestion_gate.py \
+              --repository "${GITHUB_REPOSITORY}" \
+              --commit "${RELEASE_COMMIT}" \
+              --base-ref origin/staging \
+              --token-env GH_TOKEN \
+              --timeout-seconds 5400 \
+              --poll-seconds 15 \
+              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
 
       - name: Install Cosign
         run: ./scripts/install-cosign.sh
@@ -738,24 +743,26 @@ jobs:
 
       # Alpine replaces package revisions in-place on a stable branch. A yanked
       # http_file pin 404s only after Bazel has already spent the analyze pass
-      # on //:push. Fail here so a missing APK is a 30-second log line.
+      # on //:push. Fail here so a missing APK is a 3-second log line.
       - name: Verify Alpine APK pins
         run: |
           set -euo pipefail
-          failed=0
-          while IFS= read -r url; do
-            [[ -z "${url}" ]] && continue
-            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -I "${url}" || true)"
+          mapfile -t urls < <(grep -oE 'https://dl-cdn\.alpinelinux\.org/[^"]+' MODULE.bazel | sort -u)
+          if [[ ${#urls[@]} -eq 0 ]]; then
+            exit 0
+          fi
+          printf '%s\n' "${urls[@]}" | xargs -P 8 -I{} bash -c '
+            url="$1"
+            code="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 -I "${url}" || true)"
             echo "${code} ${url}"
             if [[ "${code}" != "200" ]]; then
               echo "Alpine pin is not fetchable (${code}): ${url}" >&2
-              failed=1
+              exit 1
             fi
-          done < <(grep -oE 'https://dl-cdn\.alpinelinux\.org/[^"]+' MODULE.bazel | sort -u)
-          if [[ "${failed}" -ne 0 ]]; then
+          ' _ {} || {
             echo "Update the yanked http_file pins in MODULE.bazel before retrying publish." >&2
             exit 1
-          fi
+          }
 
       - name: Publish container images
         env:
@@ -883,6 +890,357 @@ jobs:
             # must remain pristine for the later package provenance check.
             python3 "${HARBOR_CHART_PUBLISH_TOOL}" --version "${VERSION}" --release-tag "${RELEASE_TAG}"
           fi
+
+      - name: Ensure draft GitHub release
+        if: ${{ steps.release.outputs.dry_run != 'true' }}
+        id: draft_release
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          NOTES_FILE: ${{ steps.notes.outputs.path }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+          api_base="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          gh_headers=(
+            -H "Accept: application/vnd.github+json"
+            -H "Authorization: Bearer ${token}"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+
+          fetch_release_id() {
+            local list_json id
+            list_json="$(curl -sSf "${gh_headers[@]}" "${api_base}/releases?per_page=100" || true)"
+            id="$(jq -r --arg tag "${RELEASE_TAG}" \
+              'if type == "array" then first(.[] | select(.tag_name == $tag)) | .id // empty else empty end' \
+              <<<"${list_json}" 2>/dev/null || true)"
+            if [[ -n "${id}" ]]; then
+              printf '%s\n' "${id}"
+              return 0
+            fi
+            curl -sSf "${gh_headers[@]}" "${api_base}/releases/tags/${RELEASE_TAG}" 2>/dev/null \
+              | jq -r 'select(type == "object") | .id // empty' || true
+          }
+
+          release_id="$(fetch_release_id)"
+          if [[ -z "${release_id}" ]]; then
+            body_text=""
+            if [[ -n "${NOTES_FILE:-}" && -f "${NOTES_FILE}" ]]; then
+              body_text="$(cat "${NOTES_FILE}")"
+            fi
+            create_payload="$(jq -n \
+              --arg tag_name "${RELEASE_TAG}" \
+              --arg name "ServiceRadar ${RELEASE_TAG}" \
+              --arg body "${body_text}" \
+              --argjson prerelease "$([[ "${PRERELEASE}" == "true" ]] && echo true || echo false)" \
+              '{tag_name: $tag_name, name: $name, body: $body, draft: true, prerelease: $prerelease}')"
+            create_resp="$(curl -sS -X POST "${gh_headers[@]}" \
+              -H "Content-Type: application/json" \
+              -d "${create_payload}" \
+              "${api_base}/releases" || true)"
+            release_id="$(jq -r 'select(type == "object") | .id // empty' <<<"${create_resp}" 2>/dev/null || true)"
+            if [[ -z "${release_id}" ]]; then
+              release_id="$(fetch_release_id)"
+            fi
+          fi
+          if [[ ! "${release_id}" =~ ^[0-9]+$ ]]; then
+            echo "Unable to ensure draft release id for ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          printf 'release_id=%s\n' "${release_id}" >> "${GITHUB_OUTPUT}"
+
+      - name: Retain signing ledger
+        if: ${{ always() && env.SERVICERADAR_SIGNING_LEDGER != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: signing-ledger-${{ github.workflow }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SERVICERADAR_SIGNING_LEDGER }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach signing ledger to the release
+        if: ${{ always() && env.SERVICERADAR_SIGNING_LEDGER != '' && steps.release.outputs.tag != '' && steps.release.outputs.dry_run != 'true' }}
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          # ARC does not put the reserved GITHUB_TOKEN name in the step env.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          "${RUNNER_TEMP}/attach-signing-ledger.sh" "${SERVICERADAR_SIGNING_LEDGER}" "${RELEASE_TAG}"
+
+      - name: Retain Harbor promotion receipts
+        if: ${{ always() && env.HARBOR_LIFECYCLE_DIR != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: harbor-promotion-${{ github.workflow }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.HARBOR_LIFECYCLE_DIR }}/receipts/*.json
+          if-no-files-found: error
+
+      - name: Remove temporary Harbor publishing credentials
+        if: ${{ always() && env.HARBOR_LIFECYCLE_DIR != '' }}
+        run: python3 "${HARBOR_PUBLISH_TOOL}" cleanup
+
+  # Builds and uploads platform packages, signed checksums, and the signed agent
+  # manifest to the draft GitHub release in parallel with `publish-images`.
+  publish:
+    needs: [source, macos, windows-msi]
+    # The macOS installer is optional: publish whenever the release source resolved
+    # and the Windows installers built, and attach the macOS installer only when its
+    # job succeeded.
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.windows-msi.result == 'success' }}
+    runs-on: serviceradar-signing
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+      dry_run: ${{ steps.release.outputs.dry_run }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      draft: ${{ steps.release.outputs.draft }}
+      release_id: ${{ steps.release_assets.outputs.release_id }}
+    environment: release
+    env:
+      BUILDBUDDY_ORG_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY || secrets.BUILDBUDDY_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      COSIGN_KEYLESS: ${{ secrets.COSIGN_KEYLESS }}
+      SIGSTORE_FULCIO_URL: ${{ secrets.SIGSTORE_FULCIO_URL }}
+      SIGSTORE_REKOR_URL: ${{ secrets.SIGSTORE_REKOR_URL }}
+      SIGSTORE_OIDC_ISSUER: ${{ secrets.SIGSTORE_OIDC_ISSUER }}
+      SIGSTORE_OIDC_CLIENT_ID: ${{ secrets.SIGSTORE_OIDC_CLIENT_ID }}
+      SIGSTORE_OIDC_AUDIENCE: ${{ secrets.SIGSTORE_OIDC_AUDIENCE }}
+      SIGSTORE_TRUSTED_ROOT: ${{ secrets.SIGSTORE_TRUSTED_ROOT }}
+      SIGSTORE_TRUSTED_ROOT_FILE: ${{ secrets.SIGSTORE_TRUSTED_ROOT_FILE }}
+      SIGSTORE_ROOT_PEM: ${{ secrets.SIGSTORE_ROOT_PEM }}
+      SIGSTORE_ROOT_FILE: ${{ secrets.SIGSTORE_ROOT_FILE }}
+      SIGSTORE_CT_LOG_PUBLIC_KEY: ${{ secrets.SIGSTORE_CT_LOG_PUBLIC_KEY }}
+      SIGSTORE_CT_LOG_PUBLIC_KEY_FILE: ${{ secrets.SIGSTORE_CT_LOG_PUBLIC_KEY_FILE }}
+      SIGSTORE_REKOR_PUBLIC_KEY_PEM: ${{ secrets.SIGSTORE_REKOR_PUBLIC_KEY_PEM }}
+      SIGSTORE_REKOR_PUBLIC_KEY_FILE: ${{ secrets.SIGSTORE_REKOR_PUBLIC_KEY_FILE }}
+      COSIGN_CERTIFICATE_IDENTITY: ${{ secrets.COSIGN_CERTIFICATE_IDENTITY }}
+      COSIGN_CERTIFICATE_IDENTITY_REGEXP: ${{ secrets.COSIGN_CERTIFICATE_IDENTITY_REGEXP }}
+      COSIGN_CERTIFICATE_OIDC_ISSUER: ${{ secrets.COSIGN_CERTIFICATE_OIDC_ISSUER }}
+      COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP: ${{ secrets.COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP }}
+      BAZELISK_HOME: ${{ github.workspace }}/.cache/bazelisk
+      BAZEL_BUILD_FLAGS: -c opt --config=remote --remote_download_outputs=toplevel --lockfile_mode=error
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Enforce release source
+        id: source
+        env:
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || '' }}
+          RELEASE_BASE_REF: origin/staging
+        run: |
+          set -euo pipefail
+
+          git fetch --no-tags origin +refs/heads/staging:refs/remotes/origin/staging
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+            if [[ -z "${tag}" ]]; then
+              echo "Manual release dispatch requires an existing release tag." >&2
+              exit 1
+            fi
+            ./scripts/validate-release-tag.sh "${tag}"
+            git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            ./scripts/validate-release-tag.sh "${tag}"
+          else
+            echo "Release publication requires a tag-push event or an explicit manual tag." >&2
+            exit 1
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null; then
+            echo "Release tag ${tag} is not available in this checkout." >&2
+            exit 1
+          fi
+          release_commit="$(git rev-list -n1 "refs/tags/${tag}^{commit}")"
+
+          if ! git merge-base --is-ancestor "${release_commit}" "${RELEASE_BASE_REF}"; then
+            echo "Release commit ${release_commit} is not reachable from ${RELEASE_BASE_REF}" >&2
+            exit 1
+          fi
+
+          ./scripts/validate-release-metadata.sh "${tag}" "${release_commit}"
+          printf 'tag=%s\ncommit=%s\n' "${tag}" "${release_commit}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Bazel artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache@v6.1.0
+        with:
+          path: |
+            ${{ env.BAZELISK_HOME }}
+          key: ${{ runner.os }}-bazelisk-${{ hashFiles('.bazelversion') }}
+          restore-keys: |
+            ${{ runner.os }}-bazelisk-
+
+      - name: Configure BuildBuddy remote cache
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BUILDBUDDY_ORG_API_KEY:-}" ]; then
+            echo "BUILDBUDDY_ORG_API_KEY is unavailable; --config=remote cannot authenticate." >&2
+            exit 1
+          fi
+
+          umask 077
+          printf 'common --remote_header=x-buildbuddy-api-key=%s\n' "${BUILDBUDDY_ORG_API_KEY}" > .bazelrc.remote
+
+      - name: Install Bazelisk
+        run: ./scripts/install-bazelisk.sh
+
+      - name: Install GitHub CLI
+        run: |
+          set -euo pipefail
+          source ./scripts/install-download-integrity.sh
+          VERSION="2.98.0"
+          INSTALL_DIR="${HOME}/.local/bin"
+          mkdir -p "${INSTALL_DIR}"
+          echo "${INSTALL_DIR}" >> "${GITHUB_PATH}"
+          if [[ -x "${INSTALL_DIR}/gh" ]]; then
+            echo "gh already installed at ${INSTALL_DIR}/gh"
+            "${INSTALL_DIR}/gh" --version
+            exit 0
+          fi
+          archive="gh_${VERSION}_linux_amd64.tar.gz"
+          url="https://github.com/cli/cli/releases/download/v${VERSION}/${archive}"
+          expected_sha256="3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "${tmpdir}"' EXIT
+          sr_require_sha256 "$expected_sha256" "gh v${VERSION} ${archive}"
+          curl --fail --location --retry 5 --retry-all-errors --output "${tmpdir}/${archive}" "${url}"
+          sr_verify_sha256 "${tmpdir}/${archive}" "$expected_sha256" "gh v${VERSION} ${archive}"
+          tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}"
+          install -m 0755 "${tmpdir}/gh_${VERSION}_linux_amd64/bin/gh" "${INSTALL_DIR}/gh"
+          echo "Installed gh $("${INSTALL_DIR}/gh" --version | head -n1) to ${INSTALL_DIR}/gh"
+
+      - name: Verify committed dependency lockfile
+        run: bazel mod deps --lockfile_mode=error
+
+      - name: Wait for large-ingestion gate
+        env:
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
+            python3 build/ci/wait_for_large_ingestion_gate.py \
+              --repository "${GITHUB_REPOSITORY}" \
+              --commit "${RELEASE_COMMIT}" \
+              --base-ref origin/staging \
+              --token-env GH_TOKEN \
+              --timeout-seconds 5400 \
+              --poll-seconds 15 \
+              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
+
+      - name: Install Cosign
+        run: ./scripts/install-cosign.sh
+
+      - name: Start the signing ledger
+        run: |
+          set -euo pipefail
+          ledger="${RUNNER_TEMP}/signing-ledger.jsonl"
+          : > "${ledger}"
+          echo "SERVICERADAR_SIGNING_LEDGER=${ledger}" >> "${GITHUB_ENV}"
+
+      - name: Resolve release metadata
+        id: release
+        env:
+          GATED_TAG: ${{ steps.source.outputs.tag }}
+          GATED_COMMIT: ${{ steps.source.outputs.commit }}
+          INPUT_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run || 'false' }}
+          INPUT_APPEND_NOTES: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.append_notes || 'false' }}
+          INPUT_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease || 'false' }}
+          INPUT_DRAFT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.draft || 'false' }}
+          INPUT_OVERWRITE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.overwrite_assets || 'true' }}
+        run: |
+          set -euo pipefail
+
+          tag="${GATED_TAG}"
+          release_commit="${GATED_COMMIT}"
+          if [[ -z "$tag" || -z "$release_commit" ]]; then
+            echo "Canonical release source outputs are incomplete" >&2
+            exit 1
+          fi
+
+          ./scripts/validate-release-metadata.sh "${tag}" "${release_commit}" >/dev/null
+          version="${tag#v}"
+
+          is_prerelease="${INPUT_PRERELEASE}"
+          if [[ "$version" =~ -pre(\.[0-9]+|[0-9]*)$ ]] || \
+             [[ "$version" =~ -rc(\.[0-9]+|[0-9]*)$ ]] || \
+             [[ "$version" =~ -alpha(\.[0-9]+|[0-9]*)$ ]] || \
+             [[ "$version" =~ -beta(\.[0-9]+|[0-9]*)$ ]]; then
+            is_prerelease="true"
+            echo "Auto-detected pre-release version: $version"
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "commit=${release_commit}"
+            echo "dry_run=${INPUT_DRY_RUN}"
+            echo "append_notes=${INPUT_APPEND_NOTES}"
+            echo "prerelease=${is_prerelease}"
+            echo "draft=${INPUT_DRAFT}"
+            echo "overwrite_assets=${INPUT_OVERWRITE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release commit
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_COMMIT}" ]]; then
+            echo "Resolved release commit is empty" >&2
+            exit 1
+          fi
+
+          if [[ -f scripts/cosign_common.sh ]]; then
+            cp scripts/cosign_common.sh "${RUNNER_TEMP}/cosign_common.sh"
+            cp scripts/reconcile-legacy-signature.py "${RUNNER_TEMP}/reconcile-legacy-signature.py"
+            cp scripts/cosign_receipt.py "${RUNNER_TEMP}/cosign_receipt.py"
+            mkdir -p "${RUNNER_TEMP}/sigstore"
+            cp docs/sigstore/rekor.pub "${RUNNER_TEMP}/sigstore/rekor.pub"
+            cp -R docs/sigstore/rekor-keys "${RUNNER_TEMP}/sigstore/rekor-keys"
+            cp -R docs/sigstore/pre-cutover-rekor-keys "${RUNNER_TEMP}/sigstore/pre-cutover-rekor-keys"
+            cp docs/sigstore/cutover.json docs/sigstore/pre-cutover-first-party-digests.json "${RUNNER_TEMP}/sigstore/"
+            echo "SERVICERADAR_SIGSTORE_DIR=${RUNNER_TEMP}/sigstore" >> "${GITHUB_ENV}"
+          fi
+          cp scripts/ci/attach-signing-ledger.sh "${RUNNER_TEMP}/attach-signing-ledger.sh"
+          chmod +x "${RUNNER_TEMP}/attach-signing-ledger.sh"
+          cp scripts/sign-release-checksums.sh "${RUNNER_TEMP}/sign-release-checksums.sh"
+          chmod +x "${RUNNER_TEMP}/sign-release-checksums.sh"
+          mkdir -p "${RUNNER_TEMP}/ci"
+          cp scripts/ci/prepare-openbao-cosign-env.sh "${RUNNER_TEMP}/ci/prepare-openbao-cosign-env.sh"
+
+          git checkout --detach "${RELEASE_COMMIT}"
+          echo "Checked out release commit ${RELEASE_COMMIT}"
+
+      - name: Generate release notes from CHANGELOG
+        id: notes
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          if scripts/extract-changelog.py "$VERSION" --output "$notes_file"; then
+            echo "Using changelog entry for version $VERSION" >&2
+          else
+            echo "CHANGELOG entry not found for $VERSION, falling back to autogenerated notes" >&2
+            {
+              printf '# ServiceRadar %s\n\n' "$VERSION"
+              printf 'Automated release generated by GitHub Actions.\n'
+            } > "$notes_file"
+          fi
+          echo "path=${notes_file}" >> "$GITHUB_OUTPUT"
+          echo "---- release notes preview ----"
+          cat "$notes_file"
+          echo "--------------------------------"
 
       # Wasm plugins are published, signed, indexed, and attached to the release by
       # wasm-plugins.yml, which runs in parallel on the same `v*` tag (mirroring
@@ -1143,26 +1501,12 @@ jobs:
         run: |
           "${RUNNER_TEMP}/attach-signing-ledger.sh" "${SERVICERADAR_SIGNING_LEDGER}" "${RELEASE_TAG}"
 
-      - name: Retain Harbor promotion receipts
-        if: ${{ always() && env.HARBOR_LIFECYCLE_DIR != '' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: harbor-promotion-${{ github.workflow }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.HARBOR_LIFECYCLE_DIR }}/receipts/*.json
-          if-no-files-found: error
-
-      - name: Remove temporary Harbor publishing credentials
-        if: ${{ always() && env.HARBOR_LIFECYCLE_DIR != '' }}
-        run: python3 "${HARBOR_PUBLISH_TOOL}" cleanup
-
-  # `publish` tolerates a failed macOS job, but a job whose `if` carries no status
-  # function is implicitly `success() && ...`, and success() fails when ANY job
-  # upstream of it failed, transitively. Without the explicit status checks below,
-  # a failed macOS installer silently skips everything after publish and strands
-  # the release as a draft.
+  # Image security and solution packs depend only on published container images
+  # and the draft release, so they start immediately after `publish-images`
+  # instead of waiting on macOS/Windows installers and package uploads.
   image-security-dispatch:
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.dry_run != 'true' }}
+    needs: publish-images
+    if: ${{ !cancelled() && needs.publish-images.result == 'success' && needs.publish-images.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       # The job reads the *draft* release (identity and asset check). Draft
@@ -1176,8 +1520,8 @@ jobs:
     steps:
       - name: Dispatch missing image security scan
         env:
-          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
-          RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.publish-images.outputs.tag }}
+          RELEASE_ID: ${{ needs.publish-images.outputs.release_id }}
         run: |
           set -euo pipefail
           if [[ ! "${RELEASE_ID}" =~ ^[0-9]+$ || ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
@@ -1204,12 +1548,12 @@ jobs:
           echo "Dispatched image security scan for published images at ${RELEASE_TAG}."
 
   solution-packs:
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.dry_run != 'true' }}
+    needs: publish-images
+    if: ${{ !cancelled() && needs.publish-images.result == 'success' && needs.publish-images.outputs.dry_run != 'true' }}
     uses: ./.github/workflows/solution-packs.yml
     with:
-      release_tag: ${{ needs.publish.outputs.tag }}
-      release_id: ${{ needs.publish.outputs.release_id }}
+      release_tag: ${{ needs.publish-images.outputs.tag }}
+      release_id: ${{ needs.publish-images.outputs.release_id }}
       dry_run: false
     secrets: inherit
 
@@ -1217,8 +1561,8 @@ jobs:
   # workflows attach assets in parallel; this job waits until every required upload
   # is visible before making the draft immutable.
   finalize:
-    needs: [publish, image-security-dispatch, solution-packs]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.image-security-dispatch.result == 'success' && needs.solution-packs.result == 'success' && needs.publish.outputs.dry_run != 'true' && needs.publish.outputs.draft != 'true' }}
+    needs: [publish-images, publish, image-security-dispatch, solution-packs]
+    if: ${{ !cancelled() && needs.publish-images.result == 'success' && needs.publish.result == 'success' && needs.image-security-dispatch.result == 'success' && needs.solution-packs.result == 'success' && needs.publish.outputs.dry_run != 'true' && needs.publish.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 95
     environment: release

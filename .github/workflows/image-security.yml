@@ -34,6 +34,10 @@ jobs:
       # so there both checkouts are the tag.
       - name: Checkout workflow tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            scripts
 
       - name: Install ORAS
         run: ./scripts/install-oras.sh
@@ -68,6 +72,10 @@ jobs:
         with:
           ref: ${{ steps.release.outputs.tag }}
           path: release-tag
+          filter: blob:none
+          sparse-checkout: |
+            docker/images/image_inventory.bzl
+            scripts/list-publishable-oci-repositories.sh
           persist-credentials: false
 
       - name: List release images
@@ -131,52 +139,91 @@ jobs:
           set -euo pipefail
           mkdir -p out/security/images
           archive_dir="${RUNNER_TEMP}/image-archives"
-          mkdir -p "${archive_dir}"
-          findings=0
-          scan_failures=()
-          # One image's failure must not hide the others: record it, keep scanning,
-          # and fail once after the loop naming every image and the tool that failed.
-          record_failure() {
-            echo "::error title=Image scan failed::$1: $2 exited $3"
-            scan_failures+=("$1: $2 exited $3")
-          }
-          while IFS= read -r repository; do
-            image_ref="${repository}:${RELEASE_TAG}"
+          results_dir="${archive_dir}/results"
+          mkdir -p "${archive_dir}" "${results_dir}"
+          scan_concurrency="${IMAGE_SECURITY_SCAN_CONCURRENCY:-6}"
+
+          repositories=()
+          while IFS= read -r repo; do
+            [[ -n "${repo}" ]] && repositories+=("${repo}")
+          done <<<"${RELEASE_REPOSITORIES}"
+
+          scan_one() {
+            local idx="$1"
+            local repository="$2"
+            local image_ref="${repository}:${RELEASE_TAG}"
+            local image_name
             image_name="$(basename "${repository}")"
+            local fail_file="${results_dir}/${idx}.failures"
+            local findings_file="${results_dir}/${idx}.findings"
+            : > "${fail_file}"
             echo "Scanning ${image_ref}"
 
-            syft_exit=0
+            local syft_exit=0
             syft scan "registry:${image_ref}" \
               -o "spdx-json=out/security/images/${image_name}.spdx.json" \
               -o "syft-text=out/security/images/${image_name}.sbom.txt" || syft_exit=$?
             if [[ "${syft_exit}" -ne 0 ]]; then
-              record_failure "${image_ref}" syft "${syft_exit}"
+              echo "::error title=Image scan failed::${image_ref}: syft exited ${syft_exit}"
+              printf '%s: syft exited %s\n' "${image_ref}" "${syft_exit}" >> "${fail_file}"
             fi
 
             # Given a registry reference, osv-scanner shells out to `docker pull`, and
             # ARC runners have no docker daemon. Hand it an image tarball instead.
-            archive="${archive_dir}/${image_name}.tar"
-            pull_exit=0
+            local archive="${archive_dir}/${image_name}.tar"
+            local pull_exit=0
             crane pull "${image_ref}" "${archive}" || pull_exit=$?
             if [[ "${pull_exit}" -ne 0 ]]; then
               rm -f "${archive}"
-              record_failure "${image_ref}" "crane pull" "${pull_exit}"
-              continue
+              echo "::error title=Image scan failed::${image_ref}: crane pull exited ${pull_exit}"
+              printf '%s: crane pull exited %s\n' "${image_ref}" "${pull_exit}" >> "${fail_file}"
+              return 0
             fi
 
             # osv-scanner exits 1 when it found vulnerabilities and 127/128 when it
             # could not scan. Only the first is a scan result.
-            image_osv_exit=0
+            local image_osv_exit=0
             osv-scanner scan image --archive "${archive}" \
               --format json \
               --output-file "out/security/images/${image_name}.osv.json" || image_osv_exit=$?
             rm -f "${archive}"
             case "${image_osv_exit}" in
               0) ;;
-              1) findings=1 ;;
-              *) record_failure "${image_ref}" osv-scanner "${image_osv_exit}" ;;
+              1) : > "${findings_file}" ;;
+              *)
+                echo "::error title=Image scan failed::${image_ref}: osv-scanner exited ${image_osv_exit}"
+                printf '%s: osv-scanner exited %s\n' "${image_ref}" "${image_osv_exit}" >> "${fail_file}"
+                ;;
             esac
-          done <<<"${RELEASE_REPOSITORIES}"
+          }
+
+          pids=()
+          for idx in "${!repositories[@]}"; do
+            scan_one "${idx}" "${repositories[$idx]}" &
+            pids+=("$!")
+            if (( ${#pids[@]} >= scan_concurrency )); then
+              wait "${pids[0]}" || true
+              pids=("${pids[@]:1}")
+            fi
+          done
+          for pid in "${pids[@]}"; do
+            wait "${pid}" || true
+          done
+
+          findings=0
+          scan_failures=()
+          for idx in "${!repositories[@]}"; do
+            if [[ -f "${results_dir}/${idx}.findings" ]]; then
+              findings=1
+            fi
+            if [[ -s "${results_dir}/${idx}.failures" ]]; then
+              while IFS= read -r failure; do
+                scan_failures+=("${failure}")
+              done < "${results_dir}/${idx}.failures"
+            fi
+          done
+          rm -rf "${results_dir}"
+
           if [[ "${#scan_failures[@]}" -ne 0 ]]; then
             printf 'Image scan failed for %s\n' "${scan_failures[@]}" >&2
             exit 1
