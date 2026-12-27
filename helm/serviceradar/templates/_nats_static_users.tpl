@@ -61,6 +61,9 @@ _INBOX.media-worker
      is honored as a fallback for releases that only set it under .agent. It
      MUST match SERVICERADAR_OTX_PARTITION on the core-elx runtime config. */ -}}
 {{- $partitionId := coalesce .Values.partitionId (default (dict) .Values.agent).partitionId "default" }}
+{{- $trapd := default (dict) .Values.trapd -}}
+{{- $mibOperatorKvBucket := default "serviceradar-snmp-mibs" $trapd.mibOperatorKvBucket -}}
+{{- $mibOperatorObjBucket := default "serviceradar-snmp-mibs-operator" $trapd.mibOperatorObjectBucket -}}
 {{- /* The commercial Vantage addon's identities (serviceradar-vantage and its
      serviceradar-media-worker), both enabled by vantage.enabled. The stream and
      durable consumer names are fixed by the addon's worker; they are part of the
@@ -80,7 +83,7 @@ _INBOX.media-worker
 - user: "CN=serviceradar-tools,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow: [">"]
-    deny: ["logs.normalized.>"]
+    deny: ["logs.normalized.>", "traps.snmp.v1.>"]
   subscribe:
     allow: [">"]
 {{- /* Web-NG owns browser/API-facing object-store workflows such as plugin
@@ -446,9 +449,28 @@ _INBOX.media-worker
     allow: ["config.rum.policy.updates", "$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-trapd,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
-    allow: ["logs.snmp", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
+    allow:
+      - "logs.snmp"
+      - "traps.snmp.v1.{{ $partitionId }}.>"
+      - "metrics.trapd.>"
+      - "$JS.API.STREAM.INFO.events"
+      - "$JS.API.STREAM.CREATE.events"
+      - "$JS.API.STREAM.UPDATE.events"
+      - "$JS.API.STREAM.INFO.KV_{{ $mibOperatorKvBucket }}"
+      - "$JS.API.DIRECT.GET.KV_{{ $mibOperatorKvBucket }}.>"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $mibOperatorKvBucket }}"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $mibOperatorKvBucket }}.>"
+      - "$JS.API.CONSUMER.DELETE.KV_{{ $mibOperatorKvBucket }}.>"
+      - "$JS.FC.KV_{{ $mibOperatorKvBucket }}.>"
+      - "$JS.API.STREAM.INFO.OBJ_{{ $mibOperatorObjBucket }}"
+      - "$JS.API.STREAM.MSG.GET.OBJ_{{ $mibOperatorObjBucket }}"
+      - "$JS.API.DIRECT.GET.OBJ_{{ $mibOperatorObjBucket }}.>"
+      - "$JS.API.CONSUMER.CREATE.OBJ_{{ $mibOperatorObjBucket }}"
+      - "$JS.API.CONSUMER.CREATE.OBJ_{{ $mibOperatorObjBucket }}.>"
+      - "$JS.API.CONSUMER.DELETE.OBJ_{{ $mibOperatorObjBucket }}.>"
+      - "$JS.FC.OBJ_{{ $mibOperatorObjBucket }}.>"
   subscribe:
-    allow: ["$JS.API.>", "_INBOX.>"]
+    allow: ["_INBOX.>"]
 - user: "CN=serviceradar-flow-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     {{- if $flowCollectorEnabled }}
@@ -660,7 +682,7 @@ _INBOX.media-worker
 - user: "O=ServiceRadar"
   publish:
     allow: [">"]
-    deny: ["logs.normalized.>"]
+    deny: ["logs.normalized.>", "traps.snmp.v1.>"]
   subscribe:
     allow: [">"]
 {{- end -}}

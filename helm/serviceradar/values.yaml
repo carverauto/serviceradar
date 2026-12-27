@@ -2292,14 +2292,19 @@ logCollector:
         cpu: "500m"
 trapd:
   replicaCount: 3
-  # trapd publishes into the shared "events" stream.
+  # trapd publishes into the shared "events" stream (or SNMP_TRAPS when outputFormat is otlp-v1).
   streamReplicas: 3
+  stateDir: "/var/lib/serviceradar/trapd"
+  outputFormat: "legacy-json"
+  shippedCatalogPath: ""
+  mibOperatorKvBucket: "serviceradar-snmp-mibs"
+  mibOperatorObjectBucket: "serviceradar-snmp-mibs-operator"
   # External service configuration for SNMP trap ingestion from outside the cluster.
   # When enabled, creates a LoadBalancer service separate from the internal ClusterIP.
   externalService:
     enabled: false
     type: LoadBalancer
-    externalTrafficPolicy: Cluster
+    externalTrafficPolicy: Local
     annotations: {}
     loadBalancerIP: ""
     ports:

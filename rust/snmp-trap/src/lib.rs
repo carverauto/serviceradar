@@ -22,15 +22,34 @@
 mod batcher;
 mod ber;
 mod block;
+mod catalog;
 mod decoder;
+mod format;
 mod inform;
 mod oid;
+mod otlp;
+mod partition;
+mod translate;
 mod value;
 
 pub use batcher::{Batch, BatchId, Batcher};
 pub use ber::Error;
 pub use block::Block;
+pub use catalog::{LayeredCatalog, catalog_digest_hex};
 pub use decoder::{Inform, Pdu, Trap, TrapOid, TrapV1, Undecoded, Varbind, Varbinds, Version};
+pub use format::{display_value, raw_hex, readable_octets, readable_value, type_name};
 pub use inform::{Answer, Arrival, InformTracker};
 pub use oid::Oid;
+pub use otlp::{
+    CollectorInfo, LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA, compress_otlp_batch,
+    encode_log_record_entry, wrap_scope_logs_request,
+};
+pub use partition::{
+    PartitionTokenError, SNMP_TRAPS_SUBJECT_PREFIX, decode_partition_token, encode_partition_token,
+    encode_partition_token_into, parse_trap_subject_partition, trap_subject,
+};
+pub use translate::{
+    DEFAULT_OVERSIZED_LIMIT, TranslatedTrap, TranslatedVarbind, TrapIdentity, TrapV1Fields,
+    severity_to_otlp, translate_trap, translate_trap_with_limit,
+};
 pub use value::{Type, Value};

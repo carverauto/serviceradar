@@ -1,8 +1,7 @@
 //! Where the decoder and `snmp2` differ on purpose, and why.
 
 use crate::wire::{
-    COMMUNITY, INFORM, TRAP_V2, element, message, notification, oid, trap_v2c, varbind,
-    vendor_oid,
+    COMMUNITY, INFORM, TRAP_V2, element, message, notification, oid, trap_v2c, varbind, vendor_oid,
 };
 use snmp_trap::{Pdu, Trap, Type, Undecoded, Value};
 

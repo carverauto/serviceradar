@@ -50,6 +50,8 @@ zstd = { workspace = true }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 runfiles = { workspace = true }
+snmp-mib = { path = "../snmp-mib" }
+snmp-trap = { path = "../snmp-trap" }
 tempfile = { workspace = true }
 
 [[bench]]

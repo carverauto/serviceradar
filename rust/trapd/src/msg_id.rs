@@ -1,3 +1,4 @@
+use snmp_trap::{LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
@@ -51,6 +52,13 @@ pub(crate) fn build_trap_headers(msg_id: &str) -> async_nats::HeaderMap {
     headers
 }
 
+pub(crate) fn build_otlp_trap_headers(msg_id: &str) -> async_nats::HeaderMap {
+    let mut headers = async_nats::HeaderMap::new();
+    headers.insert(NATS_MSG_ID_HEADER, msg_id);
+    headers.insert(LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA);
+    headers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,8 +86,6 @@ mod tests {
         assert_eq!(instance_a, instance_b);
         assert_eq!(instance_a.len(), 32);
         assert!(instance_a.chars().all(|c| c.is_ascii_hexdigit()));
-        // RFC 9562 UUIDv7 version nibble (byte 6 high nibble = hex index 12)
-        // and variant nibble (byte 8 high nibble = hex index 16).
         assert_eq!(instance_a.as_bytes()[12], b'7');
         assert!(matches!(
             instance_a.as_bytes()[16],
@@ -94,6 +100,20 @@ mod tests {
         assert_eq!(
             headers.get(NATS_MSG_ID_HEADER).map(|v| v.as_str()),
             Some("trapd-0123456789abcdef0123456789abcdef-1")
+        );
+        assert!(headers.get(LOG_SCHEMA_HEADER).is_none());
+    }
+
+    #[test]
+    fn build_otlp_trap_headers_sets_schema_header() {
+        let headers = build_otlp_trap_headers("trapd-0123456789abcdef0123456789abcdef-2");
+        assert_eq!(
+            headers.get(NATS_MSG_ID_HEADER).map(|v| v.as_str()),
+            Some("trapd-0123456789abcdef0123456789abcdef-2")
+        );
+        assert_eq!(
+            headers.get(LOG_SCHEMA_HEADER).map(|v| v.as_str()),
+            Some(OTLP_NORMALIZED_SCHEMA)
         );
     }
 }

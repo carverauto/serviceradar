@@ -52,6 +52,8 @@ spec:
           mountPath: /etc/serviceradar/creds
           readOnly: true
         {{- end }}
+        - name: trapd-state
+          mountPath: {{ .Values.trapd.stateDir | default "/var/lib/serviceradar/trapd" | quote }}
         env:
 {{ include "serviceradar.kvEnv" . | indent 8 }}
         - name: CONFIG_PATH
@@ -62,6 +64,16 @@ spec:
           value: {{ printf "serviceradar-nats.%s.svc.cluster.local" .Release.Namespace | quote }}
         - name: NATS_PORT
           value: "4222"
+        - name: TRAPD_STATE_DIR
+          value: {{ .Values.trapd.stateDir | default "/var/lib/serviceradar/trapd" | quote }}
+        - name: TRAPD_PARTITION
+          value: {{ coalesce .Values.partitionId (default (dict) .Values.agent).partitionId "default" | quote }}
+        - name: TRAPD_OUTPUT_FORMAT
+          value: {{ .Values.trapd.outputFormat | default "legacy-json" | quote }}
+        {{- if .Values.trapd.shippedCatalogPath }}
+        - name: TRAPD_SHIPPED_CATALOG_PATH
+          value: {{ .Values.trapd.shippedCatalogPath | quote }}
+        {{- end }}
         {{- include "serviceradar.configSyncEnv" (dict "cfg" (default (dict) .Values.configSync.trapd)) | nindent 8 }}
         resources:
           limits:
@@ -98,6 +110,8 @@ spec:
         secret:
           name: serviceradar-nats-creds
       {{- end }}
+      - name: trapd-state
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

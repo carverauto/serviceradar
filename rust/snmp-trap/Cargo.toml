@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "lib_tests"
 path = "tests/lib_tests.rs"
 
+[dependencies]
+hex = { workspace = true }
+sha2 = { workspace = true }
+snmp-mib = { path = "../snmp-mib" }
+zstd = { workspace = true }
+
 [dev-dependencies]
 hegeltest = { workspace = true }
 snmp2 = { workspace = true }

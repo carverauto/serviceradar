@@ -7299,6 +7299,8 @@ dependencies = [
  "sha2 0.11.0",
  "simdutf8",
  "snapshot-client",
+ "snmp-mib",
+ "snmp-trap",
  "sonic-rs",
  "tempfile",
  "thiserror 2.0.21",
@@ -7330,13 +7332,17 @@ dependencies = [
  "env_logger",
  "futures",
  "hex",
+ "libc",
  "log",
  "prost",
  "rustls",
  "serde",
  "serde_json",
  "serviceradar-cert-policy",
+ "sha2 0.11.0",
+ "snmp-mib",
  "snmp-trap",
+ "tempfile",
  "tokio",
  "tonic",
  "tonic-health",
@@ -7607,7 +7613,11 @@ name = "snmp-trap"
 version = "0.1.0"
 dependencies = [
  "hegeltest",
+ "hex",
+ "sha2 0.11.0",
+ "snmp-mib",
  "snmp2",
+ "zstd",
 ]
 
 [[package]]
