@@ -815,7 +815,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
       |> bounded_string(@max_ansible_host_bytes)
   end
 
-  defp ansible_host_from_variables(raw) when is_binary(raw) do
+  @doc false
+  def ansible_host_from_variables(raw) when is_binary(raw) do
     trimmed = String.trim(raw)
 
     case Jason.decode(trimmed) do
@@ -830,7 +831,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
     end
   end
 
-  defp ansible_host_from_variables(_raw), do: nil
+  def ansible_host_from_variables(_raw), do: nil
 
   defp yaml_ansible_host(raw) do
     raw

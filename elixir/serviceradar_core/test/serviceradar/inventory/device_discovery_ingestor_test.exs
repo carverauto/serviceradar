@@ -1576,6 +1576,47 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       assert awx["ansible_host"] == "192.0.2.105"
       assert awx["proxmox_node"] == "pve-02"
     end
+
+    for key <- ["ansible_host", "ansible_ssh_host"] do
+      test "sanitize_awx_payload drops an inline YAML comment from #{key}" do
+        variables = "---\n#{unquote(key)}: 192.0.2.10 # management\nproxmox_node: pve-02\n"
+
+        payload = %{
+          "device_discovery" => [
+            %{
+              "schema" => "serviceradar.device_discovery.v1",
+              "source" => "awx",
+              "devices" => [
+                %{
+                  "hostname" => "guest-110",
+                  "metadata" => %{
+                    "integration_id" => "awx:v2:ctrl-1:host:110",
+                    "awx" => %{
+                      "controller_id" => "ctrl-1",
+                      "inventory_id" => 7,
+                      "host_id" => 110,
+                      "host_name" => "guest-110",
+                      "variables" => variables
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+
+        [device] =
+          payload
+          |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+          |> get_in(["device_discovery", Access.at(0), "devices"])
+
+        awx = device["metadata"]["awx"]
+        refute Map.has_key?(awx, "variables")
+        assert awx["ansible_host"] == "192.0.2.10"
+        membership = device["metadata"]["awx_memberships"]["ctrl-1:7:110"]
+        assert membership["ansible_host"] == "192.0.2.10"
+      end
+    end
   end
 
   defp awx_payload_with_device do

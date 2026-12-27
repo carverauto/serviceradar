@@ -785,7 +785,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
       _ ->
         case Map.get(awx, "variables") || Map.get(awx, :variables) do
-          raw when is_binary(raw) -> ansible_host_from_variables(raw)
+          raw when is_binary(raw) -> AwxMembershipReconciler.ansible_host_from_variables(raw)
           raw when is_map(raw) -> string_value(raw, ["ansible_host", "ansible_ssh_host"])
           _ -> nil
         end
@@ -796,19 +796,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     case map_value(device, ["metadata"]) do
       metadata when is_map(metadata) -> map_value(metadata, ["awx"])
       _ -> nil
-    end
-  end
-
-  # AWX returns a host's `variables` as a stringified JSON object or YAML lines.
-  # Decode it and read `ansible_host` (or the legacy `ansible_ssh_host`).
-  defp ansible_host_from_variables(raw) do
-    trimmed = String.trim(raw)
-
-    if trimmed == "" do
-      nil
-    else
-      decoded = HypervisorEnrichmentIngestor.parse_awx_variables(trimmed)
-      string_value(decoded, ["ansible_host", "ansible_ssh_host"])
     end
   end
 
@@ -1138,7 +1125,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> HypervisorEnrichmentIngestor.extract_awx_proxmox_info()
       |> case do
         nil -> base
-        info -> apply_awx_proxmox_info(base, info)
+        info -> apply_awx_proxmox_info(base, info, extract_allowed_ansible_host(base, device))
       end
     else
       base
@@ -1275,7 +1262,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> maybe_put_new("proxmox_vmid", info && info.vmid)
       |> maybe_put_new("proxmox_node", info && info.node)
       |> maybe_put_new("proxmox_vmtype", info && info.vmtype)
-      |> maybe_put_new("ansible_host", info && info.ip)
       |> Map.drop(["variables", :variables])
 
     base =
@@ -1347,9 +1333,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
-  defp apply_awx_proxmox_info(base, info) do
+  defp apply_awx_proxmox_info(base, info, ansible_host) do
     base
-    |> apply_extracted_awx_info(info, nil)
+    |> apply_extracted_awx_info(info, ansible_host)
     |> strip_awx_variables()
   end
 
