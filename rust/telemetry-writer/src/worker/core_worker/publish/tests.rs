@@ -93,7 +93,13 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
         Duration::from_millis(200),
         Duration::from_secs(1),
     );
-    queue.register_state_tracking(10, 1, vec![111, 222]);
+    let mut out = crate::transforms::TransformOutputs::with_capacity(4);
+    let fresh = |out: &mut crate::transforms::TransformOutputs| {
+        out.clear();
+        crate::transforms::logs::rules_promo::mark_state_input_seen("observation-10", out)
+    };
+    assert!(fresh(&mut out));
+    queue.seen.stage(10, 1, &mut out.pending_seen_keys);
 
     // First failure schedules backoff without exhausting or committing seen keys.
     queue.push(state_pub(11, "state.v1.service_catalog.b000", now));
@@ -104,7 +110,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
         now,
         &mut r1,
     );
-    assert!(r1.commit_seen_keys.is_empty());
+    assert!(fresh(&mut out));
     assert_eq!(queue.queued_count(), 2);
 
     assert_eq!(queue.queued.front().unwrap().msg_idx, 10);
@@ -118,7 +124,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
         now + Duration::from_millis(100),
         &mut r2,
     );
-    assert!(r2.commit_seen_keys.is_empty());
+    assert!(fresh(&mut out));
     for _ in 0..40 {
         let first = queue.queued.pop_front().unwrap();
         assert_eq!(first.msg_idx, 10);
@@ -128,7 +134,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     }
     let first = queue.queued.pop_front().unwrap();
     queue.record_acked(first, &mut r2);
-    assert_eq!(r2.commit_seen_keys, vec![111, 222]);
+    assert!(!fresh(&mut out));
     assert_eq!(queue.queued.pop_front().unwrap().msg_idx, 11);
     assert_eq!(queue.queued_count(), 0);
 }
@@ -137,16 +143,22 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
 fn seen_keys_commit_only_when_every_state_input_is_acked() {
     let now = Instant::now();
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
-    queue.register_state_tracking(7, 2, vec![42, 99]);
+    let mut out = crate::transforms::TransformOutputs::with_capacity(4);
+    let fresh = |out: &mut crate::transforms::TransformOutputs| {
+        out.clear();
+        crate::transforms::logs::rules_promo::mark_state_input_seen("observation-7", out)
+    };
+    assert!(fresh(&mut out));
+    queue.seen.stage(7, 2, &mut out.pending_seen_keys);
 
     let mut r1 = ReapReport::default();
     queue.record_acked(state_pub(7, "state.v1.a.b000", now), &mut r1);
-    assert!(r1.commit_seen_keys.is_empty());
+    assert!(fresh(&mut out));
     assert_eq!(r1.state_inputs_published, 1);
 
     let mut r2 = ReapReport::default();
     queue.record_acked(state_pub(7, "state.v1.b.b000", now), &mut r2);
-    assert_eq!(r2.commit_seen_keys, vec![42, 99]);
+    assert!(!fresh(&mut out));
     assert_eq!(r2.state_inputs_published, 1);
 }
 

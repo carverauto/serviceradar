@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 mod balance;
+
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,6 +33,17 @@ use tracing::{debug, info, warn};
 use super::pull::BindingState;
 use crate::worker::WriterConfig;
 use crate::worker::health::WorkerMetrics;
+
+pub(super) async fn maintain(
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+    work: impl std::future::Future<Output = ()>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|requested| *requested) => false,
+        _ = work => true,
+    }
+}
 
 impl super::CoreWorker {
     pub(super) async fn reset_pending(&mut self, io: &mut super::Io) {
@@ -49,7 +61,8 @@ impl super::CoreWorker {
             c.clear_reuse();
         }
         let deadline = Instant::now() + self.config.shutdown_drain_timeout;
-        self.hand_back_remaining_with_deadline(io, deadline).await;
+        let mut stop = self.shutdown_rx.clone();
+        maintain(&mut stop, self.hand_back_remaining_with_deadline(io, deadline)).await;
         for state in &mut self.bindings {
             state.unbind(Instant::now());
         }
@@ -63,7 +76,7 @@ const ACQUIRE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) struct LeaseManager {
     owner_id: String,
     replica: String,
-    blocks: Vec<u16>,
+    mask: u128,
     draining: Vec<u16>,
     bucket: String,
     ttl: Duration,
@@ -89,12 +102,10 @@ impl LeaseManager {
             .collect();
         assigned_blocks.sort_unstable();
         assigned_blocks.dedup();
-        let mut blocks = config.ordered_block_ids.clone();
-        blocks.sort_unstable();
-        blocks.dedup();
+        let mask = config.ordered_block_ids.iter().fold(0u128, |bits, &id| bits | (1u128 << id));
         Self {
             replica: hex::encode(config.replica_id.as_bytes()),
-            blocks,
+            mask,
             draining: Vec::new(),
             owner_id: format!("{}:core-{worker_id}", config.replica_id),
             bucket: config.lease_bucket.clone(),
@@ -241,7 +252,7 @@ impl LeaseManager {
         self.acquisition_ok = true;
         self.last_acquire_attempt = Some(Instant::now());
         let Some(client) = &self.client else { return false };
-        let active = match client.active_replicas(&self.replica).await {
+        let active = match client.active_replicas(&self.replica, self.mask).await {
             Ok(active) => active,
             Err(err) => {
                 warn!(error = %err, "lease membership refresh failed");
@@ -309,7 +320,6 @@ impl LeaseManager {
         };
         let snapshot: Vec<(u16, BlockLease)> =
             self.held.iter().map(|(&id, l)| (id, l.clone())).collect();
-        let mut lost = Vec::new();
         for (block_id, lease) in snapshot {
             match client.renew(&lease).await {
                 Ok(renewed) => {
@@ -318,19 +328,16 @@ impl LeaseManager {
                         .check_and_advance(block_id, renewed.fencing_token)
                     {
                         warn!(block_id, error = %err, "renewed lease failed fencing check");
-                        lost.push(block_id);
+                        revoke_blocks(&mut self.held, &[block_id], bindings, Instant::now());
                     } else {
                         self.held.insert(block_id, renewed);
                     }
                 }
                 Err(err) => {
                     warn!(block_id, error = %err, "block lease renew failed; revoking ownership");
-                    lost.push(block_id);
+                    revoke_blocks(&mut self.held, &[block_id], bindings, Instant::now());
                 }
             }
-        }
-        if !lost.is_empty() {
-            revoke_blocks(&mut self.held, &lost, bindings, Instant::now());
         }
         self.publish_metric(metrics);
     }
@@ -348,6 +355,7 @@ impl LeaseManager {
         };
         let leases: Vec<BlockLease> = self.held.drain().map(|(_, l)| l).collect();
         for lease in leases {
+            if Instant::now() >= deadline { break; }
             let fut = client.release_handoff(&lease);
             match tokio::time::timeout_at(deadline.into(), fut).await {
                 Ok(Ok(())) => {

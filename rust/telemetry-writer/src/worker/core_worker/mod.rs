@@ -253,15 +253,19 @@ impl CoreWorker {
         while !self.shutting_down() {
             self.sync_settings_if_changed();
             let held = self.leases.generation_size();
-            self.leases
-                .renew_due(&mut self.bindings, &self.metrics)
-                .await;
+            let mut stop = self.shutdown_rx.clone();
+            let renewed = leases::maintain(&mut stop,
+                self.leases.renew_due(&mut self.bindings, &self.metrics)).await;
             if self.leases.generation_size() < held {
                 self.reset_pending(&mut io).await;
                 continue;
             }
-            self.handoff_drained().await;
-            self.refresh_readiness(&mut io).await;
+            if !renewed || !leases::maintain(&mut stop, async {
+                self.handoff_drained().await;
+                self.refresh_readiness(&mut io).await;
+            }).await {
+                break;
+            }
             if self.leases.remaining() == Some(Duration::ZERO) {
                 continue;
             }

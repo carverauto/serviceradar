@@ -33,6 +33,7 @@ pub(super) fn chunk_msg_id(
     subject: &str,
     identity: Option<&str>,
     payload: &[u8],
+    index: usize,
 ) -> String {
     let token = signal_token(signal);
     let mut words = [0u64; 2];
@@ -42,6 +43,7 @@ pub(super) fn chunk_msg_id(
         token.hash(&mut hasher);
         subject.hash(&mut hasher);
         identity.hash(&mut hasher);
+        (index as u64).hash(&mut hasher);
         payload.hash(&mut hasher);
         *word = hasher.finish();
     }
@@ -55,6 +57,7 @@ pub(super) fn ensure_msg_id_header(
     signal: &str,
     subject: &str,
     payload: &[u8],
+    index: usize,
 ) {
     if headers.get(NATS_MSG_ID_HEADER).is_some() {
         return;
@@ -62,7 +65,7 @@ pub(super) fn ensure_msg_id_header(
     let identity = headers
         .get(INGEST_IDENTITY_HEADER)
         .map(|value| value.as_str().to_owned());
-    let id = chunk_msg_id(signal, subject, identity.as_deref(), payload);
+    let id = chunk_msg_id(signal, subject, identity.as_deref(), payload, index);
     headers.insert(NATS_MSG_ID_HEADER, id.as_str());
 }
 
@@ -79,8 +82,8 @@ mod tests {
 
     #[test]
     fn same_chunk_gets_the_same_id_on_every_attempt() {
-        let first = chunk_msg_id("logs", "otel.logs", Some("tenant-a"), b"chunk-1");
-        let retry = chunk_msg_id("logs", "otel.logs", Some("tenant-a"), b"chunk-1");
+        let first = chunk_msg_id("logs", "otel.logs", Some("tenant-a"), b"chunk-1", 0);
+        let retry = chunk_msg_id("logs", "otel.logs", Some("tenant-a"), b"chunk-1", 0);
         assert_eq!(first, retry);
         assert!(first.starts_with("otel-logs-"));
         assert_eq!(first.len(), "otel-logs-".len() + 32);
@@ -88,14 +91,14 @@ mod tests {
 
     #[test]
     fn distinct_chunks_get_distinct_ids() {
-        let base = chunk_msg_id("logs", "otel.logs", None, b"chunk-1");
-        assert_ne!(base, chunk_msg_id("logs", "otel.logs", None, b"chunk-2"));
-        assert_ne!(base, chunk_msg_id("logs", "otel.other", None, b"chunk-1"));
+        let base = chunk_msg_id("logs", "otel.logs", None, b"chunk-1", 0);
+        assert_ne!(base, chunk_msg_id("logs", "otel.logs", None, b"chunk-2", 0));
+        assert_ne!(base, chunk_msg_id("logs", "otel.other", None, b"chunk-1", 0));
         assert_ne!(
             base,
-            chunk_msg_id("logs", "otel.logs", Some("t"), b"chunk-1")
+            chunk_msg_id("logs", "otel.logs", Some("t"), b"chunk-1", 0)
         );
-        assert_ne!(base, chunk_msg_id("traces", "otel.logs", None, b"chunk-1"));
+        assert_ne!(base, chunk_msg_id("traces", "otel.logs", None, b"chunk-1", 0));
     }
 
     #[test]
@@ -103,15 +106,15 @@ mod tests {
         assert_eq!(signal_token("derived metrics"), "derived_metrics");
         assert_eq!(signal_token("raw metrics"), "raw_metrics");
         assert_eq!(signal_token("rum_beacon"), "rum_beacon");
-        let id = chunk_msg_id("derived metrics", "otel.metrics.derived", None, b"x");
+        let id = chunk_msg_id("derived metrics", "otel.metrics.derived", None, b"x", 0);
         assert!(id.starts_with("otel-derived_metrics-"));
         assert!(!id.contains(' '));
     }
 
     #[test]
     fn derived_and_raw_metrics_use_distinct_tokens() {
-        let derived = chunk_msg_id("derived_metrics", "otel.metrics", None, b"x");
-        let raw = chunk_msg_id("raw_metrics", "otel.metrics", None, b"x");
+        let derived = chunk_msg_id("derived_metrics", "otel.metrics", None, b"x", 0);
+        let raw = chunk_msg_id("raw_metrics", "otel.metrics", None, b"x", 0);
         assert_ne!(derived, raw);
     }
 
@@ -119,7 +122,7 @@ mod tests {
     fn ensure_msg_id_header_preserves_existing_id() {
         let mut preset = async_nats::HeaderMap::new();
         preset.insert(NATS_MSG_ID_HEADER, "caller-supplied-id");
-        ensure_msg_id_header(&mut preset, "rum_beacon", "rum.beacons.site", b"p");
+        ensure_msg_id_header(&mut preset, "rum_beacon", "rum.beacons.site", b"p", 0);
         assert_eq!(header_id(&preset), "caller-supplied-id");
     }
 
@@ -127,15 +130,15 @@ mod tests {
     fn ensure_msg_id_header_is_stable_across_retries_and_uses_identity() {
         let mut first = async_nats::HeaderMap::new();
         first.insert(INGEST_IDENTITY_HEADER, "tenant-a");
-        ensure_msg_id_header(&mut first, "rum_metrics", "metrics.rum.site", b"p");
+        ensure_msg_id_header(&mut first, "rum_metrics", "metrics.rum.site", b"p", 0);
 
         let mut retry = async_nats::HeaderMap::new();
         retry.insert(INGEST_IDENTITY_HEADER, "tenant-a");
-        ensure_msg_id_header(&mut retry, "rum_metrics", "metrics.rum.site", b"p");
+        ensure_msg_id_header(&mut retry, "rum_metrics", "metrics.rum.site", b"p", 0);
 
         let mut other_sender = async_nats::HeaderMap::new();
         other_sender.insert(INGEST_IDENTITY_HEADER, "tenant-b");
-        ensure_msg_id_header(&mut other_sender, "rum_metrics", "metrics.rum.site", b"p");
+        ensure_msg_id_header(&mut other_sender, "rum_metrics", "metrics.rum.site", b"p", 0);
 
         assert!(header_id(&first).starts_with("otel-rum_metrics-"));
         assert_eq!(header_id(&first), header_id(&retry));

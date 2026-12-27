@@ -169,6 +169,7 @@ pub(crate) fn looks_like_json(data: &[u8]) -> bool {
         .copied()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|b| matches!(b, b'{' | b'['))
+        && (data.first() != Some(&10) || sonic_rs::from_slice::<sonic_rs::LazyValue<'_>>(data).is_ok())
 }
 
 /// Writes a JSON-escaped string directly into a reusable `String`.

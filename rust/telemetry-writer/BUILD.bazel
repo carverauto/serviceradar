@@ -74,21 +74,21 @@ exports_files(["fixtures/oracle/manifest.json"])
 
 rust_test(
     name = "transform_floor_gate",
-    srcs = glob(["benches/transform_floor/**/*.rs"]),
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + ["fixtures/wire.rs"],
     crate_root = "benches/transform_floor/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
     name = "hotpath_zero_alloc_test",
-    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]),
+    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + ["fixtures/wire.rs"],
     crate_root = "tests/hotpath_zero_alloc/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
     name = "parity_oracle_test",
-    srcs = glob(["tests/parity_oracle/**/*.rs"]),
+    srcs = glob(["tests/parity_oracle/**/*.rs"]) + ["fixtures/wire.rs"],
     crate_root = "tests/parity_oracle/main.rs",
     compile_data = ["fixtures/oracle/manifest.json"],
     data = ["fixtures/oracle/manifest.json"],

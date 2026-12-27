@@ -14,7 +14,7 @@
 
 //! Pure + `LocalSet`-backed bounded non-blocking JetStream publication queue.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
@@ -57,21 +57,12 @@ struct InFlightPublish {
     handle: JoinHandle<PublishAttempt>,
 }
 
-/// Per-message state tracking `state_inputs` completion before committing
-/// staged `SeenSet` keys (R15).
-#[derive(Debug, Default)]
-pub(in crate::worker::core_worker) struct MsgPubState {
-    pub(in crate::worker::core_worker) remaining_state_inputs: u32,
-    pub(in crate::worker::core_worker) pending_seen_keys: Vec<u64>,
-}
-
 /// Summary produced when reaping completed publication attempts.
 #[derive(Default)]
 pub(in crate::worker::core_worker) struct ReapReport {
     pub(in crate::worker::core_worker) acked_candidates: Vec<u32>,
     pub(in crate::worker::core_worker) acked_state_inputs: Vec<u32>,
     pub(in crate::worker::core_worker) acked_republishes: Vec<u32>,
-    pub(in crate::worker::core_worker) commit_seen_keys: Vec<u64>,
     pub(in crate::worker::core_worker) candidates_published: u64,
     pub(in crate::worker::core_worker) state_inputs_published: u64,
 }
@@ -81,7 +72,7 @@ pub(in crate::worker::core_worker) struct PendingPublishQueue {
     pub(super) queued: VecDeque<PendingPublish>,
     in_flight: Vec<InFlightPublish>,
     in_flight_keys: HashSet<String>,
-    msg_states: HashMap<u32, MsgPubState>,
+    pub(super) seen: crate::transforms::PendingSeenKeys,
     max_concurrent: usize,
     pub(super) source: Option<(u32, bool)>,
     max_pending: usize,
@@ -110,7 +101,7 @@ impl PendingPublishQueue {
             queued: VecDeque::new(),
             in_flight: Vec::new(),
             in_flight_keys: HashSet::new(),
-            msg_states: HashMap::new(),
+            seen: Default::default(),
             max_concurrent: max_concurrent.max(1),
             max_pending: max_pending.max(1),
             max_backoff: max_backoff.max(INITIAL_PUBLISH_BACKOFF),
@@ -151,24 +142,6 @@ impl PendingPublishQueue {
         self.queued.push_back(item);
     }
 
-    pub(in crate::worker::core_worker) fn register_state_tracking(
-        &mut self,
-        msg_idx: u32,
-        count: u32,
-        seen_keys: Vec<u64>,
-    ) {
-        if count == 0 {
-            return;
-        }
-        self.msg_states.insert(
-            msg_idx,
-            MsgPubState {
-                remaining_state_inputs: count,
-                pending_seen_keys: seen_keys,
-            },
-        );
-    }
-
     /// Stashes oversized reference-only candidates until all table loads for
     /// `msg_idx` commit to the store (R23).
     pub(in crate::worker::core_worker) fn stash_deferred_candidates(
@@ -207,7 +180,7 @@ impl PendingPublishQueue {
         if self.source.is_some_and(|(id, _)| id == msg_idx) {
             self.source = None;
         }
-        self.msg_states.remove(&msg_idx);
+        self.seen.cancel(msg_idx);
         self.queued.retain(|p| p.msg_idx != msg_idx);
         self.in_flight.retain(|p| {
             if p.item.msg_idx != msg_idx {
@@ -238,14 +211,7 @@ impl PendingPublishQueue {
             PubKind::StateInput | PubKind::Ledger { .. } => {
                 report.state_inputs_published += 1;
                 report.acked_state_inputs.push(item.msg_idx);
-                if let Some(state) = self.msg_states.get_mut(&item.msg_idx) {
-                    state.remaining_state_inputs = state.remaining_state_inputs.saturating_sub(1);
-                    if state.remaining_state_inputs == 0 {
-                        let keys = std::mem::take(&mut state.pending_seen_keys);
-                        self.msg_states.remove(&item.msg_idx);
-                        report.commit_seen_keys.extend(keys);
-                    }
-                }
+                self.seen.ack(item.msg_idx);
             }
         }
     }

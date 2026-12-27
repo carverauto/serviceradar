@@ -204,12 +204,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
   defp commit_until_clean(repo, entries, slot_fn, project_fn, refused) do
     result =
-      repo.transaction(fn ->
-        case run_batched_commit(entries, slot_fn, project_fn) do
-          {:ok, %{refused: []} = summary} -> summary
-          {:ok, %{refused: new_refused}} -> repo.rollback({:refused, new_refused})
-          {:error, reason} -> repo.rollback(reason)
-        end
+      ServiceRadar.Ash.NotificationQueue.with_queue(fn ->
+        repo.transaction(fn ->
+          case run_batched_commit(entries, slot_fn, project_fn) do
+            {:ok, %{refused: []} = summary} -> summary
+            {:ok, %{refused: new_refused}} -> repo.rollback({:refused, new_refused})
+            {:error, reason} -> repo.rollback(reason)
+          end
+        end)
       end)
 
     case result do

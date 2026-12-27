@@ -116,6 +116,8 @@ pub struct ExpectedOutcome {
     pub candidates: Vec<serde_json::Value>,
     #[serde(default)]
     pub state_inputs: Vec<String>,
+    #[serde(default)]
+    pub publishes: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

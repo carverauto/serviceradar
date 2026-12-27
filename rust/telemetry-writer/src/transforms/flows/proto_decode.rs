@@ -238,7 +238,7 @@ pub(super) fn transform_flow_protobuf(
         Part::Nil,
     ];
     let mut obs_id_buf = [0u8; 36];
-    hash_observation(&parts, &mut obs_id_buf);
+    hash_observation(&parts, &mut arena.scratch_str, &mut obs_id_buf);
     let id = std::str::from_utf8(&obs_id_buf).unwrap_or("");
 
     if let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) {
@@ -399,7 +399,10 @@ pub(super) fn emit_interfaces(
     for if_idx in indexes {
         if if_idx > 0 {
             let mut key_buf = wire::StackStr::<128>::new();
-            let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}:{epoch}").is_ok();
+            let fits = key_buf.push_str("nfif:") && key_buf.push_str(partition)
+                && key_buf.push_byte(b':') && key_buf.push_str(exporter_ip)
+                && key_buf.push_byte(b':') && key_buf.push_i64(i64::from(if_idx))
+                && key_buf.push_byte(b':') && key_buf.push_i64(epoch);
             let full;
             let key_str = if fits {
                 key_buf.as_str()

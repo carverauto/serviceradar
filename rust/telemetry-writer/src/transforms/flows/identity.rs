@@ -16,8 +16,6 @@
 //! `ServiceRadar.Analytics.StarRocks.Identity.hash_observation/1` and the
 //! `FieldParser.parse_timestamp/1` instants it hashes.
 
-use std::fmt::Write as _;
-
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -39,6 +37,15 @@ impl ExDateTime {
 
     /// `DateTime.to_string/1`: `YYYY-MM-DD HH:MM:SS[.f{precision}]Z`.
     pub(super) fn write_to(&self, out: &mut impl std::fmt::Write) -> bool {
+        if (-62_167_219_200_000_000..253_402_300_800_000_000).contains(&self.unix_us) {
+            let bytes = crate::arena::datetime_bytes(self.unix_us);
+            let len = match self.precision {
+                0 => 19,
+                n => 20 + usize::from(n.min(6)),
+            };
+            let _ = out.write_str(std::str::from_utf8(&bytes[..len]).unwrap());
+            return out.write_char('Z').is_ok();
+        }
         let Some(dt) = DateTime::<Utc>::from_timestamp_micros(self.unix_us) else {
             return false;
         };
@@ -141,6 +148,11 @@ impl Part<'_> {
             Part::Str(s) => {
                 let _ = out.write_str(s);
             }
+            Part::Int(i) if (0..=u64::MAX as i128).contains(i) => {
+                let mut digits = crate::transforms::logs::wire::StackStr::<20>::new();
+                digits.push_u64(*i as u64);
+                let _ = out.write_str(digits.as_str());
+            }
             Part::Int(i) => {
                 let _ = write!(out, "{i}");
             }
@@ -181,31 +193,24 @@ fn write_json_to_writer(v: &Value, out: &mut impl std::fmt::Write) {
     }
 }
 
-struct HashWriter<'a>(&'a mut Sha256);
-
-impl std::fmt::Write for HashWriter<'_> {
-    #[inline]
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.update(s.as_bytes());
-        Ok(())
-    }
-}
-
 /// The 24 hashed fields in `Identity.hash_observation/1` order.
 pub(super) const OBSERVATION_PARTS: usize = 24;
 
 /// `"obs-"` followed by the first 32 lowercase hex digits of SHA-256 over the
-/// parts joined with `|`. Streams directly into SHA-256 with zero allocations.
-pub(super) fn hash_observation(parts: &[Part<'_>; OBSERVATION_PARTS], out: &mut [u8; 36]) {
-    let mut hasher = Sha256::new();
-    let mut writer = HashWriter(&mut hasher);
+/// parts joined with `|`.
+pub(super) fn hash_observation(
+    parts: &[Part<'_>; OBSERVATION_PARTS],
+    writer: &mut String,
+    out: &mut [u8; 36],
+) {
+    writer.clear();
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
-            let _ = writer.write_char('|');
+            writer.push('|');
         }
-        part.write_to(&mut writer);
+        part.write_to(writer);
     }
-    let digest = hasher.finalize();
+    let digest = Sha256::digest(writer.as_bytes());
     out[..4].copy_from_slice(b"obs-");
     encode_hex_lower(&digest[..16], &mut out[4..36]);
 }

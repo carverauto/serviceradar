@@ -19,6 +19,8 @@
 //! snapshot references, and reusable [`TransformOutputs`].
 
 mod candidates;
+mod seen;
+pub use seen::PendingSeenKeys;
 mod rule_record;
 pub mod control_signals;
 pub mod edge_record;

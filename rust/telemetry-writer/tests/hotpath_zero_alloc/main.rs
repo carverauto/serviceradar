@@ -11,7 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! Longshore-grade zero-allocation hot-path verification gate.
 //!
 //! Installs [`AllocGuard`] as the `#[global_allocator]` so any heap `alloc`,
@@ -20,7 +19,6 @@
 //!
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
-
 mod payloads;
 use std::hint::black_box;
 use std::time::Instant;
@@ -48,16 +46,12 @@ use payloads::{
     build_flow_message_payload, build_metric_batch_payload, build_otel_trace_payload,
     build_otlp_logs_payload, build_synthetic_snapshots, prealloc_sinks,
 };
-
 #[global_allocator]
 static ALLOC: AllocGuard = AllocGuard;
-
 const HOTPATH_ITERATIONS: usize = 1_000;
-
 // ---------------------------------------------------------------------------
 // Zero-allocation tests
 // ---------------------------------------------------------------------------
-
 #[test]
 fn arena_formatters_and_ids_zero_alloc_1000_iters() {
     let mut arena = ScratchArena::with_defaults();
@@ -70,7 +64,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
         "192.0.2.10",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress fixture");
-
     // Warm-up pass initializes any lazy state and sizes scratch buffers.
     let decomp_len = arena.decompress_zstd(&trap_zstd).unwrap().len();
     assert!(decomp_len > 0);
@@ -89,7 +82,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
         for i in 0..HOTPATH_ITERATIONS {
             let decompressed = arena.decompress_zstd(&trap_zstd).unwrap();
             black_box(decompressed.len());
-
             buf.clear();
             write_datetime_micros(&mut buf, SYNTHETIC_TS_MICROS + i as i64);
             write_uuid_lower(&mut buf, &SYNTHETIC_UUID);
@@ -100,7 +92,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             write_csv_field(&mut buf, Some("host01.example.com")).unwrap();
             write_json_escaped_str(&mut buf, "login failed password=example-not-a-secret");
             black_box(buf.len());
-
             let ts_ms = timestamp_ms_from_micros(SYNTHETIC_TS_MICROS + i as i64);
             deterministic_uuid_v7(
                 ts_ms,
@@ -129,7 +120,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             let t_ok = otel_trace_id_hex(&SYNTHETIC_TRACE_ID, &mut trace_hex);
             let s_ok = otel_span_id_hex(&SYNTHETIC_SPAN_ID, &mut span_hex);
             black_box((t_ok, s_ok, &uuid_out, &v4_out, &key_out, &attr_hash_out));
-
             // StarRocks CSV row sink (all 24 Logs columns)
             csv_sink.clear_reuse();
             csv_sink.begin_row(i as u32);
@@ -145,7 +135,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             csv_sink.end_row().unwrap();
             csv_sink.digest_hex(&mut digest_hex);
             total_rows += csv_sink.row_count();
-
             // CNPG PGCOPY binary row sink (all 24 Logs columns)
             pg_sink.clear_reuse();
             pg_sink.begin_row(i as u32);
@@ -160,15 +149,12 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             }
             pg_sink.end_row().unwrap();
             total_rows += pg_sink.row_count();
-
             arena.reset_scratch();
         }
         total_rows
     });
-
     assert_eq!(rows_written, HOTPATH_ITERATIONS * 2);
 }
-
 #[test]
 fn hotpath_datasets_zero_alloc_1000_iters() {
     let snapshots = build_synthetic_snapshots();
@@ -397,7 +383,9 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     for c in csv_coalescers.iter_mut().chain(pg_coalescers.iter_mut()) {
         c.clear_reuse();
     }
-    serviceradar_telemetry_writer::transforms::commit_seen_keys(&outputs.pending_seen_keys);
+    let mut seen = serviceradar_telemetry_writer::transforms::PendingSeenKeys::default();
+    seen.stage(0, 1, &mut outputs.pending_seen_keys);
+    seen.ack(0);
     outputs.clear();
     arena.reset_scratch();
     let (csv_rows, pg_rows, csv_logs, csv_metrics, csv_traces, csv_flows) = sealed(|| {
@@ -436,6 +424,11 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 black_box(&outcome);
                 let sr_n =
                     handoff_sinks_to_coalescers(*dataset, msg_idx, &mut csv_sinks, &mut csv_coalescers, &mut outputs, now);
+                if *dataset == DatasetId::Flows {
+                    seen.stage(msg_idx, 2, &mut outputs.pending_seen_keys);
+                    seen.ack(msg_idx);
+                    seen.ack(msg_idx);
+                }
                 outputs.clear();
                 black_box(sr_n);
                 if *dataset != DatasetId::Flows {
@@ -458,6 +451,8 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                         &mut pg_coalescers, &mut outputs,
                         now,
                     );
+                    seen.stage(msg_idx, outputs.state_inputs.len() as u32, &mut outputs.pending_seen_keys);
+                    for _ in &outputs.state_inputs { seen.ack(msg_idx); }
                     outputs.clear();
                     black_box(pg_n);
                 }
@@ -490,7 +485,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             flows_total,
         )
     });
-
     assert_eq!(csv_logs, 2 * HOTPATH_ITERATIONS, "logs + snmp traps rows");
     assert_eq!(csv_metrics, 102 * HOTPATH_ITERATIONS, "timeseries_metrics rows");
     assert_eq!(csv_traces, HOTPATH_ITERATIONS, "otel_traces rows");

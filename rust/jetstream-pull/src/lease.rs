@@ -147,16 +147,18 @@ impl KvBlockLeaseClient {
         &self.config
     }
 
-    pub async fn active_replicas(&self, replica: &str) -> Result<Vec<String>> {
+    pub async fn active_replicas(&self, replica: &str, mask: u128) -> Result<Vec<(String, u128)>> {
         use futures::{StreamExt, TryStreamExt};
         let key = format!("presence.{replica}");
         let expiry = unix_now_ms().saturating_add(self.ttl_ms());
-        self.store.put(&key, expiry.to_be_bytes().to_vec().into()).await
+        let mut value = expiry.to_be_bytes().to_vec();
+        value.extend_from_slice(&mask.to_be_bytes());
+        self.store.put(&key, value.into()).await
             .map_err(|err| PullError::LeaseIo(err.to_string()))?;
         let filter = format!("{}presence.*", self.store.prefix);
         let subjects = self.store.stream.info_with_subjects(filter).await
             .map_err(|err| PullError::LeaseIo(err.to_string()))?;
-        let mut active = vec![replica.to_owned()];
+        let mut active = vec![(replica.to_owned(), mask)];
         let mut reads = subjects.map(|result| async move {
             let (subject, _) = result.map_err(|err| PullError::LeaseIo(err.to_string()))?;
             let Some(key) = subject.strip_prefix(&self.store.prefix) else { return Ok(None) };
@@ -164,10 +166,12 @@ impl KvBlockLeaseClient {
             if other != replica
                 && let Some(entry) = self.read_entry(key).await?
                 && entry.operation == Operation::Put
-                && let Ok(bytes) = entry.value.as_ref().try_into()
+                && let Some((expiry, blocks)) = entry.value.split_at_checked(8)
+                && let Ok(bytes) = expiry.try_into()
+                && let Ok(mask) = blocks.try_into()
                 && u64::from_be_bytes(bytes) > unix_now_ms()
             {
-                return Ok(Some(other.to_owned()));
+                return Ok(Some((other.to_owned(), u128::from_be_bytes(mask))));
             }
             Ok::<_, PullError>(None)
         }).buffer_unordered(16);

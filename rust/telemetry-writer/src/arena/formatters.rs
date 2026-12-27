@@ -67,6 +67,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// Writes UTC `YYYY-MM-DD HH:MM:SS.ffffff` directly into `out` with zero allocation.
 #[inline]
 pub fn write_datetime_micros(out: &mut BytesMut, unix_micros: i64) {
+    out.extend_from_slice(&datetime_bytes(unix_micros));
+}
+
+#[inline]
+pub(crate) fn datetime_bytes(unix_micros: i64) -> [u8; 26] {
     let secs = unix_micros.div_euclid(1_000_000);
     let micros = unix_micros.rem_euclid(1_000_000) as u32;
     let days = secs.div_euclid(86_400);
@@ -91,7 +96,7 @@ pub fn write_datetime_micros(out: &mut BytesMut, unix_micros: i64) {
     write_2digits(&mut buf, 17, second);
     buf[19] = b'.';
     write_6digits(&mut buf, 20, micros);
-    out.extend_from_slice(&buf);
+    buf
 }
 
 /// Writes lowercase hyphenated UUID directly into `out` with zero allocation.

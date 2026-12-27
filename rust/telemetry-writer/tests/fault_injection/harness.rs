@@ -462,8 +462,7 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
         cfg.lease_ttl = Duration::from_secs(2);
         cfg.lease_renew_interval = Duration::from_millis(400);
     }
-    if dataset == DatasetId::EdgeRecord {
-        let addr: std::net::SocketAddr = store_url.parse().unwrap();
+    if let Ok(addr) = store_url.parse::<std::net::SocketAddr>() {
         cfg.cnpg = Some(serviceradar_telemetry_writer::worker::CnpgConfig {
             host: addr.ip().to_string(),
             port: addr.port(),

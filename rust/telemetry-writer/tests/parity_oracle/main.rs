@@ -273,10 +273,6 @@ fn oracle_all_10_families_transform_parity() {
         let outcome_ok = match case.expected.outcome.as_str() {
             "stored" => matches!(outcome, TransformOutcome::Stored),
             "ack_unstored" => matches!(outcome, TransformOutcome::AckUnstored),
-            "ack_unstored_or_dead_letter" => matches!(
-                outcome,
-                TransformOutcome::AckUnstored | TransformOutcome::DeadLetter { .. }
-            ),
             "edge_dead_letter" => matches!(outcome, TransformOutcome::EdgeDeadLetter { .. }),
             "defer_retry" => matches!(outcome, TransformOutcome::DeferRetry),
             other => panic!("unknown expected outcome '{other}' in case {}", case.id),
@@ -430,6 +426,15 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
 }
 
 fn assert_outputs(case: &OracleCase, outputs: &TransformOutputs, sinks: &[TableRowSink]) {
+    let publishes: Vec<_> = outputs.republishes.iter().map(|req| {
+        let payload = if case.dataset == "edge_record" {
+            serde_json::Value::from(std::str::from_utf8(&req.payload).unwrap())
+        } else {
+            serde_json::from_slice(&req.payload).unwrap()
+        };
+        serde_json::json!({"subject": req.subject, "headers": req.headers, "payload": payload})
+    }).collect();
+    assert_eq!(publishes, case.expected.publishes, "{} publications", case.id);
     assert_eq!(outputs.candidates.len() + outputs.deferred_candidates.len(),
                case.expected.candidates.len(), "{} candidates", case.id);
     for (c, expected) in outputs.candidates.iter().chain(&outputs.deferred_candidates).zip(&case.expected.candidates) {
@@ -455,5 +460,28 @@ fn assert_outputs(case: &OracleCase, outputs: &TransformOutputs, sinks: &[TableR
         let count = case.expected.tables.iter().find(|t| parse_table(&t.table) == sink.table())
             .map_or(0, |t| t.rows.len());
         assert_eq!(sink.row_count(), count, "{} {:?}", case.id, sink.table());
+    }
+}
+
+#[test]
+fn otlp_resource_lengths_that_look_like_json() {
+    let manifest = load_manifest();
+    for (span, dataset, subject) in [(false, "logs", "logs.otel"), (true, "otel_traces", "otel.traces.raw")] {
+        let case = manifest.cases.iter().find(|c| c.dataset == dataset).unwrap();
+        let snapshots = build_oracle_snapshots(case);
+        let ctx = TransformContext { snapshots: &snapshots, starrocks_enabled: true, msg_idx: 1 };
+        for size in [91, 123] {
+            let bytes = encoders::ambiguous_export(span, size);
+            assert_eq!(&bytes[..2], &[10, size as u8]);
+            let mut msg = build_msg(case, &bytes, 1);
+            msg.subject = subject;
+            msg.log_schema = None;
+            let mut sinks: Vec<_> = TableId::ALL.iter()
+                .map(|&t| TableRowSink::new(t, SinkFormat::StarRocksCsv, 65536, 8)).collect();
+            let outcome = dispatch_dataset(parse_dataset(dataset), &msg, &ctx,
+                &mut ScratchArena::with_defaults(), &mut sinks, &mut TransformOutputs::with_capacity(8)).unwrap();
+            assert_eq!(outcome, TransformOutcome::Stored);
+            assert_eq!(sinks.iter().map(|s| s.row_count()).sum::<usize>(), 1);
+        }
     }
 }

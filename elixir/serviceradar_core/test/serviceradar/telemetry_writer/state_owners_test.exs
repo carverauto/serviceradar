@@ -105,6 +105,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
                  [input(event: uuid(11), contract: "serviceradar.mapper.devices.batch"), input(event: conflicted)],
                  project_fn: fn _, _ ->
                    attempt = Process.get(:fake_repo_transactions)
+                   ServiceRadar.Ash.NotificationQueue.after_commit(fn -> send(self(), {:nested, attempt}) end)
                    EdgeLedgerOwner.DefaultAdapters.run_projector(
                      Projector, FakeRepo, %{network_scope_id: @scope, event_id: uuid(11)},
                      attempt, %{primary?: true, gateway_id: "example"}
@@ -116,6 +117,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
                )
 
       assert_received {:attempt, [_, ^conflicted]}
+      assert_received {:nested, 2}
+      refute_received {:nested, _}
       assert_received {:published, 2}
       refute_received {:published, _}
       assert_received {:attempt, [second]}

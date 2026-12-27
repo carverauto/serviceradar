@@ -98,7 +98,7 @@ impl CoreWorker {
         self.tracker.add_candidate_acks(msg_idx,
             (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32);
         self.tracker.add_state_acks(msg_idx, states);
-        self.pending_pubs.register_state_tracking(msg_idx, states, std::mem::take(&mut out.pending_seen_keys));
+        self.pending_pubs.seen.stage(msg_idx, states, &mut out.pending_seen_keys);
         self.pending_pubs.source = Some((msg_idx, table_loads > 0));
     }
 
@@ -138,9 +138,6 @@ impl CoreWorker {
             self.metrics
                 .state_inputs_published
                 .fetch_add(report.state_inputs_published, Ordering::Relaxed);
-        }
-        if !report.commit_seen_keys.is_empty() {
-            crate::transforms::commit_seen_keys(&report.commit_seen_keys);
         }
         for msg_idx in report
             .acked_candidates

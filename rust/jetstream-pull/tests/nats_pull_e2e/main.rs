@@ -473,13 +473,13 @@ async fn expired_membership_is_removed_and_fences_survive_expiration() {
     }).await.unwrap();
     let client = KvBlockLeaseClient::bind(&nats.js, LeaseConfig::new("writer")).await.unwrap();
     let first = client.acquire(1).await.unwrap();
-    client.active_replicas("old").await.unwrap();
+    client.active_replicas("old", 1).await.unwrap();
     assert!(store.get("presence.old").await.unwrap().is_some());
     let deadline = Instant::now() + Duration::from_secs(8);
     while store.get("presence.old").await.unwrap().is_some() {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(client.active_replicas("new").await.unwrap(), vec!["new"]);
+    assert_eq!(client.active_replicas("new", 2).await.unwrap(), vec![("new".to_owned(), 2)]);
     assert!(client.acquire(1).await.unwrap().fencing_token > first.fencing_token);
 }

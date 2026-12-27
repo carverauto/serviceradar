@@ -19,5 +19,6 @@
 //! Stream Load server (`tokio::net::TcpListener`).
 //!
 mod broker_faults;
+mod cnpg;
 mod harness;
 mod store_faults;

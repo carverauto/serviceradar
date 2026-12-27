@@ -3,14 +3,15 @@ use tracing::warn;
 use super::super::CoreWorker;
 
 impl LeaseManager {
-    pub(super) fn balance(&mut self, active: &[String]) -> Vec<u16> {
-        let rank = active.binary_search(&self.replica).expect("registered replica");
-        let boundary = |i: usize| (i * self.blocks.len()).div_ceil(active.len());
-        let share = &self.blocks[boundary(rank)..boundary(rank + 1)];
+    pub(super) fn balance(&mut self, active: &[(String, u128)]) -> Vec<u16> {
+        let union = active.iter().fold(0u128, |bits, (_, mask)| bits | mask);
         self.draining.clear();
         let mut desired = Vec::new();
         for &id in &self.assigned_blocks {
-            if share.binary_search(&id).is_ok() {
+            let bit = 1u128 << id;
+            let mut eligible = active.iter().filter(|(_, mask)| mask & bit != 0);
+            let index = (union & (bit - 1)).count_ones() as usize % eligible.clone().count();
+            if eligible.nth(index).is_some_and(|(owner, _)| owner == &self.replica) {
                 desired.push(id);
             } else if self.held.contains_key(&id) && self.draining.len() < 32 {
                 self.draining.push(id);
@@ -56,4 +57,15 @@ impl CoreWorker {
         }
         leases.publish_metric(&self.metrics);
     }
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_stalled_lease_io() {
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    let stalled = async {
+        tx.send(true).unwrap();
+        std::future::pending::<()>().await;
+    };
+    let budget = std::time::Duration::from_millis(100);
+    assert!(!tokio::time::timeout(budget, super::maintain(&mut rx, stalled)).await.unwrap());
 }
