@@ -35,6 +35,69 @@ client metadata and keeps only its `target` and `fingerprint`. Both must be
 nonempty strings. The API silently ignores malformed approvals and all other
 metadata, including a nested `ssh_host_key_policy`.
 
+### Who Can Use A Session
+
+Only the user who requested a session can view, stream or close it, exchange
+WebRTC signaling for it, or transfer files through it. This restriction also
+applies to administrators. Each of these also needs the permission for the
+session's protocol, such as `devices.remote_access.ssh.open` for SSH. File
+transfers work only through SSH sessions.
+
+For any other session ID, the API returns HTTP 404 with the error
+`remote_access_session_not_found`. The answer is the same when the session does
+not exist, when another user requested it, and when the caller has no permission
+for its protocol.
+
+Recordings follow the same rule with the error
+`remote_access_recording_not_found`. A user with
+`devices.remote_access.recordings.view_all` can also open other users'
+recordings, but only for protocols that user has permission for.
+
+Each endpoint also needs a permission of its own:
+
+- Viewing, closing and streaming a session: `devices.remote_access.ssh.open` or
+  `devices.remote_access.rdp.open`.
+- Viewing a recording and its events: one of those two, or
+  `devices.remote_access.recordings.view_all`.
+- Exporting a recording: `devices.remote_access.recordings.export`.
+- Deleting a recording: `devices.remote_access.recordings.delete`.
+- File-transfer history: `devices.remote_access.files.list`. A requester who
+  has this permission but lacks `devices.remote_access.ssh.open` gets HTTP 404
+  for their own SSH session.
+- Requesting a file transfer: `devices.remote_access.ssh.open`, then the
+  permission for the operation, such as `devices.remote_access.files.download`.
+- Desktop WebRTC signaling: `devices.remote_access.rdp.open`.
+
+The checks run in this order:
+
+1. Sign-in: HTTP 401 without it.
+2. The endpoint's own permission: HTTP 403 without it, for every ID, whether or
+   not it names a session or recording and whether or not it is a UUID.
+3. Request validation: HTTP 400 `invalid_request` for an ID that is not a UUID.
+   Desktop signaling also validates the viewer session ID and the SDP answer or
+   ICE candidate here.
+4. Whether the caller may use the session or recording: HTTP 404 when not.
+5. Anything that depends on the session itself.
+
+Only a caller who may use the session reaches step 5. Viewing and closing a
+session do not depend on whether its protocol is enabled. The stream endpoint
+answers HTTP 404 with the error `not_found` and the message
+`SSH remote access is not enabled` or `RDP remote access is not enabled` when
+the session's protocol is disabled. Desktop signaling first checks RDP: while
+it is disabled, every visible session gets HTTP 404 with the message
+`RDP remote access is not enabled`. While it is enabled, signaling for an SSH
+session gets HTTP 422 with the error `unsupported_remote_desktop_session`.
+
+The stream endpoint, `/v1/remote-access/sessions/:id/stream`, differs at step 1.
+It authenticates the browser session, so a request that is not signed in is
+redirected (HTTP 302) to the sign-in page instead of receiving HTTP 401.
+
+Requesting a file transfer differs after step 2. The whole request body is
+validated next (HTTP 400 for a bad session ID or body), because the permission
+for the operation depends on the operation the body names. That permission is
+checked next (HTTP 403), and only then whether the caller may use the session
+(HTTP 404).
+
 ### Connection Address
 
 For inventory-device SSH sessions, ServiceRadar prefers the inventory IP address over the hostname. Hostnames reported by devices, such as SNMP `sysName` values or Proxmox node names, may not resolve from the selected edge agent. If no IP is recorded, selection falls back to the hostname or name, then the device UID; those fallback values must be resolvable to connect. An inventory IP avoids that DNS dependency but does not guarantee that the selected agent can reach the SSH service.

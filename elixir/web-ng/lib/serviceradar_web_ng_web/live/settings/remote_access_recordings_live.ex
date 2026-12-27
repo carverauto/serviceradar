@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLive do
 
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Ash.Errors
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordings
   alias ServiceRadar.Edge.RemoteAccessSession
@@ -388,8 +389,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLive do
           case RemoteAccessRecording.get_by_id(id, scope: scope) do
             {:ok, %RemoteAccessRecording{} = recording} -> {:ok, recording}
             {:ok, nil} -> {:error, :not_found}
-            {:error, %Ash.Error.Query.NotFound{}} -> {:error, :not_found}
-            {:error, reason} -> {:error, reason}
+            {:error, reason} -> if Errors.not_found?(reason), do: {:error, :not_found}, else: {:error, reason}
           end
 
         load_recording_session(case_result, scope)
