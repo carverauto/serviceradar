@@ -23,7 +23,7 @@ pub(crate) const UTF8_REPLACEMENT: &str = "\u{FFFD}";
 
 /// Returns `Cow::Borrowed(s)` with zero allocation when `s` contains no NUL byte.
 #[inline]
-pub(crate) fn replace_nul_cow<'a>(s: &'a str) -> Cow<'a, str> {
+pub(crate) fn replace_nul_cow(s: &str) -> Cow<'_, str> {
     if !s.as_bytes().contains(&0) {
         Cow::Borrowed(s)
     } else {
@@ -33,7 +33,7 @@ pub(crate) fn replace_nul_cow<'a>(s: &'a str) -> Cow<'a, str> {
 
 /// Option wrapper around [`replace_nul_cow`].
 #[inline]
-pub(crate) fn replace_nul_opt<'a>(s: Option<&'a str>) -> Option<Cow<'a, str>> {
+pub(crate) fn replace_nul_opt(s: Option<&str>) -> Option<Cow<'_, str>> {
     s.map(replace_nul_cow)
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn json_may_contain_nul(raw: &str) -> bool {
 /// leaving literal `\\u0000` intact and borrowing `raw` with zero allocation
 /// when clean.
 #[inline]
-pub(crate) fn replace_json_nul_cow<'a>(raw: &'a str) -> Cow<'a, str> {
+pub(crate) fn replace_json_nul_cow(raw: &str) -> Cow<'_, str> {
     if !json_may_contain_nul(raw) {
         return Cow::Borrowed(raw);
     }

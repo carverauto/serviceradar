@@ -412,7 +412,7 @@ fn scalar(val: Node<'_>) -> Option<GroupValue<'_>> {
 }
 
 fn first_scalar<'a>(obj: Node<'a>, keys: &[&str]) -> Option<GroupValue<'a>> {
-    keys.iter().find_map(|key| obj.get(*key).and_then(scalar))
+    keys.iter().find_map(|key| obj.get(key).and_then(scalar))
 }
 
 fn non_empty_str(val: Option<Node<'_>>) -> Option<&str> {
