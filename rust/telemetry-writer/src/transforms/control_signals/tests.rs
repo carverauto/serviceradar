@@ -412,3 +412,40 @@ fn sidecar_correlation_overrides_report_identity() {
     assert_eq!(row.resource_kind, "Pod");
     assert_eq!(row.device_uid, "sr:node");
 }
+
+#[test]
+fn falco_and_trivy_reuse_one_catalog_entry_without_changing_routes() {
+    use crate::tables::DatasetId;
+    use crate::transforms::dispatch_dataset;
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+    let id = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let falco = format!(r#"{{"uuid":"{id}","rule":"Rule A","priority":"Warning","output":"hit"}}"#);
+    let trivy = format!(r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    for _ in 0..8 {
+        for (dataset, subject, body, service, key) in [
+            (DatasetId::Falco, "falco.logs", &falco, "falco", format!("svc:logs:falco:{id}")),
+            (DatasetId::Trivy, "trivy.report.vuln", &trivy, "trivy-operator",
+                format!("svc:logs:trivy-operator:{id}:1750000000000000")),
+        ] {
+            let msg = base_msg(subject, body.as_bytes());
+            let result = dispatch_dataset(dataset, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+            assert_eq!(result, TransformOutcome::Stored);
+            let input = &out.state_inputs[0];
+            assert_eq!(input.family, StateFamily::ServiceCatalog as i32);
+            assert_eq!(input.block, 0);
+            assert_eq!(input.source_subject, subject);
+            assert_eq!(input.idempotency_key, key);
+            let Some(Payload::ServiceCatalogObservation(obs)) = &input.payload else { panic!() };
+            assert_eq!(obs.service_names, [service]);
+            assert_eq!(obs.seen_at_ns, 1_750_000_000_000_000_000);
+            out.clear();
+            assert_eq!(out.catalog_pool.len(), 1);
+        }
+    }
+}

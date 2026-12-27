@@ -480,10 +480,13 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
         "service_name":"svc-a","severity_text":"ERROR","body":"authentication failed ".repeat(50)
     })).unwrap();
     let m = msg("logs.auth.sshd", &payload);
-    assert_eq!(
-        transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap(),
-        TransformOutcome::Stored
-    );
+    let mut arena = ScratchArena::with_defaults();
+    for _ in 0..8 {
+        out.clear();
+        assert!(out.candidate_pool.len() <= 1);
+        assert_eq!(transform(&m, &ctx, &mut arena, &mut sinks, &mut out).unwrap(), TransformOutcome::Stored);
+        assert_eq!(out.deferred_candidates.len(), 1);
+    }
     assert!(out.candidates.is_empty());
     let [c] = out.deferred_candidates.as_slice() else { panic!("expected one reference") };
     assert!(c.truncated_to_reference && c.inline_payload_json.is_empty() && prost::Message::encoded_len(c) <= 460);

@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serviceradar_telemetry_proto::partition::block_for_key;
 use serviceradar_telemetry_proto::{
-    K8sNodeSnapshotInput, K8sPublicEndpointsInput, ServiceCatalogObservation, StateFamily,
+    K8sNodeSnapshotInput, K8sPublicEndpointsInput, StateFamily,
     TrivyReportInput, state_input,
 };
 use sonic_rs::{JsonValueTrait, LazyValue};
@@ -235,17 +235,9 @@ pub fn transform_trivy(
         });
     }
 
-    outputs.state_inputs.push(make_state_input(
-        msg,
-        StateFamily::ServiceCatalog,
-        format!("svc:logs:trivy-operator:{observation_id}:{observed_at_us}"),
-        0,
-        state_input::Payload::ServiceCatalogObservation(ServiceCatalogObservation {
-            signal: "logs".to_owned(),
-            service_names: vec!["trivy-operator".to_owned()],
-            seen_at_ns: msg.received_at_us.saturating_mul(1_000),
-        }),
-    ));
+    outputs.emit_catalog(
+        msg, &format!("svc:logs:trivy-operator:{observation_id}:{observed_at_us}"), "logs", "trivy-operator", Some(0),
+    );
 
     let block = u32::from(block_for_key(&report_key));
     outputs.state_inputs.push(make_state_input(

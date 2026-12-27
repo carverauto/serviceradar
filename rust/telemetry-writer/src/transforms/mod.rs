@@ -112,7 +112,7 @@ pub struct TransformOutputs {
     promotion_unmapped: String,
     promotion_device: String,
     promotion_metadata: String,
-    pub(crate) candidate_pool: Vec<Candidate>,
+    candidate_pool: Vec<Candidate>,
     pub(crate) event_rows: Vec<String>,
     pub(crate) event_count: usize,
     pub(crate) availability_uid: String,
@@ -133,6 +133,8 @@ pub struct TransformOutputs {
     pub pending_seen_keys: Vec<u64>,
 }
 
+pub(crate) const MAX_POOLED_OUTPUTS: usize = 4_096;
+
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
@@ -141,7 +143,7 @@ impl TransformOutputs {
             promotion_unmapped: String::new(),
             promotion_device: String::new(),
             promotion_metadata: String::new(),
-            candidate_pool: Vec::with_capacity(cap),
+            candidate_pool: Vec::with_capacity(cap.min(MAX_POOLED_OUTPUTS)),
             event_rows: Vec::new(),
             event_count: 0,
             availability_uid: String::new(),
@@ -188,12 +190,42 @@ impl TransformOutputs {
         input
     }
 
+    fn emit_catalog(&mut self, msg: &MessageView<'_>, key_str: &str, signal: &str, service_name: &str, block: Option<u32>) {
+        use serviceradar_telemetry_proto::{ServiceCatalogObservation, StateFamily, state_input::Payload};
+        let mut input = Self::observation(
+            &mut self.catalog_pool, msg, key_str, StateFamily::ServiceCatalog,
+            || Payload::ServiceCatalogObservation(ServiceCatalogObservation {
+                signal: String::with_capacity(16),
+                service_names: vec![String::with_capacity(256)],
+                ..Default::default()
+            }),
+        );
+        let Some(Payload::ServiceCatalogObservation(obs)) = &mut input.payload else { unreachable!() };
+        if let Some(block) = block { input.block = block; }
+        signal.clone_into(&mut obs.signal);
+        service_name.clone_into(&mut obs.service_names[0]);
+        obs.seen_at_ns = input.received_at_ns;
+        self.state_inputs.push(input);
+    }
+
+    pub(crate) fn recycle_candidate(&mut self, candidate: Candidate) {
+        if self.candidate_pool.len() < MAX_POOLED_OUTPUTS {
+            self.candidate_pool.push(candidate);
+        }
+    }
+
+    pub(crate) fn recycle_deferred(&mut self) {
+        while let Some(candidate) = self.deferred_candidates.pop() {
+            self.recycle_candidate(candidate);
+        }
+    }
+
     pub(crate) fn recycle_input(&mut self, input: StateInput) {
         use serviceradar_telemetry_proto::state_input::Payload;
         match &input.payload {
             Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
             Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
-            Some(Payload::ServiceCatalogObservation(_)) => self.catalog_pool.push(input),
+            Some(Payload::ServiceCatalogObservation(_)) if self.catalog_pool.len() < MAX_POOLED_OUTPUTS => self.catalog_pool.push(input),
             Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
             Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
             Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
@@ -203,8 +235,10 @@ impl TransformOutputs {
     }
 
     pub fn clear(&mut self) {
-        self.candidate_pool.append(&mut self.candidates);
-        self.candidate_pool.append(&mut self.deferred_candidates);
+        while let Some(candidate) = self.candidates.pop() {
+            self.recycle_candidate(candidate);
+        }
+        self.recycle_deferred();
         while let Some(input) = self.state_inputs.pop() {
             self.recycle_input(input);
         }
@@ -353,4 +387,23 @@ pub fn dispatch_dataset(
             Ok(TransformOutcome::AckUnstored)
         }
     }
+}
+
+#[test]
+fn output_recycling_retains_at_most_one_queue_of_each_kind() {
+    use serviceradar_telemetry_proto::{ServiceCatalogObservation, state_input::Payload};
+
+    let mut out = TransformOutputs::default();
+    for _ in 0..4_097 {
+        out.candidates.push(Candidate::default());
+        out.deferred_candidates.push(Candidate::default());
+        out.state_inputs.push(StateInput {
+            payload: Some(Payload::ServiceCatalogObservation(ServiceCatalogObservation::default())),
+            ..Default::default()
+        });
+    }
+    out.clear();
+    assert!(out.is_empty());
+    assert_eq!(out.candidate_pool.len(), 4_096);
+    assert_eq!(out.catalog_pool.len(), 4_096);
 }

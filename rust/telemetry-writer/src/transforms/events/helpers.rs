@@ -19,10 +19,7 @@ use std::borrow::Cow;
 use chrono::DateTime;
 use serde_json::Value;
 use serviceradar_rule_index::RecordView;
-use serviceradar_telemetry_proto::partition::{
-    block_for_partition, candidate_id_v1, virtual_partition_for_pair,
-};
-use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput, state_input};
+use serviceradar_telemetry_proto::{StateFamily, StateInput, state_input};
 use sha2::{Digest, Sha256};
 use sonic_rs::{JsonNumberTrait, JsonType, JsonValueTrait, LazyValue};
 use uuid::Uuid;
@@ -30,9 +27,8 @@ use uuid::Uuid;
 use crate::arena::{RowError, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::encode_hex_lower;
-use crate::transforms::logs::candidate_kind;
 use crate::transforms::{
-    MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
+    MessageView, TransformContext, TransformOutputs,
 };
 
 pub(super) const OCSF_ACTIVITY_CREATE: i32 = 1;
@@ -359,7 +355,6 @@ pub(super) fn emit_event_candidates(
     event_id_str: &str,
     event_time_us: i64,
     event_json: &Value,
-    stored_table: &str,
     outputs: &mut TransformOutputs,
 ) {
     let Some(rule_snap) = ctx.snapshots.rule_set.load() else {
@@ -367,52 +362,9 @@ pub(super) fn emit_event_candidates(
     };
     let view = RecordView::from_event(event_json);
     let matches = rule_snap.value.index.match_event(&view);
-    if matches.is_empty() {
-        return;
-    }
-
-    let max_inline_bytes = ctx.candidate_inline_max_bytes();
-    let record_timestamp_ns = event_time_us.saturating_mul(1_000);
-    let inline_payload_json = serde_json::to_string(event_json).unwrap_or_default();
-
-    for cand in matches {
-        let disposition = if cand.requires_seasonal_disposition { "pending" } else { "" };
-        let kind = candidate_kind(cand.recovery_match);
-        let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
-        let block = u32::from(block_for_partition(vp));
-        let candidate_id = candidate_id_v1(&cand.rule_id, event_id_str, kind);
-        let group_values_json =
-            serde_json::to_string(&cand.group_values).unwrap_or_else(|_| "{}".to_owned());
-        let rule_read_fields_json =
-            serde_json::to_string(&cand.rule_read_fields).unwrap_or_else(|_| "[]".to_owned());
-
-        push_candidate_with_limit(
-            outputs,
-            Candidate {
-                candidate_id: candidate_id.to_vec(),
-                rule_id: cand.rule_id,
-                rule_revision: cand.rule_revision,
-                kind: kind as i32,
-                group_key: cand.group_key,
-                group_values_json,
-                block,
-                virtual_partition: u32::from(vp),
-                signal_type: "event".to_owned(),
-                metric_violation_increment: 0,
-                recovery_match: cand.recovery_match,
-                record_id: event_id_str.to_owned(),
-                record_timestamp_ns,
-                inline_payload_json: inline_payload_json.clone(),
-                truncated_to_reference: false,
-                stored_table: stored_table.to_owned(),
-                stored_record_ref: event_id_str.to_owned(),
-                rule_read_fields_json,
-                seasonal_disposition: disposition.to_owned(),
-            },
-            max_inline_bytes,
-            Some((event_json.into(), &cand.rule_read_fields)),
-        );
-    }
+    crate::transforms::candidates::emit_json(
+        outputs, ctx.candidate_inline_max_bytes(), matches, "event", event_id_str, event_time_us, event_json,
+    );
 }
 
 /// Helper to build a `StateInput` envelope.

@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::{
-    DEFAULT_MAX_IN_FLIGHT_PUBS, DEFAULT_MAX_PENDING_PUBS,
+    DEFAULT_MAX_IN_FLIGHT_PUBS,
     INITIAL_PUBLISH_BACKOFF, PUBLISH_ATTEMPT_TIMEOUT, PublishAttempt, publish_once_with_timeout,
 };
 use super::schedule::Schedule;
@@ -91,7 +91,7 @@ impl PendingPublishQueue {
     pub fn new(max_backoff: Duration) -> Self {
         Self::with_limits(
             DEFAULT_MAX_IN_FLIGHT_PUBS,
-            DEFAULT_MAX_PENDING_PUBS,
+            crate::transforms::MAX_POOLED_OUTPUTS,
             max_backoff,
             PUBLISH_ATTEMPT_TIMEOUT,
         )

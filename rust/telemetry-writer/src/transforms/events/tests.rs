@@ -467,22 +467,16 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
             "group_by": ["link_state"]
         }]
     });
-    let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
-    apply_test_snapshot(&reg, "rule_set", &rule_bytes);
+    apply_test_snapshot(&reg, "rule_set", &serde_json::to_vec(&rule_json).unwrap());
 
     let ctx = ctx_for(&reg);
     let mut out = TransformOutputs::default();
     let mut sinks = make_sinks();
     let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down","body":"inner"}}}"#;
-    let res = transform_events(DatasetId::Events,
-        &base_msg("events.ocsf", payload),
-        &ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
+    let mut arena = ScratchArena::with_defaults();
+    let msg = base_msg("events.ocsf", payload);
+    assert_eq!(transform_events(DatasetId::Events, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap(),
+        TransformOutcome::Stored);
     assert!(out.candidates.is_empty());
     assert_eq!(out.deferred_candidates.len(), 1);
     let cand = &out.deferred_candidates[0];
@@ -494,6 +488,13 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
         "subject_prefix":"events.ocsf","body":"link down on ge-0/0/1"
     }));
     assert!(prost::Message::encoded_len(cand) <= 400);
+    let event = serde_json::from_slice(payload).unwrap();
+    for _ in 0..8 {
+        out.clear();
+        assert_eq!(out.candidate_pool.len(), 1);
+        helpers::emit_event_candidates(&ctx, "019b1000-177b-7e95-84aa-aea84f94fc1f", msg.received_at_us, &event, &mut out);
+        assert_eq!(out.deferred_candidates.len(), 1);
+    }
 }
 
 mod inventory;

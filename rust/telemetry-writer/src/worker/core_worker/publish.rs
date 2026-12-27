@@ -43,7 +43,7 @@ use crate::worker::nats::prost_encode_bytes;
 pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
 pub(super) const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const DEFAULT_MAX_IN_FLIGHT_PUBS: usize = 32;
-pub(super) const DEFAULT_MAX_PENDING_PUBS: usize = 4_096;
+
 
 /// Outcome of a single bounded JetStream publish attempt.
 pub(super) enum PublishAttempt {
@@ -93,7 +93,7 @@ impl CoreWorker {
         out.state_inputs.retain(|input| StateFamily::try_from(input.family).is_ok());
         if table_loads == 0 && !out.deferred_candidates.is_empty() {
             warn!(msg_idx, "dropping deferred reference-only candidates without table loads");
-            out.candidate_pool.append(&mut out.deferred_candidates);
+            out.recycle_deferred();
         }
         let states = out.state_inputs.len() as u32;
         self.tracker.add_candidate_acks(msg_idx,
@@ -169,7 +169,7 @@ impl PendingPublishQueue {
         let Some((msg_idx, waiting_store)) = self.source else { return };
         while self.headroom() > 0 && let Some(candidate) = outputs.candidates.pop() {
             self.enqueue_candidate(msg_idx, &candidate, false, now);
-            outputs.candidate_pool.push(candidate);
+            outputs.recycle_candidate(candidate);
         }
         while self.headroom() > 0 && let Some(republish) = outputs.republishes.pop() {
             let mut headers = HeaderMap::new();
@@ -197,7 +197,7 @@ impl PendingPublishQueue {
         }
         while self.headroom() > 0 && let Some(candidate) = outputs.deferred_candidates.pop() {
             self.enqueue_candidate(msg_idx, &candidate, waiting_store, now);
-            outputs.candidate_pool.push(candidate);
+            outputs.recycle_candidate(candidate);
         }
         if outputs.is_empty() {
             self.source = None;

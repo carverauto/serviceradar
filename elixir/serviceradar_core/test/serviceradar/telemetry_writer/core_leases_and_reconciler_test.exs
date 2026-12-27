@@ -5,7 +5,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   alias ServiceRadar.TelemetryWriter.StateOwners.BlockLease
   alias ServiceRadar.TelemetryWriter.StateOwners.LeaseManager
   alias ServiceRadar.TelemetryWriter.StateStreamReconciler
-  alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
   describe "LeaseManager and BlockLease" do
     test "enforces conditional KV ownership across replicas, monotonic tokens, and rejects nil lease" do
@@ -87,8 +86,33 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         )
 
       durables = StateConsumer.durables(pid)
-      assert length(durables) == length(StateStreamSpec.all_durable_specs())
-      assert Enum.any?(durables, &(&1.mode == :leased_block and &1.family == "trivy_report"))
+      shared = ~w(service_catalog promotion_alert device_snmp_fact interface_host_observation
+                  trace_summary_refresh netflow_interface_cache bgp_routing_observation
+                  mtr_path_observation adhoc_scan_result exposure_delivery k8s_node_snapshot edge_record_ledger)
+      leased = ~w(trivy_report k8s_public_endpoints bmp_router_state bmp_peer_session
+                  analytics_prediction analytics_inventory)
+
+      shared_routes =
+        for family <- shared do
+          {:shared, family, nil, "state-v1-#{family}", "state.v1.#{family}.>"}
+        end
+
+      leased_routes =
+        for family <- leased, block <- 0..127 do
+          token = "b" <> String.pad_leading(Integer.to_string(block), 3, "0")
+          {:leased_block, family, block, "state-v1-#{family}-#{token}", "state.v1.#{family}.#{token}"}
+        end
+
+      assert length(durables) == 780
+      assert MapSet.size(MapSet.new(durables, & &1.durable_name)) == 780
+
+      routes =
+        MapSet.new(durables, fn spec ->
+          assert spec.stream == "STATE_V1"
+          {spec.mode, spec.family, spec[:block], spec.durable_name, spec.filter_subject}
+        end)
+
+      assert routes == MapSet.new(shared_routes ++ leased_routes)
 
       {:ok, broker} = Agent.start_link(fn -> %{pending: [%{seq: 1, body: "msg"}], acks: []} end)
       parent = self()

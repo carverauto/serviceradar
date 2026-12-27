@@ -18,7 +18,6 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde::Deserialize;
-use serviceradar_telemetry_proto::{ServiceCatalogObservation, StateFamily, state_input};
 use sonic_rs::{JsonValueTrait, LazyValue};
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -32,7 +31,7 @@ use crate::transforms::{
 use super::match_row;
 use super::helpers::{
     EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE,
-    make_state_input, non_empty_trimmed, normalize_raw_utf8,
+    non_empty_trimmed, normalize_raw_utf8,
     parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
 };
@@ -375,17 +374,9 @@ pub fn transform_falco(
     }
 
     // Emit ServiceCatalogObservation state input for service "falco".
-    outputs.state_inputs.push(make_state_input(
-        msg,
-        StateFamily::ServiceCatalog,
-        format!("svc:logs:falco:{event_uuid_str}"),
-        0,
-        state_input::Payload::ServiceCatalogObservation(ServiceCatalogObservation {
-            signal: "logs".to_owned(),
-            service_names: vec!["falco".to_owned()],
-            seen_at_ns: msg.received_at_us.saturating_mul(1_000),
-        }),
-    ));
+    outputs.emit_catalog(
+        msg, &format!("svc:logs:falco:{event_uuid_str}"), "logs", "falco", Some(0),
+    );
 
     match_row(ctx, &event_row, event_uuid_str, outputs);
 

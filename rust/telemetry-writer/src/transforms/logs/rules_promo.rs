@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use serviceradar_rule_index::Node;
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
-    Candidate, CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
-    block_for_pair, candidate_id_v1, fire_key_uuidv7, state_input, virtual_partition_for_pair,
+    CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
+    fire_key_uuidv7, state_input,
 };
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
@@ -159,46 +159,9 @@ pub(super) fn evaluate_log_rules(
 
     let match_out = snap.index.match_log(&view);
 
-    // Emit stateful alert candidates.
-    let max_inline_bytes = ctx.candidate_inline_max_bytes();
-    for cand in match_out.candidates {
-        let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
-        let block = block_for_pair(&cand.rule_id, &cand.group_key);
-        let kind = candidate_kind(cand.recovery_match);
-        let cid = candidate_id_v1(&cand.rule_id, log_id, kind);
-        let group_values_json =
-            serde_json::to_string(&cand.group_values).unwrap_or_else(|_| "{}".to_owned());
-        let read_fields_json =
-            serde_json::to_string(&cand.rule_read_fields).unwrap_or_else(|_| "[]".to_owned());
-        let inline_payload_json =
-            serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
-        crate::transforms::push_candidate_with_limit(
-            outputs,
-            Candidate {
-                candidate_id: cid.to_vec(),
-                rule_id: cand.rule_id,
-                rule_revision: cand.rule_revision,
-                kind: kind as i32,
-                group_key: cand.group_key,
-                group_values_json,
-                block: u32::from(block),
-                virtual_partition: u32::from(vp),
-                signal_type: "log".to_owned(),
-                metric_violation_increment: 0,
-                recovery_match: cand.recovery_match,
-                record_id: log_id.to_owned(),
-                record_timestamp_ns: timestamp_us.saturating_mul(1_000),
-                inline_payload_json,
-                truncated_to_reference: false,
-                stored_table: "logs".to_owned(),
-                stored_record_ref: log_id.to_owned(),
-                rule_read_fields_json: read_fields_json,
-                seasonal_disposition: String::new(),
-            },
-            max_inline_bytes,
-            Some(((&rec_val).into(), &cand.rule_read_fields)),
-        );
-    }
+    crate::transforms::candidates::emit_json(
+        outputs, ctx.candidate_inline_max_bytes(), match_out.candidates, "log", log_id, timestamp_us, &rec_val,
+    );
 
     // Emit promoted OCSF events and optional PromotionAlertRequest state inputs.
     for pm in match_out.promotions {

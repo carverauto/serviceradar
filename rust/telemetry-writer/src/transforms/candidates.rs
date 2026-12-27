@@ -4,7 +4,7 @@ use serde_json::Value;
 use serviceradar_rule_index::{GroupValue, Node, RecordView, Signal};
 
 use serviceradar_telemetry_proto::{
-    CandidateKind, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
+    Candidate, block_for_pair, candidate_id_v1, virtual_partition_for_pair,
 };
 
 use super::{TransformOutputs, logs::wire::push_json_str, push_candidate_with_limit};
@@ -27,6 +27,56 @@ pub(super) fn string_field(dst: &mut String, key: &str, value: &str) {
     push_json_str(dst, value);
 }
 
+fn acquire(outputs: &mut TransformOutputs, rule: &str, revision: u64, recovery: bool, id: &str) -> Candidate {
+    let mut c = outputs.candidate_pool.pop().unwrap_or_default();
+    prost::Message::clear(&mut c);
+    for field in [
+        &mut c.group_key, &mut c.group_values_json, &mut c.record_id,
+        &mut c.signal_type,
+    ] {
+        field.reserve(96);
+    }
+    c.stored_record_ref.reserve(256);
+    c.rule_read_fields_json.reserve(256);
+    c.inline_payload_json.reserve(4096);
+    c.stored_table.reserve(24);
+    c.recovery_match = recovery;
+    let kind = super::logs::candidate_kind(recovery);
+    c.candidate_id.extend_from_slice(&candidate_id_v1(rule, id, kind));
+    c.rule_id.push_str(rule);
+    c.rule_revision = revision;
+    c.kind = kind as i32;
+    c
+}
+
+pub(super) fn emit_json(
+    outputs: &mut TransformOutputs,
+    limit: usize,
+    matches: Vec<serviceradar_rule_index::CandidateMatch>,
+    signal: &str,
+    id: &str,
+    timestamp_us: i64,
+    record: &Value,
+) {
+    if matches.is_empty() {
+        return;
+    }
+    let payload = record.to_string();
+    for m in matches {
+        let mut c = acquire(outputs, &m.rule_id, m.rule_revision, m.recovery_match, id);
+        c.group_key.push_str(&m.group_key);
+        c.group_values_json.push('{');
+        for (key, value) in &m.group_values {
+            string_field(&mut c.group_values_json, key, value);
+        }
+        c.group_values_json.push('}');
+        if signal == "event" && m.requires_seasonal_disposition {
+            c.seasonal_disposition.push_str("pending");
+        }
+        finish(outputs, c, limit, &m.rule_read_fields, signal, id, timestamp_us, record.into(), &payload);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit<'k, 'v>(
     outputs: &mut TransformOutputs,
@@ -43,24 +93,7 @@ pub(super) fn emit<'k, 'v>(
     record: Node<'_>,
     payload: &str,
 ) {
-    let mut c = outputs.candidate_pool.pop().unwrap_or_default();
-    prost::Message::clear(&mut c);
-    for field in [
-        &mut c.group_key, &mut c.group_values_json, &mut c.record_id,
-        &mut c.signal_type,
-    ] {
-        field.reserve(96);
-    }
-    c.stored_record_ref.reserve(256);
-    c.rule_read_fields_json.reserve(256);
-    c.inline_payload_json.reserve(4096);
-    c.stored_table.reserve(24);
-    c.recovery_match = recovery;
-    let kind = if recovery { CandidateKind::RecoveryMatch } else { CandidateKind::Match };
-    c.candidate_id.extend_from_slice(&candidate_id_v1(rule, id, kind));
-    c.rule_id.push_str(rule);
-    c.rule_revision = revision;
-    c.kind = kind as i32;
+    let mut c = acquire(outputs, rule, revision, recovery, id);
     c.group_values_json.push('{');
     for (key, value) in group {
         if !c.group_key.is_empty() { c.group_key.push('|'); }
@@ -74,10 +107,18 @@ pub(super) fn emit<'k, 'v>(
         c.group_key.push_str("global");
     }
     c.group_values_json.push('}');
-    c.virtual_partition = u32::from(virtual_partition_for_pair(rule, &c.group_key));
-    c.block = u32::from(block_for_pair(rule, &c.group_key));
-    c.signal_type.push_str(signal);
     c.metric_violation_increment = i64::from(violated);
+    finish(outputs, c, limit, fields, signal, id, timestamp_us, record, payload);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    outputs: &mut TransformOutputs, mut c: Candidate, limit: usize, fields: &[String],
+    signal: &str, id: &str, timestamp_us: i64, record: Node<'_>, payload: &str,
+) {
+    c.virtual_partition = u32::from(virtual_partition_for_pair(&c.rule_id, &c.group_key));
+    c.block = u32::from(block_for_pair(&c.rule_id, &c.group_key));
+    c.signal_type.push_str(signal);
     c.record_id.push_str(id);
     if signal == "metric" {
         metric_reference(&mut c.stored_record_ref, record, timestamp_us);

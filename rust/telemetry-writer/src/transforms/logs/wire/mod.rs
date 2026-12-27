@@ -411,18 +411,5 @@ pub(crate) fn emit_service_catalog_observation(
     if !mark_state_input_seen(key_str, outputs) {
         return;
     }
-    use serviceradar_telemetry_proto::{ServiceCatalogObservation, StateFamily, state_input::Payload};
-    let mut input = crate::transforms::TransformOutputs::observation(
-        &mut outputs.catalog_pool, msg, key_str, StateFamily::ServiceCatalog,
-        || Payload::ServiceCatalogObservation(ServiceCatalogObservation {
-            signal: String::with_capacity(16),
-            service_names: vec![String::with_capacity(256)],
-            ..Default::default()
-        }),
-    );
-    let Some(Payload::ServiceCatalogObservation(obs)) = &mut input.payload else { unreachable!() };
-    signal.clone_into(&mut obs.signal);
-    service_name.clone_into(&mut obs.service_names[0]);
-    obs.seen_at_ns = input.received_at_ns;
-    outputs.state_inputs.push(input);
+    outputs.emit_catalog(msg, key_str, signal, service_name, None);
 }
