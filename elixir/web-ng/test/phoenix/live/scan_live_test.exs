@@ -65,7 +65,11 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
     assert scan_runs(agent_id) == []
 
     # The agent has no live control session, so the command is recorded and not delivered.
-    refute run_scan(view, agent_id, "192.0.2.61") =~ "1 target(s) are not in inventory."
+    html = run_scan(view, agent_id, "192.0.2.61")
+    assert html =~ "Failed to start scan"
+    refute html =~ "1 target(s) are not in inventory."
+    refute html =~ "These targets are not in inventory"
+    refute html =~ "missing device(s) to inventory"
     assert scan_command_targets(agent_id) == [["192.0.2.61"]]
   end
 

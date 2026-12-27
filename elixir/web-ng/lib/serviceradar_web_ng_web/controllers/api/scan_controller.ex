@@ -54,7 +54,7 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
 
             {:error, {:targets_not_in_inventory, missing}} ->
               # A refused request leaves no run behind.
-              _ = Ash.destroy(run, scope: scope)
+              _ = ScanRun.discard_refused(run, scope: scope)
               blocked(conn, missing)
 
             {:error, reason} ->
