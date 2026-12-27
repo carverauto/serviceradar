@@ -111,54 +111,59 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     assert integration_device.ip == nil
   end
 
-  test "a holder stored under the expanded IPv6 spelling still holds the compressed address", %{
-    actor: actor
-  } do
-    hextet =
-      (rem(System.unique_integer([:positive]), 0xFFFE) + 1)
-      |> Integer.to_string(16)
-      |> String.downcase()
+  # Two spellings of one address (RFC 4291 sections 2.2 and 2.5.5.2): what the holder stores,
+  # and what the incoming record reports.
+  for {kind, stored, reported} <- [
+        {"expanded IPv6", "2001:db8:0:0:0:0:3:~s", "2001:db8::3:~s"},
+        {"zero-padded IPv6", "2001:0db8::4:~s", "2001:db8::4:~s"},
+        {"IPv4-mapped", "::ffff:198.51.100.~B", "198.51.100.~B"}
+      ] do
+    test "a holder stored under the #{kind} spelling still holds the reported address", %{
+      actor: actor
+    } do
+      n = rem(System.unique_integer([:positive]), 254) + 1
+      arg = if String.contains?(unquote(stored), "~B"), do: n, else: Integer.to_string(n, 16)
+      stored = :io_lib.format(unquote(stored), [arg]) |> to_string() |> String.downcase()
+      reported = :io_lib.format(unquote(reported), [arg]) |> to_string() |> String.downcase()
+      integration_id = "integration-#{System.unique_integer([:positive])}"
+      holder_uid = "sr:" <> Ecto.UUID.generate()
 
-    expanded = "2001:db8:0:0:0:0:0:#{hextet}"
-    compressed = "2001:db8::#{hextet}"
-    integration_id = "integration-#{System.unique_integer([:positive])}"
-    holder_uid = "sr:" <> Ecto.UUID.generate()
+      {:ok, _holder} =
+        Device
+        |> Ash.Changeset.for_create(:create, %{uid: holder_uid, hostname: "preexisting"})
+        |> Ash.create(actor: actor)
 
-    {:ok, _holder} =
-      Device
-      |> Ash.Changeset.for_create(:create, %{uid: holder_uid, hostname: "preexisting"})
-      |> Ash.create(actor: actor)
+      Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [stored, holder_uid])
 
-    Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [expanded, holder_uid])
-
-    update = %{
-      "ip" => compressed,
-      "hostname" => "incoming",
-      "source" => "integration-test",
-      "metadata" => %{
-        "integration_type" => "test-integration",
-        "integration_id" => integration_id
+      update = %{
+        "ip" => reported,
+        "hostname" => "incoming",
+        "source" => "integration-test",
+        "metadata" => %{
+          "integration_type" => "test-integration",
+          "integration_id" => integration_id
+        }
       }
-    }
 
-    assert :ok = SyncIngestor.ingest_updates([update], actor: actor)
+      assert :ok = SyncIngestor.ingest_updates([update], actor: actor)
 
-    {:ok, [%DeviceIdentifier{device_id: incoming_uid}]} =
-      DeviceIdentifier
-      |> Ash.Query.filter(
-        identifier_type == :integration_id and identifier_value == ^integration_id
-      )
-      |> Ash.read(actor: actor)
+      {:ok, [%DeviceIdentifier{device_id: incoming_uid}]} =
+        DeviceIdentifier
+        |> Ash.Query.filter(
+          identifier_type == :integration_id and identifier_value == ^integration_id
+        )
+        |> Ash.read(actor: actor)
 
-    assert incoming_uid != holder_uid
+      assert incoming_uid != holder_uid
 
-    assert Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
-             [holder_uid, incoming_uid]
-           ]).rows
-           |> Map.new(fn [uid, ip] -> {uid, ip} end) == %{
-             holder_uid => expanded,
-             incoming_uid => nil
-           }
+      assert Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
+               [holder_uid, incoming_uid]
+             ]).rows
+             |> Map.new(fn [uid, ip] -> {uid, ip} end) == %{
+               holder_uid => stored,
+               incoming_uid => nil
+             }
+    end
   end
 
   # #4705: an existing device never adopts a provisional seed. A device that moves onto an

@@ -126,29 +126,20 @@ defmodule ServiceRadar.Inventory.Identity.Address do
   def key(_value), do: nil
 
   @doc """
-  The spellings a stored address equal to `value` (`key/1`) is written in: the
-  value itself, the canonical form, and for IPv6 the expanded forms with and
-  without zero padding, in either case. Empty when `value` is not an address.
+  The forms Postgres `inet` equality matches every stored spelling of `value` (`key/1`)
+  against: the canonical address, and for IPv4 also its IPv4-mapped IPv6 form. Empty when
+  `value` is not an address.
   """
-  @spec spellings(term()) :: [String.t()]
-  def spellings(value) do
+  @spec inet_values(term()) :: [String.t()]
+  def inet_values(value) do
     case key(value) do
       nil -> []
-      parsed -> Enum.uniq([String.trim(value) | spelled(parsed)])
+      parsed -> parsed |> :inet.ntoa() |> to_string() |> with_mapped_form(parsed)
     end
   end
 
-  defp spelled({_a, _b, _c, _d} = parsed), do: [parsed |> :inet.ntoa() |> to_string()]
-
-  defp spelled(parsed) do
-    hextets = Tuple.to_list(parsed)
-    unpadded = Enum.map_join(hextets, ":", &Integer.to_string(&1, 16))
-    padded = Enum.map_join(hextets, ":", &String.pad_leading(Integer.to_string(&1, 16), 4, "0"))
-
-    [parsed |> :inet.ntoa() |> to_string()]
-    |> Enum.concat([unpadded, padded])
-    |> Enum.flat_map(&[String.downcase(&1), String.upcase(&1)])
-  end
+  defp with_mapped_form(text, {_a, _b, _c, _d}), do: [text, "::ffff:" <> text]
+  defp with_mapped_form(text, _ipv6), do: [text]
 
   @doc "True for a routable IPv4 (rank 40 or higher): the address a device presents when it has one."
   @spec usable_ipv4?(term()) :: boolean()

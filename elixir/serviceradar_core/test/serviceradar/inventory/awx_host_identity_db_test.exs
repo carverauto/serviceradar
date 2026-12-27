@@ -784,6 +784,32 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
              ).rows == []
     end
 
+    test "a MAC-less sibling observation does not refuse the owner's merge into its MAC holder",
+         %{actor: actor, suffix: suffix} do
+      holder_uid =
+        create_device!(actor, %{
+          ip: test_ip(),
+          hostname: "swept#{suffix}",
+          discovery_sources: ["sweep"]
+        })
+
+      register_mac!(actor, holder_uid, mac(suffix, 17))
+      {awx_uid, integration_id} = create_awx_record!(actor, suffix)
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => integration_id, "mac_addresses" => [mac(suffix, 17)]},
+          %{"integration_id" => integration_id}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      assert live?(holder_uid)
+      refute live?(awx_uid)
+      assert integration_owner(integration_id) == holder_uid
+      assert [["awx_host_network_match", "mac"]] = merge_audit(awx_uid, holder_uid)
+    end
+
     test "Q8: same-batch unseen MAC claimed by two distinct scoped owners refuses both as a set",
          %{actor: actor, suffix: suffix} do
       {uid_a, id_a} = create_awx_record!(actor, suffix * 10 + 1)
@@ -1088,47 +1114,48 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert Map.has_key?(meta, "alt_ip:#{keep_alias_ip}")
     end
 
-    test "an AWX address is refused against a holder storing the expanded IPv6 spelling",
-         %{actor: actor, suffix: suffix} do
-      hextet = suffix |> rem(0xFFFE) |> Kernel.+(1) |> Integer.to_string(16) |> String.downcase()
-      expanded = "2001:db8:0:0:0:0:1:#{hextet}"
-      compressed = "2001:db8::1:#{hextet}"
+    for kind <- [:expanded_ipv6, :zero_padded_ipv6, :ipv4_mapped] do
+      test "an AWX address is refused against a holder storing its #{kind} spelling",
+           %{actor: actor, suffix: suffix} do
+        {stored, reported} = equivalent_addresses(unquote(kind), suffix)
 
-      holder_uid =
-        create_device!(actor, %{
-          hostname: "holder6-#{suffix}.example.com",
-          discovery_sources: ["sweep"]
-        })
+        holder_uid =
+          create_device!(actor, %{
+            hostname: "holder6-#{suffix}.example.com",
+            discovery_sources: ["sweep"]
+          })
 
-      Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [
-        expanded,
-        holder_uid
-      ])
+        Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [
+          stored,
+          holder_uid
+        ])
 
-      {awx_uid, integration_id} = create_awx_record!(actor, suffix)
+        {awx_uid, integration_id} = create_awx_record!(actor, suffix)
 
-      payload =
-        awx_discovery_payload(%{
-          "hostname" => "awx6-#{suffix}",
-          "ip" => compressed,
-          "type" => "host",
-          "metadata" => %{
-            "integration_id" => integration_id,
-            "awx" => %{"host_name" => "awx6-#{suffix}", "ansible_host" => compressed},
-            "ip_alias:#{compressed}" => "2026-01-01T00:00:00Z"
-          }
-        })
+        payload =
+          awx_discovery_payload(%{
+            "hostname" => "awx6-#{suffix}",
+            "ip" => reported,
+            "type" => "host",
+            "metadata" => %{
+              "integration_id" => integration_id,
+              "awx" => %{"host_name" => "awx6-#{suffix}", "ansible_host" => reported},
+              "ip_alias:#{reported}" => "2026-01-01T00:00:00Z"
+            }
+          })
 
-      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
-      assert_not_merged(awx_uid, holder_uid)
+        assert :ok =
+                 DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+        assert_not_merged(awx_uid, holder_uid)
 
-      assert device_ip(holder_uid) == expanded
-      assert device_ip(awx_uid) in [nil, ""]
+        assert device_ip(holder_uid) == stored
+        assert device_ip(awx_uid) in [nil, ""]
 
-      meta = device_metadata(awx_uid)
-      assert meta["awx"]["ansible_host"] == compressed
-      refute Map.has_key?(meta, "ip_alias:#{compressed}")
-      assert active_ip_conflict_decisions(awx_uid, holder_uid, compressed) != []
+        meta = device_metadata(awx_uid)
+        assert meta["awx"]["ansible_host"] == reported
+        refute Map.has_key?(meta, "ip_alias:#{reported}")
+        assert active_ip_conflict_decisions(awx_uid, holder_uid, reported) != []
+      end
     end
 
     test "task 3.8 migration archives live awx:host: rows and strips metadata references idempotently",
@@ -1210,6 +1237,22 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert live?(live_uid)
     end
   end
+
+  # Two spellings of one address (RFC 4291 sections 2.2 and 2.5.5.2): what the holder stores,
+  # and what AWX reports.
+  defp equivalent_addresses(:expanded_ipv6, suffix),
+    do: {"2001:db8:0:0:0:0:1:#{hextet(suffix)}", "2001:db8::1:#{hextet(suffix)}"}
+
+  defp equivalent_addresses(:zero_padded_ipv6, suffix),
+    do: {"2001:0db8::2:#{hextet(suffix)}", "2001:db8::2:#{hextet(suffix)}"}
+
+  defp equivalent_addresses(:ipv4_mapped, suffix) do
+    ip = "198.51.100.#{rem(suffix, 254) + 1}"
+    {"::ffff:" <> ip, ip}
+  end
+
+  defp hextet(suffix),
+    do: suffix |> rem(0xFFFE) |> Kernel.+(1) |> Integer.to_string(16) |> String.downcase()
 
   defp awx_discovery_payload(device) do
     %{

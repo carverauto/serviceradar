@@ -1558,7 +1558,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> Enum.filter(&(&1.status == :keep and &1.scoped_primary != nil))
       |> Enum.group_by(&host_key/1)
       |> Enum.flat_map(fn {_key, group} ->
-        Enum.map(group, &{&1.index, scoped_group_decision(group)})
+        decision = scoped_group_decision(group)
+        Enum.map(group, &{&1.index, decision})
       end)
       |> Map.new()
 
@@ -1579,8 +1580,15 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
   end
 
+  # An observation reporting no admissible MAC carries no holder evidence, so only the others
+  # choose the MAC-holder attachment.
   defp scoped_group_decision(group) do
-    receiver_uids = group |> Enum.map(& &1.receiver_uid) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+    receiver_uids =
+      group
+      |> Enum.reject(&(&1.admissible_macs == []))
+      |> Enum.map(& &1.receiver_uid)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
 
     cond do
       Enum.any?(group, & &1.macs_refused?) -> :refuse
@@ -2120,8 +2128,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   FROM platform.ocsf_devices d
   WHERE d.deleted_at IS NULL
     AND d.partition = $2
-    AND d.ip = ANY($1::text[])
     AND d.ip <> ''
+    AND (CASE WHEN pg_input_is_valid(d.ip, 'inet') THEN host(d.ip::inet)::inet END)
+      = ANY(CAST($1 AS text[])::inet[])
   ORDER BY d.ip, d.uid
   """
 
@@ -2294,9 +2303,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> reduce_ok(%{}, fn {partition, ips}, acc ->
-      spellings = ips |> Enum.flat_map(&Address.spellings/1) |> Enum.uniq()
+      values = ips |> Enum.flat_map(&Address.inet_values/1) |> Enum.uniq()
 
-      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [spellings, partition]) do
+      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [values, partition]) do
         holders =
           rows
           |> Enum.sort_by(fn [_ip, uid, _hostname, _retired_at] -> uid end)

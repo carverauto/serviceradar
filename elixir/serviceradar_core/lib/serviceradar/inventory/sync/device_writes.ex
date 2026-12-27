@@ -1208,10 +1208,18 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   defp load_active_ip_owners([]), do: %{}
 
   defp load_active_ip_owners(ips) do
-    spellings = ips |> Enum.flat_map(&Address.spellings/1) |> Enum.uniq()
+    values = ips |> Enum.flat_map(&Address.inet_values/1) |> Enum.uniq()
 
     from(d in Device,
-      where: d.ip in ^spellings and is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "",
+      where:
+        is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "" and
+          (d.ip in ^ips or
+             fragment(
+               "(CASE WHEN pg_input_is_valid(?, 'inet') THEN host(?::inet)::inet END) = ANY(CAST(? AS text[])::inet[])",
+               d.ip,
+               d.ip,
+               ^values
+             )),
       order_by: [desc: d.uid],
       select:
         {{d.partition, d.ip},
