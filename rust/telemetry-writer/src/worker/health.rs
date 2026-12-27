@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use snapshot_client::{SnapshotHealth, SnapshotRegistry};
 use tracing::{debug, info};
 
-
 /// Atomic version epoch bumped whenever any snapshot slot updates.
 ///
 /// Workers read `current_epoch()` once per pulled batch (`Acquire`) instead of
@@ -140,9 +139,17 @@ const BINDINGS: u8 = 8;
 const READY: u8 = NATS | SNAPSHOTS | STORE | BINDINGS;
 
 impl WorkerMetrics {
-    pub(super) fn set_readiness(&self, nats: bool, snapshots: bool, store: bool, bindings: bool) -> bool {
-        let flags = u8::from(nats) * NATS | u8::from(snapshots) * SNAPSHOTS
-            | u8::from(store) * STORE | u8::from(bindings) * BINDINGS;
+    pub(super) fn set_readiness(
+        &self,
+        nats: bool,
+        snapshots: bool,
+        store: bool,
+        bindings: bool,
+    ) -> bool {
+        let flags = (u8::from(nats) * NATS)
+            | (u8::from(snapshots) * SNAPSHOTS)
+            | (u8::from(store) * STORE)
+            | (u8::from(bindings) * BINDINGS);
         self.readiness.swap(flags, Ordering::AcqRel) == READY
     }
 
@@ -254,7 +261,11 @@ impl HealthProbeState {
         if self.shutting_down.load(Ordering::Acquire) {
             return false;
         }
-        !self.workers.is_empty() && self.workers.iter().all(|w| w.readiness.load(Ordering::Acquire) == READY)
+        !self.workers.is_empty()
+            && self
+                .workers
+                .iter()
+                .all(|w| w.readiness.load(Ordering::Acquire) == READY)
     }
 
     /// Per-worker counter snapshots.
@@ -282,9 +293,14 @@ impl HealthProbeState {
         let mut unstored = BTreeMap::new();
         for worker in &self.workers {
             for (key, lag) in worker.consumer_lag.lock().unwrap().iter() {
-                consumer_lag.entry(key.clone()).and_modify(|v: &mut (std::time::Instant, u64)| {
-                    if lag.0 > v.0 { *v = *lag; }
-                }).or_insert(*lag);
+                consumer_lag
+                    .entry(key.clone())
+                    .and_modify(|v: &mut (std::time::Instant, u64)| {
+                        if lag.0 > v.0 {
+                            *v = *lag;
+                        }
+                    })
+                    .or_insert(*lag);
             }
             for (source, totals) in [
                 (&worker.per_dataset_rows, &mut per_dataset_rows),
@@ -319,7 +335,10 @@ impl HealthProbeState {
             store_ready,
             bindings_ok,
             readiness_reason,
-            consumer_lag: consumer_lag.into_iter().map(|(key, (_, n))| (key, n)).collect(),
+            consumer_lag: consumer_lag
+                .into_iter()
+                .map(|(key, (_, n))| (key, n))
+                .collect(),
             per_dataset_rows,
             unstored,
             replica_id: self.replica_id.clone(),
@@ -442,8 +461,15 @@ mod tests {
         }
         sibling.set_readiness(true, true, true, true);
         let now = std::time::Instant::now();
-        state.workers[0].consumer_lag.lock().unwrap().insert("shared".into(), (now, 100));
-        sibling.consumer_lag.lock().unwrap().insert("shared".into(), (now + std::time::Duration::from_secs(1), 0));
+        state.workers[0]
+            .consumer_lag
+            .lock()
+            .unwrap()
+            .insert("shared".into(), (now, 100));
+        sibling.consumer_lag.lock().unwrap().insert(
+            "shared".into(),
+            (now + std::time::Duration::from_secs(1), 0),
+        );
         assert_eq!(state.report().consumer_lag["shared"], 0);
         assert!(state.is_ready());
         state.shutting_down.store(true, Ordering::Release);

@@ -96,10 +96,8 @@ pub(crate) fn match_row(
                 );
             },
         );
-    if !matched {
-        if let Ok(event) = serde_json::from_str(&scratch.json) {
-            emit_event_candidates(ctx, id, r.time_us, &event, outputs);
-        }
+    if !matched && let Ok(event) = serde_json::from_str(&scratch.json) {
+        emit_event_candidates(ctx, id, r.time_us, &event, outputs);
     }
     outputs.rule_records[slot] = scratch;
 }

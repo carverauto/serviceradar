@@ -175,6 +175,7 @@ pub(crate) struct Series {
 /// Computes `TimeseriesSeriesKey` MD5 from a pre-hashed metric prefix plus
 /// the merged metric/point tag map (point attributes already override metric
 /// tags), excluding volatile keys and values that trim to empty.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_series_key<'a>(
     prefix_hasher: Md5,
     prefix_first: bool,

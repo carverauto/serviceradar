@@ -52,39 +52,65 @@ pub enum BatchSummary {
 impl BatchSummary {
     /// Serializes summary metadata after commit, omitting contributions from
     /// any message excluded by `healthy_ids` (e.g. isolated poison rows).
-    pub fn to_json(&self, stored_rows: u64, healthy_ids: Option<&HashSet<u32>>,
-                   inserted: Option<&HashSet<String>>) -> String {
+    pub fn to_json(
+        &self,
+        stored_rows: u64,
+        healthy_ids: Option<&HashSet<u32>>,
+        inserted: Option<&HashSet<String>>,
+    ) -> String {
         let mut emitted = HashSet::new();
-        let mut take = |key: &str| inserted.is_none_or(|keys| keys.contains(key) && emitted.insert(key.to_owned()));
+        let mut take = |key: &str| {
+            inserted.is_none_or(|keys| keys.contains(key) && emitted.insert(key.to_owned()))
+        };
         let allowed = |id: u32| healthy_ids.is_none_or(|set| set.contains(&id));
         match self {
             Self::None => String::new(),
             Self::Text { table, data, slots } => {
-                let values = slots.iter().filter(|(id, _)| allowed(*id))
+                let values = slots
+                    .iter()
+                    .filter(|(id, _)| allowed(*id))
                     .map(|(_, range)| &data[range.clone()]);
                 if *table == TableId::MtrTraces {
-                    let commands: Vec<_> = values.filter_map(|row| {
-                        let (command, ids): (serde_json::Value, Vec<String>) =
-                            serde_json::from_str(row).expect("encoded MTR summary");
-                        let keep = inserted.is_none() || ids.iter().fold(false, |any, id| take(id) || any);
-                        keep.then_some(command)
-                    }).collect();
+                    let commands: Vec<_> = values
+                        .filter_map(|row| {
+                            let (command, ids): (serde_json::Value, Vec<String>) =
+                                serde_json::from_str(row).expect("encoded MTR summary");
+                            let mut keep = inserted.is_none();
+                            if !keep {
+                                for id in &ids {
+                                    keep |= take(id);
+                                }
+                            }
+                            keep.then_some(command)
+                        })
+                        .collect();
                     return serde_json::json!({"commands": commands}).to_string();
                 }
                 if *table == TableId::DeviceAvailabilityTransitions {
                     let mut seen = HashSet::new();
-                    let uids: Vec<_> = values.filter(|uid| take(uid) && seen.insert(*uid))
-                        .take(MAX_AVAILABILITY_SUMMARY_UIDS).collect();
-                    return serde_json::to_string(&std::collections::BTreeMap::from([("device_uids", uids)])).unwrap();
+                    let uids: Vec<_> = values
+                        .filter(|uid| take(uid) && seen.insert(*uid))
+                        .take(MAX_AVAILABILITY_SUMMARY_UIDS)
+                        .collect();
+                    return serde_json::to_string(&std::collections::BTreeMap::from([(
+                        "device_uids",
+                        uids,
+                    )]))
+                    .unwrap();
                 }
                 let mut json = format!("{{\"event_count\":{stored_rows},\"rows\":[");
                 #[derive(serde::Deserialize)]
-                struct Event<'a> { id: &'a str }
+                struct Event<'a> {
+                    id: &'a str,
+                }
                 let rows = values.filter(|row| {
-                    inserted.is_none() || serde_json::from_str::<Event>(row).is_ok_and(|event| take(event.id))
+                    inserted.is_none()
+                        || serde_json::from_str::<Event>(row).is_ok_and(|event| take(event.id))
                 });
                 for row in rows.take(MAX_EVENT_SUMMARY_ROWS) {
-                    if !json.ends_with('[') { json.push(','); }
+                    if !json.ends_with('[') {
+                        json.push(',');
+                    }
                     json.push_str(row);
                 }
                 json.push_str("]}");
@@ -221,7 +247,10 @@ impl TableCoalescer {
         byte_capacity: usize,
         contribution_capacity: usize,
     ) -> Self {
-        let summarize = matches!(table, TableId::Events | TableId::DeviceAvailabilityTransitions | TableId::MtrTraces);
+        let summarize = matches!(
+            table,
+            TableId::Events | TableId::DeviceAvailabilityTransitions | TableId::MtrTraces
+        );
         Self {
             table,
             format,
@@ -264,7 +293,14 @@ impl TableCoalescer {
 
     /// Appends one source message's pre-encoded rows without intermediate `Vec`/`Bytes`.
     #[inline]
-    pub fn push_slice(&mut self, dataset: DatasetId, msg_idx: u32, row_count: usize, bytes: &[u8], now: Instant) {
+    pub fn push_slice(
+        &mut self,
+        dataset: DatasetId,
+        msg_idx: u32,
+        row_count: usize,
+        bytes: &[u8],
+        now: Instant,
+    ) {
         if bytes.is_empty() || row_count == 0 {
             return;
         }
@@ -313,7 +349,9 @@ impl TableCoalescer {
         let start = self.text.len();
         self.text.push_str("[{");
         for (index, (name, value)) in fields.into_iter().enumerate() {
-            if index > 0 { self.text.push(','); }
+            if index > 0 {
+                self.text.push(',');
+            }
             push_json_str(&mut self.text, name);
             self.text.push(':');
             match value {
@@ -323,7 +361,9 @@ impl TableCoalescer {
         }
         self.text.push_str("},[");
         for (index, id) in trace_ids.enumerate() {
-            if index > 0 { self.text.push(','); }
+            if index > 0 {
+                self.text.push(',');
+            }
             push_json_str(&mut self.text, id);
         }
         self.text.push_str("]]");
@@ -331,20 +371,27 @@ impl TableCoalescer {
     }
 
     pub(crate) fn record_text(&mut self, msg_idx: u32, text: &str) {
-        if text.is_empty() { return; }
+        if text.is_empty() {
+            return;
+        }
         let start = self.text.len();
         self.text.push_str(text);
         self.slots.push((msg_idx, start..self.text.len()));
     }
 
     pub(crate) fn flush_at(&self, settings: &DatasetFlushSettings) -> Option<Instant> {
-        if settings.max_age_ms == 0 { return None; }
-        self.first_enqueued_at?.checked_add(Duration::from_millis(settings.max_age_ms))
+        if settings.max_age_ms == 0 {
+            return None;
+        }
+        self.first_enqueued_at?
+            .checked_add(Duration::from_millis(settings.max_age_ms))
     }
 
     /// Returns `true` when any flush threshold (rows, bytes, or max age) is met.
     pub fn should_flush(&self, now: Instant, settings: &DatasetFlushSettings) -> bool {
-        if self.first_enqueued_at.is_none() { return false; }
+        if self.first_enqueued_at.is_none() {
+            return false;
+        }
         if settings.max_rows > 0 && self.row_count >= settings.max_rows as usize {
             return true;
         }
@@ -437,10 +484,16 @@ pub fn handoff_sinks_to_coalescers(
                     TableId::MtrTraces => {
                         if let Some(m) = outputs.mtr.as_ref() {
                             use serviceradar_telemetry_proto::state_input::Payload;
-                            let ids = outputs.state_inputs.iter().filter_map(|s| match &s.payload {
-                                Some(Payload::MtrPathObservation(obs)) => Some(obs.trace_id.as_str()),
-                                _ => None,
-                            });
+                            let ids =
+                                outputs
+                                    .state_inputs
+                                    .iter()
+                                    .filter_map(|s| match &s.payload {
+                                        Some(Payload::MtrPathObservation(obs)) => {
+                                            Some(obs.trace_id.as_str())
+                                        }
+                                        _ => None,
+                                    });
                             coalescer.record_mtr_summary(msg_idx, ids, m);
                         }
                     }
