@@ -755,6 +755,8 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/cameras/:camera_source_id/recordings", CameraRecordingController, :index)
     get("/cameras/:camera_source_id/recordings/:id", CameraRecordingController, :show)
     get("/cameras/:camera_source_id/timeline", CameraTimelineController, :coverage)
+    get("/cameras/:camera_source_id/timeline/clips", CameraTimelineController, :clips)
+    get("/cameras/:camera_source_id/timeline/overlays", CameraTimelineController, :overlays)
     post("/proxmox/console-sessions", ProxmoxConsoleSessionController, :create)
     get("/proxmox/console-sessions/:id", ProxmoxConsoleSessionController, :show)
     post("/proxmox/console-sessions/:id/close", ProxmoxConsoleSessionController, :close)

@@ -1367,6 +1367,717 @@ class CameraFleetSnapshot {
   }
 }
 
+/// Detection mode filter for camera event clips.
+enum CameraDetectionMode {
+  smart('smart', 'Smart'),
+  basic('basic', 'Basic'),
+  all('all', 'All');
+
+  const CameraDetectionMode(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+}
+
+/// Event clip category filter matching web's `RecordingEventClips` categories.
+enum CameraDetectionCategory {
+  all('all', 'All', false),
+  person('person', 'Person', true),
+  vehicle('vehicle', 'Vehicle', true),
+  animal('animal', 'Animal', true),
+  package('package', 'Package', true),
+  customDetection('custom_detection', 'Custom', true),
+  motion('motion', 'Motion', false),
+  cameraEvent('camera_event', 'Event', false),
+  recording('recording', 'Recording', false);
+
+  const CameraDetectionCategory(this.wireName, this.label, this.isSmart);
+
+  final String wireName;
+  final String label;
+  final bool isSmart;
+
+  static CameraDetectionCategory fromWire(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) {
+      return CameraDetectionCategory.all;
+    }
+    for (final value in CameraDetectionCategory.values) {
+      if (value.wireName == normalized) return value;
+    }
+    return switch (normalized) {
+      'custom' => CameraDetectionCategory.customDetection,
+      'event' => CameraDetectionCategory.cameraEvent,
+      _ => CameraDetectionCategory.all,
+    };
+  }
+}
+
+/// Normalized bounding box with coordinates clamped to `[0.0, 1.0]`.
+class CameraBbox {
+  const CameraBbox({
+    required this.x1,
+    required this.y1,
+    required this.x2,
+    required this.y2,
+  });
+
+  final double x1;
+  final double y1;
+  final double x2;
+  final double y2;
+
+  double get width => x2 - x1;
+  double get height => y2 - y1;
+
+  /// Parses `[x1, y1, x2, y2]` lists or `{x1, y1, x2, y2}`,
+  /// `{bbox_x1, bbox_y1, bbox_x2, bbox_y2}`, or `{x, y, w, h}` maps.
+  ///
+  /// Returns `null` if coordinates are missing, non-finite, or degenerate
+  /// after clamping to `[0.0, 1.0]`.
+  static CameraBbox? tryFromJson(Object? raw) {
+    double? x1;
+    double? y1;
+    double? x2;
+    double? y2;
+
+    if (raw is List && raw.length == 4) {
+      x1 = asDouble(raw[0]);
+      y1 = asDouble(raw[1]);
+      x2 = asDouble(raw[2]);
+      y2 = asDouble(raw[3]);
+    } else {
+      final map = asJsonMap(raw);
+      if (map == null) return null;
+      x1 = asDouble(map['x1']) ?? asDouble(map['bbox_x1']);
+      y1 = asDouble(map['y1']) ?? asDouble(map['bbox_y1']);
+      x2 = asDouble(map['x2']) ?? asDouble(map['bbox_x2']);
+      y2 = asDouble(map['y2']) ?? asDouble(map['bbox_y2']);
+      if (x1 == null || y1 == null || x2 == null || y2 == null) {
+        final x = asDouble(map['x']);
+        final y = asDouble(map['y']);
+        final w = asDouble(map['w']) ?? asDouble(map['width']);
+        final h = asDouble(map['h']) ?? asDouble(map['height']);
+        if (x != null &&
+            y != null &&
+            w != null &&
+            h != null &&
+            w > 0 &&
+            h > 0) {
+          x1 = x;
+          y1 = y;
+          x2 = x + w;
+          y2 = y + h;
+        }
+      }
+    }
+
+    if (x1 == null || y1 == null || x2 == null || y2 == null) return null;
+    if (!x1.isFinite || !y1.isFinite || !x2.isFinite || !y2.isFinite) {
+      return null;
+    }
+
+    final cx1 = x1.clamp(0.0, 1.0);
+    final cy1 = y1.clamp(0.0, 1.0);
+    final cx2 = x2.clamp(0.0, 1.0);
+    final cy2 = y2.clamp(0.0, 1.0);
+    if (!(cx2 > cx1 && cy2 > cy1)) return null;
+
+    return CameraBbox(x1: cx1, y1: cy1, x2: cx2, y2: cy2);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CameraBbox &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          x2 == other.x2 &&
+          y2 == other.y2;
+
+  @override
+  int get hashCode => Object.hash(x1, y1, x2, y2);
+
+  @override
+  String toString() => 'CameraBbox($x1, $y1, $x2, $y2)';
+}
+
+/// Coalesced event or detection clip on a camera recording timeline.
+class CameraEventClip {
+  const CameraEventClip({
+    required this.id,
+    required this.category,
+    this.smartType = 'basic',
+    this.sourceKind = 'recording',
+    this.label = '',
+    this.labelKey = '',
+    this.confidence,
+    this.severityId = 1,
+    this.occurrenceCount = 1,
+    required this.startUs,
+    required this.endUs,
+    required this.peakTsUs,
+    this.catalogEntryId,
+    this.visualFrameId,
+    this.bbox,
+    this.thumbnailUrl,
+    this.dominantColors = const [],
+    this.captionText,
+    this.actionTags = const [],
+    this.eventId,
+    this.message,
+  });
+
+  final String id;
+  final CameraDetectionCategory category;
+  final String smartType;
+  final String sourceKind;
+  final String label;
+  final String labelKey;
+  final double? confidence;
+  final int severityId;
+  final int occurrenceCount;
+  final int startUs;
+  final int endUs;
+  final int peakTsUs;
+  final String? catalogEntryId;
+  final String? visualFrameId;
+  final CameraBbox? bbox;
+  final String? thumbnailUrl;
+  final List<String> dominantColors;
+  final String? captionText;
+  final List<String> actionTags;
+  final String? eventId;
+  final String? message;
+
+  DateTime get startAt =>
+      DateTime.fromMicrosecondsSinceEpoch(startUs, isUtc: true);
+
+  DateTime get endAt => DateTime.fromMicrosecondsSinceEpoch(endUs, isUtc: true);
+
+  DateTime get peakAt =>
+      DateTime.fromMicrosecondsSinceEpoch(peakTsUs, isUtc: true);
+
+  Duration get duration {
+    final spanUs = endUs - startUs;
+    return Duration(microseconds: spanUs < 0 ? 0 : spanUs);
+  }
+
+  String get effectiveLabel {
+    final trimmed = label.trim();
+    return trimmed.isNotEmpty ? trimmed : category.label;
+  }
+
+  int? get confidencePercent {
+    final value = confidence;
+    if (value == null || !value.isFinite) return null;
+    final pct = value <= 1.0 ? value * 100.0 : value;
+    return pct.round().clamp(0, 100);
+  }
+
+  factory CameraEventClip.fromJson(Map<String, Object?> json) {
+    final attrs = asJsonMap(json['attributes']);
+    final category = CameraDetectionCategory.fromWire(
+      asString(json['category']),
+    );
+    final startUs = asInt(json['start_us']) ?? 0;
+    final endUs = asInt(json['end_us']) ?? startUs;
+    final peakTsUs = asInt(json['peak_ts_us']) ?? startUs;
+    final rawLabel = asString(json['label']) ?? '';
+    final rawLabelKey = asString(json['label_key']) ?? '';
+    final rawColors = json['dominant_colors'] ?? attrs?['dominant_colors'];
+    final rawActions = json['action_tags'] ?? attrs?['action_tags'];
+    final rawCaption =
+        asString(json['caption_text']) ?? asString(attrs?['caption_text']);
+    final trimmedCaption = rawCaption?.trim();
+    final rawMessage = asString(json['message']) ?? asString(attrs?['message']);
+    final trimmedMessage = rawMessage?.trim();
+
+    return CameraEventClip(
+      id: asStringOrEmpty(json['id']),
+      category: category,
+      smartType:
+          asString(json['smart_type']) ??
+          (category.isSmart ? 'smart' : 'basic'),
+      sourceKind: asString(json['source_kind']) ?? 'recording',
+      label: rawLabel.isNotEmpty ? rawLabel : category.label,
+      labelKey: rawLabelKey.isNotEmpty ? rawLabelKey : category.wireName,
+      confidence: _normalizeConfidence(
+        asDouble(json['confidence']) ?? asDouble(json['score']),
+      ),
+      severityId: asInt(json['severity_id']) ?? 1,
+      occurrenceCount: asInt(json['occurrence_count']) ?? 1,
+      startUs: startUs,
+      endUs: endUs,
+      peakTsUs: peakTsUs,
+      catalogEntryId: _nonEmptyString(json['catalog_entry_id']),
+      visualFrameId: _nonEmptyString(json['visual_frame_id']),
+      bbox: CameraBbox.tryFromJson(
+        json['bbox'] ?? json['bbox_norm'] ?? attrs?['bbox'],
+      ),
+      thumbnailUrl: _nonEmptyString(json['thumbnail_url']),
+      dominantColors: asStringList(rawColors)
+          .where((c) => c.trim().isNotEmpty)
+          .toList(growable: false),
+      captionText: (trimmedCaption == null || trimmedCaption.isEmpty)
+          ? null
+          : trimmedCaption,
+      actionTags: asStringList(rawActions)
+          .where((t) => t.trim().isNotEmpty)
+          .toList(growable: false),
+      eventId: _nonEmptyString(json['event_id']),
+      message: (trimmedMessage == null || trimmedMessage.isEmpty)
+          ? null
+          : trimmedMessage,
+    );
+  }
+}
+
+/// Lightweight timeline marker representing a coalesced event clip.
+class CameraEventMarker {
+  const CameraEventMarker({
+    required this.id,
+    required this.category,
+    this.smartType = 'basic',
+    this.sourceKind = 'visual_ai',
+    this.label = '',
+    this.confidence,
+    required this.startUs,
+    required this.endUs,
+    required this.peakTsUs,
+    this.visualFrameId,
+    this.bbox,
+    this.thumbnailUrl,
+  });
+
+  final String id;
+  final CameraDetectionCategory category;
+  final String smartType;
+  final String sourceKind;
+  final String label;
+  final double? confidence;
+  final int startUs;
+  final int endUs;
+  final int peakTsUs;
+  final String? visualFrameId;
+  final CameraBbox? bbox;
+  final String? thumbnailUrl;
+
+  DateTime get peakAt =>
+      DateTime.fromMicrosecondsSinceEpoch(peakTsUs, isUtc: true);
+
+  factory CameraEventMarker.fromJson(Map<String, Object?> json) {
+    final category = CameraDetectionCategory.fromWire(
+      asString(json['category']),
+    );
+    final startUs = asInt(json['start_us']) ?? 0;
+    final endUs = asInt(json['end_us']) ?? startUs;
+    final peakTsUs = asInt(json['peak_ts_us']) ?? startUs;
+    final rawLabel = asString(json['label']) ?? '';
+    return CameraEventMarker(
+      id: asStringOrEmpty(json['id']),
+      category: category,
+      smartType:
+          asString(json['smart_type']) ??
+          (category.isSmart ? 'smart' : 'basic'),
+      sourceKind: asString(json['source_kind']) ?? 'visual_ai',
+      label: rawLabel.isNotEmpty ? rawLabel : category.label,
+      confidence: _normalizeConfidence(
+        asDouble(json['confidence']) ?? asDouble(json['score']),
+      ),
+      startUs: startUs,
+      endUs: endUs,
+      peakTsUs: peakTsUs,
+      visualFrameId: _nonEmptyString(json['visual_frame_id']),
+      bbox: CameraBbox.tryFromJson(json['bbox'] ?? json['bbox_norm']),
+      thumbnailUrl: _nonEmptyString(json['thumbnail_url']),
+    );
+  }
+}
+
+/// Facet count entry for dynamic event labels.
+class CameraLabelFacet {
+  const CameraLabelFacet({
+    required this.labelKey,
+    required this.label,
+    required this.count,
+  });
+
+  final String labelKey;
+  final String label;
+  final int count;
+
+  factory CameraLabelFacet.fromJson(Map<String, Object?> json) {
+    final labelKey = asStringOrEmpty(json['label_key']);
+    final label = asString(json['label'])?.trim();
+    return CameraLabelFacet(
+      labelKey: labelKey,
+      label: (label == null || label.isEmpty) ? labelKey : label,
+      count: asInt(json['count']) ?? 0,
+    );
+  }
+}
+
+/// Paginated event clips response from `GET /api/cameras/:id/timeline/clips`.
+class CameraEventClipsPage {
+  const CameraEventClipsPage({
+    required this.cameraSourceId,
+    required this.fromUs,
+    required this.toUs,
+    this.clips = const [],
+    this.markers = const [],
+    this.counts = const {},
+    this.sourceCounts = const {},
+    this.labelCounts = const [],
+    this.page = 1,
+    this.perPage = 24,
+    this.totalCount = 0,
+    this.totalPages = 1,
+  });
+
+  final String cameraSourceId;
+  final int fromUs;
+  final int toUs;
+  final List<CameraEventClip> clips;
+  final List<CameraEventMarker> markers;
+  final Map<String, int> counts;
+  final Map<String, int> sourceCounts;
+  final List<CameraLabelFacet> labelCounts;
+  final int page;
+  final int perPage;
+  final int totalCount;
+  final int totalPages;
+
+  factory CameraEventClipsPage.fromJson(Map<String, Object?> json) {
+    final map = asJsonMap(json['data']) ?? json;
+    final clips = <CameraEventClip>[];
+    for (final raw in asJsonList(map['clips'])) {
+      final clipMap = asJsonMap(raw);
+      if (clipMap != null) clips.add(CameraEventClip.fromJson(clipMap));
+    }
+    final markers = <CameraEventMarker>[];
+    for (final raw in asJsonList(map['markers'])) {
+      final markerMap = asJsonMap(raw);
+      if (markerMap != null) markers.add(CameraEventMarker.fromJson(markerMap));
+    }
+    final labelCounts = <CameraLabelFacet>[];
+    for (final raw in asJsonList(map['label_counts'])) {
+      final facetMap = asJsonMap(raw);
+      if (facetMap != null) {
+        labelCounts.add(CameraLabelFacet.fromJson(facetMap));
+      }
+    }
+    final totalPages = asInt(map['total_pages']) ?? 1;
+    return CameraEventClipsPage(
+      cameraSourceId: asStringOrEmpty(map['camera_source_id']),
+      fromUs: asInt(map['from_us']) ?? 0,
+      toUs: asInt(map['to_us']) ?? 0,
+      clips: List.unmodifiable(clips),
+      markers: List.unmodifiable(markers),
+      counts: _parseIntMap(map['counts']),
+      sourceCounts: _parseIntMap(map['source_counts']),
+      labelCounts: List.unmodifiable(labelCounts),
+      page: (asInt(map['page']) ?? 1).clamp(1, totalPages < 1 ? 1 : totalPages),
+      perPage: asInt(map['per_page']) ?? 24,
+      totalCount: asInt(map['total_count']) ?? clips.length,
+      totalPages: totalPages < 1 ? 1 : totalPages,
+    );
+  }
+}
+
+/// Normalized bounding-box detection rendered over recorded video playback.
+class CameraOverlayDetection {
+  const CameraOverlayDetection({
+    this.visualFrameId,
+    required this.timelineTsUs,
+    this.startUs,
+    this.endUs,
+    required this.bbox,
+    required this.objectClass,
+    this.score,
+    this.dominantColors = const [],
+    this.timeBasis = 'received',
+  });
+
+  final String? visualFrameId;
+  final int timelineTsUs;
+  final int? startUs;
+  final int? endUs;
+  final CameraBbox bbox;
+  final String objectClass;
+  final double? score;
+  final List<String> dominantColors;
+  final String timeBasis;
+
+  static CameraOverlayDetection? tryFromJson(
+    Map<String, Object?> json, {
+    Map<String, Object?>? parent,
+  }) {
+    final bbox = CameraBbox.tryFromJson(
+      json['bbox'] ??
+          json['bbox_norm'] ??
+          parent?['bbox'] ??
+          parent?['bbox_norm'],
+    );
+    if (bbox == null) return null;
+
+    final rawScore =
+        asDouble(json['score']) ??
+        asDouble(json['confidence']) ??
+        asDouble(json['similarity']) ??
+        asDouble(parent?['score']) ??
+        asDouble(parent?['similarity']);
+
+    final timelineTsUs =
+        asInt(json['timeline_ts_us']) ??
+        asInt(json['timelineTsUs']) ??
+        asInt(json['best_timeline_ts_us']) ??
+        asInt(json['peak_ts_us']) ??
+        asInt(parent?['timeline_ts_us']) ??
+        asInt(parent?['timelineTsUs']) ??
+        asInt(parent?['best_timeline_ts_us']) ??
+        0;
+
+    final rawColors = json['dominant_colors'] ?? parent?['dominant_colors'];
+    final objectClass =
+        _nonEmptyString(json['object_class']) ??
+        _nonEmptyString(json['objectClass']) ??
+        _nonEmptyString(json['class']) ??
+        _nonEmptyString(parent?['object_class']) ??
+        'object';
+
+    return CameraOverlayDetection(
+      visualFrameId:
+          _nonEmptyString(json['visual_frame_id']) ??
+          _nonEmptyString(json['visualFrameId']) ??
+          _nonEmptyString(parent?['visual_frame_id']) ??
+          _nonEmptyString(parent?['visualFrameId']),
+      timelineTsUs: timelineTsUs,
+      startUs: asInt(json['start_us']) ?? asInt(parent?['start_us']),
+      endUs: asInt(json['end_us']) ?? asInt(parent?['end_us']),
+      bbox: bbox,
+      objectClass: objectClass,
+      score: _normalizeConfidence(rawScore),
+      dominantColors: asStringList(rawColors)
+          .where((c) => c.trim().isNotEmpty)
+          .toList(growable: false),
+      timeBasis:
+          _nonEmptyString(json['time_basis']) ??
+          _nonEmptyString(json['timeBasis']) ??
+          _nonEmptyString(parent?['time_basis']) ??
+          _nonEmptyString(parent?['timeBasis']) ??
+          'received',
+    );
+  }
+
+  /// Parses flat detection entries as well as frame-grouped entries containing
+  /// a nested `detections` list.
+  static List<CameraOverlayDetection> listFromJson(Object? raw) {
+    final result = <CameraOverlayDetection>[];
+    for (final entry in asJsonList(raw)) {
+      final map = asJsonMap(entry);
+      if (map == null) continue;
+      final nested = asJsonList(map['detections']);
+      if (nested.isNotEmpty) {
+        for (final child in nested) {
+          final childMap = asJsonMap(child);
+          if (childMap == null) continue;
+          final parsed = CameraOverlayDetection.tryFromJson(
+            childMap,
+            parent: map,
+          );
+          if (parsed != null) result.add(parsed);
+        }
+      } else {
+        final parsed = CameraOverlayDetection.tryFromJson(map);
+        if (parsed != null) result.add(parsed);
+      }
+    }
+    return List.unmodifiable(result);
+  }
+}
+
+/// Result hit from `GET /api/cameras/search`.
+class CameraSemanticSearchHit {
+  const CameraSemanticSearchHit({
+    required this.cameraSourceId,
+    required this.cameraDisplayName,
+    this.deviceUid,
+    this.streamProfileId,
+    this.catalogEntryId,
+    this.visualFrameId,
+    required this.clipStartUs,
+    required this.clipEndUs,
+    required this.bestTimelineTsUs,
+    this.timeBasis = 'received',
+    this.timeUncertainty = 'unmeasured',
+    required this.score,
+    this.regionKind = 'scene',
+    this.objectClass,
+    this.dominantColors = const [],
+    this.bbox,
+    this.frameDetections = const [],
+    this.hasBlockThumbnail,
+    this.thumbnailUrl,
+    this.captionText,
+    this.actionTags = const [],
+    this.matchSources = const [],
+    this.cameraRetiredAt,
+  });
+
+  final String cameraSourceId;
+  final String cameraDisplayName;
+  final String? deviceUid;
+  final String? streamProfileId;
+  final String? catalogEntryId;
+  final String? visualFrameId;
+  final int clipStartUs;
+  final int clipEndUs;
+  final int bestTimelineTsUs;
+  final String timeBasis;
+  final String timeUncertainty;
+  final double score;
+  final String regionKind;
+  final String? objectClass;
+  final List<String> dominantColors;
+  final CameraBbox? bbox;
+  final List<CameraOverlayDetection> frameDetections;
+  final bool? hasBlockThumbnail;
+  final String? thumbnailUrl;
+  final String? captionText;
+  final List<String> actionTags;
+  final List<String> matchSources;
+  final DateTime? cameraRetiredAt;
+
+  DateTime get bestAt =>
+      DateTime.fromMicrosecondsSinceEpoch(bestTimelineTsUs, isUtc: true);
+
+  DateTime get clipStartAt =>
+      DateTime.fromMicrosecondsSinceEpoch(clipStartUs, isUtc: true);
+
+  DateTime get clipEndAt =>
+      DateTime.fromMicrosecondsSinceEpoch(clipEndUs, isUtc: true);
+
+  int get scorePercent => (score.clamp(0.0, 1.0) * 100.0).round();
+
+  factory CameraSemanticSearchHit.fromJson(Map<String, Object?> json) {
+    final bestTsUs =
+        asInt(json['best_timeline_ts_us']) ??
+        asInt(json['peak_timeline_ts_us']) ??
+        asInt(json['timeline_ts_us']) ??
+        0;
+    final clipStartUs =
+        asInt(json['clip_start_us']) ?? asInt(json['hit_start_us']) ?? bestTsUs;
+    final rawClipEndUs =
+        asInt(json['clip_end_us']) ?? asInt(json['hit_end_us']);
+    final clipEndUs =
+        rawClipEndUs ??
+        (clipStartUs + 2000000 > bestTsUs ? clipStartUs + 2000000 : bestTsUs);
+    final rawScore =
+        asDouble(json['score']) ??
+        asDouble(json['similarity']) ??
+        asDouble(json['peak_similarity']) ??
+        0.0;
+    final rawCaption = asString(json['caption_text'])?.trim();
+    final rawDisplayName =
+        asString(json['camera_display_name'])?.trim() ??
+        asString(json['display_name'])?.trim();
+
+    return CameraSemanticSearchHit(
+      cameraSourceId: asStringOrEmpty(json['camera_source_id']),
+      cameraDisplayName: (rawDisplayName == null || rawDisplayName.isEmpty)
+          ? 'Unknown camera'
+          : rawDisplayName,
+      deviceUid: _nonEmptyString(json['device_uid']),
+      streamProfileId: _nonEmptyString(json['stream_profile_id']),
+      catalogEntryId: _nonEmptyString(json['catalog_entry_id']),
+      visualFrameId: _nonEmptyString(json['visual_frame_id']),
+      clipStartUs: clipStartUs,
+      clipEndUs: clipEndUs,
+      bestTimelineTsUs: bestTsUs,
+      timeBasis: _nonEmptyString(json['time_basis']) ?? 'received',
+      timeUncertainty:
+          _nonEmptyString(json['time_uncertainty']) ?? 'unmeasured',
+      score: rawScore.clamp(0.0, 1.0),
+      regionKind:
+          _nonEmptyString(json['region_kind']) ??
+          _nonEmptyString(json['embedding_kind']) ??
+          'scene',
+      objectClass: _nonEmptyString(json['object_class']),
+      dominantColors: asStringList(json['dominant_colors'])
+          .where((c) => c.trim().isNotEmpty)
+          .toList(growable: false),
+      bbox: CameraBbox.tryFromJson(json['bbox'] ?? json['bbox_norm']),
+      frameDetections: CameraOverlayDetection.listFromJson(
+        json['frame_detections'],
+      ),
+      hasBlockThumbnail: asBool(json['has_block_thumbnail']),
+      thumbnailUrl: _nonEmptyString(json['thumbnail_url']),
+      captionText: (rawCaption == null || rawCaption.isEmpty)
+          ? null
+          : rawCaption,
+      actionTags: asStringList(json['action_tags'])
+          .where((t) => t.trim().isNotEmpty)
+          .toList(growable: false),
+      matchSources: asStringList(json['match_sources'])
+          .where((s) => s.trim().isNotEmpty)
+          .toList(growable: false),
+      cameraRetiredAt: asDateTime(json['camera_retired_at']),
+    );
+  }
+}
+
+/// Response wrapper for `GET /api/cameras/search`.
+class CameraSemanticSearchResult {
+  const CameraSemanticSearchResult({
+    required this.query,
+    this.timeBasis = 'received',
+    this.timeUncertainty = 'unmeasured',
+    this.results = const [],
+  });
+
+  final String query;
+  final String timeBasis;
+  final String timeUncertainty;
+  final List<CameraSemanticSearchHit> results;
+
+  factory CameraSemanticSearchResult.fromJson(Map<String, Object?> json) {
+    final map = asJsonMap(json['data']) ?? json;
+    final hits = <CameraSemanticSearchHit>[];
+    for (final raw in asJsonList(map['results'])) {
+      final hitMap = asJsonMap(raw);
+      if (hitMap != null) hits.add(CameraSemanticSearchHit.fromJson(hitMap));
+    }
+    return CameraSemanticSearchResult(
+      query: asStringOrEmpty(map['query']),
+      timeBasis: _nonEmptyString(map['time_basis']) ?? 'received',
+      timeUncertainty: _nonEmptyString(map['time_uncertainty']) ?? 'unmeasured',
+      results: List.unmodifiable(hits),
+    );
+  }
+}
+
+/// Response wrapper for `GET /api/cameras/:id/timeline/overlays`.
+class CameraTimelineOverlaysResult {
+  const CameraTimelineOverlaysResult({
+    required this.vantageAvailable,
+    this.detections = const [],
+  });
+
+  final bool vantageAvailable;
+  final List<CameraOverlayDetection> detections;
+
+  factory CameraTimelineOverlaysResult.fromJson(Map<String, Object?> json) {
+    final map = asJsonMap(json['data']) ?? json;
+    final available = asBool(map['vantage_available']) ?? true;
+    final rawDetections = map['detections'] ?? map['frames'];
+    return CameraTimelineOverlaysResult(
+      vantageAvailable: available,
+      detections: CameraOverlayDetection.listFromJson(rawDetections),
+    );
+  }
+}
+
 /// Typed, sanitized error raised by [CameraApi].
 ///
 /// Never includes sensitive fields such as `media_token` or `playlist_path`.
@@ -1399,4 +2110,26 @@ List<CameraIceServer> _parseIceServers(Object? value) {
     if (parsed != null) servers.add(parsed);
   }
   return List.unmodifiable(servers);
+}
+
+Map<String, int> _parseIntMap(Object? value) {
+  final map = asJsonMap(value);
+  if (map == null) return const {};
+  final result = <String, int>{};
+  for (final entry in map.entries) {
+    final parsed = asInt(entry.value);
+    if (parsed != null) result[entry.key] = parsed;
+  }
+  return Map.unmodifiable(result);
+}
+
+double? _normalizeConfidence(double? raw) {
+  if (raw == null || !raw.isFinite) return null;
+  if (raw > 1.0) return (raw / 100.0).clamp(0.0, 1.0);
+  return raw.clamp(0.0, 1.0);
+}
+
+String? _nonEmptyString(Object? value) {
+  final trimmed = asString(value)?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
 }

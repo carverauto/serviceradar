@@ -1,5 +1,6 @@
 export 'camera_api.dart';
 export 'camera_detail_screen.dart';
+export 'camera_detection_overlay.dart';
 export 'camera_hls_player.dart';
 export 'camera_live_controller.dart';
 export 'camera_models.dart';

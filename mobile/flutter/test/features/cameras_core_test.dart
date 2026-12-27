@@ -9,6 +9,7 @@ import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/core/storage/installation_store.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_api.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_detection_overlay.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_models.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_ptz_controller.dart';
@@ -3513,6 +3514,599 @@ void main() {
       });
       expect(source.preferredHighProfileId, 'prof-high');
     });
+  });
+
+  group('Detections, semantic search, and overlays', () {
+    test('parses enums, CameraBbox variants, and rejects degenerate boxes', () {
+      expect(CameraDetectionMode.smart.wireName, 'smart');
+      expect(CameraDetectionMode.basic.label, 'Basic');
+      expect(CameraDetectionCategory.fromWire('person').isSmart, isTrue);
+      expect(
+        CameraDetectionCategory.fromWire('custom_detection'),
+        CameraDetectionCategory.customDetection,
+      );
+      expect(CameraDetectionCategory.fromWire('motion').isSmart, isFalse);
+      expect(
+        CameraDetectionCategory.fromWire('unknown_kind'),
+        CameraDetectionCategory.all,
+      );
+
+      final fromList = CameraBbox.tryFromJson([-0.2, 0.1, 0.8, 1.3]);
+      expect(fromList, const CameraBbox(x1: 0.0, y1: 0.1, x2: 0.8, y2: 1.0));
+
+      final fromPrefixed = CameraBbox.tryFromJson({
+        'bbox_x1': 0.1,
+        'bbox_y1': 0.2,
+        'bbox_x2': 0.6,
+        'bbox_y2': 0.9,
+      });
+      expect(
+        fromPrefixed,
+        const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.6, y2: 0.9),
+      );
+
+      final fromXywh = CameraBbox.tryFromJson({
+        'x': 0.2,
+        'y': 0.3,
+        'w': 0.4,
+        'h': 0.5,
+      });
+      expect(fromXywh, isNotNull);
+      expect(fromXywh!.x1, closeTo(0.2, 1e-9));
+      expect(fromXywh.y1, closeTo(0.3, 1e-9));
+      expect(fromXywh.x2, closeTo(0.6, 1e-9));
+      expect(fromXywh.y2, closeTo(0.8, 1e-9));
+
+      expect(CameraBbox.tryFromJson([0.5, 0.2, 0.5, 0.8]), isNull);
+      expect(CameraBbox.tryFromJson([0.6, 0.2, 0.4, 0.8]), isNull);
+      expect(
+        CameraBbox.tryFromJson({'x': 0.2, 'y': 0.2, 'w': 0, 'h': 0.3}),
+        isNull,
+      );
+      expect(CameraBbox.tryFromJson([double.nan, 0.1, 0.5, 0.5]), isNull);
+    });
+
+    test('parses CameraEventClipsPage, semantic search hit, and overlays', () {
+      final page = CameraEventClipsPage.fromJson({
+        'data': {
+          'camera_source_id': _camId,
+          'from_us': 1000000,
+          'to_us': 9000000,
+          'page': 1,
+          'per_page': 24,
+          'total_count': 1,
+          'total_pages': 1,
+          'counts': {'all': 3, 'smart': 1, 'basic': 2, 'person': 1},
+          'source_counts': {'visual_ai': 1, 'recording': 2},
+          'label_counts': [
+            {'label_key': 'person', 'label': 'Person', 'count': 1},
+          ],
+          'clips': [
+            {
+              'id': 'clip-1',
+              'category': 'person',
+              'smart_type': 'smart',
+              'source_kind': 'visual_ai',
+              'label': 'Person',
+              'label_key': 'person',
+              'confidence': 0.94,
+              'severity_id': 1,
+              'occurrence_count': 3,
+              'start_us': 2000000,
+              'end_us': 6000000,
+              'peak_ts_us': 4000000,
+              'catalog_entry_id': _blockId1,
+              'visual_frame_id': 'frame-1',
+              'bbox': [0.1, 0.2, 0.5, 0.8],
+              'attributes': {
+                'dominant_colors': ['blue', 'gray'],
+                'caption_text': 'Person walking near gate',
+                'action_tags': ['walking'],
+              },
+            },
+          ],
+          'markers': [
+            {
+              'id': 'clip-1',
+              'category': 'person',
+              'smart_type': 'smart',
+              'source_kind': 'visual_ai',
+              'label': 'Person',
+              'confidence': 0.94,
+              'start_us': 2000000,
+              'end_us': 6000000,
+              'peak_ts_us': 4000000,
+              'visual_frame_id': 'frame-1',
+              'bbox': [0.1, 0.2, 0.5, 0.8],
+            },
+          ],
+        },
+      });
+
+      expect(page.clips.single.effectiveLabel, 'Person');
+      expect(page.clips.single.confidencePercent, 94);
+      expect(page.clips.single.duration, const Duration(seconds: 4));
+      expect(page.clips.single.dominantColors, ['blue', 'gray']);
+      expect(page.clips.single.captionText, 'Person walking near gate');
+      expect(page.clips.single.actionTags, ['walking']);
+      expect(page.markers.single.visualFrameId, 'frame-1');
+      expect(page.labelCounts.single.labelKey, 'person');
+      expect(page.counts['smart'], 1);
+
+      final search = CameraSemanticSearchResult.fromJson({
+        'data': {
+          'query': 'blue jacket',
+          'time_basis': 'camera_reported',
+          'time_uncertainty': '100 us',
+          'results': [
+            {
+              'camera_source_id': _camId,
+              'camera_display_name': 'North gate',
+              'catalog_entry_id': _blockId1,
+              'visual_frame_id': 'frame-2',
+              'clip_start_us': 3000000,
+              'clip_end_us': 7000000,
+              'best_timeline_ts_us': 5000000,
+              'score': 0.87,
+              'region_kind': 'object',
+              'object_class': 'person',
+              'dominant_colors': ['blue'],
+              'bbox': [0.2, 0.1, 0.4, 0.7],
+              'frame_detections': [
+                {
+                  'visual_frame_id': 'frame-2',
+                  'timeline_ts_us': 5000000,
+                  'detections': [
+                    {
+                      'bbox': [0.2, 0.1, 0.4, 0.7],
+                      'object_class': 'person',
+                      'score': 0.87,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      final hit = search.results.single;
+      expect(hit.scorePercent, 87);
+      expect(hit.frameDetections.single.objectClass, 'person');
+      expect(hit.frameDetections.single.visualFrameId, 'frame-2');
+      expect(hit.frameDetections.single.timelineTsUs, 5000000);
+    });
+
+    test(
+      'CameraApi handles clips 404, overlays 404/503, and search 503/403',
+      () async {
+        var mode = 0;
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (path.endsWith('/timeline/clips')) {
+            if (mode == 0) {
+              return _jsonResponse(404, {'error': 'not_found'});
+            }
+            return _jsonResponse(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': 1000,
+                'to_us': 9000,
+                'clips': <Object>[],
+                'markers': <Object>[],
+                'counts': {'all': 0, 'smart': 0, 'basic': 0},
+              },
+            });
+          }
+          if (path.endsWith('/timeline/overlays')) {
+            if (mode == 0) return _jsonResponse(404, {});
+            if (mode == 1) return _jsonResponse(503, {});
+            return _jsonResponse(200, {
+              'data': {
+                'vantage_available': true,
+                'detections': [
+                  {
+                    'visual_frame_id': 'frame-9',
+                    'timeline_ts_us': 5000000,
+                    'bbox': [0.1, 0.1, 0.4, 0.6],
+                    'object_class': 'vehicle',
+                    'score': 0.91,
+                  },
+                ],
+              },
+            });
+          }
+          if (path == '/api/cameras/search') {
+            if (mode == 0) {
+              return _jsonResponse(
+                503,
+                {'error': 'search_embedder_unavailable'},
+                headers: {'retry-after': '5'},
+              );
+            }
+            if (mode == 1) {
+              return _jsonResponse(403, {'error': 'forbidden'});
+            }
+            return _jsonResponse(200, {
+              'data': {'query': 'red van', 'results': <Object>[]},
+            });
+          }
+          return _jsonResponse(404, {});
+        });
+
+        final api = _makeApi(http);
+
+        // Clips 404 -> route_not_found
+        await expectLater(
+          api.fetchTimelineClips(_camId, fromUs: 1000, toUs: 9000),
+          throwsA(
+            isA<CameraApiException>()
+                .having((e) => e.code, 'code', 'route_not_found')
+                .having((e) => e.statusCode, 'statusCode', 404),
+          ),
+        );
+        // Overlays 404/503 -> clean unavailable result
+        expect(
+          (await api.fetchTimelineOverlays(
+            _camId,
+            fromUs: 1000,
+            toUs: 9000,
+          )).vantageAvailable,
+          isFalse,
+        );
+        // Search 503 -> search_unavailable
+        await expectLater(
+          api.searchClips(query: 'red van', cameraSourceId: _camId),
+          throwsA(
+            isA<CameraApiException>()
+                .having((e) => e.code, 'code', 'search_unavailable')
+                .having((e) => e.statusCode, 'statusCode', 503),
+          ),
+        );
+
+        mode = 1;
+        expect(
+          (await api.fetchTimelineOverlays(
+            _camId,
+            fromUs: 1000,
+            toUs: 9000,
+          )).vantageAvailable,
+          isFalse,
+        );
+        await expectLater(
+          api.searchClips(query: 'red van'),
+          throwsA(
+            isA<CameraApiException>().having(
+              (e) => e.code,
+              'code',
+              'forbidden',
+            ),
+          ),
+        );
+
+        mode = 2;
+        final clips = await api.fetchTimelineClips(
+          _camId,
+          fromUs: 1000,
+          toUs: 9000,
+          mode: CameraDetectionMode.smart,
+          category: CameraDetectionCategory.person,
+          minConfidence: 70,
+          mutedSources: {'mqtt', 'plugin'},
+          minSeverity: 2,
+        );
+        expect(clips.clips, isEmpty);
+        final clipReq = http.requests.last.uri.queryParameters;
+        expect(clipReq['mode'], 'smart');
+        expect(clipReq['category'], 'person');
+        expect(clipReq['min_confidence'], '70');
+        expect(clipReq['muted_sources'], 'mqtt,plugin');
+        expect(clipReq['min_severity'], '2');
+
+        final overlays = await api.fetchTimelineOverlays(
+          _camId,
+          fromUs: 1000,
+          toUs: 9000,
+          highlightFrameId: 'frame-9',
+          minConfidence: 60,
+        );
+        expect(overlays.vantageAvailable, isTrue);
+        expect(overlays.detections.single.objectClass, 'vehicle');
+
+        await api.searchClips(
+          query: '  red van  ',
+          cameraSourceId: _camId,
+          fromUs: 1000,
+          toUs: 9000,
+          objectClass: 'vehicle',
+          color: 'red',
+          limit: 15,
+        );
+        expect(http.requests.last.uri.queryParameters, {
+          'q': 'red van',
+          'limit': '15',
+          'camera_source_id': _camId,
+          'from_us': '1000',
+          'to_us': '9000',
+          'object_class': 'vehicle',
+          'color': 'red',
+        });
+      },
+    );
+
+    test('controller smart default, 404 fallback, semantic search, playClip, and overlays', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final dayEndUs = DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch;
+      final b1Start = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final b1End = dayStartUs + const Duration(hours: 2).inMicroseconds;
+      final clipStartUs = b1Start + const Duration(seconds: 30).inMicroseconds;
+      final clipEndUs = clipStartUs + const Duration(seconds: 6).inMicroseconds;
+
+      var hasSmart = false;
+      var clips404 = false;
+      var search503 = false;
+      final overlayCompleter = Completer<MobileHttpResponse>();
+
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b1Start,
+                  'timeline_end_us': b1End,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/clips')) {
+          if (clips404) return _jsonResponse(404, {});
+          final mode = request.uri.queryParameters['mode'];
+          if (mode == 'smart' && !hasSmart) {
+            return _jsonResponse(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': dayStartUs,
+                'to_us': dayEndUs,
+                'clips': <Object>[],
+                'counts': {'all': 1, 'smart': 0, 'basic': 1},
+                'total_count': 0,
+              },
+            });
+          }
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': dayEndUs,
+              'total_count': 1,
+              'counts': {
+                'all': 1,
+                'smart': hasSmart ? 1 : 0,
+                'basic': hasSmart ? 0 : 1,
+              },
+              'clips': [
+                {
+                  'id': hasSmart ? 'smart-1' : 'rec-1',
+                  'category': hasSmart ? 'person' : 'recording',
+                  'smart_type': hasSmart ? 'smart' : 'basic',
+                  'start_us': clipStartUs,
+                  'end_us': clipEndUs,
+                  'peak_ts_us': clipStartUs + 2000000,
+                  'visual_frame_id': hasSmart ? 'frame-p1' : null,
+                  'confidence': hasSmart ? 0.92 : null,
+                  'bbox': hasSmart ? [0.1, 0.2, 0.4, 0.8] : null,
+                },
+              ],
+            },
+          });
+        }
+        if (path.endsWith('/playback')) {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t1',
+              'expires_at': '2026-12-26T00:00:00Z',
+              'from_us': body['from_us'],
+              'to_us': body['to_us'],
+            },
+          });
+        }
+        if (path.endsWith('/timeline/overlays')) {
+          return overlayCompleter.future;
+        }
+        if (path == '/api/cameras/search') {
+          if (search503) {
+            return _jsonResponse(503, {'error': 'search_embedder_unavailable'});
+          }
+          return _jsonResponse(200, {
+            'data': {
+              'query': 'person',
+              'results': [
+                {
+                  'camera_source_id': _camId,
+                  'camera_display_name': 'Front door',
+                  'visual_frame_id': 'frame-s1',
+                  'clip_start_us': clipStartUs,
+                  'clip_end_us': clipEndUs,
+                  'best_timeline_ts_us': clipStartUs + 1000000,
+                  'score': 0.88,
+                  'object_class': 'person',
+                  'bbox': [0.2, 0.2, 0.5, 0.9],
+                },
+              ],
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      addTearDown(controller.dispose);
+
+      // Smart empty + all > 0 falls back to all.
+      await controller.loadDay(day);
+      expect(controller.state.clipsSupported, isTrue);
+      expect(controller.state.clipsMode, CameraDetectionMode.all);
+      expect(controller.state.clipsPage?.clips.single.id, 'rec-1');
+
+      // Smart > 0 auto-selects smart.
+      hasSmart = true;
+      final nextDay = DateTime(2026, 12, 24);
+      await controller.loadDay(nextDay);
+      expect(controller.state.clipsMode, CameraDetectionMode.smart);
+      expect(controller.state.clipsPage?.clips.single.id, 'smart-1');
+
+      // Reconciliation & clamping.
+      await controller.setClipsCategory(CameraDetectionCategory.motion);
+      expect(controller.state.clipsMode, CameraDetectionMode.basic);
+      await controller.setClipsMode(CameraDetectionMode.smart);
+      expect(controller.state.clipsCategory, CameraDetectionCategory.all);
+      await controller.setMinConfidence(10);
+      expect(controller.state.minConfidence, 30);
+      await controller.setMinConfidence(99);
+      expect(controller.state.minConfidence, 95);
+
+      // Semantic search 503 + success.
+      search503 = true;
+      await controller.runSemanticSearch('person');
+      expect(controller.state.searchUnavailable, isTrue);
+      expect(controller.state.searchExecuted, isTrue);
+      search503 = false;
+      await controller.runSemanticSearch('person', objectClass: 'person');
+      expect(controller.state.searchUnavailable, isFalse);
+      expect(controller.state.searchResults, hasLength(1));
+
+      // playClip pre-rolls by 2s, seeds bbox immediately, and loads overlays.
+      await controller.setMinConfidence(50);
+      final clip = controller.state.clipsPage!.clips.single;
+      final window = await controller.playClip(clip);
+      expect(window, isNotNull);
+      expect(window!.fromUs, clipStartUs - 2000000);
+      expect(controller.state.selectedClipId, 'smart-1');
+      expect(controller.state.highlightFrameId, 'frame-p1');
+      expect(
+        controller.activeOverlaysAt(const Duration(seconds: 4)),
+        hasLength(1),
+      );
+
+      // Server overlay replaces seed once resolved.
+      overlayCompleter.complete(
+        _jsonResponse(200, {
+          'data': {
+            'vantage_available': true,
+            'detections': [
+              {
+                'visual_frame_id': 'frame-p1',
+                'timeline_ts_us': clipStartUs + 2000000,
+                'bbox': [0.1, 0.2, 0.4, 0.8],
+                'object_class': 'person',
+                'score': 0.96,
+              },
+              {
+                'visual_frame_id': 'frame-low',
+                'timeline_ts_us': clipStartUs + 2000000,
+                'bbox': [0.5, 0.5, 0.6, 0.6],
+                'object_class': 'animal',
+                'score': 0.35,
+              },
+            ],
+          },
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final matched = controller.activeOverlaysAt(const Duration(seconds: 4));
+      expect(matched, hasLength(1));
+      expect(matched.single.score, 0.96);
+      expect(controller.activeOverlaysAt(const Duration(seconds: 20)), isEmpty);
+
+      controller.toggleOverlays();
+      expect(controller.state.showOverlays, isFalse);
+      expect(controller.activeOverlaysAt(const Duration(seconds: 4)), isEmpty);
+
+      // 404 fallback leaves coverage intact.
+      clips404 = true;
+      await controller.loadDay(day);
+      expect(controller.state.clipsSupported, isFalse);
+      expect(controller.state.coverage, isNotNull);
+      expect(controller.playableBlocks, hasLength(1));
+    });
+
+    testWidgets(
+      'CameraDetectionOverlay computes BoxFit.contain rect and ignores pointers',
+      (tester) async {
+        final letterbox = computeVideoContentRect(const Size(400, 400), 16 / 9);
+        expect(letterbox.left, closeTo(0, 0.01));
+        expect(letterbox.width, closeTo(400, 0.01));
+        expect(letterbox.height, closeTo(225, 0.01));
+        expect(letterbox.top, closeTo(87.5, 0.01));
+
+        final pillarbox = computeVideoContentRect(const Size(400, 200), 1.0);
+        expect(pillarbox.top, closeTo(0, 0.01));
+        expect(pillarbox.width, closeTo(200, 0.01));
+        expect(pillarbox.left, closeTo(100, 0.01));
+
+        final projected = projectDetectionBox(
+          const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.6, y2: 0.7),
+          letterbox,
+        );
+        expect(projected.left, closeTo(40, 0.01));
+        expect(projected.width, closeTo(200, 0.01));
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: SizedBox(
+              width: 320,
+              height: 180,
+              child: CameraDetectionOverlay(
+                videoAspectRatio: 16 / 9,
+                highlightFrameId: 'f1',
+                detections: [
+                  CameraOverlayDetection(
+                    visualFrameId: 'f1',
+                    timelineTsUs: 1000000,
+                    bbox: CameraBbox(x1: 0.1, y1: 0.2, x2: 0.5, y2: 0.8),
+                    objectClass: 'person',
+                    score: 0.94,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          find.descendant(
+            of: find.byType(CameraDetectionOverlay),
+            matching: find.byType(IgnorePointer),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(CameraDetectionOverlay),
+            matching: find.byType(CustomPaint),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
 
