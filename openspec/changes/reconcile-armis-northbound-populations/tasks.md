@@ -123,14 +123,15 @@
 - [x] 7.3 Extend the hermetic Armis/DIRE E2E with query-overlap duplicates, two
   distinct IDs sharing hardware evidence, isolated two-device merge attempts,
   transitive components, and exact captured-operation/ledger parity.
-  Covered in `armis_dire_e2e_test.exs`: Test 1 asserts exact sorted-list parity
-  between faker HTTP-captured operations and persisted accepted ledger rows plus
-  reconciliation equations; Test 2 asserts per-ID ledger outcomes match sent and
+  Covered in `armis_dire_e2e_test.exs`: the fixture producer
+  (`go/cmd/armis-e2e-fixture`) runs the real driver with two fully overlapping
+  queries, and Test 1 asserts every ID is emitted once with one duplicate
+  occurrence per ID in both the emitted population and the run accounting, then
+  exact sorted-list parity between faker HTTP-captured operations and persisted
+  accepted ledger rows plus reconciliation equations; Test 2 asserts per-ID ledger outcomes match sent and
   withheld sets; the transitive three-device component test checks zero partial
   merges, persisted `component_block` decision coverage, and all three IDs
-  remaining eligible on distinct canonical UIDs; the overlapping-query test
-  checks that duplicate occurrences are counted in the run accounting while
-  each Armis ID is sent and ledgered exactly once. Every ledger check is bound
+  remaining eligible on distinct canonical UIDs. Every ledger check is bound
   to the collection ID of the sync run that was ingested.
 - [x] 7.4 Add UI tests for a fully reconciled run, a transport-successful but
   withheld run, stale/missing collection state, duplicate occurrences, and a

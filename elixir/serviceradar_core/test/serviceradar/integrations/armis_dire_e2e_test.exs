@@ -168,6 +168,20 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
       |> Enum.map(& &1["sync_meta"]["sync_run_id"])
       |> Enum.uniq()
 
+    # The fixture producer runs two queries that each return the faker's whole population, so
+    # every ID arrives twice and the driver must emit it once.
+    for run_pages <- Enum.chunk_by(pages, & &1["run"]) do
+      run_ids = Enum.flat_map(run_pages, fn page -> Enum.map(page["updates"], &armis_id/1) end)
+      assert Enum.sort(run_ids) == expected_devices |> expected_id_set() |> Enum.sort()
+
+      population = List.last(List.last(run_pages)["updates"])["sync_meta"]["population"]
+      assert population["raw_rows"] == 2 * expected_devices
+      assert population["valid_occurrences"] == 2 * expected_devices
+      assert population["distinct_source_ids"] == expected_devices
+      assert population["duplicate_occurrences"] == expected_devices
+      assert population["conflicting_duplicate_ids"] == 0
+    end
+
     if latest_run != 0 do
       ingest_sync_pages!(latest_pages)
       assert typed_device_map!() == initial_typed_devices
@@ -247,6 +261,10 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     assert run.skipped_count == 0
     assert run.error_count == 0
     assert run.collection_id == latest_collection_id
+    assert run.raw_rows == 2 * expected_devices
+    assert run.valid_occurrences == 2 * expected_devices
+    assert run.duplicate_occurrences == expected_devices
+    assert run.distinct_source_ids == expected_devices
     assert run.reconciliation_status == :reconciled
     assert run.distinct_source_ids == run.eligible_count + run.withheld_count
     assert run.eligible_count == run.accepted_count + run.failed_count + run.unattempted_count
@@ -607,72 +625,6 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
            }
   end
 
-  test "deduplicates overlapping query occurrences into one ledger row per Armis ID", %{
-    actor: actor,
-    source: source
-  } do
-    collection_id =
-      ingest_collection!(
-        actor,
-        source.id,
-        [
-          {"192.0.2.221", "93001"},
-          {"192.0.2.222", "93002"},
-          {"192.0.2.223", "93003"}
-        ],
-        ["93001", "93002"]
-      )
-
-    expected_ids = ["93001", "93002", "93003"]
-
-    assert {:ok, population} = ArmisNorthboundPopulation.load(source)
-    assert population.snapshot.collection_id == collection_id
-    assert population.accounting.valid_occurrences == 5
-    assert population.accounting.duplicate_occurrences == 2
-    assert population.accounting.distinct_source_ids == 3
-    assert population.withheld == []
-    assert population.eligible |> Enum.map(& &1.source_object_id) |> Enum.sort() == expected_ids
-
-    test_pid = self()
-
-    assert {:ok, %{run: run}} =
-             ArmisNorthboundRunner.run_for_source(source,
-               actor: actor,
-               execute_batches: fn _source, candidates, _opts ->
-                 send(test_pid, {:northbound_ids, Enum.map(candidates, & &1.armis_device_id)})
-
-                 {:ok,
-                  %{
-                    device_count: length(candidates),
-                    updated_count: length(candidates),
-                    skipped_count: 0,
-                    error_count: 0,
-                    batch_count: 1,
-                    errors: []
-                  }}
-               end
-             )
-
-    assert_received {:northbound_ids, sent_ids}
-    assert Enum.sort(sent_ids) == expected_ids
-
-    assert run.collection_id == collection_id
-    assert run.valid_occurrences == 5
-    assert run.duplicate_occurrences == 2
-    assert run.distinct_source_ids == 3
-    assert run.eligible_count == 3
-    assert run.accepted_count == 3
-    assert run.reconciliation_status == :reconciled
-
-    ledger_rows = run_target_rows!(run.id)
-    assert Enum.map(ledger_rows, & &1.source_object_id) == expected_ids
-
-    assert Enum.all?(ledger_rows, fn row ->
-             row.collection_id == collection_id and row.eligibility == "eligible" and
-               row.outcome == "accepted" and is_nil(row.reason)
-           end)
-  end
-
   # Design D11 and task 14.11, end to end. The faker re-keys nothing, so the test re-keys a
   # slice of the fixture's run-0 devices itself. Each of seven devices is the predecessor of a
   # scenario: in three later collections its id is gone, and a successor under a new id reports
@@ -972,11 +924,9 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
   # One sync run of the source that reports each `{ip, armis_id}` in `devices`. The updates are
   # ingested one at a time, and then the run's collection activates with exact accounting, as
-  # SyncIngestorQueue activates a run after its final chunk. `duplicate_ids` are ids a second,
-  # overlapping query returned again: the driver emits each id once and only counts the repeat
-  # in the population block. Returns the run's collection id.
-  defp ingest_collection!(_actor, source_id, devices, duplicate_ids \\ []) do
-    sync_meta = collection_meta(source_id, length(devices), duplicate_ids)
+  # SyncIngestorQueue activates a run after its final chunk. Returns the run's collection id.
+  defp ingest_collection!(_actor, source_id, devices) do
+    sync_meta = collection_meta(source_id, length(devices))
 
     updates =
       Enum.map(devices, fn {ip, armis_id} ->
@@ -1008,9 +958,7 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
   # The sync_meta of a one-chunk sync run of the source reporting `count` distinct ids, with
   # the exact accounting a collection needs to activate.
-  defp collection_meta(source_id, count, duplicate_ids) do
-    duplicates = length(duplicate_ids)
-
+  defp collection_meta(source_id, count) do
     %{
       "sync_service_id" => source_id,
       "sync_run_id" => Ash.UUID.generate(),
@@ -1019,13 +967,12 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
       "total_devices" => count,
       "is_final" => true,
       "population" => %{
-        "raw_rows" => count + duplicates,
+        "raw_rows" => count,
         "excluded_rows" => 0,
         "invalid_rows" => 0,
-        "valid_occurrences" => count + duplicates,
+        "valid_occurrences" => count,
         "distinct_source_ids" => count,
-        "duplicate_occurrences" => duplicates,
-        "duplicate_source_id_examples" => duplicate_ids,
+        "duplicate_occurrences" => 0,
         "conflicting_duplicate_ids" => 0
       }
     }
@@ -1406,7 +1353,7 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
 
   # One sync run of the source reporting `updates`, observed at `at`, in a single chunk.
   defp ingest_run!(updates, source_id, at) do
-    sync_meta = collection_meta(source_id, length(updates), [])
+    sync_meta = collection_meta(source_id, length(updates))
 
     ingest_sync_pages!([
       %{
