@@ -357,8 +357,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     |> Enum.flat_map(fn {item, index} -> shape_errors(items, item, "#{path}[#{index}]") end)
   end
 
-  defp nested_shape_errors(%{"properties" => properties} = schema, value, path)
-       when is_map(properties) and is_map(value) do
+  defp nested_shape_errors(schema, value, path) when is_map(value) do
+    properties =
+      case Map.get(schema, "properties") do
+        properties when is_map(properties) -> properties
+        _other -> %{}
+      end
+
     undeclared =
       if Map.get(schema, "additionalProperties") == false,
         do:

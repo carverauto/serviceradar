@@ -241,6 +241,29 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
              NotificationsSupport.validate_config_shapes(nested, %{"routing" => %{"team" => "ops", "teem" => "ops"}})
 
     assert nested_message =~ "config.routing.teem"
+
+    closed = %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "properties" => %{"routing" => %{"type" => "object", "additionalProperties" => false}}
+    }
+
+    assert :ok = NotificationsSupport.validate_config_shapes(closed, %{"routing" => %{}})
+
+    for {path, config} <- [
+          {"config.extra", %{"extra" => 1}},
+          {"config.routing.team", %{"routing" => %{"team" => "ops"}}}
+        ] do
+      assert {:error, :invalid_request, message} = NotificationsSupport.validate_config_shapes(closed, config)
+      assert message =~ path
+    end
+
+    assert {:error, :invalid_request, bare_message} =
+             NotificationsSupport.validate_config_shapes(%{"type" => "object", "additionalProperties" => false}, %{
+               "extra" => 1
+             })
+
+    assert bare_message =~ "config.extra"
   end
 
   test "request timestamps must carry a UTC offset" do
@@ -348,6 +371,31 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
     assert :ok =
              TestSend.validate_saved_destination(declarative_provider(), %{}, %{"api_token" => "synthetic-token"})
+
+    endpoint_provider =
+      declarative_provider()
+      |> put_in([:definition, "config_schema", "properties", "endpoint"], %{"type" => "string"})
+      |> put_in([:definition, "config_schema", "properties", "callback"], %{"type" => "string", "format" => "uri"})
+      |> put_in([:definition, "request", "url"], "https://hooks.example.com/{{ config.endpoint }}")
+
+    assert :ok =
+             TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "oncall"}, %{
+               "api_token" => "synthetic-token"
+             })
+
+    assert {:error, "request.url: " <> _} =
+             TestSend.validate_saved_destination(
+               put_in(endpoint_provider, [:definition, "request", "url"], "https://{{ config.endpoint }}/notify"),
+               %{"endpoint" => "127.0.0.1"},
+               %{"api_token" => "synthetic-token"}
+             )
+
+    assert {:error, "callback: " <> _} =
+             TestSend.validate_saved_destination(
+               endpoint_provider,
+               %{"endpoint" => "oncall", "callback" => "https://10.1.2.3/cb"},
+               %{}
+             )
   end
 
   test "saved channel configurations must satisfy their transport's rules" do

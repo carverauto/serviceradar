@@ -64,11 +64,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   @subject "ServiceRadar test notification"
   @body "This is a test notification from ServiceRadar. If you can read it, this channel configuration can deliver a page."
 
-  # Config keys that carry an operator-supplied outbound URL. A key not listed
-  # here is not silently trusted: it is simply not a URL field in any first-party
-  # provider schema, and a schema that adds one declares `format: "uri"`, which
-  # `url_values/2` also picks up.
-  @url_keys ~w(url webhook_url api_base_url base_url endpoint)
+  # Config keys that carry an operator-supplied outbound URL in a first-party
+  # native provider schema. A declarative provider names its URL fields itself,
+  # with `format: "uri"`, and its rendered request URL is checked as well.
+  @url_keys ~w(url webhook_url api_base_url endpoint)
 
   @type outcome :: %{
           status: :ok | :error,
@@ -88,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   @spec run(term(), map(), map(), keyword()) :: {:ok, outcome()} | {:error, outcome()}
   def run(provider, config, secrets, opts \\ []) do
     with {:ok, module} <- transport_module(provider),
-         :ok <- validate_urls(config, secrets, opts),
+         :ok <- validate_urls(provider, config, secrets, opts),
          :ok <- validate_config(module, provider, config, secrets),
          {:ok, rendered} <- render(provider),
          request = request(provider, config, secrets, rendered),
@@ -131,8 +130,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     {:error, failure("Select a provider first", "A test send needs a provider to dispatch through.")}
   end
 
-  defp validate_urls(config, secrets, opts) do
-    (url_values(config) ++ url_values(secrets))
+  defp validate_urls(provider, config, secrets, opts) do
+    (url_values(config, provider) ++ url_values(secrets, provider))
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.reduce_while(:ok, fn {key, url}, :ok ->
       case OutboundURLPolicy.validate_https_public_url(url, Keyword.get(opts, :url_policy, [])) do
@@ -163,7 +162,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   """
   @spec validate_saved_destination(term(), map(), map()) :: :ok | {:error, String.t()}
   def validate_saved_destination(provider, config, secrets) when is_map(config) and is_map(secrets) do
-    (url_values(config) ++ url_values(secrets) ++ declarative_destination(provider, config, secrets))
+    (url_values(config, provider) ++ url_values(secrets, provider) ++ declarative_destination(provider, config, secrets))
     |> Enum.find_value(:ok, fn {key, url} ->
       case OutboundURLPolicy.validate_https_public_url(url) do
         {:ok, _uri} -> nil
@@ -249,7 +248,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   defp saved_rules(Email, config), do: Email.validate_config(config, mailer_diagnostic: :ok)
 
   defp saved_rules(module, config) do
-    module.validate_config(Map.drop(config, Enum.map(url_values(config), &elem(&1, 0))))
+    module.validate_config(Map.drop(config, Enum.map(url_values(config, nil), &elem(&1, 0))))
   end
 
   defp stored_refs(secret_refs) do
@@ -290,16 +289,29 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   defp declarative_destination(_provider, _config, _secrets), do: []
 
-  defp url_values(map) when is_map(map) do
+  defp url_values(map, provider) when is_map(map) do
+    url_keys = url_keys(provider)
+
     map
     |> Enum.filter(fn {key, value} ->
-      is_binary(value) and String.trim(value) != "" and to_string(key) in @url_keys and
+      is_binary(value) and String.trim(value) != "" and to_string(key) in url_keys and
         not SecretRefs.secret_ref?(String.trim(value))
     end)
     |> Enum.map(fn {key, value} -> {to_string(key), String.trim(value)} end)
   end
 
-  defp url_values(_map), do: []
+  defp url_values(_map, _provider), do: []
+
+  defp url_keys(%{provider_type: :declarative, definition: %{"config_schema" => %{"properties" => properties}}})
+       when is_map(properties) do
+    for {key, %{"format" => "uri"}} <- properties,
+        name <- [key, SecretRefs.runtime_field_name(key)],
+        uniq: true,
+        do: name
+  end
+
+  defp url_keys(%{provider_type: :declarative}), do: []
+  defp url_keys(_provider), do: @url_keys
 
   # These heads must match the atoms the policy ACTUALLY returns. The full surface is
   # `:invalid_url`, `:disallowed_scheme`, `:disallowed_port` from
