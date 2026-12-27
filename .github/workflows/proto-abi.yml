@@ -24,38 +24,26 @@ name: Proto ABI
 on:
   pull_request:
     paths:
-      # --- KEEP IN SYNC with push.paths below ---
       - 'proto/**'
       - 'buf.yaml'
       - 'go.mod'
       - 'go.sum'
       - 'go/pkg/edge/edgerecord/**'
-      # execstate builds the lifecycle events that carry the completion proof, so a
-      # producer change there can break the frozen ABI without touching edgerecord.
       - 'go/pkg/edge/execstate/**'
-      # 1.5-c's canonicalization helper lives here. Without this a helper-only
-      # regression skips the very workflow that gates its shared vectors.
       - 'go/pkg/edge/projection/**'
       - 'elixir/serviceradar_core/lib/serviceradar/proto/**'
       - 'elixir/serviceradar_core/lib/serviceradar/edge/**'
       - 'elixir/serviceradar_core/test/serviceradar/proto/**'
       - 'elixir/serviceradar_core/test/serviceradar/edge/**'
       - 'elixir/serviceradar_core/test/fixtures/edge/**'
-      # The gateway publisher wires the frozen identity grammar onto NATS headers. A change here
-      # can break the ABI binding without touching serviceradar_core.
       - 'elixir/serviceradar_agent_gateway/lib/serviceradar_agent_gateway/jet_stream_publisher.ex'
       - 'elixir/serviceradar_agent_gateway/test/serviceradar_agent_gateway/jet_stream_publisher_test.exs'
       - 'elixir/serviceradar_agent_gateway/mix.exs'
       - 'elixir/serviceradar_agent_gateway/mix.lock'
-      # Bazel registration and the test helper: a change to either can leave the shard running
-      # nothing, and the shard IS the gate now that the per-file Mix steps are gone.
       - 'elixir/serviceradar_agent_gateway/BUILD.bazel'
       - 'elixir/serviceradar_agent_gateway/test/test_helper.exs'
       - 'elixir/serviceradar_core/BUILD.bazel'
       - 'elixir/serviceradar_core/test/test_helper.exs'
-      # The SHARED benchmark fixture generator. Without this the verifier that guards it
-      # does not run on the change that breaks it -- a required test absent from the very
-      # edit it exists to catch.
       - 'elixir/serviceradar_core/bench/sweep_ingress_fixtures.exs'
       - 'scripts/patch_edge_enum_negatives.exs'
       - 'scripts/test_patch_edge_enum_negatives.exs'
@@ -64,48 +52,57 @@ on:
       - 'elixir/serviceradar_core/.formatter.exs'
       - 'Makefile'
       - '.github/workflows/proto-abi.yml'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/vendor/**/*.md'
+      - 'go/pkg/edge/execstate/**/vendor/**/*.md'
+      - 'go/pkg/edge/projection/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/vendor/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/priv/**/*.md'
+      - 'go/pkg/edge/execstate/**/priv/**/*.md'
+      - 'go/pkg/edge/projection/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/priv/**/*.md'
+      - 'proto/**/testdata/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/testdata/**/*.md'
+      - 'go/pkg/edge/execstate/**/testdata/**/*.md'
+      - 'go/pkg/edge/projection/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/testdata/**/*.md'
   push:
     branches: [staging]
     paths:
-      # --- KEEP IN SYNC with pull_request.paths above ---
       - 'proto/**'
       - 'buf.yaml'
       - 'go.mod'
       - 'go.sum'
       - 'go/pkg/edge/edgerecord/**'
-      # execstate builds the lifecycle events that carry the completion proof, so a
-      # producer change there can break the frozen ABI without touching edgerecord.
       - 'go/pkg/edge/execstate/**'
-      # 1.5-c's canonicalization helper lives here. Without this a helper-only
-      # regression skips the very workflow that gates its shared vectors.
       - 'go/pkg/edge/projection/**'
       - 'elixir/serviceradar_core/lib/serviceradar/proto/**'
       - 'elixir/serviceradar_core/lib/serviceradar/edge/**'
       - 'elixir/serviceradar_core/test/serviceradar/proto/**'
       - 'elixir/serviceradar_core/test/serviceradar/edge/**'
       - 'elixir/serviceradar_core/test/fixtures/edge/**'
-      # The gateway publisher wires the frozen identity grammar onto NATS headers. A change here
-      # can break the ABI binding without touching serviceradar_core.
       - 'elixir/serviceradar_agent_gateway/lib/serviceradar_agent_gateway/jet_stream_publisher.ex'
       - 'elixir/serviceradar_agent_gateway/test/serviceradar_agent_gateway/jet_stream_publisher_test.exs'
       - 'elixir/serviceradar_agent_gateway/mix.exs'
       - 'elixir/serviceradar_agent_gateway/mix.lock'
-      # Bazel registration and the test helper: a change to either can leave the shard running
-      # nothing, and the shard IS the gate now that the per-file Mix steps are gone.
       - 'elixir/serviceradar_agent_gateway/BUILD.bazel'
       - 'elixir/serviceradar_agent_gateway/test/test_helper.exs'
       - 'elixir/serviceradar_core/BUILD.bazel'
       - 'elixir/serviceradar_core/test/test_helper.exs'
-      # The SHARED benchmark fixture generator. Without this the verifier that guards it
-      # does not run on the change that breaks it -- a required test absent from the very
-      # edit it exists to catch.
       - 'elixir/serviceradar_core/bench/sweep_ingress_fixtures.exs'
       - 'scripts/patch_edge_enum_negatives.exs'
       - 'scripts/test_patch_edge_enum_negatives.exs'
@@ -114,13 +111,34 @@ on:
       - 'elixir/serviceradar_core/.formatter.exs'
       - 'Makefile'
       - '.github/workflows/proto-abi.yml'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/vendor/**/*.md'
+      - 'go/pkg/edge/execstate/**/vendor/**/*.md'
+      - 'go/pkg/edge/projection/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/vendor/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/priv/**/*.md'
+      - 'go/pkg/edge/execstate/**/priv/**/*.md'
+      - 'go/pkg/edge/projection/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/priv/**/*.md'
+      - 'proto/**/testdata/**/*.md'
+      - 'go/pkg/edge/edgerecord/**/testdata/**/*.md'
+      - 'go/pkg/edge/execstate/**/testdata/**/*.md'
+      - 'go/pkg/edge/projection/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/proto/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/lib/serviceradar/edge/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/proto/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/serviceradar/edge/**/testdata/**/*.md'
+      - 'elixir/serviceradar_core/test/fixtures/edge/**/testdata/**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
@@ -131,10 +149,12 @@ permissions:
 
 jobs:
   proto-abi:
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          filter: blob:none
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:

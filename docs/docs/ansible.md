@@ -123,7 +123,7 @@ plugin SDK, build toolchain, and publishing workflow.
 
 ### Configure environment variables
 
-ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `docker-compose.yml` and the Helm chart values (`helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`). The defaults are conservative; tune only when needed.
+ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `docker-compose.yml` and the Helm chart values (`helm show values oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version>`). The defaults are conservative; tune only when needed.
 
 | Env var | Default | What it does |
 |---|---|---|
@@ -138,10 +138,11 @@ a writable `/tmp` for Git and other temporary files.
 Set `ANSIBLE_CATALOG_BASE_DIR` to a non-empty path writable by core. It populates
 the `:serviceradar_core` application setting `:ansible_catalog_base_dir`; a
 configured cache bypasses system temporary-directory lookup during sync. Without
-that setting, the worker uses `System.tmp_dir!()/serviceradar_ansible_catalog`
-and still requires a writable system temporary directory when it first syncs a
-repository. Runtime configuration computes no fallback, so loading configuration
-(for example in the migrations Job) never needs a writable temporary directory.
+that setting, the worker uses `serviceradar_ansible_catalog` in the system
+temporary directory, and a sync that finds no writable temporary directory is
+recorded as failed. Runtime configuration computes no fallback, so loading
+configuration (for example in the migrations Job) never needs a writable
+temporary directory.
 
 In Helm, these live under `core.ansible.*`:
 
@@ -154,7 +155,7 @@ core:
 
 ## Operator guide
 
-> Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
+> Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
 
 ### 1. Store purpose-scoped AWX API tokens in the credential broker
 
@@ -268,9 +269,21 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 
 At sync time, `GitCatalogSyncWorker` clones or refreshes the repository in `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/` and scans non-hidden directories for non-hidden `.yml` and `.yaml` files. The exact repository-relative path identifies each Git catalog row. The first play must be a mapping. Its fields supply the metadata, and the catalog ignores nulls, lists and mappings in the tag list.
 
-The worker reads only regular files inside the clone. It skips symbolic links without following them, so use the playbook's real path. It also skips files over 1 MiB and YAML that exceeds the decoder's heap limit, 15-second timeout or 4 MiB decoded size limit.
+The worker reads only regular files inside the clone. It never follows symbolic links, so use the playbook's real path. If Git tracks a link, the worker checks for existing catalog entries at or below that path. It clears their playbook metadata and records the link as an error. If it cannot read the stored entries, the sync fails before importing any files.
 
-A skipped file or parse error appears in the catalog with `parse_status: :error` and a diagnostic. The worker continues with the next file. The repository's last sync summary lists every skipped path and reason and flags any error rows it could not save.
+The worker checks file size before decoding YAML.
+
+- **Size**: a file over 1 MiB is skipped without being decoded. The reason is `file is larger than 1 MiB`.
+- **Decoding**: a file within the size limit is skipped when decoding it takes more than 15 seconds, exceeds the decoder's heap limit or produces more than 4 MiB of decoded data. All three give the reason `the YAML does not decode within the memory, time and size limits`. Decoding time depends on how the YAML is written and how busy core is, not only on the file's size. A long flow-style document (`[...]` or `{...}`) on a single line can reach 15 seconds at about a tenth of the 1 MiB size limit when core is busy. Write such data in block style, one item per line, or split the file.
+
+For a file found during the scan, a skip or a YAML parse error produces a catalog row with `parse_status: :error` and a diagnostic. The worker continues with the next file. In `synced X of Y playbooks`, Y counts only files found during the scan. X counts those successfully parsed and saved.
+
+The last sync summary groups paths by outcome and gives a reason for each.
+
+- `skipped` includes skipped files, every link Git tracks (even outside the playbook scan), and stored playbooks below linked directories. It also lists tracked regular playbook files the scan could not reach or whose paths contain invalid UTF-8. The worker writes no row for these files. The summary quotes invalid paths in full and writes each invalid byte as `\xHH`. If saving a skipped file's error row fails, the reason ends with `row not written:` and the cause.
+- `not recorded` lists files the scan found but could not read and other entries the worker could not save, including rejected blank tags and unsaved parse errors.
+
+Whenever the worker writes no row, any earlier entry keeps its previous content. This includes files removed from the repository unless a tracked link replaces the file or a parent directory.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
@@ -418,8 +431,8 @@ The ten Ansible permission keys, with the default role assignments:
 
 | Key | Default roles | What it grants |
 |---|---|---|
-| `ansible.controllers.manage` | `admin` | Register / edit / delete `AnsibleController`. Approve AWX memberships or release them from quarantine, and prepare, create, or revoke template bindings. Required to reach the Controllers, Memberships, and Template bindings tabs. |
-| `ansible.repositories.manage` | `admin` | Register / edit / delete `PlaybookRepository`. Required to reach the Repositories tab. |
+| `ansible.controllers.manage` | `admin` | Register / edit / delete `AnsibleController`. Approve AWX memberships or release them from quarantine, and prepare, create, or revoke template bindings. Required to reach the Controllers, Memberships, and Template bindings tabs. Creating a controller also requires `settings.credentials.manage`. See [credential permissions for token and destination changes](./credentials.md#awx--aap). |
+| `ansible.repositories.manage` | `admin` | Register / edit / delete `PlaybookRepository`. Required to reach the Repositories tab. See [credential permissions](./credentials.md#awx--aap) for changes to a repository credential or Git URL. |
 | `ansible.catalog.view` | `all` (viewer / helpdesk / operator / admin) | Browse `/ansible/catalog`. List template binding versions. |
 | `ansible.runs.view` | `all` | View `/ansible/operations` and `/ansible/operations/:id`. List AWX inventory memberships. The deployed permission key is retained for RBAC compatibility. |
 | `ansible.runs.launch` | `operator` / `admin` | Show **Launch Playbook** and authorize the canonical Ansible launch flow. It does not authorize provider-neutral **Run Action**. |
@@ -468,7 +481,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. For a failed Git command, the summary shows every `fatal:` and `error:` line in the order Git printed them, falling back to the last nonblank line or the command and exit status if Git prints nothing. Before shortening the message, the worker replaces the quoted value after `Invalid proxy URL` or `Unsupported proxy syntax in` with `<proxy>` and the rest of a line after `credential url cannot be parsed:` with `<credentials>`. It also replaces the text before the last `@` in a word with `<credentials>`, even in a file name or an address without a scheme. It then replaces the configured address with `<repository>` when recognized. Messages over 200 characters retain the final 197 characters after a leading `...`, so earlier lines can be missing. If core cannot locate or create the cache directory, the summary gives the reason without exposing the host path. Unexpected records in `ls-remote` or `ls-files` output fail the sync even if Git exits successfully. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't flip to `ansible_managed: true`
 

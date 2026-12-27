@@ -5,6 +5,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
 
   use ExUnit.Case, async: true
 
+  import ServiceRadar.TestSupport.GitCatalogFixtures
+
   alias ServiceRadar.Automation.Ansible.GitCatalogSyncWorker, as: Worker
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
 
@@ -125,9 +127,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     test "git's diagnostics never hide a tracked link", %{base: base, repo_dir: repo_dir} do
       File.write!(Path.join(repo_dir, "linked.yml"), "- name: Linked play\n")
 
-      runner = fn "git", args, opts ->
-        diagnostic = if opts[:stderr_to_stdout], do: "trace: run_command: git\n", else: ""
+      diagnostic =
+        "warning: redirecting to https://mirror.example.com/playbooks.git/\n" <>
+          "hint: Example advice from git\n" <>
+          "remote: Example notice from the server\n" <>
+          "12:00:00.000000 git.c:463               trace: built-in: git\n"
 
+      runner = fn "git", args, _opts ->
         cond do
           "ls-files" in args -> {diagnostic <> "120000 #{@sha} 0\tlinked.yml" <> <<0>>, 0}
           "ls-remote" in args -> {diagnostic <> "#{@sha}\trefs/heads/main\n", 0}
@@ -384,11 +390,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     source = new_source!(tmp)
     commit!(source)
 
-    # Configuration sends the HTTPS address to another protocol; the environment is the worker's.
-    # Standard error is kept so the refusal can be read.
+    # Configuration sends the HTTPS address to another protocol; the allowed protocols are
+    # the worker's.
     rewrite_only = fn "git", args, opts ->
       rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
-      System.cmd("git", rewrite ++ args, Keyword.put(opts, :stderr_to_stdout, true))
+      run_git(rewrite ++ args, opts)
     end
 
     assert {:error, {:git_failed, _code, output}} =
@@ -405,50 +411,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     refute File.exists?(Path.join(repo_dir, "site.yml"))
   end
 
-  # Runs git as the worker asks, with the repository's HTTPS address answered by `source`.
-  defp git_from(source) do
-    fn "git", args, opts ->
-      allow_file = &List.keystore(&1, "GIT_ALLOW_PROTOCOL", 0, {"GIT_ALLOW_PROTOCOL", "file"})
-      rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
-
-      System.cmd("git", rewrite ++ args, Keyword.update!(opts, :env, allow_file))
-    end
-  end
-
-  # Syncs repo-1 and returns the upserted rows by path and the recorded outcome. Without a
-  # `:git_runner` the clone on disk is used as it is.
+  # Syncs repo-1 and returns the upserted rows by path and the recorded outcome.
   defp sync(base, opts \\ []) do
-    test_pid = self()
-    ref = make_ref()
-
-    repo = %PlaybookRepository{
-      id: "repo-1",
-      git_url: @git_url,
-      git_ref: Keyword.get(opts, :git_ref, "main")
-    }
-
-    assert :ok =
-             Worker.sync_repo(repo,
-               actor: nil,
-               base_dir: base,
-               git_runner: opts[:git_runner] || (&on_disk_git/3),
-               upsert_fn: fn args, _opts ->
-                 send(test_pid, {ref, :row, args})
-                 {:ok, args}
-               end,
-               record_sync_fn: fn _repo, args, _opts ->
-                 send(test_pid, {ref, :sync, args})
-                 {:ok, args}
-               end
-             )
-
-    assert_received {^ref, :sync, sync}
-    {received_rows(ref, %{}), sync}
-  end
-
-  # Answers git for the clone already on disk: branch main exists and nothing is a link.
-  defp on_disk_git("git", args, _opts) do
-    if "ls-remote" in args, do: {"#{@sha}\trefs/heads/main\n", 0}, else: {"", 0}
+    assert {:ok, rows, recorded} = sync_catalog(base, opts)
+    {rows, recorded}
   end
 
   # Syncs repo-1 with `runner` and returns the result, forwarding each git call, row
@@ -463,6 +429,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
         send(test_pid, {:git, args})
         runner.("git", args, opts)
       end,
+      list_fn: fn _repository_id, _opts -> {:ok, []} end,
       upsert_fn: fn args, _opts ->
         send(test_pid, {:row, args})
         upsert.(args)
@@ -480,43 +447,5 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     after
       0 -> Enum.reverse(acc)
     end
-  end
-
-  defp received_rows(ref, rows) do
-    receive do
-      {^ref, :row, args} -> received_rows(ref, Map.put(rows, args.path, args))
-    after
-      0 -> rows
-    end
-  end
-
-  # A repository on branch main with one playbook that is not committed yet.
-  defp new_source!(tmp) do
-    source = Path.join(tmp, "source")
-    File.mkdir_p!(source)
-    git!(source, ["init", "--quiet"])
-    git!(source, ["checkout", "--quiet", "-b", "main"])
-    File.write!(Path.join(source, "site.yml"), @site_playbook)
-    source
-  end
-
-  defp commit!(dir) do
-    git!(dir, ["add", "--all"])
-    git!(dir, ["commit", "--quiet", "--message", "Update playbooks"])
-  end
-
-  defp git!(dir, args) do
-    git = System.find_executable("git") || flunk("git is not on PATH")
-
-    config = [
-      "-c",
-      "user.name=Example",
-      "-c",
-      "user.email=dev@example.com",
-      "-c",
-      "commit.gpgsign=false"
-    ]
-
-    assert {_output, 0} = System.cmd(git, config ++ args, cd: dir, stderr_to_stdout: true)
   end
 end

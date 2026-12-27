@@ -134,26 +134,43 @@ def github_filter_matches(patterns: Iterable[str], path: str) -> bool:
 def _markdown_inputs_within(scope: Iterable[str]) -> list[str]:
     """The Markdown build inputs that may be inside the scope, narrowed to it.
 
-    One that starts with a wildcard may be in any directory and stays as it is.
+    Every build-input directory pattern (including `**/vendor/**`, `**/priv/**`,
+    `**/testdata/**`) is intersected with the directories named in `scope` so a
+    Markdown build input in one subsystem (such as `elixir/web-ng/priv/mcp/*.md`)
+    never triggers an unrelated scoped workflow (such as `mobile-flutter.yml`).
     """
     for entry in scope:
         if entry.endswith(".md") or (entry.endswith("/**") and "*" in entry.removesuffix("/**")):
             raise ValueError(f"unsupported scope entry {entry!r}: name a fixed directory/** or a non-Markdown file")
     directories = [entry.removesuffix("**") for entry in scope if entry.endswith("/**")]
     inputs: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str) -> None:
+        if candidate not in seen:
+            seen.add(candidate)
+            inputs.append(candidate)
+
     for pattern in BUILD_INPUT_PATTERNS:
         if pattern.startswith("**/"):
             if pattern.endswith(".md"):
                 raise ValueError(f"unsupported build input {pattern!r}: a **/ input must be a directory/** or not Markdown")
-            inputs += [f"{pattern}/*.md"] if pattern.endswith("/**") else []
+            if pattern.endswith("/**"):
+                for directory in directories:
+                    if path_matches(pattern, f"{directory}README.md"):
+                        add(f"{directory}**/*.md")
+                    else:
+                        add(f"{directory}{pattern}/*.md")
         elif pattern.endswith("/**"):
             root = pattern.removesuffix("**")
             if any(root.startswith(directory) for directory in directories):
-                inputs.append(f"{pattern}/*.md")
+                add(f"{pattern}/*.md")
             else:
-                inputs += [f"{directory}**/*.md" for directory in directories if directory.startswith(root)]
+                for directory in directories:
+                    if directory.startswith(root):
+                        add(f"{directory}**/*.md")
         elif pattern.endswith(".md") and github_filter_matches(scope, pattern):
-            inputs.append(pattern)
+            add(pattern)
     return inputs
 
 
@@ -163,9 +180,7 @@ def github_paths_filter(scope: Iterable[str] | None = None) -> list[str]:
     With no scope the workflow covers every path: the docs patterns are negated after the
     catch-all and the build inputs re-included after them. With a scope (a workflow that
     already lists its paths) only Markdown can be docs inside it, so Markdown is negated
-    and the Markdown build inputs re-included. A build input below another directory, such
-    as docs/docs, stays out. One that may be in any directory, such as testdata, may also
-    start the workflow from outside the scope.
+    and only the Markdown build inputs inside that scope are re-included.
     """
     if scope is None:
         return [
@@ -320,6 +335,91 @@ def docs_only_change(
     return base_commit, len(docs_paths)
 
 
+def already_merged_into_base(
+    base_branch: str | None = None,
+    event_name: str | None = None,
+    runner=subprocess.run,
+    cwd: str | Path | None = None,
+) -> str | None:
+    """Return 'origin/<base_branch>' when HEAD is a PR branch whose changes are already
+    present on the remote base branch, else None.
+
+    Handles both merge-commit PRs (HEAD is already an ancestor of origin/<base_branch>)
+    and squash/rebase-merged PRs after BuildBuddy merges origin/<base_branch> into HEAD
+    (origin/<base_branch> is an ancestor of HEAD and HEAD's tree matches origin/<base_branch>).
+
+    Conservative: never skips on non-PR events, when HEAD is directly on base_branch,
+    when origin/<base_branch> does not exist, or on any git error.
+    """
+    if event_name is None:
+        event_name = (
+            os.environ.get("BUILDBUDDY_EVENT")
+            or os.environ.get("CI_EVENT")
+            or os.environ.get("GITHUB_EVENT_NAME")
+        )
+    if event_name and event_name.lower() not in ("pull_request", "pr"):
+        return None
+
+    if not base_branch:
+        base_branch = os.environ.get("GIT_BASE_BRANCH")
+    if not base_branch:
+        return None
+
+    base_ref = f"refs/remotes/origin/{base_branch}"
+    try:
+        has_base = runner(
+            ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+        )
+        if has_base.returncode != 0:
+            return None
+
+        branch_res = runner(
+            ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+        )
+        if branch_res.returncode == 0 and branch_res.stdout.strip() == base_branch:
+            return None
+
+        is_ancestor = runner(
+            ["git", "merge-base", "--is-ancestor", "HEAD", base_ref],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+        )
+        if is_ancestor.returncode == 0:
+            return f"origin/{base_branch}"
+
+        base_merged_in = runner(
+            ["git", "merge-base", "--is-ancestor", base_ref, "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+        )
+        if base_merged_in.returncode == 0:
+            tree_diff = runner(
+                ["git", "diff", "--quiet", base_ref, "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=cwd,
+            )
+            if tree_diff.returncode == 0:
+                return f"origin/{base_branch}"
+    except OSError:
+        return None
+
+    return None
+
+
 def detect_docs_only(
     base_branch: str | None = None,
     marker_path: str | Path | None = None,
@@ -327,9 +427,10 @@ def detect_docs_only(
     runner=subprocess.run,
     cwd: str | Path | None = None,
 ) -> bool:
-    """Determine whether the current branch is docs-only and manage marker file.
+    """Determine whether the current branch should skip heavy CI and manage marker file.
 
-    Returns True if docs-only (marker written), False otherwise (marker removed).
+    Returns True if skipped (already merged into remote base or docs-only, marker written),
+    False otherwise (marker removed).
     """
     if marker_path is None:
         marker_path = os.environ.get("DOCS_ONLY_MARKER", DEFAULT_MARKER_PATH)
@@ -341,6 +442,26 @@ def detect_docs_only(
             marker.unlink()
     except OSError as err:
         print(f"[detect_docs_only] Warning: could not remove stale marker {marker}: {err}", file=sys.stderr)
+
+    merged_ref = already_merged_into_base(
+        base_branch=base_branch,
+        event_name=event_name,
+        runner=runner,
+        cwd=cwd,
+    )
+    if merged_ref is not None:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(
+                f"already merged into {merged_ref}\n",
+                encoding="utf-8",
+            )
+            print(f"[detect_docs_only] HEAD is already merged into {merged_ref}. Wrote {marker}.")
+            print("[detect_docs_only] BazelCI gates will be skipped.")
+            return True
+        except OSError as err:
+            print(f"[detect_docs_only] Failed to write marker {marker}: {err}; full CI will run.", file=sys.stderr)
+            return False
 
     change = docs_only_change(base_branch=base_branch, event_name=event_name, runner=runner, cwd=cwd)
     if change is None:

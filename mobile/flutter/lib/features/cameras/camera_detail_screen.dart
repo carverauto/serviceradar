@@ -17,6 +17,7 @@ import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
 import 'camera_models.dart';
 import 'camera_network_metering.dart';
+import 'camera_playback_scrubber.dart';
 import 'camera_ptz_controller.dart';
 import 'camera_recordings_controller.dart';
 import 'camera_recordings_timeline.dart';
@@ -76,6 +77,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _ptzProbed = false;
   bool _renewingTicket = false;
   bool _pausedByLifecycle = false;
+  int _liveStartGeneration = 0;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
@@ -233,6 +235,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       _pausedByLifecycle = true;
+      _liveStartGeneration++;
       unawaited(_ptzController.release());
       unawaited(_liveController.onBackground());
       final player = _hlsPlayer;
@@ -303,8 +306,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _selectedStreamProfileId = profileId;
     _notifyDetailChanged();
     if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
+      final generation = ++_liveStartGeneration;
       await _liveController.stop(reason: 'profile_switched');
-      if (!mounted) return;
+      if (!mounted || generation != _liveStartGeneration) return;
       await _startLive();
     }
   }
@@ -357,6 +361,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             onBackToLive: () => unawaited(_backToLive()),
             showOverlays: () => _recordingsController.state.showOverlays,
             onToggleOverlays: _recordingsController.toggleOverlays,
+            activeWindow: () => _recordingsController.state.activeWindow,
+            playbackPosition: () => _hlsPlayer?.position ?? Duration.zero,
+            playbackDuration: () => _hlsPlayer?.duration,
+            activeWindowMarkers: () =>
+                _recordingsController.activeWindowMarkers,
+            onSeek: (pos) => unawaited(_seekTo(pos)),
             initialPtzVisible: _ptzPanelOpen,
           ),
         ),
@@ -368,9 +378,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _startLive() async {
+    final generation = ++_liveStartGeneration;
     final probe = widget.isMeteredNetwork();
     final isMetered = probe is bool ? probe : await probe;
-    if (!mounted || _isRecordingMode) return;
+    if (!mounted ||
+        _isRecordingMode ||
+        _pausedByLifecycle ||
+        generation != _liveStartGeneration) {
+      return;
+    }
     final autoHighProfileId = (!isMetered && _selectedStreamProfileId == null)
         ? widget.camera.preferredHighProfileId
         : null;
@@ -604,6 +620,28 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _notifyDetailChanged();
   }
 
+  Future<void> _seekTo(Duration position) async {
+    final player = _hlsPlayer;
+    if (player == null) return;
+    final active = _recordingsController.state.activeWindow;
+    final maxDuration = player.duration > Duration.zero
+        ? player.duration
+        : (active?.duration ?? Duration.zero);
+    final clamped = position < Duration.zero
+        ? Duration.zero
+        : (maxDuration > Duration.zero && position > maxDuration
+              ? maxDuration
+              : position);
+    await player.seekTo(clamped);
+    if (!mounted || _hlsPlayer != player) return;
+    if (player.isInitialized) {
+      unawaited(
+        _recordingsController.prefetchNextWindowIfNeeded(player.position),
+      );
+    }
+    _notifyDetailChanged();
+  }
+
   Future<void> _stepPrevious() async {
     final transitionGen = ++_recordingTransitionGeneration;
     final window = await _recordingsController.stepPreviousBlock();
@@ -767,6 +805,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                   ),
                 ),
                 _buildStatusRow(palette, liveState),
+                if (_isRecordingMode && recState.activeWindow != null)
+                  CameraPlaybackScrubber(
+                    window: recState.activeWindow!,
+                    position: _hlsPlayer?.position ?? Duration.zero,
+                    duration: _hlsPlayer?.duration,
+                    markers: _recordingsController.activeWindowMarkers,
+                    onSeek: (pos) => unawaited(_seekTo(pos)),
+                  ),
                 if (!_isRecordingMode &&
                     !liveDisabled &&
                     _effectiveSupportsPtz &&
@@ -796,6 +842,17 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       ),
                       onChangeClipsPage: (page) =>
                           unawaited(_recordingsController.loadClipsPage(page)),
+                      onToggleMutedSource: (source) => unawaited(
+                        _recordingsController.toggleMutedSource(source),
+                      ),
+                      onToggleMutedLabel: (label) => unawaited(
+                        _recordingsController.toggleMutedLabel(label),
+                      ),
+                      onChangeMinSeverity: (sev) =>
+                          unawaited(_recordingsController.setMinSeverity(sev)),
+                      onResetVisibilityFilters: () => unawaited(
+                        _recordingsController.resetVisibilityFilters(),
+                      ),
                       onSemanticSearch: (query, objectClass) => unawaited(
                         _recordingsController.runSemanticSearch(
                           query,
@@ -1035,6 +1092,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _isLiveDisabledByBootstrap ||
         liveState.phase == CameraLivePhase.liveOff;
     final label = liveDisabled ? 'Live off' : liveState.statusLabel;
+    final audioAvailable = !liveDisabled && liveState.hasAudioTrack;
     final detail = liveDisabled
         ? _isLiveDisabledByBootstrap
               ? _liveDisabledReason
@@ -1172,11 +1230,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             ),
           ],
           const SizedBox(width: ShiftSpacing.xsmall),
-          const ShiftCircleButton(
-            icon: Icons.volume_off_rounded,
-            tooltip: 'Audio is muted',
+          ShiftCircleButton(
+            key: const ValueKey<String>('camera_audio_toggle_button'),
+            icon: audioAvailable && !_liveController.audioMuted
+                ? Icons.volume_up_rounded
+                : Icons.volume_off_rounded,
+            tooltip: !audioAvailable
+                ? 'No audio'
+                : _liveController.audioMuted
+                ? 'Unmute audio'
+                : 'Mute audio',
             size: 36,
-            onPressed: null,
+            onPressed: audioAvailable
+                ? () => unawaited(
+                    _liveController.setAudioMuted(!_liveController.audioMuted),
+                  )
+                : null,
           ),
         ],
       ),

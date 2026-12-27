@@ -50,7 +50,7 @@ bazel build //elixir/serviceradar_core:erlang_app   # just one app
 | --- | --- | --- |
 | `elixir/datasvc` | `erlang_app` | gRPC data service |
 | `elixir/serviceradar_srql` | `erlang_app` | Wraps the `srql_nif` Rust NIF |
-| `elixir/serviceradar_core` | `erlang_app`, `unit_tests`, `integration_tests_async`, `integration_tests_serial_0..serial_6`, `migrate_generation`, `migrations` | The big one; ~2700 unit + ~1570 integration tests |
+| `elixir/serviceradar_core` | `erlang_app`, `unit_tests`, `integration_tests_async`, `integration_tests_serial_<index>`, `migrate_generation`, `migrations` | The big one; ~2700 unit + ~1570 integration tests |
 | `elixir/serviceradar_agent_gateway` | `erlang_app`, `unit_tests`, `release_tar` | |
 | `elixir/web-ng` | `erlang_app`, `unit_tests`, `deps_cache`, `precommit`, `release_tar` | Phoenix; see `elixir/web-ng/AGENTS.md` |
 | `elixir/serviceradar_core_elx` | `erlang_app`, `unit_tests`, `release_tar` | |
@@ -348,14 +348,12 @@ PostgreSQL fixture (CNPG with TimescaleDB and Apache AGE).
 
 ### Shape
 
-- **8 lanes**: `integration_tests_async` plus `integration_tests_serial_0` through
-  `integration_tests_serial_6`. Each has its own database; CI clones all eight in one
-  `//rust/integration-db:provision_generation` invocation. For one lane,
-  `//rust/integration-db:provision_generation_<lane>` clones only that lane's database; see
+- [The core integration shard definition](../build/integration_shards.bzl) sets the lane names,
+  concurrency caps and source partition for the Elixir targets and Rust provisioner.
+- CI clones a database for each lane in one `//rust/integration-db:provision_generation`
+  invocation. To clone only one lane's database, use
+  `//rust/integration-db:provision_generation_<lane>` as described in
   [the SRQL fixture runbook](../docs/agent-runbooks.md#srql-fixture-integration-tests).
-- Lane names and the audited source partition live in `//build:integration_shards.bzl`, which
-  both the Elixir targets and Rust provisioner read. The async lane runs `max_cases=8`; every
-  serial lane runs `max_cases=1`.
 - Every ordinary lane uses `pool_size=12`. The async BEAM's eight test cases leave four checkout
   slots as BEAM-internal headroom for test-supervised child processes; they are not capacity for
   more BEAMs or for deployed services.

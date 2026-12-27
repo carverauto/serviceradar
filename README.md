@@ -114,21 +114,21 @@ docker compose logs config-updater
 
 ## Kubernetes / Helm Deployment
 
-ServiceRadar provides an official Helm chart for Kubernetes deployments, published to Harbor as an OCI artifact.
+ServiceRadar provides an official Helm chart for Kubernetes deployments, published to GitHub Container Registry (`ghcr.io/carverauto`) as an OCI artifact.
 
 ```bash
 # Find the latest published chart version, then inspect its defaults
-helm show chart oci://registry.carverauto.dev/serviceradar/charts/serviceradar | grep '^version'
-helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
+helm show values oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> > default-values.yaml
 
 # Install or upgrade (no repository checkout needed). Put only the keys you
 # change in my-values.yaml (it can start empty), not a copy of the defaults.
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
 
 # Track mutable images (staging/dev only): pulls :latest and forces re-pull
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   -n serviceradar --create-namespace \
   --set global.imageTag="latest" \
   --set global.imagePullPolicy="Always"
@@ -160,7 +160,7 @@ Note: the chart and its images are published together and pull anonymously. If y
 
 ## Verifying Published Images
 
-ServiceRadar publishes Cosign-signed images to Harbor. The public verification key is committed in [docs/cosign.pub](docs/cosign.pub).
+ServiceRadar publishes Cosign-signed images to `ghcr.io/carverauto`. The public verification key is committed in [docs/cosign.pub](docs/cosign.pub).
 
 Publisher operations and artifact promotion are documented in the [release publishing guide](docs/RELEASE_PUBLISHING.md).
 
@@ -171,13 +171,13 @@ Docker Compose notes:
 - Set `APP_TAG` in `.env` to pin release images (example: `APP_TAG=v1.4.49`).
 - Set `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` in `.env` to default to the dev overlay without `-f`.
 
-**Chart URL:** `oci://registry.carverauto.dev/serviceradar/charts/serviceradar`
+**Chart URL:** `oci://ghcr.io/carverauto/charts/serviceradar`
 
 Notes:
 - [Chart](helm/serviceradar/Chart.yaml) versions are like `1.4.49`; ServiceRadar image tags are like `v1.4.49`.
-- Published images pull anonymously, so no registry credentials are needed. `image.registryPullSecret` (default `registry-carverauto-dev-cred`) only matters when you pull through an authenticated mirror; set it to `""` to drop the reference otherwise.
+- Published images pull anonymously, so no registry credentials are needed. `image.registryPullSecret` defaults to `""`; set it to a Secret name only when you pull through an authenticated mirror.
 
-For ArgoCD deployments, use `registry.carverauto.dev/serviceradar/charts` as the repository URL (without the `oci://` prefix):
+For ArgoCD deployments, use `ghcr.io/carverauto/charts` as the repository URL (without the `oci://` prefix):
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -190,7 +190,7 @@ spec:
     server: https://kubernetes.default.svc
     namespace: serviceradar
   source:
-    repoURL: registry.carverauto.dev/serviceradar/charts
+    repoURL: ghcr.io/carverauto/charts
     chart: serviceradar
     targetRevision: "<chart-version>"
 ```

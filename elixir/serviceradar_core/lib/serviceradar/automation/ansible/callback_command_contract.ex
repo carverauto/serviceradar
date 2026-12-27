@@ -8,6 +8,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandContract do
   """
 
   alias ServiceRadar.Automation.Ansible.AwxClient
+  alias ServiceRadar.Automation.Ansible.Controller
   alias ServiceRadar.Automation.Ansible.Targeting
   alias ServiceRadar.Automation.CallbackGrants.CanonicalJSON
   alias ServiceRadar.Credentials.CredentialBrokerGrant
@@ -327,7 +328,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandContract do
           to_string(payload["controller_id"]) == to_string(value(controller, :id)) and
           payload["controller_name"] == value(controller, :name) and
           payload["base_url"] == scope.base_url and
-          payload["insecure_skip_verify"] == insecure_skip_verify?(controller) and
+          payload["insecure_skip_verify"] == Controller.insecure_skip_verify?(controller) and
           AgentCommandRecordPolicy.matches_persisted?(
             :payload,
             value(attempt, :command_type),
@@ -512,13 +513,10 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandContract do
       "scheme" => "Bearer"
     }
 
-    if insecure_skip_verify?(controller),
+    if Controller.insecure_skip_verify?(controller),
       do: Map.put(base, "allow_insecure_tls", "true"),
       else: base
   end
-
-  defp insecure_skip_verify?(controller),
-    do: value(value(controller, :metadata) || %{}, :insecure_skip_verify) == true
 
   defp valid_iso8601?(value) when is_binary(value),
     do: match?({:ok, %DateTime{}, _offset}, DateTime.from_iso8601(value))

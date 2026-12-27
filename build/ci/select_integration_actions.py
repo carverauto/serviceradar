@@ -32,9 +32,19 @@ from typing import Callable, Iterable, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from detect_docs_only import classify_paths, get_changed_paths, resolve_merge_base
+    from detect_docs_only import (
+        already_merged_into_base,
+        classify_paths,
+        get_changed_paths,
+        resolve_merge_base,
+    )
 else:
-    from build.ci.detect_docs_only import classify_paths, get_changed_paths, resolve_merge_base
+    from build.ci.detect_docs_only import (
+        already_merged_into_base,
+        classify_paths,
+        get_changed_paths,
+        resolve_merge_base,
+    )
 
 
 # Targets each action executes, as Bazel query expressions: the core action runs the
@@ -214,6 +224,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     event = os.environ.get("BUILDBUDDY_EVENT") or os.environ.get("CI_EVENT") or os.environ.get("GITHUB_EVENT_NAME")
     if event and event.lower() not in ("pull_request", "pr"):
         print(f"{prefix} event {event!r} is not a pull request; the action runs in full.")
+        return 0
+    merged_ref = already_merged_into_base(base_branch=args.base_branch, event_name=event)
+    if merged_ref is not None:
+        reason = f"already merged into {merged_ref}"
+        print(f"{prefix} {reason}")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"{reason}\n", encoding="utf-8")
+        print(f"{prefix} skipping the action; wrote {marker}.")
         return 0
     base = resolve_merge_base(args.base_branch) if args.base_branch else None
     changed = get_changed_paths(base) if base else None

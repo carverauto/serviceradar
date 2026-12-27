@@ -4,7 +4,7 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
 
   Attached to the `PlaybookRepository` create and update actions, once for each
   attribute (`attribute: :git_url` and `attribute: :git_ref`). The REST controller
-  and `GitCatalogSyncWorker` call `check/2`, so each value has one definition.
+  and `GitCatalogClone` call `check/2`, so each value has one definition.
 
   An address is HTTPS with no credentials, query parameters or fragment. A ref is
   a branch or tag name.

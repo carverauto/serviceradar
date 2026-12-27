@@ -2,16 +2,16 @@
 
 This chart packages the ServiceRadar demo stack for Helm-based installs.
 
-Official chart location (OCI/Harbor):
-- Chart: `oci://registry.carverauto.dev/serviceradar/charts/serviceradar`
-- ArgoCD repoURL (no `oci://` prefix): `registry.carverauto.dev/serviceradar/charts`
+Official chart location (OCI, GitHub Container Registry):
+- Chart: `oci://ghcr.io/carverauto/charts/serviceradar`
+- ArgoCD repoURL (no `oci://` prefix): `ghcr.io/carverauto/charts`
 
 ## Installation
 
 ### From Published OCI Chart (Recommended)
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   -n serviceradar --create-namespace \
   -f my-values.yaml
@@ -21,8 +21,8 @@ helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/c
 release version without the leading `v` (release `vX.Y.Z` is chart `X.Y.Z`).
 First-party images default to `ghcr.io/carverauto` (set by `image.registry`),
 and the chart and images pull anonymously, so no registry login is needed. To
-pull from Harbor or your own mirror, set `image.registry`, for example
-`--set image.registry=registry.carverauto.dev/serviceradar`. Release packaging fills
+pull from your own mirror, set `image.registry`, for example
+`--set image.registry=registry.example.com/serviceradar`. Release packaging fills
 `image.digests` from the verified image promotion receipt, so published chart
 packages select exact first-party image contents. CNPG preserves its version tag
 alongside its digest. The source chart keeps an empty digest map for development.

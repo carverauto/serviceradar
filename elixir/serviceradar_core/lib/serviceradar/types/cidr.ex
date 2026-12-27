@@ -62,6 +62,22 @@ defmodule ServiceRadar.Types.Cidr do
 
   def dump_to_embedded(_, _), do: :error
 
+  # Lets keyset pages sort by a CIDR. The value comes from a client-held cursor, so it
+  # is parsed again instead of being trusted like a stored value.
+  @impl true
+  def cast_from_untrusted_embedded(nil, _), do: {:ok, nil}
+
+  def cast_from_untrusted_embedded(value, _constraints) when is_binary(value) do
+    with true <- String.valid?(value),
+         {:ok, inet} <- parse_inet(value) do
+      {:ok, inet_to_string(inet)}
+    else
+      _ -> :error
+    end
+  end
+
+  def cast_from_untrusted_embedded(_, _), do: :error
+
   defp parse_inet(value) when is_binary(value) do
     value = String.trim(value)
 

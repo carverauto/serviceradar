@@ -263,7 +263,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
     end
 
     @tag :tmp_dir
-    test "configured cache reaches git when temporary directory resolution raises", %{
+    test "without a writable temporary directory only a configured cache reaches git", %{
       tmp_dir: tmp
     } do
       configured = Path.join(tmp, "catalog")
@@ -284,16 +284,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
             Code.compiler_options(ignore_module_conflict: true)
 
             defmodule System do
-              def tmp_dir! do
-                raise "could not get a writable temporary directory"
-              end
+              def tmp_dir, do: nil
             end
 
-            assert_raise RuntimeError, "could not get a writable temporary directory", fn ->
-              System.tmp_dir!()
-            end
-
-            Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, configured)
+            assert System.tmp_dir() == nil
 
             repo = %PlaybookRepository{
               id: "repo-unavailable-temp",
@@ -301,6 +295,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
               git_ref: "main",
               sync_interval_seconds: 600
             }
+
+            Application.delete_env(:serviceradar_core, :ansible_catalog_base_dir)
+
+            assert {:error, :no_cache_directory} =
+                     Worker.sync_repo(repo,
+                       actor: nil,
+                       git_runner: fn "git", args, _opts -> throw({:git_called, args}) end,
+                       record_sync_fn: fn _repo, args, _opts ->
+                         send(self(), {:recorded, args})
+                         {:ok, args}
+                       end
+                     )
+
+            assert_received {:recorded, recorded}
+            assert recorded.last_sync_status == :error
+
+            assert recorded.last_sync_summary ==
+                     "git sync failed: no playbook cache directory is configured and " <>
+                       "no temporary directory is writable"
+
+            Application.put_env(:serviceradar_core, :ansible_catalog_base_dir, configured)
 
             assert {:git_called, ["-c", "core.symlinks=false", "clone" | _] = args} =
                      catch_throw(

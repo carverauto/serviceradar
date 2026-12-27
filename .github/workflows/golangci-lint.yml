@@ -19,39 +19,44 @@ on:
     # Docs-only changes skip this workflow. This filter is the docs-only definition in
     # build/ci/detect_docs_only.py (print it with --print-github-paths);
     # //build/contracts:docs_only_ci_contract_test fails when the two differ.
-    paths: &docs_only_skip
-      - '**'
-      - '.*'
-      - '.*/**'
-      - '**/.*'
-      - '**/.*/**'
-      - '!CHANGELOG'
+    paths:
+      - 'go/**'
+      - 'proto/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - 'Makefile'
+      - 'scripts/install-golangci-lint.sh'
+      - '.github/workflows/golangci-lint.yml'
       - '!**/*.md'
-      - '!docs/**'
-      - '!openspec/**'
-      - '**/BUILD'
-      - '**/BUILD.bazel'
-      - '**/*.bzl'
-      - 'docs/lint_placeholder.sh'
-      - 'docs/cosign.pub'
-      - 'docs/sigstore/**'
-      - 'docs/docs/**'
-      - 'docs/sidebars.json'
-      - 'docs/assistant-denylist.txt'
-      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
-      - 'third_party/**'
-      - '**/vendor/**'
-      - 'swift/FieldSurvey/LocalPackages/**'
-      - '**/priv/**'
-      - '**/testdata/**'
-      - 'js/cli/templates/**'
+      - 'go/**/vendor/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'go/**/priv/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'go/**/testdata/**/*.md'
+      - 'proto/**/testdata/**/*.md'
       - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
       - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
-      - 'demo/README.md'
-      - 'k8s/starrocks/README.md'
   pull_request:
     branches: [staging]
-    paths: *docs_only_skip
+    paths:
+      - 'go/**'
+      - 'proto/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - 'Makefile'
+      - 'scripts/install-golangci-lint.sh'
+      - '.github/workflows/golangci-lint.yml'
+      - '!**/*.md'
+      - 'go/**/vendor/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'go/**/priv/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'go/**/testdata/**/*.md'
+      - 'proto/**/testdata/**/*.md'
+      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
+      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
@@ -64,7 +69,7 @@ permissions:
 jobs:
   lint:
     name: lint
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     # Removed the invalid job-level env block here
     steps:
       # Added a step to inject GOCACHE into the job's environment

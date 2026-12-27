@@ -8,6 +8,8 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
 
   alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.Controller
+  alias ServiceRadar.Automation.Ansible.PlaybookRepository
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
@@ -24,6 +26,25 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
   @system SystemActor.system(:credential_destination_test)
   @admin %{id: "00000000-0000-4000-8000-000000000001", role: :admin}
   @operator %{id: "00000000-0000-4000-8000-000000000002", role: :operator}
+
+  @ansible_permissions ["ansible.controllers.manage", "ansible.repositories.manage"]
+  @ansible_manager %{
+    id: "00000000-0000-4000-8000-000000000003",
+    role: :operator,
+    permissions: MapSet.new(@ansible_permissions)
+  }
+  @credential_manager %{
+    id: "00000000-0000-4000-8000-000000000004",
+    role: :operator,
+    permissions: MapSet.new(["settings.credentials.manage" | @ansible_permissions])
+  }
+
+  @awx_references [
+    :sync_credential_secret_id,
+    :execution_credential_secret_id,
+    :callback_credential_secret_id,
+    :credential_secret_id
+  ]
 
   setup do
     ServiceRadar.TestSupport.start_core!()
@@ -257,6 +278,121 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
     end
   end
 
+  describe "Ansible controllers" do
+    test "only a credential manager can create one, move it, or choose its tokens" do
+      attrs = awx_attrs(@awx_references)
+      assert_refused(create(Controller, attrs, @ansible_manager), :sync_credential_secret_id)
+
+      tokens = Enum.map(@awx_references, &{&1, secret!("awx", :api_token).id})
+
+      changes = [
+        {:base_url, "https://awx2.example.com"},
+        {:agent_id, "agent-b"},
+        {:metadata, %{"insecure_skip_verify" => true}} | tokens
+      ]
+
+      # The second controller has no execution or callback token yet.
+      for references <- [@awx_references, [:sync_credential_secret_id]] do
+        assert {:ok, controller} =
+                 create(Controller, awx_attrs(references), @credential_manager)
+
+        controller = reload(controller)
+
+        for {field, value} <- changes do
+          assert_refused(update(controller, %{field => value}, @ansible_manager), field)
+        end
+
+        fields = Keyword.keys(changes)
+        assert Map.take(reload(controller), fields) == Map.take(controller, fields)
+
+        for {field, value} <- changes do
+          assert {:ok, changed} = update(controller, %{field => value}, @credential_manager)
+          assert Map.fetch!(changed, field) == value
+        end
+      end
+    end
+
+    test "clearing one token does not lift the rule while another stays bound" do
+      controller = awx_controller!()
+      moved = %{sync_credential_secret_id: nil, base_url: "https://awx2.example.com"}
+
+      assert_refused(update(controller, moved, @ansible_manager), :base_url)
+      assert reload(controller).base_url == controller.base_url
+    end
+
+    test "an optional token can be cleared without the credential permission" do
+      {:ok, controller} = create(Controller, awx_attrs(@awx_references), @credential_manager)
+      controller = reload(controller)
+
+      for reference <- [:execution_credential_secret_id, :callback_credential_secret_id] do
+        assert {:ok, _} = update(controller, %{reference => nil}, @ansible_manager)
+        assert Map.fetch!(reload(controller), reference) == nil
+      end
+    end
+
+    test "every other setting stays editable without the credential permission" do
+      controller = awx_controller!()
+      kept = Map.take(controller, [:base_url, :agent_id, :metadata | @awx_references])
+
+      for edit <- [
+            Map.put(kept, :description, "Example"),
+            %{name: unique_name()},
+            %{catalog_sync_interval_seconds: 900},
+            %{metadata: %{"note" => "Example"}}
+          ] do
+        assert {:ok, edited} = update(controller, edit, @ansible_manager)
+        assert Map.take(edited, Map.keys(edit)) == edit
+      end
+    end
+
+    test "a token must be an AWX credential, and one already bound is kept" do
+      controller = awx_controller!()
+
+      for other <- [secret!("unifi", :api_token), secret!("awx", :username_password)],
+          reference <- @awx_references do
+        choice = %{reference => other.id}
+
+        assert_refused(update(controller, choice, @ansible_manager), reference)
+
+        rejected = update(controller, choice, @credential_manager)
+        assert message(rejected, reference) == "is not an AWX credential"
+
+        attrs = Map.merge(awx_attrs([:sync_credential_secret_id]), choice)
+        rejected = create(Controller, attrs, @credential_manager)
+        assert message(rejected, reference) == "is not an AWX credential"
+      end
+
+      other = secret!("unifi", :api_token)
+      bind!(controller, other)
+      edit = %{name: unique_name(), credential_secret_id: other.id}
+      assert {:ok, _} = update(reload(controller), edit, @ansible_manager)
+    end
+  end
+
+  describe "Ansible playbook repositories" do
+    test "only a credential manager can choose the token or move a repository that has one" do
+      choice = %{credential_secret_id: secret!("git", :api_token).id}
+      moved = %{git_url: "https://git.example.com/#{Ash.UUID.generate()}.git"}
+      attrs = repository_attrs()
+
+      assert_refused(
+        create(PlaybookRepository, Map.merge(attrs, choice), @ansible_manager),
+        :credential_secret_id
+      )
+
+      assert {:ok, repository} = create(PlaybookRepository, attrs, @ansible_manager)
+      assert_refused(update(repository, choice, @ansible_manager), :credential_secret_id)
+
+      assert {:ok, bound} = update(repository, choice, @credential_manager)
+      assert_refused(update(bound, moved, @ansible_manager), :git_url)
+      assert reload(bound).git_url == attrs.git_url
+
+      edit = Map.merge(choice, %{git_url: attrs.git_url, git_ref: "release"})
+      assert {:ok, %{git_ref: "release"}} = update(bound, edit, @ansible_manager)
+      assert {:ok, _} = update(bound, moved, @credential_manager)
+    end
+  end
+
   defp assert_refused(result, field), do: assert(message(result, field) =~ "needs permission")
 
   defp message(result, field) do
@@ -297,6 +433,30 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
   defp snmp_attrs(SNMPTarget) do
     {:ok, profile} = create(SNMPProfile, snmp_attrs(SNMPProfile), @system)
     %{snmp_profile_id: profile.id, name: unique_name(), host: "192.0.2.30"}
+  end
+
+  defp awx_controller! do
+    {:ok, controller} = create(Controller, awx_attrs([:sync_credential_secret_id]), @system)
+    reload(controller)
+  end
+
+  # Disabled, so saving it starts no jobs.
+  defp awx_attrs(references) do
+    Enum.into(references, awx_settings(), &{&1, secret!("awx", :api_token).id})
+  end
+
+  defp awx_settings do
+    %{
+      name: unique_name(),
+      base_url: "https://awx.example.com",
+      agent_id: "agent-a",
+      enabled: false,
+      metadata: %{"insecure_skip_verify" => false}
+    }
+  end
+
+  defp repository_attrs do
+    %{name: unique_name(), git_url: "https://git.example.com/#{Ash.UUID.generate()}.git"}
   end
 
   # A binding from before the reference was checked.

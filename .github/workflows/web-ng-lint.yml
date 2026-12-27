@@ -26,13 +26,10 @@ on:
       - '.github/workflows/web-ng-lint.yml'
       - 'scripts/ci/install-sfw.sh'
       - '.tool-versions'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'elixir/web-ng/assets/**/vendor/**/*.md'
+      - 'elixir/web-ng/assets/**/priv/**/*.md'
+      - 'elixir/web-ng/assets/**/testdata/**/*.md'
   pull_request:
     branches: [ staging ]
     paths:
@@ -40,13 +37,10 @@ on:
       - '.github/workflows/web-ng-lint.yml'
       - 'scripts/ci/install-sfw.sh'
       - '.tool-versions'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'elixir/web-ng/assets/**/vendor/**/*.md'
+      - 'elixir/web-ng/assets/**/priv/**/*.md'
+      - 'elixir/web-ng/assets/**/testdata/**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
@@ -55,13 +49,15 @@ concurrency:
 jobs:
   assets_js:
     name: Assets JS (Bun)
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: elixir/web-ng/assets
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          filter: blob:none
 
       - name: Install Socket Firewall
         working-directory: .

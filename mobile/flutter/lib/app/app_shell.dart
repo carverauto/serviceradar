@@ -257,9 +257,11 @@ class _AppShellState extends ConsumerState<AppShell> {
     final isWide = MediaQuery.sizeOf(context).width >= wideShellBreakpoint;
     final body = _buildTabBody(context, activeTab);
 
+    final rootTab = visibleTabs.first.tab;
+    final Widget scaffold;
     if (isWide) {
       final secondary = widget.secondaryPaneBuilder?.call(context, activeTab);
-      return Scaffold(
+      scaffold = Scaffold(
         backgroundColor: palette.colors.canvas,
         body: SafeArea(
           child: Row(
@@ -323,60 +325,71 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
         ),
       );
+    } else {
+      final mediaQuery = MediaQuery.of(context);
+      final bottomInset =
+          floatingTabBarClearance +
+          mediaQuery.padding.bottom +
+          (showUnackBar ? 68.0 : 0.0);
+
+      scaffold = Scaffold(
+        backgroundColor: palette.colors.canvas,
+        body: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: MediaQuery(
+                data: mediaQuery.copyWith(
+                  padding: mediaQuery.padding.copyWith(bottom: bottomInset),
+                ),
+                child: body,
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (showActionFeedback) const AlertActionFeedback(),
+                  if (showUnackBar)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: unackBar,
+                    ),
+                  ShiftFloatingTabBar(
+                    key: const ValueKey<String>('app_shell_bottom_nav'),
+                    items: <ShiftNavTabItem>[
+                      for (final spec in visibleTabs)
+                        ShiftNavTabItem(
+                          label: spec.label,
+                          icon: spec.icon,
+                          selectedIcon: spec.selectedIcon,
+                          badgeText:
+                              spec.tab == ShellTab.alerts && unackCount > 0
+                              ? formatAlertBadgeCount(unackCount)
+                              : null,
+                        ),
+                    ],
+                    selectedIndex: selectedIndex,
+                    onSelected: (idx) => _selectTab(visibleTabs[idx].tab),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
     }
 
-    final mediaQuery = MediaQuery.of(context);
-    final bottomInset =
-        floatingTabBarClearance +
-        mediaQuery.padding.bottom +
-        (showUnackBar ? 68.0 : 0.0);
-
-    return Scaffold(
-      backgroundColor: palette.colors.canvas,
-      body: Stack(
-        children: <Widget>[
-          Positioned.fill(
-            child: MediaQuery(
-              data: mediaQuery.copyWith(
-                padding: mediaQuery.padding.copyWith(bottom: bottomInset),
-              ),
-              child: body,
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (showActionFeedback) const AlertActionFeedback(),
-                if (showUnackBar)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: unackBar,
-                  ),
-                ShiftFloatingTabBar(
-                  key: const ValueKey<String>('app_shell_bottom_nav'),
-                  items: <ShiftNavTabItem>[
-                    for (final spec in visibleTabs)
-                      ShiftNavTabItem(
-                        label: spec.label,
-                        icon: spec.icon,
-                        selectedIcon: spec.selectedIcon,
-                        badgeText: spec.tab == ShellTab.alerts && unackCount > 0
-                            ? formatAlertBadgeCount(unackCount)
-                            : null,
-                      ),
-                  ],
-                  selectedIndex: selectedIndex,
-                  onSelected: (idx) => _selectTab(visibleTabs[idx].tab),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return PopScope(
+      canPop: activeTab == rootTab,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && activeTab != rootTab) {
+          _selectTab(rootTab);
+        }
+      },
+      child: scaffold,
     );
   }
 }

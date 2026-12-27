@@ -118,7 +118,7 @@ k8sInventory:
 ```
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   --namespace serviceradar --create-namespace \
   -f values-customer.yaml \
@@ -440,7 +440,7 @@ on the same release is a common source of “it disappeared after sync.”
 ### Fresh Helm install (not Argo)
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   --namespace <namespace> --create-namespace \
   -f my-values.yaml \

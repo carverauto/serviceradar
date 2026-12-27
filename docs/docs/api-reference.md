@@ -419,6 +419,24 @@ a JSON `Content-Type`, and error states map to `503` (`horizon_not_configured`),
 `502` (`horizon_upstream_invalid` or `horizon_upstream_unavailable`), and `504`
 (`horizon_upstream_timeout`).
 
+## Ad-hoc scan targets
+
+ServiceRadar checks the inventory restriction at dispatch for every ad-hoc
+scan, even if the requester cannot read the policy. Changes apply to the
+next submission from an open scan page. The restriction defaults to off
+when no policy has been saved. If the policy lookup fails, ServiceRadar
+restricts scans to inventory until the lookup succeeds.
+
+When restricted, each target must match the inventory IP of a non-deleted
+device the requester can view. Without `devices.view`, every target fails
+this check. If any target fails, ServiceRadar refuses the entire scan,
+creates no agent command, and removes the pending run from scan history.
+
+`POST /api/v1/scans` returns HTTP 409 with `error` set to
+`targets_not_in_inventory` and only the rejected addresses in `missing`.
+The scan page lists those addresses and lets users with permission add
+missing devices before retrying.
+
 ## Other endpoints
 
 The published [API specification](/api/) documents the remaining stable

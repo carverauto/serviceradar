@@ -7,7 +7,7 @@ defmodule ServiceRadar.IntegrationRunnerConfigurationTest do
     assert TestSupport.integration_max_cases!("8", "async_serial", "async", false) == 8
     assert TestSupport.integration_max_cases!("1", "async_serial", "async", true) == 1
 
-    for lane <- Enum.map(0..6, &"serial_#{&1}") do
+    for lane <- Enum.map(0..9, &"serial_#{&1}") do
       assert TestSupport.integration_max_cases!("1", "async_serial", lane, false) == 1
       assert TestSupport.integration_max_cases!("1", "async_serial", lane, true) == 1
     end
@@ -35,7 +35,7 @@ defmodule ServiceRadar.IntegrationRunnerConfigurationTest do
       {"999", "async_serial", "async", false},
       {"1", "async_serial", "async", false},
       {"8", "async_serial", "serial_0", false},
-      {"1", "async_serial", "serial_7", false},
+      {"1", "async_serial", "serial_10", false},
       {"1", "large_ingestion", "async", false},
       {"1", "unknown", "unknown", false}
     ]
@@ -56,7 +56,7 @@ defmodule ServiceRadar.IntegrationRunnerConfigurationTest do
   test "integration Repo pool accepts only the audited runner topology" do
     assert TestSupport.integration_repo_pool_size!(12, "async_serial", "async") == 12
 
-    for lane <- Enum.map(0..6, &"serial_#{&1}") do
+    for lane <- Enum.map(0..9, &"serial_#{&1}") do
       assert TestSupport.integration_repo_pool_size!(12, "async_serial", lane) == 12
     end
 
@@ -70,7 +70,7 @@ defmodule ServiceRadar.IntegrationRunnerConfigurationTest do
     unsupported = [
       {999, "async_serial", "async"},
       {1, "async_serial", "async"},
-      {12, "async_serial", "serial_7"},
+      {12, "async_serial", "serial_10"},
       {1, "large_ingestion", "large_ingestion"},
       {1, "focused", "focused"},
       {12, "unknown", "unknown"}

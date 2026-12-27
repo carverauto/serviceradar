@@ -340,10 +340,13 @@ verify_one_spec() {
   local spec="$2"
   local log_file="${verify_work_dir}/${idx}.log"
   local status_file="${verify_work_dir}/${idx}.status"
-  local ref kind tag subject digest verified_list=""
+  local ref kind tag subject digest current verified_list=""
 
   IFS="|" read -r ref kind <<<"${spec}"
-  if (
+  # The status is written only when every check passed, and a missing one is a failure. Do not
+  # run this subshell as a condition: `if (...)` turns errexit off inside it, `set -e` included,
+  # and a failed check then counts as verified.
+  (
     set -euo pipefail
     for tag in "${TAGS[@]}"; do
       if [[ "${kind}" == native ]]; then
@@ -355,9 +358,8 @@ verify_one_spec() {
         digest="$(oci_registry_digest "${subject}")"
       fi
       echo "checking ${subject}"
-      # Multiple release tags (e.g. latest, sha-..., vX.Y.Z) point to the same
-      # immutable digest. Verify every tag resolves, then run the full shape,
-      # config, accessory, legacy-tag, and Cosign checks once per unique digest.
+      # Tags can share a digest. Only reuse a digest that passed every pinned
+      # check. The extra Cosign check after a tag moves covers only the signature.
       if [[ "${verified_list}" == *"|${digest}|"* ]]; then
         echo "digest ${digest} already verified for ${ref}; tag ${tag} matches"
         continue
@@ -368,13 +370,17 @@ verify_one_spec() {
       check_signature_accessory "${ref}" "${pinned}"
       check_legacy_signature_tag "${ref}" "${pinned}"
       check_cosign_verify "${ref}" "${pinned}"
+      # A tag that moved during the checks must have a verified signature on its new digest too.
+      if [[ "${kind}" != native ]]; then
+        current="$(oci_registry_digest "${subject}")"
+        if [[ "${current}" != "${digest}" ]]; then
+          check_cosign_verify "${ref}" "${ref}@${current}"
+        fi
+      fi
       verified_list="${verified_list}|${digest}|"
     done
-  ) >"${log_file}" 2>&1; then
     printf '0\n' >"${status_file}"
-  else
-    printf '1\n' >"${status_file}"
-  fi
+  ) >"${log_file}" 2>&1
 }
 
 pids=()
@@ -382,19 +388,24 @@ for idx in "${!IMAGE_SPECS[@]}"; do
   verify_one_spec "${idx}" "${IMAGE_SPECS[$idx]}" &
   pids+=("$!")
   if (( ${#pids[@]} >= verify_concurrency )); then
-    wait "${pids[0]}"
+    wait "${pids[0]}" || true
     pids=("${pids[@]:1}")
   fi
 done
 for pid in "${pids[@]}"; do
-  wait "${pid}"
+  wait "${pid}" || true
 done
 
 verify_failed=0
 for idx in "${!IMAGE_SPECS[@]}"; do
-  [[ -f "${verify_work_dir}/${idx}.log" ]] && cat "${verify_work_dir}/${idx}.log"
-  if [[ "$(cat "${verify_work_dir}/${idx}.status" 2>/dev/null || echo 1)" != "0" ]]; then
+  status=""
+  read -r status 2>/dev/null <"${verify_work_dir}/${idx}.status" || true
+  if [[ "${status}" == 0 ]]; then
+    cat "${verify_work_dir}/${idx}.log"
+  else
     verify_failed=1
+    cat "${verify_work_dir}/${idx}.log" >&2 || true
+    echo "error: verification failed for ${IMAGE_SPECS[$idx]%%|*}" >&2
   fi
 done
 if [[ "${verify_failed}" -ne 0 ]]; then

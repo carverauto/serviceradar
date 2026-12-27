@@ -354,6 +354,75 @@ class DetectDocsOnlyGitIntegrationTest(unittest.TestCase):
         self.assertFalse(result)
         self.assertFalse(self.marker.exists())
 
+    def test_already_merged_pr_commit_writes_marker_for_merge_and_squash(self):
+        # Create a PR branch with a real code change
+        self.git("checkout", "-b", "feat/already-merged")
+        (self.repo / "code.go").write_text("package main\n// pr change\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-am", "PR code change")
+        pr_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        # Simulate remote origin/staging before merge: unmerged PR must NOT skip.
+        self.git("update-ref", "refs/remotes/origin/staging", "staging")
+        self.assertFalse(
+            detect_docs_only(base_branch="staging", marker_path=self.marker, cwd=self.repo)
+        )
+        self.assertFalse(self.marker.exists())
+
+        # Case 1: merge-committed into origin/staging (HEAD is an ancestor of origin/staging).
+        self.git("checkout", "--quiet", "staging")
+        self.git("merge", "--quiet", "--no-ff", "feat/already-merged", "-m", "Merge PR")
+        self.git("update-ref", "refs/remotes/origin/staging", "staging")
+        self.git("checkout", "--quiet", "feat/already-merged")
+        self.assertTrue(
+            detect_docs_only(base_branch="staging", marker_path=self.marker, cwd=self.repo)
+        )
+        self.assertTrue(self.marker.exists())
+        self.assertIn("already merged into origin/staging", self.marker.read_text(encoding="utf-8"))
+
+        # Case 1b: push event must still run in full.
+        self.assertFalse(
+            detect_docs_only(
+                base_branch="staging",
+                marker_path=self.marker,
+                event_name="push",
+                cwd=self.repo,
+            )
+        )
+        self.assertFalse(self.marker.exists())
+
+        # Case 1c: checkout directly on staging must still run in full.
+        self.git("checkout", "--quiet", "staging")
+        self.assertFalse(
+            detect_docs_only(base_branch="staging", marker_path=self.marker, cwd=self.repo)
+        )
+        self.assertFalse(self.marker.exists())
+
+        # Case 2: squash-merged PR + BuildBuddy's `git merge --no-edit origin/staging`.
+        self.git("checkout", "--quiet", "-b", "feat/squash-merged")
+        (self.repo / "code.go").write_text("package main\n// squashed\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-am", "Squashed PR commit")
+        self.git("checkout", "--quiet", "staging")
+        (self.repo / "code.go").write_text("package main\n// squashed\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-am", "Squash merge PR (#999)")
+        self.git("update-ref", "refs/remotes/origin/staging", "staging")
+        self.git("checkout", "--quiet", "feat/squash-merged")
+        self.git("merge", "--quiet", "--no-edit", "origin/staging")
+        self.assertTrue(
+            detect_docs_only(base_branch="staging", marker_path=self.marker, cwd=self.repo)
+        )
+        self.assertTrue(self.marker.exists())
+        self.assertIn("already merged into origin/staging", self.marker.read_text(encoding="utf-8"))
+
+        # Ensure an unmerged PR after merging origin/staging still runs in full.
+        self.git("checkout", "--quiet", "-b", "feat/unmerged-after-sync", pr_sha)
+        (self.repo / "code.go").write_text("package main\n// unmerged edit\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-am", "Unmerged edit")
+        self.git("merge", "--quiet", "--no-edit", "-X", "ours", "origin/staging")
+        self.assertFalse(
+            detect_docs_only(base_branch="staging", marker_path=self.marker, cwd=self.repo)
+        )
+        self.assertFalse(self.marker.exists())
+
 
 class UnlessDocsOnlyScriptTest(unittest.TestCase):
     def setUp(self):

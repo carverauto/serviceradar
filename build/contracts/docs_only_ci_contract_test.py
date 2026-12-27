@@ -130,9 +130,6 @@ def _triggers(filter_patterns: list[str], diff) -> bool:
     return any(github_filter_matches(filter_patterns, path) for path in diff)
 
 
-BUILD_INPUTS_ANYWHERE = [pattern for pattern in BUILD_INPUT_PATTERNS if pattern.startswith("**/")]
-
-
 class DocsOnlyCiContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -216,13 +213,12 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                     if github_filter_matches(scope, path) and not github_filter_matches(filter_patterns, path)
                 ]
                 self.assertEqual([], dropped[:20], "the docs-only tail suppressed a code path")
-                # Only Markdown that is a build input in any directory may start it from outside.
+                # A docs-only tail must never widen a scoped workflow beyond its scope.
                 widened = [
                     path
                     for path in self.corpus
                     if github_filter_matches(filter_patterns, path)
                     and not github_filter_matches(scope, path)
-                    and not (path.endswith(".md") and github_filter_matches(BUILD_INPUTS_ANYWHERE, path))
                 ]
                 self.assertEqual([], widened[:20], "the docs-only tail added paths outside the scope")
                 in_scope_code = next(
@@ -230,6 +226,25 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                 )
                 self.assertIsNotNone(in_scope_code)
                 self.assertTrue(_triggers(filter_patterns, (*DOCS_ONLY_DIFF, in_scope_code)))
+
+    def test_elixir_priv_markdown_does_not_trigger_unrelated_workflows(self):
+        unrelated = (
+            "mobile-flutter.yml",
+            "helm-lint.yml",
+            "proto-abi.yml",
+            "rust-checks.yml",
+            "web-ng-lint.yml",
+            "golangci-lint.yml",
+            "migration-collision-guard.yml",
+            "native-addon-version-bumps.yml",
+        )
+        for name in unrelated:
+            workflow = self.workflows[name]
+            for event, filter_patterns in _push_or_pull_request_filters(workflow).items():
+                with self.subTest(workflow=name, event=event):
+                    self.assertFalse(
+                        _triggers(filter_patterns or ["**"], ["elixir/web-ng/priv/mcp/srql-cookbook.md"])
+                    )
 
     def test_required_buildbuddy_actions_start_on_every_staging_pull_request(self):
         # BuildBuddy has no path filters: a required action that did not start would leave
