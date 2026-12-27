@@ -70,8 +70,12 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       |> Ash.Query.limit(@max_targets + 1)
       |> Ash.read!(actor: @actor)
       |> case do
-        [] -> {:error, :devices_required}
-        rows when length(rows) > @max_targets -> {:error, :too_many_devices}
+        [] ->
+          {:error, :devices_required}
+
+        rows when length(rows) > @max_targets ->
+          {:error, :too_many_devices}
+
         rows ->
           uids = Enum.map(rows, & &1.device_uid)
           with :ok <- LaunchTargets.ensure_live(uids), do: {:ok, %{device_uids: uids}}
@@ -148,7 +152,10 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
     with {:ok, plan} <- prepare(actor, params),
          true <- plan.confirmation == params["confirmation"] do
       expires =
-        Enum.min([plan.approval_expires_at, DateTime.shift(DateTime.utc_now(), day: 90)], DateTime)
+        Enum.min(
+          [plan.approval_expires_at, DateTime.shift(DateTime.utc_now(), day: 90)],
+          DateTime
+        )
 
       attrs =
         plan
@@ -346,7 +353,9 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
         expires_at > fragment("clock_timestamp() AT TIME ZONE 'utc'") and
         next_at <= fragment("(clock_timestamp() AT TIME ZONE 'utc') + interval '168 hours'") and
         next_at >
-          fragment("(clock_timestamp() AT TIME ZONE 'utc') + interval '168 hours' - interval '15 minutes'")
+          fragment(
+            "(clock_timestamp() AT TIME ZONE 'utc') + interval '168 hours' - interval '15 minutes'"
+          )
     )
   end
 
@@ -361,7 +370,8 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   def dispatch_deadline(%{request_source: "weekly:" <> id} = operation, deadline) do
-    query = armed(id, operation.id, operation.initiator_principal_id) |> Ash.Query.lock(:for_update)
+    query =
+      id |> armed(operation.id, operation.initiator_principal_id) |> Ash.Query.lock(:for_update)
 
     with {:ok, %WeeklySchedule{} = row} <- Ash.read_one(query, actor: @actor),
          {:ok, limit} <- cutoff(row) do

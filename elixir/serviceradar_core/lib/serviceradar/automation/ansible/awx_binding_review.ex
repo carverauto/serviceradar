@@ -152,7 +152,10 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          true <- MapSet.member?(permissions, @permission),
          true <-
            ttl <= 86_400 or
-             Enum.all?(~w(ansible.schedules.manage ansible.runs.launch), &MapSet.member?(permissions, &1)) do
+             Enum.all?(
+               ~w(ansible.schedules.manage ansible.runs.launch),
+               &MapSet.member?(permissions, &1)
+             ) do
       {:ok, user}
     else
       _ -> {:error, :current_permission_denied}
@@ -204,7 +207,8 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          {:ok, memberships} <- LaunchTargets.load_memberships(ids),
          true <-
            Enum.all?(memberships, fn membership ->
-             membership.current and membership.enabled and membership.link_disposition == :approved and
+             membership.current and membership.enabled and
+               membership.link_disposition == :approved and
                membership.controller_id == request["controller_id"] and
                to_string(membership.inventory_id) == to_string(request["inventory_id"])
            end) do

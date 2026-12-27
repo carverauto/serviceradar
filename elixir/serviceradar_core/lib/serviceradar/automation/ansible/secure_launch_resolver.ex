@@ -94,7 +94,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
       memberships
       |> Enum.map(fn member ->
         Enum.map(
-          [:id, :canonical_device_uid, :controller_id, :inventory_id, :awx_host_id, :host_name, :ansible_host],
+          [
+            :id,
+            :canonical_device_uid,
+            :controller_id,
+            :inventory_id,
+            :awx_host_id,
+            :host_name,
+            :ansible_host
+          ],
           &value(member, &1)
         )
       end)
@@ -111,14 +119,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
     snapshot = value(binding, :reviewed_launch_snapshot) || %{}
 
     if get_in(snapshot, ["template", "playbook"]) == "upgrade-linux-packages.yml" and
-         Enum.any?(memberships, fn member ->
-           address = value(member, :ansible_host)
-           not is_binary(address) or String.trim(address) == ""
-         end) do
+         Enum.any?(memberships, &missing_ansible_host?/1) do
       {:error, :ansible_host_required}
     else
       :ok
     end
+  end
+
+  defp missing_ansible_host?(member) do
+    address = value(member, :ansible_host)
+    not is_binary(address) or String.trim(address) == ""
   end
 
   defp human_actor(actor) when is_map(actor) do
@@ -237,7 +247,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
           by_device
           |> Map.get(uid, [])
           |> Enum.filter(
-            &approved_membership?(&1, playbook_scope.controller_id, binding_scope.allowed_inventory_ids)
+            &approved_membership?(
+              &1,
+              playbook_scope.controller_id,
+              binding_scope.allowed_inventory_ids
+            )
           )
 
         if candidates == [] do

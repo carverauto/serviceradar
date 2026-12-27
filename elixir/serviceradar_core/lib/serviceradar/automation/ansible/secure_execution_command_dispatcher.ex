@@ -41,7 +41,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     with {:ok, resources} <- load_resources(attempt, opts),
          :ok <- ensure_non_callback(resources.operation),
          :ok <- ensure_lifecycle_state(attempt, resources.operation, resources.execution),
-         {:ok, request, context, dispatch_at, expires_at} <- prepare_dispatch(attempt, resources, opts),
+         {:ok, request, context, dispatch_at, expires_at} <-
+           prepare_dispatch(attempt, resources, opts),
          {:ok, claimed, lease_token} <- claim(attempt, dispatch_at, expires_at, opts) do
       dispatch_claimed(
         claimed,
@@ -110,7 +111,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
         :ok
       else
         {:error, {:secure_execution_current_authority_denied, reason}} ->
-          persist_authority_denial(attempt, resources_for_denial(attempt, opts), reason, now, opts)
+          persist_authority_denial(
+            attempt,
+            resources_for_denial(attempt, opts),
+            reason,
+            now,
+            opts
+          )
 
         {:error, _reason} = error ->
           error
@@ -386,15 +393,19 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     with :ok <- before_deadline(attempt, now),
          {:ok, expiry} <- AwxLaunchPreflightAttestation.fresh_until(snapshot, now),
          {:ok, approval} <-
-           SecureExecutionCurrentAuthority.approval_expiry(value(resources.operation, :approval_snapshot), now),
-         lease_end = DateTime.shift(now, second: @lease_seconds),
-         deadline = Enum.min([attempt.deadline_at, expiry, approval, lease_end], DateTime) do
+           SecureExecutionCurrentAuthority.approval_expiry(
+             value(resources.operation, :approval_snapshot),
+             now
+           ) do
+      lease_end = DateTime.shift(now, second: @lease_seconds)
+      deadline = Enum.min([attempt.deadline_at, expiry, approval, lease_end], DateTime)
       WeeklyDelegation.dispatch_deadline(resources.operation, deadline)
     end
   end
 
   defp dispatch_expiry(attempt, _resources, now) do
-    with :ok <- before_deadline(attempt, now), do: {:ok, DateTime.shift(now, second: @lease_seconds)}
+    with :ok <- before_deadline(attempt, now),
+         do: {:ok, DateTime.shift(now, second: @lease_seconds)}
   end
 
   defp claim(attempt, now, lease_expires_at, opts) do
@@ -416,7 +427,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   end
 
   def with_launch_lease(phase, command_id, token, ttl, handoff) when phase in [:create, :send] do
-    Repo.transact(fn ->
+    fn ->
       with {:ok, attempt, operation, command} <- lock_launch(phase, command_id, token) do
         deadline =
           [attempt.lease_expires_at, attempt.deadline_at, command && command.expires_at]
@@ -444,7 +455,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
             deny_unsent(attempt, command, :launch_lease_unavailable)
         end
       end
-    end)
+    end
+    |> Repo.transact()
     |> handoff_result()
   end
 
@@ -458,7 +470,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
 
     with {:ok, %Attempt{} = attempt} <- lock_one(query),
          {:ok, %AutomationOperation{} = operation} <-
-           lock_one(Ash.Query.filter(AutomationOperation, id == ^attempt.operation_id and state == :dispatching)),
+           lock_one(
+             Ash.Query.filter(
+               AutomationOperation,
+               id == ^attempt.operation_id and state == :dispatching
+             )
+           ),
          {:ok, command} <- lock_one(Ash.Query.filter(AgentCommand, id == ^command_id)) do
       case {phase, command} do
         {:create, nil} -> {:ok, attempt, operation, nil}
@@ -477,18 +494,27 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
 
   defp reauthorize_launch(attempt) do
     with {:ok, resources} <- load_persisted_resources(attempt),
-         :ok <- SecureExecutionCurrentAuthority.authorize_attempt(attempt, resources, DateTime.utc_now()),
+         :ok <-
+           SecureExecutionCurrentAuthority.authorize_attempt(
+             attempt,
+             resources,
+             DateTime.utc_now()
+           ),
          :ok <- verify_controller_boundary(attempt, resources, DateTime.utc_now(), []) do
-      SecureExecutionCurrentAuthority.approval_expiry(resources.operation.approval_snapshot, DateTime.utc_now())
+      SecureExecutionCurrentAuthority.approval_expiry(
+        resources.operation.approval_snapshot,
+        DateTime.utc_now()
+      )
     end
   end
 
   def reject_before_send(command_id, token, reason) do
-    Repo.transact(fn ->
+    fn ->
       with {:ok, attempt, _operation, command} <- lock_launch(:send, command_id, token) do
         deny_unsent(attempt, command, reason)
       end
-    end)
+    end
+    |> Repo.transact()
     |> handoff_result()
   end
 
@@ -499,7 +525,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     now = DateTime.utc_now()
 
     with {:ok, ready} <-
-           release_dispatch_persisted(attempt, attempt.lease_token, attempt.deadline_at, error_code(reason)),
+           release_dispatch_persisted(
+             attempt,
+             attempt.lease_token,
+             attempt.deadline_at,
+             error_code(reason)
+           ),
          :ok <- fail_queued_command(command),
          {:ok, resources} <- load_persisted_resources(ready),
          {:ok, :launch_denied} <-
@@ -760,11 +791,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp required({:error, reason}), do: {:error, reason}
 
   defp now(opts) do
-    case Keyword.get(opts, :now, &DateTime.utc_now/0) do
-      clock when is_function(clock, 0) -> clock.()
-      %DateTime{} = time -> time
-    end
-    |> DateTime.truncate(:microsecond)
+    case_result =
+      case Keyword.get(opts, :now, &DateTime.utc_now/0) do
+        clock when is_function(clock, 0) -> clock.()
+        %DateTime{} = time -> time
+      end
+
+    DateTime.truncate(case_result, :microsecond)
   end
 
   defp same_id?(left, right), do: to_string(left) == to_string(right)

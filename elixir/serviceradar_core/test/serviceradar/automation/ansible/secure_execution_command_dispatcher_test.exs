@@ -54,7 +54,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     start = ~U[2026-07-13 13:00:00.000000Z]
     {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
 
-    resources = put_in(resources.operation.approval_snapshot["approval_expires_at"], "2026-07-13T13:00:59Z")
+    resources =
+      put_in(resources.operation.approval_snapshot["approval_expires_at"], "2026-07-13T13:00:59Z")
 
     for source <- ["serviceradar_api", "weekly:test"],
         {seconds, deadline, reason} <- [
@@ -68,7 +69,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
       finish = DateTime.shift(start, second: seconds)
 
       assert {:ok, :launch_denied} =
-               Dispatcher.dispatch(%{attempt | deadline_at: DateTime.shift(start, second: deadline)},
+               Dispatcher.dispatch(
+                 %{attempt | deadline_at: DateTime.shift(start, second: deadline)},
                  now: fn -> Process.get(:dispatch_clock) end,
                  resource_loader: fn _ -> {:ok, resources} end,
                  preflight_evidence_reader: preflight_evidence_reader(resources),
@@ -92,6 +94,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
     start = ~U[2026-07-13 13:00:00.000000Z]
     {attempt, resources} = launch_attempt(:dispatching, :dispatching, start)
     ready = DateTime.shift(start, second: 55)
+
     for {approval, expected} <- [
           {"2026-07-13T13:00:58Z", ~U[2026-07-13 13:00:58Z]},
           {"2026-07-13T13:05:00Z", ~U[2026-07-13 13:01:00.000000Z]}
@@ -130,7 +133,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
 
     for {row, current, reason} <- [
           {attempt, legacy, :awx_preflight_attestation_required},
-          {%{attempt | dispatch_partition_id: "other"}, resources, :awx_preflight_partition_drift},
+          {%{attempt | dispatch_partition_id: "other"}, resources,
+           :awx_preflight_partition_drift},
           {%{attempt | dispatch_agent_id: "edge-agent-2"}, resources, :awx_preflight_agent_drift},
           {%{attempt | request_digest: String.duplicate("f", 64)}, resources,
            :secure_execution_request_digest_mismatch},
@@ -161,7 +165,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
              Dispatcher.dispatch(attempt,
                resource_loader: fn _ -> {:ok, resources} end,
                preflight_evidence_reader: fn _ -> {:error, :not_found} end,
-               authority_denial_handler: fn _, _, _, _ -> flunk("evidence lookup is retryable") end,
+               authority_denial_handler: fn _, _, _, _ ->
+                 flunk("evidence lookup is retryable")
+               end,
                claim: fn _, _, _, _ -> flunk("unbacked preflight must not acquire a lease") end,
                awx_dispatcher: fn _, _, _, _, _ ->
                  flunk("unbacked preflight must not reach AWX")

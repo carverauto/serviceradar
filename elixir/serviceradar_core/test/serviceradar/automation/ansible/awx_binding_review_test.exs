@@ -172,6 +172,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReviewTest do
           put_in(attrs, ["reviewed_launch_snapshot", "survey", "spec"], [%{} | fields])
         ] do
       invalid = %{deps | fetch_review: fn _ -> {:ok, %{review | "attributes" => changed}} end}
+
       assert {:error, :invalid_approval_ttl} =
                AwxBindingReview.prepare(request, c.user, dependencies: invalid)
     end

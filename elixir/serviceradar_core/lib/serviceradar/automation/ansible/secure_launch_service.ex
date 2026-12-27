@@ -87,9 +87,10 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchService do
 
   defp launcher_opts(opts, resolution) do
     guard = fn state ->
-      if SecureLaunchResolver.target_review(state.binding, state.memberships) == resolution.target_review,
-        do: :ok,
-        else: {:error, :review_changed}
+      if SecureLaunchResolver.target_review(state.binding, state.memberships) ==
+           resolution.target_review,
+         do: :ok,
+         else: {:error, :review_changed}
     end
 
     [delegation_guard: guard]

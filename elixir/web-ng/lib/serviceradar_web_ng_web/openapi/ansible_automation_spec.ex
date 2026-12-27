@@ -690,13 +690,15 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
   defp decimal_string, do: %{"type" => "string", "pattern" => "^(0|[1-9][0-9]*)$"}
   defp sha256, do: %{"type" => "string", "pattern" => "^[0-9a-f]{64}$"}
   defp digest, do: %{"type" => "string", "minLength" => 1}
+
   defp ttl do
     %{
       "type" => "integer",
       "minimum" => 60,
       "maximum" => 2_592_000,
       "default" => 3600,
-      "description" => "Default 3600 seconds, normally 60 to 86400. Up to 2592000 only for upgrade-linux-packages.yml without inputs, user survey fields or callbacks. Requires controller management, schedule management and launch permissions."
+      "description" =>
+        "Default 3600 seconds, normally 60 to 86400. Up to 2592000 only for upgrade-linux-packages.yml without inputs, user survey fields or callbacks. Requires controller management, schedule management and launch permissions."
     }
   end
 

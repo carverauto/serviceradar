@@ -175,10 +175,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
 
   defp expire_loaded_attempt(
          %Attempt{stage: :launch_job, state: state} = attempt,
-         %{
-           operation: %{state: :dispatching},
-           execution: %{state: :dispatching}
-         } = bundle,
+         %{operation: %{state: :dispatching}, execution: %{state: :dispatching}} = bundle,
          now,
          opts
        )

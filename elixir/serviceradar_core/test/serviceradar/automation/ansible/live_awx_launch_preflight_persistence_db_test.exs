@@ -262,6 +262,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
   test "authorized package preparation requires an address" do
     fixture = fixture()
+
     snapshot =
       put_in(
         fixture.binding.reviewed_launch_snapshot,
@@ -301,7 +302,8 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
   test "the bus fails a missing session before handoff", do: check_disconnect(:before_call)
 
-  test "the bus preserves a launch received before disconnect", do: check_disconnect(:after_receipt)
+  test "the bus preserves a launch received before disconnect",
+    do: check_disconnect(:after_receipt)
 
   for field <- [:source_retired_at, :deleted_at] do
     test "#{field} invalidates the agent, nested group and approved AWX selection" do
@@ -326,7 +328,10 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
       assert WeeklyDelegation.agents(user, [agent]) == {:ok, %{device_uids: [fixture.device_uid]}}
       assert {:ok, %{device_uids: uids}} = WeeklyDelegation.group(user, parent.id)
       assert uids == Enum.sort([other, fixture.device_uid])
-      assert {:ok, plan} = SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+
+      assert {:ok, plan} =
+               SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+
       retire_device(fixture.device_uid, unquote(field))
 
       assert {:error, :agent_device_link_required} = WeeklyDelegation.agents(user, [agent])
@@ -363,7 +368,9 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
       retire_device(fixture.device_uid, unquote(field))
 
-      assert {:error, :target_no_longer_authorized} = CurrentAuthorityAshSource.load_memberships(ids)
+      assert {:error, :target_no_longer_authorized} =
+               CurrentAuthorityAshSource.load_memberships(ids)
+
       assert {:error, :target_no_longer_authorized} = AwxBindingReview.prepare(request, reviewer)
 
       approval = Map.put(request, "expected_review_digest", String.duplicate("8", 64))
@@ -389,7 +396,10 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
     Repo.query!(
       "UPDATE platform.automation_awx_launch_preflight_evidences SET command_id=$1 WHERE id=$2",
-      [Ecto.UUID.dump!(Ash.UUID.generate()), Ecto.UUID.dump!(fixture.operation.preflight_evidence_id)]
+      [
+        Ecto.UUID.dump!(Ash.UUID.generate()),
+        Ecto.UUID.dump!(fixture.operation.preflight_evidence_id)
+      ]
     )
 
     assert_unsent(leased, :awx_preflight_evidence_mismatch)
@@ -399,32 +409,46 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     id = leased.command_id
 
     assert {:ok, %{status: :queued}} =
-             SecureExecutionCommandDispatcher.with_launch_lease(:create, id, leased.lease_token, 60, fn now, ttl ->
-               AgentCommand.create_command_with_id(
-                 %{
-                   command_id: id,
-                   command_type: leased.command_type,
-                   agent_id: leased.dispatch_agent_id,
-                   partition_id: leased.dispatch_partition_id,
-                   payload: %{},
-                   context: Contract.context(leased, fixture.execution),
-                   ttl_seconds: ttl,
-                   expires_at: DateTime.add(now, ttl)
-                 },
-                 actor: @actor
-               )
-             end)
+             SecureExecutionCommandDispatcher.with_launch_lease(
+               :create,
+               id,
+               leased.lease_token,
+               60,
+               fn now, ttl ->
+                 AgentCommand.create_command_with_id(
+                   %{
+                     command_id: id,
+                     command_type: leased.command_type,
+                     agent_id: leased.dispatch_agent_id,
+                     partition_id: leased.dispatch_partition_id,
+                     payload: %{},
+                     context: Contract.context(leased, fixture.execution),
+                     ttl_seconds: ttl,
+                     expires_at: DateTime.shift(now, second: ttl)
+                   },
+                   actor: @actor
+                 )
+               end
+             )
   end
 
   defp assert_unsent(leased, reason) do
     id = leased.command_id
 
     assert {:error, {:launch_not_sent, ^reason}} =
-             SecureExecutionCommandDispatcher.with_launch_lease(:send, id, leased.lease_token, 60, fn _, _ ->
-               flunk("invalidated launch reached the session")
-             end)
+             SecureExecutionCommandDispatcher.with_launch_lease(
+               :send,
+               id,
+               leased.lease_token,
+               60,
+               fn _, _ ->
+                 flunk("invalidated launch reached the session")
+               end
+             )
 
-    assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} = AgentCommand.get_by_id(id, actor: @actor)
+    assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} =
+             AgentCommand.get_by_id(id, actor: @actor)
+
     assert {:ok, %{state: :failed}} = Attempt.get_by_command_id(id, actor: @actor)
   end
 
@@ -439,6 +463,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
     assert Enum.any?(1..40, fn _ ->
              Process.sleep(25)
+
              Enum.any?(AgentCommandBus.lookup_control_session_entries(partition, agent), fn
                {^pid, _} -> true
                _ -> false
@@ -507,7 +532,11 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   end
 
   defp launch_user(permissions) do
-    profile = Ash.Seed.seed!(RoleProfile, %{name: "Launch #{Ash.UUID.generate()}", permissions: permissions})
+    profile =
+      Ash.Seed.seed!(RoleProfile, %{
+        name: "Launch #{Ash.UUID.generate()}",
+        permissions: permissions
+      })
 
     Ash.Seed.seed!(User, %{
       email: "operator-#{Ash.UUID.generate()}@example.test",
@@ -525,7 +554,9 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     user = launch_user(["ansible.runs.launch"])
     {:ok, actor} = SecureChildLauncher.AshAdapter.load_current_actor(user.id)
     {:ok, authority} = SecureChildLauncher.AshAdapter.fresh_authorization(actor)
-    {:ok, current} = SecureChildLauncher.AshAdapter.load_binding(binding.controller_id, binding.job_template_id)
+
+    {:ok, current} =
+      SecureChildLauncher.AshAdapter.load_binding(binding.controller_id, binding.job_template_id)
 
     fixture =
       Map.merge(fixture, %{
@@ -537,7 +568,13 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
     assert {:ok, persisted} = launch_child(fixture, {:ok, fixture.attestation})
     now = DateTime.utc_now()
-    attrs = %{lease_token: Ash.UUID.generate(), lease_expires_at: DateTime.shift(now, second: 15), now: now}
+
+    attrs = %{
+      lease_token: Ash.UUID.generate(),
+      lease_expires_at: DateTime.shift(now, second: 15),
+      now: now
+    }
+
     assert {:ok, leased} = Attempt.claim_dispatch(persisted.attempt, attrs, actor: @actor)
     {persisted, leased}
   end

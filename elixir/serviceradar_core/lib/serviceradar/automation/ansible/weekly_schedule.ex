@@ -42,11 +42,13 @@ defmodule ServiceRadar.Automation.Ansible.WeeklySchedule do
 
     update :reserve do
       accept [:operation_id, :next_at]
+
       filter expr(
                state == "claimed" and
                  expires_at > fragment("clock_timestamp() AT TIME ZONE 'utc'") and
                  next_at <= fragment("clock_timestamp() AT TIME ZONE 'utc'") and
-                 next_at > fragment("(clock_timestamp() AT TIME ZONE 'utc') - interval '15 minutes'")
+                 next_at >
+                   fragment("(clock_timestamp() AT TIME ZONE 'utc') - interval '15 minutes'")
              )
 
       change set_attribute(:state, "armed")

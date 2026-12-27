@@ -43,7 +43,10 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
       }
 
       :ok =
-        WeeklyDelegation.record_operation(operation, [%{canonical_device_uid: "sr:example-device"}])
+        WeeklyDelegation.record_operation(operation, [
+          %{canonical_device_uid: "sr:example-device"}
+        ])
+
       send(self(), {:persisted, operation})
       {:ok, %{operation: operation}}
     end
@@ -86,7 +89,9 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
                actor: SystemActor.system(:weekly_delegation_test)
              )
 
-    assert {:ok, %{schedules: [%{id: ^id, state: "armed"} = listed]}} = WeeklyDelegation.list(owner)
+    assert {:ok, %{schedules: [%{id: ^id, state: "armed"} = listed]}} =
+             WeeklyDelegation.list(owner)
+
     refute Map.has_key?(listed, :confirmation)
     assert {:ok, []} = Ash.read(WeeklySchedule, actor: other)
     assert {:error, :not_found} = WeeklyDelegation.revoke(other, id)
@@ -141,7 +146,10 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
     }
 
     assert {:error, :delegation_changed} =
-             WeeklyDelegation.record_operation(operation, [%{canonical_device_uid: "sr:example-device"}])
+             WeeklyDelegation.record_operation(operation, [
+               %{canonical_device_uid: "sr:example-device"}
+             ])
+
     assert [["claimed", nil, false]] = status(other)
   end
 
@@ -176,6 +184,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
         )
 
       {:ok, _} = AutomationOperation.record_state(op, %{state: state}, actor: actor)
+
       Repo.query!("UPDATE #{@table} SET operation_id=$1 WHERE id=$2", [
         Ecto.UUID.dump!(op.id),
         Ecto.UUID.dump!(id)

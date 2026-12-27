@@ -192,7 +192,8 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
                (state == :planned and
                   (is_nil(next_attempt_at) or next_attempt_at <= ^arg(:now))) or
                  (state == :waiting and next_attempt_at <= ^arg(:now)) or
-                 (stage != :launch_job and state == :dispatching and lease_expires_at <= ^arg(:now))
+                 (stage != :launch_job and state == :dispatching and
+                    lease_expires_at <= ^arg(:now))
              )
 
       change set_attribute(:state, :dispatching)
@@ -275,6 +276,7 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_before_dispatch do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
+
       filter expr(
                stage == :launch_job and state in [:planned, :waiting] and
                  is_nil(lease_token) and is_nil(dispatched_at)
@@ -289,7 +291,11 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_incomplete do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
-      filter expr(stage != :launch_job and state in [:planned, :waiting, :dispatching, :dispatched])
+
+      filter expr(
+               stage != :launch_job and state in [:planned, :waiting, :dispatching, :dispatched]
+             )
+
       change set_attribute(:state, :failed)
       change set_attribute(:next_attempt_at, nil)
       change set_attribute(:lease_token, nil)

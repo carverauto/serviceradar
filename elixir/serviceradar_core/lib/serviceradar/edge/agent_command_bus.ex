@@ -455,7 +455,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   defp handoff_command(pid, metadata, request, context, %{launch_lease: token} = ctx)
        when is_binary(token) do
-    Dispatcher.with_launch_lease(:send, request.command_id, token, request.ttl_seconds, fn now, ttl ->
+    Dispatcher.with_launch_lease(:send, request.command_id, token, request.ttl_seconds, fn now,
+                                                                                           ttl ->
       created_at = DateTime.to_unix(now)
       request = %{request | created_at: created_at, ttl_seconds: ttl}
       context = Map.put(context, :created_at, created_at)
@@ -3252,8 +3253,11 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp create_command(attrs, ash_opts, nil), do: insert_command(control_repo(), attrs, ash_opts)
 
   defp create_command(attrs, ash_opts, token) do
-    Dispatcher.with_launch_lease(:create, attrs.command_id, token, attrs.ttl_seconds, fn now, ttl ->
-      bounded = Map.merge(attrs, %{ttl_seconds: ttl, expires_at: DateTime.add(now, ttl)})
+    Dispatcher.with_launch_lease(:create, attrs.command_id, token, attrs.ttl_seconds, fn now,
+                                                                                         ttl ->
+      bounded =
+        Map.merge(attrs, %{ttl_seconds: ttl, expires_at: DateTime.shift(now, second: ttl)})
+
       insert_command(Repo, bounded, ash_opts)
     end)
   end

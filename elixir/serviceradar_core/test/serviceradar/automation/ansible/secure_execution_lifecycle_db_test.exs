@@ -138,9 +138,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
                )
 
       assert {:ok, %{state: :failed}} = Attempt.get_by_command_id(plan.command_id, actor: @actor)
-      assert {:ok, %{state: :failed}} = AutomationOperation.get_by_id(plan.operation_id, actor: @actor)
-      assert {:ok, %{state: :failed}} = AutomationExecution.get_by_id(plan.execution_id, actor: @actor)
-      assert {:ok, nil} = AutomationTargetHold.get_active_for_device(fixture.device_uid, actor: @actor)
+
+      assert {:ok, %{state: :failed}} =
+               AutomationOperation.get_by_id(plan.operation_id, actor: @actor)
+
+      assert {:ok, %{state: :failed}} =
+               AutomationExecution.get_by_id(plan.execution_id, actor: @actor)
+
+      assert {:ok, nil} =
+               AutomationTargetHold.get_active_for_device(fixture.device_uid, actor: @actor)
+
       assert {:ok, recoverable} = Attempt.list_recoverable(expired, actor: @actor)
       refute Enum.any?(recoverable, &(&1.id == plan.id))
     end
@@ -160,7 +167,9 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert :ok = reserve(playbook, ["sr:example-disjoint"])
     assert :ok = reserve(Ecto.UUID.bingenerate(), [shared])
 
-    {:ok, _} = AutomationOperation.record_state(fixture.operation, %{state: :succeeded}, actor: @actor)
+    {:ok, _} =
+      AutomationOperation.record_state(fixture.operation, %{state: :succeeded}, actor: @actor)
+
     assert :ok = reserve(playbook, [shared])
   end
 
@@ -214,7 +223,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
         [playbook]
       )
 
-    operation = %{id: Ash.UUID.generate(), request_source: "weekly:" <> id, initiator_principal_id: owner}
+    operation = %{
+      id: Ash.UUID.generate(),
+      request_source: "weekly:" <> id,
+      initiator_principal_id: owner
+    }
+
     WeeklyDelegation.record_operation(operation, Enum.map(devices, &%{canonical_device_uid: &1}))
   end
 
@@ -255,9 +269,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       Repo.query!("UPDATE platform.ansible_weekly_delegations SET #{change} WHERE id=$1", [uuid])
 
       assert {:error, {:launch_not_sent, :delegation_changed}} =
-               Dispatcher.with_launch_lease(:send, leased.command_id, leased.lease_token, 60, fn _, _ ->
-                 flunk("changed delegation reached the session")
-               end)
+               Dispatcher.with_launch_lease(
+                 :send,
+                 leased.command_id,
+                 leased.lease_token,
+                 60,
+                 fn _, _ ->
+                   flunk("changed delegation reached the session")
+                 end
+               )
 
       assert {:ok, command} = AgentCommand.get_by_id(leased.command_id, actor: @actor)
       assert command.status == :failed
@@ -284,9 +304,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     leased = claim_launch(attempt, DateTime.shift(now, second: -20))
 
     assert {:error, {:launch_not_sent, :launch_lease_unavailable}} =
-             Dispatcher.with_launch_lease(:create, leased.command_id, leased.lease_token, 60, fn _, _ ->
-               flunk("expired command reached the session")
-             end)
+             Dispatcher.with_launch_lease(
+               :create,
+               leased.command_id,
+               leased.lease_token,
+               60,
+               fn _, _ ->
+                 flunk("expired command reached the session")
+               end
+             )
 
     assert weekly_state(uuid) == [["paused", "failed"]]
   end
@@ -298,9 +324,15 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       if phase == :send, do: queue_command(leased)
 
       assert {:error, {:launch_not_sent, :record_not_found}} =
-               Dispatcher.with_launch_lease(phase, leased.command_id, leased.lease_token, 60, fn _, _ ->
-                 flunk("missing owner retained launch authority")
-               end)
+               Dispatcher.with_launch_lease(
+                 phase,
+                 leased.command_id,
+                 leased.lease_token,
+                 60,
+                 fn _, _ ->
+                   flunk("missing owner retained launch authority")
+                 end
+               )
 
       assert weekly_state(uuid) == [["paused", "failed"]]
 
@@ -320,11 +352,18 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       if phase == :send, do: queue_command(leased)
 
       assert {:error, {:launch_not_sent, :record_not_found}} =
-               Dispatcher.with_launch_lease(phase, leased.command_id, leased.lease_token, 60, fn _, _ ->
-                 flunk("ordinary launch retained missing owner authority")
-               end)
+               Dispatcher.with_launch_lease(
+                 phase,
+                 leased.command_id,
+                 leased.lease_token,
+                 60,
+                 fn _, _ ->
+                   flunk("ordinary launch retained missing owner authority")
+                 end
+               )
 
-      assert {:ok, %{state: :failed}} = AutomationOperation.get_by_id(fixture.operation.id, actor: @actor)
+      assert {:ok, %{state: :failed}} =
+               AutomationOperation.get_by_id(fixture.operation.id, actor: @actor)
 
       if phase == :send do
         assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} =
@@ -364,7 +403,10 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
 
     assert {:ok, %{status: :sent, sent_at: sent_at}} = AgentCommand.get_by_id(id, actor: @actor)
     assert sent_at == sent.sent_at
-    assert {:ok, %{state: :dispatching, lease_token: ^token}} = Attempt.get_by_command_id(id, actor: @actor)
+
+    assert {:ok, %{state: :dispatching, lease_token: ^token}} =
+             Attempt.get_by_command_id(id, actor: @actor)
+
     assert weekly_state(uuid) == [["armed", "dispatching"]]
   end
 
@@ -471,6 +513,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     """
 
     uuid = Ecto.UUID.dump!(id)
+
     Repo.query!(sql, [
       uuid,
       Ecto.UUID.dump!(fixture.operation.id),

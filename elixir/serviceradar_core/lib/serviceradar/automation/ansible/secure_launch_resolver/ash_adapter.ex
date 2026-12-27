@@ -16,7 +16,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver.AshAdapter do
 
   @impl true
   def list_current_memberships(device_uids, actor) do
-    with {:ok, memberships} <- AwxHostMembership.list_current_for_devices(device_uids, actor: actor),
+    with {:ok, memberships} <-
+           AwxHostMembership.list_current_for_devices(device_uids, actor: actor),
          :ok <- LaunchTargets.ensure_live(Enum.map(memberships, & &1.canonical_device_uid)) do
       {:ok, memberships}
     end

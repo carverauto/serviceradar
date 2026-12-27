@@ -127,7 +127,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecoveryTest do
     for {source, state} <- sources,
         {reason, recovered, current} <- [
           {:controller_disabled, attempt, put_in(resources, [:controller, :enabled], false)},
-          {:awx_preflight_partition_drift, %{attempt | dispatch_partition_id: "other"}, resources},
+          {:awx_preflight_partition_drift, %{attempt | dispatch_partition_id: "other"},
+           resources},
           {:awx_preflight_agent_drift, %{attempt | dispatch_agent_id: "other"}, resources},
           {:awx_preflight_attestation_required, attempt,
            put_in(resources, [:execution, :immutable_launch_snapshot], nil)}
