@@ -738,9 +738,14 @@ You can clear the execution or callback reference or rename a controller
 without credential management permission. The sync reference is required, so
 it can be replaced but not cleared. Setting it also sets the legacy reference,
 and an update that sets only the legacy reference also sets the sync reference.
-Submitting the sync reference a controller already uses also copies it into
-the legacy reference when that holds another credential; this does not change
-the credential in use, so it needs no credential management permission.
+The two become equal when the sync reference is submitted to the controller:
+through the provisioning API, which Terraform does on every apply, or through
+a save in Settings by a user who may manage credentials. Submitting the sync
+reference a controller already uses copies it into the legacy reference when
+that holds another credential; this does not change the credential in use, so
+it needs no credential management permission. A save in Settings by a user who
+may manage controllers but not credentials submits neither reference, so it
+leaves both as they are, also on a controller whose two references differ.
 When you set or replace a controller reference, the credential must have
 provider `awx` and kind `api_token` or `opaque`. Unchanged references are not
 checked again, and neither is the credential a controller already uses for

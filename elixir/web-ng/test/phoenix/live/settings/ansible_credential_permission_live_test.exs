@@ -36,7 +36,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     assert reload(controller).base_url == controller.base_url
   end
 
-  for {label, state} <- [{"a controller", :current}, {"an older controller", :legacy}] do
+  for {label, state} <- [
+        {"a controller", :current},
+        {"an older controller", :legacy},
+        {"a controller whose two tokens differ", :differing}
+      ] do
     test "a controller manager can still rename #{label} with a token", %{conn: conn, user: user} do
       controller = controller_in_state!(unquote(state))
       name = unique_name()
@@ -249,6 +253,21 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     controller = clear_sync_column!(controller!())
     assert controller.sync_credential_secret_id == nil
     assert controller.credential_secret_id
+    controller
+  end
+
+  defp controller_in_state!(:differing) do
+    controller = controller!()
+    deprecated_id = secret!("awx").id
+
+    Repo.query!(
+      "UPDATE platform.ansible_controllers SET credential_secret_id = $1 WHERE id = $2",
+      [Ecto.UUID.dump!(deprecated_id), Ecto.UUID.dump!(controller.id)]
+    )
+
+    controller = reload(controller)
+    assert controller.sync_credential_secret_id
+    assert controller.credential_secret_id == deprecated_id
     controller
   end
 
