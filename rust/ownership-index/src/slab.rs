@@ -260,6 +260,10 @@ impl<K: Eq + Hash + Copy, V> PeakMap<K, V> {
         self.map.iter_mut()
     }
 
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
+        self.map.retain(keep);
+    }
+
     /// Estimated heap bytes of the bucket allocation.
     pub(crate) fn alloc_bytes(&self) -> usize {
         map_alloc_bytes::<(K, V)>(self.peak)
