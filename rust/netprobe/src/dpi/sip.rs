@@ -176,7 +176,7 @@ fn product_token(token: &str) -> Option<&str> {
         || !is_safe_part(name)
         || has_extension_segment(name)
         || version
-            .is_some_and(|version| ends_with_extension_prefix(name) && starts_with_digit(version))
+            .is_some_and(|version| ends_with_extension_prefix(name) && leads_with_digit(version))
     {
         return None;
     }
@@ -212,17 +212,28 @@ const EXTENSION_PREFIXES: [&str; 5] = ["extension", "ext", "tel", "dn", "x"];
 
 const SEGMENT_SEPARATORS: [char; 3] = ['-', '_', '.'];
 
-fn ends_with_extension_prefix(name: &str) -> bool {
-    let last = name.rsplit(SEGMENT_SEPARATORS).next().unwrap_or(name);
-    EXTENSION_PREFIXES
-        .iter()
-        .any(|prefix| last.eq_ignore_ascii_case(prefix))
+fn segments(part: &str) -> impl DoubleEndedIterator<Item = &str> {
+    part.split(SEGMENT_SEPARATORS)
+        .filter(|segment| !segment.is_empty())
 }
 
-/// True when a `-`, `_` or `.` separated segment is an extension marker
-/// followed by digits, either in the same segment (`x12`) or the next (`ext.12`).
+fn ends_with_extension_prefix(name: &str) -> bool {
+    segments(name).next_back().is_some_and(|last| {
+        EXTENSION_PREFIXES
+            .iter()
+            .any(|prefix| last.eq_ignore_ascii_case(prefix))
+    })
+}
+
+fn leads_with_digit(part: &str) -> bool {
+    segments(part).next().is_some_and(starts_with_digit)
+}
+
+/// True when a non-empty `-`, `_` or `.` separated segment is an extension
+/// marker followed by digits, either in the same segment (`x12`) or the next
+/// (`ext.12`, `Ext.-12`).
 fn has_extension_segment(part: &str) -> bool {
-    let segments: Vec<&str> = part.split(SEGMENT_SEPARATORS).collect();
+    let segments: Vec<&str> = segments(part).collect();
     segments.iter().enumerate().any(|(idx, segment)| {
         EXTENSION_PREFIXES.iter().any(|prefix| {
             let Some(rest) = segment
@@ -375,6 +386,10 @@ m=video 4002 RTP/AVP 96\r\n";
             ("ExamplePhone-ext/12-34 T54W", Some("T54W")),
             ("ExamplePhone/2.4-ext.12 T54W", Some("ExamplePhone T54W")),
             ("ExamplePhone-T54W/2.4", Some("ExamplePhone-T54W/2.4")),
+            ("ExamplePhone Ext.-1234 T54W", Some("ExamplePhone T54W")),
+            ("ExamplePhone-ext./1234 T54W", Some("T54W")),
+            ("ExamplePhone ext/-1234 T54W", Some("ExamplePhone T54W")),
+            ("ExamplePhone/2.0-x_-12 T54W", Some("ExamplePhone T54W")),
             ("ExamplePhone-ext.12-34-Pro T54W", Some("T54W")),
             (
                 "ExamplePhone/2-ext.12-34-Pro T54W",
