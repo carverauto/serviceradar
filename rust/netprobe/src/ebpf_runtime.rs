@@ -568,10 +568,12 @@ struct MirrorBinding<C> {
     bound: Result<Option<(C, DefaultRouteCarriers)>>,
 }
 
-// Binds consumers for the candidate mirrors, then re-discovers default routes.
-// Mirrors that now carry a default route (every mirror, when discovery is
-// incomplete) are moved to `promoted` and the remaining mirrors are bound
-// again, so the returned carriers are no older than the final binding.
+// Binds consumers for the candidate mirrors, then re-discovers default routes
+// whether or not binding succeeded. Mirrors that now carry a default route
+// (every mirror, when discovery is incomplete) are moved to `promoted`; after a
+// successful bind the remaining mirrors are bound again, so the returned
+// carriers are no older than the final binding. A bind error is kept only for
+// mirrors that were not promoted.
 fn bind_mirrors_rechecking_routes<C, S, D>(
     candidates: &[af_xdp::AfXdpInterface],
     mut start: S,
@@ -584,26 +586,33 @@ where
     let mut mirrors = candidates.to_vec();
     let mut promoted = Vec::new();
     while !mirrors.is_empty() {
-        let consumers = match start(&mirrors) {
-            Ok(consumers) => consumers,
-            Err(err) => {
-                return MirrorBinding {
-                    mirrors,
-                    promoted,
-                    bound: Err(err),
-                };
-            }
-        };
+        let started = start(&mirrors);
         let carriers = discover();
         let (protected, remaining) =
             partition_capture_interfaces(&mirrors, |name| carriers.contains(name));
-        if protected.is_empty() {
-            return MirrorBinding {
-                mirrors,
-                promoted,
-                bound: Ok(Some((consumers, carriers))),
-            };
-        }
+        let consumers = match started {
+            Ok(consumers) if protected.is_empty() => {
+                return MirrorBinding {
+                    mirrors,
+                    promoted,
+                    bound: Ok(Some((consumers, carriers))),
+                };
+            }
+            Ok(consumers) => consumers,
+            Err(err) => {
+                promoted.extend(protected);
+                let bound = if remaining.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(err)
+                };
+                return MirrorBinding {
+                    mirrors: remaining,
+                    promoted,
+                    bound,
+                };
+            }
+        };
         drop(consumers);
         log::warn!(
             "netprobe default route now uses {}; capturing it through the TC tap instead of AF_XDP/XDP redirect",
@@ -623,22 +632,21 @@ fn start_mirror_af_xdp(
     ebpf: &mut Ebpf,
     candidates: &[af_xdp::AfXdpInterface],
 ) -> MirrorBinding<af_xdp::AfXdpConsumers> {
-    let xsk_registry: Arc<dyn af_xdp::XskSocketRegistry> =
-        match af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf) {
-            Ok(registry) => Arc::new(registry),
-            Err(err) => {
-                return MirrorBinding {
-                    mirrors: candidates.to_vec(),
-                    promoted: Vec::new(),
-                    bound: Err(err),
-                };
-            }
-        };
+    let mut xsk_registry: Option<Arc<dyn af_xdp::XskSocketRegistry>> = None;
     let mut binding = bind_mirrors_rechecking_routes(
         candidates,
         |mirrors| {
+            let registry = match &xsk_registry {
+                Some(registry) => Arc::clone(registry),
+                None => {
+                    let registry: Arc<dyn af_xdp::XskSocketRegistry> =
+                        Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
+                    xsk_registry = Some(Arc::clone(&registry));
+                    registry
+                }
+            };
             populate_xsk_slot_bases(ebpf, mirrors)?;
-            af_xdp::AfXdpConsumers::start_resolved_with_registry(mirrors, Arc::clone(&xsk_registry))
+            af_xdp::AfXdpConsumers::start_resolved_with_registry(mirrors, registry)
                 .context("failed to start AF_XDP interface consumers")
         },
         DefaultRouteCarriers::discover,
@@ -3166,6 +3174,29 @@ mod mode_tests {
         assert_eq!(binding.promoted, vec![candidates[0].clone()]);
         assert_eq!(binding.mirrors, vec![candidates[1].clone()]);
         assert!(binding.bound.is_err());
+    }
+
+    #[test]
+    fn default_route_appearing_during_failed_bind_still_promotes_to_tc_tap() {
+        let candidates = vec![iface("eth-mirror1", 3, 4), iface("eth-mirror2", 4, 4)];
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |_mirrors| -> anyhow::Result<()> { anyhow::bail!("simulated AF_XDP bind failure") },
+            || known_carriers(&["eth-mirror1"]),
+        );
+        assert_eq!(binding.promoted, vec![candidates[0].clone()]);
+        assert_eq!(binding.mirrors, vec![candidates[1].clone()]);
+        assert!(binding.bound.is_err());
+
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |_mirrors| -> anyhow::Result<()> { anyhow::bail!("simulated AF_XDP bind failure") },
+            incomplete_carriers,
+        );
+        assert_eq!(binding.promoted, candidates);
+        assert!(binding.mirrors.is_empty());
+        assert!(matches!(binding.bound, Ok(None)));
     }
 
     #[derive(Default)]
