@@ -36,15 +36,24 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     assert reload(controller).base_url == controller.base_url
   end
 
-  test "a controller manager can still rename an older controller with a token", %{conn: conn, user: user} do
-    controller = clear_sync_column!(controller!())
-    name = unique_name()
-    lv = open(conn, user, ["ansible.controllers.manage"])
+  for {label, state} <- [{"a controller", :current}, {"an older controller", :legacy}] do
+    test "a controller manager can still rename #{label} with a token", %{conn: conn, user: user} do
+      controller = controller_in_state!(unquote(state))
+      name = unique_name()
+      lv = open(conn, user, ["ansible.controllers.manage"])
 
-    edit_controller(lv, controller, %{"name" => name})
+      edit_controller(lv, controller, %{"name" => name})
 
-    assert flash_message(lv, "info") == ~s(Controller "#{name}" updated.)
-    assert %{name: ^name, sync_credential_secret_id: nil} = reload(controller)
+      assert flash_message(lv, "info") == ~s(Controller "#{name}" updated.)
+
+      assert %{
+               name: ^name,
+               sync_credential_secret_id: sync_id,
+               credential_secret_id: legacy_id
+             } = reload(controller)
+
+      assert {sync_id, legacy_id} == {controller.sync_credential_secret_id, controller.credential_secret_id}
+    end
   end
 
   test "an administrator's save brings the two sync token columns in line", %{conn: conn, user: user} do
@@ -158,6 +167,20 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
         actor: system_actor()
       )
 
+    controller
+  end
+
+  defp controller_in_state!(:current) do
+    controller = controller!()
+    assert controller.sync_credential_secret_id
+    assert controller.credential_secret_id
+    controller
+  end
+
+  defp controller_in_state!(:legacy) do
+    controller = clear_sync_column!(controller!())
+    assert controller.sync_credential_secret_id == nil
+    assert controller.credential_secret_id
     controller
   end
 
