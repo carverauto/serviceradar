@@ -83,11 +83,11 @@ prepared_nats_paths() {
         "log/nats/nats.log $1 $2" "log/nats/nats-error.log $1 $2"
 }
 
-# check_nats_upgrade INSTALLER OWNER LOGMODE TRANSACTION
+# check_nats_upgrade INSTALLER OWNER LOGMODE
 check_nats_upgrade() {
     local owner mode store="$test_root/var/lib/nats"
     held_roots="var/lib/nats var/log/nats" prepare_tree=nats_upgrade_tree watched_dir="$store" \
-        check_held "$1" "$4"
+        check_held "$1"
     [[ "$(nats_paths)" == "$(prepared_nats_paths "$2" "$3")" ]] ||
         fail "$1 ended with:"$'\n'"$(nats_paths)"
     [[ "$(cat "$test_root/var/log/nats/nats.log")" == 'earlier line' ]] ||
@@ -101,6 +101,42 @@ check_nats_upgrade() {
         [[ "$owner" != "$root_token" ]] || (( 0$mode & 1 )) ||
             fail "$1 shut a running server out of $store (mode $mode)"
     done < "$test_root/watched.log"
+}
+
+# check_nats_file_vanishes INSTALLER OWNER LOGMODE
+# A server that runs can remove a file while chown walks its tree, and chown then
+# fails. Here it fails before it changes anything. The installer goes on, and what the
+# package prepares has its owner and mode all the same.
+check_nats_file_vanishes() {
+    prepare_tree=nats_upgrade_tree prepare_recorded_root
+    mv "$test_root/bin/chown" "$test_root/bin/recorded-chown"
+    cat > "$test_root/bin/chown" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" -R "* ]]; then
+    touch "$test_root/vanished"
+    echo "chown: cannot access 'example.blk': No such file or directory" >&2
+    exit 1
+fi
+exec "$test_root/bin/recorded-chown" "\$@"
+EOF
+    chmod +x "$test_root/bin/chown"
+    run_recorded "$1" 2 || fail "$1 failed because a file of the server vanished"
+    [[ -e "$test_root/vanished" ]] || fail "$1 never changed the owner of the server's files"
+    [[ "$(nats_paths)" == "$(prepared_nats_paths "$2" "$3")" ]] ||
+        fail "$1 ended without the server's files with:"$'\n'"$(nats_paths)"
+}
+
+# check_nats_owner_failure INSTALLER
+# The server cannot use its store or its logs without their owner, so a failure to set
+# that does stop the installer.
+check_nats_owner_failure() {
+    local path
+    for path in /var/lib/nats/jetstream /var/log/nats/nats.log; do
+        prepare_tree=nats_upgrade_tree prepare_recorded_root
+        if fail_command=chown fail_operand="$test_root$path" run_recorded "$1"; then
+            fail "$1 went on after chown failed on $path"
+        fi
+    done
 }
 
 # check_nats_given_back_on_term INSTALLER OWNER
@@ -120,8 +156,9 @@ for installer in "$nats_spec" "$nats_postinstall"; do
     if [[ "$installer" == "$nats_postinstall" ]]; then
         owner="$natsgroup_token" log_mode=640
     fi
-    check_nats_upgrade "$installer" "$owner" "$log_mode" 1
-    check_nats_upgrade "$installer" "$owner" "$log_mode" 2
+    check_nats_upgrade "$installer" "$owner" "$log_mode"
+    check_nats_file_vanishes "$installer" "$owner" "$log_mode"
+    check_nats_owner_failure "$installer"
     check_nats_given_back_on_term "$installer" "$owner"
     check_linked_parent "$installer" /var/lib/nats /var/log/nats /etc/serviceradar
     for path in /var/lib/nats/jetstream /var/log/nats/nats.log /var/log/nats/nats-error.log; do

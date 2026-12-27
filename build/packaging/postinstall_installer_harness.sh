@@ -230,7 +230,7 @@ path_command() {
                     echo "$name $arg" >> "$test_root/bypath.log"
                 fi
                 ;;
-            *) [[ "$name" != ch* ]] || path="$PWD/$arg" ;;
+            *) [[ "$name" != ch* && "$name" != mkdir ]] || path="$PWD/$arg" ;;
         esac
         note_change "$name" "$path" "$recursive"
         if [[ "$name" == "${signal_command:-}" && "$path" == "${signal_operand:-}" ]]; then
@@ -382,7 +382,7 @@ check_runtime_parent() {
     fi
 }
 
-# check_held INSTALLER [TRANSACTION]
+# check_held INSTALLER
 # While an account can write to a directory it can replace the entries in it, so an
 # installer may only change paths below held_roots while root holds the directory they
 # are in. Even then a unit start can undo the hold, so the owner and mode of a
@@ -390,7 +390,7 @@ check_runtime_parent() {
 check_held() {
     local log
     prepare_recorded_root
-    run_recorded "$@" || fail "$1 failed with group-writable shared directories"
+    run_recorded "$1" || fail "$1 failed with group-writable shared directories"
     [[ -z "${tree_walk:-}" ]] || rm -f "$test_root/bypath.log"
     for log in unheld outside bypath; do
         if [[ -e "$test_root/$log.log" ]]; then
@@ -525,6 +525,34 @@ check_exchanged_while_entered() {
         outside_unchanged || fail "$installer followed the link that replaced $path"
         echo "exchanged while entered: $2 ($(basename "$installer"), $(shell_name "$run_shell"))"
     done
+}
+
+# check_exchanged_after_lock INSTALLER LOCKED MODE PATH
+# A unit start can give a directory back to its owner while the installer works below
+# it, and an entry in it can then be exchanged. Exchange PATH for a link right after
+# chmod gave LOCKED its MODE. Nothing may be created, removed or changed in the target.
+check_exchanged_after_lock() {
+    local installer="$1" path="$test_root$4"
+    prepare_recorded_root
+    # The name of the file that the agent package removes.
+    touch "$test_root/outside/serviceradar-agent.new"
+    mv "$test_root/bin/chmod" "$test_root/bin/recorded-chmod"
+    cat > "$test_root/bin/chmod" <<EOF
+#!/usr/bin/env bash
+"$test_root/bin/recorded-chmod" "\$@" || exit
+if [[ "\$1" == "$3" && "\$PWD" == "$test_root$2" && ! -L "$path" ]]; then
+    mv "$path" "$test_root/moved"
+    ln -s "$test_root/outside" "$path"
+fi
+EOF
+    chmod +x "$test_root/bin/chmod"
+    if run_recorded "$installer"; then
+        fail "$installer went on after $path was exchanged"
+    fi
+    [[ -L "$path" ]] || fail "$path was never exchanged"
+    rm "$test_root/outside/serviceradar-agent.new" ||
+        fail "$installer removed a file through the link that replaced $path"
+    outside_unchanged || fail "$installer followed the link that replaced $path"
 }
 
 # check_linked_var_lib INSTALLER PATH:MODE...
