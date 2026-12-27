@@ -86,7 +86,9 @@ pub(super) fn parse_epoch(ts: i128) -> Option<ExDateTime> {
         (ts.checked_mul(1_000_000)?, 0)
     };
     let us = i64::try_from(us).ok()?;
-    DateTime::<Utc>::from_timestamp_micros(us)?;
+    if !(-62_167_219_200_000_000..253_402_300_800_000_000).contains(&us) {
+        DateTime::<Utc>::from_timestamp_micros(us)?;
+    }
     Some(ExDateTime::new(us, precision))
 }
 
@@ -120,7 +122,8 @@ pub(super) fn parse_json_timestamp(v: &Value) -> Option<ExDateTime> {
 pub(super) enum Part<'a> {
     Nil,
     Str(&'a str),
-    Int(i128),
+    Int(i64),
+    Unsigned(u64),
     Time(ExDateTime),
     Json(&'a Value),
 }
@@ -134,7 +137,7 @@ impl Part<'_> {
         if v == 0 {
             Part::Nil
         } else {
-            Part::Int(i128::from(v))
+            Part::Unsigned(v)
         }
     }
 
@@ -142,16 +145,20 @@ impl Part<'_> {
         v.map_or(Part::Nil, Part::Time)
     }
 
+    #[inline(always)]
     fn write_to(&self, out: &mut impl std::fmt::Write) {
         match self {
             Part::Nil => {}
             Part::Str(s) => {
                 let _ = out.write_str(s);
             }
-            Part::Int(i) if (0..=u64::MAX as i128).contains(i) => {
-                let mut digits = crate::transforms::logs::wire::StackStr::<20>::new();
-                digits.push_u64(*i as u64);
-                let _ = out.write_str(digits.as_str());
+            Part::Unsigned(i) if *i < 10 => {
+                let _ = out.write_char(char::from(b'0' + *i as u8));
+            }
+            Part::Unsigned(i) => {
+                let mut buf = [0; 20];
+                let digits = crate::arena::decimal_bytes(*i, &mut buf);
+                let _ = out.write_str(std::str::from_utf8(digits).unwrap());
             }
             Part::Int(i) => {
                 let _ = write!(out, "{i}");

@@ -16,6 +16,7 @@
 //! Always runs in Bazel where `NATS_SERVER_BIN` points to the hermetic binary.
 
 mod harness;
+mod size_limits;
 
 use std::time::{Duration, Instant};
 

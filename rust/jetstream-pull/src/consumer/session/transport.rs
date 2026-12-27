@@ -62,6 +62,13 @@ impl PullSession {
         let Some(settlement) = settlement else {
             return Ok(None);
         };
+        if settlement.received_messages > 0 {
+            self.finish_pull_transport(PullSettlement {
+                reason: PullSettlementReason::ByteBudgetExhausted,
+                ..settlement
+            });
+            return Ok(self.buffered.pop_front());
+        }
         let requested = settlement.requested_bytes;
         self.finish_pull_transport(settlement);
         self.capacity.record_oversize(requested);

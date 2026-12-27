@@ -173,19 +173,18 @@ fn four_idle_reservations_leave_room_for_a_fifth_binding() {
 #[tokio::test]
 async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
     use crate::worker::{WorkerPool, WriterConfig};
-    use std::sync::atomic::Ordering;
     let mut config = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
     config.worker_count = 2;
     let pool = WorkerPool::new(config);
     let health = pool.health_state();
-    health.workers[0].ready.store(true, Ordering::Release);
+    health.workers[0].set_readiness(true, true, true, true);
     let mut channels: Vec<_> = (0..1601).map(|_| tokio::sync::mpsc::channel(1)).collect();
     channels[0].0.try_send(17).unwrap();
     assert!(super::poll_ready(&health, &mut channels, 0, |(_, rx)| {
         std::task::Poll::Ready(rx.try_recv())
     }).is_pending());
     assert_eq!(channels[0].1.try_recv().unwrap(), 17);
-    health.workers[1].ready.store(true, Ordering::Release);
+    health.workers[1].set_readiness(true, true, true, true);
     let tx = channels[1600].0.clone();
     tokio::spawn(async move {
         tokio::task::yield_now().await;

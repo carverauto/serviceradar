@@ -150,15 +150,15 @@ pub(super) fn transform_flow_json(
         Part::Time(time),
         opt_json(timestamp),
         Part::opt_str(src_ip_str),
-        src_port_v.map_or(Part::Nil, |v| Part::Int(i128::from(v))),
+        src_port_v.map_or(Part::Nil, Part::Int),
         Part::opt_str(dst_ip_str),
-        dst_port_v.map_or(Part::Nil, |v| Part::Int(i128::from(v))),
+        dst_port_v.map_or(Part::Nil, Part::Int),
         opt_json(obj.get("protocol")),
         opt_json(sampler),
         Part::Json(octets),
         Part::Json(packets_v),
-        bytes_out.map_or(Part::Nil, |v| Part::Int(i128::from(v))),
-        packets_out.map_or(Part::Nil, |v| Part::Int(i128::from(v))),
+        bytes_out.map_or(Part::Nil, Part::Int),
+        packets_out.map_or(Part::Nil, Part::Int),
         Part::opt_time(start),
         Part::opt_time(end),
         Part::Nil,
@@ -168,10 +168,10 @@ pub(super) fn transform_flow_json(
         opt_json(output_snmp),
         obj.get("src_as")
             .and_then(Value::as_i64)
-            .map_or(Part::Nil, |v| Part::Int(i128::from(v))),
+            .map_or(Part::Nil, Part::Int),
         obj.get("dst_as")
             .and_then(Value::as_i64)
-            .map_or(Part::Nil, |v| Part::Int(i128::from(v))),
+            .map_or(Part::Nil, Part::Int),
         Part::Nil,
         Part::Nil,
         Part::Nil,

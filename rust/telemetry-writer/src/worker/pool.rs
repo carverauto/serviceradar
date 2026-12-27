@@ -291,7 +291,7 @@ mod tests {
         let pool = WorkerPool::new(cfg);
         let rx = pool.shutdown_signal();
         for w in &pool.health_state().workers {
-            w.ready.store(true, Ordering::Release);
+            w.set_readiness(true, true, true, true);
         }
         assert!(pool.health_state().is_ready());
         pool.request_shutdown();

@@ -54,7 +54,7 @@ impl super::CoreWorker {
     }
 
     pub(super) async fn reset_pending(&mut self, io: &mut super::Io) {
-        self.metrics.ready.store(false, Ordering::Release);
+        self.metrics.clear_bindings();
         self.stop_pulls();
         self.abort_in_flight_loads();
         self.pending_loads.clear();

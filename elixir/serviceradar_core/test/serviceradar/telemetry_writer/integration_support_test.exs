@@ -374,6 +374,30 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   end
 
   describe "HealthRegistry" do
+    test "coexistence requires shared coverage until the cutover marker opens" do
+      state = HealthRegistry.new()
+      shared = HealthRegistry.cluster_health(state).required_streams
+      assert "serviceradar-event-writer-otel-traces" in shared
+      refute "serviceradar-event-writer-edge-record" in shared
+      refute "serviceradar-event-writer-edge-record-recovery" in shared
+      refute Enum.any?(shared, &Regex.match?(~r/-b[0-9]{3}$/, &1))
+      report = %{ready: true, active_streams: shared, cutover_open: false}
+      live = HealthRegistry.record_heartbeat(state, "example", report)
+      assert HealthRegistry.cluster_health(live).healthy
+      opened = HealthRegistry.record_heartbeat(live, "example", %{report | cutover_open: true})
+      assert "serviceradar-event-writer-logs-b127" in HealthRegistry.cluster_health(opened).streams_without_consumers
+    end
+
+    test "unhealthy replicas retain heartbeat diagnostics" do
+      for {reason, store} <- [{"store_unready", false}, {"missing_durables", true}] do
+        payload = %{"ready" => false, "store_ready" => store, "bindings_ok" => not store,
+                    "nats_ok" => true, "snapshots_ok" => true, "readiness_reason" => reason}
+        state = HealthRegistry.record_heartbeat(HealthRegistry.new(), "example", payload)
+        assert %{healthy: false, replicas: [%{readiness_reason: ^reason, store_ready: ^store,
+                snapshots_ok: true, nats_ok: true}]} = HealthRegistry.cluster_health(state)
+      end
+    end
+
     test "unready and pruned replicas leave their assigned blocks uncovered" do
       state = HealthRegistry.new(stale_after_ms: 100)
       assert "serviceradar-event-writer-otel-traces" in state.required_streams
@@ -382,7 +406,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert "serviceradar-event-writer-logs-b127" in state.required_streams
       assert "serviceradar-event-writer-snmp-traps-b064" in state.required_streams
       {upper, lower} = Enum.split_with(state.required_streams, &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1))
-      heartbeat = fn names -> %{ready: true, active_streams: names, required_streams: names} end
+      heartbeat = fn names -> %{ready: true, cutover_open: true, active_streams: names, required_streams: names} end
 
       live =
         state

@@ -47,8 +47,6 @@ pub enum SinkFormat {
 }
 
 /// Recorded byte range inside [`TableRowSink::bytes`] for a single source message's row.
-///
-/// Allows O(N) batch bisection on `DataRejected` without re-decoding or re-encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowSlice {
     pub msg_idx: u32,
@@ -56,9 +54,6 @@ pub struct RowSlice {
     pub end: usize,
 }
 
-/// Reusable per-table encoding sink that tracks per-row message provenance,
-/// row count, byte length, and incremental SHA-256 content hash.
-///
 /// Push methods never fail individually; the first unrepresentable value (or a
 /// wrong column count) makes [`end_row`](Self::end_row) roll the row back,
 /// return the [`RowError`], and record it in [`rejected`](Self::rejected).
@@ -176,7 +171,7 @@ impl TableRowSink {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn begin_field(&mut self) -> Slot {
         if !self.in_row {
             debug_assert!(false, "field pushed outside begin_row/end_row");
@@ -190,7 +185,7 @@ impl TableRowSink {
         match self.format {
             SinkFormat::StarRocksCsv => {
                 if idx > 0 {
-                    self.buf.put_u8(CSV_COLUMN_SEP);
+                    self.buf.extend_from_slice(&[CSV_COLUMN_SEP]);
                 }
                 Slot::Csv(idx)
             }
@@ -403,6 +398,13 @@ impl TableRowSink {
 
     #[inline]
     pub fn push_null(&mut self) {
+        if self.format == SinkFormat::StarRocksCsv && self.in_row && self.row_error.is_none()
+            && (1..self.columns.len()).contains(&self.active_field_idx)
+        {
+            self.active_field_idx += 1;
+            self.buf.extend_from_slice(&[CSV_COLUMN_SEP, CSV_NULL_LITERAL[0], CSV_NULL_LITERAL[1]]);
+            return;
+        }
         match self.begin_field() {
             Slot::Skip => {}
             Slot::Csv(_) => self.buf.extend_from_slice(CSV_NULL_LITERAL),

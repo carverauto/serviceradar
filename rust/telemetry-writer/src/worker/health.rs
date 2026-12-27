@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -115,7 +115,7 @@ impl CutoverGate {
 /// Atomic per-worker counters read lock-free by the health/metrics publisher.
 #[derive(Debug, Default)]
 pub struct WorkerMetrics {
-    pub ready: AtomicBool,
+    readiness: AtomicU8,
     pub consumer_lag: std::sync::Mutex<BTreeMap<String, (std::time::Instant, u64)>>,
     pub per_dataset_rows: std::sync::Mutex<BTreeMap<String, u64>>,
     pub unstored: std::sync::Mutex<BTreeMap<String, u64>>,
@@ -133,11 +133,32 @@ pub struct WorkerMetrics {
     pub last_snapshot_epoch: AtomicU64,
 }
 
+const NATS: u8 = 1;
+const SNAPSHOTS: u8 = 2;
+const STORE: u8 = 4;
+const BINDINGS: u8 = 8;
+const READY: u8 = NATS | SNAPSHOTS | STORE | BINDINGS;
+
 impl WorkerMetrics {
+    pub(super) fn set_readiness(&self, nats: bool, snapshots: bool, store: bool, bindings: bool) -> bool {
+        let flags = u8::from(nats) * NATS | u8::from(snapshots) * SNAPSHOTS
+            | u8::from(store) * STORE | u8::from(bindings) * BINDINGS;
+        self.readiness.swap(flags, Ordering::AcqRel) == READY
+    }
+
+    pub(super) fn clear_bindings(&self) {
+        self.readiness.fetch_and(!BINDINGS, Ordering::Release);
+    }
+
     pub fn snapshot(&self, worker_id: usize) -> WorkerHealthSnapshot {
+        let flags = self.readiness.load(Ordering::Acquire);
         WorkerHealthSnapshot {
             worker_id,
-            ready: self.ready.load(Ordering::Acquire),
+            ready: flags == READY,
+            nats_ok: flags & NATS != 0,
+            snapshots_ok: flags & SNAPSHOTS != 0,
+            store_ready: flags & STORE != 0,
+            bindings_ok: flags & BINDINGS != 0,
             rows_stored: self.rows_stored.load(Ordering::Relaxed),
             batches_flushed: self.batches_flushed.load(Ordering::Relaxed),
             messages_acked: self.messages_acked.load(Ordering::Relaxed),
@@ -159,6 +180,10 @@ impl WorkerMetrics {
 pub struct WorkerHealthSnapshot {
     pub worker_id: usize,
     pub ready: bool,
+    pub nats_ok: bool,
+    pub snapshots_ok: bool,
+    pub store_ready: bool,
+    pub bindings_ok: bool,
     pub rows_stored: u64,
     pub batches_flushed: u64,
     pub messages_acked: u64,
@@ -228,7 +253,7 @@ impl HealthProbeState {
         if self.shutting_down.load(Ordering::Acquire) {
             return false;
         }
-        !self.workers.is_empty() && self.workers.iter().all(|w| w.ready.load(Ordering::Acquire))
+        !self.workers.is_empty() && self.workers.iter().all(|w| w.readiness.load(Ordering::Acquire) == READY)
     }
 
     /// Per-worker counter snapshots.
@@ -269,15 +294,38 @@ impl HealthProbeState {
                 }
             }
         }
+        let shutting_down = self.shutting_down.load(Ordering::Acquire);
+        let nats_ok = !workers.is_empty() && workers.iter().all(|w| w.nats_ok);
+        let snapshots_ok = workers.iter().all(|w| w.snapshots_ok);
+        let store_ready = workers.iter().all(|w| w.store_ready);
+        let bindings_ok = workers.iter().all(|w| w.bindings_ok);
+        let readiness_reason = if shutting_down {
+            "shutting_down"
+        } else if !nats_ok {
+            "nats_unavailable"
+        } else if !snapshots_ok {
+            "snapshots_unready"
+        } else if !store_ready {
+            "store_unready"
+        } else if !bindings_ok {
+            "missing_durables"
+        } else {
+            "ready"
+        };
         ReplicaHealthReport {
+            nats_ok,
+            snapshots_ok,
+            store_ready,
+            bindings_ok,
+            readiness_reason,
             required_streams: Vec::new(),
             consumer_lag: consumer_lag.into_iter().map(|(key, (_, n))| (key, n)).collect(),
             per_dataset_rows,
             unstored,
             replica_id: self.replica_id.clone(),
-            ready: self.is_ready(),
+            ready: !shutting_down && !workers.is_empty() && workers.iter().all(|w| w.ready),
             cutover_open: self.cutover_gate.is_open(),
-            shutting_down: self.shutting_down.load(Ordering::Acquire),
+            shutting_down,
             reported_at_unix_ms: now_ms,
             leaf_source_messages,
             workers,
@@ -289,12 +337,17 @@ impl HealthProbeState {
 /// JSON payload published on replica health heartbeats and served on `/readyz`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplicaHealthReport {
+    pub readiness_reason: &'static str,
     pub required_streams: Vec<String>,
     pub consumer_lag: BTreeMap<String, u64>,
     pub per_dataset_rows: BTreeMap<String, u64>,
     pub unstored: BTreeMap<String, u64>,
     pub replica_id: String,
     pub ready: bool,
+    pub nats_ok: bool,
+    pub snapshots_ok: bool,
+    pub store_ready: bool,
+    pub bindings_ok: bool,
     pub cutover_open: bool,
     pub shutting_down: bool,
     pub reported_at_unix_ms: u64,
@@ -349,7 +402,7 @@ mod tests {
             w.quarantined.store(n, Ordering::Relaxed);
             w.dead_letters.store(n, Ordering::Relaxed);
         }
-        workers[2].ready.store(true, Ordering::Release);
+        workers[2].set_readiness(true, true, true, true);
         let snaps: Vec<_> = workers
             .iter()
             .enumerate()
@@ -367,7 +420,7 @@ mod tests {
     #[test]
     fn replica_requires_all_workers_and_reports_freshest_shared_lag() {
         let metrics = Arc::new(WorkerMetrics::default());
-        metrics.ready.store(true, Ordering::Release);
+        metrics.set_readiness(true, true, true, true);
         let mut state = HealthProbeState {
             replica_id: "tw-test-0".to_owned(),
             workers: vec![metrics],
@@ -379,7 +432,15 @@ mod tests {
         let sibling = Arc::new(WorkerMetrics::default());
         state.workers.push(sibling.clone());
         assert!(!state.is_ready());
-        sibling.ready.store(true, Ordering::Release);
+        for (reason, store) in [("store_unready", false), ("missing_durables", true)] {
+            sibling.set_readiness(true, true, store, !store);
+            let report = serde_json::to_value(state.report()).unwrap();
+            assert_eq!(report["readiness_reason"], reason);
+            assert_eq!(report["store_ready"], store);
+            assert_eq!(report["bindings_ok"], !store);
+            assert_eq!(report["ready"], false);
+        }
+        sibling.set_readiness(true, true, true, true);
         let now = std::time::Instant::now();
         state.workers[0].consumer_lag.lock().unwrap().insert("shared".into(), (now, 100));
         sibling.consumer_lag.lock().unwrap().insert("shared".into(), (now + std::time::Duration::from_secs(1), 0));

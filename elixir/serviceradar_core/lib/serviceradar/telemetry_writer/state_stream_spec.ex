@@ -392,16 +392,21 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
               ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
 
-  def writer_durables do
+  def writer_durables(cutover_open) do
     config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
 
     shared =
-      for stream <- config.streams, stream.name not in @ordered, stream.name != "EDGE_RECORD_DLQ" do
+      for stream <- config.streams, stream.name not in @ordered, stream.name != "EDGE_RECORD_DLQ",
+          cutover_open or stream.name not in ~w(EDGE_RECORD EDGE_RECORD_RECOVERY) do
         ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
       end
 
-    ordered = ordered_specs(config.streams, []) ++ all_snmp_traps_durable_specs()
-    shared ++ Enum.map(ordered, & &1.durable_name)
+    if cutover_open do
+      ordered = ordered_specs(config.streams, []) ++ all_snmp_traps_durable_specs()
+      shared ++ Enum.map(ordered, & &1.durable_name)
+    else
+      shared
+    end
   end
 
   def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)

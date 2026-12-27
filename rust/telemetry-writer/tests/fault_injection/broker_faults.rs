@@ -386,3 +386,55 @@ async fn balance_workers(total: u16, disjoint: bool) {
         assert!(!report.consumer_lag.contains_key("serviceradar-event-writer-logs-b064"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renews_during_initial_ordered_binding() {
+    use crate::harness::{launch, seeded_pool};
+    use futures::StreamExt;
+    use serviceradar_telemetry_writer::worker::WriterConfig;
+
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.require_cutover_marker = false;
+    cfg.enabled_datasets = vec![DatasetId::Logs];
+    cfg.lease_renew_interval = Duration::from_millis(50);
+    cfg.starrocks_fe_url = Some(sr.url.clone());
+    let key = format!("$KV.{}.block.000", cfg.lease_bucket);
+    nats.js.create_key_value(async_nats::jetstream::kv::Config {
+        bucket: cfg.lease_bucket.clone(), ..Default::default()
+    }).await.unwrap();
+    let stream = nats.js.create_stream(stream::Config {
+        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
+    }).await.unwrap();
+    for block in 0..128 {
+        stream.create_consumer(consumer::pull::Config {
+            durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
+            filter_subject: format!("logs.v1.b{block:03}.>"),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let mut requests = nats.client.subscribe(">").await.unwrap();
+    nats.client.flush().await.unwrap();
+    let worker = launch(seeded_pool(cfg, DatasetId::Logs), stream, String::new());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut first = false;
+        let mut renewed = false;
+        while let Some(request) = requests.next().await {
+            let subject = request.subject.as_str();
+            if subject == "$JS.API.CONSUMER.INFO.events.serviceradar-event-writer-logs-b000" {
+                first = true;
+            } else if first && subject == key {
+                renewed = true;
+            } else if subject == "$JS.API.CONSUMER.INFO.events.serviceradar-event-writer-logs-b127" {
+                assert!(renewed);
+                while !worker.pool.health_state().is_ready() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                return;
+            }
+        }
+        panic!("broker disconnected during binding");
+    }).await.unwrap();
+}

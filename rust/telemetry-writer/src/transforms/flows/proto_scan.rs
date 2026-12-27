@@ -71,42 +71,46 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
     };
     let mut r = wire::WireReader::new(bytes);
     while let Some((tag, wt)) = r.next_tag()? {
+        if wt == wire::WIRE_VARINT {
+            let value = r.read_varint()?;
+            match tag {
+                1 => f.flow_type = value,
+                3 => f.sampling_rate = value,
+                9 => f.bytes = value,
+                10 => f.packets = value,
+                14 => f.src_as = value as u32,
+                15 => f.dst_as = value as u32,
+                18 => f.in_if = value as u32,
+                19 => f.out_if = value as u32,
+                20 => f.proto = u32::try_from(value).map_err(|_| wire::WireError::new("invalid proto"))?,
+                21 => f.src_port = u32::try_from(value).map_err(|_| wire::WireError::new("invalid src_port"))?,
+                22 => f.dst_port = u32::try_from(value).map_err(|_| wire::WireError::new("invalid dst_port"))?,
+                26 => f.tcp_flags = value as u32,
+                27 => f.src_mac = value,
+                28 => f.dst_mac = value,
+                110 => f.time_received_ns = value,
+                111 => f.time_flow_start_ns = value,
+                112 => f.time_flow_end_ns = value,
+                113 => f.bytes_in = value,
+                114 => f.bytes_out = value,
+                115 => f.packets_in = value,
+                116 => f.packets_out = value,
+                102 => f.has_as_path = true,
+                _ => {}
+            }
+            continue;
+        }
         match (tag, wt) {
-            (1, wire::WIRE_VARINT) => f.flow_type = r.read_varint()?,
-            (3, wire::WIRE_VARINT) => f.sampling_rate = r.read_varint()?,
             (6, wire::WIRE_LEN_DELIM) => f.src_addr = r.read_len_delimited()?,
             (7, wire::WIRE_LEN_DELIM) => f.dst_addr = r.read_len_delimited()?,
-            (9, wire::WIRE_VARINT) => f.bytes = r.read_varint()?,
-            (10, wire::WIRE_VARINT) => f.packets = r.read_varint()?,
             (11, wire::WIRE_LEN_DELIM) => f.sampler_addr = r.read_len_delimited()?,
-            (14, wire::WIRE_VARINT) => f.src_as = r.read_varint()? as u32,
-            (15, wire::WIRE_VARINT) => f.dst_as = r.read_varint()? as u32,
-            (18, wire::WIRE_VARINT) => f.in_if = r.read_varint()? as u32,
-            (19, wire::WIRE_VARINT) => f.out_if = r.read_varint()? as u32,
-            (20, wire::WIRE_VARINT) => f.proto = u32::try_from(r.read_varint()?).map_err(|_| wire::WireError::new("invalid proto"))?,
-            (21, wire::WIRE_VARINT) => f.src_port = u32::try_from(r.read_varint()?).map_err(|_| wire::WireError::new("invalid src_port"))?,
-            (22, wire::WIRE_VARINT) => f.dst_port = u32::try_from(r.read_varint()?).map_err(|_| wire::WireError::new("invalid dst_port"))?,
-            (26, wire::WIRE_VARINT) => f.tcp_flags = r.read_varint()? as u32,
-            (27, wire::WIRE_VARINT) => f.src_mac = r.read_varint()?,
-            (28, wire::WIRE_VARINT) => f.dst_mac = r.read_varint()?,
             (100, wire::WIRE_LEN_DELIM) => f.bgp_next_hop = r.read_len_delimited()?,
-            (102, wire::WIRE_VARINT) => {
-                let _ = r.read_varint()?;
-                f.has_as_path = true;
-            }
             (102, wire::WIRE_LEN_DELIM) => {
                 if !r.read_len_delimited()?.is_empty() {
                     f.has_as_path = true;
                 }
             }
             (107, wire::WIRE_LEN_DELIM) => f.protocol_name = r.read_str()?,
-            (110, wire::WIRE_VARINT) => f.time_received_ns = r.read_varint()?,
-            (111, wire::WIRE_VARINT) => f.time_flow_start_ns = r.read_varint()?,
-            (112, wire::WIRE_VARINT) => f.time_flow_end_ns = r.read_varint()?,
-            (113, wire::WIRE_VARINT) => f.bytes_in = r.read_varint()?,
-            (114, wire::WIRE_VARINT) => f.bytes_out = r.read_varint()?,
-            (115, wire::WIRE_VARINT) => f.packets_in = r.read_varint()?,
-            (116, wire::WIRE_VARINT) => f.packets_out = r.read_varint()?,
             _ => r.skip(wt)?,
         }
     }

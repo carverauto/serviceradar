@@ -223,15 +223,15 @@ pub(super) fn transform_flow_protobuf(
     let sampler_str = sampler_ip.map(|(_, s)| s);
     let parts = [
         Part::Time(time),
-        chosen_ns.map_or(Part::Nil, |ns| Part::Int(i128::from(ns))),
+        chosen_ns.map_or(Part::Nil, Part::Unsigned),
         Part::opt_str(src_ip_str),
         Part::nonzero(u64::from(flow.src_port)),
         Part::opt_str(dst_ip_str),
         Part::nonzero(u64::from(flow.dst_port)),
         Part::nonzero(u64::from(flow.proto)),
         Part::opt_str(sampler_str),
-        Part::Int(i128::from(flow.bytes)),
-        Part::Int(i128::from(flow.packets)),
+        Part::Unsigned(flow.bytes),
+        Part::Unsigned(flow.packets),
         Part::nonzero(flow.bytes_out),
         Part::nonzero(flow.packets_out),
         Part::opt_time(start),
@@ -405,14 +405,21 @@ pub(super) fn emit_interfaces(
     msg: &MessageView<'_>, partition: &str, exporter_ip: &str,
     indexes: [i32; 2], time_us: i64, outputs: &mut TransformOutputs,
 ) {
+    if indexes.iter().all(|&index| index <= 0) {
+        return;
+    }
     let epoch = time_us.div_euclid(60_000_000);
+    let mut suffix = wire::StackStr::<21>::new();
+    suffix.push_byte(b':');
+    suffix.push_i64(epoch);
+    let mut key_buf = wire::StackStr::<128>::new();
+    let prefix_fits = key_buf.push_str("nfif:") && key_buf.push_str(partition)
+        && key_buf.push_byte(b':') && key_buf.push_str(exporter_ip) && key_buf.push_byte(b':');
+    let prefix_len = key_buf.as_bytes().len();
     for if_idx in indexes {
         if if_idx > 0 {
-            let mut key_buf = wire::StackStr::<128>::new();
-            let fits = key_buf.push_str("nfif:") && key_buf.push_str(partition)
-                && key_buf.push_byte(b':') && key_buf.push_str(exporter_ip)
-                && key_buf.push_byte(b':') && key_buf.push_i64(i64::from(if_idx))
-                && key_buf.push_byte(b':') && key_buf.push_i64(epoch);
+            key_buf.truncate(prefix_len);
+            let fits = prefix_fits && key_buf.push_u64(if_idx as u64) && key_buf.push_str(suffix.as_str());
             let full;
             let key_str = if fits {
                 key_buf.as_str()

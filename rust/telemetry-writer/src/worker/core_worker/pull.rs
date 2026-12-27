@@ -186,6 +186,7 @@ impl CoreWorker {
         let now = Instant::now();
         let cutover_open = self.cutover_gate.is_open();
         let mut all_bound = true;
+        let mut attempts = 0;
         for bi in 0..self.bindings.len() {
             if self.shutting_down() {
                 return false;
@@ -199,7 +200,18 @@ impl CoreWorker {
                 }
                 continue;
             }
-            if self.bindings[bi].session.is_none() && !self.try_bind(io, bi).await {
+            if self.bindings[bi].session.is_some() {
+                continue;
+            }
+            if Instant::now() < self.bindings[bi].next_bind_at {
+                all_bound = false;
+                continue;
+            }
+            if attempts >= 64 || now.elapsed() >= Duration::from_millis(250) {
+                return false;
+            }
+            attempts += 1;
+            if !self.try_bind(io, bi).await {
                 all_bound = false;
             }
         }
@@ -228,12 +240,14 @@ impl CoreWorker {
         let len = self.bindings.len();
         let start = self.next_poll_binding % len;
         let mut any = false;
+        let mut budget_full = false;
         let turn = Instant::now();
+        let budget = self.leases.remaining().unwrap_or(MAX_IDLE_WAIT).min(MAX_IDLE_WAIT);
         for offset in 0..len {
             if self.shutting_down()
                 || !self.health.is_ready()
                 || self.pending_pubs.is_saturated()
-                || self.leases.remaining() == Some(Duration::ZERO)
+                || turn.elapsed() >= budget
             {
                 break;
             }
@@ -250,8 +264,8 @@ impl CoreWorker {
             if self.bindings[bi].session.is_none() {
                 continue;
             }
-            any |= self.pull_and_ingest(io, bi).await;
-            if any && turn.elapsed() >= MAX_IDLE_WAIT {
+            any |= self.pull_and_ingest(io, bi, &mut budget_full).await;
+            if turn.elapsed() >= budget {
                 self.next_poll_binding = (bi + 1) % len;
                 return any;
             }
@@ -262,9 +276,6 @@ impl CoreWorker {
 
     async fn try_bind(&mut self, io: &mut Io, bi: usize) -> bool {
         let now = Instant::now();
-        if now < self.bindings[bi].next_bind_at {
-            return false;
-        }
         let binding = self.bindings[bi].binding;
         let ordered_single_worker = if binding.block_leased {
             let Some(block_id) = self.bindings[bi].lease_block_id else {
@@ -331,7 +342,7 @@ impl CoreWorker {
     }
 
     /// Returns `true` when at least one message was processed.
-    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize) -> bool {
+    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, budget_full: &mut bool) -> bool {
         let mut processed = 0usize;
         let max_msgs = self.max_in_flight_messages[bi];
         let max_bytes = self.max_in_flight_bytes[bi];
@@ -352,7 +363,16 @@ impl CoreWorker {
                     }
                     return processed > 0;
                 }
+                if *budget_full {
+                    return processed > 0;
+                }
                 let (mut usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
+                if usage.total_messages() >= self.worker_max_in_flight_messages
+                    || usage.total_bytes() >= self.worker_max_in_flight_bytes
+                {
+                    *budget_full = true;
+                    return processed > 0;
+                }
                 let idle = self.bindings[bi].pending.1 == 0;
                 if !idle || session.capacity().oversize_floor().is_some() {
                     usage.reservation_shares = 1;

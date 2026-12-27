@@ -32,7 +32,6 @@ mod settings;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -312,7 +311,7 @@ impl CoreWorker {
     /// committed, immediately `-NAK` everything else in a reserved tail slice,
     /// and hand off held block leases.
     async fn drain(&mut self, io: &mut Io) -> Instant {
-        self.metrics.ready.store(false, Ordering::Release);
+        self.metrics.clear_bindings();
         info!(worker_id = self.worker_id, "worker draining");
         self.stop_pulls();
         let now = Instant::now();
@@ -454,7 +453,7 @@ impl CoreWorker {
         };
         let ready =
             nats_ok && snapshots_ok && self.store_ready && bindings_ok && !self.shutting_down();
-        let was = self.metrics.ready.swap(ready, Ordering::AcqRel);
+        let was = self.metrics.set_readiness(nats_ok, snapshots_ok, self.store_ready, bindings_ok && !self.shutting_down());
         if was != ready {
             info!(
                 worker_id = self.worker_id,

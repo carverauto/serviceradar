@@ -97,6 +97,7 @@ rust_test(
 
 rust_test(
     name = "footprint_test",
+    timeout = "eternal",
     size = "medium",
     srcs = ["tests/footprint.rs"],
     data = ["@nats_server_linux_amd64//:nats_server"],

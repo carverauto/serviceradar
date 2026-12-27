@@ -162,10 +162,9 @@ impl ReplicaServices {
     }
 
     async fn publish_metrics(&self, js: &async_nats::jetstream::Context) {
-        let workers = self.health.worker_snapshots();
-        let totals = super::health::aggregate(&workers);
         let now = unix_now_ms();
         let mut report = self.health.report();
+        let totals = super::health::aggregate(&report.workers);
         report.required_streams = super::core_worker::required_durables(
             &self.config.consumer_base,
             &self.config.active_datasets(),
@@ -195,10 +194,10 @@ impl ReplicaServices {
         };
         let lanes = serde_json::json!({
             "replica_id": self.config.replica_id,
-            "ready": self.health.is_ready(),
-            "cutover_open": self.cutover_gate.is_open(),
+            "ready": report.ready,
+            "cutover_open": report.cutover_open,
             "totals": totals,
-            "workers": workers,
+            "workers": report.workers,
             "reported_at_unix_ms": now,
         });
 

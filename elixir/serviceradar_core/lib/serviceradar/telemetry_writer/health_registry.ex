@@ -36,6 +36,8 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
     :clock_fun,
     rpc_subject: @seasonal,
     required_streams: [],
+    shared_streams: [],
+    cutover_open: false,
     stale_after_ms: @default_stale_after_ms,
     prune_interval_ms: @default_prune_interval_ms,
     replicas: %{}
@@ -57,15 +59,18 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       subscribe_fun: Keyword.get(opts, :subscribe_fun),
       connect_fun: Keyword.get(opts, :connect_fun),
       clock_fun: Keyword.get(opts, :clock_fun, fn -> System.system_time(:millisecond) end),
-      required_streams:
-        opts
-        |> Keyword.get_lazy(:required_streams, &ServiceRadar.TelemetryWriter.StateStreamSpec.writer_durables/0)
-        |> Enum.map(&to_string/1)
-        |> Enum.uniq(),
+      required_streams: inventory(opts, true),
+      shared_streams: inventory(opts, false),
       stale_after_ms: Keyword.get(opts, :stale_after_ms, @default_stale_after_ms),
       prune_interval_ms: Keyword.get(opts, :prune_interval_ms, @default_prune_interval_ms),
       replicas: %{}
     }
+  end
+
+  defp inventory(opts, open) do
+    opts
+    |> Keyword.get_lazy(:required_streams, fn -> ServiceRadar.TelemetryWriter.StateStreamSpec.writer_durables(open) end)
+    |> normalize_string_list()
   end
 
   def start_link(opts \\ []) do
@@ -100,6 +105,11 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       replica_id: replica_id,
       ready: fetch(payload, :ready, false) == true and not shutting_down?,
       shutting_down: shutting_down?,
+      nats_ok: fetch(payload, :nats_ok, nil),
+      snapshots_ok: fetch(payload, :snapshots_ok, nil),
+      store_ready: fetch(payload, :store_ready, nil),
+      bindings_ok: fetch(payload, :bindings_ok, nil),
+      readiness_reason: fetch(payload, :readiness_reason, nil),
       cutover_open: fetch(payload, :cutover_open, nil),
       reported_at_ms: non_neg_int(fetch(payload, :reported_at_unix_ms, nil)),
       leaf_source_messages: non_neg_int(fetch(payload, :leaf_source_messages, 0)) || 0,
@@ -120,7 +130,8 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
       last_seen_at_ms: seen_at_ms
     }
 
-    %{state | replicas: Map.put(state.replicas, replica_id, entry)}
+    %{state | replicas: Map.put(state.replicas, replica_id, entry),
+              cutover_open: state.cutover_open or entry.cutover_open == true}
   end
 
   @doc "Removes replicas whose heartbeat is older than `stale_after_ms`."
@@ -151,7 +162,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
     required_streams =
       case Keyword.fetch(opts, :required_streams) do
         {:ok, list} when is_list(list) -> list |> Enum.map(&to_string/1) |> Enum.uniq()
-        _ -> state.required_streams
+        _ -> if state.cutover_open, do: state.required_streams, else: state.shared_streams
       end
 
     replicas =

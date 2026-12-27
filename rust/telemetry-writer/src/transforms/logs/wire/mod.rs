@@ -280,6 +280,12 @@ impl<const N: usize> StackStr<N> {
     }
 
     #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(self.as_str().is_char_boundary(len));
+        self.len = len;
+    }
+
+    #[inline]
     pub(crate) fn as_str(&self) -> &str {
         // Only valid UTF-8 is pushed into `StackStr`.
         unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len]) }
