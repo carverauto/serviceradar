@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
   @moduledoc false
 
   alias ServiceRadarWebNG.AlertActions
+  alias ServiceRadarWebNG.Diagnostics.MtrOptions
   alias ServiceRadarWebNG.Diagnostics.MtrRunner
 
   def paths do
@@ -299,7 +300,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "properties" => %{
           "agent_id" => %{"type" => "string"},
           "target" => %{"type" => "string"},
-          "protocol" => %{"type" => "string", "enum" => ["icmp", "udp", "tcp"]}
+          "protocol" => %{"type" => "string", "enum" => MtrOptions.protocols()}
         }
       },
       "MtrBulkRunRequest" => %{
@@ -316,8 +317,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
             "items" => %{"type" => "string", "minLength" => 1}
           },
           "target_query" => %{"type" => "string"},
-          "protocol" => %{"type" => "string", "enum" => ["icmp", "udp", "tcp"]},
-          "execution_profile" => %{"type" => "string", "enum" => ["fast", "balanced", "deep"]},
+          "protocol" => %{"type" => "string", "enum" => MtrOptions.protocols()},
+          "execution_profile" => %{"type" => "string", "enum" => MtrOptions.execution_profiles()},
           "concurrency" => %{"type" => "integer", "minimum" => 1, "maximum" => 256},
           "selector_limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 500},
           "tcp_port" => %{
@@ -334,10 +335,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "additionalProperties" => false,
         "required" => ["alert_ids"],
         "properties" => %{
-          "alert_ids" => %{
-            "type" => "array",
-            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
-          },
+          "alert_ids" => alert_ids_schema(),
           "note" => %{"type" => "string"}
         }
       },
@@ -346,10 +344,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "additionalProperties" => false,
         "required" => ["alert_ids"],
         "properties" => %{
-          "alert_ids" => %{
-            "type" => "array",
-            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
-          }
+          "alert_ids" => alert_ids_schema()
         }
       },
       "AlertBulkSnoozeRequest" => %{
@@ -357,10 +352,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "additionalProperties" => false,
         "required" => ["alert_ids", "duration"],
         "properties" => %{
-          "alert_ids" => %{
-            "type" => "array",
-            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
-          },
+          "alert_ids" => alert_ids_schema(),
           "duration" => %{
             "type" => "string",
             "enum" => Enum.map(AlertActions.snooze_options(), & &1.value) ++ [AlertActions.custom_snooze_value()]
@@ -453,6 +445,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "packet_length" => %{"type" => "integer", "minimum" => 64, "maximum" => 65_507}
         }
       }
+    }
+  end
+
+  defp alert_ids_schema do
+    %{
+      "type" => "array",
+      "minItems" => 1,
+      "maxItems" => AlertActions.bulk_limit(),
+      "description" => "At most #{AlertActions.bulk_limit()} distinct alert IDs; duplicates are ignored.",
+      "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
     }
   end
 

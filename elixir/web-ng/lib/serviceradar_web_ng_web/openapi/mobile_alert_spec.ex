@@ -49,18 +49,18 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
     %{
       "MobileAlertSnoozeRequest" => object(%{duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value))}),
       "MobileAlertBulkRequest" => %{
-        object(%{alert_ids: array(canonical_uuid()), note: string()})
+        object(%{alert_ids: alert_ids(), note: string()})
         | required: [:alert_ids],
           additionalProperties: false
       },
       "MobileAlertBulkUnsnoozeRequest" => %{
-        object(%{alert_ids: array(canonical_uuid())})
+        object(%{alert_ids: alert_ids()})
         | required: [:alert_ids],
           additionalProperties: false
       },
       "MobileAlertBulkSnoozeRequest" => %{
         object(%{
-          alert_ids: array(canonical_uuid()),
+          alert_ids: alert_ids(),
           duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value) ++ [AlertActions.custom_snooze_value()]),
           custom_minutes: %Schema{
             description:
@@ -92,6 +92,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
           },
           alert: alert()
         })
+    }
+  end
+
+  defp alert_ids do
+    %Schema{
+      type: :array,
+      minItems: 1,
+      maxItems: AlertActions.bulk_limit(),
+      items: canonical_uuid(),
+      description: "At most #{AlertActions.bulk_limit()} distinct alert IDs; duplicates are ignored."
     }
   end
 

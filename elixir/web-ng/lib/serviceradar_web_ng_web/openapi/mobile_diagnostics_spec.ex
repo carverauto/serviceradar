@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
   alias OpenApiSpex.Operation
   alias OpenApiSpex.PathItem
   alias OpenApiSpex.Schema
+  alias ServiceRadarWebNG.Diagnostics.MtrOptions
   alias ServiceRadarWebNG.Diagnostics.MtrRunner
 
   @spec paths(String.t()) :: map()
@@ -39,7 +40,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
         object(%{
           agent_id: string("Agent UID that executes the trace"),
           target: string("Target hostname or IP address"),
-          protocol: one_of(["icmp", "udp", "tcp"])
+          protocol: one_of(MtrOptions.protocols())
         })
         | required: [:agent_id, :target],
           additionalProperties: false
@@ -54,8 +55,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
             items: %Schema{type: :string, minLength: 1}
           },
           target_query: string("SRQL query selecting target devices"),
-          protocol: one_of(["icmp", "udp", "tcp"]),
-          execution_profile: one_of(["fast", "balanced", "deep"]),
+          protocol: one_of(MtrOptions.protocols()),
+          execution_profile: one_of(MtrOptions.execution_profiles()),
           concurrency: %Schema{type: :integer, minimum: 1, maximum: 256},
           selector_limit: %Schema{type: :integer, minimum: 1, maximum: 500},
           tcp_port: %Schema{type: :integer, minimum: 1, maximum: 65_535, description: "Requires protocol tcp."},
