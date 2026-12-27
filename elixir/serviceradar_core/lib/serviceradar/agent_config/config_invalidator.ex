@@ -90,6 +90,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
          ),
        push: Keyword.get(opts, :push, &ServiceRadar.Edge.AgentCommandBus.push_config_for_type/2),
        cache: Keyword.get(opts, :cache, &ConfigCache.invalidate/1),
+       partition_cache: Keyword.get(opts, :partition_cache, &ConfigCache.invalidate/3),
        schedule: Keyword.get(opts, :schedule, &default_schedule/2),
        task_supervisor:
          Keyword.get(
@@ -119,8 +120,10 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     {:noreply, note_invalidate(state, :snmp, [], MapSet.new([{:partition, partition}]))}
   end
 
-  def handle_info({:agent_disconnected_in_partition, _agent_id, partition}, state)
-      when is_binary(partition) and partition != "" do
+  def handle_info({event, _agent_id, partition}, state)
+      when event in [:agent_connected_in_partition, :agent_disconnected_in_partition] and
+             is_binary(partition) and
+             partition != "" do
     {:noreply, note_invalidate(state, :snmp, [], MapSet.new([{:partition, partition}]))}
   end
 
@@ -175,6 +178,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     heap_words = state.max_heap_words
     push = state.push
     cache = state.cache
+    partition_cache = state.partition_cache
     callers = slot.callers || []
 
     # The worker waits until it is monitored. A worker that died before
@@ -197,7 +201,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
         Process.put(:"$callers", callers)
       end
 
-      run_invalidation(config_type, slot.scope, cache, push)
+      run_invalidation(config_type, slot.scope, {cache, partition_cache}, push)
 
       memory =
         case Process.info(self(), :memory) do
@@ -317,12 +321,12 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
   defp normalize_scope(%MapSet{} = scope), do: scope
   defp normalize_scope(_scope), do: :all_online
 
-  defp run_invalidation(config_type, :all_online, cache, push) do
+  defp run_invalidation(config_type, :all_online, {cache, _partition_cache}, push) do
     cache.(config_type)
     push.(config_type, :all_online)
   end
 
-  defp run_invalidation(config_type, %MapSet{} = scope, cache, push) do
+  defp run_invalidation(config_type, %MapSet{} = scope, {cache, partition_cache}, push) do
     {partitions, others} = Enum.split_with(scope, &match?({:partition, _}, &1))
     partitions = partitions |> Enum.map(&elem(&1, 1)) |> Enum.sort()
 
@@ -333,7 +337,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
       others == [] ->
         Enum.each(partitions, fn partition ->
-          invalidate_partition_cache(cache, config_type, partition)
+          partition_cache.(config_type, partition, :all_online)
           push.(config_type, {:partition, partition, :all_online})
         end)
 
@@ -345,19 +349,6 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
         end)
 
         push.(config_type, MapSet.new(others))
-    end
-  end
-
-  defp invalidate_partition_cache(cache, config_type, partition) do
-    cond do
-      is_function(cache, 3) ->
-        cache.(config_type, partition, :all_online)
-
-      cache == (&ConfigCache.invalidate/1) ->
-        ConfigCache.invalidate(config_type, partition, :all_online)
-
-      true ->
-        cache.(config_type)
     end
   end
 

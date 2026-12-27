@@ -1752,6 +1752,120 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert config_a["targets"] == []
     end
 
+    @tag :integration
+    test "query and explicit targets polled on a preferred alias keep the device's affinity",
+         %{actor: actor, unique: unique, template: template} do
+      agent_b = "agent-alias-b-#{unique}"
+      alias_host = "10.77.0.1"
+      tag_val = "dedup-alias-#{unique}"
+
+      agent_a =
+        Enum.find_value(1..50, fn i ->
+          candidate = "agent-alias-a-#{unique}-#{i}"
+          pool = Enum.sort([candidate, agent_b])
+
+          if SNMPCompiler.target_owner_agent("host:" <> alias_host, nil, pool) == candidate,
+            do: candidate
+        end)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:alias-#{unique}",
+          hostname: "alias-#{unique}.example.com",
+          ip: "203.0.113.77",
+          agent_id: agent_b,
+          tags: %{"alias_group" => tag_val}
+        })
+
+      {:ok, alias_state} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: device.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: alias_host,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _confirmed} =
+        DeviceAliasState.record_sighting(alias_state, %{confirm_threshold: 1}, actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Alias Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          target_query: ~s(in:devices tags.alias_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, target} =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "AliasExplicit#{unique}",
+            host: alias_host,
+            snmp_profile_id: profile.id,
+            version: :v2c,
+            community: "public"
+          },
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, _oid} =
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{name: "ifInOctets", oid: ".1.3.6.1.2.1.2.2.1.10.1", snmp_target_id: target.id},
+          actor: actor
+        )
+        |> Ash.create(actor: actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert config_a["targets"] == []
+      assert [%{"host" => ^alias_host}] = config_b["targets"]
+    end
+
+    @tag :integration
+    test "an online agent without the snmp capability never owns targets",
+         %{actor: actor, unique: unique, partition: partition, template: template} do
+      agent_a = "agent-cap-a-#{unique}"
+      agent_c = "agent-cap-c-#{unique}"
+      tag_val = "dedup-cap-#{unique}"
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:cap-#{unique}",
+          hostname: "cap-#{unique}.example.com",
+          ip: "198.51.100.90",
+          agent_id: agent_c,
+          tags: %{"cap_group" => tag_val}
+        })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Cap Default #{unique}",
+          target_query: ~s(in:devices tags.cap_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      _session_a = register_online_agent_session!(partition, agent_a)
+      _session_c = register_online_agent_session!(partition, agent_c, ["sysmon"])
+
+      {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
+
+      assert Enum.map(config_a["targets"], & &1["host"]) == [device.ip]
+    end
+
     defp create_dedup_device(actor, attrs) do
       now = DateTime.utc_now()
 
@@ -1784,13 +1898,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       |> Ash.create(actor: actor)
     end
 
-    defp register_online_agent_session!(partition, agent_id) do
+    defp register_online_agent_session!(partition, agent_id, capabilities \\ ["snmp"]) do
       name =
         ProcessRegistry.via({:agent_control, partition, agent_id, node()}, %{
           agent_id: agent_id,
           partition_id: partition,
           gateway_node: node(),
-          capabilities: ["snmp"],
+          capabilities: capabilities,
           connected_at: DateTime.utc_now()
         })
 

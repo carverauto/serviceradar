@@ -64,18 +64,27 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxyTest do
   end
 
   test "an agent stays connected while another of its control sessions is live", ctx do
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
+    agent_id = ctx.agent_id
     connect_agent(ctx)
     first = start_control_session!(ctx)
+    assert_receive {:agent_connected_in_partition, ^agent_id, "partition-a"}, 1_000
     # One live session per principal, so the second is the same agent in another partition.
     second = start_control_session!(%{ctx | partition_id: "partition-b"})
+    assert_receive {:agent_connected_in_partition, ^agent_id, "partition-b"}, 1_000
 
     kill_and_await(first)
     # Serialize behind the proxy's handling of the first session's exit.
     :ok = AgentRegistryProxy.sweep_stale_agents()
     assert agent_status(ctx.agent_id) == :connected
+    assert_receive {:agent_disconnected_in_partition, ^agent_id, "partition-a"}, 1_000
+    refute_received {:agent_disconnected, ^agent_id}
 
     kill_and_await(second)
     assert_eventually(fn -> agent_status(ctx.agent_id) == :disconnected end)
+    assert_receive {:agent_disconnected, ^agent_id}, 1_000
+    assert_receive {:agent_disconnected_in_partition, ^agent_id, "partition-b"}, 1_000
+    refute_received {:agent_disconnected_in_partition, ^agent_id, "partition-a"}
   end
 
   test "a push from an agent with no session does not make it routable", ctx do

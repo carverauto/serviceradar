@@ -383,7 +383,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
 
     {pid, server} =
       start_invalidator(parent,
-        cache: fn type, partition, agents ->
+        partition_cache: fn type, partition, agents ->
           send(parent, {:cache_partition, type, partition, agents})
           :ok
         end,
@@ -423,7 +423,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     Phoenix.PubSub.broadcast(
       ServiceRadar.PubSub,
       "agent:registrations",
-      {:agent_registered, %{agent_id: "agent-02", partition_id: "part-b"}}
+      {:agent_connected_in_partition, "agent-02", "part-b"}
     )
 
     fire_when_scheduled(server)
