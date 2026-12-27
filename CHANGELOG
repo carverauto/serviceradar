@@ -11,6 +11,50 @@
   that fits the summary, replaces credentials in addresses and proxy
   values, and reports a cache directory that cannot be created. Matching
   stored playbooks to repository links reads only their IDs and paths.
+- The failure text of a Git catalog sync, on the settings page and in the
+  core log, shows the path of the cache directory, or of the repository's
+  clone in it, as `<cache>`. The rest of a path stays visible, as in
+  `<cache>/.git/index.lock`.
+- Credentials that contain spaces are now replaced in full by
+  `<credentials>` in that text. If an address in the message, or the address
+  Git uses for the repository, holds credentials, a host named by a
+  connection error is shown as `<host>`, without its port, unless one of
+  those addresses or the configured one shows that host. If a line is long
+  enough that Git may have cut it, everything from the start of an address
+  or proxy value to the end of the line is hidden.
+
+## Devices
+
+- Search links built from a stored value now match that value exactly when it
+  starts with `<` or `>` or contains `%`. This covers "Find similar" in the
+  All Metadata section, the "By Type" and "By Vendor" cards on the Devices
+  page and the value lists they open, and the dashboard links for nearly full
+  datastores without a device. These links search for a one-item list, such
+  as `vendor_name:("<unknown>")`. Before, SRQL read a leading `<` or `>` as a
+  comparison and `%` as a wildcard.
+- The visual query builder no longer edits a list that it would write back
+  with a different meaning, such as a list in square brackets or single
+  quotes, or one with an item that contains a space or `%` or starts with `<`
+  or `>`. It marks the query as "Limited" and leaves the text as it is unless
+  you click "Replace query". "Include deleted" on the Devices page also keeps
+  such a list as written.
+- The device total and "Select all matching filter" on the Devices page now
+  use quoted and list values as written. Before, they collapsed repeated
+  spaces in a value and dropped words in it such as `limit:10`.
+- The All Metadata section on a device no longer lists `armis_device_url` and
+  `sync_service_path`, the two link targets that the page adds itself. They
+  are also left out of the key count and "Copy JSON".
+
+## FieldSurvey
+
+- FieldSurvey room artifact uploads and the `rf-observations`,
+  `pose-samples`, and `spectrum-observations` stream connections under
+  `/v1/field-survey/:session_id` no longer return 500 when session metadata
+  headers are omitted or when `X-FieldSurvey-Tags` is sent. All session
+  metadata headers are optional. An omitted field keeps the value already
+  stored for the session, or stays empty if there is none.
+- `X-FieldSurvey-Tags` accepts tags separated by commas or semicolons and
+  stores a repeated tag once.
 
 ## Linux package upgrades
 
@@ -28,6 +72,55 @@
   directory before restarting the service.
 - The post-install scripts still accept `/var`, `/var/lib`, `/var/log`, and
   `/etc` themselves as symbolic links.
+
+## Remote access
+
+- Viewing, closing or streaming a remote-access session, desktop WebRTC
+  signaling, and listing or requesting file transfers now answer
+  `404 remote_access_session_not_found` when the session does not exist, when
+  another user requested it, and when the caller has no permission for its
+  protocol. An id that matched no session answered 422 before (500 on the
+  stream endpoint), a session of a protocol without permission 403, and
+  desktop signaling for an SSH session the caller may not see 422. A caller
+  without the endpoint's own permission still gets 403 for every id.
+- Listing the file transfers of an SSH session now needs
+  `devices.remote_access.ssh.open` as well as
+  `devices.remote_access.files.list`. Before,
+  `devices.remote_access.rdp.open` was accepted in place of the SSH
+  permission.
+- Viewing, exporting or deleting a recording and reading its events now
+  answer `404 remote_access_recording_not_found` for an id that matches no
+  recording (422 before) and for a recording of a protocol the caller has no
+  permission for (403 before). This includes callers with
+  `devices.remote_access.recordings.view_all`. The recordings page in settings
+  shows "Recording was not found" for an id that does not exist.
+- While RDP remote access is disabled, desktop WebRTC signaling now checks the
+  caller's permission, the request and the session first. It answers 403, 400
+  or `404 remote_access_session_not_found` accordingly, and
+  `404 not_found` with "RDP remote access is not enabled" only for a session
+  the caller may use. Before, every signed-in request got that last answer.
+
+## Scans and validation runs
+
+- An ad-hoc scan that cannot be dispatched, for example because its agent
+  is offline, now ends with status `failed` in the scan history and in
+  `GET /api/v1/scans/{id}`. Scans started from the scan page or by a
+  validation run previously stayed `pending`.
+- When some missing devices cannot be added to inventory from the scan page,
+  the page now keeps their addresses in the missing list and shows how many
+  were added and how many failed. An address that belongs to an existing
+  device with a different address counts as failed.
+- When a validation run cannot dispatch a scan to an agent, that agent's
+  `coverage` entry now has the `state` value `not_dispatched` and a `reason`,
+  which is `targets_not_in_inventory` or the dispatch error. The `state` was
+  previously left at `pending`. If the run is still evaluated, the agent's
+  entry in `inputs` gives the same `reason`.
+- When every dispatch of a validation run fails, the run's `error` now lists
+  the reasons separated by `; `. It no longer uses a bracketed list or names
+  the addresses that are not in inventory.
+- Validation runs now report `inputs`, `verdict` and `status` for each
+  submitted address separately. Addresses that resolve to the same device
+  previously all received the result of one of them.
 
 # ServiceRadar v1.15.1
 
