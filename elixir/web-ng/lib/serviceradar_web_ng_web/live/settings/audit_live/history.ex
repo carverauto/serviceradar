@@ -49,9 +49,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
       |> assign(:action_filter, nil)
       |> assign(:actor_filter, nil)
       |> assign(:selected_version, nil)
-      |> load_versions()
+      |> assign(:versions, [])
+      |> assign(:actor_users, %{})
+      |> assign(:loading?, true)
 
-    {:ok, socket}
+    {:ok, if(connected?(socket), do: load_versions(socket), else: socket)}
   end
 
   @impl true
@@ -146,9 +148,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
       socket
       |> assign(:versions, versions)
+      |> assign(:loading?, false)
       |> assign_actor_users()
     else
-      assign(socket, :versions, [])
+      assign(socket, versions: [], loading?: false)
     end
   end
 
@@ -381,13 +384,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
                     <td class="px-4 py-2 font-mono text-xs">{entry.version.version_source_id}</td>
                   </tr>
                 <% end %>
-                <%= if Enum.empty?(@versions) do %>
-                  <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
-                      No version history for the current filters.
-                    </td>
-                  </tr>
-                <% end %>
+                <tr :if={@loading?}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    Loading version history.
+                  </td>
+                </tr>
+                <tr :if={!@loading? and @versions == []}>
+                  <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+                    No version history for the current filters.
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
