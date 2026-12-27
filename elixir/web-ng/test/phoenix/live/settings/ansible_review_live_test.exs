@@ -58,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     end
 
     def list_binding_templates(_scope, _controller_id) do
-      get(:templates, {:ok, catalog()})
+      Agent.get(agent(), &Map.get(&1, :templates, {:ok, catalog()}))
     end
 
     defp catalog do
@@ -94,7 +94,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     def put(key, value), do: Agent.update(agent(), &Map.put(&1, key, value))
 
     defp get(key), do: Agent.get(agent(), &Map.fetch!(&1, key))
-    defp get(key, default), do: Agent.get(agent(), &Map.get(&1, key, default))
 
     defp pop(key) do
       Agent.get_and_update(agent(), fn state ->
