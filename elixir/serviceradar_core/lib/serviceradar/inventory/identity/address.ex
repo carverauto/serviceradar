@@ -140,8 +140,8 @@ defmodule ServiceRadar.Inventory.Identity.Address do
   end
 
   defp with_mapped_form(text, {a, b, c, d}) do
-    high = (a <<< 8) ||| b
-    low = (c <<< 8) ||| d
+    high = a <<< 8 ||| b
+    low = c <<< 8 ||| d
     hex = &(&1 |> Integer.to_string(16) |> String.downcase())
     padded = &(&1 |> hex.() |> String.pad_leading(4, "0"))
 
@@ -152,6 +152,7 @@ defmodule ServiceRadar.Inventory.Identity.Address do
       "::ffff:#{padded.(high)}:#{padded.(low)}"
     ])
   end
+
   defp with_mapped_form(text, _ipv6), do: [text]
 
   @doc "True for a routable IPv4 (rank 40 or higher): the address a device presents when it has one."

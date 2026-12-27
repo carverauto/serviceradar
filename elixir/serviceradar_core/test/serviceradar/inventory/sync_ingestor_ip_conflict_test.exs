@@ -125,8 +125,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     } do
       n = rem(System.unique_integer([:positive]), 254) + 1
       arg = if String.contains?(unquote(reported), "~B"), do: n, else: Integer.to_string(n, 16)
-      stored = :io_lib.format(unquote(stored), [arg]) |> to_string() |> String.downcase()
-      reported = :io_lib.format(unquote(reported), [arg]) |> to_string() |> String.downcase()
+      stored = unquote(stored) |> :io_lib.format([arg]) |> to_string() |> String.downcase()
+      reported = unquote(reported) |> :io_lib.format([arg]) |> to_string() |> String.downcase()
       integration_id = "integration-#{System.unique_integer([:positive])}"
       holder_uid = "sr:" <> Ecto.UUID.generate()
 
@@ -158,10 +158,12 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
 
       assert incoming_uid != holder_uid
 
-      assert Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
-               [holder_uid, incoming_uid]
-             ]).rows
-             |> Map.new(fn [uid, ip] -> {uid, ip} end) == %{
+      assert Map.new(
+               Repo.query!("SELECT uid, ip FROM platform.ocsf_devices WHERE uid = ANY($1)", [
+                 [holder_uid, incoming_uid]
+               ]).rows,
+               fn [uid, ip] -> {uid, ip} end
+             ) == %{
                holder_uid => stored,
                incoming_uid => nil
              }
@@ -207,7 +209,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
       |> Map.new(fn [uid, ip, seen] -> {uid, {ip, naive_seconds(seen)}} end)
 
     assert {^own, own_seen} = rows[own_uid]
-    assert NaiveDateTime.compare(own_seen, long_ago) == :gt
+    assert NaiveDateTime.after?(own_seen, long_ago)
     assert rows[other_uid] == {other, long_ago}
   end
 

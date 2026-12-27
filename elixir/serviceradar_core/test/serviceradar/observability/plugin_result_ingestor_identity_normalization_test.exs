@@ -102,7 +102,8 @@ defmodule ServiceRadar.Observability.PluginResultIngestorIdentityNormalizationTe
                     "inventory_id" => 3,
                     "host_id" => 55,
                     "host_name" => "awx-san-#{mode}",
-                    "variables" => ~s({"ansible_host":"192.0.2.55","ansible_password":"synthetic-secret"})
+                    "variables" =>
+                      ~s({"ansible_host":"192.0.2.55","ansible_password":"synthetic-secret"})
                   }
                 }
               }
@@ -119,7 +120,11 @@ defmodule ServiceRadar.Observability.PluginResultIngestorIdentityNormalizationTe
       assert result == :ok
 
       lower_bound =
-        DateTime.add(observed_at, -PluginResultSlot.allocation_window_microseconds(), :microsecond)
+        DateTime.add(
+          observed_at,
+          -PluginResultSlot.allocation_window_microseconds(),
+          :microsecond
+        )
 
       [[details]] =
         Repo.query!(
@@ -136,5 +141,4 @@ defmodule ServiceRadar.Observability.PluginResultIngestorIdentityNormalizationTe
       assert details =~ "192.0.2.55"
     end
   end
-
 end

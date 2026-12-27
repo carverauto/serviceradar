@@ -432,14 +432,15 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
          %{actor: actor, suffix: suffix} do
       hw_mac = mac(suffix, 9)
 
-      payload = awx_discovery_payload(%{
-        "hostname" => "unkeyed-#{suffix}",
-        "type" => "host",
-        "metadata" => %{
-          "mac_addresses" => [hw_mac],
-          "awx" => %{"host_name" => "unkeyed-#{suffix}"}
-        }
-      })
+      payload =
+        awx_discovery_payload(%{
+          "hostname" => "unkeyed-#{suffix}",
+          "type" => "host",
+          "metadata" => %{
+            "mac_addresses" => [hw_mac],
+            "awx" => %{"host_name" => "unkeyed-#{suffix}"}
+          }
+        })
 
       assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
       assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
@@ -456,6 +457,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                ).rows
 
       assert live?(uid)
+
       assert Repo.query!(
                """
                SELECT 1 FROM platform.device_identifiers
@@ -496,7 +498,14 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
     test "Q6a: folded Armis and AWX updates attribute active-IP conflict to Armis regardless of order",
          %{actor: actor, suffix: suffix} do
       ip = test_ip()
-      _holder = create_device!(actor, %{ip: ip, hostname: "holder-#{suffix}", discovery_sources: ["sweep"]})
+
+      _holder =
+        create_device!(actor, %{
+          ip: ip,
+          hostname: "holder-#{suffix}",
+          discovery_sources: ["sweep"]
+        })
+
       for {order, nic} <- [armis_first: 7, awx_first: 10] do
         hw_mac = mac(suffix, nic)
         armis_id = "armis-#{suffix}-#{order}"
@@ -534,7 +543,11 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
           }
         }
 
-        updates = if order == :armis_first, do: [armis_update, awx_update], else: [awx_update, armis_update]
+        updates =
+          if order == :armis_first,
+            do: [armis_update, awx_update],
+            else: [awx_update, armis_update]
+
         assert :ok = SyncIngestor.ingest_updates(updates, actor: actor)
 
         assert [["armis", "armis_device_id", ^armis_id]] =
@@ -636,45 +649,53 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       end
     end
 
-    test "Q6b: two AWX memberships on one device both stay indexed", %{actor: actor, suffix: suffix} do
+    test "Q6b: two AWX memberships on one device both stay indexed", %{
+      actor: actor,
+      suffix: suffix
+    } do
       ctrl_a = Ecto.UUID.generate()
       ctrl_b = Ecto.UUID.generate()
       hw_mac = mac(suffix, 8)
 
-      payload_a = awx_discovery_payload(%{
-        "hostname" => "dual-#{suffix}",
-        "type" => "host",
-        "metadata" => %{
-          "integration_id" => "awx:v2:#{ctrl_a}:host:11",
-          "mac_addresses" => [hw_mac],
-          "awx" => %{
-            "controller_id" => ctrl_a,
-            "inventory_id" => 1,
-            "host_id" => 11,
-            "host_name" => "dual-#{suffix}"
+      payload_a =
+        awx_discovery_payload(%{
+          "hostname" => "dual-#{suffix}",
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => "awx:v2:#{ctrl_a}:host:11",
+            "mac_addresses" => [hw_mac],
+            "awx" => %{
+              "controller_id" => ctrl_a,
+              "inventory_id" => 1,
+              "host_id" => 11,
+              "host_name" => "dual-#{suffix}"
+            }
           }
-        }
-      })
+        })
 
-      payload_b = awx_discovery_payload(%{
-        "hostname" => "dual-#{suffix}",
-        "type" => "host",
-        "metadata" => %{
-          "integration_id" => "awx:v2:#{ctrl_b}:host:22",
-          "mac_addresses" => [hw_mac],
-          "awx" => %{
-            "controller_id" => ctrl_b,
-            "inventory_id" => 2,
-            "host_id" => 22,
-            "host_name" => "dual-#{suffix}"
+      payload_b =
+        awx_discovery_payload(%{
+          "hostname" => "dual-#{suffix}",
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => "awx:v2:#{ctrl_b}:host:22",
+            "mac_addresses" => [hw_mac],
+            "awx" => %{
+              "controller_id" => ctrl_b,
+              "inventory_id" => 2,
+              "host_id" => 22,
+              "host_name" => "dual-#{suffix}"
+            }
           }
-        }
-      })
+        })
 
-      assert :ok = DeviceDiscoveryIngestor.ingest(payload_a, %{partition: "default"}, actor: actor)
+      assert :ok =
+               DeviceDiscoveryIngestor.ingest(payload_a, %{partition: "default"}, actor: actor)
+
       owner_a = integration_owner("awx:v2:#{ctrl_a}:host:11")
 
-      assert :ok = DeviceDiscoveryIngestor.ingest(payload_b, %{partition: "default"}, actor: actor)
+      assert :ok =
+               DeviceDiscoveryIngestor.ingest(payload_b, %{partition: "default"}, actor: actor)
 
       assert integration_owner("awx:v2:#{ctrl_a}:host:11") == owner_a
       assert integration_owner("awx:v2:#{ctrl_b}:host:22") == owner_a
@@ -743,6 +764,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
       assert_not_merged(awx_uid, guest_uid)
       assert integration_owner(integration_id) == awx_uid
+
       assert Repo.query!(
                "SELECT 1 FROM platform.device_identifiers WHERE device_id = $1 AND identifier_type = 'mac'",
                [awx_uid]
@@ -1429,15 +1451,17 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert device_ip(awx_uid) in [ipv4, ipv6]
 
       aliases =
-        Repo.query!(
-          """
-          SELECT alias_value FROM platform.device_alias_states
-          WHERE device_id = $1 AND alias_type = 'ip'
-            AND state IN ('detected', 'confirmed', 'updated')
-          """,
-          [awx_uid]
-        ).rows
-        |> MapSet.new(fn [value] -> value end)
+        MapSet.new(
+          Repo.query!(
+            """
+            SELECT alias_value FROM platform.device_alias_states
+            WHERE device_id = $1 AND alias_type = 'ip'
+              AND state IN ('detected', 'confirmed', 'updated')
+            """,
+            [awx_uid]
+          ).rows,
+          fn [value] -> value end
+        )
 
       assert MapSet.subset?(MapSet.new([ipv4, ipv6]), aliases)
     end
@@ -1821,6 +1845,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
         assert :ok =
                  DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
         assert_not_merged(awx_uid, holder_uid)
 
         assert device_ip(holder_uid) == stored
@@ -1837,6 +1862,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
          %{actor: actor, suffix: suffix} do
       tail =
         suffix |> rem(0xFFFF_FFFF_FFFF) |> Integer.to_string(16) |> String.pad_leading(12, "0")
+
       awx_uid = "sr:00000000-0000-4000-8000-" <> String.downcase(tail)
       holder_uid = "sr:ffffffff-0000-4000-8000-" <> String.downcase(tail)
       integration_id = "awx:v2:ctrl-#{suffix}:host:#{suffix}"
@@ -1893,6 +1919,8 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
     test "task 3.8 migration archives live awx:host: rows and strips metadata references idempotently",
          %{actor: actor, suffix: suffix} do
+      alias ServiceRadar.Repo.Migrations.ArchiveAwxNameKeyedIdentifiers
+
       migration_path =
         Path.expand(
           "../../../priv/repo/migrations/20261227040000_archive_awx_name_keyed_identifiers.exs",
@@ -1900,8 +1928,6 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
         )
 
       Code.require_file(migration_path)
-      alias ServiceRadar.Repo.Migrations.ArchiveAwxNameKeyedIdentifiers
-
       legacy_a = "awx:host:mig-a-#{suffix}.example.com"
       legacy_b = "awx:host:mig-b-#{suffix}.example.com"
       keep_v2 = "awx:v2:ctrl-keep-#{suffix}:host:77"
@@ -1959,6 +1985,8 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
                  [id_row]
                ).rows
 
+      # Two spellings of one address (RFC 4291 sections 2.2 and 2.5.5.2): what the holder stores,
+      # and what AWX reports.
       live_meta = device_metadata(live_uid)
       refute Map.has_key?(live_meta, "integration_id")
       assert live_meta["legacy_integration_ids"] == [keep_v2]
@@ -1971,8 +1999,6 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
     end
   end
 
-  # Two spellings of one address (RFC 4291 sections 2.2 and 2.5.5.2): what the holder stores,
-  # and what AWX reports.
   defp equivalent_addresses(:expanded_ipv6, suffix),
     do: {"2001:db8:0:0:0:0:1:#{hextet(suffix)}", "2001:db8::1:#{hextet(suffix)}"}
 

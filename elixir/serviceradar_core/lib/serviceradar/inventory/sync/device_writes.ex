@@ -1227,17 +1227,18 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     canonical =
       if Enum.any?(ips, &String.contains?(&1, ":")) do
-        from(d in active_ip_holders(),
-          where:
-            like(d.ip, "%:%") and
-              fragment(
-                "(CASE WHEN pg_input_is_valid(split_part(split_part(btrim(?), '%', 1), '/', 1), 'inet') THEN split_part(split_part(btrim(?), '%', 1), '/', 1)::inet END) = ANY(CAST(? AS text[])::inet[])",
-                d.ip,
-                d.ip,
-                ^values
-              )
+        Repo.all(
+          from(d in active_ip_holders(),
+            where:
+              like(d.ip, "%:%") and
+                fragment(
+                  "(CASE WHEN pg_input_is_valid(split_part(split_part(btrim(?), '%', 1), '/', 1), 'inet') THEN split_part(split_part(btrim(?), '%', 1), '/', 1)::inet END) = ANY(CAST(? AS text[])::inet[])",
+                  d.ip,
+                  d.ip,
+                  ^values
+                )
+          )
         )
-        |> Repo.all()
       else
         []
       end
@@ -1600,9 +1601,9 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
              do: Map.update(address_claims, uid, [addr_claim], &Enum.uniq([addr_claim | &1])),
              else: address_claims
            ),
-           if(refused != [],
-             do: Map.update(awx_refused, uid, refused, &Enum.uniq(&1 ++ refused)),
-             else: awx_refused
+           if(refused == [],
+             do: awx_refused,
+             else: Map.update(awx_refused, uid, refused, &Enum.uniq(&1 ++ refused))
            )}
       end)
 

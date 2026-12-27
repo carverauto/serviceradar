@@ -404,6 +404,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     end
 
     interface_records = apply_uid_remap_to_interface_records(interface_records, remap)
+
     resolved_updates =
       resolved_updates
       |> Aliases.strip_refused_awx_aliases(awx_refused)

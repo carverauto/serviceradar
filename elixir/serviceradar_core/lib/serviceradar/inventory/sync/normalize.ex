@@ -433,15 +433,13 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       Map.reject(metadata, fn {key, value} ->
         key_str = if is_binary(key), do: key, else: to_string(key)
 
-        cond do
-          key_str == "_alias_last_seen_ip" ->
-            is_binary(value) and alias_address_key(value) == target
-
-          true ->
-            Enum.any?(@alias_ip_key_prefixes, fn prefix ->
-              String.starts_with?(key_str, prefix) and
-                alias_address_key(String.replace_prefix(key_str, prefix, "")) == target
-            end)
+        if key_str == "_alias_last_seen_ip" do
+          is_binary(value) and alias_address_key(value) == target
+        else
+          Enum.any?(@alias_ip_key_prefixes, fn prefix ->
+            String.starts_with?(key_str, prefix) and
+              alias_address_key(String.replace_prefix(key_str, prefix, "")) == target
+          end)
         end
       end)
     end

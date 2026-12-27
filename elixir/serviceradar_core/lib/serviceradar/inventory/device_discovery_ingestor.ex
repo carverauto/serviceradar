@@ -545,12 +545,20 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp sync_devices_if_present(updates, context, device_sync) do
     case device_sync.(updates, context) do
-      :ok -> {:ok, [], 0}
-      {:ok, effects} when context.serialize_awx? and is_list(effects) -> {:ok, effects, 0}
+      :ok ->
+        {:ok, [], 0}
+
+      {:ok, effects} when context.serialize_awx? and is_list(effects) ->
+        {:ok, effects, 0}
+
       {:ok, effects, extra_skipped} when is_list(effects) and is_integer(extra_skipped) ->
         {:ok, effects, extra_skipped}
-      {:error, _reason} = error -> error
-      other -> {:error, {:invalid_device_sync_result, other}}
+
+      {:error, _reason} = error ->
+        error
+
+      other ->
+        {:error, {:invalid_device_sync_result, other}}
     end
   end
 
@@ -1224,6 +1232,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         merged_input
         |> split_mac_fields()
         |> HypervisorEnrichmentIngestor.extract_awx_proxmox_info()
+
       ansible_host = extract_allowed_ansible_host(base, device)
 
       sanitized_meta =
@@ -1339,7 +1348,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp apply_awx_proxmox_info(base, info) do
-    apply_extracted_awx_info(base, info, nil)
+    base
+    |> apply_extracted_awx_info(info, nil)
     |> strip_awx_variables()
   end
 
@@ -1496,7 +1506,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         awx_attachment(owner_uid, false, owner_guest)
 
       [holder] ->
-        claim_type = if(holder.guest_match?, do: :managed_child_asset, else: :host_inventory_record)
+        claim_type =
+          if(holder.guest_match?, do: :managed_child_asset, else: :host_inventory_record)
+
         claimable? = DeviceClaimPolicy.reusable_for_claim?(holder.device, claim_type)
 
         cond do
@@ -1766,7 +1778,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
           &match?([_, _ | _], &1)
         )
 
-      record_ambiguous_mac_owners(named |> Enum.sort() |> Enum.take(2), nil, partition, mac)
+      named |> Enum.sort() |> Enum.take(2) |> record_ambiguous_mac_owners(nil, partition, mac)
     end)
   end
 
@@ -1875,7 +1887,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp apply_awx_mac_decision(update, metadata, entry) do
-    metadata = Map.reject(metadata, fn {k, _v} -> is_binary(k) and String.starts_with?(k, "alt_mac:") end)
+    metadata =
+      Map.reject(metadata, fn {k, _v} -> is_binary(k) and String.starts_with?(k, "alt_mac:") end)
 
     if entry.macs_refused? or entry.admissible_macs == [] do
       {Map.put(update, "mac", nil), retain_awx_mac_evidence(metadata, MapSet.new())}
@@ -2364,16 +2377,16 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         by_vmid =
           rows
           |> Enum.map(fn [
-                              uid,
-                              agent_id,
-                              discovery_sources,
-                              metadata,
-                              provider_ref,
-                              vmid,
-                              node_name,
-                              nic_macs,
-                              interfaces
-                            ] ->
+                           uid,
+                           agent_id,
+                           discovery_sources,
+                           metadata,
+                           provider_ref,
+                           vmid,
+                           node_name,
+                           nic_macs,
+                           interfaces
+                         ] ->
             %{
               uid: uid,
               device: holder_device(uid, agent_id, discovery_sources, metadata),

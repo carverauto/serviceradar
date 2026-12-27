@@ -399,7 +399,7 @@ defmodule ServiceRadar.Inventory.IntegrationIdentity do
          host_id when is_integer(host_id) <- positive_int(Map.get(awx, "host_id")) do
       entry =
         awx
-        |> Map.drop(["variables"])
+        |> Map.delete("variables")
         |> Map.merge(%{
           "controller_id" => controller_id,
           "inventory_id" => inventory_id,
