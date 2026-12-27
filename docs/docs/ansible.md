@@ -408,18 +408,16 @@ The binding filter reflects whether a catalog row carries an AWX job-template ID
 
 ### Launch against multiple devices
 
-1. Visit `/devices`.
-2. Tick the checkbox on each device you want to target. Canonical launch revalidates AWX membership and rejects ineligible targets before persistence or dispatch.
-3. Click **Launch Playbook** in the bulk-action toolbar. This control is governed only by `ansible.runs.launch`; **Run Action** is a separate non-Ansible workflow governed by `northbound.actions.launch`.
-4. ServiceRadar navigates to `/ansible/launch?devices=...` pre-filled with your selection.
+1. On `/devices`, select the checkbox beside each device and choose **Run playbook**. To run on one device, use the play icon beside its name.
+2. Review the exact selection and choose a playbook. Each device needs an approved membership for the same controller and inventory. Select individual rows even when a search matches your entire group.
+3. Choose **Check** for a dry run when supported. Choose **Run on N devices** to apply changes. Review the count and device names before submitting.
 
 The Launch page validates the targets:
 
 - Each target needs an [approved AWX membership](#5-approve-awx-memberships) in the selected inventory.
 - All devices must point at the same AWX controller. Mixed-controller selections are rejected with a clear error.
 
-**Run Action** lists provider-neutral, non-Ansible actions only. In the web UI,
-start Ansible execution through **Launch Playbook** and its reviewed typed inputs.
+The toolbar requires `ansible.runs.launch`. **Run Action** lists provider-neutral, non-Ansible actions only. In the web UI, start Ansible execution through **Run playbook** and its reviewed typed inputs.
 
 ### Launch against a single device
 
@@ -432,7 +430,7 @@ Clicking it opens the launch flow with that device pre-filled. Launches from the
 1. **Targets**: read-only summary of selected canonical devices.
 2. **AWX playbook**: the picker contains only parse-valid AWX-sourced catalog rows. Selecting one resolves its current approved binding and the exact durable AWX memberships for every target.
 3. **Reviewed inputs**: the form renders only typed, non-secret fields declared by the approved binding. Supported fields are text, textarea, integer, float, single choice, and multiple choice. Password fields, raw JSON/YAML, undeclared names, transport variables, and callback-control fields are never accepted from the browser. A value containing a URL with a username or password (`user@` or `user:password@` before the host) is rejected; supply that credential through a secret input instead.
-4. **Launch**: submit re-resolves the binding, memberships, current actor authority, and live AWX preflight before persisting or dispatching. On success, you're redirected to `/ansible/operations/:id`.
+4. ServiceRadar rechecks permission, membership, approval and AWX settings before dispatch. If the review changes, select the playbook again. Operators with `ansible.runs.view` go to the operation page.
 
 Before saving any execution targets, ServiceRadar checks that each device
 is still live, its AWX membership still points to it, and it has no active
@@ -448,8 +446,7 @@ moved a membership, review the surviving device and select it for a new launch.
 - **Exact target tuples**: controller, inventory, AWX host ID, durable membership, canonical device UID, membership generation, host name, address, target state, snapshot digest, and any active safety hold.
 - **Scope proof**: whether the returned AWX job, inventory, limit, revision, execution environment, credentials, dispatch markers, and host IDs matched the immutable launch snapshot.
 
-Use **Refresh** to reload the latest persisted operation, execution, and target
-evidence. This page is the complete operator-facing Ansible execution record.
+**Device progress** shows the AWX job, mode, recorded status and holds. While an operation is planned, dispatching or running, the page checks access and reloads every 15 seconds. **Refresh** also works on demand. If a device is on hold after an interrupted run, verify its state before retrying.
 
 ### List operations
 

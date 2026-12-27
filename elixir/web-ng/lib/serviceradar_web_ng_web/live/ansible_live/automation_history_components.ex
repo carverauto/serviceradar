@@ -35,6 +35,32 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponents do
         </.ui_button>
       </header>
 
+      <section id="device-progress" aria-live="polite" class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-lg font-semibold">Device progress</h2>
+          <span
+            :if={@bundle.operation.state in [:planned, :dispatching, :running]}
+            class="text-sm text-sr-muted"
+          >
+            Refreshes every 15 seconds
+          </span>
+        </div>
+        <div :for={child <- @bundle.executions} class="sr-ui-card card-border bg-sr-surface p-4">
+          <p class="text-sm text-sr-muted">
+            {controller_name(child.controller)} · {if child.check_mode, do: "Check", else: "Run"} · {if child.awx_job_id,
+              do: "AWX job #{child.awx_job_id}",
+              else: "Awaiting job evidence"}
+          </p>
+          <div :for={target <- child.targets} class="flex flex-wrap items-center gap-3 py-2">
+            <span class="font-medium break-all">{target.host_name}</span>
+            <span class={target_badge_classes(target.status)}>{target.status}</span>
+            <span :if={target.active_hold} class="text-sm font-medium">
+              On hold · Verify the device state before retrying
+            </span>
+          </div>
+        </div>
+      </section>
+
       <.state_alert state={@bundle.operation.state} subject="Operation" />
 
       <section

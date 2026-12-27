@@ -215,6 +215,25 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
     refute_receive {:secure_launch, _, _}
   end
 
+  test "stale preview cannot authorize the current binding" do
+    opts = [resolver_adapter: FakeAdapter, launcher: FakeLauncher, now: @now]
+    targets = ["sr:one", "sr:two"]
+    assert {:ok, review} = SecureLaunchService.prepare(actor(), targets, @playbook_id, opts)
+
+    for stale <- [nil, %{review | binding_version: 9999}, %{review | device_uids: ["sr:one"]}] do
+      assert {:error, :review_changed} =
+               SecureLaunchService.launch(
+                 actor(),
+                 targets,
+                 @playbook_id,
+                 %{},
+                 Keyword.put(opts, :reviewed_resolution, stale)
+               )
+    end
+
+    refute_receive {:secure_launch, _, _}
+  end
+
   test "launches only canonical binding-declared typed inputs with the human actor" do
     assert {:ok, %{operation: %{id: _id}}} =
              SecureLaunchService.launch(

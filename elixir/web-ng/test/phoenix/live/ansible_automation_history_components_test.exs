@@ -26,6 +26,11 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.AutomationHistoryComponentsTest do
       |> LazyHTML.from_fragment()
 
     assert Enum.count(LazyHTML.query(document, "#secure-ansible-operation-detail")) == 1
+    progress = document |> LazyHTML.query("#device-progress") |> LazyHTML.text()
+    assert progress =~ "farm01-web01"
+    assert progress =~ "AWX job 77"
+    assert progress =~ "On hold"
+    refute progress =~ "Refreshes every"
     assert Enum.count(LazyHTML.query(document, "[data-testid=secure-target-tuples]")) == 1
     assert Enum.count(LazyHTML.query(document, "[data-testid=scope-proof-verified]")) == 1
     assert Enum.count(LazyHTML.query(document, "[data-testid=secure-target-hold]")) == 1

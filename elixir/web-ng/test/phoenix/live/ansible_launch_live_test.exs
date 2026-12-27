@@ -77,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
     assert has_element?(view, ".sr-ops-page-title", "Launch Ansible playbook")
     assert html =~ "camera-01"
     assert html =~ "Canonical UID"
-    assert html =~ "Reviewed launch contract"
+    assert html =~ "Choose a playbook"
     assert html =~ "Operation history"
     assert html =~ ~s(id="secure-ansible-launch-form")
     assert html =~ ~s(id="secure-ansible-launch-submit")
@@ -115,7 +115,12 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
              "Binding approved"
            )
 
-    assert has_element?(view, "#secure-ansible-launch-submit:not([disabled])")
+    assert has_element?(view, "#secure-ansible-launch-submit[value=run]:not([disabled])", "Run on 1 device")
+    assert has_element?(view, "#secure-ansible-check-submit[value=check]", "Check")
+    assert render_submit(view, "launch", %{"playbook_id" => playbook.id}) =~ "choose Check or Run"
+
+    assert render_submit(view, "launch", %{"playbook_id" => Ash.UUID.generate(), "mode" => "run"}) =~
+             "choose Check or Run"
   end
 
   defp seed_secure_launch_fixture do
@@ -170,6 +175,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLaunchLiveTest do
       credentials: [%{"id" => 1, "kind" => "ssh"}],
       machine_credential_id: 1,
       run_mode_supported: true,
+      check_mode_supported: true,
       ask_inventory_on_launch: true,
       ask_limit_on_launch: true,
       ask_job_type_on_launch: true,
