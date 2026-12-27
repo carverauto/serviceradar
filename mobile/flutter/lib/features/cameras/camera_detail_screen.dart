@@ -1474,9 +1474,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final showInlineRecording =
         _isRecordingMode &&
         !_isNativeExternalPipActive &&
+        !_isActiveRecordingFailed &&
         _pendingDartHlsPosition == null &&
         player != null &&
-        player.isInitialized;
+        player.isInitialized &&
+        !player.hasError;
     final showPipIndicator = _isRecordingMode
         ? showNativePip && !_isActiveRecordingFailed
         : _pipController.isPipActive && !_pipController.isInPipWindow;

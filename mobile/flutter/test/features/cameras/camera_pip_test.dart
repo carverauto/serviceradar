@@ -2374,11 +2374,20 @@ void main() {
         final h = await _RecordingHarness.mount(
           tester,
           platform: TargetPlatform.iOS,
+          overlayDetectionOffset: const Duration(seconds: 15),
+        );
+        final inlineVideo = find.byKey(const ValueKey('pip_fake_hls'));
+        final overlay = find.byKey(
+          const ValueKey<String>('camera_detection_overlay'),
         );
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         final player = h.hlsFactory.created.single;
+        player.currentPosition = const Duration(seconds: 15);
+        await tester.pump();
+        expect(inlineVideo, findsOneWidget);
+        expect(overlay, findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
@@ -2403,6 +2412,10 @@ void main() {
         await tester.pump();
         expect(find.text('Could not play this recording.'), findsOneWidget);
         expect(player.isPlaying, isFalse);
+        expect(player.position, const Duration(seconds: 15));
+        expect(inlineVideo, findsNothing);
+        expect(overlay, findsNothing);
+        expect(_stageSnapshot, findsNothing);
       },
     );
 
