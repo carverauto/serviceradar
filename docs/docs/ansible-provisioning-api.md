@@ -36,7 +36,8 @@ routes; an empty API bearer scope grants no configuration access.
 | Submit an operation | `ansible.runs.launch` and `ansible.runs.view` |
 | Resolve agents or a group | `ansible.runs.launch` and `devices.view` |
 | Weekly delegations | See [Ansible schedule permissions](./ansible.md#rbac-reference). |
-| Approve memberships or release them from quarantine; prepare, create, or revoke bindings | `ansible.controllers.manage` |
+| Approve memberships, release them from quarantine, or revoke bindings | `ansible.controllers.manage` |
+| Prepare or create bindings | `ansible.controllers.manage`, plus [additional permissions for extended approvals](./ansible.md#binding-lifetime) |
 
 If a change requires `settings.credentials.manage` and the caller lacks it,
 the API returns a validation error on the affected controller or repository
@@ -44,9 +45,10 @@ field. Clearing an optional reference with JSON `null` requires only the
 usual update permissions in the table. For repositories that includes
 `ansible.catalog.view` because the API reads the repository before writing.
 
-Agent and group resolution, all weekly routes, operation preparation and launch,
-and membership and binding mutations require a human principal. Requests
-associated with an OAuth client are rejected for these actions.
+All weekly routes require a human principal. The same rule applies when you
+resolve agents or groups, prepare, launch or cancel an operation, or change
+memberships or bindings. These actions reject requests associated with an
+OAuth client.
 Configuration CRUD can use an appropriately scoped OAuth client.
 
 An administrator signed in to the web UI can approve memberships and review,
