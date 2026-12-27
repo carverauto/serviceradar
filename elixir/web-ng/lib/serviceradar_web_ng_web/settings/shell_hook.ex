@@ -111,8 +111,7 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
     end
   end
 
-  defp maybe_load_stats(socket, %{has_own_stats: true}, false),
-    do: assign(socket, :settings_stats, :suppressed)
+  defp maybe_load_stats(socket, %{has_own_stats: true}, false), do: assign(socket, :settings_stats, :suppressed)
 
   defp maybe_load_stats(socket, _view, false), do: socket
 
