@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicket
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
+  alias ServiceRadarWebNGWeb.Plugs.RequireInteractiveUserSession
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
@@ -183,6 +184,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_current_scope_for_user)
     plug(:set_ash_actor)
     plug(:require_authenticated_user_api)
+  end
+
+  # Rejects `typ: "api"` OAuth/CLI/mobile bearer tokens and static/Ash API keys,
+  # requiring an interactive user session (`typ: "access"`).
+  pipeline :interactive_user_only do
+    plug(RequireInteractiveUserSession)
   end
 
   # Signed-in API routes that answer in a format other than JSON: the Horizon
@@ -1114,6 +1121,61 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/ansible-template-bindings/prepare", AnsibleAutomationController, :prepare_binding)
     post("/ansible-template-bindings", AnsibleAutomationController, :create_binding)
     post("/ansible-template-bindings/:id/revoke", AnsibleAutomationController, :revoke_binding)
+
+    # Sessions & Identity Security admin/RBAC/audit-attributed routes (M3.3).
+    post("/users/:id/password", UserController, :set_password)
+    get("/cli-auth-policy", CliAuthPolicyController, :show)
+    put("/cli-auth-policy", CliAuthPolicyController, :update)
+    get("/auth/lockouts", AuthLockoutController, :index)
+    post("/auth/lockouts/:id/unlock", AuthLockoutController, :unlock)
+    get("/user-groups", UserGroupController, :index)
+    post("/user-groups", UserGroupController, :create)
+    patch("/user-groups/:id", UserGroupController, :update)
+    delete("/user-groups/:id", UserGroupController, :delete)
+    post("/user-groups/:id/members", UserGroupController, :add_member)
+    delete("/user-groups/:id/members/:user_id", UserGroupController, :remove_member)
+    put("/user-groups/:id/homepage", UserGroupController, :update_homepage)
+    put("/user-groups/:id/role-profile", RbacGrantController, :assign_role_profile)
+    delete("/user-groups/:id/role-profile", RbacGrantController, :clear_role_profile)
+    get("/user-groups/:id/dashboard-grants", RbacGrantController, :list_dashboard_grants)
+    post("/user-groups/:id/dashboard-grants", RbacGrantController, :grant_dashboard)
+    delete("/user-groups/:id/dashboard-grants/:target_id", RbacGrantController, :revoke_dashboard)
+  end
+
+  # CLI sessions management requires active user-bound credentials (rejects static API keys).
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api])
+
+    get("/cli-sessions", CliSessionController, :index)
+    delete("/cli-sessions/:jti", CliSessionController, :delete)
+  end
+
+  # Interactive-user-only self-service, MCP session, and mobile device APIs (M3.3).
+  # Explicitly rejects `typ: "api"` OAuth tokens and static API keys.
+  scope "/api/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
+
+    get("/mcp-sessions", McpSessionController, :index)
+    delete("/mcp-sessions/:id", McpSessionController, :delete)
+
+    get("/mobile-devices", MobileDeviceController, :index)
+    delete("/mobile-devices/:id", MobileDeviceController, :delete)
+
+    get("/user/preferences", UserPreferencesController, :show)
+    patch("/user/preferences", UserPreferencesController, :update)
+    put("/user/email", UserPreferencesController, :update_email)
+    put("/user/password", UserPreferencesController, :update_password)
+
+    get("/user/api-credentials", UserApiCredentialController, :index)
+    post("/user/api-credentials", UserApiCredentialController, :create)
+    post("/user/api-credentials/:id/revoke", UserApiCredentialController, :revoke)
+    delete("/user/api-credentials/:id", UserApiCredentialController, :delete)
+
+    get("/user/docs-search-credentials", UserApiCredentialController, :index_docs_search)
+    post("/user/docs-search-credentials", UserApiCredentialController, :create_docs_search)
+    post("/user/docs-search-credentials/:id/rotate", UserApiCredentialController, :rotate_docs_search)
+    post("/user/docs-search-credentials/:id/revoke", UserApiCredentialController, :revoke_docs_search)
+    delete("/user/docs-search-credentials/:id", UserApiCredentialController, :delete_docs_search)
   end
 
   scope "/api/admin", ServiceRadarWebNGWeb.Api do

@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
 
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec
   alias ServiceRadarWebNGWeb.OpenAPI.AnsibleRepositorySpec
+  alias ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec
 
   @portal_doc_version "v1"
   @portal_doc_surface "admin"
@@ -15,8 +16,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
     base_document()
     |> Map.update!("paths", &Map.merge(&1, AnsibleRepositorySpec.paths()))
     |> Map.update!("paths", &Map.merge(&1, AnsibleAutomationSpec.paths()))
+    |> Map.update!("paths", &Map.merge(&1, IdentitySecuritySpec.paths()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleRepositorySpec.schemas()))
     |> update_in(["components", "schemas"], &Map.merge(&1, AnsibleAutomationSpec.schemas()))
+    |> update_in(["components", "schemas"], &Map.merge(&1, IdentitySecuritySpec.schemas()))
     |> portal_metadata()
   end
 
@@ -80,6 +83,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             "type" => "apiKey",
             "in" => "cookie",
             "name" => "_serviceradar_web_ng_key"
+          },
+          "csrfToken" => %{
+            "type" => "apiKey",
+            "in" => "header",
+            "name" => "x-csrf-token"
           },
           "bearerAuth" => %{
             "type" => "http",

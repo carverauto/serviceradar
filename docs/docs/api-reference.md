@@ -6,20 +6,25 @@ title: API Reference
 
 ServiceRadar exposes a JSON HTTP API served by the ServiceRadar web
 application. This page explains how to authenticate and how to run queries
-against the API. The full, browsable specification is published at
-[`/api/`](/api/).
+against the API. Browse the [API catalog](/api/). For session management,
+account settings, CLI policy, lockouts, user groups, grants and password
+resets, use the OpenAPI document served by your ServiceRadar instance at
+`/api/docs/v1/admin/openapi.json`. It includes both admin and self-service
+operations.
 
 ## Authentication
 
-Every API request must be authenticated. There are two supported methods:
+Check the operation's security requirements before choosing a credential.
+Most requests use a session or a bearer token.
 
 - **Session** — when the API is called from a logged-in browser session, the
   existing session cookie is used automatically. This is what the
   ServiceRadar UI itself relies on.
-- **API credentials** — for CLI tools, scripts, and external integrations,
-  use a bearer token. Create one in the ServiceRadar UI under **Settings →
-  API Credentials** (`/settings/api-credentials`), then send it on each
-  request:
+- **API credentials** - For scripts and integrations, create an OAuth client
+  under **Settings > API Credentials** (`/settings/api-credentials`) or through
+  the [self-service API](#session-and-account-management). Exchange its client
+  ID and secret at `POST /oauth/token` with `grant_type=client_credentials`.
+  Send the returned access token on each request:
 
   ```
   Authorization: Bearer <your-token>
@@ -29,7 +34,22 @@ Treat API tokens like passwords: store them in a secret manager or
 environment variable, never in source control.
 
 To let an IDE or agent use those credentials over the Model Context
-Protocol, add the `mcp` scope and see [MCP Integration](./mcp-integration.md).
+Protocol, add the `mcp` scope and see the
+[client credentials example](./mcp-integration.md#client-credentials-automation).
+
+### Session and account management
+
+CLI session management and the identity administration endpoints require
+credentials tied to an active user. Both the token scope and the user's
+permissions must allow the operation. Static API keys cannot authorize it.
+
+The MCP session, mobile device and self-service account endpoints
+(`/api/v1/mcp-sessions`, `/api/v1/mobile-devices` and `/api/v1/user/*`)
+require an interactive user session. API keys and OAuth
+API tokens cannot substitute for that session. For cookie-authenticated
+changes, send the session's CSRF token in `x-csrf-token`. To change your
+email, password or personal credentials, first reauthenticate in the same
+browser session to enter sudo mode.
 
 ## Rate limits
 
@@ -38,7 +58,8 @@ minute (`api_user`), kept for each combination of client IP and authenticated
 user, so people behind one office address do not use up each other's budget.
 The budget covers queries, the SRQL catalog, devices, camera and Proxmox console
 sessions, recordings and their playlists, spatial endpoints, `/api/mobile/v1/*`
-mobile app endpoints, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
+mobile app endpoints, MCP session and mobile device management,
+`/api/v1/user/*`, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
 declarative checks and catalog requests, session keepalive, and
 `/api/remote-access/*` session, WebRTC signaling, file-transfer, host-key,
 recording, and desktop-target requests. Changing endpoints or tokens does not
@@ -48,8 +69,8 @@ Content security policy reports and northbound action callbacks carry no
 signed-in user. Together they share 120 requests a minute per client IP
 (`api_default`). Sign-in and token requests have the limits below.
 
-Separately declared scopes such as `/api/admin` are not covered by these
-budgets. [Camera snapshots](./camera-recording.md#camera-snapshots) use a
+These budgets exclude `/api/admin` and `/api/v1/cli-sessions`.
+[Camera snapshots](./camera-recording.md#camera-snapshots) use a
 separate `camera_snapshot` budget shared across cameras for each combination of
 client IP and authenticated user. With more than one web-ng replica, each
 replica counts on its own.
