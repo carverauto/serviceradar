@@ -53,10 +53,19 @@ socket lifecycle and process context into bounded maps/ring buffers, which the R
 service consumes into an in-memory attribution cache. This is the primary source for
 PID/TGID/UID/GID/comm/socket tuples and avoids hot-path `/proc/net/tcp` walks.
 
-AF_XDP is used for low-overhead packet/flow capture and classification where enabled
-and supported by the host interface. AF_XDP does not identify the owning process by
-itself; it supplies efficient packet/flow visibility that user space correlates with
-the eBPF attribution cache.
+At startup, Netprobe selects a capture method for each interface in
+`capture_interfaces`. Both methods feed the same DPI and fingerprinting pipeline.
+
+- On an IPv4 or IPv6 default-route interface and its underlying devices (such as
+  a VLAN parent or bond member), a traffic control (TC) tap copies bounded samples
+  of TCP and UDP payload traffic on ingress and egress. Packets continue through
+  the host stack, so a single-NIC host can capture traffic on its primary interface.
+- For other interfaces, use only dedicated capture or mirror ports. XDP redirects
+  incoming frames to AF_XDP sockets, which can prevent delivery to the host stack.
+
+If Netprobe cannot open the tap's perf buffers, it logs `netprobe TC packet tap disabled`.
+The affected interfaces lose payload inspection. Process attribution, passive
+device census, p0f SYN fingerprinting and any active mDNS collection continue.
 
 Cold-path `/proc` reads are reserved for metadata that the kernel events do not carry
 directly, such as process command line and cgroup/container hints. These reads must be

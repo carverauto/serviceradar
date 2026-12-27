@@ -21,9 +21,11 @@ Programs:
   `xsk_sockets` at the interface's `xsk_slot_bases` entry plus that queue, so
   queues of different interfaces never share a slot. Frames from other
   interfaces or queues, or without a registered socket, pass to the kernel
-  stack.
+  stack. The socket must match the actual receive queue, so a flow hash
+  cannot select the slot.
 - `netprobe_tc_packet_tap`: tail-call target (slot 1 of `tc_tail_calls`) for
-  default-route interfaces carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
+  both TC ingress and egress via `netprobe_tc_syn_signature` on interfaces
+  carrying `INTERFACE_FLAG_TC_TAP`. Emits bounded
   `PacketTapMeta || packet_bytes` samples (up to 2048 bytes) for L4
   payload-bearing TCP/UDP packets to the unpinned `packet_tap` perf event array,
   gated by a per-flow budget, and always returns `TC_ACT_OK`. The budget is
@@ -78,12 +80,11 @@ chmods both `/sys/fs/bpf/serviceradar` and the `netprobe` leaf to mode `0700`
 before privilege drop. The later loader work pins these maps under that
 directory.
 
-TCP SYN signatures are emitted to the `tcp_syn_signatures` ring buffer for the
-one-minor-version migration window and to the license-clean `p0f_signatures`
-ring buffer for the in-tree p0f matcher. The p0f record carries the canonical
-5-tuple plus `source_endpoint` so userspace can preserve which endpoint sent the
-SYN after canonicalization. It also carries the kprobe-encoded p0f string,
-observed timestamp, and ABI version.
+The `tcp_syn_signatures` ring buffer carries raw SYN observations. Userspace
+builds the p0f signature from the TCP/IP fields and correlates payload evidence
+by interface index, canonical 5-tuple and sending endpoint (`source_endpoint`).
+The initial sequence number helps distinguish retransmissions from new
+connections that reuse the tuple.
 
 The `flow_table` key is `(interface_index, canonical 5-tuple)` so flow-cache
 pressure is scoped to the interface that owns the TC attachment. The `flow_to_pid`
@@ -93,11 +94,6 @@ lexicographically smaller endpoint first, so both directions of a connection
 share one logical flow; `FlowPidRecord.local_endpoint` preserves which canonical
 endpoint belongs to the local process. Userspace DPI classification is
 recorded in `flow_table.classified_as`; zero means the flow is unclassified.
-Packet delivery to userspace never happens from TC: AF_XDP delivery comes only
-from `netprobe_xdp_ingress` on dedicated interfaces, keyed by `rx_queue_index`
-because a flow hash cannot choose the queue the kernel delivers on, and
-default-route interfaces are sampled by `netprobe_tc_packet_tap`, which only
-copies packets to `packet_tap`.
 
 `include/vmlinux.h` is generated from Ubuntu 20.04 `5.8.0-23-generic` BTF, the
 earliest supported kernel floor for the Phase 3 CO-RE work. See the
