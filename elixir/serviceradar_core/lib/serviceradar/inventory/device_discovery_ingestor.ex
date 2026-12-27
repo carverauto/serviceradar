@@ -416,7 +416,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     device_context = %{
       actor: actor,
       serialize_awx?: serialize_awx?,
-      availability_evidence: availability_observation(status)
+      availability_evidence: availability_observation(status),
+      plugin_status: status
     }
 
     with :ok <- membership_preflight.(payload, %{actor: actor}),
@@ -476,7 +477,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     if admitted_updates == [] do
       {:ok, [], awx_skipped}
     else
-      opts = [actor: context.actor, availability_evidence: context.availability_evidence]
+      opts = [
+        actor: context.actor,
+        availability_evidence: context.availability_evidence,
+        plugin_status: context.plugin_status
+      ]
 
       opts =
         if context.serialize_awx?,

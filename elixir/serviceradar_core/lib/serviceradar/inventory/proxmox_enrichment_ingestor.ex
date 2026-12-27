@@ -57,7 +57,10 @@ defmodule ServiceRadar.Inventory.ProxmoxEnrichmentIngestor do
   def ingest(payload, status, opts \\ [])
 
   def ingest(payload, status, opts) when is_list(payload) do
-    opts = Keyword.put_new_lazy(opts, :actor, fn -> SystemActor.system(:proxmox_enrichment) end)
+    opts =
+      opts
+      |> Keyword.put_new_lazy(:actor, fn -> SystemActor.system(:proxmox_enrichment) end)
+      |> Keyword.put(:plugin_status, status)
 
     payload
     |> Enum.filter(&supports?(&1, status))
@@ -95,7 +98,10 @@ defmodule ServiceRadar.Inventory.ProxmoxEnrichmentIngestor do
   end
 
   def ingest(payload, status, opts) when is_map(payload) do
-    opts = Keyword.put_new_lazy(opts, :actor, fn -> SystemActor.system(:proxmox_enrichment) end)
+    opts =
+      opts
+      |> Keyword.put_new_lazy(:actor, fn -> SystemActor.system(:proxmox_enrichment) end)
+      |> Keyword.put(:plugin_status, status)
 
     case details(payload) do
       %{"schema" => @schema} ->

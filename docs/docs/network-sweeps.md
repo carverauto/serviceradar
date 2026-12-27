@@ -256,7 +256,7 @@ A result recorded without a device still counts toward the run's host totals.
 ### Deleted Devices That a Sweep Still Finds
 
 A device that someone deletes stays deleted until someone restores it. When a
-sweep, discovery job, integration, camera plugin or agent finds it again,
+sweep, discovery job, integration, plugin or agent finds it again,
 ServiceRadar records what found it and when. A sweep records a sighting only
 when the address answers.
 
@@ -265,6 +265,15 @@ one unacknowledged sighting. Each device counts once. Devices whose reporting
 agent is online appear first, followed by the others in order of most recent
 sighting. Each row shows who deleted the device, what still finds it, and how
 the reported hostname and MAC differ from the device's own.
+
+For discovery and camera plugins, the list shows the package name and agent
+and links to the package when you can view it. During a rollout, the link
+points to the package currently assigned to that agent.
+
+Upgrade the polling agent to identify the job for all built-in discovery
+reports. Older agents can appear under their own name alone. If a later
+report identifies a job or plugin assignment, the original sighting keeps
+its reference and the new observer appears alongside it.
 
 A sweep group's page counts devices with an unacknowledged sighting from that
 group. Select a nonzero count to filter the list to those devices. You still

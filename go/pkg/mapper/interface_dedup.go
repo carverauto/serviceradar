@@ -32,6 +32,7 @@ func (e *DiscoveryEngine) upsertInterface(job *DiscoveryJob, iface *DiscoveredIn
 	job.mu.Lock()
 	defer job.mu.Unlock()
 
+	iface.Metadata = withJobMetadata(job, iface.Metadata)
 	job.portNames = nil
 	if job.interfaceMap == nil {
 		job.interfaceMap = make(map[string]*DiscoveredInterface)

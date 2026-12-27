@@ -40,9 +40,7 @@ func (e *DiscoveryEngine) publishTopologyLinks(job *DiscoveryJob, links []*Topol
 		applyTopologyEvidenceClass(link)
 		resolveLocalInterfaceName(job, link)
 		NormalizeTopologyLinkNeighborIdentity(link)
-		applyJobOptionsMetadata(job, link.Metadata)
-		link.Metadata["discovery_id"] = job.ID
-		link.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
+		link.Metadata = withJobMetadata(job, link.Metadata)
 		attachTopologyObservationV2(link)
 		prepared = append(prepared, link)
 	}
@@ -136,6 +134,20 @@ func applySourceAdapterVersion(link *TopologyLink) {
 		link.Metadata["source_adapter_version"] = "unknown.v1"
 		link.Metadata["source_adapter_family"] = "unknown"
 	}
+}
+
+// withJobMetadata names the job on a finding. Every device, interface and link passes
+// through it on its way into the job's results, so a discovery source reports only what
+// it found.
+func withJobMetadata(job *DiscoveryJob, metadata map[string]string) map[string]string {
+	if metadata == nil {
+		metadata = make(map[string]string)
+	}
+	applyJobOptionsMetadata(job, metadata)
+	metadata["discovery_id"] = job.ID
+	metadata["discovery_time"] = time.Now().Format(time.RFC3339)
+
+	return metadata
 }
 
 func applyJobOptionsMetadata(job *DiscoveryJob, metadata map[string]string) {
