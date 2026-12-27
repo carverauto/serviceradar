@@ -142,14 +142,6 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm do
         filters
       end
 
-    filters =
-      if form[:service_name_enabled].value and String.trim(form[:service_name].value || "") != "" do
-        escaped = escape_srql_value(form[:service_name].value)
-        ["service_name:\"#{escaped}\"" | filters]
-      else
-        filters
-      end
-
     base = "in:logs"
     time_filter = "time:last_1h"
 

@@ -481,7 +481,7 @@ fn emit_metrics(
                     &arena.scratch_str,
                     &arena.metric_metadata,
                     outputs,
-                );
+                )?;
             }
         }
         metric_idx += 1;

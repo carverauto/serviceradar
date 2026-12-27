@@ -21,6 +21,7 @@ mod json_zen;
 mod otlp;
 mod otlp_record;
 pub(crate) mod rules_promo;
+mod waf;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod wire;

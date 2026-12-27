@@ -221,3 +221,16 @@ fn metric_default_matches_all_and_compound_requires_metadata() {
         assert_eq!(index.match_metric(&view).into_iter().map(|m| m.rule_id).collect::<Vec<_>>(), ids);
     }
 }
+
+#[test]
+fn preview_matches_service_names_without_case_sensitive_filtering() {
+    let index = CompiledRuleIndex::compile(RuleSetSnapshot {
+        version: 1,
+        promotion_rules: vec![promo_rule("p-billing", 1, json!({"service_name":"billing"}), json!({}))],
+        ..Default::default()
+    }).unwrap();
+    for (name, count) in [("Billing", 1), ("billing-api", 0)] {
+        let log = json!({"service_name":name});
+        assert_eq!(index.match_log(&RecordView::from_log(&log)).promotions.len(), count);
+    }
+}

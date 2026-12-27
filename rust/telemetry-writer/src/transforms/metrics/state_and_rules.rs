@@ -19,14 +19,14 @@ use std::fmt::Write as _;
 
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
-    Candidate, DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key,
-    block_for_pair, candidate_id_v1, state_input, virtual_partition_for_pair,
+    DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key,
+    state_input,
 };
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
-use crate::transforms::logs::{candidate_kind, wire};
+use crate::transforms::logs::wire;
 use crate::transforms::{
-    MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
+    MessageView, TransformContext, TransformOutputs,
 };
 
 /// Borrowed SNMP fact metadata extracted from `Metric.metadata` (tag 31) and
@@ -250,7 +250,7 @@ pub(super) fn evaluate_metric_rules(
     tags_json: &str,
     metadata_json: &str,
     outputs: &mut TransformOutputs,
-) {
+) -> Result<(), wire::WireError> {
     let mut rec_id_buf = [0; 64];
     crate::transforms::ids::length_prefixed_key_id(
         &[Some(gateway_id.as_bytes()), Some(series_key.as_bytes()), Some(&timestamp_us.to_be_bytes())],
@@ -296,52 +296,8 @@ pub(super) fn evaluate_metric_rules(
                     scratch.value.root(), &scratch.json);
             });
     outputs.rule_records[slot] = scratch;
-    if matched {
-        return;
+    if !matched {
+        return Err(wire::WireError::new("invalid metric rule record"));
     }
-    let Ok(rec_val) = serde_json::from_str::<serde_json::Value>(&outputs.rule_records[slot].json) else { return };
-    let view = RecordView::from_metric(&rec_val);
-    let matches = snap.index.match_metric(&view);
-    if matches.is_empty() {
-        return;
-    }
-
-    let max_inline_bytes = ctx.candidate_inline_max_bytes();
-    let mut reference = String::new();
-    crate::transforms::candidates::metric_reference(&mut reference, (&rec_val).into(), timestamp_us);
-    let inline_payload_json = serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
-    for cand in matches {
-        let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
-        let block = block_for_pair(&cand.rule_id, &cand.group_key);
-        let kind = candidate_kind(cand.recovery_match);
-        let cid = candidate_id_v1(&cand.rule_id, rec_id, kind);
-        push_candidate_with_limit(
-            outputs,
-            Candidate {
-                candidate_id: cid.to_vec(),
-                rule_id: cand.rule_id,
-                rule_revision: cand.rule_revision,
-                kind: kind as i32,
-                group_key: cand.group_key,
-                group_values_json: serde_json::to_string(&cand.group_values)
-                    .unwrap_or_else(|_| "{}".to_owned()),
-                block: u32::from(block),
-                virtual_partition: u32::from(vp),
-                signal_type: "metric".to_owned(),
-                metric_violation_increment: i64::from(cand.metric_violation_increment.unwrap_or(0)),
-                recovery_match: cand.recovery_match,
-                record_id: rec_id.to_owned(),
-                record_timestamp_ns: timestamp_us.saturating_mul(1_000),
-                inline_payload_json: inline_payload_json.clone(),
-                truncated_to_reference: false,
-                stored_table: "timeseries_metrics".to_owned(),
-                stored_record_ref: reference.clone(),
-                rule_read_fields_json: serde_json::to_string(&cand.rule_read_fields)
-                    .unwrap_or_else(|_| "[]".to_owned()),
-                seasonal_disposition: String::new(),
-            },
-            max_inline_bytes,
-            Some(((&rec_val).into(), &cand.rule_read_fields)),
-        );
-    }
+    Ok(())
 }

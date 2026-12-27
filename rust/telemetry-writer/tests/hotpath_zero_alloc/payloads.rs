@@ -54,6 +54,27 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
     encode_bytes_field(5, &body_val, &mut log_rec); // body
     encode_bytes_field(6, &encode_kv_string("label", "service_name"), &mut log_rec);
     encode_bytes_field(6, &encode_kv_string("region", "example"), &mut log_rec);
+    if service == "SÝSLOG.example.com" {
+        for (key, value) in [
+            ("event_type", "waf.finding"),
+            ("waf.client_ip", "192.0.2.2"),
+            ("waf.request_id", "req-example"),
+            ("waf.rule_id", "example"),
+            ("waf.request_path", "/example"),
+        ] {
+            encode_bytes_field(6, &encode_kv_string(key, value), &mut log_rec);
+        }
+        let mut fields = Vec::new();
+        encode_bytes_field(1, &encode_kv_string("origin", "example"), &mut fields);
+        let mut any = Vec::new();
+        encode_bytes_field(6, &fields, &mut any);
+        let mut ingest = Vec::new();
+        encode_str_field(1, "serviceradar.ingest", &mut ingest);
+        encode_bytes_field(2, &any, &mut ingest);
+        encode_bytes_field(6, &ingest, &mut log_rec);
+    } else {
+        encode_bytes_field(6, &encode_kv_string("event_type", &"A".repeat(300)), &mut log_rec);
+    }
     encode_bytes_field(6, &encode_kv_string("source_ip", source_ip), &mut log_rec);
     encode_bytes_field(
         6,
@@ -259,17 +280,19 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
          "match":{"body_contains":"accepted connection","subject_prefix":"events."},"group_by":["port","active"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000015","enabled":true,"signal":"event",
          "match":{"subject_prefix":"events."},"group_by":["absent"]}],"log_rules":[
+        {"rule_id":"019b1000-0000-7000-8000-000000000016","enabled":true,"signal":"log",
+         "match":{"attribute_equals":{"event_type":"other"}}},
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
-         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
+         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["s\u00fdslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
          "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":["1",null],
                   "attribute_equals":{"tags.host":"host01.example.com"},
                   "device_id":"00000000-0000-4000-8000-000000000001","metadata_equals":{"region":"example"},
-                  "condition":{"threshold":0,"comparison":"gt"}},"group_by":["metric_name","device_id"]}
+                  "condition":{"threshold":0,"comparison":"GT"}},"group_by":["metric_name","device_id"]}
     ],"promotion_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000014",
-         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"syslog.example.com","body_contains":"accepted connection"},
-         "event":{"alert":true}}
+         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"s\u00fdslog.example.com","body_contains":"accepted connection"},
+         "event":{"alert":true,"metadata":{"category":"example"}}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 

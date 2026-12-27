@@ -308,9 +308,20 @@ pub(super) fn emit_promoted_event(
     let meta_json = &mut outputs.promotion_metadata;
     meta_json.clear();
     meta_json.push('{');
-    super::super::candidates::string_field(meta_json, "promotion_rule_id", rule_id);
-    super::super::candidates::string_field(meta_json, "log_id", log_id);
-    meta_json.push('}');
+    let is_waf = attributes.get("event_type").and_then(Node::as_str) == Some("waf.finding");
+    let extra = ov.get("metadata").and_then(Value::as_object);
+    for (key, value) in [("promotion_rule_id", rule_id), ("log_id", log_id)] {
+        if !extra.is_some_and(|map| map.contains_key(key)) {
+            super::super::candidates::string_field(meta_json, key, value);
+        }
+    }
+    if let Some(extra) = extra {
+        for (key, value) in extra {
+            if !is_waf || key != "security_signal" {
+                crate::transforms::candidates::node_field(meta_json, key, Node::from(value));
+            }
+        }
+    }
 
     let mut unmapped = std::mem::take(&mut outputs.promotion_unmapped);
     unmapped.clear();
@@ -333,46 +344,12 @@ pub(super) fn emit_promoted_event(
         super::super::candidates::string_field(actor, "app_name", name);
         actor.push('}');
     }
-    if let Some(extra) = ov.get("metadata").and_then(Value::as_object) {
-        let mut meta: Value = serde_json::from_str(meta_json).unwrap();
-        meta.as_object_mut().unwrap().extend(extra.clone());
-        *meta_json = meta.to_string();
-    }
-    let mut source_ip = ov.get("src_endpoint").and_then(|v| v.get("ip")?.as_str()).or(source_ip);
-    if attributes.get("event_type").and_then(Node::as_str) == Some("waf.finding") {
-        use serde_json::json;
-        source_ip = attributes.get("waf").and_then(|w| w.get("client_ip"))
-            .or_else(|| attributes.get("waf.client_ip")).and_then(Node::as_str);
-        let mut waf = Map::new();
-        if let Some(nested) = attributes.get("waf") {
-            nested.for_each_field(|key, value| {
-                waf.insert(key.to_owned(), serde_json::to_value(value).unwrap());
-            });
-        }
-        attributes.for_each_field(|key, value| {
-            if let Some(key) = key.strip_prefix("waf.") {
-                waf.insert(key.to_owned(), serde_json::to_value(value).unwrap());
-            }
-        });
-        *src = source_ip.map_or_else(|| "{}".into(), |ip| json!({"ip":ip}).to_string());
-        let mut obs = Vec::new();
-        for (key, kind, id) in [("client_ip","IP Address",2), ("rule_id","WAF Rule ID",99), ("request_path","URL Path",99)] {
-            if let Some(name) = waf.get(key).filter(|v| !v.is_null() && *v != "") {
-                obs.push(json!({"name":name,"type":kind,"type_id":id}));
-            }
-        }
-        *observables = Value::Array(obs).to_string();
-        let mut signal = json!({"kind":"waf"});
-        for (k, value) in [("source", waf.get("source").map(Node::from).or_else(|| attributes.get("security.signal.source"))),
-            ("request_id", waf.get("request_id").map(Node::from))] {
-            if let Some(v) = value.filter(|v| !v.is_null() && v.as_str() != Some("")) { signal[k] = json!(v); }
-        }
-        let mut meta: Value = serde_json::from_str(meta_json).unwrap();
-        meta["security_signal"] = signal;
-        *meta_json = meta.to_string();
-        unmapped.pop();
-        write!(unmapped, ",\"waf\":{}}}", Value::Object(waf)).unwrap();
-    }
+    let source_ip = if is_waf {
+        super::waf::project(attributes, &mut unmapped, meta_json, src, observables)
+    } else {
+        ov.get("src_endpoint").and_then(|v| v.get("ip")?.as_str()).or(source_ip)
+    };
+    meta_json.push('}');
     let metadata = std::mem::take(meta_json);
     let device = std::mem::take(device_json);
     let row = crate::transforms::events::EventRowFields {

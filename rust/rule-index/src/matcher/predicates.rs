@@ -333,7 +333,7 @@ pub(crate) fn match_value(actual: Option<Node<'_>>, expected: &Value) -> bool {
             if a.is_ascii() && e.is_ascii() {
                 a.eq_ignore_ascii_case(e)
             } else {
-                a.to_lowercase() == e.to_lowercase()
+                a.chars().flat_map(char::to_lowercase).eq(e.chars().flat_map(char::to_lowercase))
             }
         }
         (Some(Value::Number(a)), Value::Number(e)) => a.as_f64() == e.as_f64(),

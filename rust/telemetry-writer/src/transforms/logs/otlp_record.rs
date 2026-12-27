@@ -16,7 +16,6 @@
 
 use std::ops::Range;
 
-use serde_json::Value;
 use snapshot_client::{DeviceAttributionSnapshot, RuleSetSnapshot as ClientRuleSetSnapshot};
 
 use crate::arena::TableRowSink;
@@ -26,7 +25,6 @@ use crate::transforms::{MessageView, TransformContext, TransformOutputs};
 
 use super::COLLECTOR_COLUMN_PREFIX;
 use super::helpers::{derive_log_row_uuid, normalize_otlp_severity};
-use super::rules_promo::evaluate_log_rules;
 use super::wire;
 
 #[derive(Default, Clone, Copy)]
@@ -274,89 +272,97 @@ pub(super) fn process_otlp_log_record(
         wire::emit_service_catalog_observation(msg, "logs", svc, out.outputs);
     }
 
-    // Cold path: only materialize JSON and evaluate rule index when loaded.
     if let Some(snap) = env.rule_snap
         && (snap.index.stats().log_rules > 0 || snap.index.stats().promotion_rules > 0)
     {
         use crate::transforms::candidates::{emit, string_field};
         use std::fmt::Write as _;
-        let attrs = &s[attrs_range.clone()];
-        let resource = &s[res_range.clone()];
+        let attrs = &s[attrs_range];
+        let resource = &s[res_range];
         let mut buf = [0; 36];
         crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
         let id = std::str::from_utf8(&buf).unwrap();
         let slot = 1 + usize::from(attributed_device_uid.is_some());
         let mut scratch = std::mem::take(&mut out.outputs.rule_records[slot]);
-        let loaded = !attrs.contains("serviceradar.ingest")
-            && scratch.load(|dst| {
+        let dst = &mut scratch.json;
+        dst.clear();
+        dst.push('{');
+        string_field(dst, "id", id);
+        write!(dst, ",\"timestamp_us\":{timestamp_us}").unwrap();
+        if let Some(n) = severity_number {
+            write!(dst, ",\"severity_number\":{n}").unwrap();
+        }
+        for (name, field) in [
+            ("severity_text", severity_text), ("body", body),
+            ("service_name", service_name), ("source", source),
+            ("source_ip", source_ip), ("device_uid", attributed_device_uid),
+        ] {
+            if let Some(text) = field {
+                string_field(dst, name, text);
+            }
+        }
+        dst.push_str(",\"attributes\":");
+        if attrs.contains("serviceradar.ingest") {
+            if !scratch.value.decode(attrs) {
+                out.outputs.rule_records[slot] = scratch;
+                return Err(wire::WireError::new("invalid log attributes"));
+            }
+            let attributes = scratch.value.root();
             dst.push('{');
-            string_field(dst, "id", id);
-            write!(dst, ",\"timestamp_us\":{timestamp_us}").unwrap();
-            if let Some(n) = severity_number {
-                write!(dst, ",\"severity_number\":{n}").unwrap();
-            }
-            for (name, field) in [
-                ("severity_text", severity_text), ("body", body),
-                ("service_name", service_name), ("source", source),
-                ("source_ip", source_ip), ("device_uid", attributed_device_uid),
-            ] {
-                if let Some(text) = field {
-                    string_field(dst, name, text);
+            attributes.for_each_field(|key, value| {
+                if key != "serviceradar.ingest" {
+                    crate::transforms::candidates::node_field(dst, key, value);
                 }
-            }
-            dst.push_str(",\"attributes\":");
-            dst.push_str(&attrs[..attrs.len() - 1]);
-            if attrs.len() > 2 {
-                dst.push(',');
-            }
-            dst.push_str("\"serviceradar.ingest\":{\"subject\":");
-            wire::push_json_str(dst, msg.subject);
-            dst.push_str("}},\"resource_attributes\":");
-            dst.push_str(resource);
-            dst.push('}');
             });
+            append_ingest(dst, attributes.get("serviceradar.ingest"), msg.subject);
+        } else {
+            dst.push_str(&attrs[..attrs.len() - 1]);
+            append_ingest(dst, None, msg.subject);
+        }
+        dst.push_str(",\"resource_attributes\":");
+        dst.push_str(resource);
+        dst.push('}');
+        if !scratch.value.decode(dst) {
+            out.outputs.rule_records[slot] = scratch;
+            return Err(wire::WireError::new("invalid log rule record"));
+        }
         let view = serviceradar_rule_index::RecordView::from_log(scratch.value.root());
-        let promotion = loaded.then(|| snap.index.borrowed_promotion(&view, &mut scratch.indexes)).flatten();
-        let matched = loaded && snap.index.visit_matches(
+        let promotion = snap.index.borrowed_promotion(&view, &mut scratch.indexes);
+        snap.index.visit_matches(
             serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
             |rule, rev, fields, group, violated, recovery| {
                     emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
                         "log", group, id, timestamp_us, scratch.value.root(), &scratch.json);
             });
-        if matched {
-            if let Some(pm) = promotion {
-                super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
-                    &pm.rule_id, &pm.name, &pm.event, id, timestamp_us, body, service_name,
-                    source, source_ip, trace_id, span_id, attributed_device_uid,
-                    scratch.value.root(), (attrs, resource))?;
-            }
-            out.outputs.rule_records[slot] = scratch;
-            return Ok(());
-        }
+        let result = if let Some(pm) = promotion {
+            super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
+                &pm.rule_id, &pm.name, &pm.event, id, timestamp_us, body, service_name,
+                source, source_ip, trace_id, span_id, attributed_device_uid,
+                scratch.value.root(), (attrs, resource))
+        } else {
+            Ok(())
+        };
         out.outputs.rule_records[slot] = scratch;
-        let attrs_val: Value = serde_json::from_str(&s[attrs_range]).unwrap_or(Value::Null);
-        let res_val: Value = serde_json::from_str(&s[res_range]).unwrap_or(Value::Null);
-        evaluate_log_rules(
-            snap,
-            msg,
-            env.ctx,
-            out.sinks,
-            out.outputs,
-            &row_uuid,
-            timestamp_us,
-            severity_number,
-            severity_text,
-            body,
-            service_name,
-            source,
-            source_ip,
-            trace_id,
-            span_id,
-            attributed_device_uid,
-            (attrs, resource),
-            attrs_val,
-            res_val,
-        )?;
+        result?;
     }
     Ok(())
+}
+
+fn append_ingest(dst: &mut String, ingest: Option<serviceradar_rule_index::Node<'_>>, subject: &str) {
+    if let Some(value) = ingest
+        && (!value.is_object() || value.get("subject").is_some())
+    {
+        crate::transforms::candidates::node_field(dst, "serviceradar.ingest", value);
+    } else {
+        if !dst.ends_with('{') {
+            dst.push(',');
+        }
+        dst.push_str(r#""serviceradar.ingest":{"#);
+        if let Some(obj) = ingest {
+            obj.for_each_field(|key, value| crate::transforms::candidates::node_field(dst, key, value));
+        }
+        crate::transforms::candidates::string_field(dst, "subject", subject);
+        dst.push('}');
+    }
+    dst.push('}');
 }

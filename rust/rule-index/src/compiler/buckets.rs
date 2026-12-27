@@ -165,12 +165,12 @@ fn insert_string_bucket(
 ) -> bool {
     match value {
         Some(Value::String(s)) => {
-            bucket.entry(s.to_lowercase()).or_default().push(rule_idx);
+            bucket.entry(s.chars().flat_map(char::to_lowercase).collect()).or_default().push(rule_idx);
             true
         }
         Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
             for s in items.iter().filter_map(Value::as_str) {
-                bucket.entry(s.to_lowercase()).or_default().push(rule_idx);
+                bucket.entry(s.chars().flat_map(char::to_lowercase).collect()).or_default().push(rule_idx);
             }
             true
         }
@@ -198,5 +198,7 @@ fn bucket_entries<'a>(bucket: &'a HashMap<String, Vec<usize>>, value: &str) -> O
         key.make_ascii_lowercase();
         return bucket.get(std::str::from_utf8(key).unwrap());
     }
-    bucket.get(&value.to_lowercase())
+    bucket.iter().find_map(|(key, entries)| {
+        key.chars().eq(value.chars().flat_map(char::to_lowercase)).then_some(entries)
+    })
 }

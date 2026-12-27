@@ -26,7 +26,7 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
     for (state, kind) in [("unhealthy", CandidateKind::Match), ("healthy", CandidateKind::RecoveryMatch)] {
         let attrs = serde_json::json!({
             "health.entity_type":"core","health.entity_id":"check-a","health.new_state":state,
-            "event_type":"waf.finding","waf.client_ip":"192.0.2.4","waf.rule_id":"example",
+            "event_type":"waf.finding","waf":{"client_ip":"192.0.2.1"},"waf.client_ip":"192.0.2.2","waf.rule_id":"example",
             "waf.request_path":"/example","waf.request_id":"req-example"
         });
         let json = serde_json::to_vec(&serde_json::json!({
@@ -35,7 +35,15 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
         let mut record = Vec::new();
         pb::bytes(5, &pb::any_str("change"), &mut record);
         for (k, v) in attrs.as_object().unwrap() {
-            pb::bytes(6, &pb::kv_str(k, v.as_str().unwrap()), &mut record);
+            if k == "waf" {
+                let mut fields = Vec::new();
+                pb::bytes(1, &pb::kv_str("client_ip", "192.0.2.1"), &mut fields);
+                let mut any = Vec::new();
+                pb::bytes(6, &fields, &mut any);
+                pb::bytes(6, &pb::kv(k, &any), &mut record);
+            } else {
+                pb::bytes(6, &pb::kv_str(k, v.as_str().unwrap()), &mut record);
+            }
         }
         let req = swapped_order_request(&record);
         for m in [msg("logs.internal.health", &json), msg("logs.otel", &req)] {
@@ -46,7 +54,9 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             let stored = &rows(&sinks, TableId::Events)[0];
             assert_eq!(stored["log_provider"], "policy");
             assert_eq!(stored["type_uid"], 100802);
-            assert_eq!(stored["src_endpoint"]["ip"], "192.0.2.4");
+            assert_eq!(stored["src_endpoint"]["ip"], "192.0.2.2");
+            assert_eq!(stored["observables"][0]["name"], "192.0.2.2");
+            assert_eq!(stored["unmapped"]["waf"]["client_ip"], "192.0.2.2");
             assert_eq!(stored["observables"][1]["name"], "example");
             assert_eq!(stored["metadata"]["security_signal"]["request_id"], "req-example");
             assert_eq!(stored["unmapped"]["waf"]["request_path"], "/example");

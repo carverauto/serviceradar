@@ -9,12 +9,21 @@ use serviceradar_telemetry_proto::{
 
 use super::{TransformOutputs, logs::wire::push_json_str, push_candidate_with_limit};
 
-pub(super) fn string_field(dst: &mut String, key: &str, value: &str) {
+fn field_key(dst: &mut String, key: &str) {
     if !dst.ends_with('{') {
         dst.push(',');
     }
     push_json_str(dst, key);
     dst.push(':');
+}
+
+pub(super) fn node_field(dst: &mut String, key: &str, value: Node<'_>) {
+    field_key(dst, key);
+    value.write_json(dst);
+}
+
+pub(super) fn string_field(dst: &mut String, key: &str, value: &str) {
+    field_key(dst, key);
     push_json_str(dst, value);
 }
 
@@ -93,7 +102,7 @@ pub(super) fn emit<'k, 'v>(
     push_candidate_with_limit(outputs, c, limit, Some((record, fields)));
 }
 
-pub(super) fn metric_reference(dst: &mut String, record: Node<'_>, timestamp_us: i64) {
+fn metric_reference(dst: &mut String, record: Node<'_>, timestamp_us: i64) {
     write!(dst, "{{\"timestamp_us\":{timestamp_us}").unwrap();
     for key in ["gateway_id", "series_key", "partition", "metric_name", "device_id"] {
         if let Some(text) = record.get(key).and_then(Node::as_str) {
@@ -146,10 +155,7 @@ fn project(dst: &mut String, view: &RecordView<'_>, signal: Signal, groups: &str
     };
     if let Some(value) = value {
         if value.as_str().is_some_and(|s| s.len() > budget) { return; }
-        if dst.len() > 1 { dst.push(','); }
-        push_json_str(dst, key);
-        dst.push(':');
-        value.write_json(dst);
+        node_field(dst, key, value);
     }
 }
 

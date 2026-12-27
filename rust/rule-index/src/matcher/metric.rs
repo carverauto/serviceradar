@@ -160,13 +160,7 @@ pub(crate) fn evaluate_condition(
         .get("comparison")
         .and_then(Value::as_str)
         .unwrap_or("gt");
-    let comparison = if comparison.bytes().any(|b| b.is_ascii_uppercase()) {
-        std::borrow::Cow::Owned(comparison.to_ascii_lowercase())
-    } else {
-        std::borrow::Cow::Borrowed(comparison)
-    };
-
-    let violated = compare_metric_value(value, threshold, &comparison);
+    let violated = compare_metric_value(value, threshold, comparison);
 
     if !include_details {
         return (violated, Map::new());
@@ -176,7 +170,7 @@ pub(crate) fn evaluate_condition(
         details.insert("value".to_owned(), Value::Number(v));
     }
     if !comparison.is_empty() {
-        details.insert("comparison".to_owned(), Value::String(comparison.into_owned()));
+        details.insert("comparison".to_owned(), Value::String(comparison.to_ascii_lowercase()));
     }
     if let Some(t) = threshold.and_then(serde_json::Number::from_f64) {
         details.insert("threshold".to_owned(), Value::Number(t));
@@ -264,7 +258,11 @@ fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: 
     let (Some(v), Some(t)) = (value, threshold) else {
         return false;
     };
-    match comparison {
+    let mut buf = [0; 3];
+    let Some(key) = buf.get_mut(..comparison.len()) else { return false };
+    key.copy_from_slice(comparison.as_bytes());
+    key.make_ascii_lowercase();
+    match std::str::from_utf8(key).unwrap() {
         "gt" | ">" => v > t,
         "gte" | "ge" | ">=" => v >= t,
         "lt" | "<" => v < t,

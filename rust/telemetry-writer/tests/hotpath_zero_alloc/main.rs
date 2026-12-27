@@ -163,7 +163,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let mut pg_sinks = prealloc_sinks(SinkFormat::CnpgBinaryCopy);
     let mut outputs = TransformOutputs::with_capacity(256);
     let logs_payload = build_otlp_logs_payload(
-        "syslog.example.com",
+        "SÝSLOG.example.com",
         "accepted connection from 192.0.2.10 \"example\"\npath\\name",
         "192.0.2.10",
     );
@@ -312,6 +312,9 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         match dataset {
             DatasetId::Logs | DatasetId::Events => {
                 if dataset == DatasetId::Logs {
+                    let payload = &outputs.candidates[0].inline_payload_json;
+                    assert!(payload.contains(r#""subject":"logs.normalized.syslog""#));
+                    assert!(payload.contains(r#""origin":"example""#));
                     assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
                         Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(req)) if req.severity_id == 1)));
                 } else {
