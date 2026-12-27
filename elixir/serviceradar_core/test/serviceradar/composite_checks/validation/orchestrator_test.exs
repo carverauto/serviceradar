@@ -582,6 +582,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
   test "an unprobed address is not_probed even when another address of its device passed" do
     primary = create_device!("192.0.2.91")
     register_secondary_ip!(primary, "198.51.100.91")
+    register_secondary_ip!(primary, "198.51.100.92")
 
     agent_a = "agent-witness-#{System.unique_integer([:positive])}"
     agent_b = "agent-isolation-#{System.unique_integer([:positive])}"
@@ -599,7 +600,11 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       Orchestrator.start(
         %{
           "check" => check.slug,
-          "devices" => [%{"ip" => "198.51.100.91"}, %{"ip" => "192.0.2.91"}]
+          "devices" => [
+            %{"ip" => "198.51.100.91"},
+            %{"ip" => "192.0.2.91"},
+            %{"ip" => "198.51.100.92"}
+          ]
         },
         actor: actor(),
         enqueue?: false
@@ -644,14 +649,16 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
     assert passed.inputs["k8s"]["probed"] == true
     assert passed.inputs["k8s"]["value"] == "blocked"
 
-    unprobed = devices["198.51.100.91"]
-    assert unprobed.verdict == "not_probed"
-    assert unprobed.verdict_status == :unknown
+    for ip <- ["198.51.100.91", "198.51.100.92"] do
+      unprobed = devices[ip]
+      assert unprobed.verdict == "not_probed"
+      assert unprobed.verdict_status == :unknown
 
-    for key <- ["alma", "k8s"] do
-      assert unprobed.inputs[key]["covered"] == false
-      assert unprobed.inputs[key]["probed"] == false
-      assert unprobed.inputs[key]["reason"] == "uncovered"
+      for key <- ["alma", "k8s"] do
+        assert unprobed.inputs[key]["covered"] == false
+        assert unprobed.inputs[key]["probed"] == false
+        assert unprobed.inputs[key]["reason"] == "uncovered"
+      end
     end
   end
 

@@ -493,34 +493,41 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
     uids = Enum.map(run.devices, & &1.device_uid)
     now = DateTime.utc_now()
 
-    coverage = Map.new(run.devices, &{&1.device_uid, &1.coverage})
+    device_coverage = Map.new(run.devices, &{&1.device_uid, &1.coverage})
+
+    differing =
+      Enum.reject(run.devices, &(Map.get(device_coverage, &1.device_uid) == &1.coverage))
+
+    targets =
+      Enum.map(device_coverage, fn {uid, _coverage} -> {{:device, uid}, uid} end) ++
+        Enum.map(differing, &{{:row, &1.id}, &1.device_uid})
+
+    coverage =
+      device_coverage
+      |> Map.new(fn {uid, coverage} -> {{:device, uid}, coverage} end)
+      |> Map.merge(Map.new(differing, &{{:row, &1.id}, &1.coverage}))
 
     {:ok, rows} =
       Evaluation.evaluate_devices(check, inputs, rules, uids,
         now: now,
+        targets: targets,
         validation_coverage: coverage
       )
 
-    by_uid = Map.new(rows, &{&1.device_uid, &1})
-
-    {same, differing} =
-      Enum.split_with(run.devices, &(Map.get(coverage, &1.device_uid) == &1.coverage))
-
-    by_target =
-      same
-      |> Map.new(&{&1.id, Map.get(by_uid, &1.device_uid)})
-      |> Map.merge(target_results(check, inputs, rules, differing, now))
+    by_target = Map.new(rows, &{&1.target, &1})
 
     Enum.each(run.devices, fn device ->
-      case Map.get(by_uid, device.device_uid) do
-        %{verdict: verdict} = row when verdict != "not_probed" ->
-          persist_official_result(check, device, row, now, actor)
+      device_row = Map.get(by_target, {:device, device.device_uid})
+
+      case device_row do
+        %{verdict: verdict} when verdict != "not_probed" ->
+          persist_official_result(check, device, device_row, now, actor)
 
         _ ->
           :ok
       end
 
-      case Map.get(by_target, device.id) do
+      case Map.get(by_target, {:row, device.id}, device_row) do
         nil ->
           :ok
 
@@ -542,27 +549,6 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
 
     finish(run, :completed, nil, actor)
     {:ok, :completed}
-  end
-
-  defp target_results(check, inputs, rules, devices, now) do
-    devices
-    |> Enum.group_by(& &1.device_uid)
-    |> Enum.flat_map(fn {_uid, targets} -> Enum.with_index(targets) end)
-    |> Enum.group_by(fn {_device, round} -> round end, fn {device, _round} -> device end)
-    |> Enum.reduce(%{}, fn {_round, targets}, acc ->
-      {:ok, rows} =
-        Evaluation.evaluate_devices(
-          check,
-          inputs,
-          rules,
-          Enum.map(targets, & &1.device_uid),
-          now: now,
-          validation_coverage: Map.new(targets, &{&1.device_uid, &1.coverage})
-        )
-
-      by_uid = Map.new(rows, &{&1.device_uid, &1})
-      Enum.reduce(targets, acc, &Map.put(&2, &1.id, Map.get(by_uid, &1.device_uid)))
-    end)
   end
 
   defp persist_official_result(check, device, row, now, actor) do
