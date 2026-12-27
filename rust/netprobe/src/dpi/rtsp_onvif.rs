@@ -94,11 +94,12 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
 
     let mut hardware: Vec<String> = Vec::new();
     if let Some(scopes_raw) = element_body(entry, "Scopes") {
-        for scope in scopes_raw.split_whitespace().take(32) {
+        for scope in scopes_raw.split_whitespace() {
             if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/")
                 && let Some(value) = sanitize_scope_value(value)
-                && !hardware.contains(&value)
-                && hardware.len() < 8
+                && !hardware
+                    .iter()
+                    .any(|held| held.eq_ignore_ascii_case(&value))
             {
                 hardware.push(value);
             }
@@ -197,6 +198,21 @@ mod tests {
         let onvif = br#"<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>
 <d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatch></d:ProbeMatches>"#;
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
+    }
+
+    #[test]
+    fn keeps_conflicting_hardware_scopes_beyond_many_other_scopes() {
+        let others: String = (0..31)
+            .map(|idx| format!("onvif://www.onvif.org/location/area{idx} "))
+            .collect();
+        let onvif = format!(
+            "<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>\
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-A {others}onvif://www.onvif.org/hardware/cam-a \
+onvif://www.onvif.org/hardware/CAM-B</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
+        );
+        assert!(onvif.len() < crate::dpi::text_headers::MAX_SNAP_BYTES);
+        let obs = parse_rtsp_or_onvif(onvif.as_bytes()).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
     }
 

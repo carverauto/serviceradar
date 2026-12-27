@@ -146,6 +146,19 @@ pub fn parse_dhcpv4(payload: &[u8]) -> Option<DhcpObservation> {
 
 pub fn parse_dhcpv4_internal(payload: &[u8]) -> Option<DhcpInternalObservation> {
     parse_dhcpv4_with(bounded_slice(payload), CLASSIFICATION_BOUNDS)
+        .map(|internal| withhold_prl_if_snapped(internal, payload))
+}
+
+/// A payload cut at the inspection ceiling may hide later request-list
+/// entries, so its fingerprint is not exact and is withheld.
+fn withhold_prl_if_snapped(
+    mut internal: DhcpInternalObservation,
+    payload: &[u8],
+) -> DhcpInternalObservation {
+    if bounded_slice(payload).len() < payload.len() {
+        internal.summary.parameter_request_list.clear();
+    }
+    internal
 }
 
 fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternalObservation> {
@@ -175,6 +188,8 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
     let mut client_id_type = None;
     let mut offset = DHCPV4_OPTIONS_OFFSET;
     let mut seen_options = 0usize;
+    let mut prl_complete = true;
+    let mut ended = false;
 
     while offset < payload.len() && seen_options < bounds.max_options {
         let code = payload[offset];
@@ -182,7 +197,10 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
 
         match code {
             DHCP_PAD_OPTION => continue,
-            DHCP_END_OPTION => break,
+            DHCP_END_OPTION => {
+                ended = true;
+                break;
+            }
             _ => {}
         }
 
@@ -198,17 +216,13 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                 summary.message_type = Some(message_type(value[0]));
             }
             DHCP_PARAMETER_REQUEST_LIST_OPTION => {
-                summary.parameter_request_list.extend(
-                    value
-                        .iter()
-                        .take(
-                            bounds
-                                .max_prl_len
-                                .saturating_sub(summary.parameter_request_list.len()),
-                        )
-                        .copied()
-                        .map(u16::from),
-                );
+                let room = bounds
+                    .max_prl_len
+                    .saturating_sub(summary.parameter_request_list.len());
+                prl_complete &= value.len() <= room;
+                summary
+                    .parameter_request_list
+                    .extend(value.iter().take(room).copied().map(u16::from));
             }
             DHCP_VENDOR_CLASS_OPTION => {
                 summary.vendor_class_present = true;
@@ -232,6 +246,12 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
     {
         return None;
     }
+    if !ended && offset < payload.len() {
+        prl_complete = false;
+    }
+    if !prl_complete {
+        summary.parameter_request_list.clear();
+    }
 
     Some(DhcpInternalObservation {
         summary,
@@ -251,6 +271,7 @@ pub fn parse_dhcpv6(payload: &[u8]) -> Option<DhcpObservation> {
 
 pub fn parse_dhcpv6_internal(payload: &[u8]) -> Option<DhcpInternalObservation> {
     parse_dhcpv6_with(bounded_slice(payload), CLASSIFICATION_BOUNDS)
+        .map(|internal| withhold_prl_if_snapped(internal, payload))
 }
 
 fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternalObservation> {
@@ -274,6 +295,7 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
     let mut vendor_class_enterprise_number = None;
     let mut offset = 4usize;
     let mut seen_options = 0usize;
+    let mut prl_complete = true;
 
     while offset + 4 <= payload.len() && seen_options < bounds.max_options {
         let code = u16::from_be_bytes([payload[offset], payload[offset + 1]]);
@@ -300,6 +322,7 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                 let remaining = bounds
                     .max_prl_len
                     .saturating_sub(summary.parameter_request_list.len());
+                prl_complete &= value.len() / 2 <= remaining;
                 for chunk in value.as_chunks::<2>().0.iter().take(remaining) {
                     summary
                         .parameter_request_list
@@ -321,6 +344,13 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
             }
             _ => {}
         }
+    }
+
+    if offset + 4 <= payload.len() {
+        prl_complete = false;
+    }
+    if !prl_complete {
+        summary.parameter_request_list.clear();
     }
 
     Some(DhcpInternalObservation {
@@ -491,7 +521,7 @@ mod tests {
         let summary = parse_dhcpv4(&v4).expect("valid DHCPv4 packet parses");
         assert_eq!(summary.parameter_request_list.len(), 65);
         let internal = parse_dhcpv4_internal(&v4).expect("valid DHCPv4 packet parses");
-        assert_eq!(internal.summary.parameter_request_list.len(), 64);
+        assert!(internal.summary.parameter_request_list.is_empty());
 
         let mut v6 = vec![99u8, 0xaa, 0xbb, 0xcc];
         v6.extend_from_slice(&dhcpv6_option(6, &[&23u16.to_be_bytes()[..]]));
@@ -501,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn classification_prl_budget_spans_repeated_options() {
+    fn classification_withholds_request_lists_beyond_the_budget() {
         let mut v4 = vec![0u8; 240];
         v4[0] = 1;
         v4[236..240].copy_from_slice(&[99, 130, 83, 99]);
@@ -511,13 +541,12 @@ mod tests {
             v4.extend(fragment);
         }
         v4.push(255);
-        assert_eq!(
+        assert!(
             parse_dhcpv4_internal(&v4)
                 .expect("parses")
                 .summary
                 .parameter_request_list
-                .len(),
-            64
+                .is_empty()
         );
         assert_eq!(
             parse_dhcpv4(&v4)
@@ -531,13 +560,43 @@ mod tests {
         let mut v6 = vec![1u8, 0xaa, 0xbb, 0xcc];
         v6.extend_from_slice(&dhcpv6_option(6, &[&oro]));
         v6.extend_from_slice(&dhcpv6_option(6, &[&oro]));
-        assert_eq!(
+        assert!(
             parse_dhcpv6_internal(&v6)
+                .expect("parses")
+                .summary
+                .parameter_request_list
+                .is_empty()
+        );
+
+        let mut exactly_64 = vec![0u8; 240];
+        exactly_64[0] = 1;
+        exactly_64[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        exactly_64.extend_from_slice(&[53, 1, 1, 55, 64]);
+        exactly_64.extend(1u8..=64);
+        exactly_64.push(255);
+        assert_eq!(
+            parse_dhcpv4_internal(&exactly_64)
                 .expect("parses")
                 .summary
                 .parameter_request_list
                 .len(),
             64
+        );
+
+        let mut many_options = vec![0u8; 240];
+        many_options[0] = 1;
+        many_options[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        many_options.extend_from_slice(&[53, 1, 1, 55, 2, 1, 3]);
+        for _ in 0..70 {
+            many_options.extend_from_slice(&[250, 0]);
+        }
+        many_options.extend_from_slice(&[55, 1, 6, 255]);
+        assert!(
+            parse_dhcpv4_internal(&many_options)
+                .expect("parses")
+                .summary
+                .parameter_request_list
+                .is_empty()
         );
         assert_eq!(
             parse_dhcpv6(&v6)

@@ -150,32 +150,68 @@ fn count_hops(value: &str) -> usize {
 fn product_tokens(banner: &str) -> Option<String> {
     let kept: Vec<&str> = banner
         .split_whitespace()
-        .filter(|token| is_product_token(token))
+        .filter_map(product_token)
         .collect();
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
-fn is_product_token(token: &str) -> bool {
-    let is_part = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
+/// The retained part of one `name[/version]` token: the whole token when both
+/// parts are safe, only the name when the version alone is unsafe, and nothing
+/// when the name is unsafe or the token is an extension in either part.
+fn product_token(token: &str) -> Option<&str> {
     let (name, version) = match token.split_once('/') {
         Some((name, version)) => (name, Some(version)),
         None => (token, None),
     };
-    name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && is_part(name)
-        && version.is_none_or(is_part)
-        && token.bytes().filter(u8::is_ascii_digit).count() < MIN_PHONE_DIGITS
-        && !is_extension_token(token)
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !is_safe_part(name)
+        || is_extension_token(name)
+        || version.is_some_and(|version| is_extension_prefix(name) && is_number_like(version))
+    {
+        return None;
+    }
+    match version {
+        Some(version)
+            if is_safe_part(version)
+                && !is_extension_token(version)
+                && digit_count(token) < MIN_PHONE_DIGITS =>
+        {
+            Some(token)
+        }
+        _ => Some(name),
+    }
+}
+
+fn is_safe_part(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && digit_count(part) < MIN_PHONE_DIGITS
+}
+
+fn digit_count(text: &str) -> usize {
+    text.bytes().filter(u8::is_ascii_digit).count()
+}
+
+fn is_number_like(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+const EXTENSION_PREFIXES: [&str; 5] = ["extension", "ext", "tel", "dn", "x"];
+
+fn is_extension_prefix(name: &str) -> bool {
+    EXTENSION_PREFIXES
+        .iter()
+        .any(|prefix| name.eq_ignore_ascii_case(prefix))
 }
 
 fn is_extension_token(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
-    ["extension", "ext", "tel", "dn", "x"].iter().any(|prefix| {
+    EXTENSION_PREFIXES.iter().any(|prefix| {
         lower.strip_prefix(prefix).is_some_and(|rest| {
             let digits = rest.strip_prefix(['.', '_', '-']).unwrap_or(rest);
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
@@ -266,6 +302,16 @@ m=video 4002 RTP/AVP 96\r\n";
             ("ExamplePhone 555 - 0100", Some("ExamplePhone")),
             ("ExamplePhone x1234 T54W", Some("ExamplePhone T54W")),
             ("ExamplePhone\tx1234\tT54W", Some("ExamplePhone T54W")),
+            (
+                "ExamplePhone ext/1234 X/0142 tel/555.0100 T54W",
+                Some("ExamplePhone T54W"),
+            ),
+            ("Yealink/96.86.0.70 SIP-T54W", Some("Yealink SIP-T54W")),
+            ("ExamplePhone/x1234", Some("ExamplePhone")),
+            (
+                "Yealink/2.4.1 ExamplePhone/555-0100-1234",
+                Some("Yealink/2.4.1 ExamplePhone"),
+            ),
             (
                 "ExamplePBX ext.1234 EXT-0142 Extension_77 tel5 DN.4",
                 Some("ExamplePBX"),

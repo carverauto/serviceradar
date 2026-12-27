@@ -579,7 +579,7 @@ struct FamilyState {
 /// Lossless, constant-size fold of model names compared case-insensitively:
 /// no model, exactly one, or more than one distinct model.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-enum ModelState {
+pub(crate) enum ModelState {
     #[default]
     Unseen,
     Unique(String),
@@ -617,10 +617,8 @@ struct FamilyHints {
 }
 
 impl FamilyHints {
-    fn merge_from(&mut self, signals: &HostSignals, rule_models: &[&str]) {
-        for model in rule_models {
-            self.rule_models.add(model);
-        }
+    fn merge_from(&mut self, signals: &HostSignals, rule_models: &ModelState) {
+        self.rule_models.merge(rule_models);
         for model in signals
             .mdns_model
             .iter()
@@ -664,14 +662,14 @@ impl HostSignalCache {
     /// A family slot keeps its stronger evidence when weaker traffic of that
     /// family arrives; only split mDNS announcements fold unmatched hints in.
     #[allow(clippy::too_many_arguments)]
-    pub fn record(
+    pub(crate) fn record(
         &mut self,
         interface_index: u32,
         anchor: AnchorKey,
         family: EvidenceFamily,
         signals: HostSignals,
         rule_index: Option<usize>,
-        rule_models: &[&str],
+        rule_models: &ModelState,
         observed_at_unix_nano: i64,
         capture_flags: CaptureFlags,
     ) {
@@ -696,22 +694,24 @@ impl HostSignalCache {
 
         // One slot per orthogonal family: repeated traffic never duplicates
         // entries or inflates confidence, and never downgrades stronger evidence.
-        let splits_announcements = family == EvidenceFamily::Mdns;
+        if rule_index.is_none() && family != EvidenceFamily::Mdns {
+            return;
+        }
         match host.families.get_mut(&family) {
             Some(existing) if existing.rule_index == rule_index => {
                 existing.observed_at_unix_nano = observed_at_unix_nano;
                 existing.hints.merge_from(&signals, rule_models);
             }
-            Some(existing) if splits_announcements && rule_index.is_none() => {
+            Some(existing) if rule_index.is_none() => {
                 existing.hints.merge_from(&signals, rule_models);
             }
             Some(existing)
                 if existing
                     .rule_index
-                    .is_some_and(|held| rule_index.is_none_or(|new| new > held)) => {}
+                    .is_some_and(|held| rule_index.is_some_and(|new| new > held)) => {}
             previous => {
                 let mut hints = match previous {
-                    Some(unmatched) if splits_announcements && unmatched.rule_index.is_none() => {
+                    Some(unmatched) if unmatched.rule_index.is_none() => {
                         std::mem::take(&mut unmatched.hints)
                     }
                     _ => FamilyHints::default(),
@@ -780,11 +780,13 @@ impl ClassifierEngine {
         observed_at_unix_nano: i64,
     ) -> Option<AssetClassificationObservation> {
         let mut rule_index = None;
-        let mut rule_models: Vec<&str> = Vec::new();
+        let mut rule_models = ModelState::default();
         for (index, rule) in self.pack.rules.iter().enumerate() {
             if rule.enabled && rule.family == family && rule_matches(rule, &signals) {
                 rule_index.get_or_insert(index);
-                rule_models.extend(rule.set.model.as_deref());
+                if let Some(model) = rule.set.model.as_deref() {
+                    rule_models.add(model);
+                }
             }
         }
         self.cache.record(
@@ -1402,6 +1404,39 @@ mod tests {
             .expect("printer rule matches");
         assert_eq!(obs.matched_rule_ids, vec!["ipp-model-a-0"]);
         assert_eq!(obs.model, None);
+    }
+
+    #[test]
+    fn unmatched_onvif_display_never_erases_a_printer_model() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let anchor = AnchorKey::Ip("192.0.2.97".parse().unwrap());
+        engine.observe(
+            1,
+            anchor,
+            EvidenceFamily::IppJetdirect,
+            HostSignals {
+                protocol: Some("jetdirect".to_owned()),
+                ipp_model_hint: Some("Laser-A".to_owned()),
+                ..Default::default()
+            },
+            1,
+        );
+        let obs = engine
+            .observe(
+                1,
+                anchor,
+                EvidenceFamily::RtspOnvif,
+                HostSignals {
+                    protocol: Some("onvif".to_owned()),
+                    onvif_types: vec!["NetworkVideoDisplay".to_owned()],
+                    onvif_hardware: vec!["Display-B".to_owned()],
+                    ..Default::default()
+                },
+                2,
+            )
+            .expect("printer still classified");
+        assert_eq!(obs.asset_class, "printer");
+        assert_eq!(obs.model.as_deref(), Some("Laser-A"));
     }
 
     #[test]
