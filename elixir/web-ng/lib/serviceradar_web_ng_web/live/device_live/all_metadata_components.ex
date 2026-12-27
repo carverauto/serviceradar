@@ -7,7 +7,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   `netbox_*`, `proxmox_*`, `sweep_*`, `agent_*`, …). Curated views (the
   Discovery Sources and Metadata sections) surface a hand-picked subset; this
   card instead exposes *everything* the device carries so nothing an operator
-  might need is hidden.
+  might need is hidden. Links the page itself adds to the row are not device
+  metadata and are left out.
 
   It is strictly read-only — it re-presents the `metadata` already loaded on the
   device row, grouped by prefix and sorted alphabetically, collapsed by default.
@@ -19,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
+  alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
 
   # Ordered prefix -> {group title, icon}. A metadata key's first underscore
   # token is matched against this table; unmatched keys fall into "Other".
@@ -57,7 +59,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   attr(:device_row, :map, required: true)
 
   def all_metadata_section(assigns) do
-    metadata = row_metadata(assigns.device_row)
+    metadata = MetadataData.device_metadata(assigns.device_row)
 
     assigns =
       assigns
@@ -176,22 +178,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
     </details>
     """
   end
-
-  # ---------------------------------------------------------------------------
-  # Metadata sourcing
-  # ---------------------------------------------------------------------------
-
-  # Metadata rides on the same device read-model row the Discovery Sources and
-  # Metadata sections read (`device_row["metadata"]`); accept string- or
-  # atom-keyed rows and fall back to an empty map for anything else.
-  defp row_metadata(row) when is_map(row) do
-    case Map.get(row, "metadata") || Map.get(row, :metadata) do
-      map when is_map(map) -> map
-      _ -> %{}
-    end
-  end
-
-  defp row_metadata(_row), do: %{}
 
   # ---------------------------------------------------------------------------
   # Grouping

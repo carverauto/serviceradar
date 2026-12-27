@@ -138,6 +138,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponentsTest do
     end
   end
 
+  test "link targets the page adds to the row are not listed as device metadata" do
+    device_row = %{
+      "metadata" => %{
+        "armis_device_id" => "4242",
+        "armis_device_url" => "https://armis.example.com/inventory/devices/4242/",
+        "sync_service_path" => "/settings/networks/integrations/7"
+      }
+    }
+
+    html = render_component(&AllMetadataComponents.all_metadata_section/1, device_row: device_row)
+
+    assert html =~ "armis_device_id"
+    assert html =~ "1 key"
+    # Covers the rows, their links and the JSON the copy button reads.
+    refute html =~ "armis_device_url"
+    refute html =~ "sync_service_path"
+  end
+
   test "no find-link is rendered for nested, blank, or non-whitelisted-key values" do
     device_row = %{
       "metadata" => %{
