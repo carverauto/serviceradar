@@ -126,6 +126,46 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
+  The agents among `agent_ids` holding an enabled agent-scoped SNMP monitoring
+  rule with a stored secret that selects each of `device_uids`, as
+  `%{device_uid => [agent_id]}`. Rule metadata only: no secret is read.
+  """
+  @spec agent_rule_coverage([String.t()], [String.t()], map()) ::
+          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def agent_rule_coverage([], _agent_ids, _actor), do: {:ok, %{}}
+
+  def agent_rule_coverage(device_uids, agent_ids, actor) do
+    device_uids = Enum.uniq(device_uids)
+
+    Enum.reduce_while(agent_ids, {:ok, %{}}, fn agent_id, {:ok, coverage} ->
+      case agent_rule_devices(agent_id, device_uids, actor) do
+        {:ok, matched} ->
+          {:cont,
+           {:ok,
+            Enum.reduce(matched, coverage, fn uid, acc ->
+              Map.update(acc, uid, [agent_id], &[agent_id | &1])
+            end)}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp agent_rule_devices(agent_id, device_uids, actor) do
+    with {:ok, rules} <- load_snmp_rules([agent_id: agent_id], actor) do
+      rules
+      |> Enum.reject(&(Map.get(&1, :secret_id) in [nil, ""]))
+      |> Enum.reduce_while({:ok, MapSet.new()}, fn rule, {:ok, matched} ->
+        case snmp_rule_matches(rule, device_uids, actor) do
+          {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    end
+  end
+
+  @doc """
   Runs `fun` as one bulk resolution pass and audits it as one.
 
   `fun` receives a handle to pass as `opts[:bulk_audit]` to every

@@ -1699,7 +1699,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           candidate = "agent-case-a-#{unique}-#{i}"
           pool = Enum.sort([candidate, agent_b])
 
-          if SNMPCompiler.target_owner_agent("host:" <> explicit_host, nil, pool) == candidate,
+          if SNMPCompiler.target_owner_agent("host:192.0.2.240", nil, pool) == candidate,
             do: candidate
         end)
 
@@ -1864,6 +1864,103 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       {:ok, config_a} = SNMPCompiler.compile(partition, agent_a, actor: actor)
 
       assert Enum.map(config_a["targets"], & &1["host"]) == [device.ip]
+    end
+
+    @tag :integration
+    test "a device whose only credential rule is scoped to one agent is owned by that agent",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-rule-a-#{unique}"
+      agent_b = "agent-rule-b-#{unique}"
+      vendor = "Example Scoped Vendor #{unique}"
+      tag_val = "dedup-rule-#{unique}"
+      secret = create_snmp_secret("Scoped #{unique}", "scoped-community", actor)
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:rule-#{unique}",
+          hostname: "rule-#{unique}.example.com",
+          ip: "198.51.100.91",
+          agent_id: agent_b,
+          vendor_name: vendor,
+          tags: %{"rule_group" => tag_val}
+        })
+
+      NetworkCredentialRule
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Scoped rule #{unique}",
+          provider: "snmp",
+          auth_method: :community,
+          purpose: "snmp_monitoring",
+          target_query: ~s(in:devices vendor_name:"#{vendor}"),
+          scope_type: :agent,
+          scope_value: agent_a,
+          secret_id: secret.id
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Rule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices tags.rule_group:"#{tag_val}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"host" => host, "community" => "scoped-community"}] = config_a["targets"]
+      assert host == device.ip
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
+    test "an agentless compile of a pinned profile reads no more than an unpinned one",
+         %{actor: actor, unique: unique, template: template} do
+      tag_val = "dedup-agentless-#{unique}"
+
+      {:ok, _device} =
+        create_dedup_device(actor, %{
+          uid: "sr:agentless-#{unique}",
+          hostname: "agentless-#{unique}.example.com",
+          ip: "198.51.100.92",
+          tags: %{"agentless_group" => tag_val}
+        })
+
+      attrs = %{
+        target_query: ~s(in:devices tags.agentless_group:"#{tag_val}"),
+        oid_template_ids: [template.id]
+      }
+
+      {:ok, unpinned} =
+        create_dedup_profile(actor, Map.put(attrs, :name, "Agentless Open #{unique}"))
+
+      {:ok, pinned} =
+        create_dedup_profile(
+          actor,
+          Map.merge(attrs, %{
+            name: "Agentless Pinned #{unique}",
+            agent_ids: ["agent-agentless-a-#{unique}", "agent-agentless-b-#{unique}"]
+          })
+        )
+
+      {unpinned_queries, {:ok, unpinned_config}} =
+        counting_queries(fn -> SNMPCompiler.compile_profile(unpinned, actor) end)
+
+      {pinned_queries, {:ok, pinned_config}} =
+        counting_queries(fn -> SNMPCompiler.compile_profile(pinned, actor) end)
+
+      assert Enum.map(pinned_config["targets"], & &1["host"]) ==
+               Enum.map(unpinned_config["targets"], & &1["host"])
+
+      assert pinned_queries <= unpinned_queries
     end
 
     defp create_dedup_device(actor, attrs) do

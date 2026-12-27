@@ -197,7 +197,7 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     # session's :DOWN that was already handled left the agent disconnected;
     # this marks the live session connected. A :DOWN that arrives afterward
     # sees the new session and does not disconnect it.
-    mark_connected(agent_id, partition_id)
+    mark_connected(agent_id, partition_id, active_partitions(state, agent_id))
     if new_partition?, do: broadcast_partition_event(:agent_connected_in_partition, agent_id, partition_id)
     state
   end
@@ -220,7 +220,16 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
         mark_disconnected(agent_id)
         %{state | sessions: Map.delete(state.sessions, agent_id)}
       else
-        %{state | sessions: Map.put(state.sessions, agent_id, remaining)}
+        state = %{state | sessions: Map.put(state.sessions, agent_id, remaining)}
+        active = active_partitions(state, agent_id)
+
+        _ =
+          ProcessRegistry.update_value(
+            {:agent, agent_id, node()},
+            &represent_partition(&1, Enum.min(active, fn -> nil end), active)
+          )
+
+        state
       end
 
     if !partition_tracked?(remaining, partition_id),
@@ -233,11 +242,19 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     Enum.any?(sessions, fn {_session, {_ref, tracked}} -> tracked == partition_id end)
   end
 
-  defp mark_connected(agent_id, partition_id) do
+  defp active_partitions(state, agent_id) do
+    state.sessions
+    |> Map.get(agent_id, %{})
+    |> Enum.map(fn {_session, {_ref, partition_id}} -> partition_id end)
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  defp mark_connected(agent_id, partition_id, active) do
     case ProcessRegistry.update_value({:agent, agent_id, node()}, fn existing ->
            existing
            |> Map.put(:status, :connected)
-           |> maybe_put_partition_id(partition_id)
+           |> represent_partition(partition_id, active)
          end) do
       {new_metadata, old_metadata} ->
         maybe_broadcast_reconnected(old_metadata, new_metadata)
@@ -247,14 +264,13 @@ defmodule ServiceRadarAgentGateway.AgentRegistryProxy do
     end
   end
 
-  defp maybe_put_partition_id(metadata, partition_id) when is_binary(partition_id) and partition_id != "" do
-    case Map.get(metadata, :partition_id) do
-      current when is_binary(current) and current != "" -> metadata
-      _missing -> Map.put(metadata, :partition_id, partition_id)
-    end
+  defp represent_partition(metadata, partition_id, active) when is_binary(partition_id) and partition_id != "" do
+    if Map.get(metadata, :partition_id) in active,
+      do: metadata,
+      else: Map.put(metadata, :partition_id, partition_id)
   end
 
-  defp maybe_put_partition_id(metadata, _partition_id), do: metadata
+  defp represent_partition(metadata, _partition_id, _active), do: metadata
 
   defp mark_disconnected(agent_id) do
     case ProcessRegistry.update_value({:agent, agent_id, node()}, &Map.put(&1, :status, :disconnected)) do

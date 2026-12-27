@@ -233,6 +233,23 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:close_session, _session, _opts}
   end
 
+  test "agent partition membership and status broadcasts leave the page running" do
+    back = Map.put(candidate("back", "agent-1"), :session, %RelaySession{id: "relay-back", status: :active})
+    view = open_wall([back])
+
+    for message <- [
+          {:agent_connected_in_partition, "agent-1", "partition-a"},
+          {:agent_disconnected_in_partition, "agent-1", "partition-a"},
+          {:agent_status_changed, "agent-1", :disconnected}
+        ] do
+      Phoenix.PubSub.broadcast(ServiceRadar.PubSub, "agent:registrations", message)
+    end
+
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#back", "relay-back")
+    assert Process.alive?(view.pid)
+  end
+
   test "the page does not ask for a relay of a tile while one is being asked for, and shows the answer" do
     hold_opens()
     ended = %{id: "relay-old", status: :closed, close_reason: "relay lease expired"}

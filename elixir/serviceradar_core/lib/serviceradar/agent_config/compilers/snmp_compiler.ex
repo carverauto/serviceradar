@@ -902,7 +902,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
          {:ok, owned} <-
            filter_owned_by_endpoint(
              reachable,
-             &Map.fetch!(hosts, &1.uid),
+             fn devices ->
+               {:ok, Enum.map(devices, &{&1, endpoint_host(Map.fetch!(hosts, &1.uid))})}
+             end,
              agent_id,
              polling_pool,
              actor
@@ -1269,7 +1271,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
          {:ok, owned_targets} <-
            filter_owned_by_endpoint(
              targets,
-             &normalize_target_host(&1.host),
+             &canonical_target_endpoints(&1, actor),
              agent_id,
              polling_pool,
              actor
@@ -1299,10 +1301,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # Ownership is decided per polling endpoint, after the management-device and
   # alias resolution that picks the host, so every query device and explicit
   # target polled on one host lands on one agent. The host carries an agent
-  # affinity when every inventory device polled on it that has one agrees.
-  defp filter_owned_by_endpoint([], _host_fun, _agent_id, _pool, _actor), do: {:ok, []}
+  # affinity when every inventory device polled on it that has one agrees, and
+  # when agent-scoped credential rules select a device polled on it, only the
+  # agents holding one can own it.
+  defp filter_owned_by_endpoint([], _endpoints_fun, _agent_id, _pool, _actor), do: {:ok, []}
 
-  defp filter_owned_by_endpoint(items, host_fun, agent_id, pool, actor)
+  defp filter_owned_by_endpoint(items, endpoints_fun, agent_id, pool, actor)
        when is_binary(agent_id) and agent_id != "" and is_list(pool) and pool != [] do
     case pool do
       [^agent_id] ->
@@ -1312,13 +1316,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok, []}
 
       _many ->
-        keyed = Enum.map(items, &{&1, endpoint_host(host_fun.(&1))})
-
-        with {:ok, affinities} <-
-               load_endpoint_affinities(Enum.map(keyed, &elem(&1, 1)), actor) do
+        with {:ok, keyed} <- endpoints_fun.(items),
+             {:ok, endpoints} <- load_endpoint_owners(Enum.map(keyed, &elem(&1, 1)), pool, actor) do
           owned =
             for {item, host} <- keyed,
-                target_owner_agent(endpoint_key(item, host), Map.get(affinities, host), pool) ==
+                endpoint_owner(endpoint_key(item, host), Map.get(endpoints, host), pool) ==
                   agent_id,
                 do: item
 
@@ -1327,7 +1329,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp filter_owned_by_endpoint(items, _host_fun, _agent_id, _pool, _actor), do: {:ok, items}
+  defp filter_owned_by_endpoint(items, _endpoints_fun, _agent_id, _pool, _actor), do: {:ok, items}
+
+  defp endpoint_owner(key, nil, pool), do: target_owner_agent(key, nil, pool)
+
+  defp endpoint_owner(key, %{affinity: affinity, rule_agents: rule_agents}, pool) do
+    eligible = Enum.filter(pool, &(&1 in rule_agents))
+    target_owner_agent(key, affinity, if(eligible == [], do: pool, else: eligible))
+  end
 
   defp endpoint_key(_item, host) when is_binary(host), do: "host:" <> host
   defp endpoint_key(%SNMPTarget{id: id}, nil), do: "id:" <> to_string(id)
@@ -1340,22 +1349,67 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp load_endpoint_affinities(hosts, actor) do
+  # An explicit target whose host names exactly one inventory device, by
+  # address or hostname, is polled where that device is.
+  defp canonical_target_endpoints(targets, actor) do
+    keyed = Enum.map(targets, &{&1, endpoint_host(&1.host)})
+    hosts = keyed |> Enum.map(&elem(&1, 1)) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    with {:ok, devices} <- read_host_devices(hosts, actor),
+         matches = unambiguous_host_devices(devices),
+         {:ok, polling_hosts} <- resolve_polling_hosts(Map.values(matches), actor) do
+      {:ok,
+       Enum.map(keyed, fn {target, host} ->
+         case Map.get(matches, host) do
+           %Device{uid: uid} -> {target, endpoint_host(Map.fetch!(polling_hosts, uid)) || host}
+           nil -> {target, host}
+         end
+       end)}
+    end
+  end
+
+  defp read_host_devices([], _actor), do: {:ok, []}
+
+  defp read_host_devices(hosts, actor) do
+    read_endpoint_devices(
+      Ash.Query.filter(Device, ip in ^hosts or string_downcase(hostname) in ^hosts),
+      actor
+    )
+  end
+
+  defp unambiguous_host_devices(devices) do
+    devices
+    |> Enum.flat_map(fn device ->
+      for value <- [device.ip, device.hostname],
+          host = endpoint_host(value),
+          is_binary(host),
+          uniq: true,
+          do: {host, device}
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.reduce(%{}, fn {host, matches}, acc ->
+      case Enum.uniq_by(matches, & &1.uid) do
+        [device] -> Map.put(acc, host, device)
+        _ambiguous -> acc
+      end
+    end)
+  end
+
+  defp load_endpoint_owners(hosts, pool, actor) do
     hosts = hosts |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
     if hosts == [] do
       {:ok, %{}}
     else
-      with {:ok, direct} <-
-             read_endpoint_devices(
-               Ash.Query.filter(Device, ip in ^hosts or string_downcase(hostname) in ^hosts),
-               actor
-             ),
+      with {:ok, direct} <- read_host_devices(hosts, actor),
            {:ok, managed} <- read_managed_children(direct, actor),
            {:ok, aliased} <- read_alias_devices(hosts, actor),
            candidates = Enum.uniq_by(direct ++ managed ++ aliased, & &1.uid),
-           {:ok, polling_hosts} <- resolve_polling_hosts(candidates, actor) do
-        {:ok, index_endpoint_affinities(candidates, polling_hosts, MapSet.new(hosts))}
+           {:ok, polling_hosts} <- resolve_polling_hosts(candidates, actor),
+           users = endpoint_users(candidates, polling_hosts, MapSet.new(hosts)),
+           {:ok, coverage} <-
+             CredentialResolver.agent_rule_coverage(Enum.map(users, & &1.device.uid), pool, actor) do
+        {:ok, index_endpoint_owners(users, coverage)}
       end
     end
   end
@@ -1407,21 +1461,28 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       {:error, error}
   end
 
-  defp index_endpoint_affinities(devices, polling_hosts, hosts) do
-    devices
-    |> Enum.flat_map(fn device ->
-      host = endpoint_host(Map.fetch!(polling_hosts, device.uid))
+  defp endpoint_users(devices, polling_hosts, hosts) do
+    for device <- devices,
+        host = endpoint_host(Map.fetch!(polling_hosts, device.uid)),
+        MapSet.member?(hosts, host),
+        do: %{host: host, device: device}
+  end
 
-      if MapSet.member?(hosts, host) and is_binary(device.agent_id) and device.agent_id != "",
-        do: [{host, device.agent_id}],
-        else: []
-    end)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Enum.reduce(%{}, fn {host, affinities}, acc ->
-      case Enum.uniq(affinities) do
-        [affinity] -> Map.put(acc, host, affinity)
-        _ambiguous -> acc
-      end
+  defp index_endpoint_owners(users, coverage) do
+    users
+    |> Enum.group_by(& &1.host, & &1.device)
+    |> Map.new(fn {host, devices} ->
+      affinity =
+        case devices
+             |> Enum.map(& &1.agent_id)
+             |> Enum.filter(&(is_binary(&1) and &1 != ""))
+             |> Enum.uniq() do
+          [affinity] -> affinity
+          _none_or_ambiguous -> nil
+        end
+
+      rule_agents = devices |> Enum.flat_map(&Map.get(coverage, &1.uid, [])) |> Enum.uniq()
+      {host, %{affinity: affinity, rule_agents: rule_agents}}
     end)
   end
 
@@ -1839,26 +1900,25 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   defp resolve_polling_pool(profile, partition, agent_id, actor) do
-    declared = declared_profile_agents(profile)
-    self_id = normalize_agent_id(agent_id)
+    case normalize_agent_id(agent_id) do
+      nil ->
+        {:ok, nil}
 
-    candidates =
-      cond do
-        declared != [] ->
-          online = online_agents_in_partition(partition)
-          intersect_polling_pool(declared, online, self_id)
+      self_id ->
+        candidates =
+          case declared_profile_agents(profile) do
+            [] ->
+              case online_agents_in_partition(partition) do
+                {:ok, [_ | _] = online} -> Enum.sort(Enum.uniq([self_id | online]))
+                _ -> [self_id]
+              end
 
-        is_binary(self_id) ->
-          case online_agents_in_partition(partition) do
-            {:ok, [_ | _] = online} -> Enum.sort(Enum.uniq([self_id | online]))
-            _ -> [self_id]
+            declared ->
+              intersect_polling_pool(declared, online_agents_in_partition(partition), self_id)
           end
 
-        true ->
-          nil
-      end
-
-    compiling_agents(candidates, profile, partition, self_id, actor)
+        compiling_agents(candidates, profile, partition, self_id, actor)
+    end
   end
 
   # Only an agent that resolves this profile and is not refused by its target
@@ -1906,7 +1966,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     active = Enum.filter(declared, &MapSet.member?(online_set, &1))
 
     pool =
-      if is_binary(self_id) and self_id in declared do
+      if self_id in declared do
         Enum.uniq([self_id | active])
       else
         active
