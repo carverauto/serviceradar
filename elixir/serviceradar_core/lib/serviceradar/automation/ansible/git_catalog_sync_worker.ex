@@ -117,7 +117,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     * `:git_runner` — function `(command, args, opts) -> {output, exit_code}`
       mirroring `System.cmd/3`. Used by tests.
     * `:list_fn` — function `(repository_id, opts) -> {:ok, rows} | {:error, _}`
-      mirroring `Playbook.list_by_repository/2`. Used by tests.
+      mirroring `Playbook.list_paths_by_repository/2`. Used by tests.
     * `:upsert_fn` — function `(args, opts) -> {:ok, _} | {:error, _}`
       mirroring `Playbook.upsert_git/2`. Used by tests.
   """
@@ -309,15 +309,15 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   defp stored_under_links([], _walked, _repo, _opts), do: {:ok, %{}}
 
   defp stored_under_links(links, walked, repo, opts) do
-    list_fn = Keyword.get(opts, :list_fn, &Playbook.list_by_repository/2)
-    prefixes = Enum.map(links, &(&1 <> "/"))
+    list_fn = Keyword.get(opts, :list_fn, &Playbook.list_paths_by_repository/2)
+    links = MapSet.new(links)
 
     case list_fn.(repo.id, actor: Keyword.fetch!(opts, :actor)) do
       {:ok, rows} ->
         stored =
           for %{path: path} <- rows,
               not MapSet.member?(walked, path),
-              path in links or String.starts_with?(path, prefixes),
+              at_or_below_link?(path, links),
               into: %{},
               do: {path, @link_reason}
 
@@ -326,6 +326,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       {:error, reason} ->
         {:error, {:stored_playbooks, short_reason(reason)}}
     end
+  end
+
+  # Whether the path itself or one of its parent directories is a link.
+  defp at_or_below_link?(path, links) do
+    parents = for {at, 1} <- :binary.matches(path, "/"), do: binary_part(path, 0, at)
+    Enum.any?([path | parents], &MapSet.member?(links, &1))
   end
 
   # The walk's own rule: a YAML file with no hidden component in its path.
