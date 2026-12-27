@@ -73,7 +73,7 @@ func (item pluginInputItem) toTarget() axisTarget {
 		Host:             item.host(),
 		Hostname:         firstNonBlank(item.Hostname, item.Name),
 		UID:              firstNonBlank(item.UID, item.DeviceUID, item.DeviceID),
-		MAC:              strings.TrimSpace(item.MAC),
+		MAC:              axisIdentityMAC(item.MAC),
 		Serial:           strings.TrimSpace(item.Serial),
 		CredentialRuleID: strings.TrimSpace(item.CredentialRuleID),
 	}

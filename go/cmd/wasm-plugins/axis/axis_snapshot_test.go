@@ -94,6 +94,19 @@ func TestAxisSnapshot(t *testing.T) {
 		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "MACAddress=20:01:DB:8A:BC:D1\n"},
 		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
 	}
+	// A camera assigned a placeholder MAC, which reports its real one.
+	placeholderMACFleet := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-z", "ip": "192.0.2.35", "mac": "00:00:00:00:00:00"},
+		{"uid": "sr:cam-y", "ip": "192.0.2.36", "mac": "02:00:5E:10:00:36"},
+	}, false)
+	placeholderMACPages := []map[string]any{
+		{"uid": "sr:cam-y", "ip": "192.0.2.36", "mac": "02:00:5E:10:00:36"},
+		{"uid": "sr:cam-z", "ip": "192.0.2.35", "mac": "00:00:00:00:00:00"},
+	}
+	realMACCamera := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "MACAddress=00:40:8C:12:34:56\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
 	separateHTTPPort := axisConfig(true)
 	separateHTTPPort["host"] = "192.0.2.45"
 	separateHTTPPort["http_port"] = 9443
@@ -299,6 +312,22 @@ func TestAxisSnapshot(t *testing.T) {
 			routes:       stillOnly,
 			wantRequests: []string{wantAxisStill},
 			wantHost:     "192.0.2.45:9443",
+		},
+		{
+			name:         "a fleet camera assigned a placeholder MAC is found by the MAC it reports",
+			config:       placeholderMACFleet,
+			cameraID:     "00408C123456",
+			routes:       realMACCamera,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.35",
+		},
+		{
+			name:         "a paged fleet camera assigned a placeholder MAC is found by the MAC it reports",
+			pages:        placeholderMACPages,
+			cameraID:     "00408C123456",
+			routes:       realMACCamera,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.35",
 		},
 		{
 			name:      "a one-camera fleet does not answer for a camera it no longer holds",
