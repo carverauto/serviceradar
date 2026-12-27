@@ -2824,22 +2824,25 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   # An AWX record never attaches to a Proxmox guest by address (including metadata.awx.ansible_host)
   # or by (node, VMID); only an overlapping universally administered MAC attaches it.
   defp classify_guest_candidate_match(cand, g_macs, g_ips, active?) do
-    universal_distinct? =
-      Mac.distinct_hardware?(
-        Mac.universal_macs(MapSet.to_list(g_macs)),
-        Mac.universal_macs(MapSet.to_list(cand.macs))
-      )
+    awx? = awx_candidate?(cand)
+    g_universal = Mac.universal_macs(MapSet.to_list(g_macs))
+    cand_universal = Mac.universal_macs(MapSet.to_list(cand.macs))
+    universal_distinct? = Mac.distinct_hardware?(g_universal, cand_universal)
 
     mac_match? =
-      MapSet.size(g_macs) > 0 and not MapSet.disjoint?(g_macs, cand.macs) and
-        not universal_distinct?
+      if awx? do
+        not MapSet.disjoint?(g_universal, cand_universal)
+      else
+        MapSet.size(g_macs) > 0 and not MapSet.disjoint?(g_macs, cand.macs) and
+          not universal_distinct?
+      end
 
     mac_contradicts? =
       (MapSet.size(g_macs) > 0 and MapSet.size(cand.macs) > 0 and
          MapSet.disjoint?(g_macs, cand.macs)) or universal_distinct?
 
     ip_match? =
-      active? and not awx_candidate?(cand) and MapSet.size(g_ips) > 0 and
+      active? and not awx? and MapSet.size(g_ips) > 0 and
         not MapSet.disjoint?(g_ips, cand.ips) and not mac_contradicts?
 
     cond do

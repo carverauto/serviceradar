@@ -2211,8 +2211,8 @@ func TestRunInventorySyncBuildsDeviceDiscovery(t *testing.T) {
 	if res.Status != sdk.StatusOK {
 		t.Fatalf("got %s: %s", res.Status, res.Summary)
 	}
-	if !strings.Contains(res.Summary, "3 hosts") {
-		t.Errorf("summary should report 3 hosts, got %q", res.Summary)
+	if !strings.Contains(res.Summary, "4 hosts") {
+		t.Errorf("summary should report 4 hosts, got %q", res.Summary)
 	}
 	if !strings.Contains(res.Summary, "2 inventories") {
 		t.Errorf("summary should report 2 inventories, got %q", res.Summary)
@@ -2243,8 +2243,8 @@ func TestRunInventorySyncBuildsDeviceDiscovery(t *testing.T) {
 	if fingerprint, ok := disc.Metadata["source_fingerprint"].(string); !ok || len(fingerprint) != 71 || !strings.HasPrefix(fingerprint, "sha256:") {
 		t.Errorf("metadata.source_fingerprint = %#v", disc.Metadata["source_fingerprint"])
 	}
-	if len(disc.Devices) != 3 {
-		t.Fatalf("expected 3 devices, got %d", len(disc.Devices))
+	if len(disc.Devices) != 4 {
+		t.Fatalf("expected 4 devices, got %d", len(disc.Devices))
 	}
 
 	byID := map[string]sdk.DiscoveredDevice{}
@@ -2294,15 +2294,15 @@ func TestRunInventorySyncBuildsDeviceDiscovery(t *testing.T) {
 	if lab01.IsAvailable == nil || *lab01.IsAvailable {
 		t.Errorf("lab01.is_available should reflect enabled=false")
 	}
-	if _, present := byID["awx:ctrl-uuid-1:host:201"]; present {
-		t.Error("lab02 carries no IP or MAC and must not be emitted as a device")
+	if _, present := byID["awx:ctrl-uuid-1:host:201"]; !present {
+		t.Error("lab02 has a valid scoped primary and must be emitted even without an IP or MAC")
 	}
 }
 
-// Only an IP and a universally administered MAC are machine evidence, but a host
-// declaring just a Proxmox guest reference or a locally administered MAC is still
-// reported: leaving it out of a complete aggregate would retire its AWX record.
-func TestRunInventorySyncSkipsOnlyHostnameOnlyHosts(t *testing.T) {
+// Every host with a valid controller-scoped primary is reported, including
+// DNS-only and hostname-only hosts: leaving one out of a complete aggregate
+// would retire its AWX record (stop-name-as-identity-evidence section 4.6).
+func TestRunInventorySyncReportsEveryScopedHost(t *testing.T) {
 	inventories := []byte(`{
 		"count": 1,
 		"next": null,
@@ -2347,18 +2347,16 @@ func TestRunInventorySyncSkipsOnlyHostnameOnlyHosts(t *testing.T) {
 	for _, d := range disc.Devices {
 		got[d.DeviceID] = true
 	}
-	for _, id := range []string{"100", "101", "104", "105"} {
+	for _, id := range []string{"100", "101", "102", "103", "104", "105", "106"} {
 		if !got["awx:ctrl-1:host:"+id] {
-			t.Fatalf("host %s declares more than its name and must be emitted, got %#v", id, got)
+			t.Fatalf("scoped host %s must be emitted, got %#v", id, got)
 		}
 	}
-	for _, id := range []string{"102", "103", "106"} {
-		if got["awx:ctrl-1:host:"+id] {
-			t.Fatalf("hostname-only host %s must not be emitted, got %#v", id, got)
-		}
+	if len(disc.Devices) != 7 {
+		t.Fatalf("expected 7 devices, got %d: %#v", len(disc.Devices), got)
 	}
-	if res.Labels["hosts"] != "4" {
-		t.Errorf("hosts label = %q, want 4", res.Labels["hosts"])
+	if res.Labels["hosts"] != "7" {
+		t.Errorf("hosts label = %q, want 7", res.Labels["hosts"])
 	}
 }
 

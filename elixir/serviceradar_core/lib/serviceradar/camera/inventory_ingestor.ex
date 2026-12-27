@@ -1804,16 +1804,15 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
     ip_host = if ip_address?(host), do: host
 
-    device_uid = first_present([serial, mac, ip_host])
-    vendor_camera_id = first_present([serial, mac, ip_host])
+    camera_id = first_present([serial, mac, ip_host])
 
-    if blank?(device_uid) or blank?(vendor_camera_id) do
+    if blank?(camera_id) do
       nil
     else
       %{
-        "device_uid" => device_uid,
+        "device_uid" => camera_id,
         "vendor" => "axis",
-        "camera_id" => vendor_camera_id,
+        "camera_id" => camera_id,
         "display_name" =>
           first_present([
             string_value(device_info, ["ProdFullName", "ProductFullName", "ProdNbr", "Brand"]),

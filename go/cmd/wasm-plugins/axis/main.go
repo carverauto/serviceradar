@@ -925,22 +925,13 @@ func buildEnrichment(details ResultDetails) map[string]any {
 }
 
 func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
-	deviceUID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
-	if deviceUID == "" {
-		deviceUID = axisDeviceMAC(details.DeviceInfo)
-	}
-	if deviceUID == "" {
-		deviceUID = ipLiteralHost(details.CameraHost)
-	}
-
 	cameraID := axisCameraID(details.DeviceInfo, details.CameraHost)
-
-	if deviceUID == "" || cameraID == "" {
+	if cameraID == "" {
 		return nil
 	}
 
 	descriptor := CameraDescriptor{
-		DeviceUID:   deviceUID,
+		DeviceUID:   cameraID,
 		Vendor:      "axis",
 		CameraID:    cameraID,
 		DisplayName: firstNonEmpty(details.DeviceInfo, "ProdFullName", "ProductFullName", "ProdNbr", "Brand", "ProdShortName"),

@@ -417,3 +417,48 @@ func TestAxisCameraIDNeverDerivesFromHostname(t *testing.T) {
 		t.Fatalf("same-hostname cameras must stay distinct by MAC: %+v vs %+v", first, second)
 	}
 }
+
+func TestAxisCameraIDRejectsReservedAndMalformedMACs(t *testing.T) {
+	cases := map[string]struct {
+		mac  string
+		want string
+	}{
+		"universal mac":     {"00:40:8c:12:34:56", "00408C123456"},
+		"all zeros":         {"00:00:00:00:00:00", "192.0.2.21"},
+		"broadcast":         {"ff:ff:ff:ff:ff:ff", "192.0.2.21"},
+		"too short":         {"00:40:8c:12:34", "192.0.2.21"},
+		"non-hex":           {"00:40:8c:12:34:zz", "192.0.2.21"},
+		"arbitrary string":  {"not-a-mac", "192.0.2.21"},
+		"eui-64 is not mac": {"00:40:8c:ff:fe:12:34:56", "192.0.2.21"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			info := map[string]string{"MACAddress": tc.mac}
+			if got := axisCameraID(info, "192.0.2.21"); got != tc.want {
+				t.Fatalf("axisCameraID(%q) = %q, want %q", tc.mac, got, tc.want)
+			}
+			descriptors := buildCameraDescriptors(ResultDetails{CameraHost: "192.0.2.21", DeviceInfo: info})
+			if len(descriptors) != 1 || descriptors[0].DeviceUID != tc.want || descriptors[0].CameraID != tc.want {
+				t.Fatalf("descriptor ids for %q = %+v, want %q", tc.mac, descriptors, tc.want)
+			}
+		})
+	}
+
+	if got := axisCameraID(map[string]string{"MACAddress": "00:00:00:00:00:00"}, "cam01.example.com"); got != "" {
+		t.Fatalf("placeholder MAC on a hostname-only camera must not mint an id, got %q", got)
+	}
+}
+
+func TestAxisListenerIdentifyRejectsReservedTargetMAC(t *testing.T) {
+	var reserved axisListenerState
+	reserved.identify(nil, "192.0.2.22", axisTarget{MAC: "00:00:00:00:00:00"}, "")
+	if reserved.CameraID != "192.0.2.22" {
+		t.Fatalf("reserved target MAC must fall back to the IP, got %q", reserved.CameraID)
+	}
+
+	var valid axisListenerState
+	valid.identify(nil, "192.0.2.22", axisTarget{MAC: "00-40-8c-12-34-57"}, "")
+	if valid.CameraID != "00408C123457" {
+		t.Fatalf("valid target MAC must be the camera id, got %q", valid.CameraID)
+	}
+}

@@ -36,20 +36,12 @@ func TestAWXHostIsReportable(t *testing.T) {
 		variables    string
 		want         bool
 	}{
-		"dns only with scoped primary":                   {"ctrl-1", 7, `{"ansible_host":"db01.example.org"}`, true},
-		"empty variables with scoped primary":            {"ctrl-1", 8, "", true},
-		"ip ansible_host":                                {"", 0, `{"ansible_host":"192.0.2.44"}`, true},
-		"yaml ip ansible_host":                           {"", 0, "ansible_host: 192.0.2.44\n", true},
-		"proxmox nic mac":                                {"", 0, `{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, true},
-		"dns ansible_host without scoped primary":        {"", 0, `{"ansible_host":"db01.example.org"}`, false},
-		"dns ansible_host with ip ansible_ssh_host":      {"", 0, `{"ansible_host":"db01.example.org","ansible_ssh_host":"10.0.0.5"}`, true},
-		"yaml dns ansible_host with ip ansible_ssh_host": {"", 0, "ansible_host: db01.example.org\nansible_ssh_host: 10.0.0.5\n", true},
-		"empty variables without scoped primary":         {"", 0, "", false},
-		"blank ansible_host":                             {"", 0, `{"ansible_host":""}`, false},
-		"yaml without host":                              {"", 0, "ansible_connection: local\nansible_user: root\n", false},
-		"loopback only":                                  {"", 0, `{"proxmox_lxc_interfaces":[{"name":"lo","hwaddr":"00:00:00:00:00:00"}]}`, false},
-		"empty json object":                              {"", 0, `{}`, false},
-		"ip and mac both present":                        {"", 0, `{"ansible_host":"192.0.2.44","proxmox_net0":"virtio=BC:24:11:53:84:67"}`, true},
+		"dns only with scoped primary":         {"ctrl-1", 7, `{"ansible_host":"db01.example.org"}`, true},
+		"empty variables with scoped primary":  {"ctrl-1", 8, "", true},
+		"ip ansible_host with scoped primary":  {"ctrl-1", 9, `{"ansible_host":"192.0.2.44"}`, true},
+		"ip ansible_host without controller":   {"", 9, `{"ansible_host":"192.0.2.44"}`, false},
+		"proxmox nic mac without host id":      {"ctrl-1", 0, `{"proxmox_net0":"virtio=BC:24:11:53:84:67,bridge=vmbr0"}`, false},
+		"blank controller and missing host id": {"", 0, `{"ansible_host":"db01.example.org"}`, false},
 	}
 
 	for name, tc := range cases {

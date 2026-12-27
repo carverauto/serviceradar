@@ -73,13 +73,26 @@ func axisEventNotification(event sdk.OCSFEvent) map[string]interface{} {
 }
 
 func axisDeviceMAC(deviceInfo map[string]string) string {
-	return normalizeHexIdentifier(firstNonEmpty(
+	return axisIdentityMAC(firstNonEmpty(
 		deviceInfo,
 		"MACAddress",
 		"root.Network.eth0.MACAddress",
 		"Network.HWaddress",
 		"root.Network.HWaddress",
 	))
+}
+
+// axisIdentityMAC normalizes a MAC to 12 uppercase hex digits, returning "" for
+// anything that is not a MAC or is the all-zeros or broadcast address.
+func axisIdentityMAC(raw string) string {
+	mac := normalizeHexIdentifier(raw)
+	if len(mac) != 12 || mac == "000000000000" || mac == "FFFFFFFFFFFF" {
+		return ""
+	}
+	if _, err := hex.DecodeString(mac); err != nil {
+		return ""
+	}
+	return mac
 }
 
 func ipLiteralHost(host string) string {

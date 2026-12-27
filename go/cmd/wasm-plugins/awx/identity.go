@@ -167,28 +167,11 @@ func awxProxmoxRef(variables string) (int, string, string) {
 
 // awxHostIsReportable reports whether inventory_sync emits an AWX host.
 //
-// Any host with a valid controller-scoped primary (`awx:v2:<controller>:host:<id>`)
+// Every host with a valid controller-scoped primary (`awx:v2:<controller>:host:<id>`)
 // is reportable, including DNS-only hosts: core keeps it under that scoped
 // primary across repeated syncs rather than expiring its membership.
-// Without a valid controller-scoped primary, fall back to requiring a declared
-// IP, configured NIC MAC, or Proxmox guest reference (never a bare hostname).
 func awxHostIsReportable(controllerID string, host awxHostRow) bool {
-	if awxIntegrationID(controllerID, host.ID) != "" {
-		return true
-	}
-
-	for _, candidate := range extractAnsibleHostsFromVariables(host.Variables) {
-		if isProbablyIP(candidate) {
-			return true
-		}
-	}
-
-	if len(awxHostMACs(host.Variables)) > 0 {
-		return true
-	}
-
-	vmid, node, _ := awxProxmoxRef(host.Variables)
-	return vmid > 0 && node != ""
+	return awxIntegrationID(controllerID, host.ID) != ""
 }
 
 // macFromNICValue reads a MAC out of one NIC entry, which inventories write
