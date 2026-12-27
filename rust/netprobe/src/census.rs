@@ -160,6 +160,35 @@ impl DeviceObservation {
     }
 }
 
+/// The IPv4 prefixes directly reachable on `interface`, from /proc/net/route
+/// text. Columns are little-endian hex: 1 = destination, 2 = gateway,
+/// 3 = flags, 7 = mask. The default route and any route via a gateway
+/// (RTF_GATEWAY, or a non-zero gateway) are excluded: neither is on-link.
+pub fn ipv4_on_link_prefixes(routes: &str, interface: &str) -> Vec<(IpAddr, u8)> {
+    const RTF_GATEWAY: u32 = 0x0002;
+    routes
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 8 || f[0] != interface {
+                return None;
+            }
+            let dest = u32::from_str_radix(f[1], 16).ok()?;
+            let gateway = u32::from_str_radix(f[2], 16).ok()?;
+            let flags = u32::from_str_radix(f[3], 16).ok()?;
+            let mask = u32::from_str_radix(f[7], 16).ok()?;
+            if mask == 0 || gateway != 0 || flags & RTF_GATEWAY != 0 {
+                return None;
+            }
+            Some((
+                IpAddr::V4(Ipv4Addr::from(dest.swap_bytes())),
+                mask.count_ones() as u8,
+            ))
+        })
+        .collect()
+}
+
 /// Segment scopes keyed by the interface index an observation arrived on, so
 /// an observation from any captured interface is judged against that
 /// interface's own segment. Each scope is loaded once, on first use.
@@ -1024,6 +1053,22 @@ mod tests {
     const SEC: u64 = 1_000_000_000;
 
     #[test]
+    fn only_directly_connected_routes_are_on_link() {
+        let routes = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+eth1\t00000000\t016433C6\t0003\t0\t0\t0\t00000000\t0\t0\t0\n\
+eth1\t006433C6\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+eth1\t000200C0\t016433C6\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+eth0\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+
+        let prefixes = ipv4_on_link_prefixes(routes, "eth1");
+
+        assert_eq!(prefixes, vec![("198.51.100.0".parse().unwrap(), 24)]);
+        let scope = SegmentScope::new(prefixes);
+        assert!(scope.contains("198.51.100.7".parse().unwrap()));
+        assert!(!scope.contains("192.0.2.7".parse().unwrap()));
+    }
+
+    #[test]
     fn each_ecmp_carrier_judges_locality_against_its_own_segment() {
         let mut loads = Vec::new();
         let mut scopes = SegmentScopes::new(|interface_index| {
@@ -1416,7 +1461,8 @@ mod tests {
 pub mod runtime {
     use super::{
         CENSUS_RATE_CEILING_PER_SEC, CENSUS_WATCHDOG_INTERVAL, CensusTable, CensusWatchdog,
-        DeviceObservation, SegmentScope, SegmentScopes, build_snapshot, parse_l2_ring_record,
+        DeviceObservation, SegmentScope, SegmentScopes, build_snapshot, ipv4_on_link_prefixes,
+        parse_l2_ring_record,
     };
     use crate::proto::netprobe::DeviceCensusSnapshot;
     use anyhow::Result;
@@ -1480,28 +1526,9 @@ pub mod runtime {
     /// Falls back to an empty scope, which anchors nothing: without knowing the
     /// segment we record presence but never claim a binding is local.
     pub(super) fn segment_scope_for(interface: &str) -> SegmentScope {
-        let mut prefixes = Vec::new();
-
-        if let Ok(routes) = std::fs::read_to_string("/proc/net/route") {
-            for line in routes.lines().skip(1) {
-                let f: Vec<&str> = line.split_whitespace().collect();
-                if f.len() < 8 || f[0] != interface {
-                    continue;
-                }
-                // Columns are little-endian hex: 1 = destination, 7 = mask.
-                let (Ok(dest), Ok(mask)) =
-                    (u32::from_str_radix(f[1], 16), u32::from_str_radix(f[7], 16))
-                else {
-                    continue;
-                };
-                if mask == 0 {
-                    // Default route: not a segment, it is everything else.
-                    continue;
-                }
-                let network = std::net::Ipv4Addr::from(dest.swap_bytes());
-                prefixes.push((IpAddr::V4(network), mask.count_ones() as u8));
-            }
-        }
+        let mut prefixes = std::fs::read_to_string("/proc/net/route")
+            .map(|routes| ipv4_on_link_prefixes(&routes, interface))
+            .unwrap_or_default();
 
         if let Ok(v6) = std::fs::read_to_string("/proc/net/if_inet6") {
             for line in v6.lines() {
@@ -1526,18 +1553,24 @@ pub mod runtime {
         SegmentScope::new(prefixes)
     }
 
-    fn segment_scope_for_index(interface_index: u32) -> SegmentScope {
+    fn interface_name_for_index(interface_index: u32) -> Option<String> {
         let mut buf = [0 as nix::libc::c_char; nix::libc::IF_NAMESIZE];
         // SAFETY: `buf` is a valid writable buffer of length IF_NAMESIZE.
         let name = unsafe { nix::libc::if_indextoname(interface_index, buf.as_mut_ptr()) };
         if name.is_null() {
-            return SegmentScope::default();
+            return None;
         }
         // SAFETY: `if_indextoname` wrote a NUL-terminated name into `buf`.
-        match unsafe { std::ffi::CStr::from_ptr(name) }.to_str() {
-            Ok(name) => segment_scope_for(name),
-            Err(_) => SegmentScope::default(),
-        }
+        unsafe { std::ffi::CStr::from_ptr(name) }
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+
+    fn segment_scope_for_index(interface_index: u32) -> SegmentScope {
+        interface_name_for_index(interface_index)
+            .map(|name| segment_scope_for(&name))
+            .unwrap_or_default()
     }
 
     struct CensusConsumer {
@@ -1613,7 +1646,9 @@ pub mod runtime {
                         }
                         if self.table.observe(&observation, scope) {
                             self.counters.tracked.fetch_add(1, Ordering::Relaxed);
-                            log_observation(&self.interface_name, scope, &observation);
+                            let receiving = interface_name_for_index(observation.interface_index)
+                                .unwrap_or_else(|| observation.interface_index.to_string());
+                            log_observation(&receiving, scope, &observation);
                         }
                     }
                     None => {
