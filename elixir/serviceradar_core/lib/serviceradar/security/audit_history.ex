@@ -36,6 +36,7 @@ defmodule ServiceRadar.Security.AuditHistory do
   after the source reads.
   """
 
+  alias Ash.Resource.Info
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Observability.ApiEvent
 
@@ -224,8 +225,6 @@ defmodule ServiceRadar.Security.AuditHistory do
   defp present_string(value) when is_binary(value) and value != "", do: value
   defp present_string(_value), do: nil
 
-  ## Per-resource reads
-
   defp read_versions(resource, actor, actor_filter, since, until_, action_types, n) do
     version_module = Module.concat(resource, Version)
 
@@ -256,8 +255,6 @@ defmodule ServiceRadar.Security.AuditHistory do
     # Never let a single resource's failure poison the whole timeline.
     _ -> []
   end
-
-  ## AshEvents reads (ApiEvent, adapted to the PaperTrail Version shape)
 
   defp read_ash_events([], _actor, _actor_filter, _since, _until_, _action_types, _n), do: []
 
@@ -317,11 +314,15 @@ defmodule ServiceRadar.Security.AuditHistory do
 
   defp apply_ash_events_actor_filter(query, nil), do: query
 
-  defp apply_ash_events_actor_filter(query, %{id: actor_id}) do
+  defp apply_ash_events_actor_filter(query, %{ids: [given | _] = ids}) do
+    resolved = List.last(ids)
+
     Ash.Query.filter(
       query,
-      type(user_id, :string) == ^actor_id or
-        (is_nil(user_id) and get_path(metadata, ["actor_id"]) == ^actor_id)
+      type(user_id, :string) in ^ids or
+        (is_nil(user_id) and
+           (get_path(metadata, ["actor_id"]) == ^given or
+              get_path(metadata, ["actor_id"]) == ^resolved))
     )
   end
 
@@ -399,19 +400,19 @@ defmodule ServiceRadar.Security.AuditHistory do
     Ash.Query.filter(query, Ash.Expr.expr(version_action_type in ^types))
   end
 
-  ## Actor filter
-
   defp actor_filter(actor_id) when actor_id in [nil, ""], do: nil
 
   defp actor_filter(actor_id) do
     given = to_string(actor_id)
-    %{id: given, email: given}
+    %{ids: [given], email: given}
   end
 
   # The History page shows the login email of a user whose id is all the row
-  # records, so an email also has to match on that user's id. The lookup runs as
-  # the caller, like the page's own: an email the caller may not read is never
-  # shown there and stays unresolved here.
+  # records, so an email also matches that user's id, besides the text itself.
+  # A row matches when its recorded id is one of `ids` or its recorded email is
+  # `email`; apply_actor_filter/2 and matches_actor?/2 both apply that rule. The
+  # lookup runs as the caller, like the page's own: an email the caller may not
+  # read is never shown there and stays unresolved here.
   defp resolve_email(nil, _actor), do: nil
 
   defp resolve_email(%{email: email} = actor_filter, actor) do
@@ -420,17 +421,17 @@ defmodule ServiceRadar.Security.AuditHistory do
     |> Ash.Query.filter(email == ^email)
     |> Ash.read_one(actor: actor)
     |> case do
-      {:ok, %{id: id}} -> %{actor_filter | id: to_string(id)}
+      {:ok, %{id: id}} -> %{actor_filter | ids: [email, to_string(id)]}
       _ -> actor_filter
     end
   end
 
   defp apply_actor_filter(query, nil), do: query
 
-  defp apply_actor_filter(query, %{id: id, email: email}) do
-    if Ash.Resource.Info.attribute(query.resource, :actor) &&
-         Ash.Resource.Info.attribute(query.resource, :actor_id) do
-      Ash.Query.filter(query, actor_id == ^id or get_path(actor, ["email"]) == ^email)
+  defp apply_actor_filter(query, %{ids: ids, email: email}) do
+    if Info.attribute(query.resource, :actor) &&
+         Info.attribute(query.resource, :actor_id) do
+      Ash.Query.filter(query, actor_id in ^ids or get_path(actor, ["email"]) == ^email)
     else
       query
     end
@@ -441,8 +442,8 @@ defmodule ServiceRadar.Security.AuditHistory do
 
   defp matches_actor?(_entry, nil), do: true
 
-  defp matches_actor?(%{version: version}, %{id: id, email: email}) do
+  defp matches_actor?(%{version: version}, %{ids: ids, email: email}) do
     recorded = recorded_actor(version)
-    recorded.id == id or recorded.email == email
+    recorded.id in ids or recorded.email == email
   end
 end

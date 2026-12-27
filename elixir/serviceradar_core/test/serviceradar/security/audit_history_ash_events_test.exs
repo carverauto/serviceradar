@@ -177,6 +177,35 @@ defmodule ServiceRadar.Security.AuditHistoryAshEventsTest do
       end
     end
 
+    test "an email that names a readable user still matches rows that record that text" do
+      operator = user_fixture(:operator)
+      email = to_string(operator.email)
+
+      by_text =
+        StatefulAlertRule
+        |> Ash.Changeset.for_create(:create, rule_params(), actor: %{id: email, role: :operator})
+        |> Ash.create!()
+
+      by_id =
+        StatefulAlertRule
+        |> Ash.Changeset.for_create(:create, rule_params(), actor: operator)
+        |> Ash.create!()
+
+      by_other =
+        StatefulAlertRule
+        |> Ash.Changeset.for_create(:create, rule_params(), actor: user_fixture(:operator))
+        |> Ash.create!()
+
+      sources =
+        [actor: operator, actor_id: email, resource_types: [StatefulAlertRule]]
+        |> AuditHistory.list_recent()
+        |> MapSet.new(& &1.version.version_source_id)
+
+      assert by_text.id in sources
+      assert by_id.id in sources
+      refute by_other.id in sources
+    end
+
     test "an actor without settings.audit.view sees no rows for that resource" do
       operator = user_fixture(:operator)
 
