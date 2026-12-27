@@ -2,6 +2,7 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEventsIntegrationTest do
   use ServiceRadar.DataCase, async: false
 
   alias Ecto.Adapters.SQL
+  alias ServiceRadar.EventWriter.AlertAdmissionBacklog
   alias ServiceRadar.EventWriter.LifecycleAdmissionDrainWorker
   alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.FalcoEvents
@@ -127,6 +128,13 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEventsIntegrationTest do
   end
 
   test "an overloaded evaluation is acknowledged past max_deliver and admitted later in order" do
+    # Every drain reports the backlog's health. The first report is a health
+    # transition, which can be promoted to an event that joins the lane and
+    # takes a scripted reply, so it happens before the script starts.
+    ScriptedStatefulAlertEngine.use_in_test()
+    assert :ok = AlertAdmissionBacklog.report()
+    flush_evaluations()
+
     overloaded = {:error, {:overloaded, :rule_bytes}}
     ScriptedStatefulAlertEngine.use_in_test([overloaded, overloaded])
     parent = self()
@@ -286,6 +294,14 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEventsIntegrationTest do
              )
 
     assert source_event_id == event_uuid
+  end
+
+  defp flush_evaluations do
+    receive do
+      {:evaluated, _records} -> flush_evaluations()
+    after
+      0 -> :ok
+    end
   end
 
   defp stored_event_count(event_uuid) do
