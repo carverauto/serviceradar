@@ -109,9 +109,10 @@ class AppLockController {
 
   /// Tracks whether Picture-in-Picture is actively presenting video.
   ///
-  /// While PiP is active, locking is deferred so Android does not render
+  /// Active PiP never locks the app by itself, so Android does not render
   /// [AppLockScreen] inside the shrunk PiP window, but time spent away from
-  /// the app still counts toward the lock timeout.
+  /// the app still counts toward the lock timeout and returning to the app
+  /// while PiP keeps playing is evaluated like any other foregrounding.
   ///
   /// When PiP ends, the lock timeout is evaluated against the time away: a
   /// restore straight into the app ([isAppInBackground] false) locks at once
@@ -148,7 +149,6 @@ class AppLockController {
   /// Evaluates background duration on foregrounding and returns whether the app
   /// is now locked.
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {
-    if (_isPipActive) return _isLocked;
     final backgroundedAt = _backgroundedAt;
     if (explicitElapsed == null && backgroundedAt == null) return _isLocked;
     final now = (at ?? _clock.now()).toUtc();

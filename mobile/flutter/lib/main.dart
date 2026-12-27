@@ -87,6 +87,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
     switch (event.type) {
       case CameraPipEventType.active:
         _restoringFromPip = false;
+        if (event.inPipWindow) notifier.onBackground();
       case CameraPipEventType.restored:
         _wasPipActiveOrEntering = false;
         _isInBackground = false;

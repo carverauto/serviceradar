@@ -291,6 +291,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
+      _holdInlineHlsWhileLocked();
       _consumeDeferredInlineHls();
       if (_pausedByLifecycle) {
         _pausedByLifecycle = false;
@@ -321,7 +322,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
     final eventPlaylist = event.playlistUri;
     final describesActiveWindow =
-        eventPlaylist == null ||
+        eventPlaylist != null &&
         eventPlaylist ==
             (_activePlaylistUri ?? _recordingsController.state.playlistUri);
     final nativePosition = describesActiveWindow ? event.position : null;
@@ -346,6 +347,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _nativePipGeneration = null;
         if (followsNativeHls) {
           _handOffNativeHls(nativePosition, play: event.isPlaying ?? false);
+        } else {
+          _holdInlineHlsWhileLocked();
         }
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
@@ -444,6 +447,18 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
     _pendingDartHlsPosition = position ?? _nativeHlsPosition;
     _resumeInlineHls();
+  }
+
+  void _holdInlineHlsWhileLocked() {
+    final player = _hlsPlayer;
+    if (!_isRecordingMode ||
+        player == null ||
+        !player.isPlaying ||
+        !(widget.isAppLocked?.call() ?? false)) {
+      return;
+    }
+    unawaited(player.pause());
+    _deferInlineHlsResume();
   }
 
   void _deferInlineHlsResume() {
@@ -1477,9 +1492,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_isRecordingMode) {
       final showOverlays = _recordingsController.state.showOverlays;
       final activeOverlayCount = showOverlays
-          ? _recordingsController
-                .activeOverlaysAt(_hlsPlayer?.position ?? Duration.zero)
-                .length
+          ? _recordingsController.activeOverlaysAt(_recordingPosition).length
           : 0;
       final boxesLabel = activeOverlayCount > 0
           ? 'Boxes ($activeOverlayCount)'

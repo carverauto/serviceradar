@@ -244,6 +244,22 @@ class _RecordingHarness {
   var rejectPlayback = false;
   Completer<void>? playbackGate;
   List<Map<String, Object?>>? clips;
+  String? nativePlaylistUrl;
+  Duration? overlayDetectionOffset;
+
+  /// Emits a native PiP event the way the iOS plugin does: HLS playback
+  /// events describe the native item, i.e. the playlist last sent to it.
+  Future<void> emitNativeEvent(
+    WidgetTester tester,
+    Map<String, Object?> payload,
+  ) {
+    final url = nativePlaylistUrl;
+    final describesItem = payload['event'] != 'active';
+    return _emitNativePipEvent(tester, {
+      if (describesItem && url != null) 'playlistUrl': url,
+      ...payload,
+    });
+  }
 
   static Future<_RecordingHarness> mount(
     WidgetTester tester, {
@@ -251,8 +267,11 @@ class _RecordingHarness {
     bool Function()? isAppLocked,
     Future<void> Function()? waitUntilUnlocked,
     List<Map<String, Object?>>? clips,
+    Duration? overlayDetectionOffset,
   }) async {
-    final h = _RecordingHarness._()..clips = clips;
+    final h = _RecordingHarness._()
+      ..clips = clips
+      ..overlayDetectionOffset = overlayDetectionOffset;
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -263,6 +282,14 @@ class _RecordingHarness {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       h.calls.add(call);
+      final args = call.arguments;
+      if (call.method == 'enterPiP' && args is Map) {
+        h.nativePlaylistUrl = args['playlistUrl'] as String?;
+      } else if (call.method == 'updatePiPState' &&
+          args is Map &&
+          args['playlistUrl'] is String) {
+        h.nativePlaylistUrl = args['playlistUrl'] as String;
+      }
       if (call.method == 'isSupported') return true;
       if (call.method == 'enterPiP') return true;
       return null;
@@ -375,6 +402,25 @@ class _RecordingHarness {
           ],
           'gaps': [],
           'buckets': [],
+        },
+      });
+    }
+    final detectionOffset = overlayDetectionOffset;
+    if (detectionOffset != null &&
+        path == '/api/cameras/$_camId/timeline/overlays') {
+      final fromUs = int.parse(req.uri.queryParameters['from_us']!);
+      return _json(200, {
+        'data': {
+          'vantage_available': true,
+          'detections': [
+            {
+              'visual_frame_id': 'frame-synthetic-overlay',
+              'timeline_ts_us': fromUs + detectionOffset.inMicroseconds,
+              'bbox': [0.1, 0.1, 0.4, 0.6],
+              'object_class': 'vehicle',
+              'score': 0.9,
+            },
+          ],
         },
       });
     }
@@ -634,18 +680,27 @@ void main() {
         initialTimeoutSeconds: 0,
       );
 
-      // Active PiP is never covered by the lock, even with an immediate
-      // (0s) timeout and a foreground event while it is still running.
+      // Active PiP away from the app never locks by itself, even with an
+      // immediate (0s) timeout.
       lock.setPipActive(true);
       lock.onBackground();
       clock.advance(const Duration(minutes: 10));
       expect(lock.isLocked, isFalse);
-      expect(lock.onForeground(), isFalse);
 
       // Restoring the floating player into the app locks it.
       lock.setPipActive(false, isAppInBackground: false);
       expect(lock.isLocked, isTrue);
       expect(await lock.unlock(), isTrue);
+
+      // Returning to the app while PiP keeps playing locks the app UI
+      // without ending PiP.
+      lock.setPipActive(true);
+      lock.onBackground();
+      expect(lock.onForeground(), isTrue);
+      expect(lock.isPipActive, isTrue);
+      expect(await lock.unlock(), isTrue);
+      lock.setPipActive(false, isAppInBackground: false);
+      expect(lock.isLocked, isFalse);
 
       // Closing PiP in background with timeout == 0 locks immediately.
       lock.setPipActive(true);
@@ -1025,14 +1080,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(BottomSheet), findsNothing);
 
-        // Android transitions Activity to paused while shrunk in PiP window.
-        for (final state in const [
+        // A visible Android PiP activity can stay inactive the whole time it
+        // is shrunk into the PiP window.
+        tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
-          AppLifecycleState.hidden,
-          AppLifecycleState.paused,
-        ]) {
-          tester.binding.handleAppLifecycleStateChanged(state);
-        }
+        );
         await tester.pump();
 
         // AppLockScreen MUST NOT cover the PiP video window, and WebRTC MUST
@@ -1056,13 +1108,9 @@ void main() {
         // Restoring PiP into the app locks it under the immediate timeout
         // while the existing peer keeps running behind the lock screen.
         await _emitNativePipEvent(tester, {'event': 'restored'});
-        for (final state in const [
-          AppLifecycleState.hidden,
-          AppLifecycleState.inactive,
+        tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
-        ]) {
-          tester.binding.handleAppLifecycleStateChanged(state);
-        }
+        );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('app_lock_screen')),
@@ -1157,7 +1205,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1172,7 +1220,7 @@ void main() {
 
         // Native AVPlayer reports progress within 60s of the 10-minute
         // window end, so the next window is prefetched without Dart playback.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
@@ -1189,7 +1237,7 @@ void main() {
         hlsFactory
           ..holdInitialization = true
           ..reportInitializedBeforeReady = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 10).inMilliseconds,
@@ -1206,7 +1254,7 @@ void main() {
         expect(pipController.isPipActive, isTrue);
 
         // Restore from iOS PiP with native playback progress.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1251,7 +1299,7 @@ void main() {
         await tester.pump();
         expect(nextPlayer.isPlaying, isTrue);
         expect(nextPlayer.seeks, hasLength(seeksWhileEntering));
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1270,7 +1318,7 @@ void main() {
         expect(nextPlayer.isPlaying, isFalse);
         expect(nextPlayer.seeks, hasLength(seeksBeforeControls));
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 140000,
@@ -1285,12 +1333,12 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         final requestsBeforeFailure = h.playbackRequests;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -1305,7 +1353,7 @@ void main() {
         );
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 0,
@@ -1332,13 +1380,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         h.rejectPlayback = true;
         final requestsBeforeRefusal = h.playbackRequests;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 5000,
@@ -1364,12 +1412,12 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         for (final positionMs in [20000, 21000]) {
-          await _emitNativePipEvent(tester, {
+          await h.emitNativeEvent(tester, {
             'event': 'progress',
             'inPipWindow': false,
             'positionMs': positionMs,
@@ -1379,14 +1427,14 @@ void main() {
         final gate = Completer<void>();
         h.playbackGate = gate;
         final playersBeforeRenewal = hlsFactory.created.length;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 20000,
           'authError': true,
         });
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 20000,
@@ -1407,12 +1455,12 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         for (final positionMs in [1000, 2000]) {
-          await _emitNativePipEvent(tester, {
+          await h.emitNativeEvent(tester, {
             'event': 'progress',
             'inPipWindow': false,
             'positionMs': positionMs,
@@ -1424,13 +1472,13 @@ void main() {
             .where((c) => c.method == 'exitPiP')
             .length;
         for (var attempt = 0; attempt < 3; attempt++) {
-          await _emitNativePipEvent(tester, {
+          await h.emitNativeEvent(tester, {
             'event': 'progress',
             'inPipWindow': false,
             'positionMs': 0,
             'isPlaying': true,
           });
-          await _emitNativePipEvent(tester, {
+          await h.emitNativeEvent(tester, {
             'event': 'failed',
             'inPipWindow': false,
             'positionMs': 1000,
@@ -1470,7 +1518,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1482,13 +1530,13 @@ void main() {
         await tester.pump();
         expect(h.playbackRequests, 1);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': 95000,
           'isPlaying': true,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1529,7 +1577,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1537,7 +1585,7 @@ void main() {
         expect(player.isPlaying, isFalse);
 
         hlsFactory.holdInitialization = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -1549,7 +1597,7 @@ void main() {
         final replacement = hlsFactory.created.last;
         expect(replacement.isInitialized, isFalse);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1592,7 +1640,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1600,7 +1648,7 @@ void main() {
         expect(player.isPlaying, isFalse);
 
         hlsFactory.holdInitialization = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -1612,7 +1660,7 @@ void main() {
         final replacement = hlsFactory.created.last;
         expect(replacement.isInitialized, isFalse);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1659,7 +1707,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1668,7 +1716,7 @@ void main() {
 
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1707,7 +1755,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1715,7 +1763,7 @@ void main() {
 
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1760,13 +1808,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1815,14 +1863,14 @@ void main() {
         player.currentPosition = const Duration(seconds: 15);
         await tester.tap(pipButton);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         expect(player.isPlaying, isFalse);
 
         final seekGate = player.seekGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1868,13 +1916,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
 
         final seekGate = player.seekGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -1902,12 +1950,12 @@ void main() {
       final player = h.hlsFactory.created.single;
       await tester.tap(find.byKey(const ValueKey<String>('camera_pip_button')));
       await tester.pump();
-      await _emitNativePipEvent(tester, {
+      await h.emitNativeEvent(tester, {
         'event': 'active',
         'inPipWindow': false,
       });
       player.seekGate = seekGate;
-      await _emitNativePipEvent(tester, {
+      await h.emitNativeEvent(tester, {
         'event': 'restored',
         'inPipWindow': false,
         'positionMs': 95000,
@@ -1990,7 +2038,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -1998,7 +2046,7 @@ void main() {
 
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 95000,
@@ -2032,7 +2080,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2040,7 +2088,7 @@ void main() {
 
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
@@ -2048,14 +2096,14 @@ void main() {
         });
         await tester.pump();
         expect(h.playbackRequests, 2);
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 10).inMilliseconds,
           'isPlaying': false,
         });
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2068,7 +2116,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'authError': true,
@@ -2098,14 +2146,14 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
 
         // Native playback rolls over into the window that reaches the end of
         // recorded coverage.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
@@ -2113,7 +2161,7 @@ void main() {
         });
         await tester.pump();
         expect(h.playbackRequests, 2);
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 10).inMilliseconds,
@@ -2131,7 +2179,7 @@ void main() {
         lastPlayer.totalDuration = lastWindow;
 
         // The final window plays to its end: no further ticket exists.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs':
@@ -2151,7 +2199,7 @@ void main() {
         expect(transportPlaying(), isTrue);
         final lastSampleTimestamp = shownTimestamp();
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'positionMs': lastWindow.inMilliseconds,
@@ -2163,7 +2211,7 @@ void main() {
         expect(shownTimestamp(), isNot(lastSampleTimestamp));
 
         // Native keeps reporting the ended item as stopped.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': lastWindow.inMilliseconds,
@@ -2172,7 +2220,7 @@ void main() {
         await tester.pump();
         expect(transportPlaying(), isFalse);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': lastWindow.inMilliseconds,
@@ -2209,7 +2257,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2219,7 +2267,7 @@ void main() {
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
         final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2227,7 +2275,7 @@ void main() {
         });
         await tester.pump();
         expect(h.playbackRequests, 2);
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2267,7 +2315,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2275,7 +2323,7 @@ void main() {
         await tester.pump();
 
         h.rejectPlayback = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2283,7 +2331,7 @@ void main() {
         });
         await tester.pump();
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2316,11 +2364,11 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2330,7 +2378,7 @@ void main() {
         expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
 
         final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 31000,
@@ -2367,14 +2415,14 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         final playsBefore = player.playCount;
 
         final seekGate = player.seekGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2422,13 +2470,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
 
         hlsFactory.holdInitialization = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2443,13 +2491,13 @@ void main() {
 
         h.rejectPlayback = true;
         final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 0,
           'authError': true,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 0,
@@ -2488,7 +2536,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2497,13 +2545,13 @@ void main() {
 
         h.rejectPlayback = true;
         final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 15000,
           'authError': true,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 15000,
@@ -2538,20 +2586,20 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         final playsBefore = player.playCount;
 
         final renewalGate = h.playbackGate = Completer<void>();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 15000,
           'authError': true,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 15000,
@@ -2587,13 +2635,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
 
         hlsFactory.holdInitialization = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2607,9 +2655,9 @@ void main() {
         replacement.initGate!.completeError(StateError('decoder failed'));
         await tester.pump();
         await tester.pump();
-        expect(replacement.hasError, isFalse);
+        expect(replacement.disposed, isTrue);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': 40000,
@@ -2645,13 +2693,13 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
 
         hlsFactory.holdInitialization = true;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 30000,
@@ -2664,13 +2712,13 @@ void main() {
         expect(replacement.uri.path, contains('synthetic-ticket-2'));
         expect(replacement.isInitialized, isFalse);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'positionMs': 40000,
           'authError': false,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 40000,
@@ -2711,7 +2759,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2720,7 +2768,7 @@ void main() {
 
         final gate = Completer<void>();
         h.playbackGate = gate;
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 10).inMilliseconds,
@@ -2728,7 +2776,7 @@ void main() {
         });
         await tester.pump();
         expect(h.playbackRequests, 2);
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9).inMilliseconds,
@@ -2748,7 +2796,7 @@ void main() {
         );
 
         // Paused after the backward seek, restoring keeps the window paused.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9, seconds: 5).inMilliseconds,
@@ -2783,7 +2831,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2798,7 +2846,7 @@ void main() {
         final selected = hlsFactory.created.last;
         expect(selected.isInitialized, isFalse);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 140000,
@@ -2856,7 +2904,7 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -2865,7 +2913,7 @@ void main() {
         expect(nativePipIndicator, findsOneWidget);
         expect(inlineVideo, findsNothing);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(seconds: 95).inMilliseconds,
@@ -2876,7 +2924,7 @@ void main() {
         expect(transportPlaying(), isTrue);
         expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(seconds: 96).inMilliseconds,
@@ -2888,7 +2936,7 @@ void main() {
         expect(find.text('Paused in Picture-in-Picture'), findsOneWidget);
         expect(find.text('Playing in Picture-in-Picture'), findsNothing);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'positionMs': const Duration(seconds: 96).inMilliseconds,
@@ -2924,7 +2972,7 @@ void main() {
         expect(pipButton, findsNothing);
 
         // AVKit never starts PiP and native reports the attempt as stopped.
-        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        await h.emitNativeEvent(tester, {'event': 'stopped'});
         await tester.pump();
         expect(player.isPlaying, isTrue);
 
@@ -2964,7 +3012,7 @@ void main() {
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
         });
@@ -2992,7 +3040,7 @@ void main() {
 
         // The PiP window is dismissed while the app stays in the background,
         // before the replacement finishes initializing.
-        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        await h.emitNativeEvent(tester, {'event': 'stopped'});
         nextPlayer.initGate!.complete();
         await tester.pump();
         await tester.pump();
@@ -3066,7 +3114,7 @@ void main() {
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
         });
@@ -3092,7 +3140,7 @@ void main() {
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
         expect(pipController.isPipActive, isTrue);
 
-        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await h.emitNativeEvent(tester, {'event': 'restored'});
         _dispatchForegroundLifecycle(tester);
         nextPlayer.initGate!.complete();
         await tester.pump();
@@ -3119,7 +3167,7 @@ void main() {
         final player = hlsFactory.created.single;
         expect(player.isPlaying, isTrue);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
         });
@@ -3145,7 +3193,7 @@ void main() {
         expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
         expect(pipController.isPipActive, isTrue);
 
-        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await h.emitNativeEvent(tester, {'event': 'restored'});
         nextPlayer.initGate!.complete();
         await tester.pump();
         await tester.pump();
@@ -3564,14 +3612,14 @@ void main() {
                     as Map)['playlistUrl']
                 as String;
         expect(firstPlaylist, contains('synthetic-ticket-1'));
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
         _dispatchBackgroundLifecycle(tester);
         await tester.pump();
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
@@ -3583,7 +3631,7 @@ void main() {
 
         // The first native item ends and the prefetched window becomes the
         // active recording before AVPlayer has switched items.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
@@ -3599,14 +3647,14 @@ void main() {
 
         // Late events from the old item neither advance nor fail the
         // replacement window.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
           'positionMs': const Duration(minutes: 9, seconds: 59).inMilliseconds,
           'isPlaying': true,
         });
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
@@ -3618,7 +3666,7 @@ void main() {
 
         // The operator restores before AVPlayer processed the replacement:
         // the old item's end position does not apply to the new window.
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'restored',
           'inPipWindow': false,
           'playlistUrl': firstPlaylist,
@@ -3727,7 +3775,7 @@ void main() {
         expect((enter.arguments as Map)['mode'], 'webrtc');
         expect((enter.arguments as Map)['textureId'], peer.videoTextureId);
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
         });
@@ -3735,7 +3783,7 @@ void main() {
         expect(fullscreenPip, findsNothing);
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
 
-        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await h.emitNativeEvent(tester, {'event': 'restored'});
         await tester.pump();
         expect(h.pipController.isPipActive, isFalse);
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
@@ -3769,7 +3817,7 @@ void main() {
           findsNothing,
         );
 
-        await _emitNativePipEvent(tester, {
+        await h.emitNativeEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
         });
@@ -3778,11 +3826,89 @@ void main() {
         expect(qualityPill, findsNothing);
         expect(find.byKey(const ValueKey('pip_fake_webrtc')), findsOneWidget);
 
-        await _emitNativePipEvent(tester, {'event': 'restored'});
+        await h.emitNativeEvent(tester, {'event': 'restored'});
         await tester.pump();
         expect(find.byType(CameraFullscreenPage), findsOneWidget);
         expect(qualityPill, findsOneWidget);
         expect(peer.disposed, isFalse);
+      },
+    );
+
+    testWidgets(
+      'the detection count follows native iOS PiP playback rather than the paused inline player',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          overlayDetectionOffset: const Duration(seconds: 95),
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('Boxes'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        await h.emitNativeEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(find.text('Boxes (1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'restoring Android PiP into a locked app pauses inline HLS and resumes it on unlock',
+      (tester) async {
+        final appLock = AppLockController(
+          authProvider: const _FakeDeviceAuth(),
+          initialTimeoutSeconds: 0,
+        );
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+          isAppLocked: () => appLock.isLocked,
+          waitUntilUnlocked: appLock.waitUntilUnlocked,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await h.emitNativeEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+
+        // App Lock engages as the PiP window expands back into the app.
+        appLock.lock();
+        await h.emitNativeEvent(tester, {'event': 'restored'});
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(player.isPlaying, isFalse);
+
+        expect(await appLock.unlock(), isTrue);
+        await tester.pump();
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+        expect(h.hlsFactory.created, hasLength(1));
       },
     );
 

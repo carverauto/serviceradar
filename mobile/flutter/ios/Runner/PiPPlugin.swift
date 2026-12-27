@@ -492,6 +492,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         }
     }
 
+    private func isCurrentController(_ controllerId: ObjectIdentifier) -> Bool {
+        pipController.map(ObjectIdentifier.init) == controllerId
+    }
+
     private func isCurrentHlsItem(_ itemId: ObjectIdentifier) -> Bool {
         hlsPlayer?.currentItem.map(ObjectIdentifier.init) == itemId
     }
@@ -590,8 +594,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        let controllerId = ObjectIdentifier(pictureInPictureController)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentController(controllerId) else { return }
             self.isPiPActive = true
             self.channel.invokeMethod(
                 "onPipEvent",
@@ -608,8 +613,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: any Error
     ) {
+        let controllerId = ObjectIdentifier(pictureInPictureController)
         Task { @MainActor [weak self] in
-            self?.cleanupSession(emitStoppedIfActive: true)
+            guard let self, self.isCurrentController(controllerId) else { return }
+            self.cleanupSession(emitStoppedIfActive: true)
         }
     }
 
@@ -618,8 +625,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler:
             @escaping @Sendable (Bool) -> Void
     ) {
+        let controllerId = ObjectIdentifier(pictureInPictureController)
         Task { @MainActor [weak self] in
-            guard let self else {
+            guard let self, self.isCurrentController(controllerId) else {
                 completionHandler(true)
                 return
             }
@@ -636,8 +644,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        let controllerId = ObjectIdentifier(pictureInPictureController)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentController(controllerId) else { return }
             let wasRestoring = self.restoringFromPiP
             self.cleanupSession(emitStoppedIfActive: !wasRestoring)
         }
