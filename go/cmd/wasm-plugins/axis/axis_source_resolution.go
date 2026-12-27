@@ -147,20 +147,20 @@ func locatePagedAxisTarget(
 		}
 		sawAnyTarget = true
 		batch := newAxisTargetBatch(page.Targets, baseCfg)
-		if !addressOnly {
+		if addressOnly {
+			if target, matches := batch.lookupAddress(vendorCameraID); matches == 1 && addressMatches == 0 {
+				addressMatch, addressMatches = target, 1
+			} else if matches != 0 {
+				addressMatches = 2
+			}
+		} else {
 			if target, found := batch.lookupHardware(vendorCameraID); found {
 				return resolveLocatedAxisTarget(ctx, baseCfg, target)
 			}
-		} else if target, matches := batch.lookupAddress(vendorCameraID); matches != 0 {
-			if matches == 1 && addressMatches == 0 {
-				addressMatch, addressMatches = target, 1
-			} else {
-				addressMatches = 2
-			}
-		}
-		for _, target := range page.Targets {
-			if target.MAC == "" {
-				maclessCandidates = append(maclessCandidates, target)
+			for _, target := range page.Targets {
+				if target.MAC == "" {
+					maclessCandidates = append(maclessCandidates, target)
+				}
 			}
 		}
 		runtime.GC()

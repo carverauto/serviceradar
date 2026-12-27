@@ -489,6 +489,7 @@ func TestDecodeStreamConfigMatchesRelayByRTSPPortOnASharedHost(t *testing.T) {
 		raw, err := json.Marshal(map[string]any{
 			"schema": "serviceradar.plugin_inputs.v1",
 			"template": map[string]any{
+				"batch_size": 1,
 				"rule_bindings": map[string]any{
 					"rule-a": map[string]any{"username": "user-a", "password": "synth-pass-a", "http_port": 8443, "rtsp_port": 8554},
 					"rule-b": map[string]any{"username": "user-b", "password": "synth-pass-b", "http_port": 9443, "rtsp_port": 9554},
