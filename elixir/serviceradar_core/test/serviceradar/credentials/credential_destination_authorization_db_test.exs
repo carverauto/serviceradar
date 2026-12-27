@@ -320,6 +320,16 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
       assert reload(controller).base_url == controller.base_url
     end
 
+    test "an optional token can be cleared without the credential permission" do
+      {:ok, controller} = create(Controller, awx_attrs(@awx_references), @credential_manager)
+      controller = reload(controller)
+
+      for reference <- [:execution_credential_secret_id, :callback_credential_secret_id] do
+        assert {:ok, _} = update(controller, %{reference => nil}, @ansible_manager)
+        assert Map.fetch!(reload(controller), reference) == nil
+      end
+    end
+
     test "every other setting stays editable without the credential permission" do
       controller = awx_controller!()
       kept = Map.take(controller, [:base_url, :agent_id, :metadata | @awx_references])

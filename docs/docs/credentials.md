@@ -1092,11 +1092,12 @@ Changing where a stored credential is used needs the
 `settings.credentials.manage` permission. This covers selecting a credential
 for a job, controller, or device; a controller's URL or TLS verification while
 it has a stored secret; and the seeds, SRQL query, and discovery mode of a job
-that has an SNMP credential. It also covers an Ansible controller's sync,
-execution, callback, and legacy token references, and its address, agent, and
-TLS verification while any of them is set; and a playbook repository's
-credential, and its Git URL while it has one. Users without the permission can
-still edit the other settings.
+that has an SNMP credential. It also covers setting or replacing an Ansible
+controller's sync, execution, callback, or legacy token reference, and changing
+its address, agent, or TLS verification while any of them is set; and setting
+or replacing a playbook repository's credential, and changing its Git URL while
+it has one. Clearing an optional reference does not need the permission. Users
+without the permission can still edit the other settings.
 
 An Ansible controller accepts only AWX credentials: provider `awx`, stored as an
 API token or an opaque secret. This is checked when a reference is set or
