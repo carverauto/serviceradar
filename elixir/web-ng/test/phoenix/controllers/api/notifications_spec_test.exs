@@ -378,13 +378,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
       assert message =~ field <> ":"
     end
 
+    declarative = declarative_provider()
+    target = %{"target_url" => "https://hooks.example.com/notify"}
+    token = %{"api_token" => ref}
+
+    assert :ok = TestSend.validate_saved_configuration(declarative, target, token, :control_plane)
+
+    for {config, refs, route, field} <- [
+          {%{}, token, :control_plane, "target_url"},
+          {Map.put(target, "url", url), token, :control_plane, "url"},
+          {target, %{}, :control_plane, "secret_refs.api_token:"},
+          {target, %{"api_token" => "plain-text-token"}, :control_plane, "secret_refs.api_token:"},
+          {target, token, :edge_agent, "execution_route:"}
+        ] do
+      assert {:error, message} = TestSend.validate_saved_configuration(declarative, config, refs, route)
+      assert message =~ field
+    end
+
+    upgraded =
+      declarative
+      |> put_in([:definition, "config_schema", "properties", "team"], %{"type" => "string"})
+      |> put_in([:definition, "request", "url"], "{{ config.target_url }}/{{ config.team }}")
+
+    assert {:error, message} = TestSend.validate_saved_configuration(upgraded, target, token, :control_plane)
+    assert message =~ "team"
+
     assert :ok =
-             TestSend.validate_saved_configuration(
-               declarative_provider(),
-               %{"url" => url, "auth_mode" => "header"},
-               %{},
-               :control_plane
-             )
+             TestSend.validate_saved_configuration(upgraded, Map.put(target, "team", "sre"), token, :control_plane)
   end
 
   defp native_provider(transport) do
@@ -396,6 +416,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
       provider_key: "custom_webhook",
       provider_type: :declarative,
       payload_formats: [:markdown, :plain],
+      supported_routes: [:control_plane],
       definition_version: 2,
       definition: %{
         "schema_version" => 1,

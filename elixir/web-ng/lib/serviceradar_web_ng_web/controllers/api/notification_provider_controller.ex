@@ -70,8 +70,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.providers_manage()),
          {:ok, document} <- extract_document(params),
          {:ok, definition} <- parse_definition(document),
-         :ok <- validate_literal_url(definition) do
-      persist_definition(conn, scope, definition)
+         %Plug.Conn{} = rendered <- persist_definition(conn, scope, definition) do
+      rendered
     else
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
@@ -117,8 +117,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
          {:ok, provider} <- fetch_declarative_provider(id, scope),
          {:ok, entry} <- find_version_entry(scope, provider, version_number),
          {:ok, definition} <- parse_definition(entry.definition),
-         :ok <- validate_literal_url(definition),
-         {:ok, updated} <- replace_definition(provider, definition, scope, mutation_opts) do
+         {:ok, updated} <- provider |> replace_definition(definition, scope, mutation_opts) |> reject_definition() do
       conn
       |> ConfigurationRequest.put_etag(updated)
       |> json(%{
@@ -252,12 +251,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     end
   end
 
-  defp validate_literal_url(definition) do
-    case ProviderUpload.validate_literal_url(definition) do
-      :ok -> :ok
-      {:error, errors} -> {:error, :validation_errors, errors}
+  defp reject_definition({:error, %Ash.Error.Invalid{errors: errors}} = result) do
+    case for(%{field: :definition, message: message} <- errors, do: %{path: "definition", message: message}) do
+      [] -> result
+      rejected -> {:error, :validation_errors, rejected}
     end
   end
+
+  defp reject_definition(result), do: result
 
   defp persist_definition(conn, scope, definition) do
     case provider_for_key(scope, definition.key) do
@@ -284,6 +285,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     definition
     |> ProviderUpload.create_changeset(scope)
     |> Ash.create(scope: scope)
+    |> reject_definition()
     |> case do
       {:ok, provider} ->
         conn
@@ -291,22 +293,23 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
         |> ConfigurationRequest.put_etag(provider)
         |> json(%{data: NotificationsSupport.provider_to_json(provider)})
 
-      {:error, error} ->
-        {:error, error}
+      error ->
+        error
     end
   end
 
   defp update_declarative_provider(conn, scope, existing, definition) do
     existing
     |> replace_definition(definition, scope, [])
+    |> reject_definition()
     |> case do
       {:ok, updated} ->
         conn
         |> ConfigurationRequest.put_etag(updated)
         |> json(%{data: NotificationsSupport.provider_to_json(updated)})
 
-      {:error, error} ->
-        {:error, error}
+      error ->
+        error
     end
   end
 

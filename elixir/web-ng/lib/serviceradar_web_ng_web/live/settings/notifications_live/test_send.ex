@@ -175,27 +175,93 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   @doc """
-  The transport's own configuration rules, applied to a saved channel's effective
+  The provider's current contract, applied to a saved channel's effective
   configuration when it is created, updated or enabled: its `config`, its stored
-  `secret_refs` under their field names, and its execution route. A configuration
-  the transport would always reject is not stored.
+  `secret_refs` under their field names, and its execution route. The route must
+  be one the provider supports; a native channel must satisfy its transport's
+  rules, and a declarative channel the current definition's `config_schema`,
+  required secret references and request template. A configuration that would
+  always be rejected at send is not stored.
 
-  Plain URLs are left to `validate_saved_destination/3`, which defers a host that
-  cannot be resolved right now, and an email channel is judged without the
-  deployment mailer, whose availability is not part of the channel.
+  Nothing here resolves a credential or the network, so a credential store or
+  host that is unavailable right now never reads as invalid configuration. Plain
+  URLs are left to `validate_saved_destination/3`, and an email channel is judged
+  without the deployment mailer, whose availability is not part of the channel.
   """
   @spec validate_saved_configuration(term(), map(), map(), term()) :: :ok | {:error, String.t()}
-  def validate_saved_configuration(%{provider_type: :native, implementation_module: module}, config, secret_refs, route)
-      when is_binary(module) and is_map(config) and is_map(secret_refs) do
-    with {:ok, resolved} <- Registry.resolve(module),
-         {:error, errors} <- saved_rules(resolved, effective_config(config, secret_refs, route)) do
-      {:error, config_errors(errors)}
-    else
-      _other -> :ok
+  def validate_saved_configuration(provider, config, secret_refs, route) when is_map(config) and is_map(secret_refs) do
+    case route_errors(provider, route) ++ contract_errors(provider, config, secret_refs, route) do
+      [] -> :ok
+      errors -> {:error, config_errors(errors)}
     end
   end
 
-  def validate_saved_configuration(_provider, _config, _secret_refs, _route), do: :ok
+  defp route_errors(%{supported_routes: [_ | _] = routes}, route) when not is_nil(route) do
+    if to_string(route) in Enum.map(routes, &to_string/1),
+      do: [],
+      else: [%{field: "execution_route", message: "is not one of the routes the provider supports"}]
+  end
+
+  defp route_errors(_provider, _route), do: []
+
+  defp contract_errors(%{provider_type: :native, implementation_module: module}, config, secret_refs, route)
+       when is_binary(module) do
+    with {:ok, resolved} <- Registry.resolve(module),
+         {:error, errors} <- saved_rules(resolved, effective_config(config, secret_refs, route)) do
+      errors
+    else
+      _other -> []
+    end
+  end
+
+  defp contract_errors(%{provider_type: :declarative, definition: raw}, config, secret_refs, _route) do
+    case Definition.parse(raw) do
+      {:ok, definition} -> declarative_errors(definition, stringify_keys(config), runtime_refs(secret_refs))
+      {:error, errors} -> [%{field: "definition", message: Definition.describe_errors(errors)}]
+    end
+  end
+
+  defp contract_errors(_provider, _config, _secret_refs, _route), do: []
+
+  defp declarative_errors(definition, config, refs) do
+    schema_errors =
+      case Declarative.validate_config(config, definition: definition) do
+        :ok -> []
+        {:error, errors} -> errors
+      end
+
+    missing_refs =
+      for field <- required_secret_fields(definition.config_schema),
+          not Map.has_key?(refs, SecretRefs.runtime_field_name(field)),
+          do: %{field: "secret_refs.#{field}", message: "is required"}
+
+    if schema_errors == [] and missing_refs == [] do
+      template_errors(definition, config, refs)
+    else
+      schema_errors ++ missing_refs
+    end
+  end
+
+  defp required_secret_fields(schema) when is_map(schema) do
+    required = List.wrap(Map.get(schema, "required"))
+    Enum.filter(SecretRefs.secret_ref_fields(schema), &(&1 in required))
+  end
+
+  defp required_secret_fields(_schema), do: []
+
+  defp template_errors(definition, config, refs) do
+    context = %{
+      "alert" => sample_alert(),
+      "links" => test_links(),
+      "config" => config,
+      "secrets" => Map.new(refs, fn {field, _ref} -> {field, "stored-credential"} end)
+    }
+
+    case Declarative.render_request(definition, context) do
+      {:ok, _rendered} -> []
+      {:error, errors} -> errors
+    end
+  end
 
   defp saved_rules(GenericWebhook, config), do: GenericWebhook.validate_channel(config)
   defp saved_rules(Email, config), do: Email.validate_config(config, mailer_diagnostic: :ok)
@@ -204,16 +270,17 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
     module.validate_config(Map.drop(config, Enum.map(url_values(config), &elem(&1, 0))))
   end
 
-  defp effective_config(config, secret_refs, route) do
-    refs =
-      for {key, value} <- SecretRefs.public_params(secret_refs),
-          is_binary(value) and SecretRefs.secret_ref?(value),
-          into: %{},
-          do: {SecretRefs.runtime_field_name(key), value}
+  defp runtime_refs(secret_refs) do
+    for {key, value} <- SecretRefs.public_params(secret_refs),
+        is_binary(value) and SecretRefs.secret_ref?(value),
+        into: %{},
+        do: {SecretRefs.runtime_field_name(key), value}
+  end
 
+  defp effective_config(config, secret_refs, route) do
     config
     |> stringify_keys()
-    |> Map.merge(refs)
+    |> Map.merge(runtime_refs(secret_refs))
     |> Map.put("execution_route", route && to_string(route))
   end
 
