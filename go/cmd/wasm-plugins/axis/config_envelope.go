@@ -444,6 +444,9 @@ func normalizeTimeout(cfg *Config) {
 // is appended using net.JoinHostPort so IPv6 literals are bracketed properly.
 func axisHTTPBaseHost(cfg Config) string {
 	host := strings.TrimSpace(cfg.Host)
+	if strings.Contains(host, ":") && net.ParseIP(host) != nil {
+		host = "[" + host + "]"
+	}
 	if host == "" {
 		return host
 	}

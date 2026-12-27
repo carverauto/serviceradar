@@ -251,7 +251,13 @@ operator.
 Camera inventory (`Camera.InventoryIngestor`) never resolves a camera
 descriptor by hostname: it resolves through an existing camera source, strong
 identifiers, or `IdentityReconciler.resolve_device_id/2` (or leaves the
-descriptor unresolved). Creating a new camera device and claiming a
+descriptor unresolved). When an Axis descriptor uses its host as the
+camera ID, ingestion rebuilds the ID from independent hardware evidence
+or an IP endpoint. If neither is available, ingestion excludes the descriptor
+from event correlation and treats the inventory snapshot as incomplete,
+so the snapshot cannot mark other cameras missing.
+
+Creating a new camera device and claiming a
 conflicting IP address run in one transaction, so a blocked or failed claim
 rolls back the device creation without recording identifiers or review
 decisions. After that transaction commits, if the descriptor's own hostname

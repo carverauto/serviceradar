@@ -64,3 +64,36 @@ func TestAXISCameraPTZUnderWasm(t *testing.T) {
 		t.Fatalf("requests = %q, want %q", requests, want)
 	}
 }
+
+// The IPv6 address spells the other camera's MAC when punctuation is removed.
+// Exercise the production Wasm URL handling with a credentialed stream.
+func TestAXISIPv6StreamUnderWasm(t *testing.T) {
+	host := &wasmHost{
+		config: []byte(`{
+			"schema":"serviceradar.plugin_inputs.v1",
+			"template":{"scheme":"https","username":"example","password":"test@only"},
+			"inputs":[{"entity":"devices","items":[
+				{"uid":"sr:a","ip":"192.0.2.47","mac":"20:01:DB:8A:BC:D1"},
+				{"uid":"sr:b","ip":"2001:db8:abcd::1"}
+			]}],
+			"_serviceradar_camera_source_resolution_request":{
+				"schema":"serviceradar.camera_source_resolution_request.v1",
+				"vendor_camera_id":"2001:db8:abcd::1","vendor_profile_id":"default"
+			}
+		}`),
+		httpEnvelope: func(t *testing.T, req wasmHTTPRequest) wasmHTTPEnvelopeResponse {
+			if req.URL != "https://[2001:db8:abcd::1]/axis-cgi/streamprofile.cgi" {
+				t.Fatalf("unexpected stream profile endpoint %q", req.URL)
+			}
+			return wasmHTTPEnvelopeResponse{
+				Status: http.StatusOK,
+				Body:   []byte(`{"apiVersion":"1.0","method":"list","data":{"streamProfile":[],"maxProfiles":26}}`),
+			}
+		},
+	}
+	host.run(t, loadBuiltWasm(t, "axis_camera.wasm"), "run_check")
+	const want = "rtsp://example:test%40only@[2001:db8:abcd::1]/axis-media/media.amp?videocodec=h264"
+	if host.httpCalls != 1 || len(host.results) != 1 || host.results[0]["url"] != want {
+		t.Fatalf("calls=%d results=%v, want one request and %q", host.httpCalls, host.results, want)
+	}
+}

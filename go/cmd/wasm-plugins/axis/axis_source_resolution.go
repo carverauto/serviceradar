@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"runtime"
 	"strings"
@@ -328,7 +329,16 @@ func resolveAxisSourceFromCamera(
 }
 
 func buildResolvedAxisRTSPURL(cfg Config, profile axisref.StreamProfile) (string, *axisSourceFailure) {
-	sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(axisRTSPHost(cfg), profile.Parameters), cfg.Username, cfg.Password)
+	host := axisRTSPHost(cfg)
+	// TinyGo's URL parser rejects bracketed IPv6 authorities. For a validated
+	// IP literal, encode the userinfo before assembling the stream URL.
+	if strings.HasPrefix(host, "[") && net.ParseIP(stripHostPort(host)) != nil {
+		if strings.TrimSpace(cfg.Username) != "" || strings.TrimSpace(cfg.Password) != "" {
+			host = url.UserPassword(cfg.Username, cfg.Password).String() + "@" + host
+		}
+		return buildRTSPURL(host, profile.Parameters), nil
+	}
+	sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(host, profile.Parameters), cfg.Username, cfg.Password)
 	if !ok {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera stream profile does not form a valid RTSP address"}
 	}
