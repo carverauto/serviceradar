@@ -1205,12 +1205,17 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end)
   end
 
-  # A discovery envelope without its own source reports under the payload's source, as
+  # A discovery envelope without its own source under an AWX payload reports as AWX, as
   # `device_update/4` does.
   defp with_inherited_source(envelope, payload) do
     case {string_value(envelope, ["source"]), string_value(payload, ["source"])} do
-      {nil, source} when is_binary(source) -> Map.put(envelope, "source", source)
-      _ -> envelope
+      {nil, source} when is_binary(source) ->
+        if String.downcase(source) == "awx",
+          do: Map.put(envelope, "source", source),
+          else: envelope
+
+      _ ->
+        envelope
     end
   end
 

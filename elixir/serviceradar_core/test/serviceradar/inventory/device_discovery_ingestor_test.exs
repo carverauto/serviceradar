@@ -61,6 +61,36 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     assert update["metadata"]["latitude"] == 10.0000
   end
 
+  test "a source-less envelope under a non-AWX payload keeps plugin-prefixed identity" do
+    parent = self()
+
+    payload = %{
+      "status" => "OK",
+      "source" => "synthetic-inventory",
+      "device_discovery" => [
+        %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "devices" => [
+            %{"hostname" => "host03.example.com", "serial" => "SN0000000003", "type" => "switch"}
+          ]
+        }
+      ]
+    }
+
+    assert :ok =
+             DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+               actor: :actor,
+               device_sync: fn updates, _context ->
+                 send(parent, {:device_sync, updates})
+                 :ok
+               end
+             )
+
+    assert_receive {:device_sync, [update]}
+    assert update["metadata"]["integration_type"] == "plugin"
+    assert update["metadata"]["integration_id"] == "plugin:switch:SN0000000003"
+  end
+
   test "lifts OpenText Network Automation os, hardware, owner, and managed flags onto the inventory update" do
     parent = self()
 
