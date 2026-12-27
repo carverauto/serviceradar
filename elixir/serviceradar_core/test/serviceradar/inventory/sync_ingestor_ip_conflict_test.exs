@@ -323,7 +323,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
     actor: actor
   } do
     ip = unique_test_ip()
-    integration_id = "awx:host:host-#{System.unique_integer([:positive])}"
+    integration_id = "awx:v2:ctrl-1:host:#{System.unique_integer([:positive])}"
 
     {:ok, agent_device} =
       Device

@@ -75,25 +75,25 @@ invented uids and names). Unboxed database tests delete every row they create.
       rule-version test still re-evaluates a blocked component once.
 
 ## 3. AWX inventory hosts and legacy ids (A5, A7, D4, D5)
-- [ ] 3.1 `DeviceDiscoveryIngestor`: remove the `"ip_host_name"` corroboration; claim
+- [x] 3.1 `DeviceDiscoveryIngestor`: remove the `"ip_host_name"` corroboration; claim
       `:host_inventory_record` only on a MAC match; record the D1 decision (source
       `awx_host_name`) when the holder's label agrees and no non-name evidence accepted the
       match; update the comments above `awx_claim_type/2` and `ip_holder_corroboration/4`.
-- [ ] 3.2 **Regression**: invert `awx_host_identity_db_test.exs` "a short AWX host name merges
+- [x] 3.2 **Regression**: invert `awx_host_identity_db_test.exs` "a short AWX host name merges
       into the agent-managed device holding its address under the FQDN" (line 41): no merge, no
       claim, one decision naming both.
-- [ ] 3.3 **Regression**: invert "an AWX host merges into the MAC-anchored swept device sharing
+- [x] 3.3 **Regression**: invert "an AWX host merges into the MAC-anchored swept device sharing
       its address and host name" (line 67): without an overlapping MAC it does not merge.
-- [ ] 3.4 **Guard**: an AWX host with a different name and an overlapping universally
+- [x] 3.4 **Guard**: an AWX host with a different name and an overlapping universally
       administered MAC still merges; a MAC contradiction still refuses.
 - [ ] 3.5 AWX plugin (`go/cmd/wasm-plugins/awx/identity.go`): delete `awxLegacyIDs` and stop
       emitting `legacy_integration_ids`; update the file comment and the Go tests.
-- [ ] 3.6 Core: ignore `awx:host:` values in `Ids.get_identifier_values(:integration_id, _)` and
+- [x] 3.6 Core: ignore `awx:host:` values in `Ids.get_identifier_values(:integration_id, _)` and
       in `lookup_awx_integration_owner/2`; replace its `ORDER BY ... LIMIT 1` with "exactly one
       owner, else none". **Regression**: an AWX update carrying a legacy `awx:host:<name>` id does
       not resolve to the device holding it.
-- [ ] 3.7 **Guard**: `AwxSourceRetirement` still archives `awx:host:` rows (existing tests).
-- [ ] 3.8 Migrate the `awx:host:` name-keyed ids to retired/legacy unconditionally: archive the
+- [x] 3.7 **Guard**: `AwxSourceRetirement` still archives `awx:host:` rows (existing tests).
+- [x] 3.8 Migrate the `awx:host:` name-keyed ids to retired/legacy unconditionally: archive the
       live `integration_id` rows (OC1/OC2 recorded 17 on one deployment) and migrate or archive
       the references held in device metadata (`integration_id` and `legacy_integration_ids`; OC2
       recorded 60), without waiting for a source retirement or a further check. **Regression**: a device whose metadata carries an

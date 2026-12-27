@@ -123,20 +123,45 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   def device_evidence_index(devices) when is_list(devices) do
     devices
     |> Enum.reduce(%{}, fn device, index ->
-      with uid when is_binary(uid) <- field(device, :uid),
-           metadata when is_map(metadata) <- field(device, :metadata),
-           awx when is_map(awx) <- value(metadata, "awx"),
-           {:ok, controller_id} <- canonical_uuid(value(awx, "controller_id")),
-           {:ok, inventory_id} <- positive_integer(value(awx, "inventory_id")),
-           {:ok, awx_host_id} <- positive_integer(value(awx, "host_id")) do
-        Map.update(index, {controller_id, inventory_id, awx_host_id}, [uid], fn uids ->
-          [uid | uids]
+      uid = field(device, :uid)
+      metadata = field(device, :metadata)
+
+      if is_binary(uid) and is_map(metadata) do
+        metadata
+        |> awx_membership_entries()
+        |> Enum.reduce(index, fn awx, inner ->
+          with {:ok, controller_id} <- canonical_uuid(value(awx, "controller_id")),
+               {:ok, inventory_id} <- positive_integer(value(awx, "inventory_id")),
+               {:ok, awx_host_id} <- positive_integer(value(awx, "host_id")) do
+            Map.update(inner, {controller_id, inventory_id, awx_host_id}, [uid], &[uid | &1])
+          else
+            _ -> inner
+          end
         end)
       else
-        _ -> index
+        index
       end
     end)
     |> Map.new(fn {tuple, uids} -> {tuple, uids |> Enum.uniq() |> Enum.sort()} end)
+  end
+
+  defp awx_membership_entries(metadata) do
+    primary =
+      case value(metadata, "awx") do
+        awx when is_map(awx) -> [awx]
+        _ -> []
+      end
+
+    additional =
+      case value(metadata, "awx_memberships") do
+        memberships when is_map(memberships) ->
+          memberships |> Map.values() |> Enum.filter(&is_map/1)
+
+        _ ->
+          []
+      end
+
+    primary ++ additional
   end
 
   @doc """
@@ -578,10 +603,20 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
   end
 
   defp resolve_links(aggregate, actor) do
+    controller_id = aggregate.controller_id
+
     query =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
-      |> Ash.Query.filter(metadata["awx"]["controller_id"] == ^aggregate.controller_id)
+      |> Ash.Query.filter(
+        metadata["awx"]["controller_id"] == ^controller_id or
+          fragment(
+            "jsonb_typeof(? -> 'awx_memberships') = 'object' AND EXISTS (SELECT 1 FROM jsonb_each(? -> 'awx_memberships') AS e WHERE e.value ->> 'controller_id' = ?)",
+            metadata,
+            metadata,
+            ^controller_id
+          )
+      )
 
     # Streams, and detects overflow by taking one row past the ceiling.
     #

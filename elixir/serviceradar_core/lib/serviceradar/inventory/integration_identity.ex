@@ -54,6 +54,8 @@ defmodule ServiceRadar.Inventory.IntegrationIdentity do
   @proxmox_v2_prefix "proxmox:v2:"
   @proxmox_v3_prefix "proxmox:v3:"
   @proxmox_v3_kinds ~w(cluster node qemu lxc)
+  @awx_legacy_prefix "awx:host:"
+  @awx_v2_prefix "awx:v2:"
 
   @type record_fields :: %{
           optional(atom() | String.t()) => term()
@@ -326,17 +328,45 @@ defmodule ServiceRadar.Inventory.IntegrationIdentity do
   ## Strength guard
 
   @doc """
-  True when a Proxmox identifier lacks a valid cluster-scoped v2 or v3 identity.
+  True when an identifier is name-keyed or lacks a valid provider-scoped
+  identity (an unscoped Proxmox identifier or a retired `awx:host:` key).
   """
   @spec ambiguous_name_keyed?(term()) :: boolean()
   def ambiguous_name_keyed?(value) when is_binary(value) do
     normalized = value |> String.trim() |> String.downcase()
 
-    String.starts_with?(normalized, "proxmox:") and
-      not (match?({:ok, _}, parse_v2(value)) or v3?(value))
+    awx_host_legacy?(normalized) or
+      (String.starts_with?(normalized, "proxmox:") and
+         not (match?({:ok, _}, parse_v2(value)) or v3?(value)))
   end
 
   def ambiguous_name_keyed?(_value), do: false
+
+  @doc "True when `value` is a retired name-keyed AWX identifier (`awx:host:<name>`)."
+  @spec awx_host_legacy?(term()) :: boolean()
+  def awx_host_legacy?(value) when is_binary(value) do
+    value |> String.trim() |> String.downcase() |> String.starts_with?(@awx_legacy_prefix)
+  end
+
+  def awx_host_legacy?(_value), do: false
+
+  @doc """
+  True when `value` is a valid controller-scoped AWX v2 identifier
+  (`awx:v2:<controller_id>:host:<positive_int>`).
+  """
+  @spec awx_v2_id?(term()) :: boolean()
+  def awx_v2_id?(value) when is_binary(value) do
+    with @awx_v2_prefix <> rest <- String.trim(value),
+         [controller_id, "host", host_id_str] <- String.split(rest, ":", parts: 3),
+         true <- controller_id != "" and not String.contains?(controller_id, " "),
+         {host_id, ""} when host_id > 0 <- Integer.parse(host_id_str) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def awx_v2_id?(_value), do: false
 
   ## Legacy bridging
 

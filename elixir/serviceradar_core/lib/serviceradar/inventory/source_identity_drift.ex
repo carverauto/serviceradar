@@ -248,11 +248,15 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
         partition: "default"
       })
 
-    {identifier_type, identifier_value} = Ids.highest_priority_identifier(ids)
+    {extracted_type, extracted_value} = Ids.highest_priority_identifier(ids)
+    identifier_type = Keyword.get(opts, :source_identifier_type, extracted_type)
+    identifier_value = Keyword.get(opts, :source_identifier_value, extracted_value)
+    resolved_source_type = Keyword.get(opts, :source_type) || source_type(metadata)
+    resolved_source_id = Keyword.get(opts, :source_id, normalize_string(metadata["sync_service_id"]))
 
     conflict = %{
-      source_type: source_type(metadata),
-      source_id: normalize_string(metadata["sync_service_id"]),
+      source_type: resolved_source_type,
+      source_id: resolved_source_id,
       source_identifier_type: stringify(identifier_type),
       source_identifier_value: identifier_value,
       device_uid: Map.get(record, :uid),

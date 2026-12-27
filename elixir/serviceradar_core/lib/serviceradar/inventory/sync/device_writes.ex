@@ -1047,7 +1047,14 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     prepared_records =
       remapped_records
-      |> Enum.map(&Map.drop(&1, [:identity_claims, :observed_address]))
+      |> Enum.map(
+        &Map.drop(&1, [
+          :identity_claims,
+          :observed_address,
+          :address_claims,
+          :awx_refused_address_claims
+        ])
+      )
       |> DeviceRecords.merge_records_by_uid()
 
     if map_size(remap) > 0 or active_ip_claims_changed?(records, prepared_records) or
@@ -1155,8 +1162,10 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       end)
 
     # One batched diagnostic write instead of an insert per IP collision, and one batched write
-    # of the matching identity decisions.
-    conflicts = Enum.reverse(conflicts)
+    # of the matching identity decisions. Pre-refused AWX/guest-inferred address claims ride
+    # alongside so they commit with the same batch attribution.
+    pre_refused = build_awx_refused_conflicts(records)
+    conflicts = Enum.reverse(conflicts) ++ pre_refused
     _ = SourceIdentityDrift.record_conflicts(conflicts)
     _ = DecisionLog.record_many(Enum.map(conflicts, &active_ip_decision/1))
 
@@ -1377,7 +1386,10 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       )
 
       conflict =
-        SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip,
+        SourceIdentityDrift.build_active_ip_conflict(
+          claiming_record(record, ip),
+          holder_uid,
+          ip,
           action: :release_holder
         )
 
@@ -1390,7 +1402,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           "device #{record.uid} (held by #{holder_uid})"
       )
 
-      conflict = SourceIdentityDrift.build_active_ip_conflict(record, holder_uid, ip)
+      conflict =
+        SourceIdentityDrift.build_active_ip_conflict(claiming_record(record, ip), holder_uid, ip)
 
       {Map.put(record, :ip, nil),
        {remap, prepend_conflict(conflicts, conflict), anchors, stale_releases}}
@@ -1449,13 +1462,24 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   defp attach_identity_claims(records, nil), do: records
 
   defp attach_identity_claims(records, resolved_updates) do
-    {claims, observed_at} =
-      Enum.reduce(resolved_updates, {%{}, %{}}, fn {update, uid}, {claims, observed_at} ->
-        ids = SourcePolicy.effective_identifiers(update)
-        pairs = identity_pairs(ids, ids.partition)
+    {claims, observed_at, address_claims, awx_refused} =
+      Enum.reduce(resolved_updates, {%{}, %{}, %{}, %{}}, fn
+        {update, uid}, {claims, observed_at, address_claims, awx_refused} ->
+          ids = SourcePolicy.effective_identifiers(update)
+          pairs = identity_pairs(ids, ids.partition)
+          addr_claim = build_address_claim(update, ids)
+          refused = List.wrap(Map.get(update, :awx_refused_address_claims))
 
-        {Map.update(claims, uid, pairs, &Enum.uniq(&1 ++ pairs)),
-         put_identity_observation(observed_at, uid, update, pairs)}
+          {Map.update(claims, uid, pairs, &Enum.uniq(&1 ++ pairs)),
+           put_identity_observation(observed_at, uid, update, pairs),
+           if(addr_claim,
+             do: Map.update(address_claims, uid, [addr_claim], &Enum.uniq([addr_claim | &1])),
+             else: address_claims
+           ),
+           if(refused != [],
+             do: Map.update(awx_refused, uid, refused, &Enum.uniq(&1 ++ refused)),
+             else: awx_refused
+           )}
       end)
 
     # A record observed at its address (SourcePolicy.observed_address_source?/1)
@@ -1470,8 +1494,98 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       record
       |> Map.put(:identity_claims, Map.get(claims, record.uid, []))
       |> Map.put(:observed_address, MapSet.member?(observed, record.uid))
+      |> Map.put(:address_claims, Map.get(address_claims, record.uid, []))
+      |> Map.put(:awx_refused_address_claims, Map.get(awx_refused, record.uid, []))
       |> put_identity_observed_at(observed_at)
     end)
+  end
+
+  defp build_address_claim(update, ids) do
+    ip = Map.get(update, :ip)
+
+    if SourcePolicy.valid_ip?(ip) do
+      metadata = Map.get(update, :metadata) || %{}
+      {id_type, id_value} = Ids.highest_priority_identifier(ids)
+      source_type = Map.get(metadata, "integration_type") || Map.get(update, :source) || "unknown"
+
+      %{
+        ip: String.trim(ip),
+        mac: Map.get(update, :mac),
+        source_type: to_string(source_type),
+        source_identifier_type: id_type,
+        source_identifier_value: id_value,
+        metadata:
+          Map.take(metadata, [
+            "integration_type",
+            "integration_id",
+            "armis_device_id",
+            "netbox_device_id",
+            "sync_service_id",
+            "site",
+            "Site",
+            "site_code",
+            "site_name",
+            "location"
+          ])
+      }
+    end
+  end
+
+  # Picks the claiming observation for `ip` independently of input order so a
+  # folded record attributes an active-IP conflict to the observation that
+  # supplied that address (source-authoritative observations ahead of AWX).
+  defp claiming_record(record, ip) when is_binary(ip) do
+    normalized_ip = String.trim(ip)
+
+    case record
+         |> Map.get(:address_claims, [])
+         |> Enum.filter(&(&1.ip == normalized_ip))
+         |> Enum.sort_by(&claim_sort_key/1) do
+      [claim | _] ->
+        %{
+          record
+          | mac: claim.mac,
+            metadata: claim.metadata
+        }
+
+      [] ->
+        record
+    end
+  end
+
+  defp claiming_record(record, _ip), do: record
+
+  defp claim_sort_key(claim) do
+    rank =
+      case String.downcase(claim.source_type) do
+        "armis" -> 0
+        "netbox" -> 1
+        "awx" -> 3
+        _ -> 2
+      end
+
+    {rank, to_string(claim.source_identifier_type || ""),
+     to_string(claim.source_identifier_value || ""), claim.mac || ""}
+  end
+
+  defp build_awx_refused_conflicts(records) do
+    records
+    |> Enum.flat_map(fn record ->
+      record
+      |> Map.get(:awx_refused_address_claims, [])
+      |> Enum.map(fn claim ->
+        SourceIdentityDrift.build_active_ip_conflict(
+          %{record | metadata: claim.metadata || %{}},
+          claim.existing_device_uid,
+          claim.ip,
+          source_type: claim.source_type,
+          source_id: claim.source_id,
+          source_identifier_type: claim.source_identifier_type,
+          source_identifier_value: claim.source_identifier_value
+        )
+      end)
+    end)
+    |> Enum.reject(&is_nil/1)
   end
 
   # A source sync carrying a current source-authoritative identifier is an
@@ -1800,7 +1914,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
       conflict =
         if MapSet.member?(strong_uids, record.uid),
-          do: SourceIdentityDrift.build_active_ip_conflict(record, conflicting_uid, ip)
+          do:
+            SourceIdentityDrift.build_active_ip_conflict(
+              claiming_record(record, ip),
+              conflicting_uid,
+              ip
+            )
 
       {Map.put(record, :ip, nil), {remap, prepend_conflict(conflicts, conflict)}}
     else
@@ -2289,6 +2408,20 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                          'manual' = ANY(COALESCE(?, ARRAY[]::text[])))
                        AND lower(COALESCE(NULLIF(btrim(?), ''), 'unknown')) <> 'unknown'
                 END)
+              ||
+              CASE
+                WHEN EXCLUDED.metadata -> 'awx_memberships' IS NOT NULL
+                     OR COALESCE(?, '{}'::jsonb) -> 'awx_memberships' IS NOT NULL
+                  THEN jsonb_build_object(
+                    'awx_memberships',
+                    (CASE WHEN jsonb_typeof(?->'awx_memberships') = 'object'
+                          THEN ?->'awx_memberships' ELSE '{}'::jsonb END)
+                    ||
+                    (CASE WHEN jsonb_typeof(EXCLUDED.metadata->'awx_memberships') = 'object'
+                          THEN EXCLUDED.metadata->'awx_memberships' ELSE '{}'::jsonb END)
+                  )
+                ELSE '{}'::jsonb
+              END
               """,
               # stored side: classification strip, vendor decision
               d.metadata,
@@ -2315,7 +2448,11 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
               # type_manually_set
               d.metadata,
               d.discovery_sources,
-              d.type
+              d.type,
+              # awx_memberships additive union
+              d.metadata,
+              d.metadata,
+              d.metadata
             ),
           attribute_provenance:
             fragment(

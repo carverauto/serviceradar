@@ -139,6 +139,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # sitting under the second update's vendor.
       |> MacVendor.strip_provenance()
       |> Map.merge(incoming.metadata || %{})
+      |> merge_awx_memberships(existing.metadata, incoming.metadata)
 
     merged_tags = Map.merge(existing.tags || %{}, incoming.tags || %{})
     merged_os = Map.merge(existing.os || %{}, incoming.os || %{})
@@ -182,12 +183,45 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         merged
       )
 
+    merged =
+      merged
+      |> merge_transient_list(:address_claims, existing, incoming)
+      |> merge_transient_list(:awx_refused_address_claims, existing, incoming)
+
     # The later identity-bearing observation of the two
     # (DeviceWrites.observed_after?/2).
     case later(Map.get(existing, :identity_observed_at), Map.get(incoming, :identity_observed_at)) do
       nil -> merged
       at -> Map.put(merged, :identity_observed_at, at)
     end
+  end
+
+  defp merge_awx_memberships(merged, existing_meta, incoming_meta) do
+    existing = awx_memberships_map(existing_meta)
+    incoming = awx_memberships_map(incoming_meta)
+
+    if map_size(existing) == 0 and map_size(incoming) == 0 do
+      merged
+    else
+      Map.put(merged, "awx_memberships", Map.merge(existing, incoming))
+    end
+  end
+
+  defp awx_memberships_map(metadata) when is_map(metadata) do
+    case Map.get(metadata, "awx_memberships") do
+      map when is_map(map) -> map
+      _ -> %{}
+    end
+  end
+
+  defp awx_memberships_map(_metadata), do: %{}
+
+  defp merge_transient_list(merged, key, existing, incoming) do
+    combined =
+      (List.wrap(Map.get(existing, key)) ++ List.wrap(Map.get(incoming, key)))
+      |> Enum.uniq()
+
+    if combined == [], do: merged, else: Map.put(merged, key, combined)
   end
 
   # The batch's primary for a device: the strongest address the device's updates
@@ -328,8 +362,15 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
     end
   end
 
-  defp update_source(update),
-    do: if(update.source in [nil, ""], do: "unknown", else: update.source)
+  defp update_source(update) do
+    override = Map.get(update, :ip_source_override)
+
+    cond do
+      is_binary(override) and String.trim(override) != "" -> override
+      update.source in [nil, ""] -> "unknown"
+      true -> update.source
+    end
+  end
 
   defp update_seen_at(update) do
     case update.last_seen_time || update.timestamp do

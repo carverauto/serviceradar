@@ -98,10 +98,28 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   # The live, unmarked records linked to the controller ($1) by metadata or by a v2 id ($2 the
   # v2 prefix pattern).
   @linked_sql """
-  SELECT d.uid, d.metadata -> 'awx' ->> 'host_id', d.last_seen_time
+  SELECT d.uid,
+         COALESCE(
+           CASE WHEN d.metadata -> 'awx' ->> 'controller_id' = CAST($1 AS text)
+                THEN d.metadata -> 'awx' ->> 'host_id'
+           END,
+           (SELECT e.value ->> 'host_id'
+            FROM jsonb_each(
+              CASE WHEN jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
+                   THEN d.metadata -> 'awx_memberships' ELSE '{}'::jsonb END
+            ) AS e
+            WHERE e.value ->> 'controller_id' = CAST($1 AS text)
+            LIMIT 1)
+         ),
+         d.last_seen_time
   FROM platform.ocsf_devices AS d
   WHERE d.deleted_at IS NULL AND d.source_retired_at IS NULL
     AND (d.metadata -> 'awx' ->> 'controller_id' = CAST($1 AS text)
+      OR (jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
+          AND EXISTS (
+            SELECT 1 FROM jsonb_each(d.metadata -> 'awx_memberships') AS e
+            WHERE e.value ->> 'controller_id' = CAST($1 AS text)
+          ))
       OR d.uid IN (
         SELECT di.device_id FROM platform.device_identifiers AS di
         WHERE di.identifier_type = 'integration_id'
@@ -143,16 +161,76 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   FOR UPDATE
   """
 
+  @other_controller_sql """
+  SELECT 1
+  FROM platform.ocsf_devices AS d
+  WHERE d.uid = CAST($1 AS text)
+    AND (
+      (d.metadata -> 'awx' ->> 'controller_id' IS NOT NULL
+       AND d.metadata -> 'awx' ->> 'controller_id' <> CAST($2 AS text))
+      OR (jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
+          AND EXISTS (
+            SELECT 1 FROM jsonb_each(d.metadata -> 'awx_memberships') AS e
+            WHERE e.value ->> 'controller_id' IS NOT NULL
+              AND e.value ->> 'controller_id' <> CAST($2 AS text)
+          ))
+      OR EXISTS (
+        SELECT 1 FROM platform.device_identifiers AS di
+        WHERE di.device_id = d.uid
+          AND di.identifier_type = 'integration_id'
+          AND di.identifier_value LIKE 'awx:v2:%'
+          AND di.identifier_value NOT LIKE CAST($3 AS text)
+      )
+    )
+  LIMIT 1
+  """
+
   @strip_sql """
+  WITH pruned AS (
+    SELECT d.uid,
+           (SELECT jsonb_object_agg(e.key, e.value)
+            FROM jsonb_each(
+              CASE WHEN jsonb_typeof(d.metadata -> 'awx_memberships') = 'object'
+                   THEN d.metadata -> 'awx_memberships' ELSE '{}'::jsonb END
+            ) AS e
+            WHERE COALESCE(e.value ->> 'controller_id', '') <> CAST($2 AS text)) AS kept_memberships,
+           EXISTS (
+             SELECT 1 FROM platform.device_identifiers AS di
+             WHERE di.device_id = d.uid
+               AND di.identifier_type = 'integration_id'
+               AND di.identifier_value LIKE 'awx:v2:%'
+               AND di.identifier_value NOT LIKE CAST($3 AS text)
+           ) AS has_other_id,
+           (d.metadata -> 'awx' ->> 'controller_id' IS NOT NULL
+            AND d.metadata -> 'awx' ->> 'controller_id' <> CAST($2 AS text)) AS keep_awx
+    FROM platform.ocsf_devices AS d
+    WHERE d.uid = CAST($1 AS text) AND d.deleted_at IS NULL
+  )
   UPDATE platform.ocsf_devices AS d
-  SET discovery_sources = array_remove(COALESCE(d.discovery_sources, ARRAY[]::text[]), 'awx'),
-      metadata = COALESCE(d.metadata, '{}'::jsonb) - 'awx' -
-        CASE WHEN d.metadata ->> 'integration_id' LIKE 'awx:%'
-          THEN ARRAY['integration_id', 'legacy_integration_ids']
-          ELSE ARRAY[]::text[]
-        END,
-      modified_time = CAST($2 AS timestamp)
-  WHERE d.uid = CAST($1 AS text) AND d.deleted_at IS NULL
+  SET discovery_sources = CASE
+        WHEN pruned.keep_awx OR pruned.kept_memberships IS NOT NULL OR pruned.has_other_id
+          THEN COALESCE(d.discovery_sources, ARRAY[]::text[])
+        ELSE array_remove(COALESCE(d.discovery_sources, ARRAY[]::text[]), 'awx')
+      END,
+      metadata =
+        (CASE WHEN pruned.keep_awx
+              THEN COALESCE(d.metadata, '{}'::jsonb)
+              ELSE COALESCE(d.metadata, '{}'::jsonb) - 'awx'
+         END
+         - 'awx_memberships'
+         - CASE
+             WHEN d.metadata ->> 'integration_id' LIKE CAST($3 AS text)
+               OR d.metadata ->> 'integration_id' LIKE 'awx:host:%'
+               THEN ARRAY['integration_id', 'legacy_integration_ids']
+             ELSE ARRAY[]::text[]
+           END)
+        || CASE WHEN pruned.kept_memberships IS NULL
+                THEN '{}'::jsonb
+                ELSE jsonb_build_object('awx_memberships', pruned.kept_memberships)
+           END,
+      modified_time = CAST($4 AS timestamp)
+  FROM pruned
+  WHERE d.uid = pruned.uid
   """
 
   @doc """
@@ -527,12 +605,18 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   defp record_effect(%{outcome: :stale_ids}, _device, _ctx, _now), do: {:ok, :ids_only, []}
 
   defp record_effect(plan, device, ctx, now) do
-    if awx_only?(device) and mark(plan.device_id, ctx.cutoff, now) do
+    if awx_only?(device) and not other_awx_controller?(plan.device_id, ctx.controller_id) and
+         mark(plan.device_id, ctx.cutoff, now) do
       release_identifiers(plan.device_id, now)
     else
-      strip(plan.device_id, now)
+      strip(plan.device_id, ctx.controller_id, now)
       {:ok, :stripped, []}
     end
+  end
+
+  defp other_awx_controller?(device_id, controller_id) do
+    pattern = v2_prefix(controller_id) <> "%"
+    Repo.query!(@other_controller_sql, [device_id, controller_id, pattern]).rows != []
   end
 
   defp release_identifiers(device_id, now) do
@@ -572,8 +656,9 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
     match?(%{rows: [_marked]}, Repo.query!(sql, params ++ [device_id, now]))
   end
 
-  defp strip(device_id, now) do
-    _ = Repo.query!(@strip_sql, [device_id, now])
+  defp strip(device_id, controller_id, now) do
+    pattern = v2_prefix(controller_id) <> "%"
+    _ = Repo.query!(@strip_sql, [device_id, controller_id, pattern, now])
     :ok
   end
 

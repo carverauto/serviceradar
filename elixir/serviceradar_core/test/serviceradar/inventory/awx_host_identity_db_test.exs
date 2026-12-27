@@ -1,25 +1,25 @@
 defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
   @moduledoc """
-  An AWX inventory host merges into the live device that holds its `ansible_host` address only
-  when the evidence identifies that device as the host: the exact address plus host-name
-  agreement on the first DNS label, or a MAC the device holds. The address alone does not
-  identify a MAC-anchored device, the host name alone never identifies one, and a MAC
-  contradiction refuses the match.
-
-  An AWX host carrying a Proxmox node name and VMID binds to a guest only when the guest reports
-  the host's address or shares a universally administered MAC with it. Proxmox clusters reuse
-  node names and VMIDs, so the pair alone binds nothing, and a locally administered MAC neither
-  binds a guest nor corroborates a holder.
+  D15 AWX admission contract (partition-scoped, fail-closed):
+  - An address (including a Proxmox guest's address) or host name never attaches an AWX
+    observation; it can only record an `active_ip_conflict` and, for an AWX-reported address
+    held by another eligible endpoint with an agreeing first DNS label, an `awx_host_name`
+    decision.
+  - Only a controller-scoped primary (`awx:v2:<controller>:host:<id>`) or an admissible
+    universally administered unicast MAC (`SourceCorroboration.hardware_macs/1`) attaches or
+    admits an AWX observation.
   """
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.AwxMembershipReconciler
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.Deduplication
   alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.ProxmoxEnrichmentIngestor
+  alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Repo
 
   @moduletag :integration
@@ -38,7 +38,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
      suffix: System.unique_integer([:positive])}
   end
 
-  test "a short AWX host name merges into the agent-managed device holding its address under the FQDN",
+  test "a short AWX host name does not merge into the agent-managed device holding its address under the FQDN",
        %{actor: actor, suffix: suffix} do
     ip = test_ip()
 
@@ -56,15 +56,16 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
     ingest_awx_host!(actor, integration_id, "HOST#{suffix}", ip)
 
-    assert live?(agent_uid)
-    refute live?(awx_uid)
-    assert integration_owner(integration_id) == agent_uid
+    assert_not_merged(awx_uid, agent_uid)
+    assert integration_owner(integration_id) == awx_uid
     assert agent_id(agent_uid) == "agent-#{suffix}"
-
-    assert [["awx_host_network_match", "ip_host_name"]] = merge_audit(awx_uid, agent_uid)
+    assert device_ip(agent_uid) == ip
+    assert is_nil(device_ip(awx_uid))
+    assert device_metadata(awx_uid)["awx"]["ansible_host"] == ip
+    assert hostname_decisions(awx_uid, agent_uid, "awx_host_name") != []
   end
 
-  test "an AWX host merges into the MAC-anchored swept device sharing its address and host name",
+  test "an AWX host does not merge into the MAC-anchored swept device sharing only address and host name",
        %{actor: actor, suffix: suffix} do
     ip = test_ip()
 
@@ -81,10 +82,11 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
     ingest_awx_host!(actor, integration_id, "host#{suffix}", ip)
 
-    assert live?(swept_uid)
-    refute live?(awx_uid)
-    assert integration_owner(integration_id) == swept_uid
-    assert [["awx_host_network_match", "ip_host_name"]] = merge_audit(awx_uid, swept_uid)
+    assert_not_merged(awx_uid, swept_uid)
+    assert integration_owner(integration_id) == awx_uid
+    assert device_ip(swept_uid) == ip
+    assert is_nil(device_ip(awx_uid))
+    assert hostname_decisions(awx_uid, swept_uid, "awx_host_name") != []
   end
 
   test "an AWX host does not claim an agent-managed device that holds its address under another name",
@@ -125,7 +127,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
     assert_not_merged(awx_uid, agent_uid)
   end
 
-  test "an AWX MAC on a holder with no MAC is recorded as an unanchored address match",
+  test "an AWX host does not attach by address to an unanchored holder without a matching MAC",
        %{actor: actor, suffix: suffix} do
     ip = test_ip()
 
@@ -140,12 +142,12 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
     ingest_awx_host!(actor, integration_id, "other#{suffix}", ip, [mac(suffix, 1)])
 
-    assert live?(holder_uid)
-    refute live?(awx_uid)
-    assert integration_owner(integration_id) == holder_uid
-
-    assert [["awx_host_network_match", "ip_unanchored_holder"]] =
-             merge_audit(awx_uid, holder_uid)
+    assert_not_merged(awx_uid, holder_uid)
+    assert integration_owner(integration_id) == awx_uid
+    assert device_ip(holder_uid) == ip
+    assert is_nil(device_ip(awx_uid))
+    assert active_ip_conflict_decisions(awx_uid, holder_uid, ip) != []
+    assert hostname_decisions(awx_uid, holder_uid, "awx_host_name") == []
   end
 
   test "an overlapping MAC stored only on the device row is recorded as a MAC match",
@@ -328,7 +330,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert_not_merged(awx_uid, guest_b)
     end
 
-    test "an AWX host binds the guest of its own cluster that reports its address",
+    test "an AWX host does not bind a Proxmox guest by address alone",
          %{actor: actor, suffix: suffix} do
       vmid = vmid(suffix)
       guest_a = ingest_proxmox_guest!(actor, vmid, [config_nic(mac(suffix, 1), "198.51.100.10")])
@@ -337,11 +339,9 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
 
       ingest_awx_host!(actor, integration_id, "host#{suffix}", "198.51.100.10", [], vmid)
 
-      refute live?(awx_uid)
-      assert integration_owner(integration_id) == guest_a
-      assert [["awx_proxmox_network_match", _corroboration]] = merge_audit(awx_uid, guest_a)
-      assert merge_audit(awx_uid, guest_b) == []
-      assert live?(guest_b)
+      assert_not_merged(awx_uid, guest_a)
+      assert_not_merged(awx_uid, guest_b)
+      assert integration_owner(integration_id) == awx_uid
     end
 
     test "an AWX host binds the guest that shares its universally administered MAC",
@@ -423,6 +423,468 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
         AND device_uids @> ARRAY[$1, $2]::text[]
       """,
       [a, b]
+    ).rows
+  end
+
+  describe "D15 admission decisions (Q3-Q8, partition scope, legacy keys, migration)" do
+    test "Q3: unheld admissible MAC without a valid scoped primary seeds one deterministic device",
+         %{actor: actor, suffix: suffix} do
+      hw_mac = mac(suffix, 9)
+
+      payload = awx_discovery_payload(%{
+        "hostname" => "unkeyed-#{suffix}",
+        "type" => "host",
+        "metadata" => %{
+          "mac_addresses" => [hw_mac],
+          "awx" => %{"host_name" => "unkeyed-#{suffix}"}
+        }
+      })
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      norm_mac = String.upcase(String.replace(hw_mac, ":", ""))
+
+      assert [[uid]] =
+               Repo.query!(
+                 """
+                 SELECT device_id FROM platform.device_identifiers
+                 WHERE identifier_type = 'mac' AND identifier_value = $1
+                 """,
+                 [norm_mac]
+               ).rows
+
+      assert live?(uid)
+      assert Repo.query!(
+               """
+               SELECT 1 FROM platform.device_identifiers
+               WHERE device_id = $1 AND identifier_type = 'integration_id'
+                 AND identifier_value LIKE 'awx:host:%'
+               """,
+               [uid]
+             ).rows == []
+    end
+
+    test "Q4 and Q5: address-only and LA-MAC-only AWX records without a scoped primary are skipped",
+         %{actor: actor, suffix: suffix} do
+      ip_only =
+        awx_discovery_payload(%{
+          "hostname" => "ip-only-#{suffix}",
+          "ip" => test_ip(),
+          "type" => "host",
+          "metadata" => %{"awx" => %{"host_name" => "ip-only-#{suffix}"}}
+        })
+
+      la_only =
+        awx_discovery_payload(%{
+          "hostname" => "la-only-#{suffix}",
+          "type" => "host",
+          "metadata" => %{
+            "mac_addresses" => [local_mac(suffix, 4)],
+            "awx" => %{"host_name" => "la-only-#{suffix}"}
+          }
+        })
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+               DeviceDiscoveryIngestor.ingest(ip_only, %{partition: "default"}, actor: actor)
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+               DeviceDiscoveryIngestor.ingest(la_only, %{partition: "default"}, actor: actor)
+    end
+
+    test "Q6a: folded Armis and AWX updates attribute active-IP conflict to Armis regardless of order",
+         %{actor: actor, suffix: suffix} do
+      ip = test_ip()
+      _holder = create_device!(actor, %{ip: ip, hostname: "holder-#{suffix}", discovery_sources: ["sweep"]})
+      hw_mac = mac(suffix, 7)
+
+      for order <- [:armis_first, :awx_first] do
+        armis_id = "armis-#{suffix}-#{order}"
+        awx_id = "awx:v2:ctrl-#{suffix}-#{order}:host:#{suffix}"
+
+        shared_uid =
+          create_device!(actor, %{
+            hostname: "shared-#{suffix}-#{order}",
+            discovery_sources: ["armis", "awx"]
+          })
+
+        register_identifier!(actor, shared_uid, :armis_device_id, armis_id, "armis")
+        register_identifier!(actor, shared_uid, :integration_id, awx_id, "awx")
+        register_mac!(actor, shared_uid, hw_mac)
+
+        armis_update = %{
+          "ip" => ip,
+          "mac" => hw_mac,
+          "hostname" => "shared-#{suffix}-#{order}",
+          "source" => "armis",
+          "metadata" => %{
+            "integration_type" => "armis",
+            "armis_device_id" => armis_id
+          }
+        }
+
+        awx_update = %{
+          "ip" => ip,
+          "mac" => hw_mac,
+          "hostname" => "shared-#{suffix}-#{order}",
+          "source" => "awx",
+          "metadata" => %{
+            "integration_type" => "awx",
+            "integration_id" => awx_id
+          }
+        }
+
+        updates = if order == :armis_first, do: [armis_update, awx_update], else: [awx_update, armis_update]
+        assert :ok = SyncIngestor.ingest_updates(updates, actor: actor)
+
+        assert [["armis", "armis_device_id", ^armis_id]] =
+                 Repo.query!(
+                   """
+                   SELECT source_type, source_identifier_type, source_identifier_value
+                   FROM platform.source_identity_conflicts
+                   WHERE conflict_category = 'active_ip_conflict' AND device_uid = $1
+                   """,
+                   [shared_uid]
+                 ).rows
+      end
+    end
+
+    test "Q6b: two AWX memberships on one device both stay indexed", %{actor: actor, suffix: suffix} do
+      ctrl_a = Ecto.UUID.generate()
+      ctrl_b = Ecto.UUID.generate()
+      hw_mac = mac(suffix, 8)
+      uid = "sr:" <> Ecto.UUID.generate()
+
+      payload_a = awx_discovery_payload(%{
+        "hostname" => "dual-#{suffix}",
+        "type" => "host",
+        "metadata" => %{
+          "integration_id" => "awx:v2:#{ctrl_a}:host:11",
+          "mac_addresses" => [hw_mac],
+          "awx" => %{
+            "controller_id" => ctrl_a,
+            "inventory_id" => 1,
+            "host_id" => 11,
+            "host_name" => "dual-#{suffix}"
+          }
+        }
+      })
+
+      payload_b = awx_discovery_payload(%{
+        "hostname" => "dual-#{suffix}",
+        "type" => "host",
+        "metadata" => %{
+          "integration_id" => "awx:v2:#{ctrl_b}:host:22",
+          "mac_addresses" => [hw_mac],
+          "awx" => %{
+            "controller_id" => ctrl_b,
+            "inventory_id" => 2,
+            "host_id" => 22,
+            "host_name" => "dual-#{suffix}"
+          }
+        }
+      })
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload_a, %{partition: "default"}, actor: actor)
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload_b, %{partition: "default"}, actor: actor)
+
+      owner_a = integration_owner("awx:v2:#{ctrl_a}:host:11")
+      owner_b = integration_owner("awx:v2:#{ctrl_b}:host:22")
+      assert owner_a == owner_b
+      refute owner_a == uid
+
+      metadata = device_metadata(owner_a)
+      index = AwxMembershipReconciler.device_evidence_index([%{uid: owner_a, metadata: metadata}])
+      assert index[{ctrl_a, 1, 11}] == [owner_a]
+      assert index[{ctrl_b, 2, 22}] == [owner_a]
+    end
+
+    test "Q7: owner plus agent-managed guest-NIC MAC holder refuses merge and clears incoming MACs",
+         %{actor: actor, suffix: suffix} do
+      vmid = vmid(suffix)
+      hw_mac = mac(suffix, 5)
+      guest_uid = ingest_proxmox_guest!(actor, vmid, [config_nic(hw_mac, "198.51.100.30")])
+
+      Repo.query!(
+        "UPDATE platform.ocsf_devices SET agent_id = $1, discovery_sources = ARRAY['agent', 'proxmox'] WHERE uid = $2",
+        ["agent-guest-#{suffix}", guest_uid]
+      )
+
+      {awx_uid, integration_id} = create_awx_record!(actor, suffix)
+
+      ingest_awx_host!(actor, integration_id, "host#{suffix}", nil, [hw_mac], vmid)
+
+      assert_not_merged(awx_uid, guest_uid)
+      assert integration_owner(integration_id) == awx_uid
+      assert Repo.query!(
+               "SELECT 1 FROM platform.device_identifiers WHERE device_id = $1 AND identifier_type = 'mac'",
+               [awx_uid]
+             ).rows == []
+    end
+
+    test "Q8: same-batch unseen MAC claimed by two distinct scoped owners refuses both as a set",
+         %{actor: actor, suffix: suffix} do
+      {uid_a, id_a} = create_awx_record!(actor, suffix * 10 + 1)
+      {uid_b, id_b} = create_awx_record!(actor, suffix * 10 + 2)
+      shared_mac = mac(suffix, 6)
+      norm_mac = String.upcase(String.replace(shared_mac, ":", ""))
+
+      payload = %{
+        "status" => "OK",
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [
+              %{
+                "device_id" => id_a,
+                "hostname" => "a-#{suffix}",
+                "type" => "host",
+                "metadata" => %{"integration_id" => id_a, "mac_addresses" => [shared_mac]}
+              },
+              %{
+                "device_id" => id_b,
+                "hostname" => "b-#{suffix}",
+                "type" => "host",
+                "metadata" => %{"integration_id" => id_b, "mac_addresses" => [shared_mac]}
+              }
+            ]
+          }
+        ]
+      }
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      assert_not_merged(uid_a, uid_b)
+
+      assert Repo.query!(
+               "SELECT 1 FROM platform.device_identifiers WHERE identifier_type = 'mac' AND identifier_value = $1",
+               [norm_mac]
+             ).rows == []
+
+      sorted_pair = Enum.sort([uid_a, uid_b])
+
+      assert Repo.query!(
+               """
+               SELECT 1 FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND device_uids = $1
+               """,
+               [sorted_pair]
+             ).rows != []
+    end
+
+    test "legacy awx:host: is ignored on lookup and partition isolation blocks cross-partition matches",
+         %{actor: actor, suffix: suffix} do
+      legacy_id = "awx:host:legacy-#{suffix}.example.com"
+      assert IntegrationIdentity.ambiguous_name_keyed?(legacy_id)
+
+      other_uid =
+        create_device!(actor, %{
+          ip: test_ip(),
+          hostname: "legacy-#{suffix}",
+          partition: "other-part-#{suffix}",
+          discovery_sources: ["sweep"]
+        })
+
+      register_mac!(actor, other_uid, mac(suffix, 3))
+
+      Repo.query!(
+        """
+        INSERT INTO platform.device_identifiers
+          (device_id, identifier_type, identifier_value, partition, confidence, source, first_seen, last_seen, verified, metadata)
+        VALUES ($1, 'integration_id', $2, 'default', 'strong', 'awx', now(), now(), false, '{}'::jsonb)
+        """,
+        [other_uid, legacy_id]
+      )
+
+      scoped_id = "awx:v2:ctrl-cross-#{suffix}:host:#{suffix}"
+
+      payload =
+        awx_discovery_payload(%{
+          "hostname" => "legacy-#{suffix}",
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => scoped_id,
+            "legacy_integration_ids" => [legacy_id],
+            "mac_addresses" => [mac(suffix, 3)]
+          }
+        })
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      assert integration_owner(scoped_id) != other_uid
+    end
+
+    test "refused AWX address suppresses matching alias inputs and preserves ansible_host",
+         %{actor: actor, suffix: suffix} do
+      ip = test_ip()
+      keep_alias_ip = test_ip("198.51.100")
+
+      holder_uid =
+        create_device!(actor, %{
+          ip: ip,
+          hostname: "holder-#{suffix}.example.com",
+          discovery_sources: ["sweep"]
+        })
+
+      {awx_uid, integration_id} = create_awx_record!(actor, suffix)
+
+      payload =
+        awx_discovery_payload(%{
+          "hostname" => "holder-#{suffix}",
+          "ip" => ip,
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => integration_id,
+            "awx" => %{"host_name" => "holder-#{suffix}", "ansible_host" => ip},
+            "_alias_last_seen_ip" => ip,
+            "ip_alias:#{ip}" => "2026-01-01T00:00:00Z",
+            "interface_ip_alias:#{ip}" => "2026-01-01T00:00:00Z",
+            "alt_ip:#{ip}" => "2026-01-01T00:00:00Z",
+            "alt_ip:#{keep_alias_ip}" => "2026-01-01T00:00:00Z"
+          }
+        })
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+      assert_not_merged(awx_uid, holder_uid)
+
+      meta = device_metadata(awx_uid)
+      assert meta["awx"]["ansible_host"] == ip
+      refute Map.has_key?(meta, "_alias_last_seen_ip")
+      refute Map.has_key?(meta, "ip_alias:#{ip}")
+      refute Map.has_key?(meta, "interface_ip_alias:#{ip}")
+      refute Map.has_key?(meta, "alt_ip:#{ip}")
+      assert Map.has_key?(meta, "alt_ip:#{keep_alias_ip}")
+    end
+
+    test "task 3.8 migration archives live awx:host: rows and strips metadata references idempotently",
+         %{actor: actor, suffix: suffix} do
+      migration_path =
+        Path.expand(
+          "../../../priv/repo/migrations/20261227040000_archive_awx_name_keyed_identifiers.exs",
+          __DIR__
+        )
+
+      Code.require_file(migration_path)
+      alias ServiceRadar.Repo.Migrations.ArchiveAwxNameKeyedIdentifiers
+
+      legacy_a = "awx:host:mig-a-#{suffix}.example.com"
+      legacy_b = "awx:host:mig-b-#{suffix}.example.com"
+      keep_v2 = "awx:v2:ctrl-keep-#{suffix}:host:77"
+
+      live_uid =
+        create_device!(actor, %{
+          hostname: "mig-live-#{suffix}",
+          discovery_sources: ["awx"],
+          metadata: %{
+            "integration_id" => legacy_a,
+            "legacy_integration_ids" => [legacy_a, keep_v2]
+          }
+        })
+
+      deleted_uid =
+        create_device!(actor, %{
+          hostname: "mig-del-#{suffix}",
+          discovery_sources: ["awx"],
+          metadata: %{
+            "integrationId" => legacy_b,
+            "legacyIntegrationIds" => [legacy_b]
+          }
+        })
+
+      Repo.query!(
+        "UPDATE platform.ocsf_devices SET deleted_at = now(), deleted_reason = 'manual' WHERE uid = $1",
+        [deleted_uid]
+      )
+
+      %{rows: [[id_row]]} =
+        Repo.query!(
+          """
+          INSERT INTO platform.device_identifiers
+            (device_id, identifier_type, identifier_value, partition, confidence, source, first_seen, last_seen, verified, metadata)
+          VALUES ($1, 'integration_id', $2, 'default', 'strong', 'awx', now(), now(), false, '{}'::jsonb)
+          RETURNING id
+          """,
+          [live_uid, legacy_a]
+        )
+
+      # Execute the exact migration SQL statements twice inside this transaction (idempotent).
+      for _ <- 1..2 do
+        Enum.each(
+          ArchiveAwxNameKeyedIdentifiers.archive_and_scrub_statements("platform"),
+          &Repo.query!/1
+        )
+      end
+
+      assert Repo.query!("SELECT 1 FROM platform.device_identifiers WHERE id = $1", [id_row]).rows ==
+               []
+
+      assert [["awx_name_keyed"]] =
+               Repo.query!(
+                 "SELECT archive_reason FROM platform.device_identifier_archive WHERE id = $1",
+                 [id_row]
+               ).rows
+
+      live_meta = device_metadata(live_uid)
+      refute Map.has_key?(live_meta, "integration_id")
+      assert live_meta["legacy_integration_ids"] == [keep_v2]
+
+      del_meta = device_metadata(deleted_uid)
+      refute Map.has_key?(del_meta, "integrationId")
+      refute Map.has_key?(del_meta, "legacyIntegrationIds")
+      refute live?(deleted_uid)
+      assert live?(live_uid)
+    end
+  end
+
+  defp awx_discovery_payload(device) do
+    %{
+      "status" => "OK",
+      "device_discovery" => [
+        %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "awx",
+          "devices" => [device]
+        }
+      ]
+    }
+  end
+
+  defp device_ip(uid) do
+    [[ip]] = Repo.query!("SELECT ip FROM platform.ocsf_devices WHERE uid = $1", [uid]).rows
+    ip
+  end
+
+  defp device_metadata(uid) do
+    [[meta]] =
+      Repo.query!("SELECT metadata FROM platform.ocsf_devices WHERE uid = $1", [uid]).rows
+
+    meta || %{}
+  end
+
+  defp hostname_decisions(a, b, source) do
+    Repo.query!(
+      """
+      SELECT reason FROM platform.identity_decisions
+      WHERE decision_kind = 'policy_block'
+        AND reason = 'hostname_agreement_not_identity'
+        AND source = $3
+        AND device_uids @> ARRAY[$1, $2]::text[]
+      """,
+      [a, b, source]
+    ).rows
+  end
+
+  defp active_ip_conflict_decisions(incoming_uid, existing_uid, ip) do
+    Repo.query!(
+      """
+      SELECT 1 FROM platform.source_identity_conflicts
+      WHERE conflict_category = 'active_ip_conflict'
+        AND device_uid = $1
+        AND current_ip = $2
+        AND conflicting_identifiers->>'existing_device_uid' = $3
+      """,
+      [incoming_uid, ip, existing_uid]
     ).rows
   end
 
