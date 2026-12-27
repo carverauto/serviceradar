@@ -898,10 +898,10 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
   late final CameraSource? _initialCamera = widget.initialCamera;
   late final CameraSemanticSearchHit? _initialSearchHit =
       widget.initialSearchHit;
+  ActiveApiSession? _argumentsSession;
 
   @override
   Widget build(BuildContext context) {
-    final camera = _initialCamera;
     final s = ref.watch(cameraSessionProvider);
     final cameraApi = ref.watch(cameraApiProvider);
     final snapshotQueue = ref.watch(cameraSnapshotQueueProvider);
@@ -912,6 +912,10 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
         body: const Center(child: CircularProgressIndicator()),
       );
     }
+    _argumentsSession ??= s;
+    final ownsArguments = identical(_argumentsSession, s);
+    final camera = ownsArguments ? _initialCamera : null;
+    final initialSearchHit = ownsArguments ? _initialSearchHit : null;
     final bootstrap = ref.watch(bootstrapProvider).value;
     final liveRegistry = ref.watch(cameraLiveSessionRegistryProvider);
     final pipController = ref.watch(cameraPipControllerProvider);
@@ -938,7 +942,7 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
         bootstrap: bootstrap,
         liveRegistry: liveRegistry,
         pipController: pipController,
-        initialSearchHit: _initialSearchHit,
+        initialSearchHit: initialSearchHit,
         now: ref.watch(clockProvider).now(),
         isStarred: isStarred,
         onToggleStar: onToggleStar,
@@ -955,7 +959,7 @@ class _CameraDetailRouteState extends ConsumerState<_CameraDetailRoute> {
       bootstrap: bootstrap,
       liveRegistry: liveRegistry,
       pipController: pipController,
-      initialSearchHit: _initialSearchHit,
+      initialSearchHit: initialSearchHit,
       isStarred: isStarred,
       onToggleStar: onToggleStar,
       isAppLocked: () => appLock.isLocked,

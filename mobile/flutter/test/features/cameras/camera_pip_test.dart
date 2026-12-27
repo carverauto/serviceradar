@@ -1003,6 +1003,21 @@ void main() {
               ],
             });
           }
+          if (req.uri.path == '/api/query') {
+            return _json(200, {
+              'results': [
+                {
+                  'id': _camId,
+                  'display_name': 'South dock',
+                  'availability_status': 'available',
+                  'vendor': 'ExampleCam',
+                  'site': 'South campus',
+                  'stream_profiles': [],
+                },
+              ],
+              'pagination': {},
+            });
+          }
           return _json(404, {'error': 'not_found'});
         });
         final store = await _seededStore(lockTimeoutSeconds: 0);
@@ -1038,6 +1053,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         final screen = find.byType(CameraDetailScreen, skipOffstage: false);
         final original = tester.state(screen);
+        expect(find.text('North gate', skipOffstage: false), findsWidgets);
         final originalApi = container.read(cameraApiProvider);
         final originalQueue = container.read(cameraSnapshotQueueProvider);
         expect(originalApi, isNotNull);
@@ -1080,8 +1096,16 @@ void main() {
           isNot(same(originalQueue)),
         );
         expect(original.mounted, isFalse);
-        final switched = tester.state(screen);
+        await tester.pump(const Duration(milliseconds: 50));
+        final loader = tester.widget<CameraDetailRouteLoader>(
+          find.byType(CameraDetailRouteLoader, skipOffstage: false),
+        );
+        expect(loader.initialSearchHit, isNull);
+        final switched = tester.state<State<CameraDetailScreen>>(screen);
         expect(switched, isNot(same(original)));
+        expect(switched.widget.camera.displayName, 'South dock');
+        expect(switched.widget.initialSearchHit, isNull);
+        expect(find.text('North gate', skipOffstage: false), findsNothing);
 
         container.read(signOutGenerationProvider.notifier).bump();
         await tester.pump();
