@@ -189,6 +189,7 @@ note_change() {
 # the entry can be exchanged before such a command starts. It can also fail, or send
 # TERM to the installer, at a chosen operand, and fail or send TERM only for a chosen
 # owner or mode. With signal_after=1 the TERM follows the command, which succeeds.
+# With fail_once=1 only the first matching call fails.
 path_command() {
     local name="$1" real="$2" arg path="" owner="" recursive="" nofollow="" next="" watched
     local signal=""
@@ -260,7 +261,9 @@ path_command() {
         [[ -z "${signal_after:-}" ]] || exit 0
     fi
     if [[ "$name" == "${fail_command:-}" && "$path" == "${fail_operand:-}" &&
-        "$owner" == "${fail_argument:-$owner}" ]]; then
+        "$owner" == "${fail_argument:-$owner}" ]] &&
+        [[ -z "${fail_once:-}" || ! -e "$test_root/failed-once" ]]; then
+        touch "$test_root/failed-once"
         exit 1
     fi
     exec "$real" "${args[@]}"

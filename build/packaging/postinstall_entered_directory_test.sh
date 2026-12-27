@@ -179,6 +179,21 @@ check_nats_owner_failure() {
     done
 }
 
+# check_nats_handoff_retried INSTALLER OWNER
+# When the store cannot be given to nats once, the installer fails, and on its way
+# out it still gives both directories to nats with mode 750.
+check_nats_handoff_retried() {
+    prepare_tree=nats_upgrade_tree prepare_recorded_root
+    if fail_command=chmod fail_operand="$test_root/var/lib/nats" fail_argument=750 fail_once=1 \
+        run_recorded "$1"; then
+        fail "$1 went on after it could not give /var/lib/nats to nats"
+    fi
+    [[ -e "$test_root/failed-once" ]] || fail "$1 never gave /var/lib/nats to nats"
+    [[ "$(nats_paths 2> /dev/null | grep -E '^l[a-z]+/nats ')" == \
+        "lib/nats $2 750 directory"$'\n'"log/nats $2 750 directory" ]] ||
+        fail "$1 did not give its directories back:"$'\n'"$(nats_paths 2>&1)"
+}
+
 # check_nats_given_back_on_term INSTALLER OWNER
 check_nats_given_back_on_term() {
     local run_shell
@@ -201,6 +216,7 @@ for installer in "$nats_spec" "$nats_postinstall"; do
     check_nats_owner_failure "$installer"
     check_nats_log_not_file "$installer"
     check_nats_given_back_on_term "$installer" "$owner"
+    check_nats_handoff_retried "$installer" "$owner"
     check_linked_parent "$installer" /var/lib/nats /var/log/nats /etc/serviceradar
     for path in /var/lib/nats/jetstream /var/log/nats/nats.log /var/log/nats/nats-error.log; do
         check_link_kinds "$installer" "$path"

@@ -105,14 +105,17 @@ hold_nats_dir() {
     in_dir "$1" exact_mode "$2" || exit 1
 }
 
+# A directory stays held until it has been given to nats, so that the EXIT trap tries
+# again.
 release_nats_dirs() {
-    release_status=0
+    pending_nats_dirs=""
     for nats_dir in $held_nats_dirs; do
-        in_dir "$nats_dir" chown nats:nats || release_status=1
-        in_dir "$nats_dir" exact_mode 750 || release_status=1
+        if ! { in_dir "$nats_dir" chown nats:nats && in_dir "$nats_dir" exact_mode 750; }; then
+            pending_nats_dirs="$pending_nats_dirs $nats_dir"
+        fi
     done
-    held_nats_dirs=""
-    return "$release_status"
+    held_nats_dirs="$pending_nats_dirs"
+    [ -z "$held_nats_dirs" ]
 }
 trap 'release_nats_dirs || exit 1' EXIT
 trap 'exit 1' HUP INT TERM
