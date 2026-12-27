@@ -1364,7 +1364,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         {:ok, :none}
 
       {self_id, pool} ->
-        with {:ok, explicit} <- canonical_target_endpoints(targets, scope[:partition], actor) do
+        with {:ok, explicit} <- canonical_target_endpoints(targets, scope[:partition], actor),
+             {:ok, rules} <-
+               CredentialResolver.load_rule_metadata(
+                 scope[:partition],
+                 pool,
+                 [profile | targets],
+                 actor
+               ) do
           {:ok,
            %{
              agent_id: self_id,
@@ -1372,7 +1379,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              profile: profile,
              partition: scope[:partition],
              query_oids?: query_oids?,
-             explicit: explicit
+             explicit: explicit,
+             rules: rules
            }}
         end
     end
@@ -1683,18 +1691,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp identity_eligibility(identities, ownership, actor) do
     entries = identities |> Map.values() |> List.flatten()
     uids = for %{identity: uid} <- entries, is_binary(uid), uniq: true, do: uid
-    explicit_targets = for %{target: target} <- entries, not is_nil(target), do: target
+    secret_usability = ownership.rules.usability
 
-    with {:ok, secret_usability} <-
-           CredentialResolver.secret_usability([ownership.profile | explicit_targets], actor),
-         profile_state =
-           CredentialResolver.record_credential_state(ownership.profile, secret_usability),
-         {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
+    profile_state =
+      CredentialResolver.record_credential_state(ownership.profile, secret_usability)
+
+    with {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
          ruled = Enum.reject(uids, &is_map_key(overrides, &1)),
-         {:ok, partition_rules} <-
-           CredentialResolver.partition_rule_outcomes(ruled, ownership.partition, actor),
-         {:ok, agent_rules} <-
-           CredentialResolver.agent_rule_outcomes(ruled, ownership.pool, actor),
+         {:ok, %{partition: partition_rules, agents: agent_rules}} <-
+           CredentialResolver.rule_outcomes(ownership.rules, ruled, actor),
          {:ok, device_profiles} <-
            CredentialResolver.device_profile_states(
              for(

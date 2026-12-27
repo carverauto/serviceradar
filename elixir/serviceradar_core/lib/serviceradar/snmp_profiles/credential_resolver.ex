@@ -34,8 +34,17 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   alias ServiceRadar.SRQLDeviceMatcher
   alias ServiceRadar.Vault
 
+  require Ash.Expr
   require Ash.Query
   require Logger
+
+  @credential_metadata_fields [
+    :version,
+    :username,
+    :security_level,
+    :priv_protocol,
+    :credential_secret_id
+  ]
 
   @type credential_map :: %{
           version: atom(),
@@ -127,33 +136,70 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
-  The outcome of the first enabled agent-scoped SNMP monitoring rule that
-  selects each of `device_uids` on each of `agent_ids`, as
-  `%{device_uid => %{agent_id => :usable | :unusable | :pass}}`: `:pass` for a
-  rule without a stored secret, which defers to the profile. Devices no rule
-  selects are absent. Rule and secret metadata only: no secret is read.
+  The enabled SNMP monitoring rules scoped to `partition` and to each of
+  `agent_ids`, in precedence order, with the metadata usability
+  (`secret_usability/2`) of the secrets they and `records` reference. Read once
+  per compile and evaluated page by page with `rule_outcomes/3`. Metadata only:
+  no secret is read.
   """
-  @spec agent_rule_outcomes([String.t()], [String.t()], map()) ::
-          {:ok, %{String.t() => %{String.t() => :usable | :unusable | :pass}}}
-          | {:error, term()}
-  def agent_rule_outcomes([], _agent_ids, _actor), do: {:ok, %{}}
+  @spec load_rule_metadata(String.t() | nil, [String.t()], [map() | nil], map()) ::
+          {:ok, map()} | {:error, term()}
+  def load_rule_metadata(partition, agent_ids, records, actor) do
+    with {:ok, partition_rules} <- load_snmp_rules([partition: partition], actor),
+         {:ok, agent_rules} <- load_agent_rules(agent_ids, actor),
+         rules = partition_rules ++ Enum.flat_map(agent_rules, &elem(&1, 1)),
+         {:ok, usability} <-
+           load_secret_usability(
+             Enum.map(rules, &Map.get(&1, :secret_id)) ++
+               Enum.map(records, &(&1 && credential_secret_id(&1))),
+             actor
+           ) do
+      {:ok, %{partition: partition_rules, agents: agent_rules, usability: usability}}
+    end
+  end
 
-  def agent_rule_outcomes(device_uids, agent_ids, actor) do
-    device_uids = Enum.uniq(device_uids)
-
-    Enum.reduce_while(agent_ids, {:ok, %{}}, fn agent_id, {:ok, acc} ->
-      case scoped_rule_outcomes([agent_id: agent_id], device_uids, actor) do
-        {:ok, outcomes} ->
-          {:cont,
-           {:ok,
-            Enum.reduce(outcomes, acc, fn {uid, outcome}, acc ->
-              Map.update(acc, uid, %{agent_id => outcome}, &Map.put(&1, agent_id, outcome))
-            end)}}
-
-        {:error, reason} ->
-          {:halt, {:error, reason}}
+  defp load_agent_rules(agent_ids, actor) do
+    Enum.reduce_while(agent_ids, {:ok, []}, fn agent_id, {:ok, acc} ->
+      case load_snmp_rules([agent_id: agent_id], actor) do
+        {:ok, []} -> {:cont, {:ok, acc}}
+        {:ok, rules} -> {:cont, {:ok, [{agent_id, rules} | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
+  end
+
+  @doc """
+  The outcome of the first rule in `load_rule_metadata/4` metadata that selects
+  each of `device_uids`, as `%{partition: %{device_uid => outcome}, agents:
+  %{device_uid => %{agent_id => outcome}}}`, where an outcome is `:usable` or
+  `:unusable` by its secret's metadata, or `:pass` for a rule without a stored
+  secret, which defers to the profile. Devices no rule selects are absent.
+  """
+  @spec rule_outcomes(map(), [String.t()], map()) :: {:ok, map()} | {:error, term()}
+  def rule_outcomes(metadata, device_uids, actor) do
+    device_uids = Enum.uniq(device_uids)
+
+    with {:ok, partition} <-
+           first_rule_outcomes(metadata.partition, metadata.usability, device_uids, actor) do
+      metadata.agents
+      |> Enum.reduce_while({:ok, %{}}, fn {agent_id, rules}, {:ok, acc} ->
+        case first_rule_outcomes(rules, metadata.usability, device_uids, actor) do
+          {:ok, outcomes} ->
+            {:cont,
+             {:ok,
+              Enum.reduce(outcomes, acc, fn {uid, outcome}, acc ->
+                Map.update(acc, uid, %{agent_id => outcome}, &Map.put(&1, agent_id, outcome))
+              end)}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
+      end)
+      |> case do
+        {:ok, agents} -> {:ok, %{partition: partition, agents: agents}}
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
 
   @doc """
@@ -182,7 +228,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   def device_override_completeness([], _actor), do: {:ok, %{}}
 
   def device_override_completeness(device_uids, actor) do
-    with {:ok, overrides} <- load_device_overrides(Enum.uniq(device_uids), actor),
+    with {:ok, overrides} <- load_override_presence(Enum.uniq(device_uids), actor),
          {:ok, usability} <- secret_usability(Map.values(overrides), actor) do
       {:ok,
        Map.new(overrides, fn {uid, override} ->
@@ -190,18 +236,6 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
        end)}
     end
   end
-
-  @doc """
-  The outcome of the first enabled `partition`-scoped SNMP monitoring rule that
-  selects each of `device_uids`, as in `agent_rule_outcomes/3`. Rule and secret
-  metadata only: no secret is read.
-  """
-  @spec partition_rule_outcomes([String.t()], String.t() | nil, map()) ::
-          {:ok, %{String.t() => :usable | :unusable | :pass}} | {:error, term()}
-  def partition_rule_outcomes([], _partition, _actor), do: {:ok, %{}}
-
-  def partition_rule_outcomes(device_uids, partition, actor),
-    do: scoped_rule_outcomes([partition: partition], Enum.uniq(device_uids), actor)
 
   @doc """
   The `record_credential_state/2` of the profile each of `device_uids` falls
@@ -217,7 +251,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     profiles =
       device_uids
       |> Enum.uniq()
-      |> resolve_profiles(actor)
+      |> resolve_profiles(actor, &load_profile_presence/2)
 
     with {:ok, profile_map} <- unwrap_profile_map(profiles),
          {:ok, usability} <- secret_usability(Map.values(profile_map), actor) do
@@ -238,23 +272,21 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     end)
   end
 
-  defp scoped_rule_outcomes(scope, device_uids, actor) do
-    with {:ok, rules} <- load_snmp_rules(scope, actor),
-         {:ok, usability} <-
-           load_secret_usability(Enum.map(rules, &Map.get(&1, :secret_id)), actor) do
-      rules
-      |> assign_snmp_rules(device_uids, actor, %{})
-      |> Enum.reduce_while({:ok, %{}}, fn
-        {_uid, :none}, acc ->
-          {:cont, acc}
+  defp first_rule_outcomes([], _usability, _device_uids, _actor), do: {:ok, %{}}
 
-        {_uid, {:error, reason}}, _acc ->
-          {:halt, {:error, reason}}
+  defp first_rule_outcomes(rules, usability, device_uids, actor) do
+    rules
+    |> assign_snmp_rules(device_uids, actor, %{})
+    |> Enum.reduce_while({:ok, %{}}, fn
+      {_uid, :none}, acc ->
+        {:cont, acc}
 
-        {uid, {:ok, rule}}, {:ok, acc} ->
-          {:cont, {:ok, Map.put(acc, uid, rule_outcome(rule, usability))}}
-      end)
-    end
+      {_uid, {:error, reason}}, _acc ->
+        {:halt, {:error, reason}}
+
+      {uid, {:ok, rule}}, {:ok, acc} ->
+        {:cont, {:ok, Map.put(acc, uid, rule_outcome(rule, usability))}}
+    end)
   end
 
   defp rule_outcome(rule, usability) do
@@ -883,14 +915,16 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   defp record_metadata_credential(record) do
     %{
       version: normalize_version(Map.get(record, :version)),
-      community: Map.get(record, :community_encrypted),
+      community: presence(Map.get(record, :community_encrypted)),
       username: Map.get(record, :username),
       security_level: Map.get(record, :security_level),
-      auth_password: Map.get(record, :auth_password_encrypted),
+      auth_password: presence(Map.get(record, :auth_password_encrypted)),
       priv_protocol: Map.get(record, :priv_protocol),
-      priv_password: Map.get(record, :priv_password_encrypted)
+      priv_password: presence(Map.get(record, :priv_password_encrypted))
     }
   end
+
+  defp presence(value), do: if(present?(value), do: true)
 
   @doc """
   Whether a credential map carries everything its SNMP version and security
@@ -1027,20 +1061,24 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
   # The profile each device's credentials come from: the profile targeting it,
   # else the default. A profile is read once however many devices share it.
-  defp resolve_profiles([], _actor), do: %{}
+  defp resolve_profiles(device_uids, actor, loader \\ &load_profile/2)
 
-  defp resolve_profiles(device_uids, actor) do
+  defp resolve_profiles([], _actor, _loader), do: %{}
+
+  defp resolve_profiles(device_uids, actor, loader) do
     targeting = SrqlTargetResolver.resolve_for_devices(device_uids, nil, actor)
 
     {resolved, _loaded} =
       Enum.map_reduce(device_uids, %{}, fn device_uid, loaded ->
         case Map.fetch!(targeting, device_uid) do
           {:ok, %SNMPProfile{id: id}} ->
-            loaded = Map.put_new_lazy(loaded, id, fn -> load_profile(id, actor) end)
+            loaded = Map.put_new_lazy(loaded, id, fn -> loader.(id, actor) end)
             {{device_uid, Map.fetch!(loaded, id)}, loaded}
 
           {:ok, nil} ->
-            loaded = Map.put_new_lazy(loaded, :default, fn -> get_default_profile(actor) end)
+            loaded =
+              Map.put_new_lazy(loaded, :default, fn -> get_default_profile(actor, loader) end)
+
             {{device_uid, Map.fetch!(loaded, :default)}, loaded}
 
           {:error, reason} ->
@@ -1052,11 +1090,14 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     Map.new(resolved)
   end
 
-  defp get_default_profile(actor) do
-    query = Ash.Query.for_read(SNMPProfile, :get_default, %{})
+  defp get_default_profile(actor, loader \\ &load_profile/2) do
+    query =
+      SNMPProfile
+      |> Ash.Query.for_read(:get_default, %{})
+      |> Ash.Query.select([:id])
 
     case Ash.read_one(query, actor: actor) do
-      {:ok, %SNMPProfile{} = profile} -> load_profile(profile.id, actor)
+      {:ok, %SNMPProfile{} = profile} -> loader.(profile.id, actor)
       {:ok, nil} -> nil
       {:error, reason} -> {:error, reason}
     end
@@ -1077,6 +1118,69 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp load_profile_presence(profile_id, actor) do
+    query =
+      SNMPProfile
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(id == ^profile_id)
+      |> select_credential_presence([:id])
+      |> Ash.Query.limit(1)
+
+    case Ash.read_one(query, actor: actor) do
+      {:ok, %SNMPProfile{} = profile} -> credential_presence_record(profile, [:id])
+      {:ok, nil} -> nil
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp load_override_presence(device_uids, actor) do
+    DeviceSNMPCredential
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(device_id in ^device_uids)
+    |> select_credential_presence([:device_id])
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, overrides} ->
+        {:ok, Map.new(overrides, &{&1.device_id, credential_presence_record(&1, [:device_id])})}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp select_credential_presence(query, fields) do
+    query
+    |> Ash.Query.select(fields ++ @credential_metadata_fields)
+    |> Ash.Query.calculate(
+      :community_present,
+      :boolean,
+      Ash.Expr.expr(not is_nil(community_encrypted))
+    )
+    |> Ash.Query.calculate(
+      :auth_password_present,
+      :boolean,
+      Ash.Expr.expr(not is_nil(auth_password_encrypted))
+    )
+    |> Ash.Query.calculate(
+      :priv_password_present,
+      :boolean,
+      Ash.Expr.expr(not is_nil(priv_password_encrypted))
+    )
+  end
+
+  defp credential_presence_record(record, fields) do
+    record
+    |> Map.take(fields ++ @credential_metadata_fields)
+    |> Map.merge(%{
+      community_encrypted: flag(record.calculations[:community_present]),
+      auth_password_encrypted: flag(record.calculations[:auth_password_present]),
+      priv_password_encrypted: flag(record.calculations[:priv_password_present])
+    })
+  end
+
+  defp flag(true), do: true
+  defp flag(_absent), do: nil
 
   defp load_device_overrides(device_uids, actor) do
     DeviceSNMPCredential
