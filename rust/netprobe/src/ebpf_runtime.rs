@@ -438,7 +438,7 @@ fn start_capture(
         // XDP redirect is strictly limited to non-default-route interfaces.
         if !active_af_xdp_names.is_empty() {
             log::info!(
-                "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, and census active; {mdns_status})",
+                "netprobe AF_XDP capture active on {}: XDP redirect to AF_XDP (DPI and payload fingerprinting active; redirected ingress bypasses TC, so p0f, census, and mDNS do not observe it)",
                 active_af_xdp_names.join(",")
             );
         }
