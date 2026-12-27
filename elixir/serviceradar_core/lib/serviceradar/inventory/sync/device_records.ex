@@ -121,7 +121,14 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         metadata =
           merge_awx_metadata(record.metadata || %{}, existing.metadata, record.metadata)
 
-        AttributeStrength.fold_ranked(existing, record, %{record | metadata: metadata})
+        discovery_sources =
+          merge_discovery_sources(existing.discovery_sources, record.discovery_sources)
+
+        AttributeStrength.fold_ranked(existing, record, %{
+          record
+          | metadata: metadata,
+            discovery_sources: discovery_sources
+        })
       end)
     end)
     |> Map.values()

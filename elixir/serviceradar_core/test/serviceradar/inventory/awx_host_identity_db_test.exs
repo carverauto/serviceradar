@@ -1074,7 +1074,10 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
            %{actor: actor, suffix: suffix} do
         ip = test_ip("198.51.100")
         controller = "ctrl-fold-#{suffix}"
-        {owner_uid, _} = create_awx_record!(actor, suffix)
+
+        owner_uid =
+          create_device!(actor, %{hostname: "host#{suffix}", discovery_sources: ["sweep"]})
+
         scoped_id = "awx:v2:#{controller}:host:1"
         register_identifier!(actor, owner_uid, :integration_id, scoped_id, "awx")
         sibling_id = "integration-fold-#{suffix}"
@@ -1132,6 +1135,9 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
         meta = device_metadata(owner_uid)
         assert meta["awx"]["ansible_host"] == ip
         assert meta["awx_memberships"]["#{controller}:3:1"]["ansible_host"] == ip
+
+        assert Enum.sort(device_discovery_sources(owner_uid)) ==
+                 ["awx", "integration-test", "sweep"]
       end
     end
 
@@ -2038,6 +2044,13 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
   defp device_ip(uid) do
     [[ip]] = Repo.query!("SELECT ip FROM platform.ocsf_devices WHERE uid = $1", [uid]).rows
     ip
+  end
+
+  defp device_discovery_sources(uid) do
+    [[sources]] =
+      Repo.query!("SELECT discovery_sources FROM platform.ocsf_devices WHERE uid = $1", [uid]).rows
+
+    sources || []
   end
 
   defp device_metadata(uid) do
