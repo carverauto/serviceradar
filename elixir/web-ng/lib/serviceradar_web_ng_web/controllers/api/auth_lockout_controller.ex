@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
+  alias ServiceRadarWebNGWeb.ListLimit
 
   require Ash.Query
 
@@ -17,7 +18,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
   @perm_view "settings.audit.view"
   @perm_manage "settings.audit.manage"
-  @max_limit 500
   @lookup_actor SystemActor.system(:auth_lockouts_api)
 
   @doc """
@@ -28,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_view]),
          {:ok, status_filter} <- parse_status_filter(params["status"]),
-         {:ok, limit} <- parse_limit(params["limit"]) do
+         {:ok, limit} <- ListLimit.parse(params["limit"]) do
       now = DateTime.utc_now()
 
       query =
@@ -57,7 +57,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
       {:error, :invalid_limit} ->
         conn
         |> put_status(:bad_request)
-        |> json(%{error: "invalid_limit", message: "limit must be an integer between 1 and #{@max_limit}"})
+        |> json(%{error: "invalid_limit", message: ListLimit.invalid_message()})
     end
   end
 
@@ -118,17 +118,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   defp parse_status_filter("cleared"), do: {:ok, :cleared}
   defp parse_status_filter("expired"), do: {:ok, :expired}
   defp parse_status_filter(_), do: {:error, :invalid_status}
-
-  defp parse_limit(nil), do: {:ok, 100}
-
-  defp parse_limit(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {n, ""} when n in 1..@max_limit -> {:ok, n}
-      _ -> {:error, :invalid_limit}
-    end
-  end
-
-  defp parse_limit(_), do: {:error, :invalid_limit}
 
   defp parse_reason(nil), do: {:ok, "manual_unlock"}
   defp parse_reason(""), do: {:ok, "manual_unlock"}

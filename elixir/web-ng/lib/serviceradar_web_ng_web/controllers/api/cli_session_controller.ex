@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
   alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
+  alias ServiceRadarWebNGWeb.ListLimit
 
   require Ash.Query
 
@@ -20,8 +21,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
   @perm_read_any "cli.session.read_any"
   @perm_revoke_own "cli.session.revoke_own"
   @perm_revoke_any "cli.session.revoke_any"
-  @default_limit 100
-  @max_limit 500
 
   @doc """
   GET /api/v1/cli-sessions
@@ -30,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
     scope = conn.assigns.current_scope
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current_any(scope, [@perm_read_any, @perm_read_own]),
-         {:ok, limit} <- parse_limit(params["limit"]),
+         {:ok, limit} <- ListLimit.parse(params["limit"]),
          {:ok, requested_user_id} <- parse_user_id_filter(params["user_id"]) do
       can_read_any? = RBAC.can?(refreshed_scope, @perm_read_any)
       actor = UserSessionAuth.actor_with_permissions(refreshed_scope)
@@ -53,7 +52,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
       {:error, :invalid_limit} ->
         conn
         |> put_status(:bad_request)
-        |> json(%{error: "invalid_limit", message: "limit must be an integer between 1 and #{@max_limit}"})
+        |> json(%{error: "invalid_limit", message: ListLimit.invalid_message()})
 
       {:error, :invalid_user_id} ->
         conn
@@ -181,17 +180,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
   end
 
   defp parse_user_id_filter(_value), do: {:error, :invalid_user_id}
-
-  defp parse_limit(nil), do: {:ok, @default_limit}
-
-  defp parse_limit(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {n, ""} when n in 1..@max_limit -> {:ok, n}
-      _ -> {:error, :invalid_limit}
-    end
-  end
-
-  defp parse_limit(_), do: {:error, :invalid_limit}
 
   defp session_to_json(%CliSession{} = session, cutoff, include_user_id?, now) do
     base = %{

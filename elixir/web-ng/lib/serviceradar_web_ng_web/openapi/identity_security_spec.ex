@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
 
   alias ServiceRadarWebNG.Api.OauthScopes
   alias ServiceRadarWebNGWeb.Auth.NarrowScopes
+  alias ServiceRadarWebNGWeb.ListLimit
 
   def paths do
     %{
@@ -13,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             errors: %{"503" => "Revocation state unavailable; retry"},
             parameters: [
               query_param("user_id", uuid()),
-              query_param("limit", %{"type" => "integer", "minimum" => 1, "maximum" => 500, "default" => 100})
+              query_param("limit", ListLimit.schema())
             ],
             response: "CliSessionList",
             description:
@@ -101,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
                 "enum" => ["all", "active", "cleared", "expired"],
                 "default" => "all"
               }),
-              query_param("limit", %{"type" => "integer", "minimum" => 1, "maximum" => 500, "default" => 100})
+              query_param("limit", ListLimit.schema())
             ],
             response: "AuthLockoutList",
             description: "Requires settings.audit.view and an active user-bound credential."
@@ -597,7 +598,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "DashboardGrantResult" =>
         object(
           %{
-            "source" => %{"type" => "string", "enum" => ["authored", "package"]},
+            "source" => dashboard_source(),
             "group_id" => uuid(),
             "target_id" => uuid(),
             "visibility" => %{"type" => "string"},
@@ -612,7 +613,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         object(
           %{
             "status" => %{"type" => "string", "enum" => ["revoked", "unchanged"]},
-            "source" => %{"type" => "string", "enum" => ["authored", "package"]},
+            "source" => dashboard_source(),
             "group_id" => uuid(),
             "target_id" => uuid(),
             "changed" => %{"type" => "boolean"}
