@@ -217,11 +217,15 @@ documentation the operator configuring a channel will see.
 | `body` | yes | The shape `body_format` requires |
 
 **URL rules.** The literal parts of the URL may not contain whitespace -
-percent-encode with the `url_encode` filter instead. A fully literal URL is
-checked for scheme (`https` only), host, and port (443 only) at save time. A URL
-that begins with a substitution has its scheme decided at request time by the
-outbound URL policy, because only channel configuration knows the effective host.
+percent-encode with the `url_encode` filter instead. Upload, replacement and
+rollback check a literal host and port even when the path or query contains
+substitutions. A literal scheme must be `https`. For destinations supplied by
+the channel, see [Outbound URL safety](./notifications.md#outbound-url-safety).
 The URL is capped at 4000 bytes.
+
+When creating, updating or enabling a channel, supply every `config.*` value and
+stored `secrets.*` reference used without a default in the URL, headers or body,
+even if the schema marks the field optional.
 
 **Header rules.**
 
@@ -531,15 +535,11 @@ Work in this order.
    channels to it.
 4. **Create a channel** on the new provider and fill in the form your
    `config_schema` generated.
-5. **Test-send from the channel, before saving it.** The test is a real delivery
-   with the real configuration and the real resolved credential - it is literally
-   the same code path, not a rehearsal of it. The resulting row is marked
-   `is_test` in the Delivery Log, creates no alert, and counts toward nothing.
-   Test-send needs `notifications.test.send`, which is deliberately separate from
-   channel edit because it performs real egress with real credentials.
-6. **Confirm in the Delivery Log**, not at the destination. The log is where a
-   200-that-was-not-a-success, an unresolved variable, or a refused URL is
-   visible.
+5. **Test-send before saving.** Check the result in the editor for a refused
+   URL, an unresolved variable or an unsuccessful provider response. You need
+   [test-send permission](./notifications.md#permissions).
+6. **Save the channel.** To record a test with its stored credentials, follow
+   the saved-channel instructions in [The Delivery Log](./notifications.md#the-delivery-log).
 
 ## Versioning and rollback
 

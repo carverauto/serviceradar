@@ -11,16 +11,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   Wasm toolchain**. Everything here is in service of the moment an operator
   pastes a document and presses save.
 
-  ## The validator is the only source of error text
+  ## Document validation and destination checks
 
   `ServiceRadar.Notifications.Declarative.Definition.parse/1` returns EVERY
   problem a document has, each carrying the path it is at
   (`request.headers.authorization`, `config_schema.properties.api_key`) and a
-  sentence that says what to do about it. Nothing in this module invents,
-  summarises, or collapses those messages, and there is deliberately no generic
-  "invalid document" branch: an operator writing a provider sees only what the
-  validator tells them, and a notification provider is exercised for the first
-  time during an incident.
+  sentence that says what to do about it. Preview preserves those messages.
+  Building a create or replacement changeset also calls `validate_literal_url/1`,
+  which can resolve DNS and add a destination policy error even after a
+  successful preview. Rollback uses the same replacement changeset.
 
   ## The preview substitutes placeholders, never values
 
@@ -61,11 +60,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   `ServiceRadar.Notifications.ProviderSeeder` managed fields, so an upload over a
   managed row diverges its `template_fingerprint` and the next release's
   reconciliation leaves the operator's document alone.
-
-  ## Purity
-
-  Pure. No database, no clock, no network, no `String.to_atom/1`, no `raw/1`
-  content. Its tests run `async: true`.
   """
 
   alias Palisade.OutboundURLPolicy

@@ -54,9 +54,26 @@ a row too, with a `suppression_reason`. See
 
 The walkthrough (Discord first, then Slack and email, plus "why was I not
 paged?") lives on the [Notifications Quickstart](./notification-quickstart.md).
-The smallest working configuration is still four objects: one channel, a
-test-send, a one-step escalation policy, and an enabled route. Confirm it in
-the **Delivery Log**, not at the destination.
+Test and save a channel, add it to a one-step escalation policy, and enable a
+route to that policy. Fire a matching alert and check the **Delivery Log**.
+
+## Operator API
+
+Use the JSON API under `/api/admin/notifications` to manage channels, providers,
+silences, routes and escalation policies, preview routing, and inspect deliveries.
+See `/api/docs/v1/admin/openapi.json` on your instance for operations and schemas.
+The existing `/api/v2/notification-*` JSON:API resources remain available.
+
+Use an active user account. User-bound API tokens need at least `read` for GET
+and `write` or `admin` for other methods, including routing previews and test
+sends. Static keys cannot access these endpoints. For narrow CLI access, an
+administrator must first allow `notifications.manage` in `/settings/cli-auth`.
+Request that scope at sign-in. Every operation still checks the user's current
+[permissions](#permissions).
+
+Keep credentials out of `config`. Use the provider's declared secret field names
+in `secrets` or, for saved channels, `secret_refs`. Channel responses expose
+configured field names and public references without the secret values.
 
 ## Providers
 
@@ -128,10 +145,11 @@ replaces it; leaving the field blank keeps what is stored.
 
 ### Outbound URL safety
 
-Every operator-supplied outbound URL is validated before any request leaves the
-platform: HTTPS only, public addresses only. A webhook URL pointing at a private
-address, a link-local address, or a plain-HTTP endpoint is rejected at save time
-and again at request time.
+Creating, updating or enabling a channel checks its effective destination
+against the outbound URL policy. Plain HTTP, private addresses and link-local
+addresses are refused. If DNS or a stored credential is temporarily unavailable,
+or the URL needs dispatch data, a successful save does not prove the destination
+is reachable. The transport checks the rendered URL before sending.
 
 ## Execution route: control plane vs edge agent
 
@@ -315,9 +333,9 @@ Use the same instance and cluster for both calls. The repository helper
 `js/cli/ensure_k8s_node_alerts.py` accepts the same setup/probe flags, but reads
 the bearer token from `SERVICERADAR_TOKEN` (or `--token`), not the CLI credential
 store. Supply the environment securely; never commit or paste tokens into chat.
-Neither helper creates channels or edits stateful rules: those JSON:API gaps
-remain settings-UI operations. The JS CLI is the supported CLI path for this
-setup; `srctl` has no notification command.
+Neither helper creates channels or edits stateful rules. Create the channel in
+Settings or through the [operator API](#operator-api). Edit stateful rules in
+Settings. The JS CLI supports this setup. `srctl` has no notification command.
 
 The probe is two steps, in this order: `--fire-test` publishes
 `node.not_ready` and opens the incident, and `--clear-test` publishes
@@ -646,8 +664,10 @@ What the log shows that a chat channel cannot:
   no route at all.
 - **Failover chains render as one chain**, followed through
   `originating_delivery_id`, rather than as two unrelated attempts.
-- **Test deliveries are marked distinctly.** A row produced by test-send carries
-  `is_test`, does not increment any alert's notification count, and does not
+- **Test sends use real credentials.** The editor and `POST /api/admin/notifications/channels/test-send`
+  return the result directly without creating a delivery. To test a saved channel
+  and record the attempt, use `POST /api/admin/notifications/channels/{id}/test-send`.
+  The row carries `is_test`, does not increment any alert's notification count, and does not
   drive dedupe, throttle, escalation, or renotify state. It is still written,
   audited, and redacted like any other delivery.
 - **Payloads are digests, not bodies.** Every payload, result summary, and log

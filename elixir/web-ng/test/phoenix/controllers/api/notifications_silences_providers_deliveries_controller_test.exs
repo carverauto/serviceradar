@@ -143,7 +143,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSilencesProvidersDeliveriesContr
 
       silence_id = created["data"]["id"]
       assert created["data"]["created_by_user_id"] == admin.id
-      assert created["data"]["created_by"] == admin.email
+      assert created["data"]["created_by"] == to_string(admin.email)
 
       cancelled =
         conn

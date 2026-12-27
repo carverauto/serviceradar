@@ -1,22 +1,15 @@
 defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   @moduledoc """
-  Every read the notification settings surface performs, in one module.
+  Scoped reads shared by notification settings and the JSON API.
 
-  Three properties are deliberate.
+  The LiveView loads bounded lists only after connecting. Never load the entire
+  Delivery Log into socket assigns. Routing previews and API version history
+  need complete inputs, so their reads bypass the corresponding list limits.
+  Use the tagged read results when a failure must be distinguished from an
+  empty list.
 
-  **Everything is scoped and bounded.** Each read runs with the viewer's scope,
-  so the Ash policies on the notification resources - not this module - decide
-  what comes back, and each read carries an explicit limit. The Delivery Log in
-  particular is unbounded in the database and must never be loaded whole into
-  socket assigns; the limit here is what makes the stream honest.
-
-  **Nothing is read in a disconnected mount.** The LiveView calls these only once
-  `connected?/1` is true; this module simply never runs on its own.
-
-  **A failed read degrades to empty, not to a crash.** A settings page that
-  500s because one of five tabs could not read is worse than a page that renders
-  the other four and says so, and the caller distinguishes the two by the
-  `{:ok, _}` / `{:error, _}` return.
+  Both callers must check `notifications.providers.manage` before reading
+  provider history because the AshPaperTrail resource has no authorizer.
   """
 
   alias ServiceRadar.Notifications.NotificationChannel
@@ -80,16 +73,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
   `ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderVersions`. Newest-first
   is what makes the bound useful: a provider with more than
   #{@provider_version_limit} audited changes shows its most recent versions
-  rather than its first ones, which are the versions a rollback would target.
-
-  Note that the AshPaperTrail version resource carries no authorizer of its own,
-  so unlike every other read here the row filtering is NOT done by an Ash policy:
-  the caller's `notifications.providers.manage` check in
-  `ServiceRadarWebNGWeb.Settings.NotificationsLive.Access` is what gates this. The
-  content is provider configuration rather than credential material - a
-  definition that named a credential outside `secrets.*` would not have validated
-  - but the gate is the LiveView's, and a future caller must not assume the
-  resource will refuse on its own.
+  rather than its first ones.
   """
   @spec list_provider_versions(term(), term()) :: [struct()]
   def list_provider_versions(scope, provider_id) do
